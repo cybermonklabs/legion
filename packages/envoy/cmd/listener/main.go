@@ -965,33 +965,51 @@ func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server
 	}
 }
 
-// listenProxyHTTP binds the optional PROXY port to the primary socket's effective host.
-func listenProxyHTTP(primary *net.TCPAddr, port string, logger *logging.Logger) (net.Listener, error) {
+// listenProxyHTTP binds the optional PROXY port to the primary socket's address and IP scope.
+func listenProxyHTTP(primary *net.TCPListener, port string, logger *logging.Logger) (net.Listener, error) {
 	value, err := strconv.ParseUint(port, 10, 16)
 	if err != nil {
 		return nil, errors.New("ENVOY_PROXY_PORT must be an integer from 0 to 65535")
 	}
-	addr := *primary
+	addr := *primary.Addr().(*net.TCPAddr)
 	addr.Port = int(value)
 	network := "tcp"
 	if addr.IP.To4() != nil {
 		network = "tcp4"
+	} else {
+		// Both an IPv6-only wildcard and a dual-stack wildcard report [::].
+		raw, err := primary.SyscallConn()
+		if err != nil {
+			return nil, fmt.Errorf("inspect primary listener for ENVOY_PROXY_PORT: %w", err)
+		}
+		var v6Only int
+		if controlErr := raw.Control(func(fd uintptr) {
+			v6Only, err = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_IPV6, syscall.IPV6_V6ONLY)
+		}); controlErr != nil {
+			return nil, fmt.Errorf("inspect primary listener for ENVOY_PROXY_PORT: %w", controlErr)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read IPV6_V6ONLY for ENVOY_PROXY_PORT: %w", err)
+		}
+		if v6Only != 0 {
+			network = "tcp6"
+		}
 	}
 	ln, err := net.ListenTCP(network, &addr)
 	if err != nil {
 		return nil, fmt.Errorf("bind ENVOY_PROXY_PORT: %w", err)
 	}
-	return &proxyHTTPListener{Listener: ln, logger: logger}, nil
+	return &proxyHTTPListener{TCPListener: ln, logger: logger}, nil
 }
 
 // Only the trusted proxy may reach this listener. Accept wraps the socket without reading it.
 type proxyHTTPListener struct {
-	net.Listener
+	*net.TCPListener
 	logger *logging.Logger
 }
 
 func (l *proxyHTTPListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
+	conn, err := l.AcceptTCP()
 	if err != nil {
 		return nil, err
 	}
@@ -1034,6 +1052,9 @@ func (c *proxyHTTPConn) RemoteAddr() net.Addr {
 }
 
 func (c *proxyHTTPConn) LocalAddr() net.Addr { return c.Raw().LocalAddr() }
+
+// CloseWrite lets net/http send a FIN before closing a connection with unread request bytes.
+func (c *proxyHTTPConn) CloseWrite() error { return c.Raw().(*net.TCPConn).CloseWrite() }
 
 // openWebhooks builds the webhook routes over the publisher they publish through and the CI store
 // (nil without the GitHub route) and opens the webhook gate onto them. A webhook waits on nothing
@@ -1378,7 +1399,7 @@ func runListener(credentialWait time.Duration) {
 	}
 	var proxyListener net.Listener
 	if port, set := os.LookupEnv("ENVOY_PROXY_PORT"); set {
-		proxyListener, err = listenProxyHTTP(ln.Addr().(*net.TCPAddr), port, logger)
+		proxyListener, err = listenProxyHTTP(ln.(*net.TCPListener), port, logger)
 		if err != nil {
 			log.Fatal(err)
 		}

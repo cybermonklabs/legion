@@ -371,9 +371,17 @@ Each item below names a script, then what it proves.
   Set `LEGION_TEST_PG_DSN` to a dedicated loopback PostgreSQL server where the test can create and drop its databases.
   Never use a sessions database.
   Leave both NATS URL variables unset to use Docker.
-  To run without Docker, start a dedicated NATS JetStream server with an HTTP monitoring port on loopback.
-  The test empties that server's streams, so do not use a shared server or a local port forward to one.
+  To run without Docker, use `nats-server v2.15.1`, the repository's test pin.
+  Start a dedicated JetStream server with its HTTP monitoring port on loopback:
+
+  ```bash
+  nats_store=$(mktemp -d "${TMPDIR:-/tmp}/hook-prompt-nats.XXXXXXXX")
+  go run github.com/nats-io/nats-server/v2@v2.15.1 -a 127.0.0.1 -js -p 4222 -m 8222 -sd "$nats_store"
+  ```
+
+  The test empties that server's streams. Do not use a shared server or a local port forward to one.
   Set both URLs to `127.0.0.1` or `[::1]` with explicit ports and no credentials, paths, queries or fragments.
+  Run the proof from a second terminal:
 
   ```bash
   LEGION_TEST_PG_DSN='postgres://test@127.0.0.1:5432/legion_test?sslmode=disable' \
@@ -383,6 +391,8 @@ Each item below names a script, then what it proves.
       --base-commit 2326c5d65772d3fbd040d91e70b8c8c314f32a88 \
       --legacy-case keep
   ```
+
+  After the proof, stop NATS and remove the scratch directory `$nats_store` from the first terminal.
 
   Each legacy run prints the complete Go test log, including the subtest verdict and the recorded HTTP replies.
   A build failure, skip or missing verdict line cannot count as a delivery result or an expected refusal.

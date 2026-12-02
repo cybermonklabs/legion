@@ -241,7 +241,7 @@ daemon, reads it there.
 | Topic | What it is |
 | --- | --- |
 | `notifications.agent.<session_id>` | One session's inbox. Direct messages, ask follow-ups, replies in threads it wrote in and has not left, comments on documents it wrote, a person's answers, comments and messages on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote, and claim changes arrive here. |
-| `notifications.role.<role>` | A role, held by one session at a time. You publish to it; the listener forwards each message to the current holder's inbox and answers once the stream stored that forward, which the holder reads from its own consumer. When no live session holds the role, because nobody claims it or its holder stopped answering, the listener keeps the message for one hour and answers that it kept it, and until when. The next session to hold the role live in that hour gets it, and a holder that stopped answering keeps its role. If no session takes the message in that hour, the listener drops it and, when the publish named your session, sends your session a message that names it, unless it dropped it more than an hour late. A publish through the API that names no session of yours is not kept: it is refused `404`, since nothing could tell you if the copy expired. A message published straight onto NATS that names no session is still kept, and dropped at the end of its hour with no word to anyone. |
+| `notifications.role.<role>` | A role, held by one session at a time. The listener forwards each publish to the live holder's inbox and answers once the stream stores the forward. If there is no live holder and no successful handoff, the listener can keep an eligible message for one hour. The next live holder in that hour gets it. A message published directly on NATS without a source session can still be kept, but no sender gets a notice if it expires. |
 | `notifications.dispatch.issue.<KEY>.>` | Every event of one Dispatch issue. |
 | `notifications.github.<owner>.<repo>.pr.<n>.>` | Every event of one pull request. |
 | `notifications.legion.<project>.controller` | A Legion project's controller, from a Legion daemon of an earlier release. A current daemon sends its controller notices to the controller's role, `notifications.role.legion-<project>-controller`, once the controller's session holds that role live. |
@@ -262,11 +262,11 @@ names the new form; nothing is refused for it yet.
 
 A publish to a role through the API resolves the role's holder, waits for the stream to store the
 forward to it, and answers `200` naming the holder and its `holder_state`. If no live session
-holds the role, the listener keeps the message for one hour and answers `202` with
-`kept: true`, `kept_reason` and `kept_until`, the end of that hour in Unix milliseconds. The
-reason is `unclaimed` when nothing claims the role, and `holder_lapsed` when the claim's holder is
-not `live`, which also names the holder, its `holder_state`
-([The session list](#the-session-list)) and its `last_seen`. That claim stands: nothing is
+holds the role and no daemon takes a handoff, the listener can keep an eligible message for one
+hour. It answers `202` with `kept: true`, `kept_reason` and `kept_until`, the end of that hour in
+Unix milliseconds. The reason is `unclaimed` when nothing claims the role. If the claim's holder
+is not `live`, the reason is `holder_lapsed`, and the answer also names the holder, its
+`holder_state` ([The session list](#the-session-list)) and its `last_seen`. That claim stands: nothing is
 forwarded to the holder and nothing releases the claim, so a holder that is `unresponsive` keeps
 its role. The next session to hold the role live before `kept_until` is handed each kept message
 once, in the order the messages were kept, and that can be the same holder when it answers
@@ -283,14 +283,16 @@ inside its hour because the live holder does not take the message's delivery mod
 copy is still kept stores nothing new, and is answered with that first copy.
 While a kept message has at least 20 minutes of its hour left and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion
-role comes back to take it. A sender that keeps a queue of its own sends `keep: false`, and the
-publish is then refused `404` with the reason `unclaimed` or `holder_lapsed`, as it is when the
-keep itself fails.
-By default, the listener also refuses a publish that names no `source_session`: no session can take its dead letter.
-The error names the role and says why the listener kept nothing.
+role comes back to take it. A sender that keeps its own queue can send `keep: false`.
+With no live holder and no successful handoff, the listener then returns `404` with reason
+`unclaimed` or `holder_lapsed`. A keep that fails usually returns the same refusal.
+By default, an otherwise eligible role publish receives `404` when no live session holds the role,
+no handoff succeeds, and the request names neither a `source_session` nor a `dispatch_post`.
+The error says why the listener kept nothing: no session could receive a dead letter.
 For these publishes the listener reads the holder from the leaders of the role and session buckets.
 A lagging copy of either bucket cannot cause a refusal of a message that a live holder can take.
-`ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1` lets the listener keep an otherwise eligible publish from an older daemon.
+`ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1` lets the listener keep such a publish from an older
+daemon and answer `202`.
 For such a publish, an omitted `handoff` field does not request a handoff.
 If the kept copy expires, no sender receives a dead letter.
 The setting does not change Dispatch's `dispatch_post` delivery, which can be kept without a source session.

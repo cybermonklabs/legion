@@ -155,8 +155,8 @@ func assertMessageCallerRecord(t *testing.T, req *http.Request, line string, aut
 	if !starting {
 		mux := http.NewServeMux()
 		d := &listenerDeps{}
-		mux.HandleFunc("/v1/messages/send", sendHandler(d, auth.logger))
-		mux.HandleFunc("/v1/messages/publish", publishHandler(d, auth.logger))
+		mux.HandleFunc(sendRoute, sendHandler(d, auth.logger))
+		mux.HandleFunc(publishRoute, publishHandler(d, auth.logger))
 		gate.open(mux)
 	}
 	req.Host = "127.0.0.1:9020"

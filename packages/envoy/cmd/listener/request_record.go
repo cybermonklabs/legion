@@ -116,10 +116,9 @@ type requestRecord struct {
 	laneKey, lane, role         string
 	source, sourceSession       string
 	logged                      bool
-	// item carries the event ID. On a repeat, asked preserves the requesting sender's metadata
-	// and held is the stored copy's event ID, regardless of the envelope in the answer.
+	// item supplies metadata until a stored copy replaces it (answerStored). Then held is the
+	// stored event ID and source and sourceSession still name the requesting sender.
 	item   *contracts.Envelope
-	asked  *contracts.Envelope
 	held   string
 	holder string
 	// charge is the message's take from its sender's count (senderLimit.admit), nil for a message
@@ -193,18 +192,13 @@ type recordedResponse struct {
 	status int
 }
 
+// The startup, auth and mux answers set their status before writing. Only observe
+// headers here. The native writer sends every body.
 func (w *recordedResponse) WriteHeader(status int) {
 	if w.status == 0 && status >= http.StatusOK {
 		w.status = status
 	}
 	w.ResponseWriter.WriteHeader(status)
-}
-
-func (w *recordedResponse) Write(body []byte) (int, error) {
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	return w.ResponseWriter.Write(body)
 }
 
 func (w *recordedResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -346,13 +340,9 @@ func (rec *requestRecord) refuseSenderRateLimited(w http.ResponseWriter, refusal
 // A repeat records the stored copy's event_id but names the sender who made this request.
 func (rec *requestRecord) write(status int, outcome requestOutcome) {
 	rec.logged = true
-	var eventID string
-	source, sourceSession := rec.source, rec.sourceSession
+	eventID, source, sourceSession := rec.held, rec.source, rec.sourceSession
 	if rec.item != nil {
 		eventID, source, sourceSession = rec.item.EventID, rec.item.Source, rec.item.SourceSession
-	}
-	if rec.asked != nil {
-		eventID, source, sourceSession = rec.held, rec.asked.Source, rec.asked.SourceSession
 	}
 	attrs := make([]slog.Attr, 0, 14)
 	attrs = append(attrs,

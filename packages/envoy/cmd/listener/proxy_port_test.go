@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -67,14 +68,13 @@ func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 		if wantPeer == "" {
 			wantPeer = conn.LocalAddr().String()
 		}
+		start := process.Output.Len()
 		writeProxyTestRequest(t, conn, header, token)
 		status, body := readProxyTestResponse(t, conn)
 		if status != wantStatus || !strings.Contains(body, wantBody) {
 			t.Fatalf("publish answered %d %s, want %d containing %q", status, body, wantStatus, wantBody)
 		}
-		match := `"peer":` + strconv.Quote(wantPeer)
-		process.WaitForOutput(t, match)
-		assertRecordFields(t, soleRecord(t, process.Output.Lines(match)), map[string]any{
+		assertRecordFields(t, proxyRecordAfter(t, process, start, wantPeer), map[string]any{
 			"msg": "listener publish", "route": "/v1/messages/publish", "peer": wantPeer,
 			"status": float64(wantStatus), "credential": wantCredential, "outcome": wantOutcome, "topic": wantTopic,
 		})
@@ -126,14 +126,13 @@ func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			conn := dialProxyTest(t, proxyAddr)
 			peer := conn.LocalAddr().String()
+			start := process.Output.Len()
 			writeProxyTestRequest(t, conn, row.header, listenerTestToken)
 			var first [1]byte
 			if n, err := conn.Read(first[:]); n != 0 || !(errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
 				t.Fatalf("read after rejected header gave %d bytes and %v; want the connection closed without an HTTP answer", n, err)
 			}
-			match := `"peer":` + strconv.Quote(peer)
-			process.WaitForOutput(t, match)
-			assertRecordFields(t, soleRecord(t, process.Output.Lines(match)), map[string]any{
+			assertRecordFields(t, proxyRecordAfter(t, process, start, peer), map[string]any{
 				"msg": "listener PROXY connection rejected", "peer": peer, "reason": "invalid_or_missing_header",
 			})
 		})
@@ -155,6 +154,110 @@ func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 		if strings.Contains(output, text) {
 			t.Error("listener logs contain header, token or message bytes")
 		}
+	}
+}
+
+func TestListenerProxyPortKeepsInheritedIPv6WildcardMode(t *testing.T) {
+	t.Parallel()
+	for _, network := range []string{"tcp6", "tcp"} {
+		t.Run(network, func(t *testing.T) {
+			primary, err := net.ListenTCP(network, &net.TCPAddr{IP: net.IPv6unspecified})
+			if errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EADDRNOTAVAIL) {
+				t.Skipf("IPv6 wildcard unavailable: %v", err)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer primary.Close()
+			file, err := primary.File()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			// This is the socket conversion used to adopt ENVOY_LISTEN_FD.
+			inherited, err := net.FileListener(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer inherited.Close()
+
+			listener, err := listenProxyHTTP(inherited.(*net.TCPListener), "0", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			addr := listener.Addr().(*net.TCPAddr)
+			if !addr.IP.Equal(net.IPv6unspecified) || addr.Port == 0 || addr.Port == primary.Addr().(*net.TCPAddr).Port {
+				t.Fatalf("PROXY socket = %s, want a separate port on [::]", addr)
+			}
+			// Some build workers have no ::1 address. Test the IPv4 boundary without
+			// requiring IPv6 loopback, and compare with the actual primary socket.
+			acceptsIPv4 := func(port int) bool {
+				t.Helper()
+				addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+				conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp4", addr)
+				if err == nil {
+					_ = conn.Close()
+					return true
+				}
+				if !errors.Is(err, syscall.ECONNREFUSED) {
+					t.Fatalf("IPv4 dial of %s: %v", addr, err)
+				}
+				return false
+			}
+			if got, want := acceptsIPv4(addr.Port), acceptsIPv4(primary.Addr().(*net.TCPAddr).Port); got != want {
+				t.Fatalf("PROXY port accepts IPv4 = %t, primary %s accepts IPv4 = %t", got, network, want)
+			}
+		})
+	}
+}
+
+func TestListenerProxyPortPreservesCloseWrite(t *testing.T) {
+	t.Parallel()
+	primary, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer primary.Close()
+	listener, err := listenProxyHTTP(primary, "0", logging.NewWithWriter("test", io.Discard))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	conn := dialProxyTest(t, listener.Addr().String())
+	if _, err := io.WriteString(conn, proxyTestV1Header); err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer accepted.Close()
+	if deadline, ok := testwait.Context(t).Deadline(); ok {
+		if err := accepted.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if peer := accepted.RemoteAddr().String(); peer != "198.51.100.21:40021" {
+		t.Fatalf("PROXY peer = %s, want 198.51.100.21:40021", peer)
+	}
+	// net/http uses this interface to send a FIN while the read side is still open.
+	half, ok := accepted.(interface{ CloseWrite() error })
+	if !ok {
+		t.Fatal("accepted PROXY connection does not expose CloseWrite to net/http")
+	}
+	if err := half.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	var b [1]byte
+	if n, err := conn.Read(b[:]); n != 0 || err != io.EOF {
+		t.Fatalf("read after CloseWrite = %d bytes, %v, want EOF", n, err)
+	}
+	if _, err := io.WriteString(conn, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(accepted, b[:]); err != nil || b[0] != 'x' {
+		t.Fatalf("server read after CloseWrite = %q, %v, want x", b, err)
 	}
 }
 
@@ -193,6 +296,27 @@ func TestListenerRefusesInvalidOrOccupiedProxyPort(t *testing.T) {
 }
 
 const proxyTestV1Header = "PROXY TCP4 198.51.100.21 203.0.113.10 40021 9020\r\n"
+
+// A later connection can reuse a kernel-assigned source port. Count only lines written after
+// this request began, and wait for a complete line before decoding it.
+func proxyRecordAfter(t *testing.T, process *cmdtest.Process, start int, peer string) map[string]any {
+	t.Helper()
+	match := `"peer":` + strconv.Quote(peer)
+	lines := testwait.Until(t, "a listener record for "+peer, func() (string, bool) {
+		output := process.Output.String()[start:]
+		var matched strings.Builder
+		for line := range strings.Lines(output) {
+			if strings.HasSuffix(line, "\n") && strings.Contains(line, match) {
+				matched.WriteString(line)
+			}
+		}
+		if matched.Len() == 0 {
+			return output, false
+		}
+		return matched.String(), true
+	})
+	return soleRecord(t, lines)
+}
 
 func dialProxyTest(t *testing.T, address string) net.Conn {
 	t.Helper()

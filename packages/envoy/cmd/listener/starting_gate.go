@@ -67,11 +67,10 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 		writeListRefilling(w)
 		return
 	}
-	if record := requestRecordOf(r); record != nil {
-		record.refuse(w, http.StatusServiceUnavailable, outcomeStarting, "service starting")
-		return
-	}
 	writeJSONError(w, http.StatusServiceUnavailable, "service starting")
+	if record := requestRecordOf(r); record != nil {
+		record.write(http.StatusServiceUnavailable, outcomeStarting)
+	}
 }
 
 // ahead is next behind the gate's own answer: while the gate is closed, a request gets the closed
