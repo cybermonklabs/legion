@@ -350,11 +350,14 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	fill.Stop(t)
 	textversionstest.RequireRowsOf(t, filled.database, backlog)
 	written := keywordTableRows(t, filled.database, newest)
-	if _, err := filled.database.Pool.Exec(t.Context(), `delete from search_text_versions`); err != nil {
-		t.Fatalf("empty the keyword table: %v", err)
-	}
-	if _, err := filled.database.Pool.Exec(t.Context(), `delete from search_text_versions_fill`); err != nil {
-		t.Fatalf("empty the keyword fill's cursor: %v", err)
+	for _, statement := range []string{
+		`delete from search_text_versions_spec`,
+		`delete from search_text_versions`,
+		`delete from search_text_versions_fill`,
+	} {
+		if _, err := filled.database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("empty the keyword table, its marks and its cursor (%s): %v", statement, err)
+		}
 	}
 	if err := textversions.FillToHorizon(t.Context(), filled.database, events.NewHorizon(filled.database.Pool)); err != nil {
 		t.Fatalf("fill the keyword table again on the quiet database: %v", err)
@@ -746,11 +749,12 @@ func keywordSlowRound(t *testing.T, server keywordServer, leases *pgxpool.Pool, 
 	textversionstest.Commit(t, server.database, func(tx pgx.Tx) {
 		for _, statement := range []string{
 			`lock table search_text_versions_fill in exclusive mode`,
+			`delete from search_text_versions_spec`,
 			`delete from search_text_versions`,
 			`delete from search_text_versions_fill`,
 		} {
 			if _, err := tx.Exec(t.Context(), statement); err != nil {
-				t.Fatalf("empty the keyword table and its cursor (%s): %v", statement, err)
+				t.Fatalf("empty the keyword table, its marks and its cursor (%s): %v", statement, err)
 			}
 		}
 	})

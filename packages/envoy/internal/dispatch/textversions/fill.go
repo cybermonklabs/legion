@@ -298,9 +298,12 @@ const (
 	                            where o.name = $1 and o.holder = f.holder and o.expires_at > now()))
 	  from public.search_text_versions_fill f
 	 where f.id = 1`
-	// emptyTableQuery and emptyCursorQuery empty both tables of a log that was reset: delete,
-	// not truncate, so no read of them waits on an exclusive lock. The cursor row is written
-	// again after them, at no event (createCursorQuery).
+	// emptyMarksQuery, emptyTableQuery and emptyCursorQuery empty the three tables of a log that
+	// was reset: the pass's marks (search_text_versions_spec), whose rows each name a row of the
+	// keyword table, the keyword table, and the cursor. Delete, not truncate, so no read of them
+	// waits on an exclusive lock. The cursor row is written again after them, at no event
+	// (createCursorQuery).
+	emptyMarksQuery  = `delete from public.search_text_versions_spec`
 	emptyTableQuery  = `delete from public.search_text_versions`
 	emptyCursorQuery = `delete from public.search_text_versions_fill`
 	// advanceCursorQuery moves the cursor to the last event the batch wrote ($1, its created_at
@@ -401,17 +404,18 @@ select s.id, s.type, s.issue_key, s.artifact_id::text,
 // batch writes one batch, up to safe, in one READ COMMITTED transaction: it locks the cursor row
 // (creating it at no event where none is); under a hold, checks that the hold is still this
 // holder's and writes nothing otherwise (duty.ErrHoldLost); checks the log against the cursor
-// (events.EventLogWasReset) and empties both tables of a log that was reset; where the cursor row
-// holds a lower rules version than the fill's, writes a re-read batch in place of this one
-// (rereadBatch), and nothing above the cursor until the re-read raises it; reads the events above
-// the cursor up to safe within the batch's bounds on what that read counts (readEventsQuery);
-// decides their versions with the rules, which count what the versions read and end the batch
-// where its bytes reach the bound (decideVersions, batchBytes); bounds its statements by the bytes
-// the rules counted (statementTimeout) and writes the versions; moves the cursor to the last event
-// decided; computes the reach (store.ComputeTextVersionsReach) and stores it where it is later
-// than the one stored; and commits. A batch that reads no event still stores the reach, so a fill
-// caught up keeps it current. An event whose payload the rules cannot read stops the batch there:
-// the events before it are written and answered, with the error that names it.
+// (events.EventLogWasReset) and empties the three tables of a log that was reset (empty); where
+// the cursor row holds a lower rules version than the fill's, writes a re-read batch in place of
+// this one (rereadBatch), and nothing above the cursor until the re-read raises it; reads the
+// events above the cursor up to safe within the batch's bounds on what that read counts
+// (readEventsQuery); decides their versions with the rules, which count what the versions read
+// and end the batch where its bytes reach the bound (decideVersions, batchBytes); bounds its
+// statements by the bytes the rules counted (statementTimeout) and writes the versions; moves the
+// cursor to the last event decided; computes the reach (store.ComputeTextVersionsReach) and
+// stores it where it is later than the one stored; and commits. A batch that reads no event still
+// stores the reach, so a fill caught up keeps it current. An event whose payload the rules cannot
+// read stops the batch there: the events before it are written and answered, with the error that
+// names it.
 func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	started := f.clock.Now()
 	ctx = store.WithTransactionTracking(ctx)
@@ -604,10 +608,10 @@ func (f *filler) lockCursor(ctx context.Context, tx pgx.Tx) (cursor int64, curso
 	}
 }
 
-// empty empties both tables in tx for a log that was reset, and writes the cursor row again at no
-// event, with no reach (createCursorQuery).
+// empty empties the three tables in tx for a log that was reset, the pass's marks with the rows
+// they name, and writes the cursor row again at no event, with no reach (createCursorQuery).
 func (f *filler) empty(ctx context.Context, tx pgx.Tx) error {
-	for _, statement := range []string{emptyTableQuery, emptyCursorQuery} {
+	for _, statement := range []string{emptyMarksQuery, emptyTableQuery, emptyCursorQuery} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("keyword fill: empty the table of a reset log: %w", err)
 		}

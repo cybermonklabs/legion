@@ -2596,7 +2596,10 @@ const searchFillDeferredLine = "dispatch: the keyword fill is deferred; this pro
 
 // searchFillTables are the tables the keyword fill writes: search_text_versions, the keyword
 // table, and search_text_versions_fill, its cursor. searchFillTableHoldsRow writes their names into
-// SQL, so they are fixed here and never read from input.
+// SQL, so they are fixed here and never read from input. The fill's process also writes
+// search_text_versions_spec, through the fill's background pass, whose rows the boot line does not
+// report: a mark exists only beside the row of search_text_versions it names, so the keyword
+// table's own line already says whether the fill wrote.
 var searchFillTables = [...]string{"search_text_versions", "search_text_versions_fill"}
 
 // searchFillReadBounds are the three bounds of each read of searchFillTableRows. Each read sets

@@ -76,12 +76,14 @@ const tables = [
   // the issue key the next row's issue takes again.
   "workflow_tuples",
   "workflow_nodes",
-  // The keyword table of each past version of the searchable text, and its fill's cursor row
-  // (the `search_text_versions` migration). No foreign key reaches either table, so the closure
-  // below does not find them: a row's versions would otherwise answer the next row's search at a
-  // past time, under the issue keys the next row's issues take again, and the fill's cursor would
-  // name a position in the log this reset emptied.
+  // The keyword table of each past version of the searchable text, the marks of its background
+  // pass, and its fill's cursor row (the `search_text_versions` and `search_text_versions_spec`
+  // migrations). No foreign key reaches any of them, so the closure below does not find them: a
+  // row's versions would otherwise answer the next row's search at a past time, under the issue
+  // keys the next row's issues take again, a mark would name an issue version of the next row by
+  // its key and seq, and the fill's cursor would name a position in the log this reset emptied.
   "search_text_versions",
+  "search_text_versions_spec",
   "search_text_versions_fill",
   "user_sessions",
 ];

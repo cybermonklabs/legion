@@ -211,13 +211,20 @@ const selectEarlierKeywordSpecVectors = `
 		where keyword_spec_vectors = 0
 			and heartbeat_at > now() - make_interval(secs => $1))`
 
+// RowQuerier is what EarlierKeywordSpecVectors reads through: the shared pool, or a transaction
+// its caller already holds, as each batch of the keyword table's pass reads the fleet in its own
+// transaction, after the lock on the fill's cursor row.
+type RowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // EarlierKeywordSpecVectors reports whether a process of a build before KeywordSpecVectors is in
 // the fleet: a server_processes row at keyword_spec_vectors 0 that has heartbeated within
 // store.OwnerLockLegacyWindow of the database's now(), the window in which the owner lock counts a
 // row of an earlier build, so until that row is deregistered or pruned (PruneAge).
-func EarlierKeywordSpecVectors(ctx context.Context, pool *store.Pool) (bool, error) {
+func EarlierKeywordSpecVectors(ctx context.Context, db RowQuerier) (bool, error) {
 	var earlier bool
-	if err := pool.QueryRow(ctx, selectEarlierKeywordSpecVectors, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
+	if err := db.QueryRow(ctx, selectEarlierKeywordSpecVectors, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
 		return false, fmt.Errorf("read whether a Dispatch process of a build that reads no narrowed keyword version is in the fleet: %w", err)
 	}
 	return earlier, nil

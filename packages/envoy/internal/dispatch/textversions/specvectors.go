@@ -1,0 +1,467 @@
+package textversions
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// The keyword table's pass narrows each issue version that a later version of the same issue has
+// replaced, so its row stores its spec's vector once (migration 20261202072449). An issue row's
+// whole vector is its key and title at weight A and its spec version's text at weight C
+// (issue_search_vector), and the spec version's own vector is already stored in
+// artifact_versions.search, the row the issue row names by spec_artifact_id and spec_version
+// (av). Where the whole vector equals ts_filter(whole, '{a}') || setweight(av.search, 'C') byte for
+// byte, the pass stores ts_filter(whole, '{a}') || strip(av.search) in its place and marks the row
+// 'version' in search_text_versions_spec; store.TextVersions.SQL() gives the whole vector back. It
+// marks 'row' each replaced issue version it keeps whole. The fill writes every version whole and
+// marks none, so an issue's latest version is whole and unmarked, and the pass examines it once a
+// later version replaces it: a marked row is never examined again.
+//
+// The pass works in batches (filler.sweep), each one READ COMMITTED transaction of its own, of two
+// kinds: a first sweep's, which walks the issue rows by the primary key from a keyset cursor
+// (filler.sweepFrom), and one over the replaced rows of given issues (filler.sweepKeys).
+// SweepToEnd runs one whole first sweep, for tests and tools.
+const (
+	// sweepRows and sweepBytes bound one batch of the pass: at most 200 issue rows, and at most
+	// 2 MB of the vectors it reads, each row's stored search and its spec version's
+	// artifact_versions.search as pg_column_size gives them, which reads no TOAST value. The first
+	// row is in the batch whatever its bytes, so a row whose vectors pass the bound alone is a
+	// batch alone.
+	sweepRows  = 200
+	sweepBytes = 2 << 20
+	// sweepKeysRead bounds what a first sweep's batch reads of the primary key: 5,000 keys of
+	// issue rows, of which it takes those replaced and unmarked within the bounds above, so a
+	// sweep of a table whose rows are latest or marked reads its keys in few batches.
+	sweepKeysRead = 5000
+)
+
+// sweepBoundsQuery bounds a batch of the pass: a lock it waits 1 s for at most, the cursor row's
+// included, so a batch never queues long behind a fill batch or a reset of another process; a
+// pause between its statements of 10 s at most, as a fill batch's (batchBoundsQuery); and each
+// statement's time ($1, statementTimeout).
+const sweepBoundsQuery = `select set_config('lock_timeout', '1s', true),
+       set_config('idle_in_transaction_session_timeout', '10s', true),
+       set_config('statement_timeout', $1, true)`
+
+// sweepMessage is the line of each batch of the pass, at debug level.
+const sweepMessage = "dispatch: the keyword spec vector pass wrote a batch"
+
+// specVectorSourceSQL joins an issue row v of the keyword table to the version of its primary
+// document that it names (av, none where it names none) and makes the two parts its whole vector
+// recomposes from, once for each row (offset 0 keeps the planner from copying them into each
+// expression that reads them): w.head, the key and the title at weight A with their positions
+// (ts_filter(v.search, '{a}')), and w.spec, the spec version's vector at weight C. A whole vector
+// is head || C(spec), where the spec's positions follow the head's, and ts_filter keeps of a
+// lexeme of both only its positions at weight A, so the join of the two parts gives the whole
+// vector again exactly where av.search is the vector issue_search_vector made of the same
+// markdown. It is the source of the pass's decision (specVectorDecisionSQL) and of the narrowed
+// vector (specVectorNarrowedSQL), and of a restore that writes a narrowed row whole again
+// (specVectorWholeSQL): ts_filter of a narrowed row keeps its head too, since a stripped lexeme
+// has no position to keep.
+const specVectorSourceSQL = `
+	  left join public.artifact_versions av on av.artifact_id = v.spec_artifact_id and av.number = v.spec_version
+	  cross join lateral (select ts_filter(v.search, '{a}') as head, setweight(av.search, 'C') as spec offset 0) w`
+
+// specVectorWholeSQL is an issue row's whole vector made again from its parts (specVectorSourceSQL).
+const specVectorWholeSQL = `w.head || w.spec`
+
+// specVectorNarrowedSQL is what a row the pass marks 'version' stores in place of its whole
+// vector: the key and the title with their positions, and the spec's lexemes without positions
+// or weights, which the GIN index still holds.
+const specVectorNarrowedSQL = `w.head || strip(av.search)`
+
+// specVectorDecisionSQL decides an issue row v, which must be whole, joined as specVectorSourceSQL
+// joins it: 'version' where its vector equals its whole vector made again from its parts
+// (specVectorWholeSQL), byte for byte; 'row' where it does not, where the spec version's vector
+// holds no lexeme, where the parts pass the size guard, and where the row names no spec version or
+// one with no markdown; and null, for a later sweep, where the spec version has markdown and no
+// vector, which only a write of artifact_versions.search past its trigger leaves.
+//
+// It never raises. The join of the parts raises (SQLSTATE 54000) where their lexemes and
+// positions pass the 1,048,575 bytes PostgreSQL allows one tsvector (migration 0087), which a
+// spec version whose vector issue_search_vector halved reaches: its words and the issue's key and
+// title together pass that bound. pg_column_size of each part, as made in memory and so
+// uncompressed, bounds what the join holds of it (its lexemes, their positions and their
+// alignment, and four bytes of entry for each lexeme besides), so the guard, a sum under
+// 1,000,000 bytes, keeps the join under the bound; the case tests the guard before the
+// comparison, and PostgreSQL evaluates a case's arms in order. pg_column_size(av.search) as stored
+// would not do: PostgreSQL compresses a large vector, and a spec vector of 1,397,922 bytes is
+// stored in 719,581.
+const specVectorDecisionSQL = `case
+	         when av.markdown is null then 'row'
+	         when av.search is null then null
+	         when length(av.search) = 0 or pg_column_size(w.head) + pg_column_size(w.spec) >= 1000000 then 'row'
+	         when v.search = (` + specVectorWholeSQL + `) then 'version'
+	         else 'row'
+	       end`
+
+// sweepCandidatesSQL is what a batch reads of each issue row it may take: whether it is replaced
+// (a later row of the same issue) and unmarked, and the bytes of its vectors, its own stored
+// search and its spec version's (sweepBytes), as pg_column_size gives them of the stored values,
+// for a row that is both. Over the table k.
+const sweepCandidatesSQL = `
+	  cross join lateral (
+	    select exists (select from public.search_text_versions l
+	                    where l.kind = 'issue' and l.id = k.id and l.event_seq > k.event_seq)
+	       and not exists (select from public.search_text_versions_spec s
+	                        where s.id = k.id and s.event_seq = k.event_seq) as candidate
+	    offset 0) c
+	  cross join lateral (
+	    select case when c.candidate
+	             then pg_column_size(k.search)
+	                  + coalesce((select pg_column_size(a.search) from public.artifact_versions a
+	                               where a.artifact_id = k.spec_artifact_id and a.number = k.spec_version), 0)
+	           end as bytes
+	    offset 0) b`
+
+// sweepFromQuery reads a first sweep's keys: the issue rows after the key ($1, $2) in the
+// primary key's order, at most $3 of them, each with whether the batch may take it and its
+// vectors' bytes (sweepCandidatesSQL). The keys are read through the primary key, in its order;
+// the rows a batch takes are read again by their keys.
+const sweepFromQuery = `
+	select k.id, k.event_seq, c.candidate, coalesce(b.bytes, 0)
+	  from (select t.id, t.event_seq, t.search, t.spec_artifact_id, t.spec_version
+	          from public.search_text_versions t
+	         where t.kind = 'issue' and (t.kind, t.id, t.event_seq) > ('issue', $1::text, $2::integer)
+	         order by t.kind, t.id, t.event_seq
+	         limit $3) k` + sweepCandidatesSQL + `
+	 order by k.id, k.event_seq`
+
+// sweepKeysQuery reads the replaced and unmarked issue rows of the issues $1, by the primary key's
+// prefix (kind, id), in the key's order, at most $2 of them, each with its vectors' bytes.
+const sweepKeysQuery = `
+	select k.id, k.event_seq, coalesce(b.bytes, 0)
+	  from public.search_text_versions k` + sweepCandidatesSQL + `
+	 where k.kind = 'issue' and k.id = any($1::text[]) and c.candidate
+	 order by k.id, k.event_seq
+	 limit $2`
+
+// sweepNarrowQuery decides the issue rows ($1, $2: their ids and event_seqs) that have no mark yet
+// (specVectorDecisionSQL), and in the one statement narrows the rows it decides 'version'
+// (specVectorNarrowedSQL) and writes their marks, each with the bytes of the spec vector it was
+// compared with (pg_column_size of the stored value, which reads the TOAST pointer alone and which
+// a later sweep reads again). So no snapshot sees a narrowed row without its mark. It answers how
+// many rows it decided, how many it narrowed and marked, the bytes of their vectors before and
+// after, the keys of the rows it decided 'row', in the key's order, and how many it left for a
+// later sweep.
+const sweepNarrowQuery = `
+	with decided as materialized (
+	  select v.id, v.event_seq, x.spec_vector, pg_column_size(v.search) as whole_bytes,
+	         pg_column_size(av.search) as spec_bytes,
+	         case when x.spec_vector = 'version' then ` + specVectorNarrowedSQL + ` end as narrowed
+	    from unnest($1::text[], $2::integer[]) as r (id, event_seq)
+	    join public.search_text_versions v on v.kind = 'issue' and v.id = r.id and v.event_seq = r.event_seq` +
+	specVectorSourceSQL + `
+	    cross join lateral (select ` + specVectorDecisionSQL + ` as spec_vector offset 0) x
+	   where not exists (select from public.search_text_versions_spec s where s.id = v.id and s.event_seq = v.event_seq)
+	),
+	narrowed as (
+	  update public.search_text_versions v
+	     set search = d.narrowed
+	    from decided d
+	   where d.spec_vector = 'version' and v.kind = 'issue' and v.id = d.id and v.event_seq = d.event_seq
+	  returning pg_column_size(v.search) as bytes
+	),
+	marked as (
+	  insert into public.search_text_versions_spec (id, event_seq, spec_vector, spec_vector_bytes)
+	  select d.id, d.event_seq, 'version', d.spec_bytes from decided d where d.spec_vector = 'version'
+	  returning 1
+	)
+	select (select count(*) from decided), (select count(*) from narrowed), (select count(*) from marked),
+	       coalesce((select sum(d.whole_bytes) from decided d where d.spec_vector = 'version'), 0),
+	       coalesce((select sum(n.bytes) from narrowed n), 0),
+	       coalesce((select array_agg(d.id order by d.id, d.event_seq) from decided d where d.spec_vector = 'row'), '{}'),
+	       coalesce((select array_agg(d.event_seq order by d.id, d.event_seq) from decided d where d.spec_vector = 'row'), '{}'),
+	       (select count(*) from decided d where d.spec_vector is null)`
+
+// sweepKeepQuery marks 'row' the issue rows ($1, $2: their ids and event_seqs) the batch decided
+// to keep whole (sweepNarrowQuery).
+const sweepKeepQuery = `
+	insert into public.search_text_versions_spec (id, event_seq, spec_vector)
+	select r.id, r.event_seq, 'row' from unnest($1::text[], $2::integer[]) as r (id, event_seq)`
+
+// ErrSpecVectorsHeld is a batch of the pass that wrote nothing because a process of a build
+// before processes.KeywordSpecVectors is in the fleet (processes.EarlierKeywordSpecVectors): such
+// a build reads a narrowed row's stored vector as its whole one. SweepToEnd answers it, wrapped,
+// with what it did before.
+var ErrSpecVectorsHeld = errors.New("a process of a build that reads no narrowed keyword version is in the fleet")
+
+// SpecVectorSweep is what a sweep of the pass did, the counts its end line carries: the issue rows
+// it examined, of those the rows it narrowed, the rows it kept whole (marked 'row') and the rows
+// it left for a later sweep (their spec version has markdown and no vector), and the bytes of the
+// narrowed rows' vectors before and after (pg_column_size).
+type SpecVectorSweep struct {
+	Examined, Narrowed, KeptWhole, Left int
+	BytesBefore, BytesAfter             int64
+}
+
+// add counts a batch's work into s.
+func (s *SpecVectorSweep) add(r sweepResult) {
+	s.Examined += r.examined
+	s.Narrowed += r.narrowed
+	s.KeptWhole += r.keptWhole
+	s.Left += r.left
+	s.BytesBefore += r.bytesBefore
+	s.BytesAfter += r.bytesAfter
+}
+
+// SweepToEnd runs one whole first sweep of the pass, from the first issue row to the last, in its
+// batches, with no hold and no pause or rest, and answers what it did: for tests and tools, as
+// FillToHorizon is for the fill. Each batch takes the lock on the fill's cursor row and reads the
+// event log and the fleet as a serving process's pass does, so a sweep and a fill that run at once
+// take turns on the cursor row. A batch that finds a process of an earlier build in the fleet ends
+// the sweep with ErrSpecVectorsHeld, and one that finds the event log reset under the cursor ends
+// it with an error, both having written nothing; a fill batch then empties the table.
+func SweepToEnd(ctx context.Context, db *store.Store) (SpecVectorSweep, error) {
+	f := newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin)
+	var swept SpecVectorSweep
+	var after sweepKey
+	for {
+		result, err := f.sweepFrom(ctx, after)
+		switch {
+		case err != nil:
+			return swept, err
+		case result.held:
+			return swept, fmt.Errorf("keyword spec vector sweep: %w", ErrSpecVectorsHeld)
+		case result.reset:
+			return swept, errors.New("keyword spec vector sweep: the event log was reset under the keyword fill's cursor, and the next fill batch empties the table")
+		}
+		swept.add(result)
+		if result.done {
+			return swept, nil
+		}
+		after = result.next
+	}
+}
+
+// sweepKey is a key of the keyword table's primary key past its kind, 'issue': an issue's key and
+// the event_seq of one of its versions. The zero value stands before every issue row, since no
+// issue's key is empty.
+type sweepKey struct {
+	ID  string
+	Seq int32
+}
+
+// sweepResult is what one batch of the pass did.
+type sweepResult struct {
+	// keys is how many keys of the primary key a first sweep's batch read.
+	keys int
+	// examined is how many rows the batch decided or left, of which narrowed it narrowed and marked
+	// 'version', keptWhole it marked 'row' and left it left for a later sweep; bytesRead is what
+	// their vectors count against sweepBytes, and bytesBefore and bytesAfter the bytes of the
+	// narrowed rows' vectors before and after.
+	examined, narrowed, keptWhole, left int
+	bytesRead, bytesBefore, bytesAfter  int64
+	// next is the key a first sweep's next batch reads after, and done whether this one read the
+	// last issue row, so the sweep has no key left. full is a keys batch that left rows of its
+	// issues for another batch.
+	next       sweepKey
+	done, full bool
+	// held is a batch that wrote nothing because a process of an earlier build is in the fleet,
+	// and reset one that wrote nothing because the event log was reset under the fill's cursor.
+	held, reset bool
+	took        time.Duration
+}
+
+// sweepRow is a row a batch takes, and its vectors' bytes (sweepBytes).
+type sweepRow struct {
+	key   sweepKey
+	bytes int64
+}
+
+// sweepFrom writes one batch of a first sweep: it reads at most sweepKeysRead keys of issue rows
+// after the key after, in the primary key's order, and takes of them the replaced and unmarked
+// rows within the batch's bounds (sweepRows, sweepBytes). Its next is the last key it read, or,
+// where a bound cut it, the key before the first row it did not take; it is done where it read
+// fewer keys than sweepKeysRead and took every row it read.
+func (f *filler) sweepFrom(ctx context.Context, after sweepKey) (sweepResult, error) {
+	return f.sweep(ctx, func(ctx context.Context, tx pgx.Tx, result *sweepResult) ([]sweepRow, error) {
+		rows, err := tx.Query(ctx, sweepFromQuery, after.ID, after.Seq, sweepKeysRead)
+		if err != nil {
+			return nil, fmt.Errorf("keyword spec vector pass: read the issue rows after %s/%d: %w", after.ID, after.Seq, err)
+		}
+		defer rows.Close()
+		var taken []sweepRow
+		next, cut := after, false
+		for rows.Next() {
+			var row sweepRow
+			var candidate bool
+			if err := rows.Scan(&row.key.ID, &row.key.Seq, &candidate, &row.bytes); err != nil {
+				return nil, fmt.Errorf("keyword spec vector pass: read the issue rows after %s/%d: %w", after.ID, after.Seq, err)
+			}
+			result.keys++
+			if cut {
+				continue
+			}
+			if candidate {
+				if len(taken) == sweepRows || (len(taken) > 0 && result.bytesRead+row.bytes > sweepBytes) {
+					cut = true
+					continue
+				}
+				taken = append(taken, row)
+				result.bytesRead += row.bytes
+			}
+			next = row.key
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("keyword spec vector pass: read the issue rows after %s/%d: %w", after.ID, after.Seq, err)
+		}
+		result.next, result.done = next, !cut && result.keys < sweepKeysRead
+		return taken, nil
+	})
+}
+
+// sweepKeys writes one batch over the replaced and unmarked rows of the issues keys, by the
+// primary key's prefix (kind, id), within the batch's bounds (sweepRows, sweepBytes): the work of
+// the pass once a first sweep has ended, over the issues whose versions the fill wrote since. Its
+// full is whether it left such rows for another batch.
+func (f *filler) sweepKeys(ctx context.Context, keys []string) (sweepResult, error) {
+	return f.sweep(ctx, func(ctx context.Context, tx pgx.Tx, result *sweepResult) ([]sweepRow, error) {
+		rows, err := tx.Query(ctx, sweepKeysQuery, keys, sweepRows+1)
+		if err != nil {
+			return nil, fmt.Errorf("keyword spec vector pass: read the replaced rows of %d issues: %w", len(keys), err)
+		}
+		defer rows.Close()
+		var taken []sweepRow
+		for rows.Next() {
+			var row sweepRow
+			if err := rows.Scan(&row.key.ID, &row.key.Seq, &row.bytes); err != nil {
+				return nil, fmt.Errorf("keyword spec vector pass: read the replaced rows of %d issues: %w", len(keys), err)
+			}
+			if result.full {
+				continue
+			}
+			if len(taken) == sweepRows || (len(taken) > 0 && result.bytesRead+row.bytes > sweepBytes) {
+				result.full = true
+				continue
+			}
+			taken = append(taken, row)
+			result.bytesRead += row.bytes
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("keyword spec vector pass: read the replaced rows of %d issues: %w", len(keys), err)
+		}
+		return taken, nil
+	})
+}
+
+// sweep writes one batch of the pass in one READ COMMITTED transaction, bounded by
+// sweepBoundsQuery: it locks the fill's cursor row as a fill batch does (lockCursor), so it runs
+// after any fill batch or reset of the log another process has under way and before the next;
+// under a hold, checks that the hold is still this holder's and writes nothing otherwise
+// (duty.ErrHoldLost); checks the log against the cursor (events.EventLogWasReset) and writes
+// nothing for a log that was reset, whose rows the next fill batch empties; reads the fleet and
+// writes nothing while a process of an earlier build is in it (processes.EarlierKeywordSpecVectors,
+// result.held); takes its rows (pick); bounds its statements by their vectors' bytes
+// (statementTimeout); narrows the rows whose comparison holds and marks them 'version' in one
+// statement (sweepNarrowQuery), and marks 'row' the rows it keeps whole in a second
+// (sweepKeepQuery); and commits.
+func (f *filler) sweep(ctx context.Context, pick func(context.Context, pgx.Tx, *sweepResult) ([]sweepRow, error)) (sweepResult, error) {
+	started := f.clock.Now()
+	ctx = store.WithTransactionTracking(ctx)
+	tx, err := f.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return sweepResult{}, fmt.Errorf("keyword spec vector pass: begin a batch: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, sweepBoundsQuery, statementTimeout(0)); err != nil {
+		return sweepResult{}, fmt.Errorf("keyword spec vector pass: bound the batch: %w", err)
+	}
+	cursor, cursorAt, _, _, err := f.lockCursor(ctx, tx)
+	if err != nil {
+		return sweepResult{}, err
+	}
+	if f.holder != uuid.Nil {
+		var holds bool
+		if err := tx.QueryRow(ctx, holdCheckQuery, fillHoldName, f.holder).Scan(&holds); err != nil {
+			return sweepResult{}, fmt.Errorf("keyword spec vector pass: check the hold %q: %w", fillHoldName, err)
+		}
+		if !holds {
+			return sweepResult{}, fmt.Errorf("keyword spec vector pass: write a batch under the hold %q: %w", fillHoldName, duty.ErrHoldLost)
+		}
+	}
+	newest, atCursor, err := events.EventCursorCheck(ctx, tx, cursor)
+	if err != nil {
+		return sweepResult{}, fmt.Errorf("keyword spec vector pass: check the event log against the cursor: %w", err)
+	}
+	var at time.Time
+	if cursorAt != nil {
+		at = *cursorAt
+	}
+	if events.EventLogWasReset(cursor, at, newest, atCursor) {
+		return sweepResult{reset: true}, nil
+	}
+	earlier, err := processes.EarlierKeywordSpecVectors(ctx, tx)
+	if err != nil {
+		return sweepResult{}, fmt.Errorf("keyword spec vector pass: %w", err)
+	}
+	if earlier {
+		return sweepResult{held: true}, nil
+	}
+	var result sweepResult
+	taken, err := pick(ctx, tx, &result)
+	if err != nil {
+		return sweepResult{}, err
+	}
+	if len(taken) > 0 {
+		if err := f.narrow(ctx, tx, taken, &result); err != nil {
+			return sweepResult{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return sweepResult{}, fmt.Errorf("keyword spec vector pass: commit the batch: %w", err)
+	}
+	result.took = f.clock.Now().Sub(started)
+	f.logger.Debug(sweepMessage,
+		"keys", result.keys, "examined", result.examined, "narrowed", result.narrowed, "kept_whole", result.keptWhole,
+		"left", result.left, "bytes_read", result.bytesRead, "bytes_before", result.bytesBefore,
+		"bytes_after", result.bytesAfter, "next_id", result.next.ID, "next_seq", result.next.Seq,
+		"done", result.done, "full", result.full, "batch_ms", result.took.Milliseconds())
+	return result, nil
+}
+
+// narrow decides the rows taken in tx, narrows and marks 'version' those whose comparison holds
+// (sweepNarrowQuery), marks 'row' those it keeps whole (sweepKeepQuery), and counts them into
+// result.
+func (f *filler) narrow(ctx context.Context, tx pgx.Tx, taken []sweepRow, result *sweepResult) error {
+	if _, err := tx.Exec(ctx, batchStatementQuery, statementTimeout(result.bytesRead)); err != nil {
+		return fmt.Errorf("keyword spec vector pass: bound the batch's statements: %w", err)
+	}
+	ids, seqs := make([]string, len(taken)), make([]int32, len(taken))
+	for index, row := range taken {
+		ids[index], seqs[index] = row.key.ID, row.key.Seq
+	}
+	var marked int
+	var keptIDs []string
+	var keptSeqs []int32
+	if err := tx.QueryRow(ctx, sweepNarrowQuery, ids, seqs).Scan(&result.examined, &result.narrowed, &marked,
+		&result.bytesBefore, &result.bytesAfter, &keptIDs, &keptSeqs, &result.left); err != nil {
+		return fmt.Errorf("keyword spec vector pass: narrow %d issue rows from %s/%d: %w", len(taken), ids[0], seqs[0], err)
+	}
+	if marked != result.narrowed {
+		return fmt.Errorf("keyword spec vector pass: narrowed %d issue rows and marked %d", result.narrowed, marked)
+	}
+	if len(keptIDs) == 0 {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, sweepKeepQuery, keptIDs, keptSeqs)
+	if err != nil {
+		return fmt.Errorf("keyword spec vector pass: mark %d issue rows kept whole: %w", len(keptIDs), err)
+	}
+	if tag.RowsAffected() != int64(len(keptIDs)) {
+		return fmt.Errorf("keyword spec vector pass: mark %d issue rows kept whole: the insert wrote %d", len(keptIDs), tag.RowsAffected())
+	}
+	result.keptWhole = len(keptIDs)
+	return nil
+}
