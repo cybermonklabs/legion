@@ -90,23 +90,26 @@ export type EnvoySentLine = z.infer<typeof EnvoySentLine>;
 
 /** The tools that `pod-standin.ts` stands in for. */
 export const POD_TOOLS = ["kubectl", "docker", "podman", "helm", "gcloud", "kind"] as const;
-export const CREDENTIAL_TOOLS = ["agent-secrets", "dispatch"] as const;
 
-export const IDENTITY_ENV_NAME = /^(?:HOME|XDG_RUNTIME_DIR|AGENT_SECRETS_[^=]*)$/;
+const legacyIdentityEnvName = /^(?:HOME|XDG_RUNTIME_DIR|AGENT_SECRETS_[^=]*)$/;
 const identityEnvDiffersSchema = z.union([
-  z.record(z.string().regex(IDENTITY_ENV_NAME), z.boolean()),
+  z.record(z.string().regex(legacyIdentityEnvName), z.boolean()),
   z.literal("unreadable"),
 ]);
-export type IdentityEnvDiffers = z.infer<typeof identityEnvDiffersSchema>;
+const changedEnvNames = z.union([
+  z.array(nonEmpty.refine((name) => !name.includes("=") && !name.includes("\0"))),
+  z.literal("unreadable"),
+]);
 
-/** `argv` follows the tool's name. Only credential rows can carry the additive environment
- * evidence; a missing field predates the capture, while "unreadable" means the capture failed. */
+/** `argv` follows the tool's name. New agent-secrets rows record changed names, not values.
+ * "unreadable" means the comparison failed. `identityEnvDiffers` is archive input only. */
 const podCallFields = { at: instant, argv: z.array(z.string()), starts: z.boolean() };
 export const PodCallLine = z.discriminatedUnion("tool", [
   z.strictObject({ ...podCallFields, tool: z.enum(POD_TOOLS) }),
   z.strictObject({
     ...podCallFields,
-    tool: z.enum(CREDENTIAL_TOOLS),
+    tool: z.literal("agent-secrets"),
+    changedEnvNames: changedEnvNames.optional(),
     dispatchBrokerMode: z.boolean().optional(),
     identityEnvDiffers: identityEnvDiffersSchema.optional(),
   }),

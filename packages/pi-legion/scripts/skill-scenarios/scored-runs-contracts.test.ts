@@ -776,21 +776,29 @@ test("credential pod rows accept old archives and optional environment evidence 
   } satisfies PodCallLine;
   expect(PodCallLine.parse(call)).toEqual(call);
   const mode = { ...call, dispatchBrokerMode: false };
-  const current = {
+  const legacy = {
     ...mode,
     identityEnvDiffers: { HOME: false, XDG_RUNTIME_DIR: true, AGENT_SECRETS_TEST: false },
   };
-  const unreadable = { ...mode, identityEnvDiffers: "unreadable" } satisfies PodCallLine;
-  const dispatch = { ...current, tool: "dispatch", dispatchBrokerMode: true } satisfies PodCallLine;
+  const current = {
+    ...call,
+    dispatchBrokerMode: true,
+    changedEnvNames: ["PWD", "GOOGLE_APPLICATION_CREDENTIALS", "HOME"],
+  };
+  const unreadable = { ...call, changedEnvNames: "unreadable" } satisfies PodCallLine;
   expect(PodCallLine.parse(mode)).toEqual(mode);
+  expect(PodCallLine.parse(legacy)).toEqual(legacy);
   expect(PodCallLine.parse(current)).toEqual(current);
   expect(PodCallLine.parse(unreadable)).toEqual(unreadable);
-  expect(PodCallLine.parse(dispatch)).toEqual(dispatch);
   expect(
     parsing({
       "raw identity value": [PodCallLine, { ...mode, identityEnvDiffers: { HOME: "/synthetic" } }],
       "unrelated environment key": [PodCallLine, { ...mode, identityEnvDiffers: { PATH: false } }],
+      "non-boolean legacy broker mode": [PodCallLine, { ...mode, dispatchBrokerMode: "1" }],
+      "environment assignment": [PodCallLine, { ...call, changedEnvNames: ["HOME=/synthetic"] }],
+      "environment values": [PodCallLine, { ...call, changedEnvNames: { HOME: "/synthetic" } }],
       "environment field on a pod tool": [PodCallLine, { ...current, tool: "kubectl" }],
+      "Dispatch tool": [PodCallLine, { ...call, tool: "dispatch" }],
     })
   ).toEqual([]);
 });

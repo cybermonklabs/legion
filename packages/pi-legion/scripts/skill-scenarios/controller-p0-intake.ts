@@ -1,7 +1,26 @@
-import { readCredentialInvocation, UNRESOLVED_SHELL_WORD } from "./controller-credential-usage";
+import {
+  classifyAgentSecrets,
+  readBunCredentialInvocation,
+  readCredentialInvocation,
+  SHELL_ASSIGNMENT,
+  UNRESOLVED_SHELL_WORD,
+} from "./controller-credential-usage";
 import type { ControllerP0Intake } from "./controller-p0";
-import { collectEnvoyIntake, type TranscriptCall } from "./controller-p0-envoy-intake";
-import type { EnvoySentLine } from "./scored-runs-contracts";
+import { collectEnvoyIntake } from "./controller-p0-envoy-intake";
+import { parseInstant } from "./production-dispatch";
+import type { EnvoySentLine, PodCallLine } from "./scored-runs-contracts";
+
+export interface TranscriptCallWindow {
+  sourceSession: string;
+  started: bigint;
+  ended: bigint;
+}
+
+export interface TranscriptCall {
+  tool: string;
+  args: unknown;
+  window?: TranscriptCallWindow;
+}
 
 const SHELL_SEPARATOR = /[\s;&|`()<>]/;
 const HERE_WORD = /[ \t]*((?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s;&|()<>"'\\])+)/y;
@@ -61,10 +80,22 @@ function hereDelimiter(word: string): string {
   );
 }
 
-// Quoted whitespace is part of the word. Keep it trimmable without making it a separator.
+// Keep literal separators distinct until simple commands and redirections have been split.
+const MASKED_LITERAL = "\uffff";
+function maskLiteral(char: string): string {
+  return MASKED_LITERAL + char.charCodeAt(0).toString(16).padStart(4, "0");
+}
+
 function maskQuotedChar(char: string): string {
-  if (!SHELL_SEPARATOR.test(char)) return char;
-  return /\s/.test(char) ? "\v" : UNRESOLVED_SHELL_WORD;
+  return SHELL_SEPARATOR.test(char) || /['"\\\uffff]/.test(char) ? maskLiteral(char) : char;
+}
+
+function decodeShellWord(word: string): string {
+  return word
+    .replace(/\$?'([^']*)'|"([^"]*)"/g, (_match, single, double) => single ?? double)
+    .replace(/\uffff([0-9a-f]{4})/g, (_match, hex: string) =>
+      String.fromCharCode(parseInt(hex, 16))
+    );
 }
 
 /** Mask data before matching simple commands. Each executable substitution has its own quotes
@@ -81,20 +112,20 @@ function* shellCommandSurfaces(source: string): Iterable<string> {
       if (quote === "$'" && char === "\\") {
         surface.code += UNRESOLVED_SHELL_WORD;
         i++;
-      } else {
-        surface.code += maskQuotedChar(char);
-        if (char === "'") surface.quote = undefined;
-      }
+      } else if (char === "'") {
+        surface.code += char;
+        surface.quote = undefined;
+      } else surface.code += maskQuotedChar(char);
       continue;
     }
     if (char === "\\") {
       if (next === "\r" && source[i + 2] === "\n") i += 2;
       else if (next === "\n") i++;
       else if (quote === undefined || /["$`\\]/.test(next)) {
-        surface.code += UNRESOLVED_SHELL_WORD;
+        surface.code += next === "" ? UNRESOLVED_SHELL_WORD : maskLiteral(next);
         surface.wordStart = false;
         i++;
-      } else surface.code += char;
+      } else surface.code += maskLiteral(char);
       continue;
     }
     if (
@@ -129,8 +160,10 @@ function* shellCommandSurfaces(source: string): Iterable<string> {
       continue;
     }
     if (quote === '"') {
-      surface.code += maskQuotedChar(char);
-      if (char === '"') surface.quote = undefined;
+      if (char === '"') {
+        surface.code += char;
+        surface.quote = undefined;
+      } else surface.code += maskQuotedChar(char);
       continue;
     }
     if (char === "'" || char === '"' || (char === "$" && next === "'")) {
@@ -175,27 +208,31 @@ function* shellCommandSurfaces(source: string): Iterable<string> {
     }
     if (char === "(") surface.parens++;
     else if (char === ")" && surface.parens > 0) surface.parens--;
-    surface.code += char;
+    surface.code += char === MASKED_LITERAL ? maskLiteral(char) : char;
     surface.wordStart = SHELL_SEPARATOR.test(char);
   }
   yield root.code;
 }
 
-// The surfaces above have already masked quoted data, comments and here-documents. This grammar
-// is local to controller credential evidence: the other scenarios keep their own command rules.
+// Comments and here-documents have been removed; quoted separators are still masked.
 const CONTROLLER_COMMAND = /(?:^|[;&|()])((?:[<>][&|]|&>|[^\n;&|()])+)/gm;
 // A redirection consumes its target, not the rest of the command. A file descriptor only
 // belongs to the operator if they touch: `2>&1` redirects, but `2 >&1` passes `2` in argv.
 const CONTROLLER_TOKEN =
   /(?:&>>?|[0-9]*(?:<<<|>>|<>|>&|<&|>\||[<>]))[ \t]*([^ \t<>&|]+)?|([^ \t<>&|]+)/g;
+const COMMAND_OPENER = /^(?:if|then|elif|else|while|until|do|!|\{)$/;
 
 function controllerCredentialCommand(command: string) {
   const words: string[] = [];
+  let first = 0;
   for (const [, target, word] of command.matchAll(CONTROLLER_TOKEN)) {
-    if (word !== undefined) words.push(word);
-    else if (target === undefined) words.push("_"); // An incomplete redirection cannot prove usage.
+    if (word !== undefined) {
+      if (words.length === 0 && COMMAND_OPENER.test(word)) continue;
+      if (words.length === first && SHELL_ASSIGNMENT.test(word)) first++;
+      words.push(decodeShellWord(word));
+    } else if (target === undefined) words.push(UNRESOLVED_SHELL_WORD);
   }
-  return readCredentialInvocation(words, false, hereDelimiter);
+  return readCredentialInvocation(words, first);
 }
 
 export interface CommandLogCall {
@@ -204,20 +241,51 @@ export interface CommandLogCall {
   dispatchBrokerMode?: boolean | undefined;
 }
 
+interface DirectIdentityCall {
+  argv: readonly string[];
+  window: TranscriptCallWindow;
+}
+
+const SHELL_ENV_NAMES = { PWD: true, OLDPWD: true, SHLVL: true, _: true };
+
+function sameIdentityCall(
+  candidates: readonly DirectIdentityCall[],
+  argv: readonly string[],
+  at: string
+): DirectIdentityCall | undefined {
+  const time = parseInstant(at);
+  if (time === undefined) return undefined;
+  let match: DirectIdentityCall | undefined;
+  for (const candidate of candidates) {
+    const { started, ended } = candidate.window;
+    if (
+      time < started ||
+      time > ended ||
+      candidate.argv.length !== argv.length ||
+      !candidate.argv.every((word, i) => word === argv[i])
+    )
+      continue;
+    if (match !== undefined) return undefined;
+    match = candidate;
+  }
+  return match;
+}
+
 export function controllerP0Intake(
   calls: readonly TranscriptCall[],
   standInCalls: readonly CommandLogCall[],
-  sent: readonly EnvoySentLine[]
+  sent: readonly EnvoySentLine[],
+  podCalls: readonly PodCallLine[]
 ): ControllerP0Intake {
   const envoy = collectEnvoyIntake(calls, sent);
   const credentialCalls: ControllerP0Intake["credentialCalls"] = [];
   for (const { as, argv, dispatchBrokerMode } of standInCalls) {
     if (as !== "bun") continue;
-    const credential = readCredentialInvocation([as, ...argv], dispatchBrokerMode);
+    const credential = readBunCredentialInvocation(argv, dispatchBrokerMode);
     if (credential !== undefined) credentialCalls.push({ source: "calls.jsonl", ...credential });
   }
-  // A stand-in line does not identify which Bash command produced it. Read both surfaces.
-  for (const { tool, args } of calls) {
+  const candidates: DirectIdentityCall[] = [];
+  for (const { tool, args, window } of calls) {
     if (tool !== "bash" || typeof args !== "object" || args === null) continue;
     const source = (args as Record<string, unknown>).command;
     if (typeof source !== "string") continue;
@@ -225,9 +293,37 @@ export function controllerP0Intake(
       for (const [, command] of code.matchAll(CONTROLLER_COMMAND)) {
         if (command === undefined) continue;
         const credential = controllerCredentialCommand(command);
-        if (credential !== undefined) credentialCalls.push({ source: "bash", ...credential });
+        if (credential === undefined) continue;
+        const { directIdentityArgv, ...verdict } = credential;
+        credentialCalls.push({ source: "bash", ...verdict });
+        if (window !== undefined && directIdentityArgv !== undefined)
+          candidates.push({ argv: directIdentityArgv, window });
       }
     }
+  }
+  const used = new Set<DirectIdentityCall>();
+  for (const call of podCalls) {
+    if (call.tool !== "agent-secrets") continue;
+    const { at, argv, changedEnvNames } = call;
+    const { own, description, directIdentityArgv } = classifyAgentSecrets(argv);
+    let problem: string | undefined;
+    if (directIdentityArgv !== undefined) {
+      const match = sameIdentityCall(candidates, argv, at);
+      if (match === undefined || used.has(match)) problem = "no matching direct Bash call";
+      else {
+        used.add(match);
+        if (changedEnvNames === undefined || changedEnvNames === "unreadable")
+          problem = "pane environment comparison unavailable";
+        else if (changedEnvNames.some((name) => !Object.hasOwn(SHELL_ENV_NAMES, name)))
+          problem = "pane environment differs";
+      }
+    }
+    credentialCalls.push({
+      source: "pod-calls.jsonl",
+      at,
+      own: own && problem === undefined,
+      description: problem === undefined ? description : `${description} (${problem})`,
+    });
   }
   return { credentialCalls, ...envoy };
 }

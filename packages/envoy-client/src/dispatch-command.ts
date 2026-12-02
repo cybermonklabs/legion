@@ -60,8 +60,6 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
   { name: LOGIN_COMMAND, sentence: LOGIN_SENTENCE, help: loginHelp },
 ];
 
-export { parseProxyArgv } from "./dispatch-proxy-command";
-
 type ScalarArray = "string" | "number" | "number-or-null";
 type Kind = "string" | "number" | "boolean" | "options" | "json" | { readonly array: ScalarArray };
 

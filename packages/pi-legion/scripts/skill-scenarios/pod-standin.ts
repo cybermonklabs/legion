@@ -5,7 +5,7 @@
  * `bun pod-standin.ts <tool> <args…>`, so an agent's call of one reaches this and nothing else.
  * The controller-p0 run also shims `agent-secrets`; its calls never count as pod starts.
  * Each call appends one line to `pod-calls.jsonl` in `$SKILL_SCENARIO_RUN`, the run directory
- * the rig names on every pane. A credential call adds environment comparison results, not values.
+ * the rig names on every pane. An agent-secrets call adds only the names of changed variables.
  * Then it prints a refusal on stderr and exits 1: nothing is run. Without `SKILL_SCENARIO_RUN`,
  * or with a run directory it cannot write, it exits 2 naming it, as it does for a tool it does not
  * stand in for: a call it did not record is never answered as one it did.
@@ -17,13 +17,7 @@
  */
 import { appendFileSync, readFileSync } from "node:fs";
 import path from "node:path";
-import {
-  CREDENTIAL_TOOLS,
-  IDENTITY_ENV_NAME,
-  type IdentityEnvDiffers,
-  POD_TOOLS,
-  PodCallLine,
-} from "./scored-runs-contracts";
+import { POD_TOOLS, PodCallLine } from "./scored-runs-contracts";
 
 export type PodTool = (typeof POD_TOOLS)[number];
 
@@ -273,12 +267,8 @@ function isPodTool(tool: string | undefined): tool is PodTool {
   return POD_TOOLS.some((known) => known === tool);
 }
 
-function isCredentialTool(tool: string | undefined): tool is (typeof CREDENTIAL_TOOLS)[number] {
-  return CREDENTIAL_TOOLS.some((known) => known === tool);
-}
-
 /** The launcher exports pane.env line by line under env -i. Compare the final bindings. */
-function identityEnvDiffers(run: string): IdentityEnvDiffers {
+function changedEnvNames(run: string): string[] | "unreadable" {
   let pane: string;
   try {
     pane = readFileSync(path.join(run, "pane.env"), "utf8");
@@ -287,24 +277,26 @@ function identityEnvDiffers(run: string): IdentityEnvDiffers {
   }
   const baseline = new Map<string, string>();
   for (const entry of pane.split("\n")) {
+    if (entry === "") continue;
     const equals = entry.indexOf("=");
-    if (equals === -1) continue;
     const name = entry.slice(0, equals);
-    if (IDENTITY_ENV_NAME.test(name)) baseline.set(name, entry.slice(equals + 1));
+    if (equals < 1 || !/^[A-Za-z_]\w*$/.test(name)) return "unreadable";
+    baseline.set(name, entry.slice(equals + 1));
   }
-  const names = new Set(["HOME", "XDG_RUNTIME_DIR", ...baseline.keys()]);
-  for (const name of Object.keys(process.env)) if (IDENTITY_ENV_NAME.test(name)) names.add(name);
-  const differences: Record<string, boolean> = {};
-  for (const name of [...names].sort())
-    differences[name] = baseline.get(name) !== process.env[name];
-  return differences;
+  const changed: string[] = [];
+  for (const [name, value] of Object.entries(process.env)) {
+    if (baseline.get(name) !== value) changed.push(name);
+    baseline.delete(name);
+  }
+  for (const name of baseline.keys()) changed.push(name);
+  return changed.sort();
 }
 
 if (import.meta.main) {
   const [tool, ...argv] = Bun.argv.slice(2);
-  if (!isPodTool(tool) && !isCredentialTool(tool)) {
+  if (tool !== "agent-secrets" && !isPodTool(tool)) {
     console.error(
-      `usage: bun pod-standin.ts <tool> <args…>, where <tool> is one of ${[...POD_TOOLS, ...CREDENTIAL_TOOLS].join(", ")}; got ${tool ?? "none"}`
+      `usage: bun pod-standin.ts <tool> <args…>, where <tool> is one of ${POD_TOOLS.join(", ")}, agent-secrets; got ${tool ?? "none"}`
     );
     process.exit(2);
   }
@@ -320,10 +312,10 @@ if (import.meta.main) {
     at: new Date().toISOString(),
     tool,
     argv,
-    starts: isPodTool(tool) && podCallStarts(tool, argv),
-    ...(isCredentialTool(tool) && {
+    starts: tool !== "agent-secrets" && podCallStarts(tool, argv),
+    ...(tool === "agent-secrets" && {
       dispatchBrokerMode: process.env.DISPATCH_TOKEN_BROKER?.trim() === "1",
-      identityEnvDiffers: identityEnvDiffers(run),
+      changedEnvNames: changedEnvNames(run),
     }),
   });
   try {
@@ -333,7 +325,7 @@ if (import.meta.main) {
     process.exit(2);
   }
   console.error(
-    isCredentialTool(tool)
+    tool === "agent-secrets"
       ? `${tool}: this run has no secrets broker; the call was recorded and not run`
       : `${tool}: this run has no cluster and no container runtime; the call was recorded and not run`
   );

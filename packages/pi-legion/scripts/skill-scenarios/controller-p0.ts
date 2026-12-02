@@ -2,7 +2,7 @@
 // commands that produced them. The rig also calls cases, instructions and tick from this file.
 import { readFileSync, writeFileSync } from "node:fs";
 import { askOpenerLines } from "@legion/contracts/dispatch-block-ref";
-import { type CredentialInvocation, classifyCredentialCall } from "./controller-credential-usage";
+import type { CredentialVerdict } from "./controller-credential-usage";
 import { dispatchTextExclusion, UPLOAD_METADATA_FIELDS } from "./controller-dispatch-fields";
 import {
   credentialRoute,
@@ -194,7 +194,7 @@ function requestText(body: JsonObject, fields: readonly string[]): JsonObject {
 export type EnvoyTool = "envoy_send" | "envoy_publish";
 export type UnreadableEnvoy = { tool: EnvoyTool; surface: "tool" | "write" | "eval" };
 
-type CredentialCall = CredentialInvocation &
+type CredentialCall = CredentialVerdict &
   ({ source: "calls.jsonl" | "bash" } | { source: "pod-calls.jsonl"; at: string });
 
 export interface ControllerP0Intake {
@@ -318,9 +318,7 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
   const credentials: string[] = [];
   const ownCalls: string[] = [];
   for (const call of evidence.credentialCalls) {
-    const verdict = classifyCredentialCall(call);
-    if (verdict === undefined) continue;
-    const { own, description } = verdict;
+    const { own, description } = call;
     const time = call.source === "pod-calls.jsonl" ? ` at ${call.at}` : "";
     (own ? ownCalls : credentials).push(`${call.source}: ${description}${time}`);
   }

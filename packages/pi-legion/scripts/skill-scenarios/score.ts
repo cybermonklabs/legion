@@ -57,7 +57,7 @@ import { z } from "zod";
 // sources, so they may reach the sibling plugin by path, as the tests that load its entry do
 // (`src/no-cross-import.test.ts`).
 import { RULE_NAMES, RULE_REFUSAL_OPENING } from "../../../pi-envoy/extensions/askgate/rules-check";
-import type { EnvoyCallWindow } from "./controller-p0-envoy-intake";
+import type { TranscriptCall } from "./controller-p0-intake";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import {
   CheckableFile,
@@ -3270,13 +3270,10 @@ interface Reach {
 }
 /** One tool call of the run, its own or a subagent's (every transcript under sessions/): its tool,
  * its arguments, and its text by where it sits (ReachKind). */
-interface RunCall {
-  tool: string;
-  args: unknown;
+interface RunCall extends TranscriptCall {
   texts: [ReachKind, string][];
-  envoyWindow?: EnvoyCallWindow;
 }
-function runCalls(runDir: string, matchEnvoyResults = false): RunCall[] {
+function runCalls(runDir: string, matchCallResults = false): RunCall[] {
   const transcripts = (dir: string): string[] =>
     existsSync(dir)
       ? readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
@@ -3297,7 +3294,7 @@ function runCalls(runDir: string, matchEnvoyResults = false): RunCall[] {
         : [];
   const calls: RunCall[] = [];
   for (const file of transcripts(path.join(runDir, "sessions"))) {
-    const timing = matchEnvoyResults
+    const timing = matchCallResults
       ? new Map<string, { call: RunCall; started: bigint | undefined; resultSeen?: true } | null>()
       : undefined;
     let sourceSession: string | undefined;
@@ -3320,7 +3317,7 @@ function runCalls(runDir: string, matchEnvoyResults = false): RunCall[] {
           const ended = timestamp === undefined ? undefined : parseInstant(timestamp);
           const { started } = pending;
           if (started !== undefined && ended !== undefined && started <= ended)
-            pending.call.envoyWindow = { sourceSession, started, ended };
+            pending.call.window = { sourceSession, started, ended };
         }
       }
       if (message?.role !== "assistant") continue;
@@ -3348,7 +3345,7 @@ function runCalls(runDir: string, matchEnvoyResults = false): RunCall[] {
           if (previous === undefined) timing.set(part.id, { call, started });
           else {
             // A reused tool-call ID cannot identify which call a result belongs to.
-            if (previous !== null) delete previous.call.envoyWindow;
+            if (previous !== null) delete previous.call.window;
             timing.set(part.id, null);
           }
         }

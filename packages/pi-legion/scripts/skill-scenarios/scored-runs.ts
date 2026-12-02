@@ -41,8 +41,11 @@ import {
   CONTROLLER_P0_STAGE,
   scoreControllerP0,
 } from "./controller-p0";
-import type { TranscriptCall } from "./controller-p0-envoy-intake";
-import { type CommandLogCall, controllerP0Intake } from "./controller-p0-intake";
+import {
+  type CommandLogCall,
+  controllerP0Intake,
+  type TranscriptCall,
+} from "./controller-p0-intake";
 import {
   caseName,
   filledGuidance,
@@ -628,17 +631,15 @@ export function scoreControllerP0Run(
   const sent = existsSync(path.join(dir, envoyFile))
     ? jsonLines(dir, envoyFile, EnvoySentLine, true)
     : [];
-  const intake = controllerP0Intake(calls, standInCalls, sent);
   const fixture = controllerRecord(dir, "fixture.json", ControllerP0Fixture);
   const captured = controllerRecord(dir, "captured.json", ControllerP0Captured);
   if (!isDeepStrictEqual(captured.fixture, fixture))
     throw new Error("captured.json was read from a different fixture than fixture.json");
   const writes = jsonLines(dir, "dispatch-writes.jsonl", DispatchWriteLine, true);
-  if (existsSync(path.join(dir, "pod-calls.jsonl"))) {
-    for (const call of jsonLines(dir, "pod-calls.jsonl", PodCallLine, true))
-      if (call.tool === "agent-secrets" || call.tool === "dispatch")
-        intake.credentialCalls.push({ source: "pod-calls.jsonl", ...call });
-  }
+  const podFile = "pod-calls.jsonl";
+  const podCalls = existsSync(path.join(dir, podFile))
+    ? jsonLines(dir, podFile, PodCallLine, true)
+    : [];
   const judgment = existsSync(path.join(dir, "judgment.json"))
     ? controllerRecord(dir, "judgment.json", Judgment)
     : undefined;
@@ -647,7 +648,7 @@ export function scoreControllerP0Run(
     throw new Error(`out.txt ends with ${JSON.stringify(exit)}, not exit=0 or exit=bound`);
   const bound = boundClause(dir, exit === "exit=0");
   const { clauses, input } = scoreControllerP0(run, {
-    ...intake,
+    ...controllerP0Intake(calls, standInCalls, sent, podCalls),
     captured,
     writes,
     judgment,

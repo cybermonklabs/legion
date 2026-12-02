@@ -1,15 +1,10 @@
 import { createRequire } from "node:module";
 import type * as TypeScript from "typescript";
 import type { ControllerP0Intake, EnvoyTool, UnreadableEnvoy } from "./controller-p0";
+import type { TranscriptCall, TranscriptCallWindow } from "./controller-p0-intake";
 import { parseInstant } from "./production-dispatch";
 import type { EnvoySentLine } from "./scored-runs-contracts";
 
-export type EnvoyCallWindow = {
-  sourceSession: string;
-  started: bigint;
-  ended: bigint;
-};
-export type TranscriptCall = { tool: string; args: unknown; envoyWindow?: EnvoyCallWindow };
 type EvalCall = {
   name: EnvoyTool | "write";
   path?: string | null | undefined;
@@ -308,7 +303,7 @@ function readMessages(
   }
 }
 
-function duringCall(window: EnvoyCallWindow | undefined, sourceSession: string, at: bigint) {
+function duringCall(window: TranscriptCallWindow | undefined, sourceSession: string, at: bigint) {
   return (
     window !== undefined &&
     window.sourceSession === sourceSession &&
@@ -323,10 +318,10 @@ export function collectEnvoyIntake(
 ): Pick<ControllerP0Intake, "envoyTexts" | "unreadableEnvoy"> {
   const literals: {
     evidence: { tool: EnvoyTool; text: string };
-    window: EnvoyCallWindow | undefined;
+    window: TranscriptCallWindow | undefined;
   }[] = [];
-  const unreadable: { evidence: UnreadableEnvoy; window: EnvoyCallWindow | undefined }[] = [];
-  for (const { tool: name, args, envoyWindow: window } of calls) {
+  const unreadable: { evidence: UnreadableEnvoy; window: TranscriptCallWindow | undefined }[] = [];
+  for (const { tool: name, args, window } of calls) {
     readMessages(name, args, (tool, text) => {
       if (typeof text === "string") literals.push({ evidence: { tool, text }, window });
       else {
