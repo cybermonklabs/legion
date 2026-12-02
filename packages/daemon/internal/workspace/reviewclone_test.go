@@ -38,28 +38,3 @@ func TestRemovingAReviewCloneRefusesASymlinkedLayout(t *testing.T) {
 		t.Fatalf("the directory the link names lost kept.txt (%q, %v)", body, err)
 	}
 }
-
-func TestIssueWorkspaceIsTheWorkspaceOfAReviewClonesIssue(t *testing.T) {
-	t.Parallel()
-	repo := ghrepo.MustParse("acme/widgets")
-	located, err := Location("/legion", repo, "ACME-3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	review, err := ReviewLocation("/legion", repo, "ACME-3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for dir, want := range map[string]string{
-		review:                                located.Dir,
-		located.Dir:                           located.Dir,
-		"":                                    "",
-		"/legion/reviews/acme/widgets":        "/legion/reviews/acme/widgets",
-		"/elsewhere/reviews/acme/w/acme-3":    "/elsewhere/workspaces/acme/w/acme-3",
-		"/legion/reviews/acme/widgets/ACME-3": "/legion/reviews/acme/widgets/ACME-3",
-	} {
-		if got := IssueWorkspace(dir); got != want {
-			t.Errorf("IssueWorkspace(%q) = %q, want %q", dir, got, want)
-		}
-	}
-}

@@ -10,22 +10,27 @@ import (
 var (
 	drainingKinds = []DriftKind{
 		DriftImage, DriftResources, DriftVolumes, DriftMounts, DriftDisk, DriftSandbox, DriftRoleOverlays,
-		DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed,
+		DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed, DriftRoles, DriftReviewerImage,
 	}
 	breakingKinds = []DriftKind{
 		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftEnrollment, DriftExchangeIdentity,
-		DriftSessionStore, DriftUnreadableShape, DriftFloor, DriftReviewerImage, DriftRepository,
+		DriftSessionStore, DriftUnreadableShape, DriftFloor, DriftRepository,
 	}
+	// startWaitKinds are the kinds a start waits on, which open a round at once whether or not
+	// they break.
+	startWaitKinds = []DriftKind{DriftRoles, DriftReviewerImage}
 )
 
 // Each kind of drift is declared once, as one a pod's roles keep working under (it drains) or one
 // they cannot (it breaks), with the reason beside it. The image, the resources, the volumes, the
 // mounts, the disk, the sandbox class, the role overlays, the leak check digest, a GitHub owner
-// the pod lacks and an exchange identity its roles are still served a credential under drain; the
-// account, the two gh layouts from before contract 152, the enrollment, the exchange identity a
-// launch into the pod is refused for (R7 of #5285, spec v26), the session store, a recorded shape
-// that cannot be read, the floor and a repository the issue's record has left (R3 of #3712) break.
-// A kind no declaration names breaks, since nothing shows its roles can keep working under it.
+// the pod lacks, an exchange identity its roles are still served a credential under and the roles
+// a pod was built without drain. A reviewer image mismatch also drains: the pod's other roles
+// keep working. The account, old gh layouts, enrollment, unserved exchange identity, session
+// store, unreadable shape, floor and the repository the issue left break. The roles a pod lacks
+// and a reviewer waiting on its image open a round without treating either drift as breaking.
+// That round's workspace read keeps a pod that holds work. An undeclared kind breaks,
+// and no start waits on it, since nothing shows its roles can keep working under it.
 func TestTheDriftKindDeclarations(t *testing.T) {
 	seen := map[DriftKind]bool{}
 	for _, d := range DriftDeclarations() {
@@ -59,8 +64,30 @@ func TestTheDriftKindDeclarations(t *testing.T) {
 	if len(seen) != len(drainingKinds)+len(breakingKinds) {
 		t.Errorf("%d kinds are declared, want the %d this test names", len(seen), len(drainingKinds)+len(breakingKinds))
 	}
-	if undeclared := DriftKind("a-kind-no-declaration-names"); undeclared.Drains() {
-		t.Errorf("an undeclared kind drains, want it to break")
+	for _, d := range DriftDeclarations() {
+		if want := slices.Contains(startWaitKinds, d.Kind); d.Kind.StartWaits() != want {
+			t.Errorf("the kind %q is declared with a start waiting on it %t, want %t", d.Kind, d.Kind.StartWaits(), want)
+		}
+	}
+	for _, kind := range startWaitKinds {
+		reasons := DriftReasons{{Kind: kind, Text: string(kind) + " held"}}
+		if reasons.Breaks() || !reasons.OpensRound() {
+			t.Errorf("a reason of the kind %q breaks %t and opens a round %t, want it to open a round with no mark of a drift that breaks",
+				kind, reasons.Breaks(), reasons.OpensRound())
+		}
+	}
+	for _, kind := range breakingKinds {
+		if reasons := (DriftReasons{{Kind: kind, Text: string(kind) + " held"}}); !reasons.OpensRound() {
+			t.Errorf("a reason of the kind %q, which breaks, opens no round", kind)
+		}
+	}
+	for _, kind := range drainingKinds {
+		if reasons := (DriftReasons{{Kind: kind, Text: string(kind) + " held"}}); reasons.OpensRound() != slices.Contains(startWaitKinds, kind) {
+			t.Errorf("a reason of the kind %q, which drains, opens a round %t, want it to open one only where a start waits on its kind", kind, reasons.OpensRound())
+		}
+	}
+	if undeclared := DriftKind("a-kind-no-declaration-names"); undeclared.Drains() || undeclared.StartWaits() {
+		t.Errorf("an undeclared kind drains or is waited on by a start, want it to break and no start to wait on it")
 	}
 }
 

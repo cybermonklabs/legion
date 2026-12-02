@@ -1,9 +1,8 @@
 package daemon
 
-// A reviewer needs both the contract floor and the configured worker image.
-// An older image may satisfy the floor but still lack the verified reader.
-// The pod's normal update round replaces that image. A wait below the floor
-// keeps its existing unpaced replacement. Neither check holds tmux reviewers.
+// A reviewer needs the contract floor and a worker image that serves the review reader.
+// A wait below the floor is exempt from the round opening limits, not from a project pause.
+// These pod checks do not apply to tmux.
 
 import (
 	"log/slog"
@@ -65,6 +64,17 @@ func (p *reviewerPods) replacement(c supervise.Claim) (sandbox.PodContract, runt
 func (p *reviewerPods) behind(c supervise.Claim) bool {
 	_, _, blocked := p.replacement(c)
 	return blocked
+}
+
+// awaitsFloorRound reports a launch with no process that waits on the same live pod
+// that cannot start its reviewer. A wait for a different pod cannot change a pause hold.
+func (p *reviewerPods) awaitsFloorRound(c supervise.Claim) bool {
+	uid := podOf(c.AwaitsPod)
+	if c.Locator != nil || uid == "" {
+		return false
+	}
+	live, reason, blocked := p.replacement(c)
+	return blocked && reason.Kind == runtime.DriftFloor && live.Pod == uid
 }
 
 // waits holds tasks and messages until a compatible reviewer pod starts.

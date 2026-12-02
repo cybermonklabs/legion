@@ -85,10 +85,8 @@ func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
 // reviewerImageDrift is the reviewer's reason to wait for pod's replacement where a container of
 // pod runs an image other than the configured one (imageDrift), and none where every container
 // runs it. The configured image is the one image known to carry the verified review reader: the
-// paired worker-image pin is what proves it. Any other image, older or not, is read as lacking
-// the reader, so the reviewer starts in no pod on it. The kind breaks
-// (runtime.DriftReviewerImage), so the pod's round opens under the project's limits, as any
-// round does; until it opens, the pod's other roles keep working in it.
+// paired worker-image pin is what proves it. Only the reviewer waits on this drift. The round
+// opens under the project's ordinary limits and keeps a pod that holds work.
 func (r *Runtime) reviewerImageDrift(pod *corev1.Pod) runtime.DriftReason {
 	image, other := imageDrift(pod, r.image)
 	if !other {
@@ -102,7 +100,8 @@ func (r *Runtime) reviewerImageDrift(pod *corev1.Pod) runtime.DriftReason {
 // is its own, has not ended and has no failed init container; stuck where its node has not
 // started it past its start bound (neverStarted over startBoundFor), with how long it has gone
 // unstarted and how long its node has had it. A launch keeps a pod that is live and not stuck
-// (relaunch), and IssuePodContract answers live by the same reading.
+// (relaunch), and IssuePodContract and PodLacksRole (through livePod) answer live by the same
+// reading.
 type podLiveness struct {
 	live, stuck                    bool
 	unstarted, scheduledFor, bound time.Duration
@@ -117,7 +116,7 @@ func (r *Runtime) podLiveness(pod *corev1.Pod, uid types.UID, suspended, keptVol
 }
 
 // IssueSandbox says whether the runtime still holds the Sandbox of issue, and what that Sandbox
-// is called: the one name the six role claims of the issue share, which its pod carries too
+// is called: the one name every role claim of the issue shares, which its pod carries too
 // (SandboxName, through issueSandboxName), read from the Sandbox the runtime's store holds. The
 // name is built from the issue key and never read off the object, and the object is taken as the
 // informer holds it (storedObject), never decoded: decoding a whole Sandbox to answer it would

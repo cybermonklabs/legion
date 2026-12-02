@@ -1,4 +1,4 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -6,6 +6,13 @@ import { ENTRY_HEADER } from "./fetch-spec-sources";
 import { answerTurn, judgeRun } from "./judge";
 import { FAULT_ROWS } from "./judge-prompts";
 import { sharedRuns } from "./score";
+import { fileRowLimit } from "./test-limit";
+
+// Each row runs judge.ts's judges in this process, through the fake runner below, and reads and
+// writes their directories: a loaded machine stretches that past bun's 5 s default (a row that runs
+// judge.ts six times took over 5 s at a load of 401), so each test and hook gets the limit
+// test-limit.ts computes from the bounds of what they wait for.
+setDefaultTimeout(fileRowLimit());
 
 // judge.ts gives each prompt a fresh directory under <work>/judging/<run>/ that holds only that
 // prompt's inputs and prompt.txt, starts the judge there through an injected runner (rig.sh
@@ -14,7 +21,7 @@ import { sharedRuns } from "./score";
 
 // On the memory root (memoryRoot): one row calls judgeRun six times on one run here, remaking each
 // judge's directory each time, and the removal takes 695 entries. On the dev box's shared disk that
-// row took 286 ms to 5,602 ms against Bun's 5 s, and 78 ms to 296 ms on tmpfs (dispatch://INFRA-4311).
+// row took 286 ms to 5,602 ms against Bun's 5 s, and 78 ms to 296 ms on tmpfs.
 const work = temporaryDirectory("skill-scenarios-judge", { root: memoryRoot() });
 beforeAll(() => {
   mkdirSync(path.join(work, "profiles", "head"), { recursive: true });

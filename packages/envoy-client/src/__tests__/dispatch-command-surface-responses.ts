@@ -41,6 +41,7 @@ export function issueBody(key = ISSUE) {
     route: null,
     repo: "owner/repo",
     resolved_repo: "owner/repo",
+    due_date: null,
     created_by: actor,
     created_at: AT,
     updated_at: AT,
@@ -451,6 +452,20 @@ export function deployBody() {
     source: "route",
     run_attempt: null,
     url: "",
+  };
+}
+
+/** `PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}`: the repository a spec source of its
+ *  project, on the branch the call named. */
+export function specSourceBody(project: string, repo: string, branch: string) {
+  return {
+    project,
+    repo,
+    branch,
+    enabled: true,
+    created_by: actor,
+    created_at: AT,
+    updated_at: AT,
   };
 }
 

@@ -190,7 +190,7 @@ func dialLive(t *testing.T, dialer *gws.Dialer, url string, header http.Header) 
 		mu.Unlock()
 		// The cancel ends the connect, and the close the context's end makes ends the handshake's
 		// read, so the goroutine returns once it has closed any connection it was answered.
-		<-worked
+		testwait.Receive(t, "the dial's goroutine to return once its context ended", worked)
 	})
 	got := testwait.Receive(t, "the server's answer to the upgrade of "+url, answered)
 	return got.conn, got.response, got.err
@@ -393,19 +393,31 @@ func (c *socketClient) event(t *testing.T, sub string) LiveEventFrame {
 	return event
 }
 
-// quiet fails when the socket sends any frame but a heartbeat, or ends, within within.
-func (c *socketClient) quiet(t *testing.T, within time.Duration, what string) {
+// quiet fails when the socket sends any frame but a heartbeat, or ends, within within: it holds the
+// span (testwait.Span, for why), then reads every frame queued meanwhile without a wait
+// (sentNothingUnread).
+func (c *socketClient) quiet(t *testing.T, within time.Duration, why, what string) {
 	t.Helper()
-	deadline := time.After(within)
+	testwait.Span(t, within, why)
+	c.sentNothingUnread(t, what)
+}
+
+// sentNothingUnread fails when the socket was sent any frame but a heartbeat that the test has not
+// read, or has ended. It waits for nothing: it reads only what the socket's reader has queued at
+// the time of the call. The reader queues every message before it ends, so a socket found ended
+// has had each read first.
+func (c *socketClient) sentNothingUnread(t *testing.T, what string) {
+	t.Helper()
 	for {
 		select {
 		case data := <-c.frames:
 			if _, beat := decodeSocketFrame(t, data).(LiveHeartbeat); !beat {
 				t.Fatalf("%s: the socket sent %.200s", what, data)
 			}
-		case <-c.ended:
-			t.Fatalf("%s: the socket ended (%v)", what, c.err)
-		case <-deadline:
+		default:
+			if !c.open() {
+				t.Fatalf("%s: the socket ended (%v)", what, c.err)
+			}
 			return
 		}
 	}
@@ -533,35 +545,9 @@ func hubConnCount(hub *deliveryHub) int {
 	return len(hub.generation.conns)
 }
 
-// smallSendBuffers shrinks the send buffer of every connection the server accepts, so a socket whose
-// page stops reading blocks its writer after kilobytes rather than the megabytes the kernel tunes to.
-type smallSendBuffers struct{ net.Listener }
-
-func (l smallSendBuffers) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if tcp, ok := conn.(*net.TCPConn); ok {
-		_ = tcp.SetWriteBuffer(4096)
-	}
-	return conn, err
-}
-
-// smallReadDialer dials with a small receive buffer, so a page that stops reading holds back the
-// socket's writer after kilobytes; beside smallSendBuffers it is how a test plays a slow page. A
-// test that must know the writer stays held holds it with heldWrites instead. Its handshake ends on
-// the server's answer (dialLive).
-func smallReadDialer() *gws.Dialer {
-	return &gws.Dialer{NetDialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
-		if tcp, ok := conn.(*net.TCPConn); ok {
-			_ = tcp.SetReadBuffer(4096)
-		}
-		return conn, err
-	}}
-}
-
 // heldWrites wraps the server's listener so a test can hold a socket's writer inside a write, as a
 // page that reads nothing holds it, and know that it stays held until the test lets it go. Holding
-// it with TCP backpressure instead (smallSendBuffers, smallReadDialer) leaves the transport to
+// it with TCP backpressure on shrunken send and receive buffers instead leaves the transport to
 // decide when the write resumes, and a frame the page sends can resume it: under gVisor a write
 // blocked for a third of a second completed the moment the page sent its next subscribe, in 8 of
 // 300 runs of TestARepeatedSubReplacesAnotherKind.
@@ -679,105 +665,75 @@ func streamFull(socket *liveSocket) bool {
 	return cap(socket.stream) > 0 && len(socket.stream) == cap(socket.stream)
 }
 
-// servedSpans wraps the server's listener so a test reads, for each connection the server accepts,
-// in the order it accepts them, how long the server itself served it: from the server's first write
-// on the connection, its answer to the upgrade, which a live socket writes just before it arms its
-// first pong deadline (awaitPong, on Deps.LiveSocketClock, which sets no deadline on the
-// connection until it fires) and its writer starts the socket's age, to the server's end of the
-// socket - the close frame it writes, or, where it writes none (a page that answered no ping), its
-// close of the connection. A span read off the server's own calls holds none of the client's dial,
-// scheduling, reads or close reply, which a loaded machine stretches, so a bound on it bounds the
-// server alone.
-type servedSpans struct {
+// servedCloseFrames wraps the server's listener so a test reads, for each connection the server
+// accepts, in the order it accepts them, whether the server began to write a close frame on it,
+// whether or not the frame then reached the peer: a record of the server's own writes, which a
+// reset that keeps the frame from the page does not erase.
+type servedCloseFrames struct {
 	mu    sync.Mutex
-	conns []*spannedConn
+	conns []*closeFrameConn
 }
 
-// listen is newLiveSocketRig's listen: every connection the server accepts records its span.
-func (spans *servedSpans) listen(listener net.Listener) net.Listener {
-	return spannedListener{Listener: listener, spans: spans}
-}
-
-// span is how long the server served the nth connection it accepted, and false until the server
-// has both written on that connection and closed it.
-func (spans *servedSpans) span(n int) (time.Duration, bool) {
-	spans.mu.Lock()
-	defer spans.mu.Unlock()
-	if n >= len(spans.conns) {
-		return 0, false
-	}
-	conn := spans.conns[n]
-	if conn.opened.IsZero() || conn.closed.IsZero() {
-		return 0, false
-	}
-	if !conn.closeFrame.IsZero() {
-		return conn.closeFrame.Sub(conn.opened), true
-	}
-	return conn.closed.Sub(conn.opened), true
+// listen is newLiveSocketRig's listen: every connection the server accepts records its close frame.
+func (frames *servedCloseFrames) listen(listener net.Listener) net.Listener {
+	return closeFrameListener{Listener: listener, frames: frames}
 }
 
 // wroteCloseFrame reports whether the server began to write a close frame on the nth connection it
-// accepted (spannedConn.Write), whether or not the frame then reached the peer.
-func (spans *servedSpans) wroteCloseFrame(n int) bool {
-	spans.mu.Lock()
-	defer spans.mu.Unlock()
-	return n < len(spans.conns) && !spans.conns[n].closeFrame.IsZero()
+// accepted (closeFrameConn.Write), whether or not the frame then reached the peer.
+func (frames *servedCloseFrames) wroteCloseFrame(n int) bool {
+	frames.mu.Lock()
+	defer frames.mu.Unlock()
+	return n < len(frames.conns) && frames.conns[n].closeFrame
 }
 
-type spannedListener struct {
+type closeFrameListener struct {
 	net.Listener
-	spans *servedSpans
+	frames *servedCloseFrames
 }
 
-func (l spannedListener) Accept() (net.Conn, error) {
+func (l closeFrameListener) Accept() (net.Conn, error) {
 	conn, err := l.Listener.Accept()
 	if err != nil {
 		return conn, err
 	}
-	spanned := &spannedConn{Conn: conn, spans: l.spans}
-	l.spans.mu.Lock()
-	l.spans.conns = append(l.spans.conns, spanned)
-	l.spans.mu.Unlock()
-	return spanned, nil
+	recorded := &closeFrameConn{Conn: conn, frames: l.frames}
+	l.frames.mu.Lock()
+	l.frames.conns = append(l.frames.conns, recorded)
+	l.frames.mu.Unlock()
+	return recorded, nil
 }
 
-// spannedConn is one accepted connection, which records when the server first wrote on it, when it
-// began to write its close frame, and when it closed the connection; spans.mu guards the three.
-type spannedConn struct {
+// closeFrameConn is one accepted connection, which records whether the server began to write its
+// close frame on it; frames.mu guards closeFrame.
+type closeFrameConn struct {
 	net.Conn
-	spans                      *servedSpans
-	opened, closeFrame, closed time.Time
+	frames     *servedCloseFrames
+	closeFrame bool
 }
 
-// Write records the server's first write on the connection, and its close frame as it starts to
-// write it. gorilla writes a control frame in one Write, its first byte the FIN bit and the opcode;
-// no data frame's write starts with that byte, and a JSON payload written on its own starts with
-// '{'.
-func (c *spannedConn) Write(p []byte) (int, error) {
-	c.record(&c.opened, true)
-	c.record(&c.closeFrame, len(p) > 0 && p[0] == 0x80|gws.CloseMessage)
+// Write records the server's close frame as it starts to write it. gorilla writes a control frame
+// in one Write, its first byte the FIN bit and the opcode; no data frame's write starts with that
+// byte, and a JSON payload written on its own starts with '{'.
+func (c *closeFrameConn) Write(p []byte) (int, error) {
+	if len(p) > 0 && p[0] == 0x80|gws.CloseMessage {
+		c.frames.mu.Lock()
+		c.closeFrame = true
+		c.frames.mu.Unlock()
+	}
 	return c.Conn.Write(p)
 }
 
-func (c *spannedConn) Close() error {
-	c.record(&c.closed, true)
-	return c.Conn.Close()
-}
-
-// record stamps moment with now, when ok is set and moment holds no stamp yet.
-func (c *spannedConn) record(moment *time.Time, ok bool) {
-	c.spans.mu.Lock()
-	defer c.spans.mu.Unlock()
-	if ok && moment.IsZero() {
-		*moment = time.Now()
-	}
-}
-
+// The delivery hub runs on the server's clock (register's hubClockOf), a fake here that stands
+// still until the row moves it, so the merge's recompute, due viewQuiet after the change marks the
+// view, comes when the row moves the clock there once the hub has armed it, not when the wall clock
+// reaches it. The moments the row seeds are read off that fake, the hub's present.
 func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	t.Parallel()
-	rig := newLiveSocketRig(t, testServerOptions{}, nil)
-	seedHubSettings(t, rig.database)
 	now := time.Now().UTC()
+	hubClock := clocktest.New(now)
+	rig := newLiveSocketRig(t, testServerOptions{clock: hubClock}, nil)
+	seedHubSettings(t, rig.database)
 	upsertPR(t, rig.database, hubPR(1, now.Add(-3*time.Hour)))
 
 	client := rig.dial(t, asUser("alice"))
@@ -788,8 +744,14 @@ func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 		t.Fatalf("the snapshot's revisions %v hold no revision of acme/widgets#1", snapshot.Revs.Items)
 	}
 
-	// A merge after the snapshot reaches the page as a delta that lands on the GET route's body.
+	// A merge after the snapshot reaches the page as a delta that lands on the GET route's body. The
+	// change marks the view dirty at the clock's present, and the hub's worker arms its recompute
+	// viewQuiet on; whatever else marked the view since the snapshot marked it at that same present,
+	// so the recompute the move runs reads the merge.
 	upsertPR(t, rig.database, hubPR(2, now.Add(-2*time.Hour)))
+	recompute := now.Add(viewQuiet)
+	hubClock.AwaitArmedAt(t, "the timeline's recompute after the merge", recompute)
+	hubClock.Set(recompute)
 	delta := client.delta(t, "t")
 	if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
 		t.Fatalf("the merge's delta upserts %v, want acme/widgets#2", got)
@@ -846,30 +808,32 @@ func TestABearerMayReadTheSocket(t *testing.T) {
 
 // A bearer revoked while its socket is open loses the socket at the next heartbeat's resolution, as
 // the document socket does: the request's context ends, and the socket closes with 1008. The
-// socket's read deadline runs on a fake no one moves (liveSocketClock), so no pong the runner holds
-// back ends the socket before the revocation; the heartbeat paces only the resolutions and the
-// heartbeat frames the row reads.
+// resolutions run on the server's clock (whileCallerResolves), a fake the row moves to each one
+// once the socket has armed it, so a resolution comes when the row moves there and at no other
+// moment. The socket's read deadline runs on a fake no one moves (liveSocketClock), so no pong the
+// runner holds back ends the socket before the revocation.
 func TestARevokedBearerClosesItsSocketWithPolicyViolation(t *testing.T) {
 	t.Parallel()
-	const heartbeat = time.Second
-	rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: heartbeat, liveSocketClock: clocktest.Held()}, nil)
+	resolutions := clocktest.New(time.Now())
+	opened := resolutions.Now()
+	rig := newLiveSocketRig(t, testServerOptions{clock: resolutions, liveSocketClock: clocktest.Held()}, nil)
+	heartbeat := rig.served.deps.StreamHeartbeat
 	minted := mintAgentToken(t, rig.handler)
 	client := rig.dial(t, withBearer(minted.Token))
 
-	// The token's resolutions run on a heartbeat that starts before the socket's writer's, so by the
-	// writer's third heartbeat frame the caller has been resolved again on each earlier heartbeat. A
-	// resolution that failed would have closed the socket, which take reports as its end.
-	for n := range 3 {
-		if data := client.take(t, fmt.Sprintf("heartbeat %d of a socket whose token resolves", n+1)); string(data) != `{"type":"heartbeat"}` {
-			t.Fatalf("the idle socket was sent %s, want a heartbeat", data)
-		}
-	}
-	if !client.open() {
-		t.Fatalf("the socket of a token that resolves ended: %v", client.err)
-	}
+	// Three resolutions while the token resolves. The socket arms its next heartbeat before it
+	// resolves its caller again and takes that heartbeat only once the resolution has returned, so
+	// the heartbeat after the three, seen armed, says each resolution before the last found the token
+	// resolving (driveHeartbeats): one that refused would have closed the socket, which arms no more.
+	next := driveHeartbeats(t, resolutions, opened.Add(heartbeat), 3, heartbeat, 1)
+	// The idle socket is open and was sent nothing but heartbeats meanwhile: every frame it was sent
+	// is read here without a wait.
+	client.sentNothingUnread(t, "the idle socket of a token that resolves")
 	if response := dispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+minted.ID, nil, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the token: status=%d body=%s", response.Code, response.Body.String())
 	}
+	// The next resolution meets the revoked token.
+	resolutions.Set(next)
 	if code, _ := client.closeCode(t); code != gws.ClosePolicyViolation {
 		t.Fatalf("the revoked token's socket closed with %d, want 1008", code)
 	}
@@ -935,12 +899,34 @@ func TestAMalformedFrameIsAnErrorFrameNotAClose(t *testing.T) {
 	client.refusal(t, "h", "DELIVERY_NOT_CONFIGURED")
 }
 
+// readLimitDeadlines is the read-deadline clock (liveSocketClock) of a row that sends a frame past
+// the read limit, and drain is the moment its socket's drain ends on it. The clock stands still
+// until the row moves it to drain, so the pong deadline, two heartbeats after the open, never ends
+// a transfer, however long the loaded machine takes over it: a frame holds the client's write lock
+// until it is written, and gorilla's ping handler drops a pong it waited 1 s for that lock. Once
+// the server has closed the socket with 1009 it reads off the rest of the frame past the limit
+// until the page closes or liveSocketCloseWait passes on this clock (serveLiveSocket), and the
+// page closes nothing, so the socket leaves the server's set only once the row moves the clock to
+// drain (readLimitDrained).
+func readLimitDeadlines() (deadlines *clocktest.Fake, drain time.Time) {
+	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
+	return clocktest.New(start), start.Add(liveSocketCloseWait)
+}
+
+// readLimitDrained moves deadlines to drain once the socket's drain has armed it, and waits for
+// the socket to leave the server's set: the read of the rest of the frame past the limit ends
+// there, and the server closes the connection.
+func readLimitDrained(t *testing.T, rig *liveSocketRig, deadlines *clocktest.Fake, drain time.Time) {
+	t.Helper()
+	deadlines.AwaitArmedAt(t, "the deadline of the drain of the rest of the frame past the read limit", drain)
+	deadlines.Set(drain)
+	rig.sockets(t, 0)
+}
+
 func TestAFrameOverTheReadLimitClosesTheSocket(t *testing.T) {
 	t.Parallel()
-	// The server's pong deadline, twice the heartbeat, would end the transfer: a frame holds the
-	// client's write lock until it is written, and gorilla's ping handler drops a pong it waited 1 s
-	// for that lock. A heartbeat past the run leaves the test binary's deadline the one bound.
-	rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: pastTheRun}, nil)
+	deadlines, drain := readLimitDeadlines()
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: deadlines}, nil)
 	// A write buffer larger than either message sends each as one frame, as Firefox sends a message.
 	dialer := *gws.DefaultDialer
 	dialer.WriteBufferSize = 10 << 20
@@ -967,7 +953,7 @@ func TestAFrameOverTheReadLimitClosesTheSocket(t *testing.T) {
 	if code, _ := client.closeCode(t); code != gws.CloseMessageTooBig {
 		t.Fatalf("a 9 MiB frame closed the socket with %d, want 1009", code)
 	}
-	rig.sockets(t, 0)
+	readLimitDrained(t, rig, deadlines, drain)
 }
 
 // Chrome on desktop sends a message over 64 KiB in frames of at most 131,000 bytes, the capacity of
@@ -976,9 +962,10 @@ func TestAFrameOverTheReadLimitClosesTheSocket(t *testing.T) {
 // socket with 1009, though the message never finishes.
 func TestAMessageOverTheReadLimitInChromesFramesClosesTheSocket(t *testing.T) {
 	t.Parallel()
-	// A heartbeat past the run, as TestAFrameOverTheReadLimitClosesTheSocket's: the transfer holds
-	// back the client's pongs.
-	rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: pastTheRun}, nil)
+	// The read deadlines on a clock that stands still until the drain, as
+	// TestAFrameOverTheReadLimitClosesTheSocket's: the transfer holds back the client's pongs.
+	deadlines, drain := readLimitDeadlines()
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: deadlines}, nil)
 	const frame = 131000
 	dialer := *gws.DefaultDialer
 	dialer.WriteBufferSize = frame
@@ -996,7 +983,7 @@ func TestAMessageOverTheReadLimitInChromesFramesClosesTheSocket(t *testing.T) {
 	if code, _ := client.closeCode(t); code != gws.CloseMessageTooBig {
 		t.Fatalf("65 frames of 131,000 bytes closed the socket with %d, want 1009", code)
 	}
-	rig.sockets(t, 0)
+	readLimitDrained(t, rig, deadlines, drain)
 }
 
 func TestAWindowWiderThanTheMaximumIsAnErrorFrame(t *testing.T) {
@@ -1018,8 +1005,8 @@ func TestAWindowWiderThanTheMaximumIsAnErrorFrame(t *testing.T) {
 
 // The page stops reading, so the server's writer waits in a write on the connection, its queue
 // fills, and the next frame overflows it. The writer is held at the gate of heldWrites, as a page
-// that reads nothing holds it, rather than by TCP backpressure on shrunken buffers
-// (smallSendBuffers, smallReadDialer), whose wall-clock write deadline this row cannot keep: with
+// that reads nothing holds it, rather than by TCP backpressure on shrunken buffers, whose
+// wall-clock write deadline this row cannot keep: with
 // that deadline dropped instead, one run in about nine stopped with the page's own frames no
 // longer reaching the server, so the queue never overflowed. ss showed it on such a run: the page's
 // side held 1.2 MB unsent and retransmitted with its timer backed off nine times, while the server
@@ -1028,11 +1015,13 @@ func TestAWindowWiderThanTheMaximumIsAnErrorFrame(t *testing.T) {
 // loaded machine, neither of which is this row's subject: the pong deadline, two default
 // heartbeats after the open, which runs on a fake no one moves here (liveSocketClock), and the
 // write deadline the writer sets on the connection (liveSocketWriteWait), which heldConn moves on
-// by the time the write waited at the gate.
+// by the time the write waited at the gate. The heartbeat's ping runs on a fake no one moves too
+// (liveSocketPingClock), so no ping and heartbeat frame joins the frames the held writer sends,
+// however long the run takes.
 func TestASlowReaderIsClosedNotBuffered(t *testing.T) {
 	t.Parallel()
 	held := &heldWrites{}
-	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, held.listen)
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held(), liveSocketPingClock: clocktest.Held()}, held.listen)
 	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
 	socket := rig.sockets(t, 1)[0]
 	held.hold(t)
@@ -1078,8 +1067,8 @@ func TestShutdownClosesEverySocketWithServiceRestart(t *testing.T) {
 			t.Errorf("%s socket closed with %d, want 1012", name, code)
 		}
 	}
-	rig.served.liveSockets.wait()
-	rig.served.deliveryHub.wait()
+	testwait.Returns(t, "every live socket's handler, and the subscriptions it ran, to return once the server stopped", rig.served.liveSockets.wait)
+	testwait.Returns(t, "the delivery hub's generation to return once the server stopped", rig.served.deliveryHub.wait)
 	if held := hubConnCount(rig.served.deliveryHub); held != 0 {
 		t.Fatalf("the hub holds subscriptions of %d closed sockets", held)
 	}
@@ -1095,28 +1084,31 @@ func TestShutdownClosesEverySocketWithServiceRestart(t *testing.T) {
 	}
 }
 
+// A socket lives its age on the server's clock (serveLiveSocket), a fake the row moves: short of
+// the age the socket still serves, and once the clock reaches it the socket closes with 4001 "max
+// age", which a page answers by reopening at once.
 func TestASocketPastItsAgeClosesWithMaxAge(t *testing.T) {
 	t.Parallel()
-	const age = 200 * time.Millisecond
-	spans := &servedSpans{}
-	rig := newLiveSocketRig(t, testServerOptions{liveSocketAge: func() time.Duration { return age }}, spans.listen)
+	// The least age production draws (randomLiveSocketAge).
+	const age = contracts.LiveSocketMinAge
+	serverClock := clocktest.New(time.Now())
+	rig := newLiveSocketRig(t, testServerOptions{clock: serverClock, liveSocketAge: func() time.Duration { return age }}, nil)
+	expiry := serverClock.Now().Add(age)
 	client := rig.dial(t, asUser("alice"))
+	serverClock.AwaitArmedAt(t, "the socket's age, armed as it opened", expiry)
+	// With the clock short of the age the socket still serves: it answers a frame the page sent once
+	// the age was armed, and the server's set holds it.
+	sendMarker(t, client)
+	if !client.open() {
+		t.Fatalf("the socket closed with the server's clock short of its age: %v", client.err)
+	}
+	rig.sockets(t, 1)
+	serverClock.Set(expiry)
 	closed := client.closeError(t)
 	if closed.Code != contracts.LiveSocketMaxAgeClose || closed.Text != "max age" {
 		t.Fatalf("the socket past its age closed with %d %q, want %d \"max age\", which a page answers by reopening at once", closed.Code, closed.Text, contracts.LiveSocketMaxAgeClose)
 	}
-	// The server drops the socket from its set once it has closed the connection, so its span is
-	// whole by then: from its answer to the upgrade, written before its writer started the age, to
-	// the close frame it wrote at the age. The close comes at the age, so a second past it leaves
-	// only the scheduling of a loaded machine, and a writer that closes later fails.
 	rig.sockets(t, 0)
-	if lived, ok := spans.span(0); !ok {
-		t.Fatal("UNKNOWN: the server's span of the socket was not recorded, so its age was not measured")
-	} else if lived < age {
-		t.Fatalf("the server served the socket for %s, closing it before its age (%s)", lived, age)
-	} else if lived > age+time.Second {
-		t.Fatalf("the server served the socket for %s, closing it more than a second after its age (%s)", lived, age)
-	}
 }
 
 func TestEachSocketsAgeFallsInItsWindow(t *testing.T) {
@@ -1201,9 +1193,15 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 	t.Parallel()
 	busy := newFakeLiveKind(-1, 512)
 	held := &heldWrites{}
-	// A heartbeat past the run: the page reads nothing while the writer is held, so it answers no
-	// ping, and the pong deadline would end the socket however long the held steps take.
-	rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: pastTheRun, liveKinds: map[string]liveKind{liveEventsView: busy.kind(true)}}, held.listen)
+	// The page reads nothing while the writer is held, so it would answer no ping. The heartbeat's
+	// ping and the pong deadline, two heartbeats after the open, run on fakes no one moves
+	// (liveSocketPingClock, liveSocketClock): no ping goes out, and no pong deadline ends the
+	// socket on the wall clock, however long the held steps take.
+	rig := newLiveSocketRig(t, testServerOptions{
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		liveKinds: map[string]liveKind{liveEventsView: busy.kind(true)},
+	}, held.listen)
+	recomputes := observeHubRecomputes(rig.served.deliveryHub)
 	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
 	held.hold(t)
 	client.send(t, liveSubscribe("busy", eventsView(), ""))
@@ -1219,7 +1217,7 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 		subs[n] = "d" + strconv.Itoa(n)
 		client.send(t, deliverySubscribe(subs[n], livePipelineView(nil)))
 	}
-	waitUntil(t, "the hub answers every delivery view", func() bool { return len(socket.queue) == answers })
+	recomputes.awaitQueued(t, "the hub answers every delivery view", socket, answers)
 	if socket.overflowed() {
 		t.Fatal("the hub's queue overflowed beside a full stream queue")
 	}
@@ -1251,18 +1249,19 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 }
 
 // A page that answers each ping keeps its socket, idle, across many heartbeats: each pong moves the
-// socket's read deadline two heartbeats past it (serveLiveSocket's pongWait). The read deadline runs
-// on a fake of the row's own (liveSocketClock), which the row moves a heartbeat at a time, each time
-// once a pong the page sent after the last move has moved the deadline two heartbeats past the
-// clock: four heartbeats on, the socket has outlived the deadline its upgrade armed and the one
-// after it, through its pongs alone. The pings run on the wall clock's heartbeat, and a move waits
-// for a pong however late a loaded machine sends it. A page that answers no ping is the next test's.
+// socket's read deadline two heartbeats past it (serveLiveSocket's pongWait). The pings and the
+// read deadline run on one fake of the row's own (liveSocketPingClock, liveSocketClock), which the
+// row moves a heartbeat at a time, each time once a pong the page sent after the last move has
+// moved the deadline two heartbeats past the clock and the writer has armed its next heartbeat,
+// which it does once that heartbeat's ping and frame are written (clock.Ticker): four heartbeats
+// on, the socket has been pinged at each, and has outlived the deadline its upgrade armed and the
+// one after it, through its pongs alone. A page that answers no ping is the next test's.
 func TestPingsKeepAnIdleSocketOpen(t *testing.T) {
 	t.Parallel()
-	const heartbeat = 100 * time.Millisecond
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
-	deadlines := clocktest.New(start)
-	rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: heartbeat, liveSocketClock: deadlines}, nil)
+	heartbeats := clocktest.New(start)
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: heartbeats, liveSocketPingClock: heartbeats}, nil)
+	heartbeat := rig.served.deps.StreamHeartbeat
 	answering := rig.open(t, gws.DefaultDialer, asUser("alice"))
 	var pings atomic.Int32
 	answering.conn.SetPingHandler(func(data string) error {
@@ -1273,13 +1272,20 @@ func TestPingsKeepAnIdleSocketOpen(t *testing.T) {
 	})
 	answering.read()
 
-	// The upgrade arms the first pong deadline two heartbeats on. A pong read after a move arms the
-	// next one two heartbeats past the moved clock, which no deadline before the move stands at, so
-	// each wait below ends only on a pong the page sent after that move.
-	awaitArmedAt(t, deadlines, "the pong deadline the upgrade armed", start.Add(2*heartbeat))
+	// The upgrade arms the first pong deadline two heartbeats on, and the writer its first heartbeat
+	// one on. A pong read after a move arms the next deadline two heartbeats past the moved clock,
+	// which no deadline before the move stands at, so each wait for it ends only on a pong the page
+	// sent after that move; the pong moves the one timer of the read deadline, so the heartbeat
+	// armed one past the moved clock after it is the writer's next.
+	heartbeats.AwaitArmedAt(t, "the pong deadline the upgrade armed", start.Add(2*heartbeat))
+	heartbeats.AwaitArmedAt(t, "the socket's first heartbeat", start.Add(heartbeat))
 	for range 4 {
-		deadlines.Advance(heartbeat)
-		awaitArmedAt(t, deadlines, "the pong deadline a pong after the move armed", deadlines.Now().Add(2*heartbeat))
+		heartbeats.Advance(heartbeat)
+		heartbeats.AwaitArmedAt(t, "the pong deadline a pong after the move armed", heartbeats.Now().Add(2*heartbeat))
+		heartbeats.AwaitArmedAt(t, "the heartbeat after the one the move brought", heartbeats.Now().Add(heartbeat))
+	}
+	if got := pings.Load(); got != 4 {
+		t.Fatalf("the socket sent %d pings over four heartbeats of its clock, want one at each", got)
 	}
 	if !answering.open() {
 		t.Fatalf("an idle page that answers every ping lost its socket after %d pings: %v", pings.Load(), answering.err)
@@ -1294,61 +1300,91 @@ func TestPingsKeepAnIdleSocketOpen(t *testing.T) {
 // caller no longer resolves. The page reads that end as the end of the stream, which gorilla
 // reports as a 1006 no frame carried, or as a reset, which gorilla reports with no code. So the row
 // requires each page's read to end on the transport (docstest.ReadEndedOnTransport), and reads
-// whether the server began a close frame off its own writes (servedSpans), which record a frame
+// whether the server began a close frame off its own writes (servedCloseFrames), which record a frame
 // even where a reset after it can keep the frame from the page.
+//
+// The pings run on a fake of the row's own (liveSocketPingClock) and the read deadlines on another
+// (liveSocketClock). The row moves the pings to the first heartbeat, at which every page is pinged
+// and answers nothing, reads every socket still open with the read deadlines' clock short of the
+// pong deadline each armed as it opened, two heartbeats on, and then moves that clock there.
 func TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame(t *testing.T) {
 	t.Parallel()
-	const heartbeat = 200 * time.Millisecond
-	spans := &servedSpans{}
-	rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: heartbeat}, spans.listen)
+	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
+	pings, deadlines := clocktest.New(start), clocktest.New(start)
+	frames := &servedCloseFrames{}
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: deadlines, liveSocketPingClock: pings}, frames.listen)
+	heartbeat := rig.served.deps.StreamHeartbeat
 	// Where a page that answers no ping ends with the wrong close, it does so through a race in the
 	// writer, so one silent page would show a regression only in some runs. Eight pages, each racing
 	// on its own, make it fail nearly every run: at an even race a run misses with odds of 1 in 256.
 	const silentPages = 8
 	silent := make([]*socketClient, silentPages)
+	pinged := make([]atomic.Int32, silentPages)
 	for i := range silent {
 		silent[i] = rig.open(t, gws.DefaultDialer, asUser("bob"))
-		silent[i].conn.SetPingHandler(func(string) error { return nil })
+		silent[i].conn.SetPingHandler(func(string) error {
+			pinged[i].Add(1)
+			return nil
+		})
 		silent[i].read()
 	}
 
+	// Each writer arms its next heartbeat once the ping and the heartbeat frame of the one before it
+	// are written (clock.Ticker), so every next heartbeat seen armed says every page was pinged.
+	pongDeadline := start.Add(2 * heartbeat)
+	deadlines.AwaitArmedCountAt(t, "every socket's pong deadline, armed as it opened", pongDeadline, silentPages)
+	pings.AwaitArmedCountAt(t, "every socket's first heartbeat", start.Add(heartbeat), silentPages)
+	pings.Set(start.Add(heartbeat))
+	pings.AwaitArmedCountAt(t, "every socket's heartbeat after its unanswered ping", start.Add(2*heartbeat), silentPages)
+	// No socket ends before its pong deadline: with the read deadlines' clock short of it, the server
+	// serves every socket whose page left its ping unanswered, and no page's read has ended.
+	if open := rig.served.liveSockets.all(); len(open) != silentPages {
+		t.Errorf("%d sockets open on the server short of the pong deadline, want every silent page's %d", len(open), silentPages)
+	}
 	for i, page := range silent {
-		testwait.Receive(t, fmt.Sprintf("the end of silent page %d's socket, which answers no ping", i), page.ended)
+		if !page.open() {
+			t.Errorf("silent page %d's socket ended short of its pong deadline: %v", i, page.err)
+		}
+	}
+
+	deadlines.Set(pongDeadline)
+	for i, page := range silent {
+		testwait.Receive(t, fmt.Sprintf("the end of silent page %d's socket, which answers no ping, at its pong deadline", i), page.ended)
 		// A close this side made, a timed-out read or a parse error is no drop by the server.
 		if !docstest.ReadEndedOnTransport(page.err) {
 			t.Errorf("silent page %d's socket did not end in a transport disconnect: its last read: %v", i, page.err)
 		}
+		// The reader runs the ping handler for each ping it reads before the end, so the count is
+		// whole once the socket has ended.
+		if got := pinged[i].Load(); got != 1 {
+			t.Errorf("silent page %d was pinged %d times before its socket ended, want the one heartbeat's ping", i, got)
+		}
 	}
-	// The server drops each socket from its set once it has closed the connection, so every span is
-	// whole by then: from the server's answer to the upgrade, written just before it armed the
-	// socket's first pong deadline, to that close. The pages opened one after another, so the
-	// server accepted their connections in their order. The server's writer has stopped before
-	// that close too (serveLiveSocket), so the record of each connection holds every close frame
-	// the server began to write on it.
+	// The server drops each socket from its set once it has closed the connection, and its writer has
+	// stopped before that close (serveLiveSocket), so by then the record of each connection holds
+	// every close frame the server began to write on it. The pages opened one after another, so the
+	// server accepted their connections in their order.
 	rig.sockets(t, 0)
 	for i := range silent {
-		served, ok := spans.span(i)
-		switch {
-		case !ok:
-			t.Errorf("UNKNOWN: the server's span of silent page %d's socket was not recorded", i)
-		case served < heartbeat || served > 2*heartbeat+time.Second:
-			t.Errorf("the server served silent page %d's socket for %s, want about two heartbeats (%s), its pong deadline", i, served, 2*heartbeat)
-		}
-		if spans.wroteCloseFrame(i) {
+		if frames.wroteCloseFrame(i) {
 			t.Errorf("the server began to write a close frame on silent page %d's socket, want none: a page that answers no ping loses its socket with no close frame", i)
 		}
 	}
 }
 
-// The rig's heartbeat is 300 ms, so on the real clock the pong deadline, two heartbeats after the
-// open, would end the socket of a loaded run before its first heartbeat frame. The read deadline
-// runs on a fake no one moves (liveSocketClock), so the socket waits for its first frame however
-// long the machine takes.
+// An idle socket is sent a heartbeat frame beside each ping, since a browser shows the page no
+// ping. The heartbeat runs on a fake of the row's own (liveSocketPingClock), which the row moves to
+// the first heartbeat once the writer has armed it; the read deadline runs on a fake no one moves
+// (liveSocketClock), so the socket waits for its first frame however long the machine takes.
 func TestAnIdleDeliverySocketIsSentAHeartbeat(t *testing.T) {
 	t.Parallel()
-	const heartbeat = 300 * time.Millisecond
-	rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: heartbeat, liveSocketClock: clocktest.Held()}, nil)
+	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
+	pings := clocktest.New(start)
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held(), liveSocketPingClock: pings}, nil)
 	client := rig.dial(t, asUser("alice"))
+	first := start.Add(rig.served.deps.StreamHeartbeat)
+	pings.AwaitArmedAt(t, "the socket's first heartbeat", first)
+	pings.Set(first)
 	if data := client.take(t, "the heartbeat"); string(data) != `{"type":"heartbeat"}` {
 		t.Fatalf("an idle socket's first frame = %s, want {\"type\":\"heartbeat\"} alone", data)
 	}

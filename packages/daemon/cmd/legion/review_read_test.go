@@ -43,7 +43,8 @@ func TestReviewReadFileUsesTheLaunchHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	binary := buildLegion(t)
-	runner.Env = append(runner.Env, "LEGION_REVIEW_HEAD="+head, "LEGION_REVIEW_BASE="+base, "LEGION_REVIEW_GIT="+git)
+	runner.Env = append(runner.Env, "LEGION_WORKSPACE="+ws.Dir, "LEGION_REVIEW_HEAD="+head,
+		"LEGION_REVIEW_BASE="+base, "LEGION_REVIEW_GIT="+git)
 	if got := runner.Out(ws.Dir, binary, "review-read", "file", name); got != "submitted\n" {
 		t.Fatalf("review read = %q, want the recorded bytes", got)
 	}

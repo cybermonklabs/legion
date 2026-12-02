@@ -70,12 +70,13 @@ func (r *podUpdateRig) wantNoRound(what string) {
 	}
 }
 
-// A pod whose drift is of one kind that drains opens no round, whichever kind it is: the kinds
-// that drain are iterated as data, so a decision that opens a round for any one of them fails here
-// for that kind.
+// Ordinary draining drift opens no round. A kind that blocks a launch can open a paced round.
 func TestADrainingDriftOpensNoRound(t *testing.T) {
 	t.Parallel()
 	for _, kind := range kindsThat(true) {
+		if kind.StartWaits() {
+			continue
+		}
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))

@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -17,13 +20,10 @@ import (
 // under tmux, for the repository the issue's record names
 // (TestTheWorkspaceDirIsTheAgentContainersWorkingDirectory and
 // TestTheWorkspaceDirIsThePanesStartDirectory hold each runtime's own process to that directory).
-// The reviewer uses the same working copy for context as the other issue roles.
-// An issue whose record holds no repository, or one that does not parse, names
-// the branch alone on both runtimes: no launch of such a record reaches the runtime
-// (specs.workerSpawnSpec refuses it). A send to a process whose launch named none is asked of the
-// runtime for the zero Repository, as its launch was: tmux starts such a pane in
-// `<state_dir>/workspaces/<issue>`, and the Sandbox runtime refuses it, so the line names the
-// branch alone there.
+// The reviewer names the same workspace as the other issue roles. A task on its own branch
+// names a sibling working copy. If the recorded repository cannot be parsed, the task names
+// only the branch. For a launch with no repository, tmux supplies a directory and Sandbox does
+// not.
 func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", Phase: phase.Implementing}
@@ -55,8 +55,15 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg := engineConfig(tc.cfg, "", nil)
 			dir := cfg.WorkspaceDir
-			if got := dir(issue.Key, repo); got != tc.want || got == "" {
-				t.Fatalf("the engine's workspace of %s = %q, want the runtime's %q", issue.Key, got, tc.want)
+			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
+				if got := dir(issue.Key, repo, role); got != tc.want || got == "" {
+					t.Fatalf("the engine's workspace of the %s of %s = %q, want the runtime's %q", role, issue.Key, got, tc.want)
+				}
+				for _, working := range []string{"LEGION-208.b", "LEGION-208.b.2"} {
+					if got, want := dir(working, repo, role), filepath.Join(filepath.Dir(tc.want), strings.ToLower(working)); got != want {
+						t.Fatalf("the engine's workspace of the %s of the working copy %s = %q, want %q beside the issue's %q", role, working, got, want, tc.want)
+					}
+				}
 			}
 			if got, want := workflow.WorkingCopy(issue, dir).String(), "Working copy: branch legion/LEGION-208, directory "+tc.want+"."; got != want {
 				t.Fatalf("the working copy line = %q, want %q", got, want)
@@ -78,12 +85,12 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 			}
 			const rest = "\nContinue root. Issue: LEGION-208. Phase: implementing."
 			engine := workflow.New(nil, cfg, quietLogger())
-			if got, want := engine.WorkingCopyAtSend(branchAlone+rest, issue.Key, ghrepo.Repository{}), tc.unnamed+rest; got != want {
+			if got, want := engine.WorkingCopyAtSend(branchAlone+rest, issue.Key, ghrepo.Repository{}, claim.RoleImplementer), tc.unnamed+rest; got != want {
 				t.Fatalf("the task sent to a process whose launch named no repository = %q, want %q", got, want)
 			}
 			implementers := "Working copy: branch legion/LEGION-208, directory " + tc.want + "." + rest
-			if got := engine.WorkingCopyAtSend(implementers, issue.Key, repo); got != implementers {
-				t.Fatalf("the reviewer was sent %q, want %q", got, implementers)
+			if got := engine.WorkingCopyAtSend(implementers, issue.Key, repo, claim.RoleReviewer); got != implementers {
+				t.Fatalf("the reviewer was sent %q, want the existing workspace %q", got, implementers)
 			}
 		})
 	}

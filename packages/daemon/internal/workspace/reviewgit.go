@@ -14,20 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// A reviewer's git runs no program its repository or another role supplies: no diff
-// driver's command or text conversion, no hook and no fsmonitor command. Each of those is a
-// program a git configuration names, and a head reaches one in two ways. A repository the head
-// commits below its root (a directory holding HEAD, objects/ and refs/, which git takes for a
-// repository of its own) carries a configuration, attributes and hooks that every git run below
-// that directory reads as its own. And a run of another role — the implementer's or the
-// tester's, of the head's own code — writes the shared clone's configuration and hooks and the
-// configuration files the roles of a machine share. The head's .gitattributes alone runs
-// nothing: it names a driver, whose program only a configuration can name.
-//
-// So the reviewer's git reads its own clone, which no other role works in (ProvisionReviewClone),
-// no global or system configuration (GIT_CONFIG_GLOBAL=/dev/null, GIT_CONFIG_NOSYSTEM=1), and
-// core.fsmonitor off and core.hooksPath at /dev/null after every file, through GIT_CONFIG_COUNT
-// (ReviewGitEnv) and, for the git the reviewer runs itself, as `-c` before the subcommand, after
+// Review evidence comes from the verified `legion review-read` commands. This configuration
+// constrains the reviewer's other Git commands. It does not make them a source of review evidence.
+// ReviewGitEnv disables global and system configuration (GIT_CONFIG_GLOBAL=/dev/null,
+// GIT_CONFIG_NOSYSTEM=1). GIT_CONFIG_COUNT sets core.fsmonitor and core.hooksPath after the files.
+// The wrapper also sets them with `-c` before the subcommand, after
 // the caller's own: git takes the last `-c` of a name. /dev/null is the hooks directory the rest of
 // the daemon pins (pinnedGitConfig): no hook is ever found under it, and no role can put one
 // there. A diff, a log, a show, a format-patch, a whatchanged, a blame, an annotate and a reflog's
