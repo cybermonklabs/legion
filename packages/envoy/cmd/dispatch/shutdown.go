@@ -26,7 +26,7 @@ const stopGrace = 30 * time.Second
 // its drain budget waiting for durable appends and running settlements, sized so a burst of writes
 // still landing when shutdown begins has room to finish, not only the ones already queued - and
 // keeps a 5 s reserve past it. That reserve is not just time to read back which settlements
-// committed: docs.Service.Shutdown's own wait for its per-room workers (service.go's waitGroup)
+// committed: docs.Service.Shutdown's own wait for its per-room workers (its WaitContext)
 // runs under this whole timeout, not the drain budget alone, because a settlement the budget cut
 // short may still be mid-render or mid-commit, which no context interrupts once the database has
 // taken the query. service_test.go's own measured example - a 1 MiB document's settlement took

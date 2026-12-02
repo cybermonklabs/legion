@@ -79,7 +79,7 @@ func FromRoute(r *http.Request, route Route) Origin {
 
 // ForAnswerRun is the origin of each search an answer run makes: the answerer, for the caller and
 // the client of asking, the request that asked for the run. Call it while asking is served, before
-// the run leaves for a goroutine of its own (api's goDetached): the caller is read off the
+// the run leaves for a goroutine of its own (api's detached.Go): the caller is read off the
 // request's line (accesslog.Caller), which the context such a run takes (api's detachedFrom) masks.
 func ForAnswerRun(asking *http.Request) Origin {
 	return of(asking, AnswererSource)

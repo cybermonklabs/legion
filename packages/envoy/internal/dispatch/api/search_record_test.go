@@ -44,7 +44,7 @@ import (
 // search_records, read back here from the store itself rather than through the read route
 // (search_records_read.go), which its own tests read. A record is stored on the server's
 // background work once its search is over, so every test waits for that work
-// (served.detached.wait) before it reads one.
+// (served.detached.Wait) before it reads one.
 
 // directSearchOrigin is the origin of a search a test runs through runSearch itself, as the
 // package's tests of the statements do: GET /api/v1/search's, for a request no credential named.
@@ -331,7 +331,7 @@ func (a *scriptedAnswerer) Run(ctx context.Context, request going.Request, emit 
 // project (none for every project) through a request sent as agent: source answerer, the asking
 // request's caller and client, the project as its one filter, goingSearch's page, and each hit
 // that search answered, its kind and its id in rank order, none where it failed. Read it once the
-// run is over (served.detached.wait).
+// run is over (served.detached.Wait).
 func (a *scriptedAnswerer) wantRecord(login, agent, project, words string) storedSearchRecord {
 	want := storedSearchRecord{Source: searchorigin.AnswererSource, CallerKind: accesslog.KindUser, CallerID: login, Client: agent,
 		Words: words, Limit: searchDefaultLimit}

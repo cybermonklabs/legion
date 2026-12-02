@@ -258,7 +258,7 @@ type Backoff struct {
 }
 
 // Next is the wait before the next retry: First after a Reset, then twice the wait before it,
-// never more than Max.
+// never more than Max, or First when Max is below it.
 func (b *Backoff) Next() time.Duration {
 	b.wait = retry.Backoff{Base: b.First, Cap: b.Max}.Next(b.wait)
 	return b.wait
