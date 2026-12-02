@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    While a project is paused, an update round's replacement no longer reads the workspace of a
+    pod the pause holds. Each replacement now reads the pause's holds of the pod again after its
+    own read of the claims, where it reused the holds the sweep had read before it read the
+    claims, so a pause's stop that landed between the two reads no longer escapes it. The
+    release of a pod no claim owns, and the close of a pod whose issue left the workflow, now
+    ask the runtime for the issue's Sandbox again under their transaction, so a release or a
+    close of the same pod that finished after the pass's first read is not made a second time.
+time: 2026-12-02T04:53:04Z
+custom:
+    Issue: INFRA-6421
