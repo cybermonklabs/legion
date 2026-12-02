@@ -9,8 +9,8 @@ body: |-
   search items fill finished` (`select done from search_items_fill` reads `true`), and only then
   boot this release; the guard's census answers `1` until then, so the pre-deploy census stops the
   deploy before a pod is replaced. A new database, or one that held no searchable item at
-  `20261201082431`, reads done from that migration and boots straight through. No search reads the
-  index yet.
+  `20261201082431`, reads done from that migration and boots straight through. Search's broadening
+  word counts read the index.
 time: 2026-12-02T20:59:52Z
 custom:
     Issue: search-items-index

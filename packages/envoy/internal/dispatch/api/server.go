@@ -690,6 +690,12 @@ type server struct {
 	// hangs, in for the walk on that test's own server, so the test runs beside the others rather
 	// than swapping a statement every server reads.
 	claimWalkStatement string
+	// rarestWordsQuery overrides the word-choice query searchRarestWords runs inside its bounded
+	// transaction; nil, which every server the deployment builds leaves it, runs
+	// searchRarestWordsSQL / searchRarestWordsSeveralSQL. Only a test sets it
+	// (testServerOptions.rarestWordsQuery), so a negative control can run the old
+	// search_term_stats statement on a server of its own.
+	rarestWordsQuery func(ctx context.Context, tx pgx.Tx, parameters searchParameters, limit int) ([]string, error)
 	// claimWalkBound overrides the statement_timeout the claim's Legion-managed walk runs under
 	// (boundClaimWalk); zero, which every server the deployment builds leaves it, means
 	// claimWalkTimeout. Only a test sets it (testServerOptions' claimWalkBound): a case that reads

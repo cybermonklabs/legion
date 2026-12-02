@@ -294,6 +294,10 @@ type testServerOptions struct {
 	// (server.claimWalkStatement); empty keeps production's legionManagedStatusSQL. A case that
 	// stands in for a walk Postgres refuses, or for one that hangs, passes its own.
 	claimWalkStatement string
+	// rarestWordsQuery overrides the word-choice query searchRarestWords runs inside its bounded
+	// transaction (server.rarestWordsQuery); nil keeps production's searchRarestWordsSQL /
+	// searchRarestWordsSeveralSQL.
+	rarestWordsQuery func(ctx context.Context, tx pgx.Tx, parameters searchParameters, limit int) ([]string, error)
 	// claimWalkBound is the claim's Legion-managed walk's statement_timeout
 	// (server.claimWalkBound); zero keeps production's claimWalkTimeout. A case that asserts the
 	// walk's answer passes pastTheRun (claimHandler); a case whose walk hangs passes a short bound
@@ -547,6 +551,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
 	served.claimWalkStatement = options.claimWalkStatement
+	served.rarestWordsQuery = options.rarestWordsQuery
 	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
@@ -558,6 +563,26 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	// so a test that did not wait for them would close its database under a worker still writing.
 	t.Cleanup(func() { waitBackgroundOf(t, served) })
 	return mux, database, deps, served
+}
+
+// drainSearchItems drains search_items_queue through the worker's own batch
+// (store.DrainSearchItemsQueue) until the queue is empty, bringing search_items up to date with
+// every write made so far on database. Production runs RunSearchItemsWorker in the background; a
+// test server runs no background worker (which would race with statement counters and
+// databaseFingerprint), so a test whose reads depend on search_items calls this once its writes
+// are done, as meaning tests call processAllPending.
+func drainSearchItems(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	for {
+		taken, err := database.DrainSearchItemsQueue(ctx)
+		if err != nil {
+			t.Fatalf("drain search_items_queue: %v", err)
+		}
+		if taken < store.SearchItemsQueueBatch {
+			return
+		}
+	}
 }
 
 // waitBackgroundOf waits out served's background work at a test's end. A handler may be held on a
