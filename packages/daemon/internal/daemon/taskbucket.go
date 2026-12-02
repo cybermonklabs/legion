@@ -259,6 +259,8 @@ func (b *taskBucket) watchOnce(ctx context.Context, sup *supervisor, cause strin
 		return false, fmt.Errorf("watch the task bucket: %w", err)
 	}
 	defer func() { _ = watcher.Stop() }()
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
 	strays := map[claim.Token]bool{}
 	markers := map[claim.Token]jetstream.KeyValueEntry{}
 	held := map[claim.Token]jetstream.KeyValueEntry{}
@@ -276,11 +278,19 @@ func (b *taskBucket) watchOnce(ctx context.Context, sup *supervisor, cause strin
 				held[claim.Token(entry.Key())] = entry
 				marked(markers, entry)
 			}
+		case <-ticker.C:
+			if err := b.moved(ctx, epoch); err != nil {
+				return false, err
+			}
+		case <-b.recheck:
+			if err := b.moved(ctx, epoch); err != nil {
+				return false, err
+			}
 		}
 	}
 	machines := sup.supervised()
 	for _, m := range machines {
-		token := m.View().Token
+		token := m.Published().Token
 		read := supervise.TaskValueRead{Claim: token, Value: supervise.TaskValue{Epoch: epoch, Revision: last}, Cause: cause}
 		if entry, ok := held[token]; ok {
 			read = taskValueRead(entry, epoch, cause)
@@ -293,8 +303,6 @@ func (b *taskBucket) watchOnce(ctx context.Context, sup *supervisor, cause strin
 	}
 	b.log.Info("legion daemon read the task bucket whole", "bucket", legiontasks.Bucket, "epoch", epoch,
 		"claims", len(machines), "cause", cause)
-	ticker := time.NewTicker(every)
-	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
