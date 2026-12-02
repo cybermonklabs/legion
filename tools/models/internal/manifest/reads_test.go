@@ -1,0 +1,271 @@
+package manifest
+
+//ci:reads tests/models/** TestRepositoryReadsAreCurrent compares the generated reads with the checked-in list.
+//ci:reads-set model_validation TestRepositoryReadsAreCurrent checks the manifest paths to compute the generated list.
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestValidationPathsCoverThePathsValidateChecks(t *testing.T) {
+	f := newFixture(t)
+	lean := f.addLean()
+	lean["dir"] = "packages/example/model"
+	lean["code"] = []string{"packages/example/code"}
+	lean["lean"].(fields)["axioms_script"] = "packages/example/check-axioms.sh"
+	lean["inputs"] = []fields{{"path": "packages/example/input", "depth": "ci", "use": "go-test-data"}}
+	test := f.addGo(lean, "replay")
+	test["module"] = "packages/example"
+	test["package"] = "./go-check"
+	addComparison(lean, "goAgrees", "replay")
+	patch, target := "packages/example/fault.patch", "packages/example/target"
+	f.write(target, "old\n")
+	f.write(patch, fmt.Sprintf("--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-old\n+new\n", target, target))
+	lean["faults"] = []fields{{"name": "fault", "patch": patch, "violates": "verified"}}
+	for _, p := range []string{"packages/example/model/README.md", "packages/example/code", "packages/example/check-axioms.sh", "packages/example/input", "packages/example/go.mod", "packages/example/go-check/keep"} {
+		f.write(p, "")
+	}
+	f.write("packages/example/model/Proofs.lean", "theorem verified : True := by trivial\n")
+	f.write(fixtureDir+"/override.qnt", fixtureSource)
+	f.depth("deep")["exhaustive"].(fields)["main"] = "override.qnt"
+	f.model["quint"].(fields)["tests"] = []string{"fixture.qnt"}
+	f.save()
+	var checked []string
+	m, err := load(t.Context(), f.root, func(path string) {
+		if !slices.Contains(checked, path) {
+			checked = append(checked, path)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(checked, target) {
+		t.Fatalf("validation did not record the fault target %s", target)
+	}
+	var declared []readPath
+	for _, item := range m.models {
+		paths, err := validationPaths(item.(object), f.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		declared = append(declared, paths...)
+	}
+	for _, p := range checked {
+		if !slices.ContainsFunc(declared, func(d readPath) bool {
+			return p == d.path || d.role != goModuleDirectory &&
+				fileKind(filepath.Join(f.root, d.path), "directory") && within(d.path, p)
+		}) {
+			t.Errorf("undeclared read %s", p)
+		}
+		// Removing each input must also make validation fail, not merely match a derived glob.
+		full := filepath.Join(f.root, p)
+		moved := full + ".moved"
+		if err := os.Rename(full, moved); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(t.Context(), f.root)
+		if restore := os.Rename(moved, full); restore != nil {
+			t.Fatal(restore)
+		}
+		if err == nil {
+			t.Errorf("validate did not require %s", p)
+		}
+	}
+}
+
+func TestDerivedReadForCreatedTargetUsesNearestExistingDirectory(t *testing.T) {
+	f := newFixture(t)
+	f.write("packages/example/README.md", "")
+	target := "packages/example/new/subdir/file"
+	f.write(fixturePatch, fmt.Sprintf("--- /dev/null\n+++ b/%s\n@@ -0,0 +1 @@\n+new\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-new\n+updated\n", target, target, target))
+	paths, err := patchPaths(filepath.Join(f.root, fixturePatch))
+	if err != nil || !paths[target] {
+		t.Fatalf("created target: %v, %v", paths, err)
+	}
+	f.valid(1)
+	found := readGlobs(t, f.root)
+	if !slices.Contains(found, validationRead{"packages/example/**", "fixture", "fault patch target"}) || slices.ContainsFunc(found, func(r validationRead) bool { return r.glob == target }) {
+		t.Fatalf("reads: %v", found)
+	}
+}
+
+func readGlobs(t *testing.T, root string) []validationRead {
+	t.Helper()
+	found, err := manifestReads(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func assertNoReads(t *testing.T, root string) {
+	t.Helper()
+	found, err := manifestReads(root)
+	var refusal *Error
+	if !errors.As(err, &refusal) {
+		t.Fatalf("expected a manifest refusal, got %v", err)
+	}
+	if len(found) != 0 {
+		t.Fatalf("reads=%v, want none", found)
+	}
+}
+
+func TestDerivedReadsAreEmptyWhenManifestCannotLoad(t *testing.T) {
+	f := newFixture(t)
+	assertNoReads(t, f.root)
+	f.write(Path, "{not JSON")
+	assertNoReads(t, f.root)
+}
+
+func TestDerivedReadsAreEmptyWhenManifestIsTooDeep(t *testing.T) {
+	f := newFixture(t)
+	f.write(Path, strings.Repeat("[", 100000))
+	assertNoReads(t, f.root)
+}
+
+func TestDerivedReadsAreEmptyWhenAnEntryHasWrongShape(t *testing.T) {
+	for _, row := range []struct {
+		key   string
+		value any
+	}{{"id", nil}, {"faults", nil}, {"code", "not-a-list"}, {"faults", fields{}}} {
+		t.Run(fmt.Sprintf("%s/%T", row.key, row.value), func(t *testing.T) {
+			f := newFixture(t)
+			second := maps.Clone(f.model)
+			second["id"] = "second"
+			if row.value == nil {
+				delete(second, row.key)
+			} else {
+				second[row.key] = row.value
+			}
+			f.add(second)
+			f.save()
+			assertNoReads(t, f.root)
+		})
+	}
+}
+
+func TestDerivedReadsUseParentForNonexistentPaths(t *testing.T) {
+	f := newFixture(t)
+	missing := fixtureDir + "/missing/subdir/mistyped.qnt"
+	f.model["code"] = []string{fixtureMain, missing}
+	f.save()
+	found := readGlobs(t, f.root)
+	for _, glob := range []string{fixtureMain, fixtureDir + "/**"} {
+		if !slices.Contains(found, validationRead{glob, "fixture", "modelled code path"}) {
+			t.Fatalf("missing %s in %v", glob, found)
+		}
+	}
+	if slices.ContainsFunc(found, func(r validationRead) bool { return r.glob == missing }) {
+		t.Fatalf("retained missing path: %v", found)
+	}
+}
+
+func TestDerivedReadsUseParentForNonexistentFaultPatch(t *testing.T) {
+	f := newFixture(t)
+	f.write("packages/example/README.md", "")
+	f.fault()["patch"] = "packages/example/faults/missing.patch"
+	f.save()
+	found := readGlobs(t, f.root)
+	if !slices.Contains(found, validationRead{"packages/example/**", "fixture", "fault patch"}) {
+		t.Fatalf("reads: %v", found)
+	}
+}
+
+func TestDerivedReadsMatchCodePathAfterRename(t *testing.T) {
+	f := newFixture(t)
+	old := "packages/example/original.go"
+	f.write(old, "")
+	f.model["code"] = []string{old}
+	f.valid(1)
+	if err := os.Rename(filepath.Join(f.root, old), filepath.Join(f.root, "packages/example/renamed.go")); err != nil {
+		t.Fatal(err)
+	}
+	found := readGlobs(t, f.root)
+	if !slices.Contains(found, validationRead{"packages/example/**", "fixture", "modelled code path"}) {
+		t.Fatalf("reads: %v", found)
+	}
+	f.refused("code[0]", "path does not exist")
+}
+
+func TestDerivedReadsUseNearestSafeDirectoryAndDropCoveredPaths(t *testing.T) {
+	f := newFixture(t)
+	dir := "packages/example/api"
+	paths := []string{dir + "/routes/+layout.ts", dir + "/routes/{id}/file.ts",
+		dir + "/routes/@name.ts", dir + "/routes/%name.ts", dir + "/routes/ordinary.ts",
+		dir + "/outside.ts", fixtureMain}
+	for _, path := range paths[:len(paths)-1] {
+		f.write(path, "")
+	}
+	f.model["code"] = paths
+	f.save()
+	got, err := DerivedReads(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ".github/ci-tools.yaml\n" + dir + "/outside.ts\n" + dir + "/routes/**\ntools/go.mod\n"
+	if got != want {
+		t.Fatalf("reads:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRunCountAndBudgetDependOnStagesAndEntry(t *testing.T) {
+	o := func(items fields) object {
+		t.Helper()
+		result := newObject()
+		for key, value := range items {
+			result.put(key, value)
+		}
+		return result
+	}
+	config := o(fields{"main": "model.qnt", "module": "example"})
+	props := []property{{name: "first", kind: "hold"}, {name: "second", kind: "hold"}, {name: "broken", kind: "violate"}, {name: "always", kind: "hold", temporal: true},
+		{name: "never", kind: "violate", temporal: true}, {name: "reached", kind: "witness"}, {name: "goOnly", kind: "hold", goTest: true}}
+	faults := []fault{{"always"}, {"always"}, {"first"}, {"reached"}, {"goOnly"}}
+	bounds := o(fields{"timeout": "11s", "timeouts": o(fields{"hold": "2s", "temporal": "5s", "witness": "7s", "fault": "3s"})})
+	depth := o(fields{"exhaustive": bounds, "simulate": o(fields{"main": "./model.qnt"})})
+	backed := map[string]int{"hold": 1, "violate": 0, "temporal": 2, "witness": 0, "fault": 3}
+	unbacked := map[string]int{"hold": 1, "violate": 1, "temporal": 2, "witness": 1, "fault": 4}
+	empty := map[string]int{"hold": 0, "violate": 0, "temporal": 0, "witness": 0, "fault": 0}
+	check := func(d object, stages []string, want map[string]int, seconds int64) {
+		t.Helper()
+		if got := tlcRunCount(config, d, props, faults, stages); !maps.Equal(got, want) {
+			t.Errorf("counts=%v, want %v", got, want)
+		}
+		if got := tlcBudget(config, d, props, faults, stages); got.Int64() != seconds*int64(time.Second) {
+			t.Errorf("budget=%s, want %ds", got, seconds)
+		}
+	}
+	check(depth, searchStages, backed, 21)
+	check(depth, []string{"exhaustive"}, unbacked, 42)
+	for _, override := range []object{o(fields{"main": "other.qnt"}), o(fields{"module": "other"})} {
+		check(o(fields{"exhaustive": bounds, "simulate": override}), searchStages, unbacked, 42)
+	}
+	check(depth, []string{"simulate"}, empty, 0)
+	check(o(fields{"simulate": newObject()}), searchStages, empty, 0)
+}
+
+func TestRepositoryReadsAreCurrent(t *testing.T) {
+	root, err := Root(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	have, err := os.ReadFile(filepath.Join(root, readsPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := DerivedReads(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(have) != want {
+		t.Fatalf("%s is stale; from the repository root run: go -C tools run ./models/cmd/models reads > %s", readsPath, readsPath)
+	}
+}

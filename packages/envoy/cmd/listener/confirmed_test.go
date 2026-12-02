@@ -111,6 +111,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		publishExpiryNotice: d.client.PublishKeptCopyExpiry,
 		keepPublish:         d.client.PublishStoredAck,
 		roleKeepDrains:      newRoleKeepGuards(),
+		followedWakes:       &followedWakeMemo{},
 		now:                 time.Now,
 		// Whether the rig's NATS user holds the session consumers' calls, asked of the server at
 		// each call: the rig opens no session delivery, whose answer main.go wires.

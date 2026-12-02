@@ -30,9 +30,10 @@ const SessionResumeSubjectPrefix = NotificationTopicPrefix + "envoy.resume."
 // when the consumer is created again, both for a create with no start and for one from a caller's
 // start (SessionConsumers.Ensure, SessionConsumers.create): a create with no start of its own
 // starts at the record's floor plus one, and a caller's start above that is lowered to it. A
-// create at a pending start a restart left reads none. Without it a session that comes back with
-// no resume point of its own would start at the stream's end and lose what was published while
-// it was away; and one that comes back with a resume point past the stream's end, which a
+// create at a pending start a restart left reads none. Without a record, a session that comes
+// back with no resume point of its own may start at the stream's end and miss what was published
+// while it was away, unless its stored interest row was stopped (SessionConsumers.create).
+// A session that comes back with a resume point past the stream's end, which a
 // consumer created at a clamped start leaves its client holding, would be clamped again, to the
 // stream's first sequence, and handed again every message the stream holds on its filters, the
 // ones it acked included.

@@ -191,12 +191,12 @@ func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry,
 // record the cache holds, or else a read of the session's own key from the leader,
 // session.SessionRegistry.RefreshFromLeader). A direct get would not do: on a replicated bucket a
 // copy that has not applied a registration made a moment ago answers that the session has no
-// record, and the reaper would delete a live session's interest or release its role. So a reaper
+// record, and the reaper would stop or delete a live session's interest or release its role. So a reaper
 // takes nothing from a session that has merely stopped answering - its interests and its role
 // claims stand for the whole gone horizon - nor from one another listener registered a moment
 // ago, nor from one the session cache does not hold because it has not read its bucket yet or is
 // reading it again. Its error is a read that did not answer, on which the reaper keeps what it
-// would have removed for its next cycle.
+// would have changed for its next cycle.
 //
 // A reaper answers no caller, so it holds no request context and reads under context.Background()
 // with roleHolderReadTimeout as its bound, timed on clk, the same bound each read of role
@@ -1065,12 +1065,14 @@ func listenerBuildDuration(name, value string, fallback time.Duration) time.Dura
 	return d
 }
 
-// registerListGauges registers the two gauges that count a list /v1 answers: envoy_active_sessions
-// counts listedSessions, the listing GET /v1/sessions answers, and envoy_active_interests the
-// interest copy GET /v1/interests/ answers. served is the pointer openV1Routes publishes. Before
-// /v1 opens, and while a list would answer the refilling 503, a gauge writes no sample: a count of
-// a copy that cannot be served is no count of the live sessions, and a missing sample is not read
-// as zero, which only a complete empty copy reads.
+// registerListGauges registers the gauges that count the lists /v1 answers: envoy_active_sessions
+// counts listedSessions, the listing GET /v1/sessions answers, and envoy_active_interests and
+// envoy_stopped_interests count the rows without and with the stopped mark in the interest copy
+// GET /v1/interests/ answers. served is the pointer openV1Routes publishes. Before /v1 opens, and
+// while a list would answer the refilling 503, a gauge writes no sample: a count of a copy that
+// cannot be served is no count of the live sessions, and a missing sample is not read as zero.
+// A complete empty copy reads zero, as does a complete interest copy with no rows of the kind
+// a gauge counts.
 //
 // Beside them it registers the three gauges of the role claim copy's repair, which report what
 // /healthz's "role_claim_repair" reports (store.Registry.RoleClaimRepair), so an alert reads the
@@ -1094,17 +1096,18 @@ func registerListGauges(met *metrics.Registry, served *atomic.Pointer[listenerDe
 		}
 		return int64(count), true
 	})
-	met.NewOptionalGaugeFunc("envoy_active_interests", "Number of active interest subscriptions", func() (int64, bool) {
-		d := served.Load()
-		if d == nil {
-			return 0, false
-		}
-		interests, err := d.registry.List()
-		if err != nil {
-			return 0, false
-		}
-		return int64(len(interests)), true
-	})
+	interestGauge := func(name, help string, stopped bool) {
+		met.NewOptionalGaugeFunc(name, help, func() (int64, bool) {
+			d := served.Load()
+			if d == nil {
+				return 0, false
+			}
+			count, err := d.registry.CountInterests(stopped)
+			return int64(count), err == nil
+		})
+	}
+	interestGauge("envoy_active_interests", "Number of active interest subscriptions", false)
+	interestGauge("envoy_stopped_interests", "Number of stopped interest subscriptions", true)
 	roleClaimRepairGauge := func(name, help string, value func(store.RoleClaimRepairReport) int64) {
 		met.NewOptionalGaugeFunc(name, help, func() (int64, bool) {
 			d := served.Load()
@@ -1540,7 +1543,8 @@ func runListener(credentialWait time.Duration) {
 	// it last registered, and the interest reaper's allowance
 	// (store.InterestReapAllowance(store.InterestReapGrace), 15 minutes), so /v1/interests/ can
 	// report the real last heartbeat (the row's updated_at lags it by up to
-	// store.InterestRefreshAge) of every row that reaper still lists.
+	// store.InterestRefreshAge) of every row the reaper has not yet stopped. A stopped row, which
+	// the reaper keeps for the session's life, carries its session's last write as its updated_at.
 	//
 	// The windows every reader of the registry judges a record's age against. Each defaults to
 	// the compiled constant (session.LiveWindow, session.GoneHorizon). The live window's is the
@@ -1785,6 +1789,7 @@ func runListener(credentialWait time.Duration) {
 		// tell a lane this listener is draining already (roleKeepGuards, role_keep.go). Every
 		// handler and route built from this one value shares it, as they share the set above.
 		roleKeepDrains: newRoleKeepGuards(),
+		followedWakes:  &followedWakeMemo{},
 		handoff:        handoff,
 		// One agent-subject hand-off's bound, well inside the durable's ack wait
 		// (legionHandoffGiveUpWindow).
@@ -1972,8 +1977,10 @@ func runListener(credentialWait time.Duration) {
 	relays.setOwned(true)
 
 	// Phase 6b: Start interest reaper for stale KV cleanup.
-	// Cross-references envoy_sessions with envoy_interests (permanent) to prune orphaned
-	// interests from dead sessions. Each of these loops lists a bucket through
+	// Cross-references envoy_sessions with envoy_interests (permanent) to stop the rows of dead
+	// sessions, keeping their subscriptions for their next registration. It deletes rows with
+	// nothing to keep and rows past the session's life (store.StoppedInterestRetention plus
+	// store.InterestRefreshAge). Each of these loops lists a bucket through
 	// watchers whose consumers nats.go creates and deletes, so the shutdown stops them and waits for
 	// a pass in flight before it drains NATS (kvLoopsDone).
 	//
@@ -2080,8 +2087,8 @@ func runListener(credentialWait time.Duration) {
 	}, sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), sessionConsumerSweepInterval)))
 
 	// Phase 6b1: Collect the interest bucket's delete markers, which the reaper above leaves one of
-	// per dead session on a key that is never reused and which nothing else removes, so every
-	// restart's cache warm-up replays them before it serves (LEGION-374). The first pass runs now,
+	// per row it deletes, on a key that is often never reused and whose marker nothing else removes,
+	// so every restart's cache warm-up replays them before it serves. The first pass runs now,
 	// after the warm-up gate above, so it is off the readiness path; then on the reapers' cadence.
 	// Every listener runs it and the purge is idempotent, so it needs no leader. The JetStream
 	// context comes from the client at each pass, since a replaced connection reassigns it.

@@ -41,6 +41,7 @@ go.work.sum    quality-class=go-module
 *.py           quality-class=python
 *.lean         quality-class=lean
 lean-toolchain quality-class=lean
+*.qnt          quality-class=quint
 *.jq           quality-class=jq
 *.toml         quality-class=toml
 Dockerfile     quality-class=dockerfile
@@ -92,10 +93,13 @@ VERSION        quality-class=text
 CODEOWNERS     quality-class=config
 
 # Single files that their kind does not name.
+tests/models/reads.txt                             quality-class=generated
+tests/models/**/faults/*.patch                     quality-class=test-data
 .github/scripts/*.go                               quality-class=go-script
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 .github/changelog-packages                         quality-class=config
 .github/scripts/ci-reads-convert                   quality-class=python
+.github/scripts/ci-router-carry                    quality-class=python
 docs/site/media/broker/agent/bashrc                quality-class=shell
 packages/envoy/scripts/airlock/credential-helper   quality-class=shell
 packages/envoy/scripts/with-envoy-secrets          quality-class=shell

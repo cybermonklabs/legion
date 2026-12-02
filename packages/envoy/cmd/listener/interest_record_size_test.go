@@ -293,11 +293,11 @@ func TestARegistrationWhoseConsumerFilterIsPastTheMaxPayloadIsAnsweredTooLarge(t
 }
 
 // requireStoppedSessionKnown registers sessionID's wide topics of tokenBytes letters each, and a
-// team topic beside them, stops it cleanly and removes its interest row, as the reaper does for a
-// session gone that long, so the known-session record is the one store left that knows it. It then
-// sends to the session and publishes on the team topic, and requires the send to be stored for it
-// (200, stopped) rather than refused 404, the publish to count it as a recipient that is not
-// connected, and the record to hold every topic registered. The publish is on a team topic because
+// team topic beside them, stops it cleanly and removes its interest row so the known-session
+// record is the one store left that knows it. It then sends to the session and publishes on the
+// team topic, and requires the send to be stored for it (200, stopped) rather than refused 404,
+// the publish to count it as a recipient that is not connected, and the record to hold every
+// topic registered. The publish is on a team topic because
 // the publish route refuses a `notifications.dispatch.` topic, which Dispatch alone publishes. Every
 // one of the three is read and logged before any is judged, so a run that fails names all three
 // answers.
@@ -325,7 +325,7 @@ func requireStoppedSessionKnown(t *testing.T, sessionID string, tokenBytes int, 
 	rig.register(t, recipientSender, []string{topic})
 	rig.knownSessionRig.register(t, sessionID, map[string]any{"topics": topics})
 	rig.stop(t, sessionID)
-	rig.reapInterest(t, sessionID)
+	rig.removeInterest(t, sessionID)
 
 	sent := rig.sendOnStillClock(t, sessionID, nil)
 	t.Logf("a send to the stopped %s: status %d, state %q, recipient_state %q, error %q", sessionID, sent.status, sent.State, sent.RecipientState, sent.Error)

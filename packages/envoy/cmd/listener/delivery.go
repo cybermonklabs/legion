@@ -51,8 +51,8 @@ type listenerDeliveryHandlerConfig struct {
 	// no role message for a role's next holder and hands no kept lane over (keepForNextHolder,
 	// drainKeptRole, startKeptRoleSweep): the shared listeners' sweeps hand every lane over, a
 	// role held at the edge among them. It publishes a delivery exception only on a lane the
-	// grant holds (edgeGrant.publishesException). And it publishes no agent wake report, since
-	// the grant may not publish the wake topic (reportNoRecordWake).
+	// grant holds (edgeGrant.publishesException). It publishes no agent or followed-topic wake
+	// report, since the grant may not publish the wake topic (reportNoRecordWake, reportFollowedWakes).
 	edge *edgeGrant
 	// forwardRole publishes a role-lane envelope to the holder's agent subject under msgID, its
 	// Nats-Msg-Id when not empty, and returns the wait for its outcome; main.go wires
@@ -75,6 +75,8 @@ type listenerDeliveryHandlerConfig struct {
 	roleForwards *roleForwarder
 	registry     *store.Registry
 	sessions     *session.SessionRegistry
+	// followedWakes is shared by this listener's handlers, including a durable rebind.
+	followedWakes *followedWakeMemo
 	// known is the known-session store a handover pass reads both sessions' last registrations
 	// from (handoverStands), the store listenerDeps.known is; nil on a listener with no store,
 	// whose handover passes copy nothing and end at their first judge, as on a store whose bucket
@@ -602,15 +604,19 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 // currently holds the role), a direct agent subject, or the general interest fanout.
 //
 // cfg arrives by value, so every handler built from one config shares the set of agent messages
-// held back for the agent wait, and the guards one role's drains take, only because each field is
-// a pointer; a config without either is a programming error, refused here at construction rather
-// than at the first wait or the first drain.
+// held back for the agent wait, the guards one role's drains take, and the memo of the
+// followed-topic wakes the stream stored (followedWakeMemo), only because each field is a
+// pointer; a config without any of them is a programming error, refused here at construction
+// rather than at the first wait, the first drain or the first followed-topic wake.
 func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMessage) {
 	if cfg.deferredUnplaceable == nil {
 		panic("listener delivery handler built without its deferral set (deferredUnplaceable)")
 	}
 	if cfg.roleKeepDrains == nil {
 		panic("listener delivery handler built without its kept-lane drain guards (roleKeepDrains)")
+	}
+	if cfg.followedWakes == nil {
+		panic("listener delivery handler built without its followed-topic wake memo (followedWakes)")
 	}
 	return func(message deliveryMessage) {
 		var item contracts.Envelope
@@ -963,8 +969,9 @@ const deliverySessionReadTimeout = 2 * time.Second
 // agent the Legion agent registry names, whose project answers, has the message handed to its
 // daemon with no wake, and any other session gets one wake report. That holds also when the
 // session's row names this listener, as a released Legion role's row does until the reaper
-// deletes it. A read of the record that did not answer sends the message back for the wait, and
-// the stream's last delivery decides it as one with no record (unreadAgentDelivery).
+// stops or deletes it. A stopped row names no listener and leaves the decision to the record.
+// A read of the record that did not answer sends the message back for the wait, and the stream's
+// last delivery decides it as one with no record (unreadAgentDelivery).
 func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	sessionID := agentSubjectSession(item.Topic)
 	if cfg.dedupeCache.Seen(item.DedupeKey, sessionID) {
@@ -1199,8 +1206,14 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 // the topic only through a topic its consumer filter leaves out, an earlier build's row, is no
 // recipient and is skipped with its WARN line (skipLeftOutInterest), where it would otherwise be
 // read as a session whose own consumer relays the message.
+// Before settling the message it waits for any followed-topic wake reports to be stored.
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
+	if reportFollowedWakes(cfg, message, item, items) {
+		cfg.messagesNAKed.Inc()
+		message.finalize(true)
+		return
+	}
 	if len(items) == 0 {
 		// No interests is no failure: listenerDeliveryHandler routes every role and agent topic
 		// elsewhere, so a fanout topic is never a control topic and owes no delivery exception,

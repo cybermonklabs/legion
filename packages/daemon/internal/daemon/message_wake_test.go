@@ -144,8 +144,8 @@ func (r *priorityWakeRig) wave(n int, kind string) []claim.Token {
 }
 
 // report applies the Envoy listener's wake report of kind for c through the workflow engine: a
-// role_message report names c's role token, an agent_message report the session c records. It
-// returns once c's machine has taken every event the report posted.
+// role_message report names c's role token, and agent_message and followed_topic reports name
+// the session c records. It returns once c's machine has taken every event the report posted.
 func (r *priorityWakeRig) report(c supervise.Claim, kind string) {
 	r.t.Helper()
 	pods, err := r.st.PodRecordsOf("LEGION")
@@ -155,12 +155,15 @@ func (r *priorityWakeRig) report(c supervise.Claim, kind string) {
 	w := &workflowRuntime{}
 	w.outboxWake.Store(r.runner)
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: pods, MessageMarked: w.messageMarked, Clock: r.clock.Now}, quietLogger())
-	session, role := "", string(c.Token)
-	if kind == intake.ListenerWakeAgent {
+	session, role, topic := "", string(c.Token), ""
+	switch kind {
+	case intake.ListenerWakeAgent:
 		session, role = c.Session, ""
+	case intake.ListenerWakeFollowed:
+		session, role, topic = c.Session, "", "notifications.team.x"
 	}
 	if _, err := intake.ApplyFact(r.t.Context(), r.pool, "listener", "report-wake", intake.ListenerWake{
-		Kind: kind, Session: session, Role: role, At: r.clock.Now(), Report: "report-wake",
+		Kind: kind, Session: session, Role: role, Topic: topic, At: r.clock.Now(), Report: "report-wake",
 	}, engine); err != nil {
 		r.t.Fatal(err)
 	}
@@ -230,6 +233,20 @@ func TestAMessageWakeGoesAheadOfTheRuleResumesItFindsQueued(t *testing.T) {
 	}
 }
 
+// A start row for a followed-topic wake marks its claim for a message, even without the
+// listener report that would normally precede it. Its launch takes the first held turn.
+func TestAFollowedTopicWakeGoesAheadOfTheRuleResumesItFindsQueued(t *testing.T) {
+	t.Parallel()
+	r := newPriorityWakeRig(t)
+	other := r.wave(20, pods.WakeChecks)
+	message := r.start(pods.WakeFollowedTopic).Token
+	launches := r.run(21)
+	wantWakeOrder(t, launches, append([]claim.Token{message}, other...))
+	if at := launches[0].at; !at.Equal(wakeOrigin.Add(testWakeInterval)) {
+		t.Fatalf("message ran at %s; want the earliest held turn", at)
+	}
+}
+
 // R1: a rule resume that already waits in the pacing goes into the message queue when the
 // listener reports an agent message for its claim. The claim is not released, since its launch
 // is under way, so the report wakes nothing: the mark alone moves the wake.
@@ -239,6 +256,17 @@ func TestAListenerReportMarksAWaitingWake(t *testing.T) {
 	other := r.wave(3, pods.WakeChecks)
 	waiting := r.start(pods.WakeChecks)
 	r.report(waiting, intake.ListenerWakeAgent)
+	wantWakeOrder(t, r.run(4), append([]claim.Token{waiting.Token}, other...))
+}
+
+// A followed-topic report puts an already waiting resume in the message queue. Its launch is
+// already under way, so the report can only move the wake by marking the claim.
+func TestAFollowedTopicReportMarksAWaitingWake(t *testing.T) {
+	t.Parallel()
+	r := newPriorityWakeRig(t)
+	other := r.wave(3, pods.WakeChecks)
+	waiting := r.start(pods.WakeChecks)
+	r.report(waiting, intake.ListenerWakeFollowed)
 	wantWakeOrder(t, r.run(4), append([]claim.Token{waiting.Token}, other...))
 }
 

@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { type AskBlockHost, applyAskBlockShell, askShellSlots } from "../doc/typed-block-drawing";
+import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { TextAskCard } from "./markdown-cards";
 import { type MarkdownEngine, renderWithEngine, type SoftBreaks } from "./markdown-engine";
@@ -762,23 +763,38 @@ export function useRenderedMarkdown(
     return cancelRender;
   }, [Card, decorate, host, markdown, paint, paintInSlices, references, root, softBreaks, tree]);
 
+  // Every reference the element draws, each with the element that is it, goes to the page's one
+  // copy handler while the element is on the page, which reads them with those of every other
+  // element a selection crosses (`copy-references.ts`): so a copy keeps each reference's address
+  // on every surface of the renderer, a body and a preview alike. An element that drew none has
+  // nothing for a copy to write.
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (element === null || referenceAnchors.length === 0) {
+      return;
+    }
+    return registerBodyReferences(element, referenceAnchors);
+  }, [referenceAnchors, root]);
+
   return {
     isFallback,
     isPending,
     portals: [
-      ...referenceAnchors.map(({ anchor, host, key, marked, reads, route, text, wordsKept }) =>
-        createPortal(
-          <RefLink
-            anchor={anchor}
-            marked={marked}
-            reads={reads}
-            route={route}
-            text={text}
-            wordsKept={wordsKept}
-          />,
-          host,
-          key
-        )
+      ...referenceAnchors.map(
+        ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
+          createPortal(
+            <RefLink
+              address={address}
+              anchor={anchor}
+              marked={marked}
+              reads={reads}
+              route={route}
+              text={text}
+              wordsKept={wordsKept}
+            />,
+            host,
+            key
+          )
       ),
       ...pictureAnchors.map(({ anchor, caption, key, route }) =>
         createPortal(
