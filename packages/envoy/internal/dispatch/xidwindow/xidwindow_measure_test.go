@@ -1,6 +1,6 @@
 //go:build !race
 
-package storetest
+package xidwindow
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,7 +34,7 @@ func TestAStoppedMeasureLeavesTheNextItsOwnTrace(t *testing.T) {
 	testcleanup.Add(t, trace.Stop)
 	database := openEmpty(t)
 	tracer := NewXidTracer()
-	traced := &store.Store{Pool: Traced(t, database.Pool, tracer, nil)}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	const stopWord = "the operation stops its test inside its window"
 	transaction := func(tb testing.TB, stop bool) {
 		ctx := MarkXid(context.Background())

@@ -1,6 +1,6 @@
 //go:build !race
 
-package storetest
+package xidwindow
 
 import (
 	"context"
@@ -21,6 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -272,7 +273,7 @@ func TestWithoutNamesTheTracersMemoryIsWhatWasMappedSinceTheTraceStarted(t *test
 		{"a mapping right above a reservation of more than one page is the tracer's",
 			line(pages(0, 2), guard) + line(pages(2, 18), anonymous), nil, []xidTracerRange{pages(2, 18)}},
 		{"a file's mapping, a read-only one, a shared one and the main thread's stack are none of it",
-			line(pages(0, 16), "rw-p 00200000 08:01 123 /usr/bin/storetest.test") + line(pages(16, 32), "r--p 00000000 00:00 0") +
+			line(pages(0, 16), "rw-p 00200000 08:01 123 /usr/bin/xidwindow.test") + line(pages(16, 32), "r--p 00000000 00:00 0") +
 				line(pages(32, 48), "rw-s 00000000 00:01 77 /dev/zero (deleted)") + line(pages(64, 80), anonymous+" [stack]"), nil, nil},
 	} {
 		if found := xidUnnamedTracerRanges([]byte(test.maps), test.before, heap); !slices.Equal(found, test.want) {
@@ -306,7 +307,7 @@ func TestABeginThatFindsNoTracerMemoryIsUnknown(t *testing.T) {
 	RequireXidGapJudgment(t)
 	database := openEmpty(t)
 	tracer := NewXidTracer()
-	traced := &store.Store{Pool: Traced(t, database.Pool, tracer, nil)}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	xidFindTracerMemory = func([]byte) []xidTracerRange { return nil }
 	testcleanup.Add(t, func() { xidFindTracerMemory = xidTracerRanges })
 	report := tracer.Measure(t, traced.Pool, func() {
@@ -408,7 +409,7 @@ func TestAStalledCalibrationLeavesAGapOfTheCodesCPUMade(t *testing.T) {
 	xidStallTheCalibration(t)
 	database := openEmpty(t)
 	tracer := NewXidTracer()
-	traced := &store.Store{Pool: Traced(t, database.Pool, tracer, nil)}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	const spin = 8500 * time.Microsecond
 	report := tracer.Measure(t, traced.Pool, func() {
 		runtime.LockOSThread()
@@ -744,7 +745,7 @@ func TestACommitThatEndsAfterTheCaptureIsInsideTheTrace(t *testing.T) {
 		t.Fatalf("take the lock the COMMIT's trigger waits for: %v", err)
 	}
 	tracer := NewXidTracer()
-	traced := &store.Store{Pool: Traced(t, database.Pool, tracer, nil)}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	committed := make(chan error, 1)
 	var captureEnded time.Time
 	var open, stillHeld int

@@ -1,6 +1,6 @@
 //go:build !linux
 
-package storetest
+package xidwindow
 
 // readXidSoftirqs counts nothing: this build pins no thread and reads no CPU's softirqs.
 func readXidSoftirqs() xidSoftirqReading { return xidSoftirqReading{} }

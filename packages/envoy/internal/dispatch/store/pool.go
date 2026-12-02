@@ -120,7 +120,7 @@ func InXidWindow(ctx context.Context) bool {
 	return ok && state.connection.Load() && state.wrote.Load()
 }
 
-// OpenXidWindow is the xid window rigs' hook: storetest.XidTracer, a pgx tracer a test installs on
+// OpenXidWindow is the xid window rigs' hook: xidwindow.XidTracer, a pgx tracer a test installs on
 // its pool, calls it with the context of the first statement whose own result says it wrote, inline
 // or in a batch, and from then until the transaction ends InXidWindow answers true for that context
 // and every context derived from it. It reports whether it marked anything: a context the pool

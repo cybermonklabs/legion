@@ -1,6 +1,6 @@
 //go:build race
 
-package storetest
+package xidwindow
 
 // raceDetector says this binary was built with the race detector, which the xid rig reads to say
 // that it judges no window's time (XidJudgesGaps), only its shape. The build tag is the only

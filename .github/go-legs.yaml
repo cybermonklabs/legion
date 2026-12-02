@@ -467,11 +467,11 @@ packages/envoy:
       - internal/kvwatch                        # 98 s
       - natscred                                # 32 s
       - internal/kvwatch/kvwatchtest
-    # Dispatch's delivery, with the packages under it and under the Dispatch store, beside the NATS
-    # auth service and the sign-in code flow; the times beside them are their Elapsed in throwaway
-    # run 46045787166, which ran these packages in two legs of their own. Delivery's time is its
-    # serial tests' (435 s of its 488 s, its process using 0.09 of a core over them), so the
-    # packages beside it share four cores that are mostly idle.
+    # Dispatch's delivery, with the packages under it and under the Dispatch store, the xid window
+    # rig, beside the NATS auth service and the sign-in code flow; the times beside them are their
+    # Elapsed in throwaway run 46045787166, which ran these packages in two legs of their own.
+    # Delivery's time is its serial tests' (435 s of its 488 s, its process using 0.09 of a core
+    # over them), so the packages beside it share four cores that are mostly idle.
     4:
       - internal/dispatch/delivery              # 488 s
       - internal/cipher/natscallout             # 219 s
@@ -485,6 +485,7 @@ packages/envoy:
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/collabtest
       - internal/dispatch/store/storetest/lockstep
+      - internal/dispatch/xidwindow
     # The Dispatch store, in two legs, a group of its tests each
     # (.github/go-legs/packages/envoy/internal/dispatch/store.yaml, modelled 295 s a group): whole,
     # beside delivery, it took 583-654 s in the 12 green merge groups of 2026-11-27 10:48Z-16:49Z,

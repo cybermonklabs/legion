@@ -2,6 +2,7 @@ package testcleanup
 
 //ci:reads packages/envoy/internal/dispatch/docs/** TestTheDocumentTestsRegisterEveryCleanupThroughAdd cleanupCalls walks ../../internal/dispatch/docs and parses every Go file under it
 //ci:reads packages/envoy/internal/dispatch/store/storetest/** TestTheDocumentTestsRegisterEveryCleanupThroughAdd cleanupCalls walks ../../internal/dispatch/store/storetest and parses every Go file under it
+//ci:reads packages/envoy/internal/dispatch/xidwindow/** TestTheDocumentTestsRegisterEveryCleanupThroughAdd cleanupCalls walks ../../internal/dispatch/xidwindow and parses every Go file under it
 
 import (
 	"bytes"
@@ -27,6 +28,7 @@ import (
 var guarded = []string{
 	"internal/dispatch/docs",
 	"internal/dispatch/store/storetest",
+	"internal/dispatch/xidwindow",
 }
 
 // The document tests and their helpers use no Cleanup method: they register a cleanup with Add.

@@ -1,6 +1,6 @@
 //go:build !linux
 
-package storetest
+package xidwindow
 
 // xidThread answers 0: this build names no thread.
 func xidThread() int { return 0 }

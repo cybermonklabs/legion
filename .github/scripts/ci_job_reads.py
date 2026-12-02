@@ -1591,6 +1591,7 @@ ENVOY_RACE_LANE = (
             "Race-test delivery, the store, the bus, the listener, the registry store, the session cache, kvwatch, the "
             "NATS credentials, the NATS auth service and the sign-in code flow",
             "30m", (RacePackage("internal/dispatch/delivery", tree=True), RacePackage("internal/dispatch/store", tree=True),
+                    RacePackage("internal/dispatch/xidwindow"),
                     RacePackage("internal/bus"), RacePackage("cmd/listener"), RacePackage("internal/store"),
                     RacePackage("internal/session"), RacePackage("internal/kvwatch", tree=True),
                     RacePackage("natscred"), RacePackage("internal/cipher/natscallout"), RacePackage("internal/oidc"))),
@@ -2459,7 +2460,7 @@ def race_impossible_script(packages, preloaded=None) -> str:
 # `//go:build !race` or behind raceEnabled changes this text and ci.yaml stops matching it. Its
 # rows that measure time need a runner nothing else loads, and run in envoy-go-alone
 # (RACE_IMPOSSIBLE_ALONE_*): every xid window test, which judges the statement-free gaps of a
-# window against a bound; the xid rig's own tests (internal/dispatch/store/storetest), which read
+# window against a bound; the xid rig's own tests (internal/dispatch/xidwindow), which read
 # the thread clocks those gaps come from; the API's 200 ms bound on the issue list
 # (TestAPriorityListAnswersWithinItsBoundOnEveryPlan); and the auth service's restart storm, whose
 # five hundred connections must all be admitted within the callout's deadline. The rest, the bus's
@@ -2469,7 +2470,7 @@ def race_impossible_script(packages, preloaded=None) -> str:
 RACE_IMPOSSIBLE_STEP = "Test what the race build cannot run at all or at full size"
 RACE_IMPOSSIBLE_ALONE_STEP = "Test the xid window rows, the API's issue-list bound and the auth service's storm, alone"
 RACE_IMPOSSIBLE_ALONE_PREFIX = "TestXidWindow"
-RACE_IMPOSSIBLE_ALONE_PACKAGES = ("internal/dispatch/store/storetest",)
+RACE_IMPOSSIBLE_ALONE_PACKAGES = ("internal/dispatch/xidwindow",)
 RACE_IMPOSSIBLE_ALONE_TESTS = {
     "internal/dispatch/api": {"TestAPriorityListAnswersWithinItsBoundOnEveryPlan"},
     "internal/cipher/natscallout": {"TestACalloutStormAfterAServerRestartAdmitsEveryConnection"},

@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindow"
 )
 
 // A window whose own goroutines take every P is never judged a pass: Measure's idle Ps are idle
@@ -28,7 +28,7 @@ import (
 // runtime's wait, which Made's first reading counts as the code's, against statements whose own
 // made time leaves their waits out - so UNKNOWN alone made the verdict depend on the load: 18 of
 // 400 runs broke D6 so, the go test pinned to 8 CPUs with 8 busy loops on each (2026-11-21). The
-// decision itself, xidRuntimeWaitProblem, is proven with no clock or load by storetest's
+// decision itself, xidRuntimeWaitProblem, is proven with no clock or load by xidwindow's
 // TestAWindowThatKeepsD6OnlyOnARuntimeWaitIsUnknown and
 // TestAWaitOnAPHandedToALockedThreadDecidesNothing; that analyzeXidWindows applies it is shown
 // only by this row's runs that reach the UNKNOWN branch, which log it: envoy-go-alone's step "Test
@@ -40,21 +40,21 @@ import (
 //
 // The spinners run on threads of their own kept off the CPU the window's thread is pinned to. On
 // that CPU they made the window's thread queue for it outside the runtime's wait, where the rig
-// cannot place a queue and reads it as the code's (storetest.XidGap.Made): 2 of 20 runs broke D6
+// cannot place a queue and reads it as the code's (xidwindow.XidGap.Made): 2 of 20 runs broke D6
 // so, the thread queued up to 12.0 ms; kept off it, 0 of 20, at most 1.6 ms (a box load of
 // about 970, 2026-11-21). Their threads are made, locked and pinned before the transaction begins,
 // and each spinner waits on a channel until the gap: made in the gap, the 577 threads' creation
 // ran on the window's thread too, which slept in the kernel while its goroutine read as running -
 // a sleep the rig counts as the code's - and 1 of 100 runs broke D6 so, its gap 10.573 ms made
 // (2026-11-21). The window's thread is pinned first, to the first CPU it may run on, so the
-// spinners know the CPU to keep off before the transaction pins it there (storetest's
+// spinners know the CPU to keep off before the transaction pins it there (xidwindow's
 // lockTransaction pins a window's thread to the CPU it is on); and they are kept within the CPUs
 // the thread had, so a run confined to a set of CPUs stays in it.
 func TestXidWindowCannotJudgeAWaitWhileTheOperationsOwnGoroutinesHoldEveryP(t *testing.T) {
 	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
 	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
 	// (requireMeasuredAlone) It also sets GOMAXPROCS to xidLoadProcs itself.
-	storetest.RequireXidGapJudgment(t)
+	xidwindow.RequireXidGapJudgment(t)
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(xidLoadProcs))
 	_, database, tracer := xidService(t)
 	var workers, ps int
@@ -129,10 +129,10 @@ func TestXidWindowCannotJudgeAWaitWhileTheOperationsOwnGoroutinesHoldEveryP(t *t
 	// The log reads no field the rig before this row lacks, so this row runs against that rig too,
 	// and fails there.
 	t.Logf("%d goroutines spun at %d Ps; the gap took %s on the clock, its goroutine %s runnable on the runtime\n%s",
-		workers, ps, storetest.XidMillis(gap.Clock), storetest.XidMillis(gap.GoRunnable), window.Detail())
+		workers, ps, xidwindow.XidMillis(gap.Clock), xidwindow.XidMillis(gap.GoRunnable), window.Detail())
 	if gap.GoRunnable < xidOwnPsSpin/2 {
 		t.Fatalf("the transaction's goroutine waited %s runnable on the runtime (traced %t, rig problems %v), not half of the %s its own goroutines spun: they did not hold the Ps, or the trace did not show the gap, so this run proves nothing\n%s",
-			storetest.XidMillis(gap.GoRunnable), gap.Traced, report.Problems, xidOwnPsSpin, window.Detail())
+			xidwindow.XidMillis(gap.GoRunnable), gap.Traced, report.Problems, xidOwnPsSpin, window.Detail())
 	}
 	err := report.Err()
 	switch {

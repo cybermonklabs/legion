@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindow"
 )
 
 // The grammar re-index takes its transaction id only at its write phase: everything it reads - the
@@ -19,7 +20,7 @@ import (
 // the lock; this one shows it holds none through the reads and the planning that follow the
 // lock, which is what an xid window measures.
 //
-// The rig (storetest.XidTracer) fits this pass as it fits the API's routes and the document
+// The rig (xidwindow.XidTracer) fits this pass as it fits the API's routes and the document
 // service's own transactions: the pass runs under a marked context on a traced pool, and the rig
 // answers the window of the one transaction it ran - from the statement that gave it its
 // transaction id through the COMMIT - from the statements' own results and a poller of
@@ -27,10 +28,10 @@ import (
 // the pass's write phase and nothing else. Against the pass that indexed the blocks at once and
 // then read and planned the references, the window holds those reads too.
 func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T) {
-	// Not parallel: it measures an xid window (storetest's XidTracer.Measure), which needs the
+	// Not parallel: it measures an xid window (xidwindow's XidTracer.Measure), which needs the
 	// process to itself: Measure sets the whole process's GOMAXPROCS and collector for the
 	// operation, and reads a sleep that another test's work beside it causes as the code's.
-	tracer := storetest.NewXidTracer()
+	tracer := xidwindow.NewXidTracer()
 	database := &store.Store{Pool: storetest.Traced(t, storetest.Open(t).Pool, tracer, nil)}
 	ctx := context.Background()
 	commentAt := time.Date(2026, 6, 1, 2, 3, 4, 0, time.UTC)
@@ -85,14 +86,14 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 
 	var reindexed error
 	report := tracer.Measure(t, database.Pool, func() {
-		_, reindexed = ReindexOwed(storetest.MarkXid(ctx), database.Pool, Owed{
+		_, reindexed = ReindexOwed(xidwindow.MarkXid(ctx), database.Pool, Owed{
 			Queue: BlockGrammarOwed, Kind: "comment", ID: comment, EnqueuedAt: enqueuedAt,
 		}, testOrigins)
 	})
 	if reindexed != nil {
 		t.Fatalf("the re-index failed: %v", reindexed)
 	}
-	storetest.AssertXidWindows(t, report, storetest.XidBatchedWindow)
+	xidwindow.AssertXidWindows(t, report, xidwindow.XidBatchedWindow)
 	if len(report.Windows) != 1 {
 		t.Fatalf("windows = %d, unsighted = %d, unjudged = %d; want the re-index's one transaction",
 			len(report.Windows), len(report.Unsighted), len(report.Unjudged))

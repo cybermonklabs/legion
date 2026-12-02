@@ -1,6 +1,6 @@
 //go:build !race
 
-package storetest
+package xidwindow
 
 import (
 	"bufio"

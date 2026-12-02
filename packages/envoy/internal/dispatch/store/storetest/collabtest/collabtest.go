@@ -1,7 +1,7 @@
 // Package collabtest is the xid window rigs' structural check on Dispatch's collaborators: the
 // services, stores and HTTP peers Dispatch calls outside its own Postgres. A call to one of them
 // made inside a transaction's xid window - from the transaction's first statement that writes,
-// inline or batched, until it ends (store.InXidWindow, which storetest.XidTracer opens) - holds
+// inline or batched, until it ends (store.InXidWindow, which xidwindow.XidTracer opens) - holds
 // that transaction id, and the pooled connection under it, for as long as the call takes, which
 // starves the pool and stretches the window whatever the machine's speed. A rig that uses this
 // package wraps the collaborators it hands the product in decorators that, at every method that

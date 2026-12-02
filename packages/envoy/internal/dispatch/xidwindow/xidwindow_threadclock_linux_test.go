@@ -1,6 +1,6 @@
 //go:build linux
 
-package storetest
+package xidwindow
 
 import (
 	"errors"
@@ -179,7 +179,7 @@ func xidDropParkedOnAClocksLock() bool {
 	}
 	for _, goroutine := range strings.Split(string(buf), "\n\n") {
 		header, _, _ := strings.Cut(goroutine, "\n")
-		if strings.Contains(header, "[sync.Mutex.Lock") && strings.Contains(goroutine, "storetest.xidDropThreadClock(") {
+		if strings.Contains(header, "[sync.Mutex.Lock") && strings.Contains(goroutine, "xidwindow.xidDropThreadClock(") {
 			return true
 		}
 	}

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindow"
 )
 
 // xidTakingStatement is a statement that writes, or locks a row, and so may give its transaction a
@@ -21,14 +21,14 @@ var xidTakingStatement = regexp.MustCompile(`(?is)\b(insert\s+into|update\s+\S+\
 // write phase back to back, and the client waited on it once. It reads the tracer's statements
 // themselves, not the xid polls, so a write phase too quick for a poll to see is judged all the
 // same.
-func requireOneWriteBatch(t *testing.T, report *storetest.XidReport, writes ...string) {
+func requireOneWriteBatch(t *testing.T, report *xidwindow.XidReport, writes ...string) {
 	t.Helper()
-	var transactions []storetest.XidTransaction
+	var transactions []xidwindow.XidTransaction
 	for _, window := range report.Windows {
 		transactions = append(transactions, window.Transaction)
 	}
 	transactions = append(transactions, report.Unsighted...)
-	var appending []storetest.XidTransaction
+	var appending []xidwindow.XidTransaction
 	for _, transaction := range transactions {
 		for _, statement := range transaction.Statements {
 			if strings.Contains(statement.SQL, "insert into events") {
@@ -85,10 +85,10 @@ func requireOneWriteBatch(t *testing.T, report *storetest.XidReport, writes ...s
 func TestWritePhaseSendsItsStatementsAsOneBatch(t *testing.T) {
 	// Not parallel: the xid rig measures only in a test that runs alone in the process.
 	f := newXidFixture(t, testServerOptions{}, "")
-	measure := func(t *testing.T, want int, request func(http.Handler) *httptest.ResponseRecorder) *storetest.XidReport {
+	measure := func(t *testing.T, want int, request func(http.Handler) *httptest.ResponseRecorder) *xidwindow.XidReport {
 		t.Helper()
 		marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			f.handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
+			f.handler.ServeHTTP(w, r.WithContext(xidwindow.MarkXid(r.Context())))
 		})
 		var response *httptest.ResponseRecorder
 		report := f.tracer.Measure(t, f.database.Pool, func() { response = request(marked) })
