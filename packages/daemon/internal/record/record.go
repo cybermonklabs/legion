@@ -1681,10 +1681,12 @@ type PullRequest struct {
 	MergedAt time.Time
 }
 
-// StackedCheckWait is a close whose check waits for the queried branch to merge after After.
+// StackedCheckWait is a close whose check waits for the queried branch to merge after After, and
+// the branch of the pull request of Issue that holds the wait, the row SetStackedCheckWait writes.
 type StackedCheckWait struct {
-	Issue string
-	After time.Time
+	Issue  string
+	Branch string
+	After  time.Time
 }
 
 // ConflictRead is a first CONFLICTING read of a pull request's head (PullRequest.ConflictRead):
@@ -3004,10 +3006,17 @@ type Store interface {
 	// as it was: the one write a list read's record calls for (workflow's basePush), which
 	// PutPullRequest refuses.
 	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, issue, branch, after string) error
-	// SetStackedCheckWait records the next base branch a close waits for, and the merge time
-	// that branch must follow. An empty base clears the wait. Replacing the pull request clears it too.
-	SetStackedCheckWait(ctx context.Context, tx pgx.Tx, issue, base string, after time.Time) error
-	// StackedCheckWaits reads only closes in this project waiting for this repository and branch.
+	// SetStackedCheckWait records on issue's pull request on branch, the table's key, the next base
+	// branch its close waits for, and the merge time that branch must follow, so the pull request of
+	// each other task of the issue is left as it was: the wait is the merged row's alone, which
+	// pull_requests_stacked_check_shape (20261130100000) refuses on a row that has not merged. An
+	// empty base clears that row's wait. Replacing the pull request clears it too.
+	SetStackedCheckWait(ctx context.Context, tx pgx.Tx, issue, branch, base string, after time.Time) error
+	// ClearStackedCheckWaits clears the wait of each of issue's pull requests, whichever task's row
+	// holds it: an issue that leaves at a status other than done owes no production check.
+	ClearStackedCheckWaits(ctx context.Context, tx pgx.Tx, issue string) error
+	// StackedCheckWaits reads only closes in this project waiting for this repository and branch,
+	// each with the branch of the row that holds it.
 	StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error)
 	// ProductionCheck is issue's production check, nil for none; PutProductionCheck writes it,
 	// one per issue.

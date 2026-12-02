@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -336,4 +337,74 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 			t.Fatalf("the notice of %s on #%d, which stands at %s = %v, want head %s no longer recorded", moved.Head, b.Number, b.HeadSHA, err, moved.Head)
 		}
 	})
+}
+
+// A production check's wait for a base branch to merge is written on the one pull request its
+// branch names (SetStackedCheckWait), the issue's merged pull request, and on no other task's:
+// pull_requests_stacked_check_shape (20261130100000) refuses a wait on a pull request that has not
+// merged. LEGION-208's plan holds task a, on legion/LEGION-208, whose pull request #7 is open, and
+// task b, on legion/LEGION-208.b (AssignTaskBranch), whose pull request #8 merged into
+// legion/LEGION-200. The wait for legion/LEGION-200 written on b's branch is b's alone: the waits
+// on that base name b's row (StackedCheckWaits), and a's open row holds none. Clearing the issue's
+// waits (ClearStackedCheckWaits) leaves no row waiting. Control: the update on the issue alone,
+// which writes the wait on a's open row too and is refused by the shape check (23514).
+func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture(planIssue)
+	const base = "legion/LEGION-200"
+	after := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	a := taskPullRequest(planIssue, "a", "legion/LEGION-208", 7)
+	b := taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 8)
+	b.Base, b.State, b.MergedAt = base, PullRequestMerged, after
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
+				Merges: true, State: TaskWaiting},
+		}, nil)
+		for _, task := range []string{"a", "b"} {
+			if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, task); err != nil {
+				t.Fatalf("give task %s its branch: %v", task, err)
+			}
+		}
+		must(t, records.PutPullRequest(ctx, tx, a))
+		must(t, records.PutPullRequest(ctx, tx, b))
+	})
+	// waiting is each row of the issue as its branch and the base its wait names, '' for none.
+	waiting := func() []string {
+		t.Helper()
+		var got []string
+		inTx(t, st, func(tx pgx.Tx) {
+			rows, err := tx.Query(ctx, `select branch || ' ' || stacked_check_base from pull_requests where issue = $1 order by branch`, planIssue)
+			must(t, err)
+			got, err = pgx.CollectRows(rows, pgx.RowTo[string])
+			must(t, err)
+		})
+		return got
+	}
+
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.SetStackedCheckWait(ctx, tx, planIssue, b.Branch, base, after))
+	})
+	if got, want := waiting(), []string{"legion/LEGION-208 ", "legion/LEGION-208.b " + base}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the waits of %s's rows = %q, want %q: the wait on b's merged #%d alone", planIssue, got, want, b.Number)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		waits, err := records.StackedCheckWaits(ctx, tx, issue.Project, issue.Repo, base)
+		must(t, err)
+		if len(waits) != 1 || waits[0].Issue != planIssue || waits[0].Branch != b.Branch || !waits[0].After.Equal(after) {
+			t.Fatalf("the waits on %s = %+v, want %s's on %s after %s alone", base, waits, planIssue, b.Branch, after)
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.ClearStackedCheckWaits(ctx, tx, planIssue))
+	})
+	if got, want := waiting(), []string{"legion/LEGION-208 ", "legion/LEGION-208.b "}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the waits of %s's rows after the clear = %q, want %q: no row waiting", planIssue, got, want)
+	}
 }

@@ -564,7 +564,7 @@ func TestStackedCheckWaitsReadOnlyTheProjectsWaits(t *testing.T) {
 			must(t, records.PutIssue(ctx, tx, issue))
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: repo, Number: 43,
 				Branch: "legion/" + issue.Key, Base: base, State: PullRequestMerged, MergedAt: after}))
-			must(t, records.SetStackedCheckWait(ctx, tx, issue.Key, base, after))
+			must(t, records.SetStackedCheckWait(ctx, tx, issue.Key, "legion/"+issue.Key, base, after))
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {

@@ -1651,25 +1651,34 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	return nil
 }
 
-func (s *Postgres) SetStackedCheckWait(ctx context.Context, tx pgx.Tx, issue, base string, after time.Time) error {
+func (s *Postgres) SetStackedCheckWait(ctx context.Context, tx pgx.Tx, issue, branch, base string, after time.Time) error {
 	var mergedAt *time.Time
 	if base != "" {
 		mergedAt = &after
 	}
 	noteIssueWrite(ctx, issue)
-	_, err := tx.Exec(ctx, `update pull_requests set stacked_check_base = $2, stacked_check_after = $3
-		where issue = $1 and (stacked_check_base, stacked_check_after) is distinct from ($2, $3)`, issue, base, mergedAt)
+	_, err := tx.Exec(ctx, `update pull_requests set stacked_check_base = $3, stacked_check_after = $4
+		where issue = $1 and branch = $2 and (stacked_check_base, stacked_check_after) is distinct from ($3, $4)`, issue, branch, base, mergedAt)
 	if err != nil {
-		return fmt.Errorf("set the stacked check wait of %s: %w", issue, err)
+		return fmt.Errorf("set the stacked check wait of %s's pull request on %s: %w", issue, branch, err)
+	}
+	return nil
+}
+
+func (s *Postgres) ClearStackedCheckWaits(ctx context.Context, tx pgx.Tx, issue string) error {
+	noteIssueWrite(ctx, issue)
+	if _, err := tx.Exec(ctx, `update pull_requests set stacked_check_base = '', stacked_check_after = null
+		where issue = $1 and stacked_check_base <> ''`, issue); err != nil {
+		return fmt.Errorf("clear the stacked check waits of %s: %w", issue, err)
 	}
 	return nil
 }
 
 func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {
-	rows, err := tx.Query(ctx, `select pr.issue, pr.stacked_check_after from pull_requests pr
+	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after from pull_requests pr
 		join issues i on i.key = pr.issue
 		where i.project = $1 and lower(pr.repo) = lower($2) and pr.stacked_check_base = $3 and pr.stacked_check_base <> ''
-		order by pr.issue`, project, repo, branch)
+		order by pr.issue, pr.branch`, project, repo, branch)
 	if err != nil {
 		return nil, fmt.Errorf("read stacked check waits on %s %s: %w", repo, branch, err)
 	}

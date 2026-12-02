@@ -613,7 +613,9 @@ func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 // openStackedChecks advances only closes waiting for the branch that merged. An intermediate
-// merge can move the wait to another branch; a merge into the default branch spends it.
+// merge can move the wait to another branch; a merge into the default branch spends it. Each wait
+// is moved or spent on the row that holds it (StackedCheckWait.Branch), the issue's merged pull
+// request, and on no other task's.
 func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project string, merged *record.PullRequest) error {
 	if merged.Branch == "" || merged.Base == "" || merged.MergedAt.IsZero() {
 		return nil
@@ -648,7 +650,7 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 		if path.carrier == nil && path.waitFor == "" {
 			continue
 		}
-		if err := e.store.SetStackedCheckWait(ctx, tx, wait.Issue, path.waitFor, path.after); err != nil {
+		if err := e.store.SetStackedCheckWait(ctx, tx, wait.Issue, wait.Branch, path.waitFor, path.after); err != nil {
 			return err
 		}
 		if path.carrier == nil {
