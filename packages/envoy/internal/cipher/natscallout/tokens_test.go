@@ -145,8 +145,9 @@ func TestAGoogleTokenWithoutVerifiedEmailIsRefused(t *testing.T) {
 
 	claims := issuer.Claims("1234567890", "envoy-nats-google")
 	claims["email"], claims["email_verified"] = measureAccount, false
-	_, err = tokens.Verify(ctx, issuer.Mint(t, key, claims))
+	rejected, err := tokens.Verify(ctx, issuer.Mint(t, key, claims))
 	require.Error(t, err)
+	require.Zero(t, rejected, "a refusal must not return a verified caller")
 
 	claims["email_verified"] = true
 	caller, err := tokens.Verify(ctx, issuer.Mint(t, key, claims))
