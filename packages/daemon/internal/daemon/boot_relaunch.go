@@ -130,7 +130,11 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 		launching.Add(1)
 		go func() {
 			defer launching.Done()
-			var ev supervise.Event = supervise.RequestSpawn{Claim: l.token, Place: l.place}
+			// The launch is of the start the previous daemon brought the claim back for, whose work
+			// the claim keeps (supervise.Claim.Start): the restart was a wait of that launch, and the
+			// machine judges the work again where the wait ends, so a start whose issue left its work
+			// while the daemon was down starts no process (supervise.RequestSpawn.Unfinished).
+			var ev supervise.Event = supervise.RequestSpawn{Claim: l.token, Place: l.place, Unfinished: true}
 			if l.death {
 				ev = supervise.RecordedDeath{Claim: l.token, Generation: l.generation, Place: l.place}
 			} else {

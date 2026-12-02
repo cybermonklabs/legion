@@ -864,10 +864,9 @@ token. `dispatch-execute.ts` validates a call against its shared spec, derives
 the caller's session origin and Legion issue reference, executes the operation,
 and returns its text and typed details. No result carries a subscription topic:
 `dispatch ask` and an ask reply through `dispatch comment` return
-`details.follows = { ask }` (the session follows that ask server-side). A write's text names the
-`envoy_subscribe notifications.dispatch.issue.<KEY>.>` line an agent passes to subscribe to the
-whole issue itself only when none of the session's subscriptions, as the Envoy listener records
-them, covers the issue; with Envoy off or no answer from the listener it names none.
+`details.follows = { ask }` (the session follows that ask server-side).
+A write can print `envoy_subscribe notifications.dispatch.issue.<PROJECT>.<KEY>.>` to suggest a subscription to the whole issue.
+It prints no hint if an existing subscription covers the issue or if the client cannot read the session's subscriptions.
 `dispatch-subscribe.ts` turns `details.follows` into the one-time host notice.
 `dispatch-first.ts` reads the `dispatch-first` skill from a plugin's staged `skills/` and wraps it in
 `DISPATCH_FIRST_MARKER`, the text pi-envoy and claude-envoy inject into a session with Dispatch.
@@ -882,7 +881,7 @@ answers a repeat from that run without running it again
 (`packages/envoy/cmd/dispatch/README.md`, "Keyed writes", says with what); a `GET`, `PUT` or
 `DELETE` carries none, the `DELETE` of `deleteComment` and `deleteMessage` included, and is sent
 again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
-runs, and a `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the
+runs, and a `GET` also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, each time once the
 answer's `Retry-After` passes, three sends at most. No Dispatch request follows a redirect
 (`redirect: "manual"`): Dispatch's API
 answers none, and followed, a 301, 302 or 303 turns a write's `POST` into a `GET` whose 2xx would
@@ -1805,7 +1804,7 @@ would send percent-encoded, and one with a `.` or `..` segment, plain or percent
 URL parser would resolve any of those out of `/api/v1`; each refusal names the path, so the
 credential goes to no other server and no other route. It sends the request again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
-GET also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the answer's
+GET also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, each time once the answer's
 `Retry-After` passes (1 s where it names none), at most three sends and no wait past the
 command's deadline; and once more after Dispatch answers that the token it presented is not live
 (Dispatch authenticated nothing, so nothing ran). It follows no redirect and sends no

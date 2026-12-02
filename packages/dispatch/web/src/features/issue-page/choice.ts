@@ -5,10 +5,7 @@ import { useLocation } from "react-router-dom";
 import { whoAmIQuery } from "../../api/queries";
 import { useUserPreference } from "../shell/userPreference";
 import { newPageIssue } from "./new-page-parameter";
-
-/** Which page an issue's address draws for the reader: `outline` is the new issue page, `tabs`
- *  is today's. */
-export type IssuePageChoice = "outline" | "tabs";
+import type { IssuePageChoice } from "./stored-choice";
 
 /** The choice as it is stored. Module-level, so the setter `useUserPreference` returns keeps one
  *  identity across renders. */
