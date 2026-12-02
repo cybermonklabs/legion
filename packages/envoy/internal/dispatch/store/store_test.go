@@ -1225,11 +1225,16 @@ func execOnAdmin(admin url.URL, statement string) error {
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const storeTestParallelism = 8
 
-// TestMain sets the package's default -parallel, runs its tests, then drops every template
-// openMigratedTestStore built.
+// TestMain sets the package's default -parallel, takes the binary's slots of the server's test
+// connection budget (testdb.MainSlots: this package makes its databases with testdb, not with
+// storetest's Run, which takes them for every other Dispatch package), runs its tests, then drops
+// every template openMigratedTestStore built. Where the take fails it exits 1 and runs no test.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
+	}
+	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), 0, 0); !ok {
+		os.Exit(1)
 	}
 	code := m.Run()
 	migratedTemplates.Lock()

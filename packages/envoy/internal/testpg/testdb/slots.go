@@ -96,6 +96,34 @@ func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 	return slotsTaken.slots, slotsTaken.err
 }
 
+// MainSlots is TakeSlots for a TestMain: it answers the take and whether the binary may run its
+// tests. It parses the command line where nothing has (flag.Parse), as TakeSlots does. Where
+// adminURL is empty, or the command line names -test.list (go test -list runs TestMain and no test,
+// and packages/envoy/scripts/database-skips.sh runs it in CI), it takes nothing and answers
+// -test.parallel's value as Tests, processes as Processes, and true. Otherwise it answers
+// TakeSlots's take and true, or, where TakeSlots fails, writes the error to stderr as one line and
+// answers false, for the caller to exit 1 without running its tests. storetest's Run calls it for
+// every package that runs it, and internal/dispatch/store's and internal/pgmigrate's TestMains for
+// theirs.
+func MainSlots(adminURL string, processes, fewest int) (Slots, bool) {
+	if !flag.Parsed() {
+		flag.Parse()
+	}
+	if list := flag.Lookup("test.list"); adminURL == "" || list != nil && list.Value.String() != "" {
+		tests := 0
+		if parallel := flag.Lookup("test.parallel"); parallel != nil {
+			tests, _ = strconv.Atoi(parallel.Value.String())
+		}
+		return Slots{Tests: tests, Processes: processes}, true
+	}
+	slots, err := TakeSlots(adminURL, processes, fewest)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, strings.ReplaceAll(err.Error(), "\n", "; "))
+		return Slots{}, false
+	}
+	return slots, true
+}
+
 // takeSlots is TakeSlots's one take.
 func takeSlots(adminURL string, processes, fewest int) (Slots, error) {
 	if !flag.Parsed() {

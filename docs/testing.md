@@ -1166,6 +1166,45 @@ A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): 
 `DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on
 `packages/envoy/scripts/dev-postgres.sh`'s container.
 
+## The test connection budget
+
+Every Dispatch test binary that runs against one Postgres server shares one budget of that server's connections, so `go test -p N` over many packages, or one package split into several binaries, cannot run the server out of connections.
+`packages/envoy/internal/testpg/testdb`'s `TakeSlots` holds it, and a binary takes its slots in `TestMain`, before its first test.
+`storetest.Main`, `Run`, `MainEager` and `RunEager` take them for every package that runs them, and `cmd/dispatch` takes them through `storetest.RunProcesses`.
+`internal/dispatch/store` and `internal/pgmigrate`, which make their databases without `storetest`, call `testdb.MainSlots` in their own `TestMain`.
+
+A slot is one test at work on a test database, `testdb.SlotConnections` (20) connections.
+`api`'s tests at `-parallel 8` peaked at 128, 117 and 126 client backends in the three legs of merge-group run 46794168303, about 15 a test.
+A Dispatch process that `cmd/dispatch` starts is one slot too.
+A binary asks for one slot for each test it runs at once (its `-test.parallel`), one for its harness (its template connection, its admin pool and the copies of itself that its tests start), and, in `cmd/dispatch`, one for each Dispatch process it runs at once (`testlimits.MaxProcessesAtOnce`).
+Where the command line names no `-parallel`, a binary counts at most `testdb.TestsAtWork` (8) tests and sets its `-test.parallel` to that, because go test's default, GOMAXPROCS, would make each binary on a many-core machine take every slot.
+
+The slot count is the server's `max_connections`, less `superuser_reserved_connections`, `reserved_connections` and `testdb.OtherClients` (2: CI's connection sampler and its health check), over `SlotConnections`.
+That is 49 slots on CI's Postgres services (`max_connections=1000`) and 48 on a pod's `legion-testpg` (983).
+`DISPATCH_TEST_SLOTS=<n>` sets the count in place of the server's, and a value that is not a positive integer fails the binary.
+The slots are files in `<os.TempDir()>/dispatch-test-slots/<system_identifier>`, where `system_identifier` is the server's (`pg_control_system()`).
+So there is one budget for each Postgres server: two URLs of one server share it, and two servers on one machine have one each.
+Each binary holds its slot files with `flock` for as long as it runs, and the kernel frees a binary's slots when it ends, a crash or a `SIGKILL` included.
+In an issue pod every role's tests share one budget, since every role's `$TMPDIR` is the same directory and every role runs against the same `legion-testpg`.
+
+A binary whose slots are all held waits, and writes one line to stderr when its wait begins: `testdb: waiting for <k> of <n> test connection slots on <host:port> in <dir>; held by pid <p> (<binary>) x<j>, …`.
+It writes `testdb: took <k> of <n> test connection slots on <host:port> after <d>` once it holds them.
+A binary that asks for more slots than the count takes every slot and runs fewer tests at once, and that line then ends `; -test.parallel <old> -> <new>`.
+`cmd/dispatch` also runs fewer Dispatch processes at once (`; Dispatch processes <old> -> <new>`), but never fewer than `testlimits.FewestProcesses`, the most that one of its tests holds at once: that is the one case where a binary can use more connections than its slots.
+At a slot count of 1 the binaries run one after the other.
+The wait ends at the binary's `-timeout`, counted from its start, less testwait's margin (`testwait.MainGiveUpAt`), which is before cmd/go kills the binary at its `-timeout` plus a minute.
+At that bound, and on any other failure of the take, the binary writes the error with the slots' holders and exits 1, and runs no test.
+A run under `go test -list`, or with `DISPATCH_TEST_DATABASE_URL` unset, takes nothing.
+
+A copy of a test binary that one of its tests starts (above, "A Go test that starts a copy of its own test binary") takes no slot and does not wait: its connections count in the slots of the binary that started it.
+The binary that takes slots sets `DISPATCH_TEST_SLOT_HOLDER=<its pid>` in its environment, which a copy inherits.
+A binary is a copy where that variable names another process that holds a slot file of the directory now, or where its parent process holds one now.
+A variable left over from a binary that ended, or a pid the system gave another process, holds no lock, so it exempts nothing.
+A copy writes `testdb: a copy of pid <p>, which holds slots on <host:port>: taking none`.
+
+The budget does not count the broker's test binaries (`internal/cipher/...`, `BROKER_TEST_DATABASE_URL`), which take no slot, or, in a pod, the daemon's tests on `legion-testpg`.
+`testlimits.ServerConnections` stays the size every test server is started at: the largest binary's need at production's pool sizes.
+
 ## A test reads a lock wait from pg_locks
 
 A Go test that waits for a backend to queue on a lock, or checks that one still waits, reads it

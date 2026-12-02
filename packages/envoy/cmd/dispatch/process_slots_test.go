@@ -11,9 +11,12 @@ import (
 
 // dispatchSlots are the slots of the lane's Postgres that this test binary's Dispatch processes
 // hold, one each from its start until it exits: at most testlimits.MaxProcessesAtOnce, the most
-// every lane's server is sized to serve at once. startDispatchProcessWith and the memory harness
-// take a process's slot with take; reserve and parallelHoldingItsProcesses are the two other ways
-// a test holds slots.
+// every lane's server is sized to serve at once, and fewer where the binary's take of the test
+// connection budget took fewer slots than it asked (storetest.RunProcesses, which TestMain runs),
+// but never fewer than testlimits.FewestProcesses, the most one test holds at once. TestMain makes
+// the pool at that size before m.Run, so no test reads it before then. startDispatchProcessWith and
+// the memory harness take a process's slot with take; reserve and parallelHoldingItsProcesses are
+// the two other ways a test holds slots.
 //
 // No test waits for a slot while it holds one, and that is what ends every wait. A test counts the
 // slots of the tests above it as its own (processSlots):
@@ -33,7 +36,7 @@ import (
 // So each wait is for slots that a running test gives back without waiting for any, and the oldest
 // waiter gets its slots as soon as enough are back: the queue drains whatever the number of tests
 // and whatever -parallel is.
-var dispatchSlots = newProcessSlots(testlimits.MaxProcessesAtOnce)
+var dispatchSlots *processSlots
 
 // processSlots is a slotPool and the slots each test holds of it, by test name. A test counts the
 // slots of the tests above it as its own: a subtest that waited for a slot while its parent's
@@ -136,8 +139,9 @@ func (s *processSlots) poolSlot(t testing.TB, running int) error {
 	}
 	if !s.pool.takeFree(1) {
 		return fmt.Errorf("it starts its process number %d at once, and no process slot is free: tests paused at "+
-			"t.Parallel hold %d of the %d (testlimits.MaxProcessesAtOnce), and they come back only after the "+
-			"serial tests", running+1, s.pool.pausedNow(), s.pool.size)
+			"t.Parallel hold %d of the %d this binary may run at once (testlimits.MaxProcessesAtOnce, or fewer, "+
+			"no fewer than testlimits.FewestProcesses, where its take of the test connection budget lowered it), "+
+			"and they come back only after the serial tests", running+1, s.pool.pausedNow(), s.pool.size)
 	}
 	return nil
 }
@@ -167,6 +171,12 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 	t.Helper()
 	name := t.Name()
 	if n > s.pool.size {
+		if s.pool.size < testlimits.MaxProcessesAtOnce {
+			t.Fatalf("%s runs %d Dispatch processes at once, and this binary may run %d: its take of the test "+
+				"connection budget lowered testlimits.MaxProcessesAtOnce's %d to no fewer than "+
+				"testlimits.FewestProcesses, the most one test holds at once: raise FewestProcesses to %d",
+				name, n, s.pool.size, testlimits.MaxProcessesAtOnce, n)
+		}
 		t.Fatalf("%s runs %d Dispatch processes at once, and testlimits.MaxProcessesAtOnce is %d. Every CI "+
 			"lane's Postgres is sized from that constant: raise it, so the lanes grow with it", name, n, s.pool.size)
 	}

@@ -21,7 +21,10 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 // server serves, and parallel root tests in it share that server. A process counts from its start
 // until it exits, which is what it holds connections for. Every start takes one of this many slots
 // first (dispatchSlots, cmd/dispatch/process_slots_test.go, says how), and a test that asks for
-// more at once is refused by name.
+// more at once is refused by name. It is also what cmd/dispatch's binary asks of the server's test
+// connection budget beside its tests (storetest.RunProcesses), one budget slot a process
+// (testdb.SlotConnections); where the binary takes fewer slots than it asks, it runs fewer
+// processes at once, and no fewer than FewestProcesses.
 //
 // Eight, so that cmd/dispatch's parallel tests do not queue for a slot. At 4, its tests waited
 // 201 s and 216 s for slots in two runs, all starts summed, and a test whose own work was 0.3 s
@@ -36,8 +39,20 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 // The peak of each binary of cmd/dispatch with a tag: 3 with multiprocess
 // (TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables); 2 with twobuild and with
 // basebuild. A test that comes to need more than this is refused by name, and this number is
-// raised to what it runs.
+// raised to what it runs. FewestProcesses is that peak over every build.
 const MaxProcessesAtOnce = 8
+
+// FewestProcesses is the most Dispatch processes any one test of cmd/dispatch holds at once, in any
+// of its builds: the floor below which the binary's take of the test connection budget never lowers
+// MaxProcessesAtOnce (storetest.RunProcesses, testdb.TakeSlots's fewest), so every test can still
+// run however few slots the binary took. Three, which two tests of the multiprocess build reserve
+// (dispatchSlots.reserve(t, 3)): TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables
+// (the peer, the process waiting for admission and the standby) and
+// TestAProcessWhoseKeySetALivePeerDoesNotShareRefusesToStart (the pair, and each refused process
+// beside it). Every other test, in the plain build and under the multiprocess, twobuild, basebuild
+// and memory tags, reserves or holds two at most. A test that reserves more than the binary may
+// run is refused by name, naming this constant where the take lowered the count.
+const FewestProcesses = 3
 
 // RequiredConnections is what MaxProcessesAtOnce Dispatch processes may open together.
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
@@ -46,10 +61,16 @@ const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 // package's own pool and the harness's reads. Among those reads, each storetest test binary, a
 // copy of itself that a test starts included, holds one connection for its whole run: its
 // template connection, on which it keeps its hold on the server's template (storetest's
-// templateConn). Nothing counts these at run time. A lane whose Postgres log shows a 53300 refusal
-// that no guard refused first needs more.
+// templateConn). Nothing counts these against ServerConnections at run time; the test connection
+// budget (testdb.TakeSlots) counts them only as each binary's one harness slot. A lane whose
+// Postgres log shows a 53300 refusal that no guard refused first needs more.
 const SuiteHeadroom = 20
 
 // ServerConnections is what a test server must allow beyond its superuser reserve
-// (superuser_reserved_connections).
+// (superuser_reserved_connections): the largest binary's need, cmd/dispatch's MaxProcessesAtOnce
+// processes at production's pool sizes and the headroom. It stays the server's size. The budget
+// every Dispatch test binary on a machine shares (testdb.TakeSlots) is counted in slots of
+// testdb.SlotConnections, a Dispatch process one slot as one test at work is, and is read from the
+// server's own max_connections: 48 slots on a pod's legion-testpg of this size, 49 on CI's
+// services' 1000.
 const ServerConnections = RequiredConnections + SuiteHeadroom
