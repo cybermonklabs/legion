@@ -269,7 +269,7 @@ type renderPathCounts struct {
 	catchUpRendered atomic.Uint64
 	// residentReadBuilds counts builds started by resident reads, one per cache miss shared
 	// by all readers of that generation while the build is in progress.
-	residentReadBuilds atomic.Int64
+	residentReadBuilds atomic.Uint64
 }
 
 // maxTouchedBlocks is the most top-level blocks one update may change a type in and still be

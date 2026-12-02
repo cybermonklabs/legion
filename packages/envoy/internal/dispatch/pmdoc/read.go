@@ -126,6 +126,9 @@ func readDocumentTree(frag *crdt.YXmlFragment, readText textReader, copyAttrs bo
 // ValidateReadDocument validates a fragment's tree, such as one from ReadOwnedInView.
 // It reports unknown elements alongside schema errors, as Read does.
 func ValidateReadDocument(doc *Node) (ValidDocument, error) {
+	if doc == nil || doc.Type != "doc" {
+		return ValidDocument{}, wantsDocument("ValidateReadDocument")
+	}
 	if err := doc.Validate(); err != nil {
 		return ValidDocument{}, unknownBeside(doc, err)
 	}

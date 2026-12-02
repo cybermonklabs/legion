@@ -153,7 +153,7 @@ func TestBlockPathCountedChild(t *testing.T) {
 	}
 	var markdown string
 	if os.Getenv(blockPathSmallEnv) == "1" {
-		markdown = proseFixture100KiB(t) // Exercise the counted child on a small document in the pod.
+		markdown = proseFixture100KiB(t) // Exercise the counted child on the smaller fixture when the variable is set.
 	} else {
 		markdown = proseFixture1MiB(t)
 	}
@@ -277,7 +277,7 @@ func blockPathTreeNodes(tree *pmdoc.Node) int {
 
 // A visit is one execution of a coverage block at a tree-node function's entry or at the
 // body of a loop over children. Parse the source in the counted build, not a list of current
-// function names: a new walker is counted by the same rule as the base's walker.
+// function names: a new walker is counted by the same rule as every walker before it.
 type blockPathVisitSites map[string]map[[2]int]bool
 
 func findBlockPathVisitSites(t *testing.T, module string) blockPathVisitSites {
@@ -354,7 +354,7 @@ func treeNodeType(expr ast.Expr) bool {
 		return treeNodeType(node.Sel)
 	case *ast.Ident:
 		switch node.Name {
-		case "Node", "ValidDocument", "YXmlElement", "YXmlText", "YXmlFragment", "YXmlNode", "xmlNode":
+		case "Node", "ValidDocument", "YXmlElement", "YXmlText", "YXmlFragment", "XMLNode", "xmlNode":
 			return true
 		}
 	}
@@ -381,7 +381,7 @@ func childrenExpression(expr ast.Expr, depth int) bool {
 	switch expr := expr.(type) {
 	case *ast.SelectorExpr:
 		switch expr.Sel.Name {
-		case "Children", "Content", "ChildCount", "FirstChild", "LastChild", "NextSibling", "PreviousSibling":
+		case "Children", "XMLChildren", "Content", "ChildCount", "FirstChild", "LastChild", "NextSibling", "PreviousSibling":
 			return true
 		}
 	case *ast.CallExpr:

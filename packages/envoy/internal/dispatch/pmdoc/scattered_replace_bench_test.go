@@ -16,21 +16,14 @@ func BenchmarkUpdateReplacingEveryOtherBlock(b *testing.B) {
 					var old, next string
 					bytesReplaced := runs * len("a\n\n")
 					if shape == "alternating" {
-						next = strings.Repeat("a\n\n", 2*runs)
+						old, next = strings.Repeat("#\n\na\n\n", runs), strings.Repeat("a\n\n", 2*runs)
 					} else {
 						old, next, bytesReplaced = scatteredProse(runs)
 					}
 					want := scatteredReplacement(b, next)
 					for b.Loop() {
 						b.StopTimer()
-						var doc *crdt.Doc
-						var fragment *crdt.YXmlFragment
-						var err error
-						if shape == "alternating" {
-							doc, fragment, err = alternatingDocument(2 * runs)
-						} else {
-							doc, fragment, err = scatteredSeed(old)
-						}
+						doc, fragment, err := scatteredSeed(old)
 						if err != nil {
 							b.Fatal(err)
 						}
