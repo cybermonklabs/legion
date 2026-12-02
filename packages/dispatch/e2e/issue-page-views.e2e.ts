@@ -2733,12 +2733,14 @@ test("B2 with a mouse, an entry clicked in the pane writes one history entry: Ba
   test.setTimeout(300_000);
   const seed = seeded();
   await withViews(browser, seed, DESKTOP, async (page) => {
-    // The reader's last thread, at the outline's end, far below the row of before the press.
+    // The reader's thread under an open question, a level down in the outline, as B1 and A17
+    // press: the base's pane draws its entry, where it draws none of the last thread's
+    // (`comments.late`, builds Job e2e-rows-bh5ff at main's a7b18b02).
     await expectBackAroundEntry(
       page,
       seed,
       DESKTOP,
-      seed.comments.late,
+      seed.comments.nested,
       async () => (await outlineScope(page, DESKTOP)).scope,
       (target) => target.click()
     );
