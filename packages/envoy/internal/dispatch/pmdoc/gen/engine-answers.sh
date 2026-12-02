@@ -3,6 +3,7 @@
 # Some tests ask a question only after another answer exists, so repeat until the answers stop
 # changing. Without --run, the fixture holds exactly what the whole package asked. With --run,
 # keep the existing inputs alongside the questions from the selected tests so no answer is lost.
+# Exit 1 when the tests fail against the final answers.
 # Needs go, bun, and the dependencies installed with `bun install` in the repository.
 # Usage: bash gen/engine-answers.sh [--run <regexp>]
 set -euo pipefail
@@ -52,6 +53,12 @@ for round in 1 2 3 4 5; do
   fi
   bun "$gen/gen.ts" --questions "$questions"
   if cmp -s "$scratch/before.json" "$fixture"; then
+    # The answers did not change, so this round's tests ran against the final answers, and a
+    # failure here is a test failure.
+    if [ "$status" -ne 0 ]; then
+      echo "engine-answers.sh: the tests failed against the final answers (go test exit $status); see $log" >&2
+      exit 1
+    fi
     echo "engine-answers.json unchanged after round $round"
     rm -r -- "$scratch"
     exit 0
