@@ -59,9 +59,10 @@ type Migration struct {
 	// applies it; the store's down-file test applies it right after its migration and compares the
 	// schema with the one before the migration.
 	Down string
-	// DownName is the rollback script's file name, for messages and for the list of scripts the
-	// down-file test is held to; empty when the set holds none. A script whose text is empty still
-	// carries its name here, so this, not Down, says whether the migration has one.
+	// DownName is the rollback script's file name, for messages; empty when the set holds none. A
+	// script whose text is empty still carries its name here, so this, not Down, says whether the
+	// migration has one. The store's down-file test holds the scripts it ran to the directory's
+	// *.down.sql files, not to these names, so a script this loader drops fails that test.
 	DownName string
 }
 

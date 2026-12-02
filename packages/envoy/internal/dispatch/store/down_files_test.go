@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -32,7 +33,7 @@ import (
 func checkDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) (ran []string, failures []error) {
 	t.Helper()
 	// The runner reads the set as LoadBuilt does, so the walk does too; the caller holds ran to the
-	// down files of a read of its own.
+	// names of the *.down.sql files of the migrations directory, which it reads with no loader.
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
 		t.Fatalf("load the set the down files belong to: %v", err)
@@ -89,28 +90,31 @@ func checkDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) (ran []string
 // schema that stood before the up file: an operator who takes a migration back by hand gets the
 // schema the release before it ran on, not one that keeps a column, an index or a trigger that
 // release never knew. The walk records the down files it ran, and the test holds that list to the
-// down files pgmigrate.Load gives, so a new down file is tested with no change here, and a walk that
-// passed one over fails naming it.
+// names of the *.down.sql files of the migrations directory, read from the directory itself and not
+// through pgmigrate.Load or any other loader: a new down file is tested with no change here, and a
+// walk that passed one over, or a loader that did not give one with its migration, fails naming it.
 func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	t.Parallel()
 	ran, failures := checkDownFiles(t, context.Background(), migrationFiles)
 	for _, name := range ran {
 		t.Logf("ran %s", name)
 	}
-	var want []string
-	for _, migration := range shippedMigrations(t) {
-		if migration.DownName != "" {
-			want = append(want, migration.DownName)
-		}
+	paths, err := fs.Glob(migrationFiles, "migrations/*.down.sql")
+	if err != nil {
+		t.Fatalf("list the down files of the migrations directory: %v", err)
+	}
+	want := make([]string, 0, len(paths))
+	for _, p := range paths {
+		want = append(want, path.Base(p))
 	}
 	for _, name := range want {
 		if !slices.Contains(ran, name) {
-			t.Errorf("the walk did not run %s, a down file of the set as pgmigrate.Load reads it", name)
+			t.Errorf("the walk did not run %s, a down file of the migrations directory", name)
 		}
 	}
 	for _, name := range ran {
 		if !slices.Contains(want, name) {
-			t.Errorf("the walk ran %s, which pgmigrate.Load does not give as a down file of the set", name)
+			t.Errorf("the walk ran %s, which is no *.down.sql file of the migrations directory", name)
 		}
 	}
 	for _, failure := range failures {

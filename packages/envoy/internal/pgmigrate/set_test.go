@@ -316,8 +316,9 @@ func TestLoadReadsACensusBesideItsMigration(t *testing.T) {
 
 // Each rollback script is read onto its forward migration, its text and its file name, and is
 // never a migration of its own; a migration without one carries none; and a script with no
-// forward migration of its stem is still refused. The store's down-file test runs each script
-// Load gives and is held to that list, so a script Load did not give would go untested.
+// forward migration of its stem is still refused. The store's down-file test applies each script
+// Load gives, and is held to the directory's *.down.sql files, so a script Load did not give
+// fails that test rather than going untested.
 func TestLoadGivesEachDownFileWithItsForwardMigration(t *testing.T) {
 	t.Parallel()
 	set := fstest.MapFS{

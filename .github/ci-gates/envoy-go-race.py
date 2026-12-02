@@ -13,11 +13,14 @@
 ENVOY_FORCED_ORDER_RUNS, ENVOY_FORCED_ORDER_READS = forced_order_steps(
     ENVOY_RACE_LEGS_JOB, ENVOY_FORCED_ORDER_PKGS, ENVOY, workflow=ENVOY_RACE_FILE)
 # The step of leg 5 that times one cold migration of Dispatch's migration set on an empty
-# database (dispatch://INFRA-7446, R4): a script that builds the command with `go build -race` and
-# runs the binary, so pinned whole, and the Run stands for the command it compiles.
+# database (dispatch://INFRA-7446, R4): a script that builds the command with `go build -race`,
+# prints the binary's build settings with `go version -m`, whose `build -race=true` line the
+# issue's check c-time reads in the log, and runs the binary, so pinned whole, and the Run stands
+# for the command it compiles. `go version` compiles nothing, so no Run stands for it.
 COLD_MIGRATION_STEP = "Time a cold migration of Dispatch's whole set on an empty database (bound 20 s)"
 COLD_MIGRATION_SCRIPT = "\n".join([
     'go build -race -o "$RUNNER_TEMP/coldmigration" ./internal/dispatch/store/cmd/coldmigration',
+    'go version -m "$RUNNER_TEMP/coldmigration"',
     '"$RUNNER_TEMP/coldmigration" --database-url "$DISPATCH_TEST_DATABASE_URL" --bound 20s',
 ])
 # The step of legs 5 and 6 that installs PostgreSQL 18's client for the store's schema dumps

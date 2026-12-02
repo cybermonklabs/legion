@@ -224,12 +224,16 @@ jobs:
       # timed. It prints the count of migrations, the time and the bound, and exits 0 at or under the
       # bound, 1 above it, and 2 when it could not take the measurement (a flag, the connect, the
       # migration) or could not drop the database it made. It is built and then run, not run through
-      # `go run`, which turns its exit 2 into an exit 1. It sets no environment variable, since a
-      # write of $GITHUB_ENV or $GITHUB_PATH would move what the race step after it compiles.
+      # `go run`, which turns its exit 2 into an exit 1. Before the timed run it prints
+      # `go version -m` of the binary, whose `build -race=true` line shows in this log that the time
+      # is a -race build's: only such a time, read in this leg, counts against the bound (R4 and
+      # check c-time of dispatch://INFRA-7446). It sets no environment variable, since a write of
+      # $GITHUB_ENV or $GITHUB_PATH would move what the race step after it compiles.
       - name: Time a cold migration of Dispatch's whole set on an empty database (bound 20 s)
         if: matrix.leg == 5
         run: |
           go build -race -o "$RUNNER_TEMP/coldmigration" ./internal/dispatch/store/cmd/coldmigration
+          go version -m "$RUNNER_TEMP/coldmigration"
           "$RUNNER_TEMP/coldmigration" --database-url "$DISPATCH_TEST_DATABASE_URL" --bound 20s
         working-directory: packages/envoy
       # The store package's tests run eight at once (storeTestParallelism, store_test.go), each with
