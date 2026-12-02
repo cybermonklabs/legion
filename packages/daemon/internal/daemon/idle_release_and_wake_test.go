@@ -989,11 +989,18 @@ func idleRigUntil(t *testing.T, what string, attempt func() bool) {
 	idleRigWaiting(t, what, time.Second, attempt)
 }
 
-// awaitTask waits until the issue's woken role has been given a task carrying want.
-func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string) {
+// awaitTask waits until the issue's woken role has a task carrying want. It runs any checks
+// while the task is absent.
+func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string, whileAbsent ...func()) {
 	r.t.Helper()
 	idleRigEventually(r.t, "the woken role of "+issue.key+" given its wake's task", func() bool {
-		return idleRigCount(r.newPrompts(issue), want) >= 1
+		if idleRigCount(r.newPrompts(issue), want) >= 1 {
+			return true
+		}
+		for _, check := range whileAbsent {
+			check()
+		}
+		return false
 	})
 }
 
@@ -1289,10 +1296,7 @@ func idleRigParkedRootsArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 	idleRigEventually(t, "the architect of "+issue.key+" retired by the close", func() bool {
 		return rig.api.claim(token).State == string(supervise.StateRetired)
 	})
-	idleRigEventually(t, "the woken role of "+issue.key+" given its wake's task", func() bool {
-		if idleRigCount(rig.newPrompts(issue), idleRigRetroTask) >= 1 {
-			return true
-		}
+	rig.awaitTask(issue, idleRigRetroTask, func() {
 		// Once cleanup reserves this lifecycle the queued start cannot bind to it. Fail on
 		// that fact rather than hold the rig's NATS lease until the binary's deadline.
 		var cleaning bool
@@ -1303,7 +1307,6 @@ func idleRigParkedRootsArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 		if cleaning {
 			t.Fatalf("cleanup of %s started before its open retro got its task", issue.key)
 		}
-		return false
 	})
 	// As in s16, the retro's agent is released before the finding wakes the architect, so the pod
 	// starts one role.

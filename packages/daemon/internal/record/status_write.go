@@ -152,10 +152,10 @@ type StatusWrite struct {
 	// from Dispatch and takes back the count of each that Dispatch shows on the other side of the
 	// edge of the workflow (the daemon's settleMoved, workflow's movedSettled; on a refusal under
 	// Dispatch's parent rule, before the refusal's own fact, which takes them back with the row's
-	// issue: parentRuleRefused, statusRefused). At any other permanent refusal of the status,
-	// with or without moved issues, the settle's one fact takes back
-	// the row's own issue's count too, to the status Dispatch shows of it, before theirs (workflow's
-	// undoRefusedRow), as the parent rule's refusal does; at every other end the row's issue keeps
+	// issue: parentRuleRefused, statusRefused). At any other permanent refusal, the settle
+	// takes back a counting write's own issue's count too, with or without moved issues
+	// (CountsStatus). It restores the status Dispatch shows before taking back the moved
+	// issues' counts (workflow's undoRefusedRow). At every other end the row's issue keeps
 	// its count. A later move that takes the row's issue out of the workflow drops the row with
 	// every other status write of the issue (Store.DropStatusWrites), and the drop takes back in its
 	// own transaction each count the row put on them, since a dropped row writes none of them
@@ -182,6 +182,13 @@ type MovedStatus struct {
 type DroppedStatusWrite struct {
 	Row   int64
 	Moved []MovedStatus
+}
+
+// CountsStatus says whether the row counts a status when queued on a recorded issue (R16).
+// A re-assert restores the status the record already kept. A close and a person's handover
+// wait for Dispatch to confirm the status. None of those rows has a count to undo.
+func (w StatusWrite) CountsStatus() bool {
+	return w.Kind == OrdinaryStatusRow
 }
 
 // HasOption says whether the write carries an option of the status-change route, the one route

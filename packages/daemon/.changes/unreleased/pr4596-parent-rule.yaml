@@ -7,32 +7,39 @@ body: |-
   `include_parent` writes on each issue it moves as soon as it queues the write, as it counts the
   named issue's own. When the write ends, whether it landed, was refused, was overtaken by a later
   move or was never sent, the daemon reads each of those issues from Dispatch and takes each one
-  that Dispatch did not move back to the status Dispatch shows. When Dispatch refuses any
-  status write for good, the daemon also takes back the count it made on the named issue,
-  whether the write included an option or not. The refusal notice says what the daemon takes
-  back. A status call still writes if the daemon's own phase move reached Dispatch after the
-  caller's reading. It writes at the new sequence and keeps the status the caller chose when
-  both events arrive. On a refusal by Dispatch's parent rule the daemon reads the affected issues
-  before it takes anything back. A failed read leaves the write to be sent again. A later move
-  that takes the named issue
-  out of the workflow, by a person or by the controller, drops the write with every other status
-  write the daemon queued for that issue, and at once takes each issue the write moved, where its
-  record still holds the status the write counted, back to the status Dispatch shows. When that
+  that Dispatch did not move back to the status Dispatch shows.
+
+  When Dispatch permanently refuses a write the daemon counted, the daemon restores the
+  Dispatch status wherever that write's count still stands, with or without an option. A close,
+  a re-assertion of the daemon's status, and a person's handover count nothing when queued.
+  The permanent-refusal notice explains the rule without listing the issues whose counts
+  changed. On a refusal by Dispatch's parent rule, the daemon reads the affected issues
+  before taking anything back. A failed read leaves the write to be sent again.
+
+  A queued status call writes over a later status move by the daemon and keeps the caller's
+  status when both events arrive. If the daemon's copy already shows a newer status move when
+  it judges the call, the call is refused with `ISSUE_CHANGED`.
+
+  A later move out of the workflow by a person or the controller drops every queued status
+  write on the named issue. It also restores the Dispatch status of each issue the dropped
+  write moved, where its record still holds the status the write counted. When that
   move is the controller's own stop with `include_children`, each issue its write moves again
   keeps its count, and the new write names it. A plain `backlog` or `icebox` call is refused if
   dropping an earlier write would put a child back into work. The refusal drops no queued writes
   and leaves issue statuses unchanged. A write already running when the move came writes nothing
-  once the daemon has taken the move. A close of an issue waits until
-  each child of it is `done` in Dispatch, and a merged issue with a child that is not `done` waits
-  in `merging`, its architect told once by `pr-merged`. A refused close changes nothing and is
-  written again once the children are done. A `403 LEGION_STATUS_SCOPE_REQUIRED` on a status
-  write, or a `403 ROLE_HOLDER_FORBIDDEN` or `403 ROLE_HOLDER_NOT_PROVEN` on a role-holder
-  publication, keeps the row queued, logs the code and the issue, and tells the controller once
-  per daemon run in a `status-scope` notice how to give the daemon a broker token that proves its
-  session with the `legion-status` scope. A
-  session's status write on a labelled issue is judged by the architect claim the Dispatch chain
-  names, as that claim stood when the write was written, and one on an unknown chain is held
-  until the chain is known.
+  once the daemon has taken the move.
+
+  A close waits until each child is `done` in Dispatch. A merged issue with an unfinished
+  child waits in `merging`, and its architect gets one `pr-merged` notice. A refused close
+  changes nothing and is written again once the children are done.
+
+  A `403 LEGION_STATUS_SCOPE_REQUIRED` on a status write, or a `403 ROLE_HOLDER_FORBIDDEN`
+  or `403 ROLE_HOLDER_NOT_PROVEN` on a role-holder publication, keeps the row queued, logs
+  the code and the issue, and tells the controller once per daemon run in a `status-scope`
+  notice how to give the daemon a broker token that proves its session with the
+  `legion-status` scope. The daemon judges a session's status write on a labelled issue by
+  the architect claim the Dispatch chain named when the session wrote it. If the daemon
+  does not know the chain, it holds the write until the chain is known.
 
   A park's pending cleanup no longer closes the issue's lifecycle if a later `done` opens a
   retro before the cleanup reserves it. The retro can resume its implementer in the kept

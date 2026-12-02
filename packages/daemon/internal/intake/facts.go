@@ -1731,10 +1731,10 @@ func (f CloseRoot) Message() string {
 
 // CloseRefused is Dispatch's refusal of a close the daemon queued (record.Issue.PendingClose)
 // because a child of the issue is not done (PARENT_STATUS_CONFLICT, R24 of
-// dispatch://INFRA-3320): the run (Generation), phase entry (Entry) and count of returns (Returns)
-// at which the close row was queued, and the issues Dispatch's refusal named, each as "KEY (status)"
-// or as the bare key where Dispatch gave no status. Its one sender is the outbox's status
-// executor, which reads the refusal off a close row (the daemon's (*outbox).status).
+// dispatch://INFRA-3320). It names the run (Generation), phase entry (Entry), and return count
+// (Returns) at which the close row was queued. It also names the issues Dispatch gave, each as
+// "KEY (status)" or as the bare key if Dispatch gave no status. The outbox's status executor
+// supplies the fact from the close row's refusal (the daemon's (*outbox).status).
 type CloseRefused struct {
 	Issue      string
 	Generation uint64
@@ -1809,21 +1809,20 @@ func StatusCallChanged(op StatusCallOp, key string, read, shown int64) string {
 
 func (f StatusRefused) namedIssue() (string, bool) { return f.Issue, true }
 
-// MovedSettled settles the status counts a finished status write made. The record counted the
-// row's own issue and any issues its option moved when the write was queued
-// (R16 of dispatch://INFRA-3320; record.StatusWrite.Moved). The fact names the row's
-// issue (Issue), the outbox row (Row), and each moved issue Dispatch shows on the other side of
-// the edge of the workflow from the status the record counted (Undo), each with that counted
-// status. A moved issue's count stands only where Dispatch moved it, so the fact undoes each of
-// Undo. Its one sender is the outbox, which reads each moved issue from Dispatch once the row's
-// run ends it: a landed write, a superseded or late row, a refusal for good. At a refusal for good
-// of the row's status the count on the row's own issue stands where Dispatch did not move it, so
-// the fact undoes it too, before Undo's, whether the write names moved issues or none, as
-// Dispatch's refusal under its parent rule does (decision 12 of dispatch://INFRA-4730), reading
-// the status and the fence the record counted from the row, which the outbox finishes after the
-// fact; and in the same transaction, so no pass reads one of them in work under another the record
-// still counts out of work. Dispatch's refusal under its parent rule settles them in its own fact
-// (StatusRefused.Undo).
+// MovedSettled settles the counts a finished status write made. The record counted the row's
+// own issue and any issues its option moved when it queued the write (R16 of dispatch://INFRA-3320;
+// record.StatusWrite.Moved). The fact names the row's issue (Issue), the outbox row (Row), and each
+// moved issue Dispatch shows on the other side of the edge of the workflow from the status the
+// record counted (Undo), each with that counted status. A moved issue's count stands only where
+// Dispatch moved it, so the fact undoes each of Undo. Its one sender is the outbox, which reads
+// each moved issue from Dispatch once the row writes, ends superseded or late, or is permanently
+// refused. If Dispatch permanently refused the row's status, the fact also undoes the count
+// on the row's own issue where Dispatch did not move it. It does so before undoing the moved
+// issues' counts, whether the write names any or none. Like a refusal under Dispatch's
+// parent rule (decision 12 of dispatch://INFRA-4730), it reads the counted status and fence
+// from the row before the outbox finishes it. It undoes the counts in one transaction, so no
+// pass reads one of the issues in work under another the record still counts out of work.
+// Dispatch's refusal under its parent rule settles the counts in its own fact (StatusRefused.Undo).
 type MovedSettled struct {
 	Issue string
 	Row   int64
@@ -3108,17 +3107,22 @@ func LookIDLine(id string) string {
 // no connection and no fact lock. The context they answer carries what they read into the turn
 // and the transaction. A fact that joins a transaction already open on ctx is read by none.
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
-	return applyFact(ctx, pool, source, eventID, fact, "", nil, handlers...)
+	return applyFact(ctx, pool, source, eventID, fact, queuedEffect{}, handlers...)
 }
 
 // ApplyOutboxFact applies an answer to a queued effect only while the row's issue still stands
 // at the effect's fence. The answer may name another issue, but the fence belongs to the row.
 // Pass the decoded payload: its count of returns comes from the row, not its JSON.
 func ApplyOutboxFact(ctx context.Context, pool store.TxPool, eventID string, fact Fact, issue string, payload record.OutboxPayload, handlers ...Handler) (Result, error) {
-	return applyFact(ctx, pool, "outbox", eventID, fact, issue, payload, handlers...)
+	return applyFact(ctx, pool, "outbox", eventID, fact, queuedEffect{issue: issue, payload: payload}, handlers...)
 }
 
-func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, queuedIssue string, queued record.OutboxPayload, handlers ...Handler) (Result, error) {
+type queuedEffect struct {
+	issue   string
+	payload record.OutboxPayload
+}
+
+func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, queued queuedEffect, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	joins := store.CommitScoped(ctx)
 	if !joins {
@@ -3141,14 +3145,14 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		if err := SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
 		}
-		if queued != nil {
-			fence, carries := record.FenceOf(queued)
+		if queued.payload != nil {
+			fence, carries := record.FenceOf(queued.payload)
 			if carries && (fence.Generation != 0 || fence.Entry != 0 || fence.Returns != 0) {
-				current, err := record.ReadFence(ctx, tx, record.NewStore(), queuedIssue, false)
+				current, err := record.ReadFence(ctx, tx, record.NewStore(), queued.issue, false)
 				if err != nil {
-					return fmt.Errorf("read the fence of %s before applying outbox fact %s: %w", queuedIssue, eventID, err)
+					return fmt.Errorf("read the fence of %s before applying outbox fact %s: %w", queued.issue, eventID, err)
 				}
-				if record.LateAt(current, queued) {
+				if record.LateAt(current, queued.payload) {
 					return nil
 				}
 			}

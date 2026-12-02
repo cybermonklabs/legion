@@ -466,13 +466,13 @@ func (r *outbox) statusRefusal(ctx context.Context, row record.OutboxRow, payloa
 // A write that names issues its option moves (record.StatusWrite.Moved) reads them first
 // (movedToUndo), and the one fact takes back the named issue's count and each moved issue's that
 // Dispatch did not move, so the refusal and the settle of the row's end are one (settleMoved
-// finds the fact applied). Any other refusal for good takes back the same counts in the settle's
-// own fact (settleMoved, intake.MovedSettled.Kept), even if the row names no moved issues.
-// A read that fails applies nothing and is the
-// row's error: the row runs again and Dispatch decides the write again, which stays consistent,
-// since the record still counts it. Applied before the reads, the refusal would undo the named
-// issue, and the write it refused would then be sent again; Dispatch taking it would leave the
-// named issue at a status the record had taken back, its echo held back by its own queued row.
+// finds the fact applied). Any other permanent refusal of a counting row takes back the same
+// counts in the settle's own fact (settleMoved, intake.MovedSettled.Kept), even if the row names
+// no moved issues. A read that fails applies nothing and is the row's error: the row runs again
+// and Dispatch decides the write again, which stays consistent since the record still counts
+// it. Applied before the reads, the refusal would undo the named issue, and the write it refused
+// would then be sent again. If Dispatch took it, the named issue would have a status the record
+// had taken back, with its queued row holding back the echo.
 func (r *outbox) parentRuleRefused(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, refusal *dispatch.Error) error {
 	named := make([]string, 0, len(refusal.Issues))
 	for _, issue := range refusal.Issues {
@@ -609,19 +609,11 @@ func (r *outbox) changeStatus(ctx context.Context, row record.OutboxRow, payload
 			}
 		} else {
 			if read == nil {
-				if payload.CallFenced() {
-					issue, done, err := r.callFence(ctx, row, payload, rule)
-					if err != nil || done {
-						return err
-					}
-					read = &issue
-				} else {
-					issue, err := r.dispatch.IssueRow(ctx, row.Issue)
-					if err != nil {
-						return fmt.Errorf("read Dispatch issue %s for a new attempt of its status change: %w", row.Issue, err)
-					}
-					read = &issue
+				issue, done, err := r.readStatusChangeAttempt(ctx, row, payload, rule)
+				if err != nil || done {
+					return err
 				}
+				read = &issue
 				if read.Status != payload.Status {
 					if wanted, err := r.rereadWanted(ctx, row, payload, rule, *read); err != nil || !wanted {
 						return err
@@ -672,6 +664,19 @@ func (r *outbox) changeStatus(ctx context.Context, row record.OutboxRow, payload
 		row.Issue, payload.Status, statusWriteReads)
 }
 
+// readStatusChangeAttempt reads the issue before a new attempt and says whether the call fence
+// has already ended the row.
+func (r *outbox) readStatusChangeAttempt(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule) (dispatch.Issue, bool, error) {
+	if payload.CallFenced() {
+		return r.callFence(ctx, row, payload, rule)
+	}
+	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
+	if err != nil {
+		return dispatch.Issue{}, false, fmt.Errorf("read Dispatch issue %s for a new attempt of its status change: %w", row.Issue, err)
+	}
+	return issue, false, nil
+}
+
 // callFence holds the row of a status call (record.StatusWrite.CallFenced: set_status,
 // release_children, rerun_child) to the reading its caller decided the status on
 // (record.StatusWrite.ObservedSeq; daemon API contract entry 20261129202346), before the row's
@@ -679,20 +684,18 @@ func (r *outbox) changeStatus(ctx context.Context, row record.OutboxRow, payload
 // when it was called, against the daemon's copy of Dispatch; this fence covers the time after the
 // route answered, in which a write made inside the route, as main makes it, had already landed. So
 // only a change that write would have written over refuses this one: a status move by someone
-// other than the daemon (readingOvertaken). The daemon's own status moves, claim releases
-// and message posts refuse nothing. Neither does a person's edit that does not move the status.
-// The row goes on to
-// write at the sequence of the newest of them, as every status row writes at the read it has just
-// made (writeStatus, changeStatus). A status move after the caller's sequence, or a caller's
-// sequence above the issue's last_seq, makes the row write at the caller's sequence, so Dispatch
-// refuses it ISSUE_CHANGED rather than the daemon writing over a move its caller did not see, and
-// that refusal comes back as Dispatch's refusal of the write (callWriteRefused, decision 12 of
-// dispatch://INFRA-4730): the record takes back what it counted and the caller is told. It reports
-// the issue as it read it, which a row whose run goes on writes at (status, writeStatus,
-// changeStatus), so the write is sent at the sequence this fence checked and an event after this
-// read is the write's ISSUE_CHANGED rather than missed; and whether the row's run is done, as it
-// is once it wrote at the caller's sequence, whatever Dispatch answered. A write on the
-// status-change route leaves its log line as changeStatus's do (sendAttempt).
+// other than the daemon (readingOvertaken). The daemon's own status moves, claim releases and
+// message posts refuse nothing. Neither does a person's edit that does not move the status.
+// The row writes at the sequence of its newest read (writeStatus, changeStatus). A status
+// move by someone else after the caller's sequence, or a caller's sequence above the issue's
+// last_seq, makes the row write at the caller's sequence instead. Dispatch then refuses it
+// ISSUE_CHANGED rather than the daemon writing over a move its caller did not see
+// (callWriteRefused, decision 12 of dispatch://INFRA-4730): the record takes back what it
+// counted and the caller is told. callFence returns the issue as read and whether the run is
+// done, as it is once it wrote at the caller's sequence, whatever Dispatch answered. If the run
+// goes on, it sends the write at the sequence this fence checked, so a later event causes
+// ISSUE_CHANGED rather than being missed. A write on the status-change route logs its answer
+// as changeStatus does (sendAttempt).
 func (r *outbox) callFence(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule) (dispatch.Issue, bool, error) {
 	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 	if err != nil {
@@ -1021,10 +1024,9 @@ func (r *outbox) applyUnrecordedWrite(ctx context.Context, row record.OutboxRow,
 // given one and not another does not build. A kind with a first attempt of its own and no retry
 // rule, or the reverse, would bring back the silence the kinds exist to end: the half nobody wrote
 // is lent to the row by whichever branch it falls through to, so the row is judged by a rule
-// written for another kind and nothing says so. What a permanent refusal leaves behind is the same
-// for every kind, so no kind is asked it: an include write (record.StatusWrite.Includes) has its
-// own issue's count taken back with those of the issues it moves (settleMoved), and the architect
-// is told (statusRefusalTold).
+// written for another kind and nothing says so. Permanent refusals outside the parent rule
+// use CountsStatus to decide whether to take back counts (settleMoved). The caller or
+// architect is told (statusRefusalTold).
 type statusRowRule interface {
 	// firstAttempt settles what this kind has to settle before the row's first write, against
 	// the issue as Dispatch shows it, and says whether that write is still to be made. A rule

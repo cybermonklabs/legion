@@ -121,8 +121,8 @@ func (e *Engine) closeLanded(ctx context.Context, tx pgx.Tx, issue record.Issue)
 // dispatch://INFRA-3320). The issue stays in its phase with its claims and its slot, the mark
 // stays (record.PendingClose, now refused), and the issue's architect is told the children
 // Dispatch named; the decision pass writes the close again once the copy shows each child the
-// issue then has done (WriteDueClose). A refusal of a close of an earlier run or phase entry,
-// queued before a return, or whose close mark is no longer pending changes nothing.
+// issue then has done (WriteDueClose). A refusal does nothing if the close was queued in an
+// earlier run or phase entry or before a return, or if its close mark is no longer pending.
 func (e *Engine) closeRefused(ctx context.Context, tx pgx.Tx, fact intake.CloseRefused) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -133,9 +133,9 @@ func (e *Engine) closeRefused(ctx context.Context, tx pgx.Tx, fact intake.CloseR
 		return intake.Result{}, err
 	}
 	fence := record.IssueFence(*issue, phases)
-	queued := record.Fence{Generation: fact.Generation, Entry: fact.Entry, Returns: fact.Returns}
+	queued := record.StatusWrite{Generation: fact.Generation, Entry: fact.Entry, Returns: fact.Returns}
 	pending := issue.PendingClose
-	if pending == nil || pending.Generation != queued.Generation || pending.Entry != queued.Entry || fence.Outlives(queued) || queued.Returns < fence.Returns {
+	if pending == nil || pending.Generation != queued.Generation || pending.Entry != queued.Entry || record.LateAt(fence, queued) {
 		e.logOnCommit(ctx, "workflow: a refused close of an earlier run, phase entry or return count changes nothing", "issue", issue.Key,
 			"generation", fact.Generation, "entry", fact.Entry, "returns", fact.Returns, "current_returns", issue.Returns)
 		return intake.Result{}, nil

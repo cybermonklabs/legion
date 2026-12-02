@@ -25,21 +25,36 @@ func (r outboxReplyRace) ReadFact(ctx context.Context, _ store.TxPool, _ intake.
 
 func TestOutboxStatusReplyRefusesAnEarlierReturnAtCommit(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"ordinary write", "option entry of a recorded issue", "option entry of an unrecorded issue"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		recorded bool
+		replyKey string
+		call     string
+		apply    func(*outbox, context.Context, record.OutboxRow, record.StatusWrite, dispatch.Issue) error
+	}{
+		{name: "call-fenced plain write", recorded: true, call: string(intake.SetStatusCall), apply: (*outbox).applyOwnWrite},
+		{name: "option entry of a recorded issue", recorded: true, replyKey: "LEGION-209", apply: applyOptionReply},
+		{name: "option entry of an unrecorded issue", apply: applyOptionReply},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			root := checkRoot()
 			written := dispatch.Issue{Key: root.Key, Status: "todo", LastSeq: 10}
-			if name == "option entry of a recorded issue" {
+			if tc.recorded {
 				putOutboxIssue(t, pool, records, root)
+			}
+			if tc.replyKey != "" {
 				child := checkRoot()
-				child.Key = "LEGION-209"
+				child.Key = tc.replyKey
 				putOutboxIssue(t, pool, records, child)
 				written.Key = child.Key
 			}
 			row := record.OutboxRow{ID: 7, Issue: root.Key}
-			write := record.StatusWrite{Generation: 1, Entry: 1}
+			write := record.StatusWrite{Kind: record.OrdinaryStatusRow, Generation: 1, Entry: 1, Call: tc.call}
+			if tc.call != "" {
+				write.ObservedSeq = 9
+			}
 			moved := false
 			facts := outboxReplyRace{outboxFactHandler: &outboxFactHandler{}, move: func() {
 				moved = true
@@ -49,13 +64,7 @@ func TestOutboxStatusReplyRefusesAnEarlierReturnAtCommit(t *testing.T) {
 				}
 			}}
 			runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatchProject: "LEGION", handlers: []intake.Handler{facts}}
-			apply := func() error {
-				if name == "ordinary write" {
-					return runner.applyOwnWrite(t.Context(), row, write, written)
-				}
-				return runner.applyEntries(t.Context(), row, "option", write, []dispatch.StatusChangeEntry{{Key: written.Key, Issue: &written}})
-			}
-			if err := apply(); err != nil {
+			if err := tc.apply(runner, t.Context(), row, write, written); err != nil {
 				t.Fatal(err)
 			}
 			if !moved {
@@ -73,6 +82,10 @@ func TestOutboxStatusReplyRefusesAnEarlierReturnAtCommit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func applyOptionReply(runner *outbox, ctx context.Context, row record.OutboxRow, write record.StatusWrite, written dispatch.Issue) error {
+	return runner.applyEntries(ctx, row, "option", write, []dispatch.StatusChangeEntry{{Key: written.Key, Issue: &written}})
 }
 
 func TestOutboxCloseRefusalCarriesItsRowsReturnCount(t *testing.T) {

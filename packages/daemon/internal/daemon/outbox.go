@@ -649,20 +649,22 @@ func (r *outbox) wakeWaitingChildren(ctx context.Context, row record.OutboxRow) 
 // executor writes the status after that refusal and carries the refusal back with the writes
 // that stand (statusWriteFailure), and the row only reaches this finish once the status stands
 // or Dispatch refused the status itself. Dispatch merely failing the status write is no refusal,
-// so the row retries on its own backoff and nothing here runs. A reason-only refusal still
-// needs its notice here. A refused status was already told in the fact that took back its counts
-// (settleMoved). That undo may have dropped the row, so FinishOutbox accepts a missing row.
-// A message row Dispatch refused tells the architect that owns the issue
-// (noticeArchitect) what was not posted and Dispatch's own refusal (messagePostRefused), since
-// nothing else would: the message is the daemon's only word on the issue for what it carries. A
-// hook prompt that ends undelivered (keptRoleMessageEnded) is named in the message on the issue
-// for its role's undelivered prompts, one held for an hour from the first of them
-// (tellHookPromptUndelivered), since their words reach no session otherwise. Each of those rows is
-// written in the finish's own transaction, which owns the commit hook that write registers
-// (projectRecords, store.OnCommit), so the notice's lane is woken as the finish commits and the
-// notice is published without a sweep. The status refusal notice checks the row's fence under the
-// fact lock (statusRefusalTold). Each line says the refusal as the row and the notice keep it
-// (storetext.FarSideError); settle logged it whole.
+// so the row retries on its own backoff and nothing here runs. A refusal of a counting row's
+// status is told in the fact that takes back its counts (settleMoved). That undo may have
+// dropped the row, so FinishOutbox accepts a missing row. Every other refused status row
+// queues its notice here, including a reason-only refusal.
+//
+// A message row Dispatch refused tells the architect that owns the issue (noticeArchitect)
+// what was not posted and Dispatch's own refusal (messagePostRefused), since the message is the
+// daemon's only word on the issue for what it carries. A hook prompt that ends undelivered
+// (keptRoleMessageEnded) is named in the message on the issue for its role's undelivered
+// prompts, one held for an hour from the first of them (tellHookPromptUndelivered), since their
+// words reach no session otherwise. Each of those rows is written in the finish's own
+// transaction. Its commit hook wakes the notice's lane (projectRecords, store.OnCommit), so
+// the notice is published without a sweep. The status refusal notice checks the row's lease
+// and fence under the fact lock (statusRefusalTold).
+// Each line says the refusal as the row and the notice keep it (storetext.FarSideError);
+// settle logged it whole.
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
@@ -681,11 +683,18 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		refusal, _ := dispatch.PermanentRefusal(cause)
 		r.log.Error("outbox status write refused by Dispatch and dropped; the issue's later writes go on",
 			"row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code, "error", kept)
-		if !statusWritesOf(cause).status {
+		if value.CountsStatus() && !statusWritesOf(cause).status {
 			// settleMoved already handled the notice and may have dropped this row.
 			finish = r.records.FinishOutbox
 		} else {
-			follow = r.statusRefusalTold(row, value, cause)
+			tell := r.statusRefusalTold(row, value, cause)
+			follow = func(ctx context.Context, tx pgx.Tx) error {
+				// This finish runs outside ApplyFact.
+				if err := intake.SerializeFacts(ctx, tx); err != nil {
+					return err
+				}
+				return tell(ctx, tx)
+			}
 		}
 	case record.MessagePost:
 		follow = func(ctx context.Context, tx pgx.Tx) error {
@@ -907,15 +916,19 @@ func statusWritesOf(err error) statusWrites {
 // Each outcome leaves the architect something else to do. A reason refused beside a status that
 // is set leaves the daemon's only word on why the issue ended on no issue, so the notice says how
 // long that reason was and how it began, and the architect posts what a person still needs
-// itself. If Dispatch refused the status, settleMoved takes back any counts that still stand
-// where the row put them. The reason may have posted already and must not be posted twice.
+// itself. If Dispatch refused the status, settleMoved takes back counts that still stand for
+// counting rows. For other rows the issue and record disagree, and the architect must settle
+// that. The reason may have posted already and must not be posted twice.
 func statusWriteRefused(issue string, payload record.StatusWrite, cause error, wrote statusWrites) record.Notice {
 	told := fmt.Sprintf("Dispatch refused a write Legion was making on %s and the daemon will not make it again. Dispatch answered: %s.", issue, storetext.FarSideError(cause.Error()))
 	switch {
 	case wrote.status:
 		told += fmt.Sprintf(" The status %s was set on the issue all the same.", payload.Status)
-	default:
+	case payload.CountsStatus():
 		told += fmt.Sprintf(" The status %s is not set. The daemon had counted it on the issue and takes back each count from the write that still stands where the write put it, on the issue and on any issues the option moved. Each takes again the status Dispatch shows of it. Ask for the write again if it is still wanted.", payload.Status)
+	default:
+		told += fmt.Sprintf(" The status %s is not set, so the issue keeps the status it has while the daemon's own record reads %s: the two disagree, and settling that is yours — ask a person with `dispatch ask` to set the status on the issue.",
+			payload.Status, payload.Status)
 	}
 	if payload.Reason != "" {
 		if wrote.reason {
@@ -928,15 +941,15 @@ func statusWriteRefused(issue string, payload record.StatusWrite, cause error, w
 	return record.Notice{Kind: "message-refused", Role: claim.RoleArchitect, Reason: told}
 }
 
-// statusRefusalTold queues a notice to the caller (or architect) of a permanent status refusal while the row's
-// fence is current. finishRefused runs it alongside the finish. settleMoved runs it before the
-// undo can advance the issue's fence, in the same transaction as the undo. statusWritesOf says
-// which of the row's writes Dispatch took.
+// statusRefusalTold queues a permanent refusal notice to the caller or architect only while the
+// row still holds its lease and its fence is current. The caller holds the fact lock:
+// finishRefused takes it alongside the finish, and settleMoved already holds it in the
+// transaction that takes back the counts. The notice must precede any undo that moves the fence.
 func (r *outbox) statusRefusalTold(row record.OutboxRow, payload record.StatusWrite, cause error) outboxFollow {
 	wrote := statusWritesOf(cause)
 	return func(ctx context.Context, tx pgx.Tx) error {
-		// The finish path runs outside ApplyFact, but must read the same fence under its lock.
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+		leased, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
+		if err != nil || !leased {
 			return err
 		}
 		fence, err := record.ReadFence(ctx, tx, r.records, row.Issue, false)
@@ -1204,19 +1217,18 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 	}
 	err = r.runPayload(ctx, row, payload)
-	if write, ok := payload.(record.StatusWrite); ok {
+	if write, ok := payload.(record.StatusWrite); ok && write.CountsStatus() {
 		return r.settleMoved(ctx, row, write, err)
 	}
 	return err
 }
 
-// settleMoved settles the end of a status write: each count its option made (Moved), and its own
-// issue's count at a refusal for good, once err, the end
-// of row's run, ends the row: a run that wrote, or finished without writing — late (outlived),
-// superseded (statusMoved, rereadWanted), outlived at its write (readStands), or
-// refused by Dispatch's parent rule (parentRuleRefused) — and a refusal no retry repairs
-// (permanentRefusal). A run whose error retries the row settles nothing, and neither does the
-// router's 404 of a Dispatch with no status-change route, which execute makes a wait
+// settleMoved settles the counts a status row made: those of the issues its option moved (Moved),
+// and its own issue's count on a permanent refusal. It runs when a row writes, finishes without
+// writing because it is late (outlived), superseded (statusMoved, rereadWanted), or outlived at its
+// write (readStands), or when Dispatch refuses the write under its parent rule (parentRuleRefused)
+// or for good (permanentRefusal). A run whose error retries the row settles nothing. That includes
+// the router's 404 of a Dispatch with no status-change route, which execute makes a wait
 // (waitsForTheRoute). The record counted each moved issue's status when the row was queued
 // (workflow's countCallWrite), and that count stands only where Dispatch moved the issue, so each
 // is read from Dispatch (movedToUndo), whatever the row's own answer said: the route can commit
@@ -1238,12 +1250,11 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 // undoRefusedRow), whatever the copy named when the row was queued, so no pass reads one of them
 // in work under another still counted out of work. That fact is applied even where the write names
 // no moved issue or each stands where its count put it, and before the row finishes, since it
-// reads the row's status and fence from the row. It tells the caller or architect of
-// the refusal too, as the parent rule's refusal tells in its own fact (statusRefusalTold, before
-// every handler of the outbox's): its undo of a write into work is a move out of the workflow,
-// which drops the issue's status rows, this row among them (workflow's dropStatusWrites), so the
-// row's finish may find nothing to finish (finishRefused), and a run again after a lost finish
-// applies nothing more.
+// reads the row's status and fence from the row. The fact also tells the caller or architect of
+// the refusal (statusRefusalTold, before the other handlers) if the row still holds its lease and
+// fence. Undoing a write into work drops the issue's status rows, including this row (workflow's
+// dropStatusWrites), so the finish may find nothing to finish (finishRefused). A run again after
+// a lost finish applies nothing more.
 //
 // A refusal under Dispatch's parent rule has settled them already, in the one fact that took back
 // the row's own issue (parentRuleRefused, whose id parentRuleFactID names): where that fact is

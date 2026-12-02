@@ -4856,40 +4856,44 @@ func (s *Postgres) WaitingRetentionEnds(ctx context.Context, tx pgx.Tx, issue st
 	return waiting, nil
 }
 
-const (
-	statusWritesOfIssue   = `kind = $1 and issue = $2`
-	selectStatusMoves     = `select id, payload->'moved' from `
-	statusWritesWithMoves = `payload->'moved' is not null order by id`
-)
+const statusWritesOfIssue = `kind = $1 and issue = $2`
 
 // StatusWritesToDrop reads the moved lists without deleting rows. Lock those rows so an outbox
 // finish cannot remove a moved list between judging a status call and dropping its rows.
 func (s *Postgres) StatusWritesToDrop(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedStatusWrite, error) {
-	return readStatusWriteMoves(ctx, tx, issue, "read", selectStatusMoves+`outbox where `+statusWritesOfIssue+` and `+statusWritesWithMoves+` for update`)
+	rows, err := tx.Query(ctx, `select id, payload->'moved' from outbox where `+statusWritesOfIssue+
+		` and payload->'moved' is not null order by id for update`, string(OutboxKindDispatchStatus), issue)
+	if err != nil {
+		return nil, fmt.Errorf("read the queued status writes of %s: %w", issue, err)
+	}
+	moved, err := pgx.CollectRows(rows, scanStatusWriteMove)
+	if err != nil {
+		return nil, fmt.Errorf("read the queued status writes of %s: %w", issue, err)
+	}
+	return moved, nil
 }
 
 // DropStatusWrites deletes every queued status write of issue and answers each it deleted whose
 // payload names the issues its option moves (payload key "moved", StatusWrite.Moved), by id
 // (Store.DropStatusWrites).
 func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedStatusWrite, error) {
-	return readStatusWriteMoves(ctx, tx, issue, "drop", `with dropped as (delete from outbox where `+statusWritesOfIssue+
-		` returning id, payload) `+selectStatusMoves+`dropped where `+statusWritesWithMoves)
+	rows, err := tx.Query(ctx, `with dropped as (delete from outbox where `+statusWritesOfIssue+`
+		returning id, payload->'moved' as moved)
+		select id, moved from dropped where moved is not null order by id`, string(OutboxKindDispatchStatus), issue)
+	if err != nil {
+		return nil, fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
+	}
+	moved, err := pgx.CollectRows(rows, scanStatusWriteMove)
+	if err != nil {
+		return nil, fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
+	}
+	return moved, nil
 }
 
-func readStatusWriteMoves(ctx context.Context, tx pgx.Tx, issue, action, query string) ([]DroppedStatusWrite, error) {
-	rows, err := tx.Query(ctx, query, string(OutboxKindDispatchStatus), issue)
-	if err == nil {
-		var moved []DroppedStatusWrite
-		moved, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (DroppedStatusWrite, error) {
-			var write DroppedStatusWrite
-			err := row.Scan(&write.Row, &write.Moved)
-			return write, err
-		})
-		if err == nil {
-			return moved, nil
-		}
-	}
-	return nil, fmt.Errorf("%s the queued status writes of %s: %w", action, issue, err)
+func scanStatusWriteMove(row pgx.CollectableRow) (DroppedStatusWrite, error) {
+	var write DroppedStatusWrite
+	err := row.Scan(&write.Row, &write.Moved)
+	return write, err
 }
 
 func (s *Postgres) CountedStatusWriteQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
