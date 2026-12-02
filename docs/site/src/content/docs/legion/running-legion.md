@@ -1347,13 +1347,14 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 
 ## The model route
 
-Legion names no model and no provider: how an agent reaches a model is yours. The repository's
+Legion names no provider, and no model but the `model` a role of `roles` names: how an agent reaches a model is yours. The repository's
 `deploy/kubernetes/operator-route/` is a working example, rendered in the
 [configuration reference](/legion/legion/reference/config/):
 
 - `models.yml`, an Oh My Pi provider file whose API key is a command reading a mounted credential;
-- `overlay.yml`, an Oh My Pi settings overlay that sets each role's model (`modelRoles`), holds
-  every session to the route's models, and disables every provider the route does not use;
+- `overlay.yml`, an Oh My Pi settings overlay that sets the model of each of Oh My Pi's model roles
+  (`modelRoles`), holds every session to the route's models, and disables every provider the route
+  does not use;
 - `pod.yml`, the `runtime.kubernetes.pod` block that mounts both, and the credential, into every pod.
 
 To stand it up:
@@ -1387,20 +1388,24 @@ Nothing refuses a missing `default`. An Oh My Pi session whose role names no mod
 silently, on one of Oh My Pi's built-in models.
 Set every variable your route depends on in `pod.env`, which outranks a repository's own `.env`.
 
-To change a role's model later, edit its line under `modelRoles` in your `overlay.yml` and run the
-same `apply.sh` command. Pods started after that use it; a running pod keeps its files until it is
-relaunched. Those lines are Oh My Pi's model roles, not Legion's: every Legion role's session runs
-on `modelRoles.default`, and `review` is the model of the `@review` subagents, so no line of
+To change the model of one of Oh My Pi's model roles later, edit its line under `modelRoles` in your
+`overlay.yml` and run `apply.sh` again.
+Pods started after that use it; a running pod keeps its files until it is relaunched.
+Those lines are Oh My Pi's model roles, not Legion's: every session of Legion's own roles runs on
+`modelRoles.default`, and `review` is the model of the `@review` subagents, so no line of
 `overlay.yml` moves one Legion role alone. To give one Legion role a model of its own (the reviewer
 on another model family than the implementer, say), name under that role in `role_config_files` an
 overlay that sets its own `modelRoles.default`: that role's `PI_CONFIG_FILES` names it after the
-operator's overlays, so its `default` outranks theirs for that role alone. Under Kubernetes the
-file must be in an operator mount, and an issue pod made before that mount has drifted: a role's
-overlays are drift that drains, so the pod opens no update round for it and no launch replaces it,
-its roles keep running in it on the overlays it holds, and the role stays on its old model until
-the pod's idle release, when the issue's next pod mounts the file; the controller's pod alone is
-replaced for it, at the restart where the controller runs and otherwise at its next launch (the
+operator's overlays, so its `default` outranks theirs for that role alone. Under Kubernetes the file
+must be in an operator mount, and an issue pod made before that mount has drifted: a role's overlays
+are drift that drains, so the pod opens no update round for it and no launch replaces it, its roles
+keep running in it on the overlays it holds, and the role stays on its old model until the pod's
+idle release, when the issue's next pod mounts the file; the controller's pod alone is replaced for
+it, at the restart where the controller runs and otherwise at its next launch (the
 `role_config_files` item above, and `docs/kubernetes.md`, "Rolling it out").
+A role whose settings name no model runs on the `default` line.
+A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the
+`default` line.
 
 ## Check and start the daemon
 
