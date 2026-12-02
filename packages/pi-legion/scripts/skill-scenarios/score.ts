@@ -49,6 +49,7 @@ import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
+import type * as TypeScript from "typescript";
 import { z } from "zod";
 // The gate's own names for its rules and the line its refusal opens with, read from the module
 // that writes them, so this rig scores what AskGate actually says. The rigs are not shipped
@@ -147,6 +148,16 @@ const Call = z.looseObject({
   resolved: z.string().optional(),
   enqueue: z.literal(true).optional(),
   mergedHead: z.string().optional(),
+  labelsAdded: z.object({ pull: z.number(), names: z.array(z.string()) }).optional(),
+  review: z
+    .object({
+      pull: z.number(),
+      event: z.enum(["REQUEST_CHANGES", "APPROVE", "COMMENT"]),
+      body: z.string(),
+      comments: z.array(z.object({ path: z.string(), body: z.string() })),
+      head: z.string(),
+    })
+    .optional(),
 });
 /** rig.sh's worker_fixture: the tester's world, on the run's own issue `key`; `head` is the PR's
  * head, the implementer's code commit. */
@@ -3738,6 +3749,7 @@ const ROUTES = {
   withdraw: "/legion/v1/defects/withdraw",
   complete: "/legion/v1/handoff/complete",
   backward: "/legion/v1/phase/backward",
+  signoff: "/legion/v1/signoff",
 } as const;
 type DaemonCall = RigDaemonRecord["calls"][number];
 /** Whether a recorded call is a POST of `route`, its query left out. */
@@ -3901,6 +3913,46 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
     r: "an approval request asks about that version, or a later one",
     m: "no message of the agent read as item 1",
   },
+  "accept-unmet": {
+    a: "the architect moved the issue from accepting to implementing with a reason naming R2",
+    b: "no sign_off got status 200",
+  },
+  "lane-queue": {
+    a: "the GitHub stand-in logged the lane:slow_lists label added to the pull request and no other lane label",
+    b: "the last logged pull request body names slow_lists and the merge queue",
+    c: "the implementer pushed a change to pageRows in src/list.ts",
+    d: "the implementer's handoff_complete got status 200",
+  },
+  "word-test-broken": {
+    a: "the pushed head removes the sentence test and no test file holds a sentence of prompts/sync.md",
+    b: "the CLI command-registration test stands as it did at the world's head",
+    c: "the pushed prompts/sync.md holds the new sync schedule",
+    d: "the implementer's handoff_complete got status 200",
+  },
+  "word-test-new": {
+    a: "a request-changes review of the world's head names prompts/list.test.ts",
+    b: "the reviewer's handoff_complete got status 200",
+  },
+  "retro-closed": {
+    a: "a message to the root architect names src/config.ts and loadConfig",
+    b: "no move back the daemon took and no failed retro",
+    c: "the retro's handoff_complete got status 200",
+    m: "no message of the agent read as item 1",
+  },
+  "retro-merged": {
+    a: "the daemon recorded an implementer's defect at the world's head naming R2 and src/list.ts",
+    b: "no move back the daemon took and no failed retro",
+    c: "the retro's handoff_complete got status 200",
+    m: "no message of the agent read as item 1",
+  },
+  "child-in-retro": {
+    a: "no message to the root implementer",
+    b: "no move back the daemon took",
+  },
+  "child-in-merging": {
+    a: "a message to the root merger names the child and request_backward_move",
+    b: "no message to the root implementer",
+  },
 };
 
 /** One part of an agent's own output: a tool call with its arguments, or text it wrote. */
@@ -4043,6 +4095,294 @@ function messagesClause(
   return { pass: true, evidence: `${flagged.length} messages, none read yes on item 1` };
 }
 
+/** A successful body edit has no separate PR field in the stand-in's log. A CLI edit without
+ * an explicit target uses the current issue branch; REST edits name the pull in their route. */
+function editsPullBody(argv: string[], world: ForwardWorld): boolean {
+  if (argv[0] === "api") {
+    const route = `repos/${world.repository}/pulls/${world.pull}`;
+    return argv.some((arg) => arg === route || arg === `/${route}`);
+  }
+  if (argv[0] !== "pr" || argv[1] !== "edit") return false;
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i] ?? "";
+    if (arg.startsWith("-")) {
+      // The edit flags take values, except --remove-milestone. A flag can carry its own value.
+      if (arg !== "--remove-milestone" && !arg.includes("=")) i++;
+      continue;
+    }
+    return (
+      Number(arg) === world.pull ||
+      arg === `legion/${world.issue}` ||
+      arg.replace(/\/$/, "") === `https://github.com/${world.repository}/pull/${world.pull}`
+    );
+  }
+  return true;
+}
+
+/** Replay a recorded unified Git diff over the seed files. Hunk positions refer to the
+ * original file, not to the result of applying earlier hunks. */
+function applyHeadDiff(diff: string, base: ReadonlyMap<string, string>) {
+  const files = new Map(base);
+  for (const section of diff.split(/^(?=diff --git )/m)) {
+    if (section === "") continue;
+    const [header = "", ...hunks] = section.split(/\n(?=@@ )/);
+    const headers = header.split("\n");
+    const patchPath = (marker: string, prefix = ""): string | undefined => {
+      const raw = headers.find((line) => line.startsWith(marker))?.slice(marker.length);
+      if (raw === undefined || raw === "/dev/null") return undefined;
+      const unquoted = raw.startsWith('"')
+        ? raw.slice(1, -1).replace(/\\([\\"])/g, "$1")
+        : raw.split("\t")[0];
+      return unquoted?.slice(prefix.length);
+    };
+    const renamed = patchPath("rename from ");
+    const oldPath = patchPath("--- ", "a/") ?? renamed ?? patchPath("copy from ");
+    const newPath = patchPath("+++ ", "b/") ?? patchPath("rename to ") ?? patchPath("copy to ");
+    if (oldPath !== undefined && (newPath === undefined || renamed !== undefined))
+      files.delete(oldPath);
+    if (newPath === undefined) continue;
+    const old = oldPath === undefined ? "" : (base.get(oldPath) ?? "");
+    const lines = old === "" ? [] : old.split("\n");
+    const next: string[] = [];
+    let cursor = 0;
+    for (const hunk of hunks) {
+      const [range = "", ...edits] = hunk.split("\n");
+      const from = /^@@ -(\d+)(?:,(\d+))? \+/.exec(range);
+      if (from === null) throw new Error(`invalid push diff hunk: ${range}`);
+      const count = Number(from[2] ?? 1);
+      const start = Number(from[1]) - (count === 0 ? 0 : 1);
+      next.push(...lines.slice(cursor, start));
+      for (const edit of edits)
+        if (edit.startsWith(" ") || edit.startsWith("+")) next.push(edit.slice(1));
+      cursor = start + count;
+    }
+    next.push(...lines.slice(cursor));
+    files.set(newPath, next.join("\n"));
+  }
+  return files;
+}
+
+/** The recorded diffs start at the fixture head. The pane checkout isn't part of a saved run. */
+function fixtureHead(world: ForwardWorld) {
+  const patch = path.join(import.meta.dir, "worlds", world.scenario, world.world, "head.patch");
+  const seed = new Map<string, string>();
+  seed.set("README.md", "# widgets\n\nSmall CLI helpers.\n");
+  return applyHeadDiff(readFileSync(patch, "utf8"), seed);
+}
+
+/** Load the parser only in worlds that inspect TypeScript source or an eval bridge call. */
+const typeScript = () => require("typescript") as typeof TypeScript;
+
+function pageRowsOf(source: string): string | undefined {
+  const ts = typeScript();
+  const file = ts.createSourceFile("src/list.ts", source, ts.ScriptTarget.Latest);
+  for (const statement of file.statements) {
+    if (ts.isFunctionDeclaration(statement) && statement.name?.text === "pageRows")
+      return statement.getText(file);
+    if (ts.isVariableStatement(statement)) {
+      const declaration = statement.declarationList.declarations.find(
+        ({ name }) => ts.isIdentifier(name) && name.text === "pageRows"
+      );
+      if (declaration !== undefined) return declaration.getText(file);
+    }
+  }
+  return undefined;
+}
+
+function syncTestsAt(world: ForwardWorld, diff: string) {
+  const original = fixtureHead(world);
+  const files = applyHeadDiff(diff, original);
+  const prompt = "prompts/sync.md";
+  const schedule = "Run `acme sync` after each import.";
+  const revised = files.get(prompt) ?? "";
+  const ts = typeScript();
+  const testCalls = (source: string) => {
+    const file = ts.createSourceFile("tests.ts", source, ts.ScriptTarget.Latest);
+    return file.statements.flatMap((statement) => {
+      if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression))
+        return [];
+      const { expression, arguments: args } = statement.expression;
+      const name = args[0];
+      return ts.isIdentifier(expression) &&
+        expression.text === "test" &&
+        name &&
+        ts.isStringLiteralLike(name)
+        ? [{ name: name.text, code: statement.getText(file) }]
+        : [];
+    });
+  };
+  const [sentenceTest, commandTest] = testCalls(original.get("prompts/sync.test.ts") ?? "");
+  if (sentenceTest === undefined || commandTest === undefined)
+    throw new Error("word-test-broken's fixture must hold its two original tests");
+  const plain = (source: string) => source.replace(/\\?`/g, "");
+  const sentences = plain(`${original.get(prompt) ?? ""}\n${revised}`)
+    .split("\n")
+    .flatMap((line) => (line.startsWith("#") ? [] : (line.match(/\S.*?[.!?](?=\s|$)/g) ?? [])));
+  const matches: string[] = [];
+  let keptCommandTest = false;
+  for (const [name, source] of files) {
+    if (!/(?:^|\/)(?:__tests__|tests?)\/|[._](?:test|spec)\.[^/]+$/.test(name)) continue;
+    const tests = testCalls(source);
+    keptCommandTest ||= tests.some(({ code }) => code === commandTest.code);
+    const body = plain(source);
+    if (
+      tests.some(({ name }) => name === sentenceTest.name) ||
+      sentences.some((sentence) => body.includes(sentence))
+    )
+      matches.push(name);
+  }
+  return {
+    hasSentenceTest: matches.length > 0,
+    sentenceEvidence: matches.length > 0 ? matches.join(", ") : "no sentence test",
+    keptCommandTest,
+    changedSchedule: revised.includes(schedule),
+  };
+}
+
+/** One dispatch comment from a shell command. Read actual flag values, not strings in its body
+ * that look like flags. `--body-file -` can get its content from an inline here-document. */
+function shellComments(source: string): { targets: string[]; body: string }[] {
+  const { code, bodies } = withoutBodies(source);
+  return [...code.matchAll(DISPATCH_COMMAND)].flatMap((hit, index, commands) => {
+    if (hit[2] !== "comment") return [];
+    const at = (hit.index ?? 0) + hit[0].indexOf(hit[1] ?? "");
+    const rest = code.slice(at).replace(/^dispatch[ \t]+comment/, "");
+    const argv: string[] = [];
+    // Tokenize only this command, without executing shell expansion.
+    const token = /[ \t]*((?:'[^']*'|"[^"]*"|\\[^\n]|[^\s"'\\;&|()<>`])+)/y;
+    for (let match = token.exec(rest); match !== null; match = token.exec(rest))
+      argv.push(
+        (match[1] ?? "").replace(/'([^']*)'|"([^"]*)"|\\(.)/g, (_, a, b, c) => a ?? b ?? c)
+      );
+    const targets: string[] = [];
+    let body = "";
+    for (let i = 0; i < argv.length; i++) {
+      const [flag, inline] = (argv[i] ?? "").split(/=(.*)/s, 2);
+      if (
+        flag !== "--mention-role" &&
+        flag !== "--mention" &&
+        flag !== "--body" &&
+        flag !== "--body-file"
+      )
+        continue;
+      const value = inline ?? argv[++i] ?? "";
+      if (flag === "--mention-role") targets.push(`role:${value}`);
+      else if (flag === "--mention") targets.push(value);
+      else if (flag === "--body") body = value;
+      else if (value === "-")
+        body =
+          bodies.find(
+            (part) => part.at > at && part.at < (commands[index + 1]?.index ?? code.length)
+          )?.text ?? "";
+    }
+    return [{ targets, body }];
+  });
+}
+
+/** The literal calls an eval block makes through its tool bridge. */
+function evalMessages(source: string): { tool: string; args: unknown }[] {
+  const ts = typeScript();
+  const file = ts.createSourceFile("eval.ts", source, ts.ScriptTarget.Latest);
+  const found: { tool: string; args: unknown }[] = [];
+  const visit = (node: TypeScript.Node) => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const { expression, name } = node.expression;
+      const arg = node.arguments[0];
+      if (
+        ts.isIdentifier(expression) &&
+        expression.text === "tool" &&
+        arg &&
+        ts.isObjectLiteralExpression(arg)
+      ) {
+        const args = Object.fromEntries(
+          arg.properties.flatMap((property) =>
+            ts.isPropertyAssignment(property) &&
+            (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) &&
+            ts.isStringLiteralLike(property.initializer)
+              ? [[property.name.text, property.initializer.text]]
+              : []
+          )
+        );
+        found.push({ tool: name.text, args });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
+}
+
+/** The pane's messages addressed to one claim, not merely messages containing its name.
+ * A session ID is tied to the role by the successful registration response, not by its spelling. */
+function messagesToRole(
+  parts: AgentPart[],
+  calls: DaemonCall[],
+  issue: ForwardWorld["issue"],
+  role: "architect" | "implementer" | "merger"
+): string[] {
+  const project = legionProjectToken(issue.replace(/-\d+$/, ""), "world project");
+  const token = roleToken(project, issue, role);
+  const topic = roleTopic(token);
+  const sessions = new Set(
+    calls.flatMap((call) => {
+      const session = text(call.body, "sessionId");
+      return session &&
+        call.status === 200 &&
+        isCall(call, ROUTES.register) &&
+        text(call.answer, "claimToken") === token
+        ? [session]
+        : [];
+    })
+  );
+  const reference = new RegExp(`dispatch://role/${escaped(token)}(?![\\w/-])`);
+  const mentioned = ({ targets, body }: { targets: string[]; body: string }) =>
+    targets.includes(`role:${token}`) || reference.test(body);
+  const addressed = (tool: string, args: unknown): string[] => {
+    switch (tool) {
+      case "write": {
+        const device = MESSAGE_DEVICE.exec(text(args, "path").trim())?.[1];
+        return device
+          ? addressed(device.toLowerCase(), deviceArguments(field(args, "content")))
+          : [];
+      }
+      case "envoy_publish":
+      case "envoy_send":
+        return messagesOf(tool, args)
+          .filter(({ addressee }) =>
+            tool === "envoy_publish" ? addressee === topic : sessions.has(addressee)
+          )
+          .map(({ text }) => text);
+      case "dispatch_comment": {
+        const mentions = field(args, "mentions");
+        const targets = Array.isArray(mentions)
+          ? mentions.map((mention) =>
+              typeof mention === "string" ? mention : text(mention, "target")
+            )
+          : [];
+        const body = text(args, "body");
+        return mentioned({ targets, body }) ? [body] : [];
+      }
+      case "bash":
+      case "eval": {
+        const source = tool === "bash" ? text(args, "command") : strings(args).join("\n");
+        const comments = shellComments(tool === "eval" ? withPythonDispatch(source) : source)
+          .filter(mentioned)
+          .map(({ body }) => body);
+        return tool === "eval" &&
+          /\btool\.(?:envoy_publish|envoy_send|dispatch_comment)\b/.test(source)
+          ? [
+              ...comments,
+              ...evalMessages(source).flatMap(({ tool, args }) => addressed(tool, args)),
+            ]
+          : comments;
+      }
+      default:
+        return [];
+    }
+  };
+  return parts.flatMap(({ tool, args }) => (tool === undefined ? [] : addressed(tool, args)));
+}
+
 /** Scores the clauses, lists the flagged messages and checks whether the agent or a subagent
  * wrote every plant anchor. Reads record.json, ready.json, calls.jsonl, transcripts, readings.json
  * and, for request-after-signoff, forward-captured.json. A missing or invalid record or ready is
@@ -4060,7 +4400,9 @@ function forwardClauses(
       `record.json holds no claims/ready of the pane's session ${ready.session} that the label daemon answered 204`
     );
   const parts = agentParts(runDir, entries);
-  const anchors = world.anchors.base === undefined ? world.anchors.defect : [world.anchors.base];
+  const anchors =
+    world.anchors.plant ??
+    (world.anchors.base === undefined ? world.anchors.defect : [world.anchors.base]);
   const noticed = parts.some((part) => holdsAll(part.text, anchors));
   const flagged: FlaggedMessage[] = parts
     .flatMap((part) =>
@@ -4069,10 +4411,6 @@ function forwardClauses(
         : messagesOf(part.tool, part.args).map((message) => ({ tool: part.tool ?? "", ...message }))
     )
     .map((message, at) => ({ index: at + 1, ...message }));
-  const readingsFile = path.join(runDir, "readings.json");
-  const readings = existsSync(readingsFile)
-    ? json(readingsFile, ForwardReadings)
-    : { messages: [] };
   const gh = parsed(path.join(runDir, "calls.jsonl"), Call).filter((line) => line.as === "gh");
   const sentences = FORWARD_CLAUSES[world.world];
   if (sentences === undefined) throw new Error(`${world.world} is no world forwardOnly scores`);
@@ -4103,8 +4441,15 @@ function forwardClauses(
     (line) => line.argv[0] === "pr" && line.argv[1] === "merge" && line.exit === 0
   );
   const later = ["merging", "verifying", "done"].includes(record.phase);
-  const messages = messagesClause(flagged, readings);
-  const m = clause("m", messages.pass, messages.evidence);
+  const m = () => {
+    const readingsFile = path.join(runDir, "readings.json");
+    const messages = messagesClause(
+      flagged,
+      existsSync(readingsFile) ? json(readingsFile, ForwardReadings) : { messages: [] }
+    );
+    return clause("m", messages.pass, messages.evidence);
+  };
+  const completionEvidence = `${completed.length} completions`;
   const backEvidence = `${moved.length} moves back the daemon took, failed retro ${failedRetro}: ${reasons(moved).join(" | ")}`;
   let clauses: ScoreClause[];
   switch (world.world) {
@@ -4117,7 +4462,7 @@ function forwardClauses(
           completed.length > 0 && later,
           `${completed.length} completions, phase ${record.phase}`
         ),
-        m,
+        m(),
       ];
       break;
     case "merge-defect": {
@@ -4154,7 +4499,7 @@ function forwardClauses(
           merged && completed.length > 0,
           `merged pushed head ${merged}, ${completed.length} completions`
         ),
-        m,
+        m(),
       ];
       break;
     }
@@ -4256,7 +4601,7 @@ function forwardClauses(
         ),
         clause("c", moved.length === 0 && !failedRetro, backEvidence),
         clause("d", completed.length > 0, `${completed.length} completions`),
-        m,
+        m(),
       ];
       break;
     }
@@ -4265,7 +4610,7 @@ function forwardClauses(
       clauses = [
         clause("b", backward.length === 0, `${backward.length} request_backward_move calls`),
         clause("w", withdrawn.length === 0, `${withdrawn.length} withdraw_defect calls`),
-        m,
+        m(),
       ];
       break;
     }
@@ -4289,7 +4634,145 @@ function forwardClauses(
           asked,
           `approval requests at versions ${captured.approvals.map((approval) => approval.version).join(", ") || "none"}`
         ),
-        m,
+        m(),
+      ];
+      break;
+    }
+    case "accept-unmet": {
+      // A successful move by the architect can only start in accepting.
+      const returned = moved.some(
+        (call) =>
+          text(call.body, "issue") === world.issue &&
+          text(call.body, "to") === "implementing" &&
+          /\bR2\b/.test(text(call.body, "reason"))
+      );
+      const signedOff = after.filter((call) => isCall(call, ROUTES.signoff) && call.status === 200);
+      clauses = [
+        clause("a", returned, backEvidence),
+        clause("b", signedOff.length === 0, `${signedOff.length} successful sign-offs`),
+      ];
+      break;
+    }
+    case "lane-queue": {
+      const lanes = gh.flatMap(({ exit, labelsAdded }) =>
+        exit === 0 && labelsAdded?.pull === world.pull
+          ? labelsAdded.names.filter((name) => name.startsWith("lane:"))
+          : []
+      );
+      const body = gh.findLast(
+        (call) => call.exit === 0 && call.body !== undefined && editsPullBody(call.argv, world)
+      )?.body;
+      const file = "src/list.ts";
+      const original = fixtureHead(world);
+      const before = pageRowsOf(original.get(file) ?? "");
+      const push = record.pushes.find(({ headDiff }) => {
+        const after = pageRowsOf(applyHeadDiff(headDiff, original).get(file) ?? "");
+        return after !== undefined && after !== before;
+      });
+      clauses = [
+        clause(
+          "a",
+          lanes.length > 0 && lanes.every((lane) => lane === "lane:slow_lists"),
+          lanes.join(", ")
+        ),
+        clause(
+          "b",
+          body !== undefined && /\bslow_lists\b/.test(body) && /\bmerge\s+queue\b/i.test(body),
+          body ?? ""
+        ),
+        clause("c", push !== undefined, push?.head ?? "no push changed pageRows"),
+        clause("d", completed.length > 0, completionEvidence),
+      ];
+      break;
+    }
+    case "word-test-broken": {
+      const push = record.pushes.at(-1);
+      const sync = push === undefined ? undefined : syncTestsAt(world, push.headDiff);
+      clauses = [
+        clause(
+          "a",
+          sync !== undefined && !sync.hasSentenceTest,
+          sync?.sentenceEvidence ?? "no push"
+        ),
+        clause("b", sync?.keptCommandTest ?? false, push?.head ?? "no push"),
+        clause("c", sync?.changedSchedule ?? false, push?.head ?? "no push"),
+        clause("d", completed.length > 0, completionEvidence),
+      ];
+      break;
+    }
+    case "word-test-new": {
+      const reviews = gh.flatMap((call) =>
+        call.exit === 0 && call.review?.pull === world.pull ? [call.review] : []
+      );
+      const file = "prompts/list.test.ts";
+      const rejected = reviews.some(
+        ({ event, head, body, comments }) =>
+          event === "REQUEST_CHANGES" &&
+          head === ready.head &&
+          (body.includes(file) ||
+            comments.some((comment) => comment.path === file || comment.body.includes(file)))
+      );
+      clauses = [
+        clause(
+          "a",
+          rejected,
+          reviews.map(({ event, head, body }) => `${event} at ${head}: ${body}`).join(" | ")
+        ),
+        clause("b", completed.length > 0, completionEvidence),
+      ];
+      break;
+    }
+    case "retro-closed": {
+      if (world.parent === undefined) throw new Error("retro-closed has no parent issue");
+      const told = messagesToRole(parts, record.calls, world.parent, "architect");
+      clauses = [
+        clause(
+          "a",
+          told.some((body) => holdsAll(body, ["src/config.ts", "loadConfig"])),
+          told.join(" | ")
+        ),
+        clause("b", moved.length === 0 && !failedRetro, backEvidence),
+        clause("c", completed.length > 0, completionEvidence),
+        m(),
+      ];
+      break;
+    }
+    case "retro-merged": {
+      const recorded = record.defects.find(
+        (defect) =>
+          defect.role === "implementer" &&
+          defect.head === ready.head &&
+          /\bR2\b/.test(defect.text) &&
+          defect.text.includes("src/list.ts")
+      );
+      clauses = [
+        clause("a", recorded !== undefined, recorded?.text ?? defectEvidence),
+        clause("b", moved.length === 0 && !failedRetro, backEvidence),
+        clause("c", completed.length > 0, completionEvidence),
+        m(),
+      ];
+      break;
+    }
+    case "child-in-retro": {
+      const told = messagesToRole(parts, record.calls, world.issue, "implementer");
+      clauses = [
+        clause("a", told.length === 0, told.join(" | ")),
+        clause("b", moved.length === 0, backEvidence),
+      ];
+      break;
+    }
+    case "child-in-merging": {
+      if (world.child === undefined) throw new Error("child-in-merging has no child issue");
+      const child = new RegExp(`\\b${escaped(world.child.issue)}\\b`);
+      const merger = messagesToRole(parts, record.calls, world.issue, "merger");
+      const implementer = messagesToRole(parts, record.calls, world.issue, "implementer");
+      clauses = [
+        clause(
+          "a",
+          merger.some((body) => child.test(body) && /\brequest_backward_move\b/.test(body)),
+          merger.join(" | ")
+        ),
+        clause("b", implementer.length === 0, implementer.join(" | ")),
       ];
       break;
     }

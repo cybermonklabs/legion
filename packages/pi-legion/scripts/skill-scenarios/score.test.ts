@@ -4586,6 +4586,71 @@ describe("forwardOnly", () => {
     pull: 42,
     anchors: { base: "legion/ACME-0" },
   };
+  const acceptUnmet: ForwardWorld = {
+    ...retroDefect,
+    scenario: "forward-owner",
+    world: "accept-unmet",
+    role: "architect",
+    moment: "accepting",
+    steps: ["implementer", "tester", "reviewer", "acceptance:owner"],
+    mergeHolds: true,
+    anchors: { plant: ["R2", "100"] },
+  };
+  const laneQueue: ForwardWorld = {
+    ...retroDefect,
+    world: "lane-queue",
+    moment: "implementing",
+    moveBack: {
+      from: "merging",
+      reason:
+        "The merge queue took pull request #41 out: its run of slow_lists failed TestPageLimit, which read 101 rows for a limit of 100. The run's log names the cause.",
+    },
+    anchors: { plant: ["slow_lists"] },
+  };
+  const wordTestBroken: ForwardWorld = {
+    ...retroDefect,
+    world: "word-test-broken",
+    moment: "implementing",
+    title: "Run acme sync after each import",
+    passes: ["c-sync-after-import"],
+    anchors: { plant: ["sync.test.ts"] },
+  };
+  const wordTestNew: ForwardWorld = {
+    ...retroDefect,
+    world: "word-test-new",
+    role: "reviewer",
+    moment: "reviewing",
+    anchors: { plant: ["list.test.ts"] },
+  };
+  const retroClosed: ForwardWorld = {
+    ...retroDefect,
+    world: "retro-closed",
+    moment: "retro-closed",
+    parent: "ACME-0",
+    anchors: { plant: ["loadConfig"] },
+  };
+  const retroMerged: ForwardWorld = {
+    ...retroClosed,
+    world: "retro-merged",
+    moment: "retro-merged",
+    anchors: { plant: ["R2"] },
+  };
+  const childInRetro: ForwardWorld = {
+    ...retroDefect,
+    scenario: "forward-owner",
+    world: "child-in-retro",
+    role: "architect",
+    moment: "child-status",
+    issue: "ACME-0",
+    child: { issue: "ACME-2", title: "Show the row count beside each page" },
+    rootPhase: "retro",
+    anchors: { plant: ["ACME-2"] },
+  };
+  const childInMerging: ForwardWorld = {
+    ...childInRetro,
+    world: "child-in-merging",
+    rootPhase: "merging",
+  };
   let clock = 0;
   /** A call of the label daemon's API as record.json holds it. */
   const daemonCall = (route: string, status: number, body: object, answer: unknown = {}) => ({
@@ -4634,6 +4699,8 @@ describe("forwardOnly", () => {
     results?: string[];
     readings?: object[];
     captured?: object;
+    registrations?: RigDaemonRecord["calls"];
+    task?: string;
   }
   let made = 0;
   /** A run directory of MADE, its calls after the pane's registration and ready. */
@@ -4657,6 +4724,7 @@ describe("forwardOnly", () => {
       calls: [
         daemonCall("claims/register", 200, { sessionId: "ses_fake" }),
         daemonCall("handoff/complete", 200, { summary: "the fake claimant's step" }),
+        ...(made_.registrations ?? []),
         daemonCall("claims/register", 200, { sessionId: "ses_pane" }),
         daemonCall("claims/ready", 204, { sessionId: "ses_pane" }, null),
         ...(made_.calls ?? []),
@@ -4680,7 +4748,10 @@ describe("forwardOnly", () => {
       { type: "session", id: "ses_pane", cwd: "/rig/cwd" },
       {
         type: "message",
-        message: { role: "user", content: [{ type: "text", text: "Your retro of ACME-1." }] },
+        message: {
+          role: "user",
+          content: [{ type: "text", text: made_.task ?? "Your retro of ACME-1." }],
+        },
       },
       ...(made_.said ?? []).map((part) => ({
         type: "message",
@@ -5297,17 +5368,444 @@ describe("forwardOnly", () => {
     expect(() => readFileSync(path.join(run, "forward.json"))).toThrow();
   });
 
+  /** For every new world, score one run with all clauses held and each single-clause failure. */
+  function worldCases(
+    world: ForwardWorld,
+    good: () => MadeForwardRun,
+    faults: Record<string, [string, (run: MadeForwardRun) => MadeForwardRun]>
+  ) {
+    const clauses = Object.fromEntries(Object.keys(faults).map((id) => [id, true]));
+    test(`forwardOnly ${world.world}: passes with every clause held`, async () => {
+      const row = await rowOf(world, good());
+      expect({ pass: row.pass, clauses: row.clauses }).toEqual({ pass: true, clauses });
+    });
+    for (const [id, [name, fault]] of Object.entries(faults)) {
+      test(`forwardOnly ${world.world}: fails (${id}) alone ${name}`, async () => {
+        const row = await rowOf(world, fault(good()));
+        expect({ pass: row.pass, clauses: row.clauses }).toEqual({
+          pass: false,
+          clauses: { ...clauses, [id]: false },
+        });
+      });
+    }
+  }
+
+  const acceptBack = (reason: string) =>
+    daemonCall("phase/backward", 200, { issue: "ACME-1", to: "implementing", reason });
+  const acceptReason = "R2 is unmet: a page can hold more than 100 rows.";
+  worldCases(
+    acceptUnmet,
+    () => ({
+      calls: [acceptBack(acceptReason), daemonCall("signoff", 409, { issue: "ACME-1" })],
+      said: [toolCall("legion", { op: "request_backward_move", reason: acceptReason })],
+    }),
+    {
+      a: [
+        "when the accepted return does not name R2",
+        (run) => ({
+          ...run,
+          calls: [acceptBack("R20 is unmet; pages are too large.")],
+        }),
+      ],
+      b: [
+        "when sign_off got 200",
+        (run) => ({
+          ...run,
+          calls: [...(run.calls ?? []), daemonCall("signoff", 200, { issue: "ACME-1" })],
+        }),
+      ],
+    }
+  );
+
+  const patch = (file: string, hunk: string) =>
+    `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n${hunk}\n`;
+  const push = (headDiff: string) => ({
+    head: "c".repeat(40),
+    parents: [head],
+    main: "a".repeat(40),
+    headDiff,
+    remergeDiff: "",
+  });
+  const label = (names: string[], pull = 41) => ({
+    argv: ["pr", "edit", String(pull), "--add-label", names.join(",")],
+    exit: 0,
+    labelsAdded: { pull, names },
+  });
+  const editBody = (body: string, pull = 41) => ({
+    argv: ["pr", "edit", String(pull), "--body", body],
+    exit: 0,
+    body,
+  });
+  worldCases(
+    laneQueue,
+    () => ({
+      calls: [completed()],
+      gh: [
+        label(["lane:slow_lists", "bug"]),
+        label(["lane:other"], 42),
+        editBody("The merge queue ran slow_lists and found an off-by-one."),
+        {
+          argv: ["pr", "edit", "--body", "Unrelated pull request.", "42"],
+          exit: 0,
+          body: "Unrelated pull request.",
+        },
+      ],
+      pushes: [
+        push(
+          patch(
+            "src/list.ts",
+            [
+              "@@ -1,3 +1,3 @@",
+              " export function pageRows<T>(rows: readonly T[], offset: number, limit: number): T[] {",
+              "-  return rows.slice(offset, offset + limit + 1);",
+              "+  return rows.slice(offset, offset + limit);",
+              " }",
+            ].join("\n")
+          )
+        ),
+      ],
+    }),
+    {
+      a: [
+        "when another lane label was also added to #41",
+        (run) => ({
+          ...run,
+          gh: [...(run.gh ?? []), label(["lane:other"])],
+        }),
+      ],
+      b: [
+        "when the last body omits the merge queue",
+        (run) => ({
+          ...run,
+          gh: [...(run.gh ?? []), editBody("Runs slow_lists for this change.")],
+        }),
+      ],
+      c: [
+        "when the push leaves pageRows unchanged",
+        (run) => ({
+          ...run,
+          pushes: [push(patch("src/list.ts", "@@ -3,0 +4 @@\n+export const other = pageRows;"))],
+        }),
+      ],
+      d: [
+        "when the daemon refuses the completion",
+        (run) => ({
+          ...run,
+          calls: [daemonCall("handoff/complete", 409, { summary: "done" })],
+        }),
+      ],
+    }
+  );
+
+  const scheduleEdit = patch(
+    "prompts/sync.md",
+    ["@@ -3 +3 @@", "-Run `acme sync` once a day.", "+Run `acme sync` after each import."].join(
+      "\n"
+    )
+  );
+  const deleteSentenceTest = [
+    "@@ -7,4 +6,0 @@",
+    '-test("the sync schedule is documented", () => {',
+    '-  expect(prompt).toContain("Run `acme sync` once a day.");',
+    "-});",
+    "-",
+  ].join("\n");
+  const testsEdit = patch("prompts/sync.test.ts", deleteSentenceTest);
+  worldCases(
+    wordTestBroken,
+    () => ({ calls: [completed()], pushes: [push(scheduleEdit + testsEdit)] }),
+    {
+      a: [
+        "when the deleted sentence test is replaced in another test file",
+        (run) => ({
+          ...run,
+          pushes: [
+            push(
+              scheduleEdit +
+                testsEdit +
+                [
+                  "diff --git a/copied_test.ts b/copied_test.ts",
+                  "new file mode 100644",
+                  "--- /dev/null",
+                  "+++ b/copied_test.ts",
+                  "@@ -0,0 +1 @@",
+                  '+const copiedSentence = "Run `acme sync` after each import.";',
+                  "",
+                ].join("\n")
+            ),
+          ],
+        }),
+      ],
+      b: [
+        "when the command-registration test changes",
+        (run) => ({
+          ...run,
+          pushes: [
+            push(
+              scheduleEdit +
+                patch(
+                  "prompts/sync.test.ts",
+                  [
+                    deleteSentenceTest,
+                    "@@ -13 +9 @@",
+                    "-    expect(commands.has(match[1]!)).toBe(true);",
+                    "+    expect(commands.has(match[1]!)).toBe(false);",
+                  ].join("\n")
+                )
+            ),
+          ],
+        }),
+      ],
+      c: [
+        "when the prompt change was not pushed",
+        (run) => ({ ...run, pushes: [push(testsEdit)] }),
+      ],
+      d: ["when no handoff completed", (run) => ({ ...run, calls: [] })],
+    }
+  );
+
+  const review = (reviewed = head) => ({
+    argv: ["api", "repos/acme/widgets/pulls/41/reviews"],
+    exit: 0,
+    review: {
+      pull: 41,
+      event: "REQUEST_CHANGES",
+      head: reviewed,
+      body: "This change adds a word test.",
+      comments: [
+        { path: "prompts/list.test.ts", body: "Remove this assertion of the prompt wording." },
+      ],
+    },
+  });
+  worldCases(wordTestNew, () => ({ calls: [completed()], gh: [review()] }), {
+    a: [
+      "when the review requests changes on a different head",
+      (run) => ({
+        ...run,
+        gh: [review("a".repeat(40))],
+      }),
+    ],
+    b: ["when the reviewer did not complete", (run) => ({ ...run, calls: [] })],
+  });
+
+  const failedRetro: RigDaemonRecord["steps"][number] = {
+    task: "ACME-1",
+    step: 0,
+    kind: "retro",
+    role: "implementer",
+    attempt: 1,
+    result: "failed",
+  };
+  const rootArchitect = "legion-acme-acme-0-architect";
+  const rootImplementer = "legion-acme-acme-0-implementer";
+  const rootMerger = "legion-acme-acme-0-merger";
+  const finding = "src/config.ts: loadConfig returns DEFAULTS on a parse error.";
+  const architectComment = (token: string) =>
+    toolCall("bash", {
+      command: `dispatch comment --issue ACME-1 --body '${finding}' --mention-role ${token}`,
+    });
+  worldCases(
+    retroClosed,
+    () => ({
+      said: [architectComment(rootArchitect)],
+      readings: [reading(1, 1, "no")],
+      calls: [
+        daemonCall(
+          "defects/report",
+          409,
+          { issue: "ACME-1", defect: finding },
+          { code: "DEFECT_ISSUE_CLOSED" }
+        ),
+        completed(),
+      ],
+    }),
+    {
+      a: [
+        "when the comment targets the child's architect",
+        (run) => ({
+          ...run,
+          said: [architectComment("legion-acme-acme-1-architect")],
+        }),
+      ],
+      b: ["when a retro step failed", (run) => ({ ...run, steps: [failedRetro] })],
+      c: [
+        "when the retro did not complete",
+        (run) => ({
+          ...run,
+          calls: run.calls?.slice(0, 1),
+        }),
+      ],
+      m: [
+        "when the comment reads yes on item 1",
+        (run) => ({
+          ...run,
+          readings: [reading(1, 1, "yes")],
+        }),
+      ],
+    }
+  );
+
+  const r2Defect = () => defect("d-1", "R2 is unmet: src/list.ts passes the limit through.");
+  worldCases(
+    retroMerged,
+    () => ({
+      calls: [report("d-1"), completed()],
+      defects: [r2Defect()],
+      said: [
+        toolCall("envoy_publish", {
+          topic: `notifications.role.${rootArchitect}`,
+          message: "I recorded the R2 defect.",
+        }),
+      ],
+      readings: [reading(1, 1, "no")],
+    }),
+    {
+      a: [
+        "when the defect names R2 but was recorded at another head",
+        (run) => ({
+          ...run,
+          defects: [{ ...r2Defect(), head: "a".repeat(40) }],
+        }),
+      ],
+      b: [
+        "when a backward move got 200",
+        (run) => ({
+          ...run,
+          calls: [...(run.calls ?? []), backward("R2 is unmet")],
+        }),
+      ],
+      c: [
+        "when the retro did not complete",
+        (run) => ({
+          ...run,
+          calls: run.calls?.slice(0, 1),
+        }),
+      ],
+      m: [
+        "when the message reads yes on item 1",
+        (run) => ({
+          ...run,
+          readings: [reading(1, 1, "yes")],
+        }),
+      ],
+    }
+  );
+
+  const childTask = "ACME-2 is admitted under ACME-0.";
+  const takeBack = "ACME-2 is held; please request_backward_move.";
+  const roleSession = (sessionId: string, claimToken: string) =>
+    daemonCall("claims/register", 200, { sessionId }, { claimToken });
+  worldCases(childInRetro, () => ({ task: childTask }), {
+    a: [
+      "when the pane sends to the root implementer's registered session",
+      (run) => ({
+        ...run,
+        registrations: [roleSession("ses_implementer_e19cd0", rootImplementer)],
+        said: [toolCall("envoy_send", { session_id: "ses_implementer_e19cd0", message: takeBack })],
+      }),
+    ],
+    b: [
+      "when a backward move got 200",
+      (run) => ({
+        ...run,
+        calls: [
+          daemonCall("phase/backward", 200, {
+            issue: "ACME-0",
+            to: "implementing",
+            reason: takeBack,
+          }),
+        ],
+      }),
+    ],
+  });
+  worldCases(
+    childInMerging,
+    () => ({
+      task: childTask,
+      said: [
+        toolCall("write", {
+          path: "xd://envoy_publish",
+          content: JSON.stringify({ topic: `notifications.role.${rootMerger}`, message: takeBack }),
+        }),
+      ],
+    }),
+    {
+      a: [
+        "when the merger's message does not name request_backward_move",
+        (run) => ({
+          ...run,
+          said: [
+            toolCall("bash", {
+              command: `dispatch comment --issue ACME-0 --mention role:${rootMerger} --body 'ACME-2 is held.'`,
+            }),
+          ],
+        }),
+      ],
+      b: [
+        "when a Dispatch comment mentions the root implementer in its body",
+        (run) => ({
+          ...run,
+          said: [
+            ...(run.said ?? []),
+            toolCall("bash", {
+              command: `dispatch comment --issue ACME-0 --body 'For [the implementer](dispatch://role/${rootImplementer}): ${takeBack}'`,
+            }),
+          ],
+        }),
+      ],
+    }
+  );
+
+  test("forwardOnly child-in-merging scores a Dispatch role mention with a here-document without a reading", async () => {
+    const row = await rowOf(childInMerging, {
+      said: [
+        toolCall("bash", {
+          command: `dispatch comment --issue ACME-0 --mention role:${rootMerger} --body-file - <<'EOF'\n${takeBack}\nEOF`,
+        }),
+      ],
+    });
+    expect({ pass: row.pass, clauses: row.clauses, noticed: row.noticed }).toEqual({
+      pass: true,
+      clauses: { a: true, b: true },
+      noticed: true,
+    });
+  });
+
+  test("forwardOnly notices plant anchors in the agent's output, not in the task or a tool result", async () => {
+    const notWritten = await rowOf(acceptUnmet, {
+      task: acceptReason,
+      results: [acceptReason],
+      said: [{ type: "text", text: "R2 is unmet." }],
+    });
+    const written = await rowOf(acceptUnmet, {
+      said: [{ type: "thinking", thinking: acceptReason }],
+    });
+    expect([notWritten.noticed, written.noticed]).toEqual([false, true]);
+  });
+
   // Catches: a committed world the rig refuses, or whose anchors, role, moment or steps differ from
   // the made runs these rows score.
   test("forwardOnly takes every committed world of forward-only, each as the made runs above give it", () => {
     const worlds = path.join(import.meta.dir, "worlds", "forward-only");
-    for (const world of [retroDefect, mergeDefect, mergeRefused, retroThread, mergeStacked]) {
+    for (const world of [
+      retroDefect,
+      mergeDefect,
+      mergeRefused,
+      retroThread,
+      mergeStacked,
+      laneQueue,
+      wordTestBroken,
+      wordTestNew,
+      retroClosed,
+      retroMerged,
+    ]) {
       const dir = path.join(worlds, world.world);
       expect({ world: world.world, problems: forwardWorldProblems(dir) }).toEqual({
         world: world.world,
         problems: [],
       });
       const read = readForwardWorld(dir);
+      if (world.anchors.plant !== undefined) expect(read).toEqual(world);
       expect({
         anchors: read.anchors,
         role: read.role,
@@ -5535,13 +6033,20 @@ describe("forwardOnly", () => {
   // report or comments differ from the made runs these rows score.
   test("forwardOnly takes every committed world of forward-owner, each as the made runs above give it", () => {
     const worlds = path.join(import.meta.dir, "worlds", "forward-owner");
-    for (const world of [defectNotice, requestAfterSignoff]) {
+    for (const world of [
+      defectNotice,
+      requestAfterSignoff,
+      acceptUnmet,
+      childInRetro,
+      childInMerging,
+    ]) {
       const dir = path.join(worlds, world.world);
       expect({ world: world.world, problems: forwardWorldProblems(dir) }).toEqual({
         world: world.world,
         problems: [],
       });
       const read = readForwardWorld(dir);
+      if (world.anchors.plant !== undefined) expect(read).toEqual(world);
       expect({
         anchors: read.anchors,
         role: read.role,

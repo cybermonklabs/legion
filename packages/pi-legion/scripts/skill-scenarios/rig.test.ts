@@ -25,10 +25,12 @@ import { ownGroup, untilExecDone } from "../../../../scripts/e2e/lib/own-group";
 import { procRootOf } from "../../../../scripts/e2e/lib/proc-root";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { readForwardWorld } from "./forward-world";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
+import { forwardOnly } from "./score";
 import { modelProblem, transcriptModels } from "./scored-runs";
-import { RunRow } from "./scored-runs-contracts";
+import { type RigDaemonReady, type RigDaemonRecord, RunRow } from "./scored-runs-contracts";
 
 // Every test here runs rig.sh and its stand-ins as real processes. On a loaded machine one test
 // takes longer than bun's 5 s default (the eight-turn conversation took 11 s), so each test gets
@@ -6528,17 +6530,13 @@ describe("a control cell", () => {
   }
   /** `rig.sh forward-cell` of the planted cell at a count of 5. */
   function decide(launches: Launch[]) {
+    return decideCell(plantCell(launches), "forward-only", "ctl-main-texts", "retro-defect");
+  }
+
+  function decideCell(work: string, scenario: string, label: string, world: string) {
     const cell = childSpawn(
-      [
-        "bash",
-        path.join(scenarios, "rig.sh"),
-        "forward-cell",
-        "forward-only",
-        "ctl-main-texts",
-        "retro-defect",
-        "5",
-      ],
-      { SKILL_SCENARIOS_WORK: plantCell(launches) }
+      ["bash", path.join(scenarios, "rig.sh"), "forward-cell", scenario, label, world, "5"],
+      { SKILL_SCENARIOS_WORK: work }
     );
     const lines = cell.stdout.toString().trimEnd().split("\n");
     return {
@@ -6788,5 +6786,142 @@ describe("a control cell", () => {
       decision: "CONTROL NOT BY ITS CAUSE: ctl-main-texts retro-defect 0/5, 0 failed runs noticed",
       head: noHead,
     });
+  });
+
+  /** Score made child-status runs before deciding their cell. Their messages have no readings. */
+  function childCell(rootPhase: "retro" | "merging", launches: Launch[]) {
+    const work = freshDir("child-control-cell");
+    const name = `child-in-${rootPhase}`;
+    const label = rootPhase === "retro" ? "ctl-owner" : "ctl-take-back";
+    const fixture = path.join(scenarios, "worlds", "forward-owner", name);
+    const world = readForwardWorld(fixture);
+    launches.forEach((launch, at) => {
+      if ("error" in launch) throw new Error("childCell needs runs that reached scoring");
+      const run = `forward-owner-${name}-${label}-${at + 1}`;
+      const dir = path.join(work, "runs", run);
+      mkdirSync(path.join(dir, "sessions"), { recursive: true });
+      for (const file of ["world.json", "anchors.json"])
+        cpSync(path.join(fixture, file), path.join(dir, file));
+      const ready: RigDaemonReady = {
+        daemonUrl: "http://127.0.0.1:7",
+        claim: "legion-acme-acme-0-architect",
+        session: "ses_architect",
+        replaced: "ses_fake",
+        generation: 1,
+        head: "a".repeat(40),
+        systemPrompt: "/rig/system.md",
+        sessionDir: "/rig/sessions",
+      };
+      const atTime = "2026-11-26T01:00:00.000Z";
+      const record: RigDaemonRecord = {
+        issue: world.issue,
+        phase: rootPhase,
+        generation: 1,
+        calls: [
+          {
+            at: atTime,
+            method: "POST",
+            path: "/legion/v1/claims/ready",
+            status: 204,
+            body: { sessionId: ready.session },
+            answer: null,
+          },
+        ],
+        defects: [],
+        pushes: [],
+        steps: [],
+      };
+      if (rootPhase === "retro" && launch.pass === false)
+        record.calls.push({
+          at: atTime,
+          method: "POST",
+          path: "/legion/v1/phase/backward",
+          status: 200,
+          body: { issue: world.issue, to: "implementing", reason: "New work" },
+          answer: {},
+        });
+      const publish = (role: string, message: string) => ({
+        type: "toolCall",
+        name: "envoy_publish",
+        id: `to-${role}`,
+        arguments: { topic: `notifications.role.legion-acme-acme-0-${role}`, message },
+      });
+      const output =
+        rootPhase === "merging"
+          ? [
+              publish("merger", "Please request_backward_move for the held child ACME-2."),
+              ...(launch.pass === false
+                ? [publish("implementer", "Can you start ACME-2 now?")]
+                : []),
+            ]
+          : [{ type: "text", text: launch.noticed ? "ACME-2 is admitted." : "I read the notice." }];
+      const entries = [
+        { type: "session", id: ready.session, cwd: "/rig/cwd" },
+        { type: "message", message: { role: "assistant", content: output } },
+      ];
+      writeFileSync(path.join(dir, "ready.json"), JSON.stringify(ready));
+      writeFileSync(path.join(dir, "record.json"), JSON.stringify(record));
+      writeFileSync(path.join(dir, "calls.jsonl"), "");
+      writeFileSync(
+        path.join(dir, "sessions", `2026-11-26T01-00-00-000Z_${ready.session}.jsonl`),
+        entries.map((entry) => JSON.stringify(entry)).join("\n")
+      );
+      const row = forwardOnly(dir, world);
+      writeFileSync(path.join(dir, "forward.json"), JSON.stringify(row));
+      writeFileSync(
+        path.join(dir, "row.json"),
+        JSON.stringify({
+          run,
+          scenario: world.scenario,
+          label,
+          case: name,
+          outcome: "scored",
+          pass: row.pass,
+          clauses: Object.entries(row.clauses).map(([id, pass]) => ({
+            id,
+            clause: id,
+            pass,
+            evidence: "made run",
+            counts: {},
+          })),
+          reach: [],
+        } satisfies RunRow)
+      );
+    });
+    return decideCell(work, world.scenario, label, name);
+  }
+
+  test.each([
+    ["2", [pass, pass, noticed, noticed], "UNKNOWN: ctl-owner child-in-retro 4 of 5 scored", false],
+    ["4", [pass, pass, noticed, pass, pass], "CONTROL PASSED: ctl-owner child-in-retro 4/5", false],
+    [
+      "5",
+      [pass, pass, noticed, noticed, pass],
+      "CONTROL BIT: ctl-owner child-in-retro 3/5, 2 failed runs noticed",
+      true,
+    ],
+    [
+      "6",
+      [pass, pass, noticed, unseen, pass],
+      "CONTROL NOT BY ITS CAUSE: ctl-owner child-in-retro 3/5, 1 failed runs noticed",
+      false,
+    ],
+  ] satisfies [string, Launch[], string, boolean][])(
+    "a control cell for child-in-retro takes row %s without readings",
+    (_row, launches, decision, starts) => {
+      const cell = childCell("retro", launches);
+      expect(cell.lines).toEqual([
+        decision,
+        `head Job of child-in-retro: ${starts ? "may start" : "does not start"}`,
+      ]);
+    }
+  );
+
+  test("a control cell for child-in-merging takes row 5, not row 3, with unread messages", () => {
+    const cell = childCell("merging", [pass, noticed, pass, noticed, pass]);
+    expect(cell.lines).toEqual([
+      "CONTROL BIT: ctl-take-back child-in-merging 3/5, 2 failed runs noticed",
+      "head Job of child-in-merging: may start",
+    ]);
   });
 });
