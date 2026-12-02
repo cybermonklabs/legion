@@ -1105,8 +1105,9 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // (20261124033010) and the parent of a plan task (20261124022547) add a column to
 // 20261117034837's issue_plans and plan_tasks: applied as main's, before that table exists, each
 // fails on the missing table. So do the launch totals' 20261125171320 and the owner's told
-// columns' 20261128211638, which alter step_starts (20261117004117). This branch's
-// 20261201022639 is now the last migration that writes outbox_kind_check: it stands above
+// columns' 20261128211638, which alter step_starts (20261117004117). 20261201022639 writes
+// outbox_kind_check after every other migration of main that writes it, and the close wait's
+// 20261201223437 and 20261201223438 write it after 20261201022639: it stands above
 // 20261129041016 and 20261126164240, which stand above main's 20261126163320 and 20261126110259,
 // and those, 20261122154643, 20261119203047 and 20261119003157 write it too, while main's
 // 20261111090000, 20261111091500, 20261116144907 and 20261123212127 write none. The cache
@@ -1140,6 +1141,7 @@ var thisRelease = map[int]bool{
 	// plan_tasks and plan_steps: applied as main's, before those tables exist, it fails on the
 	// missing table.
 	20261130141611: true,
+	20261201223437: true, 20261201223438: true,
 }
 
 const idleRelease = 20261101222956
@@ -1167,8 +1169,10 @@ var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable"
 // 20261126110259, whose list leaves them out. step_record, plan_record, conflict_confirm,
 // merge_forward, design_changes, the two basis seeds of 20261122154643 (pending_basis_seed,
 // reparent_seed), the three state kinds of 20261126163320 (state_change, state_admission,
-// state_boot) and retro_bound of 20261126164240 are refused too unless the last rewrite of
-// outbox_kind_check, 20261201022639, preserves them.
+// state_boot) and retro_bound of 20261126164240 are refused too, unless the list of
+// 20261201022639, which writes outbox_kind_check above 20261129041016, 20261126164240, main's
+// 20261126163320 and 20261126110259, names them too, and so do the lists the close wait's two
+// migrations write after it (verifying_schema_test.go).
 func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()
