@@ -986,7 +986,7 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
     await expect(outlineControl(page), "the sheet left the focus off Outline").toBeFocused();
     await stays("closing the Outline sheet");
 
-    // Each control the row holds takes the margin. The menu's choices are no longer controls of
+    // Each control the row holds takes the margin. The menu's choices are not controls of
     // the row: they are radios of the shared panel (`DisplayMenu`), which draws them in the body,
     // outside the row, so the row's margin, a rule on what the row holds, does not reach them, and
     // the panel is fixed over the page. So the page itself is read for them: each of the seven

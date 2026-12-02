@@ -32,7 +32,8 @@ const PANEL_WIDTH = 256;
  * layer is above it, a modal `<dialog>` (the picture lightbox), which no panel is opened over. A
  * panel opened inside another stands in the same layer, after it in the body, so over it. Any
  * press outside a panel closes it, so nothing it covers is left under it for long, and a dialog
- * that opens while it is open closes it first, so no dialog opens under it (`staysOpenUnder`).
+ * that opens while it is open closes it first, so no dialog opens under it but one of its own
+ * (`staysOpenUnder`).
  */
 const PANEL_LAYER = 300;
 

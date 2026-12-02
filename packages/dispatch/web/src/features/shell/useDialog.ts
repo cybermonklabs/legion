@@ -230,7 +230,8 @@ export interface DialogHandle<T extends HTMLElement> {
  * dialog handed it; where that element has gone, to the element marked `DIALOG_RETURN_ATTRIBUTE`
  * nearest around it as a dialog opened from it, while that one is on the page; else to the body.
  * Before a dialog with an element reads where the focus is as it opens, every listener of
- * `hearDialogsOpen` hears it: an open shared panel closes then, its focus handed to its anchor.
+ * `hearDialogsOpen` hears it: a shared panel the dialog would open under closes then, and hands
+ * the focus it holds to its anchor.
  */
 export function useDialog<T extends HTMLElement>({
   initialFocusRef,

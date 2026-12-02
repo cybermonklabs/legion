@@ -124,7 +124,7 @@ function Choice({
         // Where a choice ends the menu, Enter on a choice is a press on it, as Enter on a menu
         // button's item is: a radio takes no Enter of its own. Space on the taken one is a press
         // on it too: a checked radio takes Space as no change, and of the engines only Firefox
-        // sends its click, so the key's own default is kept from it, no click follows in any
+        // sends its click, so the handler prevents the key's default, no click follows in any
         // engine, and the press is told here once. Space on another choice is the browser's own
         // check, whose change chooses it. Elsewhere Enter does nothing here, as on any radio. An
         // input method's Enter or Space is the method's (`inputMethodKey`).

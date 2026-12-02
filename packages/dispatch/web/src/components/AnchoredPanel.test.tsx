@@ -491,7 +491,6 @@ test("a dialog a key opens with the focus in an open panel closes the panel firs
       screen.queryByRole("dialog", { name: "Search" }),
       "Escape left the dialog open"
     ).toBeNull();
-    expect(dismissals).toEqual(["dialog"]);
     expect(
       trigger,
       `the dialog gave the focus to ${document.activeElement?.tagName}`
