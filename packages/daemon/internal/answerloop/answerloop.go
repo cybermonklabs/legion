@@ -78,6 +78,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -336,12 +337,14 @@ type Config struct {
 	// Project is the Legion project token (claim.ProjectToken) the loop answers for.
 	Project string
 	// SessionTableURL is the URL the loop's own pgx client opens the session table at, to look up
-	// a session's row under a database store (sessionStore): "" under the files store, and given
-	// with the DSN file or not at all (New). The DSN file (Answers.ConversationStore.DSNFile) is
-	// the engine's, in the spelling Oh My Pi reads, and under cloudsql-iam pgx cannot read that
-	// spelling: it names the session proxy's socket in a `path` parameter that only Bun's client
-	// reads, where pgx takes the URL for TCP to localhost (ompsessions.Endpoint.AgentURL beside
-	// ClientURL).
+	// a session's row (sessionStore), under cloudsql-iam alone: given exactly when the conversation
+	// store names its database (Answers.ConversationStore.Database), and "" under postgres, where
+	// each lookup reads the URL from the DSN file afresh, and under the files store (New). Under
+	// cloudsql-iam the DSN file (Answers.ConversationStore.DSNFile) is the engine's, in the
+	// spelling Oh My Pi reads, which pgx cannot read: it names the session proxy's socket in a
+	// `path` parameter that only Bun's client reads, where pgx takes the URL for TCP to localhost
+	// (ompsessions.Endpoint.AgentURL), so this URL names that socket in the spelling pgx reads
+	// (ompsessions.Endpoint.ClientURL).
 	SessionTableURL string
 	// Answers is `answers`: the bounds the loop keeps itself (concurrent, daily_usd) and names in
 	// its replies, and the conversation store an answer's session is resumed from under a
@@ -402,21 +405,33 @@ type Loop struct {
 	leftForSlot func(session string)
 }
 
-// New is the loop over cfg. It refuses a cfg that names one of a database store's two ways into
-// the session table without the other: a DSN file (Answers.ConversationStore.DSNFile) with no
-// SessionTableURL, under which the loop would have no URL its own pgx client can open to look up a
-// session's row, and a SessionTableURL with no DSN file, under which the loop would read each
-// conversation as the files store does (sessionStore), its location as a file on the daemon's own
-// host, and so tell the asker of every question to a conversation the session table keeps, whose
-// key no file of that host lies at, that the conversation is no longer kept
-// (ReasonNoConversation). Each refusal names both settings and neither value, since the URL may
-// hold a password.
+// New is the loop over cfg. It takes the settings of each of the three stores: no DSN file, no
+// database and no SessionTableURL, the files store; a DSN file (Answers.ConversationStore.DSNFile)
+// alone, postgres, under which each lookup of a session's row connects with what that file holds
+// then; and a DSN file, the store's database (Answers.ConversationStore.Database) and a
+// SessionTableURL, cloudsql-iam, under which each lookup connects at SessionTableURL, since the DSN
+// file there holds a spelling pgx cannot read (sessionStore). It refuses every other cfg: a
+// SessionTableURL or a database with no DSN file, under which the engine has no file to resume a
+// session's row with and the loop would read each conversation as the files store does
+// (sessionStore), its location as a file on the daemon's own host, and so tell the asker of every
+// question to a conversation the session table keeps, whose key no file of that host lies at,
+// that the conversation is no longer kept (ReasonNoConversation); a database with no
+// SessionTableURL, under which the loop would have no URL its own pgx client can open; and a
+// SessionTableURL beside a DSN file and no database, which the loop would never open, since under
+// postgres each lookup connects with what the DSN file holds then. Each refusal names the
+// settings and never a value, since the URL may hold a password.
 func New(cfg Config) (*Loop, error) {
-	switch dsnFile := cfg.Answers.ConversationStore.DSNFile; {
-	case dsnFile != "" && cfg.SessionTableURL == "":
-		return nil, errors.New("answerloop: the conversation store names a DSN file (Answers.ConversationStore.DSNFile) and no URL for the loop's own lookup of a session's row in the session table (SessionTableURL)")
-	case dsnFile == "" && cfg.SessionTableURL != "":
+	conversations := cfg.Answers.ConversationStore
+	database := conversations.Database != (ompsessions.Database{})
+	switch {
+	case conversations.DSNFile == "" && cfg.SessionTableURL != "":
 		return nil, errors.New("answerloop: the loop names a URL for its own lookup of a session's row in the session table (SessionTableURL) and the conversation store names no DSN file for the engine to resume that row with (Answers.ConversationStore.DSNFile)")
+	case conversations.DSNFile == "" && database:
+		return nil, errors.New("answerloop: the conversation store names its database (Answers.ConversationStore.Database) and no DSN file for the engine to resume a session's row with (Answers.ConversationStore.DSNFile)")
+	case database && cfg.SessionTableURL == "":
+		return nil, errors.New("answerloop: the conversation store names its database (Answers.ConversationStore.Database) and the loop names no URL for its own lookup of a session's row in the session table (SessionTableURL)")
+	case !database && cfg.SessionTableURL != "":
+		return nil, errors.New("answerloop: the loop names a URL for its own lookup of a session's row in the session table (SessionTableURL) and the conversation store names no database (Answers.ConversationStore.Database), under which each lookup connects with what the DSN file holds then (Answers.ConversationStore.DSNFile)")
 	}
 	if cfg.Sweep <= 0 {
 		cfg.Sweep = 30 * time.Second

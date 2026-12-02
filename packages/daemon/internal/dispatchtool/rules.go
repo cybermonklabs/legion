@@ -70,9 +70,10 @@ const placeRefusal = "`%s` aims this `dispatch %s` where the daemon posts your r
 
 // EventBodyMax is the most of a body, in UTF-16 units (Units16), that a Dispatch comment or
 // message event carries whole: Dispatch's contracts.DispatchEventBodyMax (DISPATCH_EVENT_BODY_MAX
-// in packages/contracts/src/dispatch-tools.ts), which no package of envoy's the daemon may import
-// exports, so it is written here and held to that source by a test. The event of a longer body
-// carries its first part alone, so a mark at the body's end reaches no reader of the event.
+// in packages/contracts/src/dispatch-tools-constants.ts), which no package of envoy's the daemon
+// may import exports, so it is written here and held to that source by a test. The event of a
+// longer body carries its first part alone, so a mark at the body's end reaches no reader of the
+// event.
 const EventBodyMax = 32000
 
 // Units16 is s's length in UTF-16 units, as Dispatch counts a body: a character outside the Basic
