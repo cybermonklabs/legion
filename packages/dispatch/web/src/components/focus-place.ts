@@ -938,6 +938,7 @@ interface Sight {
 function saveScrolls(watched: Sight): void {
   const scrolls: number[] = watched.scrolls ?? [];
   scrolls[0] = window.scrollX;
+  // Not the reader's place: a snapshot the next read compares to tell that a scroll moved.
   scrolls[1] = window.scrollY;
   let at = 2;
   for (const box of watched.boxes) {
@@ -951,6 +952,7 @@ function saveScrolls(watched: Sight): void {
 /** Whether the window and each of `boxes` stand now at the scroll positions `scrolls` saved
  *  (`saveScrolls`), read in the order it saved them and no further than the first that differs. */
 function stillAt(scrolls: readonly number[], boxes: readonly Element[]): boolean {
+  // Not the reader's place: the offsets `saveScrolls` kept, compared to tell that a scroll moved.
   if (window.scrollX !== scrolls[0] || window.scrollY !== scrolls[1]) return false;
   let at = 2;
   for (const box of boxes) {
