@@ -8,6 +8,7 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { Handoff, HandoffSummary } from "../../api/types";
+import * as readersPlace from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { IssuePage } from "../issue-page/IssuePage";
 import { MarginProvider } from "../margin/margin-context";
@@ -68,12 +69,17 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
   answerRequests(
     http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
   );
-  // Each element the page brings into view, as the browser would scroll to it.
+  // Each element the page brings into view: through the call that records it as the page's own
+  // move (`placeInView`, `readers-place.ts`), or as the browser would scroll to it; happy-dom lays
+  // nothing out, so each is only noted.
   const landed: Element[] = [];
   const intoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
     this: Element
   ) {
     landed.push(this);
+  });
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation((element) => {
+    landed.push(element);
   });
   const restoreViewport = stubViewport(DESKTOP_WIDTH);
   const queryClient = new QueryClient({
@@ -136,6 +142,7 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     view.unmount();
     restoreViewport();
     intoView.mockRestore();
+    placed.mockRestore();
     getHandoff.mockRestore();
     for (const read of reads) read.mockRestore();
   }

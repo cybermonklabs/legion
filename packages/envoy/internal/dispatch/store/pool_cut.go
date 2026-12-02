@@ -54,7 +54,6 @@ func boundArgs(sql, bound string, args []any) []any {
 	return append([]any{pgx.QueryExecModeCacheDescribe}, args...)
 }
 
-// refuseAtCut is the refusal of method when ctx carries a cut, or nil when it carries none.
 func refuseAtCut(ctx context.Context, method string) error {
 	if cut, ok := asof.CutFrom(ctx); ok {
 		return &RefusedAtCutError{Method: method, Cut: cut}
@@ -190,8 +189,6 @@ func (r cutRow) Scan(dest ...any) error {
 	return r.row.Scan(dest...)
 }
 
-// cutStatement is one statement of a batch under a cut: its SQL bound to the cut, its arguments
-// with the mode of a bound statement (boundArgs), and the callback that the caller queued with it.
 type cutStatement struct {
 	sql      string
 	args     []any
@@ -243,8 +240,6 @@ type cutBatchResults struct {
 	closed bool
 }
 
-// statement is the next statement to send, once the rows of the statement before it have closed.
-// It answers the batch's error instead, when a statement or its rows have failed.
 func (b *cutBatchResults) statement() (cutStatement, error) {
 	if b.err != nil {
 		return cutStatement{}, b.err
@@ -297,8 +292,6 @@ func (b *cutBatchResults) Query() (pgx.Rows, error) {
 	return b.rows, nil
 }
 
-// QueryRow reads the first row of the next statement as pgx's row of QueryRow reads it, with the
-// row reader of a write batch's statement (batchRow), which wraps no error here.
 func (b *cutBatchResults) QueryRow() pgx.Row {
 	rows, _ := b.Query()
 	return batchRow{rows: rows}
@@ -350,9 +343,6 @@ func failedRows(err error) pgx.Rows {
 // CopyFrom, Prepare, LargeObjects and Conn for the same reasons; LargeObjects and Conn return no
 // error, so they panic with this error.
 type RefusedAtCutError struct {
-	// Method names the refused method: "Acquire", "AcquireFunc", "Listener", "Dedicated",
-	// "CopyFrom", "BeginTx with BeginQuery", "Tx.CopyFrom", "Tx.Prepare", "Tx.LargeObjects" or
-	// "Tx.Conn".
 	Method string
 	Cut    asof.Cut
 }

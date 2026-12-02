@@ -292,8 +292,8 @@ const codeIssue = {
   ],
 };
 
-/** DSP-3 as a Dispatch server from before the repository fields and before priorities answers
- *  it: no repo, resolved_repo, advances or advances_revision at all. */
+/** DSP-3 as a Dispatch server from before the repository fields, before priorities and before due
+ *  dates answers it: no repo, resolved_repo, advances, advances_revision or due_date at all. */
 const olderServerIssue = {
   key: "DSP-3",
   title: "Read from an older server",
@@ -307,6 +307,18 @@ const olderServerIssue = {
   last_seq: 0,
   external_links: [],
   labels: [],
+};
+
+/** DSP-6 as a Dispatch server from before due dates, and after the repository fields and
+ *  priorities, answers it: every field DSP-3 lacks but due_date. */
+const beforeDueDatesIssue = {
+  ...olderServerIssue,
+  key: "DSP-6",
+  title: "Read from a server older than due dates",
+  repo: null,
+  resolved_repo: null,
+  advances: [],
+  advances_revision: 0,
 };
 
 /** How the DSP-2 routes answer: a Dispatch older than the table listing omits `table`. */
@@ -456,7 +468,10 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-3" && request.method === "GET") {
       return Response.json(olderServerIssue);
     }
-    if (pathname === "/api/v1/issues/DSP-3/events") {
+    if (pathname === "/api/v1/issues/DSP-6" && request.method === "GET") {
+      return Response.json(beforeDueDatesIssue);
+    }
+    if (pathname === "/api/v1/issues/DSP-3/events" || pathname === "/api/v1/issues/DSP-6/events") {
       return Response.json([]);
     }
     if (pathname === "/api/v1/issues/DSP-4" && request.method === "GET") {
@@ -492,6 +507,7 @@ const server = Bun.serve({
     if (
       pathname === "/api/v1/issues/DSP-3/references" ||
       pathname === "/api/v1/issues/DSP-4/references" ||
+      pathname === "/api/v1/issues/DSP-6/references" ||
       pathname === "/api/v1/references"
     ) {
       return Response.json({ node: { kind: "issue", id: "DSP-3" }, edges: [], members: [] });
@@ -2582,8 +2598,22 @@ describe("the dispatch CLI", () => {
       [
         "dispatch: warning: Dispatch issue is missing resolved_repo: this Dispatch server predates repository fields, so DSP-3's repository is unknown; upgrade the server",
         "dispatch: warning: Dispatch issue is missing advances: this Dispatch server predates priorities, so the priorities DSP-3 advances are unknown; upgrade the server",
+        "dispatch: warning: Dispatch issue is missing due_date: this Dispatch server predates due dates, so DSP-3's due date is unknown; upgrade the server",
         "",
       ].join("\n")
+    );
+  });
+
+  // A Dispatch server deployed before due dates answers every other field: its issue read prints
+  // the due date unknown, never none, and warns of that field alone.
+  test("a read from a Dispatch server older than due dates answers, warning on stderr", async () => {
+    const { code, stdout, stderr } = await run(["read", "--issue", "DSP-6"], omp);
+    expect(code, stderr).toBe(0);
+    expect(stdout).toContain(
+      "\nRepository: none\nDue date: unknown (this Dispatch server predates due dates; upgrade it)\n"
+    );
+    expect(stderr).toBe(
+      "dispatch: warning: Dispatch issue is missing due_date: this Dispatch server predates due dates, so DSP-6's due date is unknown; upgrade the server\n"
     );
   });
 

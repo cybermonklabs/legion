@@ -121,9 +121,6 @@ const commentRecipientsQuery = `
 	order by 1, found.rank nulls last, followed.since, 2
 `
 
-// threadRecipient is one session a person's reply under a comment reaches, and where the read
-// found it: fromThread for a session that wrote a comment in the thread or follows it, false for
-// one the thread's document credits alone (commentRecipientsQuery, addAuthorRoutes).
 type threadRecipient struct {
 	sessionID  string
 	fromThread bool
@@ -271,7 +268,6 @@ func newRecipientFilter(event model.Event) *recipientFilter {
 	return &recipientFilter{actor: event.Actor, seen: map[string]bool{}}
 }
 
-// keep reports whether sessionID is a recipient, the first time the filter is asked about it.
 func (f *recipientFilter) keep(sessionID string) bool {
 	if f.seen[sessionID] || f.actor.SameAs(model.Actor{Kind: "session", ID: sessionID}) {
 		return false
