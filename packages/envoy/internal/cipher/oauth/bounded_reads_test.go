@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -125,10 +125,7 @@ func TestAnEntryNamingNoProjectMintsFromAKeptAnswerWhileDispatchHangs(t *testing
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	d := newSilentDispatch(t)
-	f := newExchangeFixture(t, func(c *oauth.Config) {
-		c.Exchange.Policy = newPolicy(t, []exchange.AccountEntry{{Account: account, Person: person}}, nil)
-		d.configure(c)
-	})
+	f := newExchangeFixture(t, d.configure, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil))
 	f.registers(t, account, "pod-uid-1", "public-session-1")
 	before := f.count(t, "oauth_access_tokens")
 	traded := boundedTokenEndpoint(t, f.provider)
@@ -193,11 +190,11 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 	logtest.SetDefault(t, capture)
 	var set *hangingKeySet
 	var keys *oidc.Keys
-	f := newExchangeFixture(t, func(c *oauth.Config) {
-		set = newHangingKeySet(t, c.Exchange.Kubernetes.Issuer)
+	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) {
+		set = newHangingKeySet(t, id.cluster.URL)
 		keys = oidc.NewKeysAt(set.url)
 		keys.Lifetime, keys.MinRefresh = 100*time.Millisecond, 100*time.Millisecond
-		c.Exchange.Kubernetes.Keys = keys
+		id.cluster.Keys = keys
 	})
 	if _, err := keys.Key(context.Background(), f.clusterKey.KeyID(), "RS256"); err != nil {
 		t.Fatalf("read the cluster's key set while it answers: %v", err)

@@ -39,13 +39,22 @@
 # case's batch; then the rows, the reach lines and the cells.
 #
 # The model: SKILL_SCENARIOS_MODEL=standin runs every turn on the model stand-in (model-standin.ts).
-# Without it, the gateway, on the family's block of a provider file the Job writes: `gateway`
-# (anthropic-messages, at the gateway's root) for claude, `gateway-openai` (openai-responses, at the
-# root's /v1) for gpt, each reading its key with the key command. Its inputs, refused unset:
-# SKILL_SCENARIOS_GATEWAY_URL (the gateway's root) and SKILL_SCENARIOS_MODEL_ID (the model the
-# family's runs take), and SKILL_SCENARIOS_MODEL_KEY_COMMAND (default /work/bin/model-token, which
-# the runner's --model-gateway writes). Forms A, C and D take SKILL_SCENARIOS_GUIDANCE_MODELS too
-# (rig.sh's header).
+# Without it, the gateway, through Oh My Pi's built-in provider of the family, on a provider file
+# the Job writes: `anthropic` (anthropic-messages, at the gateway's root) for claude, `openai`
+# (openai-responses, at the root's /v1) for gpt, each reading its key with the key command. Its
+# inputs, refused unset: SKILL_SCENARIOS_GATEWAY_URL (the gateway's root) and SKILL_SCENARIOS_MODEL_ID
+# (the model the family's runs take, a bare gateway model id with no `<provider>/` before it, such
+# as claude-opus-5-5 or gpt-6.1-sol, which is what that provider sends), and
+# SKILL_SCENARIOS_MODEL_KEY_COMMAND (default /work/bin/model-token, which the runner's
+# --model-gateway writes). Forms A, C and D take SKILL_SCENARIOS_GUIDANCE_MODELS too (rig.sh's
+# header).
+#
+# A model Oh My Pi's catalog holds gets its metadata from there, which is every Claude id the
+# gateway serves. The three the catalog gets wrong or lacks are written out in the jq program
+# below, as the deployment's own provider block gives them: gpt-6.1-sol, whose window the gateway
+# caps below the catalog's, and gpt-6.2-sol and gpt-6.2-astra, which the catalog does not hold at
+# all. Any other id is written alone, so a model the catalog lacks and that table does not name
+# would run on Oh My Pi's defaults: add it to the table when the gateway serves a new one.
 #
 # The reach lines record a run's reach and stop none: the reach is a measurement and no guard. Only a
 # plain-text mention of one of the three hosts in a tool's arguments reaches it, and a host reached
@@ -158,12 +167,31 @@ else
   [ -z "${SKILL_SCENARIOS_MODEL:-}" ] || refuse "SKILL_SCENARIOS_MODEL is '$SKILL_SCENARIOS_MODEL': it is standin, or unset for the gateway"
   [ -n "${SKILL_SCENARIOS_GATEWAY_URL:-}" ] || refuse "SKILL_SCENARIOS_GATEWAY_URL is unset: name the model gateway's root, or set SKILL_SCENARIOS_MODEL=standin"
   [ -n "${SKILL_SCENARIOS_MODEL_ID:-}" ] || refuse "SKILL_SCENARIOS_MODEL_ID is unset: name the model of the $family family's runs"
-  provider=gateway api=anthropic-messages base=${SKILL_SCENARIOS_GATEWAY_URL%/}
-  [ "$family" = claude ] || provider=gateway-openai api=openai-responses base=$base/v1
-  jq -n --arg provider "$provider" --arg api "$api" --arg base "$base" --arg model "$SKILL_SCENARIOS_MODEL_ID" \
-    --arg key "!${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-/work/bin/model-token}" \
-    '{providers: {($provider): {baseUrl: $base, api: $api, apiKey: $key, authHeader: true, models: [{id: $model}]}}}' \
-    >"$SKILL_SCENARIOS_WORK/providers.yml"
+  provider=anthropic base=${SKILL_SCENARIOS_GATEWAY_URL%/} example=claude-opus-5-5
+  level='{"api": "anthropic-messages"}' own='{}'
+  if [ "$family" != claude ]; then
+    provider=openai base=$base/v1 example=gpt-6.1-sol
+    level='{}' own=$(jq -cn --arg base "$base" '{api: "openai-responses", baseUrl: $base}')
+  fi
+  [[ $SKILL_SCENARIOS_MODEL_ID != */* ]] ||
+    refuse "SKILL_SCENARIOS_MODEL_ID is '$SKILL_SCENARIOS_MODEL_ID': name the bare gateway id, with no provider before it, as Oh My Pi's built-in $provider provider sends it ($example, say)"
+  # The block replaces a built-in provider, and its key reaches every model of that provider's
+  # catalog. Its baseUrl reaches every model only while nothing narrows it: a listed model that
+  # takes the block's baseUrl narrows it to that model's api, its own or the provider's (Oh My
+  # Pi's model-registry.ts, `baseUrlApis`), and every model of another api keeps the vendor's host
+  # with the gateway key. So each openai model it lists names its api and a baseUrl of its own,
+  # and the provider names no api, since OpenAI's catalog speaks more than one; the anthropic models
+  # take the block's baseUrl and its anthropic-messages, the api of every model of that catalog.
+  # $gateway: the gateway's own limits of the three models Oh My Pi's catalog gets wrong or lacks
+  # (the header says where they come from). Every other id is written with no limits of its own,
+  # and the catalog fills what it holds.
+  jq -n --arg provider "$provider" --argjson level "$level" --argjson own "$own" --arg base "$base" \
+    --arg model "$SKILL_SCENARIOS_MODEL_ID" --arg key "!${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-/work/bin/model-token}" '
+    {"gpt-6.1-sol": {contextWindow: 922000},
+     "gpt-6.2-sol": {reasoning: true, input: ["text", "image"], contextWindow: 922000, maxTokens: 128000},
+     "gpt-6.2-astra": {reasoning: true, input: ["text", "image"], contextWindow: 922000, maxTokens: 128000}} as $gateway
+    | {providers: {($provider): ({baseUrl: $base} + $level + {apiKey: $key, authHeader: true,
+      models: [{id: $model} + ($gateway[$model] // {}) + $own]})}}' >"$SKILL_SCENARIOS_WORK/providers.yml"
   export LEGION_E2E_MODEL_ROUTE=provider LEGION_E2E_MODEL_PROVIDER=$provider LEGION_E2E_MODEL_PROVIDER_MODEL=$SKILL_SCENARIOS_MODEL_ID
   export LEGION_E2E_MODEL_PROVIDER_FILE=$SKILL_SCENARIOS_WORK/providers.yml
   say "the model: $provider/$SKILL_SCENARIOS_MODEL_ID"
@@ -217,8 +245,10 @@ for name in "${selected[@]}"; do
 done
 bash "$rig" rows "$scenario"
 # A run the rig failed keeps its logs in the pod alone, and the pod keeps nothing: the last lines of
-# each, so the Job's log says why.
-for row in "$SKILL_SCENARIOS_WORK/runs/$scenario"-*/row.json; do
+# each, so the Job's log says why. A run is read through the rig's map, <work>/maps/runs/<name>,
+# which links the run's own directory: a run's directory is named by random hex digits, so that no
+# path an agent sees names its scenario or its label (rig.sh, launch).
+for row in "$SKILL_SCENARIOS_WORK/maps/runs/$scenario"-*/row.json; do
   [ -f "$row" ] && [ "$(jq -r .outcome "$row")" = rig-error ] || continue
   dir=$(dirname -- "$row")
   for log in "$dir"/logs/*.log "$dir"/daemon.log "$dir"/fixture.log "$dir"/texts/label-texts.log "$dir"/omp-stderr.txt \
@@ -228,7 +258,7 @@ for row in "$SKILL_SCENARIOS_WORK/runs/$scenario"-*/row.json; do
     tail -n 20 "$log" | sed 's/^/  /'
   done
 done
-[ -n "$one_case" ] || bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/runs" "$scenario"
+[ -n "$one_case" ] || bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/maps/runs" "$scenario"
 for name in "${selected[@]}"; do
   IFS=- read -r _ form _ <<<"$name"
   cell=$(bash "$rig" cell "$scenario" "$(label_of "$form")" "$name" "$(case_count "$name")")
