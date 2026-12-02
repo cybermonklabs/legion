@@ -1,12 +1,10 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { artifactVersionPath } from "../../api/client";
 import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
 import { useReferenceTarget } from "./reference-target";
 import { type DispatchReferenceRoute, parseNodeReference, referencedArtifact } from "./routes";
-
 /** A picture's placeholder in a rendered body, holding the `DispatchPicture` a portal renders
  *  into it: the link the engine's serializer wrote, or the element a surface put in its place
  *  (`MarkdownPreview` keeps no link inside the link it sits in). */
@@ -113,22 +111,16 @@ export function DispatchPicture({
 }): ReactNode {
   const [failedSrc, setFailedSrc] = useState<string>();
   const named = referencedArtifact(route);
-  const pinned = named?.version;
-  const latest = useReferenceTarget(
-    named !== undefined && pinned === undefined ? route : undefined,
-    { text: false }
-  ).picture;
-  const src =
-    named === undefined
-      ? undefined
-      : pinned === undefined
-        ? latest
-        : artifactVersionPath(named.owner, named.slug, pinned);
+  // Both pinned (`@vN`) and unpinned pictures read their target state before setting `src`, so
+  // a browser cache cannot draw a deleted version or image (D10): `useReferenceTarget` checks
+  // reference-targets for pinned file versions and withholds `picture` while unread or deleted.
+  const target = useReferenceTarget(named !== undefined ? route : undefined, { text: false });
+  const src = named === undefined || target.deleted !== null ? undefined : target.picture;
   if (src === undefined || src === failedSrc) {
     // A picture names its artifact and nothing else - its caption is the alt text, not words
     // standing in for the artifact - so what is left when no picture can be drawn reads as the
-    // artifact's own name, with the caption standing until that name resolves. A picture names
-    // its artifact by its address.
+    // artifact's own name (or Deleted when deleted), with the caption standing until that name
+    // resolves. A picture names its artifact by its address.
     return <RefLink address reads="name" route={route} text={caption} />;
   }
   return variant === "inline" ? (

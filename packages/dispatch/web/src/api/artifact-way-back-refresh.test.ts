@@ -651,3 +651,49 @@ test("a document's restore reads again another issue's references read whose onl
     expect(staleAfter(wayBackEvent("artifact.removed", issueKey), reads)).toEqual([]);
   }
 });
+
+// Deleting a single version of a file appends `artifact.removed` with `version` in its payload.
+// It refreshes the artifact's versions (`["artifact", id]`, `["artifacts", key]` or
+// `["project", project, "artifacts"]`, and `["artifact-ref", …]`) as well as pinned
+// `reference-targets` reads naming that version.
+test("artifact.removed with a version refreshes the artifact's versions and pinned reference-targets", () => {
+  const baseIssue = wayBackEvent("artifact.removed", "CORE-1");
+  const issueVersionDelete = {
+    ...baseIssue,
+    payload: { ...baseIssue.payload, version: 1 },
+  } as DispatchEvent;
+  const pinnedTargetKey = ["reference-targets", ["dispatch://CORE-1/artifact/launch-notes@v1"]];
+  const issueReads = [
+    [["artifact", "artifact-3"], { id: "artifact-3", versions: [] }],
+    [["artifact", "artifact-3", "version", 1], { version: 1 }],
+    [["artifacts", "CORE-1"], []],
+    [["issue", "CORE-1"], { key: "CORE-1" }],
+    [pinnedTargetKey, { targets: [] }],
+  ] as const;
+  expect(staleAfter(issueVersionDelete, issueReads)).toEqual([
+    JSON.stringify(["artifact", "artifact-3"]),
+    JSON.stringify(["artifact", "artifact-3", "version", 1]),
+    JSON.stringify(["artifacts", "CORE-1"]),
+    JSON.stringify(["issue", "CORE-1"]),
+    JSON.stringify(pinnedTargetKey),
+  ]);
+
+  const baseProject = wayBackEvent("artifact.removed", null);
+  const projectVersionDelete = {
+    ...baseProject,
+    payload: { ...baseProject.payload, version: 1 },
+  } as DispatchEvent;
+  const pinnedProjectKey = ["reference-targets", ["dispatch://CORE/artifact/launch-notes@v1"]];
+  const projectReads = [
+    [["artifact", "artifact-3"], { id: "artifact-3", versions: [] }],
+    [["artifact-ref", "CORE/launch-notes"], { id: "artifact-3" }],
+    [["project", "CORE", "artifacts"], []],
+    [pinnedProjectKey, { targets: [] }],
+  ] as const;
+  expect(staleAfter(projectVersionDelete, projectReads)).toEqual([
+    JSON.stringify(["artifact", "artifact-3"]),
+    JSON.stringify(["artifact-ref", "CORE/launch-notes"]),
+    JSON.stringify(["project", "CORE", "artifacts"]),
+    JSON.stringify(pinnedProjectKey),
+  ]);
+});

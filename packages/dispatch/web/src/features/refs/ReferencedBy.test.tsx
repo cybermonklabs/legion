@@ -702,3 +702,44 @@ test("a serves edge reads as served by and a needs edge as needed by", async () 
   expect(within(panel).getByRole("link", { name: "served by · CORE-1" })).toBeTruthy();
   expect(within(panel).getByRole("link", { name: "needed by · CORE-1" })).toBeTruthy();
 });
+
+test("an artifact node with a deleted mark shows it deleted with actor and time", async () => {
+  const { getReferences, view } = renderPanel({
+    edges: [
+      {
+        created_at: createdAt,
+        direction: "in",
+        excerpt: { text: "bundle.tar.gz" },
+        kind: "attached_to",
+        node: {
+          ...graphNodeFields(),
+          deleted_at: "2026-12-01T10:00:00Z",
+          deleted_by: { id: "alice", kind: "user" },
+          id: "file-1",
+          issue_key: "CORE-1",
+          kind: "artifact",
+          project: "CORE",
+          ref: "dispatch://CORE-1/artifact/bundle-tar-gz",
+        },
+        source_seq: 14,
+      },
+    ],
+    node: {
+      ...graphNodeFields(),
+      id: "CORE-1",
+      issue_key: "CORE-1",
+      kind: "issue",
+      ref: "dispatch://CORE-1",
+    },
+  });
+  restore = () => {
+    getReferences.mockRestore();
+    view.unmount();
+  };
+
+  const panel = await screen.findByRole("region", { name: "Referenced by" });
+  await waitFor(() => expect(panel.textContent).toContain("Deleted by alice"));
+  expect(panel.querySelector("[data-post-deleted]")).not.toBeNull();
+  expect(panel.querySelector('time[datetime="2026-12-01T10:00:00Z"]')).not.toBeNull();
+  expect(panel.textContent).not.toContain("bundle.tar.gz");
+});

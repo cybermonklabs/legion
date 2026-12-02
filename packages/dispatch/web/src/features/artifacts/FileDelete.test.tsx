@@ -1,0 +1,653 @@
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+
+import { realClock } from "../../__tests__/fake-clock";
+import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, NetworkError } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { refreshQueries } from "../../api/query-refresh";
+import type { Artifact, ArtifactReferences, DispatchEvent } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
+import { DeletedDocumentRoute } from "./DeletedDocument";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+function fileArtifact(overrides: Partial<Artifact> = {}): Artifact {
+  return {
+    created_at: "2026-11-10T00:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    id: "file-1",
+    issue_key: "CORE-1",
+    kind: "file",
+    name: "bundle.tar.gz",
+    primary: false,
+    project: "CORE",
+    ref_key: "CORE-1/bundle-tar-gz",
+    session_id: null,
+    slug: "bundle-tar-gz",
+    versions: [
+      {
+        authors: [{ id: "alice", kind: "user" }],
+        created_at: "2026-11-10T00:00:00Z",
+        mime: "application/gzip",
+        named: false,
+        number: 1,
+        sha256: "a".repeat(64),
+        size: 1024,
+        summary: null,
+      },
+      {
+        authors: [{ id: "alice", kind: "user" }],
+        created_at: "2026-11-11T00:00:00Z",
+        mime: "application/gzip",
+        named: false,
+        number: 2,
+        sha256: "b".repeat(64),
+        size: 2048,
+        summary: null,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function Location(): ReactNode {
+  const { pathname, search } = useLocation();
+  return <output data-testid="location">{`${pathname}${search}`}</output>;
+}
+
+/**
+ * The file's own page, with its header, its blob view and the owner's list route: when the
+ * artifact leaves the issue's list, its address draws `DeletedDocumentRoute` (row 12), and when a
+ * whole delete lands, the page moves back to the issue's artifacts tab (row 8, row 13).
+ */
+function FilePage({ isClosed = false }: { readonly isClosed?: boolean }): ReactNode {
+  const { pathname, search } = useLocation();
+  const route = parseIssuePath(pathname, search);
+  const read = useQuery({
+    queryKey: ["artifacts", "CORE-1"],
+    queryFn: () => api.listArtifacts("CORE-1"),
+  });
+  if (route?.kind === "artifacts") {
+    return (
+      <section aria-label="Issue artifacts">
+        <ul>
+          {(read.data ?? []).map((item) => (
+            <li key={item.id}>{item.name}</li>
+          ))}
+        </ul>
+      </section>
+    );
+  }
+  const slug = route?.kind === "artifact" ? route.slug : undefined;
+  const version = route?.kind === "artifact" ? route.version : undefined;
+  const artifact = slug === undefined ? undefined : read.data?.find((item) => item.slug === slug);
+  if (slug !== undefined && read.data !== undefined && artifact === undefined) {
+    return (
+      <DeletedDocumentRoute missing={<p>Not found</p>} owner={{ issue: "CORE-1" }} slug={slug} />
+    );
+  }
+  if (artifact === undefined) return null;
+  return (
+    <ArtifactHeader
+      artifact={artifact}
+      highlight={false}
+      isClosed={isClosed}
+      showVersionPicker
+      version={version}
+    >
+      <ArtifactBlobView artifact={artifact} version={version} />
+    </ArtifactHeader>
+  );
+}
+
+function renderFilePage(path: string, isClosed = false) {
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={queryClient}>
+        <FilePage isClosed={isClosed} />
+        <Location />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return { ...view, queryClient };
+}
+
+const filePath = buildIssuePath({ key: "CORE-1", kind: "artifact", slug: "bundle-tar-gz" });
+const version1Path = buildIssuePath({
+  key: "CORE-1",
+  kind: "artifact",
+  slug: "bundle-tar-gz",
+  version: 1,
+});
+const version2Path = buildIssuePath({
+  key: "CORE-1",
+  kind: "artifact",
+  slug: "bundle-tar-gz",
+  version: 2,
+});
+const artifactsListPath = buildIssuePath({ key: "CORE-1", kind: "artifacts" });
+
+const EMPTY_REFERENCES: ArtifactReferences = { outgoing: [], referenced_by: [], screenshots: [] };
+
+// Row 1: a live file's page -> load -> Delete shows; on an earlier version's page Delete version N
+// shows; on the latest version's page no Delete version.
+test("row 1: Delete shows on a file page, Delete version N on an earlier version, none on the latest", async () => {
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
+
+  const live = renderFilePage(filePath);
+  try {
+    await screen.findByRole("heading", { name: "bundle.tar.gz" });
+    expect(screen.getByRole("button", { name: "Delete" })).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /Delete version/u })).toBeNull();
+  } finally {
+    live.unmount();
+  }
+
+  const earlier = renderFilePage(version1Path);
+  try {
+    await screen.findByRole("heading", { name: "bundle.tar.gz" });
+    expect(screen.getByRole("button", { name: "Delete" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Delete version 1" })).not.toBeNull();
+  } finally {
+    earlier.unmount();
+  }
+
+  const latest = renderFilePage(version2Path);
+  try {
+    await screen.findByRole("heading", { name: "bundle.tar.gz" });
+    expect(screen.getByRole("button", { name: "Delete" })).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /Delete version/u })).toBeNull();
+  } finally {
+    latest.unmount();
+    listArtifacts.mockRestore();
+  }
+});
+
+// Row 2: closed -> press Delete -> the dialog opens with the spec's text and the linked items'
+// read in flight.
+test("row 2: pressing Delete opens the dialog with the spec's text and the linked items' read in flight", async () => {
+  const user = userEvent.setup();
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
+  const pending = Promise.withResolvers<ArtifactReferences>();
+  const getArtifactReferences = spyOn(api, "getArtifactReferences").mockReturnValue(
+    pending.promise
+  );
+  const view = renderFilePage(filePath);
+
+  try {
+    await screen.findByRole("heading", { name: "bundle.tar.gz" });
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Delete bundle.tar.gz?" });
+    expect(dialog).toHaveTextContent(
+      "Dispatch deletes every version of this file and its bytes. The history keeps a record of the delete. You cannot undo it."
+    );
+    expect(dialog).toHaveTextContent("Loading linked items…");
+    expect(within(dialog).getByRole("button", { name: "Delete" })).not.toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).not.toBeNull();
+    expect(getArtifactReferences).toHaveBeenCalledWith("file-1");
+  } finally {
+    await act(async () => pending.resolve(EMPTY_REFERENCES));
+    view.unmount();
+    listArtifacts.mockRestore();
+    getArtifactReferences.mockRestore();
+  }
+});
+
+// Row 3: open, read in flight -> the read answers items -> one link for each edge and each
+// screenshot, and the count line.
+test("row 3: linked items show one link per edge and screenshot with the count line", async () => {
+  const user = userEvent.setup();
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
+  const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue({
+    outgoing: [],
+    referenced_by: [
+      {
+        excerpt: "See the bundle",
+        id: "11111111-1111-4111-8111-111111111111",
+        issue_key: "CORE-1",
+        kind: "comment",
+        project: "CORE",
+      },
+    ],
+    screenshots: [
+      {
+        check_block_id: "c-browser",
+        check_issue_key: "CORE-1",
+        issue_key: "CORE-1",
+        ref: "dispatch://CORE-1/artifact/verification-md#b-c-browser",
+        result_id: "res-1",
+        screenshot: "dispatch://CORE-1/artifact/bundle-tar-gz",
+      },
+    ],
+  });
+  const view = renderFilePage(filePath);
+
+  try {
+    await screen.findByRole("heading", { name: "bundle.tar.gz" });
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Delete bundle.tar.gz?" });
+    expect(await within(dialog).findByText("2 items link to this file:")).not.toBeNull();
+    const links = within(dialog).getAllByRole("link");
+    expect(links).toHaveLength(2);
+    expect(links[0]).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/comments/11111111-1111-4111-8111-111111111111"
+    );
+    expect(links[1]).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/artifacts/verification-md#b-c-browser"
+    );
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getArtifactReferences.mockRestore();
+  }
+});
+
+// Row 4: open, read in flight -> the read answers none -> Nothing links to this file.
+test("row 4: when nothing links to the file, the dialog says Nothing links to this file.", async () => {
+  const user = userEvent.setup();
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
+  const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
+    EMPTY_REFERENCES
+  );
+  const view = renderFilePage(filePath);
+
+  try {
+    await screen.findByRole("heading", { name: "bundle.tar.gz" });
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Delete bundle.tar.gz?" });
+    expect(await within(dialog).findByText("Nothing links to this file.")).not.toBeNull();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getArtifactReferences.mockRestore();
+  }
+});
+
+// Row 5: open -> the read fails -> the read's error in the dialog; Delete still sends.
+test("row 5: when the linked items read fails, the error shows in the dialog and Delete still sends", async () => {
+  const user = userEvent.setup();
+  let stored: Artifact[] = [fileArtifact()];
+  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+    Promise.resolve(stored)
+  );
+  const getArtifactReferences = spyOn(api, "getArtifactReferences").mockRejectedValue(
+    new ApiError(503, { code: "REFERENCES_TIMEOUT", error: "references timed out" })
+  );
+  const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
+    stored = [];
+    return Promise.resolve();
+  });
+  const view = renderFilePage(filePath);
+
+  try {
+    await screen.findByRole("heading", { name: "bundle.tar.gz" });
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Delete bundle.tar.gz?" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("references timed out");
+
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deleteArtifact).toHaveBeenCalledWith("file-1", keyedAttempt));
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getArtifactReferences.mockRestore();
+    deleteArtifact.mockRestore();
+  }
+});
+
+// Row 6: open -> press Cancel -> the dialog closes; no request is sent; the file stays.
+test("row 6: pressing Cancel closes the dialog without sending DELETE and keeps the file", async () => {
+  const user = userEvent.setup();
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
+  const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
+    EMPTY_REFERENCES
+  );
+  const deleteArtifact = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
+  const view = renderFilePage(filePath);
+
+  try {
+    await screen.findByRole("heading", { name: "bundle.tar.gz" });
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Delete bundle.tar.gz?" });
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(deleteArtifact).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "bundle.tar.gz" })).not.toBeNull();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getArtifactReferences.mockRestore();
+    deleteArtifact.mockRestore();
+  }
+});
+
+// Row 7: open -> press Delete -> one DELETE; the button shows its busy label; a second press sends
+// nothing.
+test("row 7: pressing Delete sends one DELETE, holds the button busy, and ignores a second press", async () => {
+  const user = userEvent.setup();
+  let stored: Artifact[] = [fileArtifact()];
+  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+    Promise.resolve(stored)
+  );
+  const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
+    EMPTY_REFERENCES
+  );
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(async () => {
+    await landed;
+    stored = [];
+  });
+  const view = renderFilePage(filePath);
+
+  try {
+    await screen.findByRole("heading", { name: "bundle.tar.gz" });
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete bundle.tar.gz?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(deleteArtifact).toHaveBeenCalledTimes(1));
+    const held = within(dialog).getByRole("button", { name: "Deleting…" });
+    expect(held).toHaveAttribute("aria-disabled", "true");
+    expect(held).not.toBeDisabled();
+    await user.click(held);
+    expect(deleteArtifact).toHaveBeenCalledTimes(1);
+
+    await act(async () => land());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getArtifactReferences.mockRestore();
+    deleteArtifact.mockRestore();
+  }
+});
+
+// Row 8: sending -> 204 of a whole delete -> the owner's list, without the file.
+test("row 8: after a 204 whole delete, the page navigates to the owner's list without the file", async () => {
+  const user = userEvent.setup();
+  let stored: Artifact[] = [fileArtifact()];
+  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+    Promise.resolve(stored)
+  );
+  const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
+    EMPTY_REFERENCES
+  );
+  const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
+    stored = [];
+    return Promise.resolve();
+  });
+  const view = renderFilePage(filePath);
+
+  try {
+    await screen.findByRole("heading", { name: "bundle.tar.gz" });
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete bundle.tar.gz?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(artifactsListPath));
+    const list = await screen.findByRole("region", { name: "Issue artifacts" });
+    expect(within(list).queryByText("bundle.tar.gz")).toBeNull();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getArtifactReferences.mockRestore();
+    deleteArtifact.mockRestore();
+  }
+});
+
+// Row 9: sending -> 204 of a version's delete -> the version's deleted text; the other versions
+// unchanged.
+test("row 9: after a 204 version delete, the version shows its deleted text and other versions stay", async () => {
+  const user = userEvent.setup();
+  let stored = fileArtifact();
+  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+    Promise.resolve([stored])
+  );
+  const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
+    EMPTY_REFERENCES
+  );
+  const deleteArtifactVersion = spyOn(api, "deleteArtifactVersion").mockImplementation(
+    (_id, number) => {
+      stored = {
+        ...stored,
+        versions: (stored.versions ?? []).map((item) =>
+          item.number === number
+            ? {
+                ...item,
+                deleted_at: "2026-12-01T12:00:00Z",
+                deleted_by: { id: "alice", kind: "user" },
+                sha256: undefined,
+              }
+            : item
+        ),
+      };
+      return Promise.resolve();
+    }
+  );
+  const view = renderFilePage(version1Path);
+
+  try {
+    await screen.findByRole("heading", { name: "bundle.tar.gz" });
+    await user.click(screen.getByRole("button", { name: "Delete version 1" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete version 1 of bundle.tar.gz?" });
+    expect(dialog).toHaveTextContent(
+      "Dispatch deletes the bytes of this version. The other versions do not change. You cannot undo it."
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() =>
+      expect(deleteArtifactVersion).toHaveBeenCalledWith("file-1", 1, keyedAttempt)
+    );
+    const deleted = await screen.findByTestId("deleted-version");
+    expect(deleted.textContent).toContain("Version 1 of bundle.tar.gz was deleted by alice at ");
+    expect(within(deleted).queryByRole("link", { name: /Download/u })).toBeNull();
+    expect(screen.getByTestId("location").textContent).toBe(version1Path);
+    // Version 2 is unchanged.
+    expect((stored.versions ?? []).find((v) => v.number === 2)?.deleted_at).toBeUndefined();
+    expect((stored.versions ?? []).find((v) => v.number === 2)?.sha256).toBe("b".repeat(64));
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getArtifactReferences.mockRestore();
+    deleteArtifactVersion.mockRestore();
+  }
+});
+
+// Row 10: sending -> a refusal (409 ARTIFACT_VERSION_LATEST) -> the refusal's words in the dialog
+// (role="alert"); Delete tries again.
+test("row 10: a 409 ARTIFACT_VERSION_LATEST refusal shows in the dialog alert and Delete tries again", async () => {
+  const user = userEvent.setup();
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
+  const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
+    EMPTY_REFERENCES
+  );
+  const refusal =
+    "version 1 is the latest live version of bundle.tar.gz: upload a new version first, or delete the whole file";
+  const deleteArtifactVersion = spyOn(api, "deleteArtifactVersion").mockRejectedValue(
+    new ApiError(409, { code: "ARTIFACT_VERSION_LATEST", error: refusal })
+  );
+  const view = renderFilePage(version1Path);
+
+  try {
+    await screen.findByRole("heading", { name: "bundle.tar.gz" });
+    await user.click(screen.getByRole("button", { name: "Delete version 1" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete version 1 of bundle.tar.gz?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
+    expect(deleteArtifactVersion).toHaveBeenCalledTimes(1);
+
+    // Pressing Delete tries again.
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deleteArtifactVersion).toHaveBeenCalledTimes(2));
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getArtifactReferences.mockRestore();
+    deleteArtifactVersion.mockRestore();
+  }
+});
+
+// Row 11: sending -> the request stops (timeout, offline) -> stoppedWriteNote; nothing reads as
+// deleted.
+test("row 11: when the delete stops, stoppedWriteNote shows and nothing reads as deleted", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
+  const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
+    EMPTY_REFERENCES
+  );
+  const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
+    new NetworkError("/api/v1/artifacts/file-1", new TypeError("Failed to fetch"))
+  );
+  const view = renderFilePage(filePath);
+  view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+
+  try {
+    await screen.findByRole("heading", { name: "bundle.tar.gz" });
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete bundle.tar.gz?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await stopTheLateWrite(view.queryClient);
+
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      stoppedWriteNote("the delete of “bundle.tar.gz”", "made", {
+        again: "Delete",
+        method: "DELETE",
+        stopped: new SendStoppedError(),
+      })
+    );
+    expect(screen.getByRole("heading", { name: "bundle.tar.gz" })).not.toBeNull();
+    expect(screen.queryByTestId("deleted-document")).toBeNull();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getArtifactReferences.mockRestore();
+    deleteArtifact.mockRestore();
+    realClock();
+  }
+});
+
+// Row 12: open -> artifact.removed of this file from another page -> the dialog closes and the
+// page shows the deleted text.
+test("row 12: artifact.removed from another page closes the open dialog and shows the deleted text", async () => {
+  const user = userEvent.setup();
+  const deletedFile = fileArtifact({
+    deleted_at: "2026-12-01T12:00:00Z",
+    deleted_by: { id: "bob", kind: "user" },
+  });
+  let deleted = false;
+  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation((_key, query) => {
+    if (query?.include_deleted) return Promise.resolve([deleted ? deletedFile : fileArtifact()]);
+    return Promise.resolve(deleted ? [] : [fileArtifact()]);
+  });
+  const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
+    EMPTY_REFERENCES
+  );
+  const view = renderFilePage(filePath);
+
+  try {
+    await screen.findByRole("heading", { name: "bundle.tar.gz" });
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    expect(screen.getByRole("dialog", { name: "Delete bundle.tar.gz?" })).not.toBeNull();
+
+    // Another page deletes the file; the event stream delivers artifact.removed.
+    deleted = true;
+    const removedEvent: DispatchEvent = {
+      actor: { id: "bob", kind: "user" },
+      created_at: "2026-12-01T12:00:00Z",
+      id: 99,
+      issue_key: "CORE-1",
+      notify: false,
+      payload: {
+        artifact: {
+          created_at: "2026-11-10T00:00:00Z",
+          created_by: { id: "alice", kind: "user" },
+          id: "file-1",
+          issue_key: "CORE-1",
+          kind: "file",
+          name: "bundle.tar.gz",
+          primary: false,
+          project: "CORE",
+          ref_key: "CORE-1/bundle-tar-gz",
+          session_id: null,
+          slug: "bundle-tar-gz",
+          versions: [],
+        },
+      },
+      project: "CORE",
+      seq: 99,
+      type: "artifact.removed",
+    };
+    await act(async () => {
+      refreshQueries(view.queryClient, eventRefreshTargets(removedEvent, "alice"));
+    });
+    const page = await screen.findByTestId("deleted-document");
+    expect(page.textContent).toContain("bundle.tar.gz was deleted by bob at ");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getArtifactReferences.mockRestore();
+  }
+});
+
+// Row 13: a closed issue's file -> press Delete, confirm -> as row 8 (owner's list without file).
+test("row 13: a closed issue's file can be deleted and returns to the owner's list", async () => {
+  const user = userEvent.setup();
+  let stored: Artifact[] = [fileArtifact()];
+  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+    Promise.resolve(stored)
+  );
+  const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
+    EMPTY_REFERENCES
+  );
+  const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
+    stored = [];
+    return Promise.resolve();
+  });
+  const view = renderFilePage(filePath, true);
+
+  try {
+    await screen.findByRole("heading", { name: "bundle.tar.gz" });
+    const remove = screen.getByRole("button", { name: "Delete" });
+    expect(remove).not.toHaveAttribute("aria-disabled");
+    await user.click(remove);
+
+    const dialog = screen.getByRole("dialog", { name: "Delete bundle.tar.gz?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(deleteArtifact).toHaveBeenCalledWith("file-1", keyedAttempt));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(artifactsListPath));
+    const list = await screen.findByRole("region", { name: "Issue artifacts" });
+    expect(within(list).queryByText("bundle.tar.gz")).toBeNull();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getArtifactReferences.mockRestore();
+    deleteArtifact.mockRestore();
+  }
+});

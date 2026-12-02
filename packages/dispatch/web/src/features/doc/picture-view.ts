@@ -2,9 +2,9 @@ import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, NodeViewConstructor } from "@milkdown/kit/prose/view";
 
-import { artifactVersionPath } from "../../api/client";
 import { pictureClassName } from "../refs/DispatchPicture";
 import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
+import type { WatchedPicture } from "../refs/reference-target";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -13,16 +13,18 @@ import {
   shortForm,
 } from "../refs/routes";
 
-/** The link a picture falls back to: the reference's short form, with the real SPA path as its
- * `href` (in the read-only version view the click is taken by proof-editor's
- * `markdownLinkClickPlugin`, which opens the page in a new tab; a Ctrl/Cmd-click does the same in
- * the live editor; a middle click uses the real `href`) and `data-dispatch-href` for the live
- * editor's click handler and the hover card. The words are the reference's own, never an author's
- * caption, as `RefLink` shows them until a title resolves. */
+/** The link a picture falls back to: the target's resolved name or Deleted mark when known, else
+ *  the reference's short form, with the real SPA path as its `href` (in the read-only version
+ *  view the click is taken by proof-editor's `markdownLinkClickPlugin`, which opens the page in a
+ *  new tab; a Ctrl/Cmd-click does the same in the live editor; a middle click uses the real
+ *  `href`) and `data-dispatch-href` for the live editor's click handler and the hover card. The
+ *  words are the target's name or deleted line (or the reference's own until resolved), never an
+ *  author's caption, as `RefLink` shows them. */
 function fallbackLink(
   route: DispatchReferenceRoute,
   document: Document,
-  placeCaretAfter: () => void
+  placeCaretAfter: () => void,
+  state?: Pick<WatchedPicture, "deleted" | "label">
 ): HTMLAnchorElement {
   const link = document.createElement("a");
   // Only this dashboard's own path becomes an href, and only as `appHref` writes it
@@ -33,7 +35,16 @@ function fallbackLink(
     link.setAttribute("href", href);
   }
   link.dataset.dispatchHref = buildDispatchReference(route);
-  link.textContent = shortForm(route);
+  const label = state?.label;
+  if (state?.deleted !== null && state?.deleted !== undefined && label !== undefined) {
+    const span = document.createElement("span");
+    span.className = "italic";
+    span.dataset.postDeleted = "";
+    span.textContent = label;
+    link.appendChild(span);
+  } else {
+    link.textContent = label !== undefined && label !== "" ? label : shortForm(route);
+  }
   // Not a drag source: the wrapper (ProseMirror's draggable leaf root) is, so a drag that starts
   // on the link moves the picture node as one on the `<img>` does, instead of dropping the
   // browser's own link HTML into the document.
@@ -51,15 +62,14 @@ function fallbackLink(
   return link;
 }
 
-/** Watches the bytes route of a version-less picture's latest version: calls its listener at once
- *  and on every change, with undefined while the target is unread, unreadable or no picture the
- *  browser can draw, and returns the function that stops (`watchPicturePath` in
- *  `refs/reference-target.ts`, bound to the page's query client). */
+/** Watches the state of a picture (pinned or unpinned): calls its listener at once and on every
+ *  change with the bytes route to draw (`src`, undefined while unread, unreadable or deleted) and
+ *  any deletion mark/label for the fallback link (`watchPicturePath` in `refs/reference-target.ts`,
+ *  bound to the page's query client). */
 export type WatchPicture = (
   route: DispatchReferenceRoute,
-  onPicture: (src: string | undefined) => void
+  onPicture: (state: WatchedPicture) => void
 ) => () => void;
-
 /**
  * The node view of Milkdown's `image` node. The browser cannot fetch `dispatch://`, so a picture
  * whose source names an artifact (`![shot.png](dispatch://KEY/artifact/shot-png@v1)`, the line a
@@ -100,9 +110,10 @@ export function pictureView(
   // The path the wrapper shows a picture of, undefined while it shows the link: a report of the
   // same path is skipped, and one after a failed load draws again.
   let shown: string | undefined;
-  const showLink = () => {
+  let lastState: WatchedPicture = { deleted: null, src: undefined };
+  const showLink = (state: Pick<WatchedPicture, "deleted" | "label"> = lastState) => {
     shown = undefined;
-    link = fallbackLink(route, document, placeCaretAfter);
+    link = fallbackLink(route, document, placeCaretAfter, state);
     dom.replaceChildren(link);
   };
   const showPicture = (src: string) => {
@@ -114,7 +125,7 @@ export function pictureView(
     // browser raises at once is caught and replaces the picture rather than preceding it. A
     // picture a newer version already replaced falls back to nothing.
     img.addEventListener("error", () => {
-      if (img.parentNode === dom) showLink();
+      if (img.parentNode === dom) showLink(lastState);
     });
     // ProseMirror selects the node on mousedown and mouseup; the click after them opens it.
     img.addEventListener("click", (event) => {
@@ -130,13 +141,15 @@ export function pictureView(
   let stopWatching = () => {};
   if (named === undefined) {
     showLink();
-  } else if (named.version !== undefined) {
-    showPicture(artifactVersionPath(named.owner, named.slug, named.version));
   } else {
+    // Both pinned (`@vN`) and unpinned pictures watch their target state before setting `src`, so
+    // a cached deleted version is never drawn before the read confirms it is live (D10).
     showLink();
-    stopWatching = watchPicture(route, (src) => {
-      if (src === shown) return;
-      if (src === undefined) showLink();
+    stopWatching = watchPicture(route, (state) => {
+      lastState = state;
+      const src = state.deleted !== null ? undefined : state.src;
+      if (src !== undefined && src === shown) return;
+      if (src === undefined) showLink(state);
       else showPicture(src);
     });
   }

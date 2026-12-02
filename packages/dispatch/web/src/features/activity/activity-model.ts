@@ -142,7 +142,9 @@ function describe(
     case "artifact.renamed":
       return `renamed ${event.payload.previous_name} to ${event.payload.artifact.name}`;
     case "artifact.removed":
-      return `removed ${event.payload.artifact.name}`;
+      return event.payload.version === undefined
+        ? `removed ${event.payload.artifact.name}`
+        : `removed version ${event.payload.version} of ${event.payload.artifact.name}`;
     case "artifact.restored":
       return `restored ${event.payload.artifact.name}`;
     case "artifact.version":

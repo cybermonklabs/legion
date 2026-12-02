@@ -736,3 +736,33 @@ test("an event of a type this build does not know reads as its type", () => {
     "Event recorded: artifact.archived",
   ]);
 });
+
+test("eventDescription names the file and includes the version on artifact.removed", () => {
+  const artifact = {
+    created_at: "2026-11-10T00:00:00Z",
+    created_by: { id: "alice", kind: "user" as const },
+    id: "file-1",
+    issue_key: "CORE-1",
+    kind: "file" as const,
+    name: "bundle.tar.gz",
+    primary: false,
+    project: "CORE",
+    session_id: null,
+    slug: "bundle-tar-gz",
+    versions: [],
+  };
+  const base = {
+    actor: { id: "alice", kind: "user" as const },
+    created_at: "2026-12-01T10:00:00Z",
+    id: 13,
+    issue_key: "CORE-1",
+    notify: false,
+    project: "CORE",
+    seq: 13,
+    type: "artifact.removed" as const,
+  };
+  expect(eventDescription({ ...base, payload: { artifact } })).toEqual(["Removed bundle.tar.gz"]);
+  expect(eventDescription({ ...base, payload: { artifact, version: 1 } })).toEqual([
+    "Removed version 1 of bundle.tar.gz",
+  ]);
+});

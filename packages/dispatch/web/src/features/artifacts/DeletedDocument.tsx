@@ -36,9 +36,12 @@ export type DeletedDocumentOwner = { readonly issue: string } | { readonly proje
  */
 export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const deleted = postDeletion(artifact);
+  const isDocument = artifact.kind === "doc";
   useEffect(() => {
-    void dropPendingEdits(artifact.id);
-  }, [artifact.id]);
+    if (isDocument) {
+      void dropPendingEdits(artifact.id);
+    }
+  }, [artifact.id, isDocument]);
   return (
     <section aria-label={artifact.name} className="space-y-4" data-testid="deleted-document">
       <header
@@ -48,7 +51,7 @@ export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): 
           <h2 className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}>
             {artifact.name}
           </h2>
-          {deleted === null ? null : (
+          {deleted === null ? null : isDocument ? (
             <p className={`text-sm ${textSecondaryOnSurface}`}>
               {deleted.by === null ? (
                 POST_MARK_WORDS.deleted
@@ -59,11 +62,23 @@ export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): 
               )}{" "}
               at <time dateTime={deleted.at}>{exactTimeLabel(new Date(deleted.at))}</time>.
             </p>
+          ) : (
+            <p className={`text-sm ${textSecondaryOnSurface}`}>
+              {artifact.name} was deleted
+              {deleted.by === null ? null : (
+                <>
+                  {" "}
+                  by <AgentName actor={deleted.by} inline />
+                </>
+              )}{" "}
+              at <time dateTime={deleted.at}>{exactTimeLabel(new Date(deleted.at))}</time>.
+            </p>
           )}
         </div>
         {/* Keyed by the document: the control holds its restore and what became of it, that
-            document's alone, as the delete beside a live document's title is. */}
-        <RestoreDocument artifact={artifact} key={artifact.id} />
+            document's alone, as the delete beside a live document's title is. Files and images
+            cannot be restored. */}
+        {isDocument ? <RestoreDocument artifact={artifact} key={artifact.id} /> : null}
       </header>
     </section>
   );

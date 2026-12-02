@@ -1,9 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { Schema } from "prosemirror-model";
+import { artifactVersionPath } from "../../api/client";
 import { pictureClassName } from "../refs/DispatchPicture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import type { DispatchReferenceRoute } from "../refs/routes";
+import type { WatchedPicture } from "../refs/reference-target";
+import { type DispatchReferenceRoute, referencedArtifact } from "../refs/routes";
 import { pictureView } from "./picture-view";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -34,22 +36,37 @@ function picture(src: string, alt = "") {
 }
 
 const noCaret = () => {};
-/** A watcher for tests whose source pins a version or names no artifact: it is never called. */
+/** A watcher for tests whose source names no artifact or is not a dispatch reference: never called. */
 const noWatch = () => {
-  throw new Error("watchPicture called for a pinned source");
+  throw new Error("watchPicture called when no artifact was referenced");
 };
 
-/** A watcher the test drives: `report` sends the latest picture to the view, and `stopped`
- *  counts the view's unsubscribes. */
-function fakeWatch(initial?: string) {
+/** A watcher that immediately answers live for a pinned artifact route. */
+function liveWatch(route: DispatchReferenceRoute, onPicture: (state: WatchedPicture) => void) {
+  const named = referencedArtifact(route);
+  const src =
+    named !== undefined && named.version !== undefined
+      ? artifactVersionPath(named.owner, named.slug, named.version)
+      : undefined;
+  onPicture({ deleted: null, src });
+  return () => {};
+}
+
+/** A watcher the test drives: `report` sends a picture state to the view, and `stopped` counts
+ *  the view's unsubscribes. */
+function fakeWatch(initial?: string | WatchedPicture) {
+  const toState = (value: string | WatchedPicture | undefined): WatchedPicture =>
+    typeof value === "string"
+      ? { deleted: null, src: value }
+      : (value ?? { deleted: null, src: undefined });
   const fake = {
     asked: [] as string[],
-    report: (_src: string | undefined) => {},
+    report: (_state: string | WatchedPicture | undefined) => {},
     stopped: 0,
-    watch: (route: DispatchReferenceRoute, onPicture: (src: string | undefined) => void) => {
+    watch: (route: DispatchReferenceRoute, onPicture: (state: WatchedPicture) => void) => {
       fake.asked.push(route.kind === "artifact" ? `${route.key}/${route.slug}` : route.kind);
-      fake.report = onPicture;
-      onPicture(initial);
+      fake.report = (value) => onPicture(toState(value));
+      onPicture(toState(initial));
       return () => {
         fake.stopped += 1;
       };
@@ -59,13 +76,12 @@ function fakeWatch(initial?: string) {
 }
 
 function wrapper(src: string, alt = ""): HTMLElement {
-  const { dom } = pictureView(picture(src, alt), document, noCaret, noWatch);
+  const { dom } = pictureView(picture(src, alt), document, noCaret, liveWatch);
   if (!(dom instanceof HTMLElement) || dom.tagName !== "SPAN") {
     throw new Error(`the view's dom is not a wrapper span: ${(dom as Element).outerHTML}`);
   }
   return dom;
 }
-
 function pictureOf(dom: HTMLElement): HTMLImageElement {
   const img = dom.querySelector("img");
   if (img === null) throw new Error(`no <img> in ${dom.outerHTML}`);
@@ -117,7 +133,7 @@ test("a leaf view: no contentDOM, no update, events on the picture kept", () => 
     () => {
       caretPlaced += 1;
     },
-    noWatch
+    liveWatch
   );
 
   expect(view.contentDOM).toBeUndefined();
@@ -149,7 +165,7 @@ test("a version the browser cannot draw becomes a link to the artifact's page", 
     () => {
       caretPlaced += 1;
     },
-    noWatch
+    liveWatch
   );
   const dom = view.dom as HTMLElement;
 
@@ -253,7 +269,7 @@ test("destroying the view closes the full-size layer its picture opened", () => 
     picture("dispatch://CORE-1/artifact/shot-png@v1", "shot.png"),
     document,
     noCaret,
-    noWatch
+    liveWatch
   );
   pictureOf(view.dom as HTMLElement).dispatchEvent(
     new MouseEvent("click", { bubbles: true, button: 0, cancelable: true })
@@ -265,7 +281,7 @@ test("destroying the view closes the full-size layer its picture opened", () => 
 });
 
 test("only the picture that opened the full-size layer closes it", () => {
-  const view = (src: string) => pictureView(picture(src, "shot.png"), document, noCaret, noWatch);
+  const view = (src: string) => pictureView(picture(src, "shot.png"), document, noCaret, liveWatch);
   const first = view("dispatch://CORE-1/artifact/shot-png@v1");
   const second = view("dispatch://CORE-1/artifact/shot-png@v2");
   const click = () => new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
@@ -342,4 +358,97 @@ test("a picture from elsewhere, or a reference the grammar refuses, is drawn by 
     expect(dom.hasAttribute("data-dispatch-doc-picture")).toBe(false);
     expect(view.stopEvent).toBeUndefined();
   }
+});
+
+// Picture state table rows in the editor's node view (pinned & unpinned, deleted & live).
+const DELETED_STATE: WatchedPicture = {
+  deleted: { at: "2026-12-01T10:00:00Z", by: { id: "alice", kind: "user" } },
+  label: "Deleted by alice",
+  src: undefined,
+};
+
+test("editor picture table: pinned live draws, pinned deleted draws Deleted without setting src", () => {
+  // Row 1: pinned @vN live
+  const live = fakeWatch();
+  const liveView = pictureView(
+    picture("dispatch://CORE-1/artifact/shot-png@v1", "shot.png"),
+    document,
+    noCaret,
+    live.watch
+  );
+  const liveDom = liveView.dom as HTMLElement;
+  // Before watcher answers, no <img> is drawn (does not read cached bytes prematurely).
+  expect(liveDom.querySelector("img")).toBeNull();
+  live.report({
+    deleted: null,
+    label: "shot.png",
+    src: "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1",
+  });
+  expect(pictureOf(liveDom).getAttribute("src")).toBe(
+    "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
+  );
+
+  // Row 2: pinned @vN deleted at load -> Deleted link, no img src
+  const deleted = fakeWatch(DELETED_STATE);
+  const deletedView = pictureView(
+    picture("dispatch://CORE-1/artifact/shot-png@v1", "shot.png"),
+    document,
+    noCaret,
+    deleted.watch
+  );
+  const deletedDom = deletedView.dom as HTMLElement;
+  expect(deletedDom.querySelector("img")).toBeNull();
+  expect(linkOf(deletedDom).textContent).toBe("Deleted by alice");
+  expect(linkOf(deletedDom).querySelector("[data-post-deleted]")).not.toBeNull();
+});
+
+test("editor picture table: unpinned live/deleted, live transition on delete, and error fallback", () => {
+  // Row 3 & Row 5: unpinned live draws latest, then switches to Deleted on artifact.removed
+  const watcher = fakeWatch({
+    deleted: null,
+    label: "shot.png",
+    src: "/api/v1/issues/CORE-1/artifacts/shot-png/versions/2",
+  });
+  const view = pictureView(
+    picture("dispatch://CORE-1/artifact/shot-png", "shot.png"),
+    document,
+    noCaret,
+    watcher.watch
+  );
+  const dom = view.dom as HTMLElement;
+  expect(pictureOf(dom).getAttribute("src")).toBe(
+    "/api/v1/issues/CORE-1/artifacts/shot-png/versions/2"
+  );
+
+  watcher.report(DELETED_STATE);
+  expect(dom.querySelector("img")).toBeNull();
+  expect(linkOf(dom).textContent).toBe("Deleted by alice");
+
+  // Row 4: unpinned deleted at load
+  const deletedAtLoad = fakeWatch(DELETED_STATE);
+  const deletedView = pictureView(
+    picture("dispatch://CORE-1/artifact/shot-png", "shot.png"),
+    document,
+    noCaret,
+    deletedAtLoad.watch
+  );
+  expect((deletedView.dom as HTMLElement).querySelector("img")).toBeNull();
+  expect(linkOf(deletedView.dom as HTMLElement).textContent).toBe("Deleted by alice");
+
+  // Row 7: bytes route errors (410) -> fallback link carries the target's name or Deleted label
+  const errored = fakeWatch({
+    deleted: null,
+    label: "shot.png",
+    src: "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1",
+  });
+  const errView = pictureView(
+    picture("dispatch://CORE-1/artifact/shot-png@v1", "shot.png"),
+    document,
+    noCaret,
+    errored.watch
+  );
+  const errDom = errView.dom as HTMLElement;
+  pictureOf(errDom).dispatchEvent(new Event("error"));
+  expect(errDom.querySelector("img")).toBeNull();
+  expect(linkOf(errDom).textContent).toBe("shot.png");
 });

@@ -3,7 +3,6 @@ import {
   type QueryKey,
   QueryObserver,
   type QueryObserverOptions,
-  type QueryObserverResult,
   type QueryStatus,
   queryOptions,
   type UseQueryOptions,
@@ -18,6 +17,7 @@ import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import {
   issueCollaboratorsQuery,
   issueQuery,
+  type ReferenceTargetsAnswer,
   referenceTargetsQuery,
   usersQuery,
 } from "../../api/queries";
@@ -36,7 +36,7 @@ import type {
   ReferenceQuestions,
 } from "../../api/types";
 import { useMarginDrawer } from "../issue-page/margin-slot";
-import { useAgentText } from "./AgentName";
+import { actorLabelText, useAgentText } from "./AgentName";
 import {
   agentsQuery,
   EMPTY_AGENTS,
@@ -527,6 +527,10 @@ export interface ReferenceData {
    *  `410 ARTIFACT_DELETED` (a project's), since neither carries a deleted document. Null for a
    *  document that stands, while that read loads, and for every other target. */
   readonly documentDeletion: PostDeletion | null;
+  /** Whether a pinned file or image reference has had its version checked through
+   *  `reference-targets` and confirmed live (not deleted, not gone). True for every unpinned
+   *  reference, every document reference, and every conversation artifact. */
+  readonly pinnedVersionChecked: boolean;
   /** Whether Dispatch refused a read of the post the reference names: the read of an ask, a
    *  comment, a message or a block, or the read that resolves a short id, answered a 4xx - a
    *  record that does not exist, an id no record can carry, a short id that names no one item, a
@@ -796,35 +800,41 @@ export function useReferenceData(
         : route?.kind === "artifact"
           ? artifactAtAddress(issue?.data?.documents, route.slug)
           : undefined;
-  // A whole document its issue's summary leaves out, or whose project summary answers
+  // A whole document or file its issue's summary leaves out, or whose project summary answers
   // `410 ARTIFACT_DELETED`, may be one a delete marked, which keeps its address and every link to
-  // it: neither summary carries a deleted document, and the names read answers its mark
-  // (`ReferenceTarget.deleted_at`, `deleted_by`). It is read only then, for that one address,
-  // unpinned, since the mark is the document's whatever version a link pins, and kept fresh by
-  // events as the summaries are (`EVENT_FRESH`): `artifact.removed` and `artifact.restored`
-  // refresh it. The issue's summary that leaves the document out is the answer that it does not
-  // exist, so the link reads missing while this read is out, after it fails and when it answers
-  // the address gone; only its answer naming the document with a delete's mark makes the link a
-  // deleted document's (`missing` below).
-  const absentDocument =
+  // it: neither summary carries a deleted artifact, and the names read answers its mark
+  // (`ReferenceTarget.deleted_at`, `deleted_by`). A reference pinned to a version of a live file
+  // or image (`@vN`) may also name a deleted version while the file itself is live; the names read
+  // answers that version's mark (`gone: true` with `deleted_at` and `deleted_by`) when asked with
+  // the version kept. Kept fresh by events as the summaries are (`EVENT_FRESH`): `artifact.removed`
+  // and `artifact.restored` refresh it.
+  const absentArtifact =
     route?.kind === "artifact" && issue?.data !== undefined && artifact === undefined
       ? route
       : document !== undefined && isArtifactDeleted(projectDocument?.error)
         ? document
         : undefined;
+  const pinnedLiveFile =
+    version !== undefined &&
+    artifact !== undefined &&
+    artifact.kind !== "doc" &&
+    (route?.kind === "artifact" || document !== undefined)
+      ? (document ?? route)
+      : undefined;
+  const markTarget = absentArtifact ?? pinnedLiveFile;
   const names = useReferenceQuery(
-    absentDocument === undefined
+    markTarget === undefined
       ? undefined
       : {
-          ...referenceTargetsQuery([
-            buildDispatchReference({ ...absentDocument, version: undefined }),
-          ]),
+          ...referenceTargetsQuery([buildDispatchReference(markTarget)]),
           ...EVENT_FRESH,
         }
   );
   const namedDocument = names?.data?.targets[0];
-  const documentDeletion =
-    namedDocument?.kind === "artifact" && !namedDocument.gone ? postDeletion(namedDocument) : null;
+  // A deleted document is not gone (`!namedDocument.gone`) and carries `deleted_at`; a deleted
+  // file or a pinned deleted version of a live file is `gone: true` and carries `deleted_at` and
+  // `deleted_by` (D10). Both read their mark through `postDeletion`.
+  const documentDeletion = namedDocument?.kind === "artifact" ? postDeletion(namedDocument) : null;
   const text = useReferenceQuery(
     options.text && artifact?.kind === "doc" ? artifactTextQuery(artifact.id, version) : undefined
   );
@@ -958,6 +968,9 @@ export function useReferenceData(
     block: blockData,
     blockDeletion,
     documentDeletion,
+    pinnedVersionChecked:
+      pinnedLiveFile === undefined ||
+      (names?.data !== undefined && documentDeletion === null && namedDocument?.gone !== true),
     refused:
       (whole.prefix !== undefined && isRefusal(whole.resolution.error)) ||
       [block, ask, comment, messageQueryResult].some((read) => isRefusal(read?.error)),
@@ -1057,6 +1070,7 @@ export function useReferenceTarget(
     message,
     missing,
     personKnown,
+    pinnedVersionChecked,
     refused,
     roleKnown,
     sessionKnown,
@@ -1159,11 +1173,17 @@ export function useReferenceTarget(
   } else {
     const text = markdown !== undefined && markdown.trim() !== "" ? markdown : undefined;
     const named = route === undefined ? undefined : referencedArtifact(route);
+    // For a pinned file/image reference, wait until the names read has answered live (no deletion)
+    // before offering its bytes path, so a browser never serves a cached deleted version before
+    // learning that the version was deleted (D10).
     shown = {
       title: issueOrDocumentTitle(route, issue, artifact),
       description: text ?? (artifact === undefined ? issue?.status : undefined),
       descriptionTree: text === undefined ? undefined : markdownTree,
-      picture: named === undefined ? undefined : picturePath(named, artifact),
+      picture:
+        named === undefined || documentDeletion !== null || !pinnedVersionChecked
+          ? undefined
+          : picturePath(named, artifact),
     };
   }
   // Only a session can exist with no title of its own: every other target's title says it does.
@@ -1322,68 +1342,160 @@ function picturePath(
     : artifactVersionPath(named.owner, named.slug, version);
 }
 
-/** Calls `onPicture` with the picture path a summary's data gives, now and whenever the summary
- *  query changes (an event refreshes it, a failed read recovers), until the returned function
- *  unsubscribes. Undefined while the summary is unread or unreadable. The picture is a drawn
- *  reference, so its read is observed as one (`REFERENCE_READ`). */
-function observePicturePath<TData, TKey extends QueryKey>(
+/** What `watchPicturePath` reports to an editor's picture node view (`doc/picture-view.ts`):
+ *  the bytes route to draw (`src`, undefined while unread, unreadable or deleted) and, when the
+ *  target artifact or pinned version was deleted, its deletion mark (`deleted`) so the fallback
+ *  link shows `Deleted by <actor>` as `RefLink` does. */
+export interface WatchedPicture {
+  readonly src: string | undefined;
+  readonly deleted: PostDeletion | null;
+  readonly label?: string;
+}
+
+/** Calls `onPicture` with the picture state a summary and (when needed) a reference-targets check
+ *  give, now and whenever either query changes (an event refreshes it, a failed read recovers),
+ *  until the returned function unsubscribes. For a pinned picture (`@vN`), waits for the
+ *  reference-targets read before reporting `src`, so a browser cache cannot draw a deleted version
+ *  (D10). For a deleted image or deleted pinned version, reports `src: undefined` and `deleted`. */
+function observePictureState<TData, TKey extends QueryKey>(
   queryClient: QueryClient,
   options: QueryObserverOptions<TData, Error, TData, TData, TKey>,
   artifactOf: (data: TData) => ReferenceArtifact | undefined,
   named: ReferencedArtifact,
-  onPicture: (path: string | undefined) => void
+  route: DispatchReferenceRoute,
+  onPicture: (state: WatchedPicture) => void
 ): () => void {
-  const observer = new QueryObserver(queryClient, { ...options, ...REFERENCE_READ });
-  const report = (result: QueryObserverResult<TData, Error>) =>
-    onPicture(result.data === undefined ? undefined : picturePath(named, artifactOf(result.data)));
-  const unsubscribe = observer.subscribe(report);
-  report(observer.getCurrentResult());
-  return unsubscribe;
+  const summaryObserver = new QueryObserver(queryClient, { ...options, ...REFERENCE_READ });
+  const reference = buildDispatchReference(route);
+  let targetObserver: QueryObserver<
+    ReferenceTargetsAnswer,
+    Error,
+    ReferenceTargetsAnswer,
+    ReferenceTargetsAnswer,
+    (string | string[])[]
+  > | null = null;
+  let unsubscribeTarget = () => {};
+  let lastState: WatchedPicture | undefined;
+
+  const emit = (state: WatchedPicture) => {
+    if (
+      lastState !== undefined &&
+      lastState.src === state.src &&
+      lastState.deleted?.at === state.deleted?.at &&
+      lastState.deleted?.by?.id === state.deleted?.by?.id &&
+      lastState.label === state.label
+    ) {
+      return;
+    }
+    lastState = state;
+    onPicture(state);
+  };
+
+  const ensureTargetObserver = () => {
+    if (targetObserver !== null) return targetObserver;
+    const observer = new QueryObserver(queryClient, {
+      ...referenceTargetsQuery([reference]),
+      ...EVENT_FRESH,
+      ...REFERENCE_READ,
+    });
+    targetObserver = observer;
+    unsubscribeTarget = observer.subscribe(() => evaluate());
+    return observer;
+  };
+
+  const evaluate = () => {
+    const summaryResult = summaryObserver.getCurrentResult();
+    const artifact = summaryResult.data === undefined ? undefined : artifactOf(summaryResult.data);
+    const summaryDeleted =
+      isArtifactDeleted(summaryResult.error) ||
+      (route.kind === "artifact" && summaryResult.data !== undefined && artifact === undefined);
+    const needsTargetCheck =
+      route.kind !== "agent-artifact" && (named.version !== undefined || summaryDeleted);
+    const targetResult = needsTargetCheck ? ensureTargetObserver().getCurrentResult() : undefined;
+    const target = targetResult?.data?.targets[0];
+    const deleted = target?.kind === "artifact" ? postDeletion(target) : null;
+    if (deleted !== null) {
+      const label = deletedLineText(deleted, { label: actorLabelText });
+      emit({ deleted, label, src: undefined });
+      return;
+    }
+    if (named.version !== undefined && route.kind !== "agent-artifact") {
+      // Wait for reference-targets to answer live before setting `src` on a pinned version.
+      if (targetResult?.data === undefined) {
+        emit({ deleted: null, src: undefined });
+        return;
+      }
+      if (target?.gone) {
+        emit({ deleted: null, src: undefined });
+        return;
+      }
+      // Reference-targets confirmed the pinned version is live; draw from its bytes route.
+      if (artifact === undefined) {
+        emit({
+          deleted: null,
+          src: artifactVersionPath(named.owner, named.slug, named.version),
+        });
+        return;
+      }
+    }
+    const src = artifact === undefined ? undefined : picturePath(named, artifact);
+    const label = artifact?.name;
+    emit({ deleted: null, label, src });
+  };
+
+  const unsubscribeSummary = summaryObserver.subscribe(() => evaluate());
+  evaluate();
+  return () => {
+    unsubscribeSummary();
+    unsubscribeTarget();
+  };
 }
 
 /** `useReferenceTarget`'s `picture`, for a caller outside React (the document editors' picture
- *  node view): it observes the same summary queries through `queryClient`, so every picture of
- *  one issue shares one summary read with the links and cards on the page, and follows the
- *  summary as an event refreshes it - a new version uploaded, a failed read recovered. Calls
- *  `onPicture` at once and on every change, with undefined for a reference to anything but an
- *  image artifact or while its summary is unread or unreadable; the returned function stops. */
+ *  node view): it observes the same summary and reference-targets queries through `queryClient`,
+ *  so every picture of one issue shares one summary read with the links and cards on the page,
+ *  checks pinned versions against reference-targets before drawing (D10), and follows events as
+ *  they arrive - a new version uploaded, a delete, a failed read recovered. Calls `onPicture` at
+ *  once and on every change; the returned function stops. */
 export function watchPicturePath(
   queryClient: QueryClient,
   route: DispatchReferenceRoute,
-  onPicture: (path: string | undefined) => void
+  onPicture: (state: WatchedPicture) => void
 ): () => void {
   const named = referencedArtifact(route);
   if (named !== undefined && route.kind === "document") {
-    return observePicturePath(
+    return observePictureState(
       queryClient,
       documentSummaryQuery(route.project, route.slug),
       (summary) => summary,
       named,
+      route,
       onPicture
     );
   }
   if (named !== undefined && route.kind === "agent-artifact") {
-    return observePicturePath(
+    return observePictureState(
       queryClient,
       agentArtifactQuery(route.session, route.slug),
       agentReferenceArtifact,
       named,
+      route,
       onPicture
     );
   }
   if (named !== undefined && route.kind === "artifact") {
-    return observePicturePath(
+    return observePictureState(
       queryClient,
       issueSummaryQuery(route.key),
       (summary) => artifactAtAddress(summary.documents, route.slug),
       named,
+      route,
       onPicture
     );
   }
-  onPicture(undefined);
+  onPicture({ deleted: null, src: undefined });
   return () => {};
 }
-
 /** Whether a reference's path waits on its issue: a block of an issue's spec pinned to a version
  *  opens that version under the spec's own slug, which only the issue names. */
 export function needsSpecSlug(

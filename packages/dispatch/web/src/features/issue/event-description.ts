@@ -254,7 +254,9 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "artifact.renamed":
       return `Renamed ${event.payload.previous_name} to ${event.payload.artifact.name}`;
     case "artifact.removed":
-      return `Removed ${event.payload.artifact.name}`;
+      return event.payload.version === undefined
+        ? `Removed ${event.payload.artifact.name}`
+        : `Removed version ${event.payload.version} of ${event.payload.artifact.name}`;
     case "artifact.restored":
       return `Restored ${event.payload.artifact.name}`;
     case "artifact.approved":

@@ -26,8 +26,9 @@ import type { DocumentToolbar } from "../doc/ProofDocument";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { postDeletion } from "../refs/post-marks";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
+import { exactTimeLabel, Timestamp } from "../refs/Timestamp";
 import {
   CLOSED_ISSUE_RENAME_REFUSAL,
   CorrectTitle,
@@ -35,6 +36,7 @@ import {
   RemoveDocument,
   removalIsOffered,
 } from "./DocumentWayBack";
+import { fileRemovalIsOffered, RemoveFile, versionRemovalIsOffered } from "./FileDelete";
 
 export function artifactVersionUrl(
   artifactID: string,
@@ -62,7 +64,8 @@ export function formatArtifactBytes(bytes: number | undefined): string {
 
 export function versionLabel(version: Version): string {
   // A version's summary, as its writer gave it: the reading list's `artifact-version-summary`.
-  return `Version ${version.number}${version.summary === null ? "" : ` — ${version.summary}`}`;
+  const base = `Version ${version.number}${version.summary === null ? "" : ` — ${version.summary}`}`;
+  return version.deleted_at === undefined ? base : `${base} (Deleted)`;
 }
 
 /** A copy of `versions` ordered latest first, the order every version list and picker shows. */
@@ -191,7 +194,7 @@ export function ArtifactHeader({
             </div>
           )}
         </div>
-        {showVersionPicker || toolbar !== undefined ? (
+        {showVersionPicker || toolbar !== undefined || fileRemovalIsOffered(artifact) ? (
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             {showVersionPicker ? (
               // The words beside the list are its trigger's name, which a screen reader hears
@@ -303,6 +306,34 @@ export function ArtifactHeader({
                 </div>
               </div>
             )}
+            {fileRemovalIsOffered(artifact) ? (
+              <div className="flex flex-wrap items-center gap-3">
+                {versionRemovalIsOffered(artifact, version) ? (
+                  <RemoveFile
+                    artifact={artifact}
+                    key={`version:${artifact.id}:${version}`}
+                    version={version}
+                  />
+                ) : null}
+                <RemoveFile
+                  artifact={artifact}
+                  key={`file:${artifact.id}`}
+                  onRemoved={(removed) => {
+                    // After a whole-file delete, take the reader back to the owner's list:
+                    // the issue's Artifacts tab for an issue file, or the project's documents
+                    // list for a project file (D10). Only navigate if still viewing this file.
+                    if (drawn.current === removed.id) {
+                      navigate(
+                        removed.issue_key === null
+                          ? buildProjectPath({ kind: "documents", project: removed.project })
+                          : buildIssuePath({ key: removed.issue_key, kind: "artifacts" }),
+                        { replace: false }
+                      );
+                    }
+                  }}
+                />
+              </div>
+            ) : null}
           </div>
         ) : null}
       </header>
@@ -331,6 +362,42 @@ export function ArtifactBlobView({
       <p className={`text-sm ${dangerText}`}>
         Version {version} is not available for this artifact.
       </p>
+    );
+  }
+  const deleted = postDeletion(selected);
+  if (deleted !== null) {
+    return (
+      <section
+        aria-label={`${artifact.name} version ${selected.number}`}
+        className="space-y-3"
+        data-testid="deleted-version"
+      >
+        <p className={`text-sm ${textSecondaryOnSurface}`}>
+          Version {selected.number} of {artifact.name} was deleted
+          {deleted.by === null ? null : (
+            <>
+              {" "}
+              by <AgentName actor={deleted.by} inline />
+            </>
+          )}{" "}
+          at <time dateTime={deleted.at}>{exactTimeLabel(new Date(deleted.at))}</time>.
+        </p>
+        <dl className="grid grid-cols-2 gap-3 text-sm">
+          <div>
+            <dt className={textMutedOnCanvas}>Version</dt>
+            <dd className={`font-medium ${textPrimaryOnCanvas}`}>{selected.number}</dd>
+          </div>
+          <div>
+            <dt className={textMutedOnCanvas}>Size</dt>
+            <dd className={`font-medium ${textPrimaryOnCanvas}`}>
+              {formatArtifactBytes(selected.size)}
+            </dd>
+          </div>
+        </dl>
+        <p className={`text-sm ${textMutedOnCanvas}`}>
+          Uploaded <Timestamp at={selected.created_at} />
+        </p>
+      </section>
     );
   }
 

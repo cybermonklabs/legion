@@ -1745,17 +1745,20 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "artifact.restored"
   ) {
     // A correction moves the title the issue's document list, the document's own read and every
-    // reference to it show; a delete takes the row out of them, and its address then draws the
-    // deleted page, read from the list with its deleted documents (`["artifacts", key,
-    // "include_deleted"]`, under the list's key); a restore puts the row back, and the address
-    // draws the document again. Each names the document itself, and each moves the
-    // `attached_to` edge the issue's backlink panel lists. None touches a version, so the
-    // coverage and the results stand. A delete and a restore also move the mark the document's
-    // node carries, which every graph read that holds it shows - its own, another node's
-    // Referenced by that lists an edge from it, and an issue's references read (the Artifacts
-    // tab's) - and every edge at one of its blocks, which those reads leave out while it is
-    // deleted and which its block reads then refuse. Its reviews, comments, asks and events read
-    // as they did, and its question maps have their own rule (`questionMapTargets`).
+    // reference to it show; a delete of a whole document or file takes the row out of them, and
+    // its address then draws the deleted page, read from the list with its deleted artifacts
+    // (`["artifacts", key, "include_deleted"]`, under the list's key); a version delete of a file
+    // leaves the file live with that version marked deleted in the artifact's versions list; a
+    // restore puts a document row back, and the address draws the document again. Each names the
+    // artifact itself, and each moves the `attached_to` edge the issue's backlink panel lists. A
+    // delete of a file or one of its versions updates the artifact's versions (covered by
+    // `["artifacts", key]`, `["artifact", id]` and `["issue", key]`), and moves the mark the
+    // artifact's node carries, which every graph read that holds it shows - its own, another
+    // node's Referenced by that lists an edge from it, and an issue's references read (the
+    // Artifacts tab's) - and for a document every edge at one of its blocks, which those reads
+    // leave out while it is deleted and which its block reads then refuse. Its reviews, comments,
+    // asks and events read as they did, and its question maps have their own rule
+    // (`questionMapTargets`).
     const { id, slug } = event.payload.artifact;
     targets.push(
       { queryKey: ["artifacts", key] },

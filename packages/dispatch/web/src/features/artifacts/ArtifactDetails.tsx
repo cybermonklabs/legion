@@ -16,6 +16,8 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ChangeView } from "../doc/ChangeView";
+import { DeletedBody } from "../refs/PostMarks";
+import { postDeletion } from "../refs/post-marks";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
@@ -30,7 +32,13 @@ import {
 // text diff — this is what a document's From/To compare falls back to when either side lacks
 // text content.
 function BlobVersionComparison({ after, before }: { after: Version; before: Version }): ReactNode {
-  const identical = before.size === after.size && before.sha256 === after.sha256;
+  const beforeDeleted = postDeletion(before);
+  const afterDeleted = postDeletion(after);
+  const identical =
+    beforeDeleted === null &&
+    afterDeleted === null &&
+    before.size === after.size &&
+    before.sha256 === after.sha256;
 
   return (
     <section aria-label="Blob version comparison" className="space-y-2">
@@ -42,9 +50,13 @@ function BlobVersionComparison({ after, before }: { after: Version; before: Vers
           <p className={`mt-1 text-sm ${textSecondaryOnSurface}`}>
             {formatArtifactBytes(before.size)}
           </p>
-          <p className={`mt-1 break-all text-xs ${textMutedOnSurfaceMuted}`}>
-            SHA-256 {before.sha256}
-          </p>
+          {beforeDeleted !== null ? (
+            <DeletedBody className="mt-1 block text-xs" deleted={beforeDeleted} />
+          ) : (
+            <p className={`mt-1 break-all text-xs ${textMutedOnSurfaceMuted}`}>
+              SHA-256 {before.sha256}
+            </p>
+          )}
         </div>
         <div className={`rounded-lg p-3 ${borderDefault} ${surfaceMutedBg}`}>
           <p className={`text-xs font-medium ${textMutedOnSurfaceMuted}`}>
@@ -53,9 +65,13 @@ function BlobVersionComparison({ after, before }: { after: Version; before: Vers
           <p className={`mt-1 text-sm ${textSecondaryOnSurface}`}>
             {formatArtifactBytes(after.size)}
           </p>
-          <p className={`mt-1 break-all text-xs ${textMutedOnSurfaceMuted}`}>
-            SHA-256 {after.sha256}
-          </p>
+          {afterDeleted !== null ? (
+            <DeletedBody className="mt-1 block text-xs" deleted={afterDeleted} />
+          ) : (
+            <p className={`mt-1 break-all text-xs ${textMutedOnSurfaceMuted}`}>
+              SHA-256 {after.sha256}
+            </p>
+          )}
         </div>
       </div>
       {identical ? <p className={`text-sm ${textMutedOnSurface}`}>Identical blobs.</p> : null}
@@ -153,26 +169,35 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
           <p className={`text-sm ${textMutedOnSurface}`}>No named versions yet.</p>
         ) : (
           <ul className="space-y-1">
-            {displayedVersions.map((version) => (
-              <li
-                className="flex flex-wrap items-center justify-between gap-2 text-sm"
-                key={version.number}
-              >
-                <span className={textSecondaryOnSurface}>{versionLabel(version)}</span>
-                <a
-                  className={`inline-flex min-h-11 items-center font-medium ${linkText}`}
-                  download=""
-                  href={artifactVersionUrl(artifact.id, version.number, { download: true })}
+            {displayedVersions.map((version) => {
+              const deleted = postDeletion(version);
+              return (
+                <li
+                  className="flex flex-wrap items-center justify-between gap-2 text-sm"
+                  key={version.number}
                 >
-                  Download version {version.number}
-                </a>
-                <span className={`w-full break-all text-xs ${textMutedOnSurface}`}>
-                  <Timestamp at={version.created_at} />
-                  {version.size === undefined ? null : ` · ${formatArtifactBytes(version.size)}`}
-                  {artifact.kind === "doc" ? null : ` · SHA-256 ${version.sha256 ?? "unavailable"}`}
-                </span>
-              </li>
-            ))}
+                  <span className={textSecondaryOnSurface}>{versionLabel(version)}</span>
+                  {deleted !== null ? (
+                    <DeletedBody className="text-xs" deleted={deleted} />
+                  ) : (
+                    <a
+                      className={`inline-flex min-h-11 items-center font-medium ${linkText}`}
+                      download=""
+                      href={artifactVersionUrl(artifact.id, version.number, { download: true })}
+                    >
+                      Download version {version.number}
+                    </a>
+                  )}
+                  <span className={`w-full break-all text-xs ${textMutedOnSurface}`}>
+                    <Timestamp at={version.created_at} />
+                    {version.size === undefined ? null : ` · ${formatArtifactBytes(version.size)}`}
+                    {artifact.kind === "doc" || deleted !== null
+                      ? null
+                      : ` · SHA-256 ${version.sha256 ?? "unavailable"}`}
+                  </span>
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

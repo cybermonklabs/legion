@@ -31,6 +31,7 @@ export function ConfirmDialog({
   busyLabel,
   changes,
   confirmLabel,
+  details,
   onCancel,
   onConfirm,
   problem,
@@ -46,6 +47,9 @@ export function ConfirmDialog({
   /** Each change the action makes before the one the reader asked for, one line each. */
   changes?: readonly string[];
   confirmLabel: string;
+  /** Additional content between the body and any refusal alert, such as the list of items
+   *  linking to a file being deleted. */
+  details?: ReactNode;
   onCancel: () => void;
   /** Runs on the reader's yes, given the confirm button they pressed: a caller can arm a hand-off
    *  with it before the action runs (`IssuesTable`). */
@@ -83,6 +87,7 @@ export function ConfirmDialog({
               ))}
             </ul>
           )}
+          {details ?? null}
           {problem === undefined ? null : (
             <p className={`text-sm ${dangerText}`} role="alert">
               {problem}

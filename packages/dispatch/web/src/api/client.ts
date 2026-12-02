@@ -1869,13 +1869,32 @@ export class DispatchApiClient {
     return this.patch("/api/v1/artifacts/{id}", { id }, input, bounds);
   }
 
-  /** Deletes a document of an issue or of a project, on an open or a closed issue. Dispatch keeps
-   *  its rows and marks it deleted, and refuses the primary document and a role document
-   *  (`409 ARTIFACT_NOT_DELETABLE`); a second delete of a deleted document answers as the first. */
+  /** Deletes a document, a file or an image of an issue or of a project, on an open or a closed
+   *  issue. For a document, Dispatch keeps its rows and marks it deleted, and refuses the primary
+   *  document and a role document (`409 ARTIFACT_NOT_DELETABLE`); for a file or an image, Dispatch
+   *  clears every version's bytes and hash and cannot undo it; a conversation's file is refused
+   *  (`400 ARTIFACT_AGENT_OWNED`). A second delete of a deleted artifact answers as the first. */
   async deleteArtifact(id: string, bounds: WriteBounds): Promise<void> {
     await this.remove("/api/v1/artifacts/{id}", { id }, bounds);
   }
 
+  /** Deletes one earlier version of a file or an image. Refuses the latest live version
+   *  (`409 ARTIFACT_VERSION_LATEST`), a document's version (`409 ARTIFACT_VERSION_DOCUMENT`) and a
+   *  conversation's file (`400 ARTIFACT_AGENT_OWNED`). A second delete of a deleted version answers
+   *  204 and changes nothing. */
+  async deleteArtifactVersion(id: string, number: number, bounds: WriteBounds): Promise<void> {
+    await this.remove(
+      "/api/v1/artifacts/{id}/versions/{number}",
+      { id, number: String(number) },
+      bounds
+    );
+  }
+
+  /** `GET /api/v1/artifacts/{id}/references`: the edges out of the artifact, the items linking to
+   *  it, and for an image the check results whose screenshots name it. */
+  getArtifactReferences(id: string) {
+    return this.read("/api/v1/artifacts/{id}/references", { id });
+  }
   /** Restores a deleted document with every version, comment, ask, review and link it kept, and
    *  answers it live; a restore of a live document changes nothing and answers it too. */
   restoreArtifact(id: string, bounds: WriteBounds) {

@@ -1809,3 +1809,48 @@ test("a reference to a block a standing post never held reads as the words writt
     drawn.restore();
   }
 });
+
+test("a hover card for a gone deleted file or pinned deleted version shows who deleted it", async () => {
+  const getIssue = mockIssues();
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  });
+  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockResolvedValue({
+    targets: [
+      {
+        deleted_at: "2026-12-01T10:00:00Z",
+        deleted_by: { id: "alice", kind: "user" },
+        gone: true,
+        kind: "artifact",
+        name: "bundle.tar.gz",
+        ref: "dispatch://CORE-1/artifact/bundle-tar-gz",
+      },
+    ],
+  });
+  const view = render(
+    <Harness>
+      <Link
+        to="/issues/CORE-1/artifacts/bundle-tar-gz"
+        {...referenceTriggerProps({ key: "CORE-1", kind: "artifact", slug: "bundle-tar-gz" })}
+      >
+        Deleted by alice
+      </Link>
+    </Harness>
+  );
+  try {
+    act(() => {
+      screen.getByRole("link", { name: "Deleted by alice" }).focus();
+    });
+    const card = screen.getByRole("tooltip");
+    await waitFor(() => expect(card).toHaveTextContent("Deleted by alice"));
+  } finally {
+    view.unmount();
+    getReferenceTargets.mockRestore();
+    getIssueSummary.mockRestore();
+    getIssue.mockRestore();
+  }
+});
