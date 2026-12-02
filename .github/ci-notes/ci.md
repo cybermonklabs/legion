@@ -1697,9 +1697,10 @@ On main, this limited run reports `ci-ok (dispatch)` and does not change other `
 
 The standalone `formal-models-deep.yaml` runs every model on main at 07:23 UTC and accepts
 the same selection as `models` on a manual dispatch. Each deep router dispatch has its own
-workflow-level group. At deep depth each leg has a concurrency group keyed by ref and model
-with `cancel-in-progress: false`. A newer run can replace a pending run of the same ref and
-model, but never a running one. A dispatch off main does not share a leg group with the schedule.
+workflow-level group. At deep depth each leg has a concurrency group keyed by ref and the
+matrix entry's `id` (the model, or `<model>/<leg>` for a leg of a depth's `legs`), with
+`cancel-in-progress: false`. A newer run can replace a pending run of the same ref and entry,
+but never a running one. A dispatch off main does not share a leg group with the schedule.
 
 ## The commit a change is measured against
 
@@ -4097,8 +4098,8 @@ IDs, or selects every model. A change to a Go comparison's package or import sel
 model too. When `go list` cannot resolve a comparison's packages, select includes that model
 and prints why. An empty matrix skips the legs. The select job reports ci-ok only for the router.
 
-Each model has an independent leg.
-A model whose depth has `legs` has one job for each of them, which runs with `--leg <name>`.
+Each entry of the selected matrix runs in a leg of its own.
+A model has one entry, or, where its depth has `legs`, one entry for each leg, which runs with `--leg <name>`.
 The `ci` legs use the bounds and seeds in the manifest and time out after 25 minutes with setup included.
 Deep legs time out after 350 minutes;
 the simulator draws and reports a fresh seed and deep input families use `GITHUB_RUN_NUMBER`
