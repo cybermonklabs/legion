@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // heldParent is LEGION-208 held for its children on one line: the rig its record stands in and the
@@ -96,54 +96,56 @@ func (h heldParent) rolledBack(t *testing.T, read func(ctx context.Context, tx p
 	return got
 }
 
-// outboxReader is what queuedSince reads the outbox through: the pool, or a transaction.
+// outboxReader is what reads the outbox (queuedSince, lastOutboxID): the pool, or a transaction,
+// which reads the rows it queued itself.
 type outboxReader interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// queuedSince is every row of kind queued on LEGION-208 after mark, decoded as the outbox decodes it.
-func queuedSince(ctx context.Context, q outboxReader, kind record.OutboxKind, mark int64) ([]record.OutboxPayload, error) {
-	rows, err := q.Query(ctx, `select id, payload from outbox where issue = 'LEGION-208' and kind = $1 and id > $2 order by id`, string(kind), mark)
+// queuedSince is each outbox row q reads queued after mark, of any issue, oldest first, decoded as
+// the outbox decodes it.
+func queuedSince(ctx context.Context, q outboxReader, mark int64) ([]heldRow, error) {
+	rows, err := q.Query(ctx, `select id, kind, issue, payload from outbox where id > $1 order by id`, mark)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var queued []record.OutboxPayload
+	var queued []heldRow
 	for rows.Next() {
-		var id int64
-		var payload []byte
-		if err := rows.Scan(&id, &payload); err != nil {
+		var row record.OutboxRow
+		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
 			return nil, err
 		}
-		decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: id, Kind: kind, Issue: "LEGION-208", Payload: payload})
+		payload, err := record.DecodeOutboxPayload(row)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
-		queued = append(queued, decoded)
+		queued = append(queued, heldRow{issue: row.Issue, payload: payload})
 	}
 	return queued, rows.Err()
 }
 
-// lastOutboxIDIn is the id of the newest outbox row tx reads, 0 for none.
-func lastOutboxIDIn(ctx context.Context, tx pgx.Tx) (int64, error) {
-	var id int64
-	err := tx.QueryRow(ctx, "select coalesce(max(id), 0) from outbox").Scan(&id)
-	return id, err
+// queuedOn is the payload of each of queued that is queued on LEGION-208 and is a P, oldest first.
+func queuedOn[P record.OutboxPayload](queued []heldRow) []P {
+	var on []P
+	for _, row := range queued {
+		if payload, ok := row.payload.(P); ok && row.issue == "LEGION-208" {
+			on = append(on, payload)
+		}
+	}
+	return on
 }
 
 // roleMessagesSince is each role message queued on LEGION-208 after mark, as "role: body".
 func roleMessagesSince(t *testing.T, pool *pgxpool.Pool, mark int64) []string {
 	t.Helper()
-	queued, err := queuedSince(t.Context(), pool, record.OutboxKindRoleMessage, mark)
+	queued, err := queuedSince(t.Context(), pool, mark)
 	if err != nil {
-		t.Fatalf("read the role messages queued since row %d: %v", mark, err)
+		t.Fatalf("read the outbox rows queued since row %d: %v", mark, err)
 	}
 	told := []string{}
-	for _, payload := range queued {
-		message, ok := payload.(record.RoleMessage)
-		if !ok {
-			t.Fatalf("a role message row decodes as %T", payload)
-		}
+	for _, message := range queuedOn[record.RoleMessage](queued) {
 		told = append(told, message.Role+": "+message.Body)
 	}
 	return told
@@ -152,16 +154,12 @@ func roleMessagesSince(t *testing.T, pool *pgxpool.Pool, mark int64) []string {
 // mergeForwardRowsSince is each merge-forward message queued on LEGION-208 after mark in tx, as
 // "role step".
 func mergeForwardRowsSince(ctx context.Context, tx pgx.Tx, mark int64) ([]string, error) {
-	queued, err := queuedSince(ctx, tx, record.OutboxKindMergeForward, mark)
+	queued, err := queuedSince(ctx, tx, mark)
 	if err != nil {
 		return nil, err
 	}
 	rows := []string{}
-	for _, payload := range queued {
-		message, ok := payload.(record.MergeForwardMessage)
-		if !ok {
-			return nil, fmt.Errorf("a merge-forward row decodes as %T", payload)
-		}
+	for _, message := range queuedOn[record.MergeForwardMessage](queued) {
 		rows = append(rows, fmt.Sprintf("%s %s", message.Role, message.Step))
 	}
 	return rows, nil
@@ -169,16 +167,12 @@ func mergeForwardRowsSince(ctx context.Context, tx pgx.Tx, mark int64) ([]string
 
 // noticesSince is each notice queued on LEGION-208 after mark in tx, as "kind role phase: reason".
 func noticesSince(ctx context.Context, tx pgx.Tx, mark int64) ([]string, error) {
-	queued, err := queuedSince(ctx, tx, record.OutboxKindNotice, mark)
+	queued, err := queuedSince(ctx, tx, mark)
 	if err != nil {
 		return nil, err
 	}
 	notices := []string{}
-	for _, payload := range queued {
-		notice, ok := payload.(record.Notice)
-		if !ok {
-			return nil, fmt.Errorf("a notice row decodes as %T", payload)
-		}
+	for _, notice := range queuedOn[record.Notice](queued) {
 		notices = append(notices, fmt.Sprintf("%s %s %s: %s", notice.Kind, notice.Role, notice.Phase, notice.Reason))
 	}
 	return notices, nil
@@ -220,7 +214,7 @@ func heldChildOn(t *testing.T, oldLine bool) *retroRig {
 
 // onOldLine says whether h's parent walks the line of a run whose run_retros row holds
 // retro_beside_merge false, whose retro is a phase of its line (Walk.Line), so a row can hold a
-// parent of its own on the same line (heldChildOn).
+// parent of its own on the same line (heldParentOn, heldChildOn).
 func (h heldParent) onOldLine() bool {
 	return slices.Contains(h.line, phase.Retro)
 }
@@ -238,17 +232,14 @@ func (r *retroRig) applying(fact intake.Fact) rigWrite {
 // (Engine.SettleFact), leave of key in r's store, in one transaction that is then rolled back, so
 // nothing they write stays for the next row: the refusal code of each; where key then stands
 // (record.StandsAt), in which phase, held for which reason, at which generation and status, and
-// the status Dispatch shows it in; and each outbox row they queued, of any issue (comparedRow). The
+// the status Dispatch shows it in; and each outbox row they queued, of any issue (comparedRows). The
 // rows' texts are no part of it: the text that names what a held parent waits before names the
 // phase its hold is from (intake.HeldParentWaitsBefore), which is the one difference of the lines.
 func (r *retroRig) written(t *testing.T, key string, writes ...rigWrite) string {
 	t.Helper()
 	var got string
 	err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		mark, err := lastOutboxIDIn(ctx, tx)
-		if err != nil {
-			return err
-		}
+		mark := lastOutboxID(t, tx)
 		refused := []string{}
 		for _, write := range writes {
 			fact := r.engine.OpenFact(ctx)
@@ -269,12 +260,12 @@ func (r *retroRig) written(t *testing.T, key string, writes ...rigWrite) string 
 		if after.Hold != nil {
 			hold = fmt.Sprintf("%q", after.Hold.Reason)
 		}
-		queued, err := queuedRowsSince(ctx, tx, mark)
+		queued, err := queuedSince(ctx, tx, mark)
 		if err != nil {
 			return err
 		}
 		got = fmt.Sprintf("refused %q; %s, stands at %s, hold %s, generation %d, status %s, Dispatch shows %q; queued %v", refused,
-			after.Phase, record.StandsAt(*after), hold, after.Generation, after.Status, after.DispatchStatus, queued)
+			after.Phase, record.StandsAt(*after), hold, after.Generation, after.Status, after.DispatchStatus, comparedRows(queued))
 		return errReaderRolledBack
 	})
 	if !errors.Is(err, errReaderRolledBack) {
@@ -283,39 +274,23 @@ func (r *retroRig) written(t *testing.T, key string, writes ...rigWrite) string 
 	return got
 }
 
-// queuedRowsSince is each outbox row queued after mark in tx, of any issue, oldest first, as
-// comparedRow names it.
-func queuedRowsSince(ctx context.Context, tx pgx.Tx, mark int64) ([]string, error) {
-	rows, err := tx.Query(ctx, `select id, issue, kind, payload from outbox where id > $1 order by id`, mark)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	queued := []string{}
-	for rows.Next() {
-		var row record.OutboxRow
-		var kind string
-		if err := rows.Scan(&row.ID, &row.Issue, &kind, &row.Payload); err != nil {
-			return nil, err
-		}
-		row.Kind = record.OutboxKind(kind)
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			return nil, err
-		}
-		queued = append(queued, comparedRow(row.Issue, payload))
-	}
-	return queued, rows.Err()
-}
-
-// comparedRow is one outbox row of issue as the rows of two writes are compared (retroRig.written):
+// comparedRows is each of queued as the rows of two writes are compared (retroRig.written):
 // its issue and kind, then, for a notice, its kind, role and phase; for a supervise row, its op,
 // role, phase and the run of the retro it starts; for a Dispatch status, the status it writes; for
 // a step record, its place and role and whether it ends the step, with how; for a role message, its
 // role; and for a merge-forward message, its role and step.
-func comparedRow(issue string, payload record.OutboxPayload) string {
-	row := fmt.Sprintf("%s %s", issue, payload.OutboxKind())
-	switch p := payload.(type) {
+func comparedRows(queued []heldRow) []string {
+	compared := make([]string, 0, len(queued))
+	for _, row := range queued {
+		compared = append(compared, comparedRow(row))
+	}
+	return compared
+}
+
+// comparedRow is one row of comparedRows.
+func comparedRow(queued heldRow) string {
+	row := fmt.Sprintf("%s %s", queued.issue, queued.payload.OutboxKind())
+	switch p := queued.payload.(type) {
 	case record.Notice:
 		return fmt.Sprintf("%s %s %s %s", row, p.Kind, p.Role, p.Phase)
 	case record.SuperviseRequest:
@@ -359,44 +334,101 @@ func withAsk(pr record.PullRequest, ask record.MergeForward) record.PullRequest 
 	return pr
 }
 
+// askNamed names ask, nil for none, as a row's answer names the ask it was given.
+func askNamed(ask *record.MergeForward) string {
+	if ask == nil {
+		return "no ask"
+	}
+	return fmt.Sprintf("%s ask of %s", ask.Role, ask.Phase)
+}
+
+// mergeForwardLeft is what run leaves of LEGION-208's merge forward, run where #42's head
+// conflicts with its base main (ConflictingHead) and its record holds ask, nil for none, in a
+// fact's transaction that is then rolled back (rolledBack): each outbox row run queued, of any
+// issue (comparedRows), and the ask the record then holds.
+func (h heldParent) mergeForwardLeft(t *testing.T, ask *record.MergeForward, run func(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error) string {
+	t.Helper()
+	return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
+		pr, err := h.r.engine.store.PullRequest(ctx, tx, issue.Key)
+		if err != nil || pr == nil {
+			return nil, fmt.Errorf("read #42: %+v, %w", pr, err)
+		}
+		pr.Base, pr.ConflictingHead, pr.MergeForward = "main", pr.HeadSHA, nil
+		if ask != nil {
+			// A copy, so nothing the engine does to the record's ask reaches the ask the row gives the other line.
+			asked := *ask
+			pr.MergeForward = &asked
+		}
+		if err := h.r.engine.store.PutPullRequest(ctx, tx, *pr); err != nil {
+			return nil, err
+		}
+		mark := lastOutboxID(t, tx)
+		if err := run(ctx, tx, issue, pr); err != nil {
+			return nil, err
+		}
+		queued, err := queuedSince(ctx, tx, mark)
+		if err != nil {
+			return nil, err
+		}
+		after, err := h.r.engine.store.PullRequest(ctx, tx, issue.Key)
+		if err != nil || after == nil {
+			return nil, fmt.Errorf("read #42 after the merge forward: %+v, %w", after, err)
+		}
+		left := "the record holds no ask"
+		if mf := after.MergeForward; mf != nil {
+			left = fmt.Sprintf("the %s's ask of %s at %s, landed %q, withdrawn %t, sent at launch %d", mf.Asked(), mf.Phase, mf.Head, mf.Landed,
+				mf.Withdrawn, mf.SentLaunch)
+		}
+		return fmt.Sprintf("%s: queued %v; %s", askNamed(ask), comparedRows(queued), left), nil
+	}).(string)
+}
+
 // heldParentReader is one reader that decides from the phase where an issue stands, or from the
-// phase a hold is from: where it is, and its answer for a held parent (answer).
+// phase a hold is from, or one write that can move a held parent: the site its row calls, and its
+// answer for a held parent (answer).
 type heldParentReader struct {
 	reader string
 	answer func(t *testing.T, h heldParent) any
 }
 
-// heldParentReaders is every reader of the inventory of dispatch://INFRA-6539's round 4 that
-// decides from where a held parent stands, each answering for one parent, and every write of its
-// round 5 that can move such a parent, each answering what it leaves of it (retroRig.written); the
-// readers that write rows of their own that a later reader would read come last.
+// heldParentReaders is a row for each reader that decides from where a held parent stands, each
+// answering for one parent, and for each write that can move such a parent, each answering what it
+// leaves of it (retroRig.written); each row calls the site its label names. No row leaves anything
+// in the parent's rig for a later row or the release to read: a row reads the record, writes in a
+// transaction that is then rolled back (rolledBack, written), or commits its facts in a rig of its
+// own (heldParentOn, heldChildOn).
 func heldParentReaders() []heldParentReader {
 	const key = "LEGION-208"
 	roles := []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
 	steps := []record.MergeForwardStep{record.MergeForwardAsk, record.MergeForwardHold, record.MergeForwardLanded, record.MergeForwardReview, record.MergeForwardWithdrawn}
+	// noneAndEachAsk is no ask on #42's record, then each kind of ask (heldParentAsks).
+	noneAndEachAsk := []*record.MergeForward{nil}
+	for _, ask := range heldParentAsks {
+		noneAndEachAsk = append(noneAndEachAsk, &ask)
+	}
 	return []heldParentReader{
 		{"record/project.go StandsAt", func(t *testing.T, h heldParent) any {
 			return record.StandsAt(h.issue(t))
 		}},
-		{"phase.RoleFor of record.StandsAt: tellConfirmedConflict, tellChecks, leftItsPhase, claimFailed, restartPhase, Stranded, admit's stalled report, api's restartWorkedPhase", func(t *testing.T, h heldParent) any {
-			return RoleFor(record.StandsAt(h.issue(t)))
-		}},
-		{"record/project.go StandsIn of merging: ConflictNeedsMerge, mergeForwardOnEntry, leftMergeForwardAt, tellChecks, awaitsMerge", func(t *testing.T, h heldParent) any {
+		{"record/project.go StandsIn of merging", func(t *testing.T, h heldParent) any {
 			return record.StandsIn(h.issue(t), phase.Merging)
 		}},
 		{"workflow/linger.go awaitsMerge and waitsToCloseOnMerge", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
 			return [2]bool{awaitsMerge(issue), waitsToCloseOnMerge(issue)}
 		}},
-		{"record/run_retro.go RetroTaskHolds: the daemon outbox's retroHolds, the daemon's retroAfterCloseHolds, retroTaskWaits", func(t *testing.T, h heldParent) any {
-			return record.RetroTaskHolds(h.issue(t), 1)
+		{"record/run_retro.go RetroTaskHolds, and workflow retroTaskWaits of an open retro of the run", func(t *testing.T, h heldParent) any {
+			issue := h.issue(t)
+			opened := h.r.engine.now()
+			return [2]bool{record.RetroTaskHolds(issue, issue.Generation), retroTaskWaits(issue, record.RunRetro{Issue: key, Generation: issue.Generation, OpenedAt: &opened})}
 		}},
 		{"record/project.go Accepted", func(t *testing.T, h heldParent) any {
 			return record.Accepted(h.issue(t))
 		}},
-		{"record/project.go KeepsSlot, NeedsSlot and InSlotlessPhase, and children_first.go OpenChildHolds of StandsAt", func(t *testing.T, h heldParent) any {
+		{"record/project.go KeepsSlot, NeedsSlot and InSlotlessPhase, and children_first.go StartedParents", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
-			return [4]bool{record.KeepsSlot(issue), record.NeedsSlot(issue, issue, true), record.InSlotlessPhase(issue), record.OpenChildHolds(record.StandsAt(issue))}
+			return fmt.Sprintf("keeps %t, needs %t, slotless %t, started parents %v", record.KeepsSlot(issue), record.NeedsSlot(issue, issue, true),
+				record.InSlotlessPhase(issue), record.StartedParents([]record.Issue{issue}, nil))
 		}},
 		{"classify ConflictNeedsMerge, MergeComesNext, MergeForwardStands and ConflictDefersForRound on the issue's own line", func(t *testing.T, h heldParent) any {
 			issue, pr := h.issue(t), h.pr(t)
@@ -405,32 +437,65 @@ func heldParentReaders() []heldParentReader {
 			return fmt.Sprintf("needs %q, comes next %t, stands %t, defers %t", classify.ConflictNeedsMerge(issue, h.line, &pr, nil, rules, nil),
 				classify.MergeComesNext(issue, h.line), classify.MergeForwardStands(issue, h.line), classify.ConflictDefersForRound(issue))
 		}},
-		{"record MergeForwardAsker, and MergeForwardWorker of each step, at StandsAt", func(t *testing.T, h heldParent) any {
-			at := record.StandsAt(h.issue(t))
-			workers := []string{string(record.MergeForwardAsker(at))}
-			for _, step := range steps {
-				worker, reaches := record.MergeForwardWorker(step, at)
-				workers = append(workers, fmt.Sprintf("%s %s %t", step, worker, reaches))
-			}
-			return workers
-		}},
-		{"record OwedMergeForward, MergeForwardOwedAt and MergeForwardHolds at StandsAt, and workflow's heldWorker, for each kind of ask", func(t *testing.T, h heldParent) any {
-			issue, pr := h.issue(t), h.pr(t)
-			at := record.StandsAt(issue)
-			var answers []string
-			for _, ask := range heldParentAsks {
-				asked := withAsk(pr, ask)
-				_, owed := record.OwedMergeForward(asked, at)
-				worker, held := heldWorker(issue, asked)
-				answer := fmt.Sprintf("%s ask of %s: owed %t, owed at %t, held worker %q %t, holds", ask.Role, ask.Phase, owed, record.MergeForwardOwedAt(ask, at), worker, held)
-				for _, role := range roles {
-					answer += fmt.Sprintf(" %s %t", role, record.MergeForwardHolds(&asked, at, role))
+		{"classify MergeStateReadOnce, and basePush's batch of reads of a push onto the held parent's base (Config.ReadBaseMergeStates), in a rig of its own (heldParentOn)", func(t *testing.T, h heldParent) any {
+			p := heldParentOn(t, h.onOldLine())
+			seedRecord(t, p.r.pool, func(tx pgx.Tx) error {
+				pr, err := p.r.engine.store.PullRequest(t.Context(), tx, key)
+				if err != nil || pr == nil {
+					return fmt.Errorf("read #42: %+v, %w", pr, err)
 				}
-				answers = append(answers, answer)
+				pr.Base = basePushOntoMain.Branch
+				return p.r.engine.store.PutPullRequest(t.Context(), tx, *pr)
+			})
+			var batch []BaseRead
+			p.r.engine.cfg.ReadBaseMergeStates = func(_, _ string, reads []BaseRead) { batch = append(batch, reads...) }
+			if result := p.r.apply("base-push", basePushOntoMain); result.Refusal != nil {
+				t.Fatalf("the push onto %s was refused: %+v", basePushOntoMain.Branch, result.Refusal)
+			}
+			return fmt.Sprintf("read once %t; the push's batch %+v", classify.MergeStateReadOnce(p.issue(t)), batch)
+		}},
+		{"workflow mergeForward: the ask of a conflict of the head, with no ask and with each kind of ask on record", func(t *testing.T, h heldParent) any {
+			var answers []string
+			for _, ask := range noneAndEachAsk {
+				answers = append(answers, h.mergeForwardLeft(t, ask, func(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
+					return h.r.engine.mergeForward(ctx, tx, issue, h.line, pr, record.ConflictMergeNext)
+				}))
 			}
 			return answers
 		}},
-		{"workflow leftMergeForwardAt, the daemon's merge-forward fence (MergeForwardAt), for each role, step and kind of ask", func(t *testing.T, h heldParent) any {
+		{"workflow mergeForwardOnEntry: the merge policy of an entry at a confirmed conflict, with no ask and with each kind of ask on record", func(t *testing.T, h heldParent) any {
+			var answers []string
+			for _, ask := range noneAndEachAsk {
+				answers = append(answers, h.mergeForwardLeft(t, ask, func(ctx context.Context, tx pgx.Tx, issue record.Issue, _ *record.PullRequest) error {
+					w, err := h.r.engine.walk(ctx, tx, issue)
+					if err != nil {
+						return err
+					}
+					return h.r.engine.mergeForwardOnEntry(ctx, tx, issue, w)
+				}))
+			}
+			return answers
+		}},
+		{"workflow mergeForwardLanded: the landing of each kind of ask at a new head", func(t *testing.T, h heldParent) any {
+			var answers []string
+			for _, ask := range noneAndEachAsk[1:] {
+				answers = append(answers, h.mergeForwardLeft(t, ask, func(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
+					pr.HeadSHA = "merged-head"
+					return h.r.engine.mergeForwardLanded(ctx, tx, issue, pr)
+				}))
+			}
+			return answers
+		}},
+		{"workflow heldWorker, for each kind of ask", func(t *testing.T, h heldParent) any {
+			issue, pr := h.issue(t), h.pr(t)
+			var answers []string
+			for _, ask := range heldParentAsks {
+				worker, held := heldWorker(issue, withAsk(pr, ask))
+				answers = append(answers, fmt.Sprintf("%s ask of %s: held worker %q %t", ask.Role, ask.Phase, worker, held))
+			}
+			return answers
+		}},
+		{"workflow leftMergeForwardAt, for each role, step and kind of ask", func(t *testing.T, h heldParent) any {
 			issue, pr := h.issue(t), h.pr(t)
 			var answers []string
 			for _, ask := range heldParentAsks {
@@ -453,42 +518,60 @@ func heldParentReaders() []heldParentReader {
 			}
 			return answers
 		}},
-		{"workflow HeldNotice: admit's startMidPhaseMembers", func(t *testing.T, h heldParent) any {
+		{"workflow HeldNotice", func(t *testing.T, h heldParent) any {
 			return HeldNotice(h.issue(t))
 		}},
-		{"workflow StoppedStepRole (the daemon outbox's start fence), planHold and stopRefusal", func(t *testing.T, h heldParent) any {
+		{"workflow StoppedStepRole, planHold and stopRefusal", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
 			return fmt.Sprintf("stopped step %q, plan holds %t, stop refused %v", StoppedStepRole(issue), planHold(issue, true), stopRefusal(issue, "default"))
 		}},
-		{"workflow OpenPhaseRole of the issue's phase and idlePhaseOpen: workflow's idle, wake, silence and effects, admit's phaseWorker, the daemon's idle, wake, pause, podkeep and phaseRole, store's release_cancel", func(t *testing.T, h heldParent) any {
-			issue := h.issue(t)
-			answers := []string{string(OpenPhaseRole(issue.Phase))}
-			for _, role := range roles {
-				view := pods.IdleView{Issue: key, Phase: issue.Phase, Generation: issue.Generation}
-				answers = append(answers, fmt.Sprintf("%s %t", role, idlePhaseOpen(view, pods.IdleClaim{Role: role, ServingGeneration: issue.Generation})))
-			}
-			return answers
-		}},
-		{"record MergeForwardHolds and MergedInMerging at the issue's phase: api's owedBy", func(t *testing.T, h heldParent) any {
-			issue, pr := h.issue(t), h.pr(t)
-			var answers []string
-			for _, ask := range heldParentAsks {
-				asked := withAsk(pr, ask)
+		{"workflow Stranded: the phase workers whose claims, suspended by an operator, it reports stranded", func(t *testing.T, h heldParent) any {
+			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
+				claims := make([]supervise.Claim, 0, len(roles))
 				for _, role := range roles {
-					answers = append(answers, fmt.Sprintf("%s ask of %s, %s: %t", ask.Role, ask.Phase, role, record.MergeForwardHolds(&asked, issue.Phase, role)))
+					claims = append(claims, supervise.Claim{Token: claim.Token(treeRoleToken(t, key, role)), Project: "legion", Tree: key, Issue: key,
+						Role: role, Generation: issue.Generation, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator,
+						Session: "ses-" + string(role)})
 				}
-			}
-			return append(answers, fmt.Sprintf("merged in merging %t", record.MergedInMerging(&pr, issue.Phase)))
+				stranded, err := Stranded(ctx, tx, h.r.engine.store, "LEGION", nil, claims, nil, h.r.engine.now())
+				if err != nil {
+					return nil, err
+				}
+				reported := []claim.Role{}
+				for _, c := range stranded {
+					reported = append(reported, c.Role)
+				}
+				return reported, nil
+			})
 		}},
-		{"workflow leftItsPhase of each role's completion: pastReportOf", func(t *testing.T, h heldParent) any {
+		{"record/store.go PutIssue's observed_step_role: the role of the step the held parent stands at, as a write of it as it stands records it (WriteIssue)", func(t *testing.T, h heldParent) any {
+			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
+				if err := h.r.engine.WriteIssue(ctx, tx, issue); err != nil {
+					return nil, err
+				}
+				var observed string
+				err := tx.QueryRow(ctx, `select coalesce(observed_step_role, '') from issues where key = $1`, key).Scan(&observed)
+				return observed, err
+			})
+		}},
+		{"workflow leftItsPhase and pastReportOf of each role's completion, the latter of each phase it can report", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
 				var answers []string
 				for _, role := range roles {
-					left, err := h.r.engine.leftItsPhase(ctx, tx, issue, role, claim.Token(treeRoleToken(t, key, role)))
+					token := claim.Token(treeRoleToken(t, key, role))
+					left, err := h.r.engine.leftItsPhase(ctx, tx, issue, role, token)
 					if err != nil {
 						return nil, err
 					}
-					answers = append(answers, fmt.Sprintf("%s %t", role, left))
+					answer := fmt.Sprintf("%s left %t, past report of", role, left)
+					for _, reported := range []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging} {
+						past, err := h.r.engine.pastReportOf(ctx, tx, issue, intake.HandoffComplete{Issue: key, Role: role, Claim: token}, reported)
+						if err != nil {
+							return nil, err
+						}
+						answer += fmt.Sprintf(" %s %d", reported, past)
+					}
+					answers = append(answers, answer)
 				}
 				return answers, nil
 			})
@@ -514,13 +597,11 @@ func heldParentReaders() []heldParentReader {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
 				answers := map[claim.Role][]string{}
 				for _, role := range roles {
-					mark, err := lastOutboxIDIn(ctx, tx)
-					if err != nil {
-						return nil, err
-					}
+					mark := lastOutboxID(t, tx)
 					if _, err := h.r.engine.claimFailed(ctx, tx, intake.ClaimFailed{Issue: key, Role: role, Reason: "the process exited"}); err != nil {
 						return nil, err
 					}
+					var err error
 					if answers[role], err = noticesSince(ctx, tx, mark); err != nil {
 						return nil, err
 					}
@@ -528,7 +609,7 @@ func heldParentReaders() []heldParentReader {
 				return answers, nil
 			})
 		}},
-		{"workflow askAgain (askAgainAtLaunch, askMergerAtEntry), MergeForwardAskEnded, owedAskClause, MergeForwardAt and holdSentWorker of the merger, for each kind of ask", func(t *testing.T, h heldParent) any {
+		{"workflow askAgain, MergeForwardAskEnded, owedAskClause, MergeForwardAt and holdSentWorker of the merger, for each kind of ask", func(t *testing.T, h heldParent) any {
 			var answers []string
 			for _, ask := range heldParentAsks {
 				answers = append(answers, h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
@@ -539,10 +620,7 @@ func heldParentReaders() []heldParentReader {
 					if err := h.r.engine.store.PutPullRequest(ctx, tx, withAsk(*pr, ask)); err != nil {
 						return nil, err
 					}
-					mark, err := lastOutboxIDIn(ctx, tx)
-					if err != nil {
-						return nil, err
-					}
+					mark := lastOutboxID(t, tx)
 					role := ask.Asked()
 					again, err := askAgain(ctx, h.r.engine.store, tx, issue, role, 7, h.r.engine.now())
 					if err != nil {
@@ -576,10 +654,7 @@ func heldParentReaders() []heldParentReader {
 		}},
 		{"workflow taskStopped and stopTask: the owner's stop_task of the held parent, the hold it writes, where the stopped parent then stands, and what it tells", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
-				mark, err := lastOutboxIDIn(ctx, tx)
-				if err != nil {
-					return nil, err
-				}
+				mark := lastOutboxID(t, tx)
 				result, err := h.r.engine.taskStopped(ctx, tx, intake.TaskStopped{Issue: key, Task: "a",
 					By: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), Generation: issue.Generation})
 				if err != nil {
@@ -607,7 +682,7 @@ func heldParentReaders() []heldParentReader {
 			}
 			return answers
 		}},
-		{"workflow restartPhase: the operator's restart of each role, which api's restartWorkedPhase applies, and where it leaves the held parent", func(t *testing.T, h heldParent) any {
+		{"workflow restartPhase: the operator's restart of each role, and where it leaves the held parent", func(t *testing.T, h heldParent) any {
 			var answers []string
 			for _, role := range roles {
 				answers = append(answers, fmt.Sprintf("the %s: %s", role, h.r.written(t, key, h.r.applying(intake.RestartPhase{Issue: key, Role: role}))))
@@ -642,6 +717,24 @@ func heldParentReaders() []heldParentReader {
 					}
 					return intake.Result{}, h.r.engine.transition(ctx, tx, *issue, trigger, "", record.PhaseRow{}, pr, "the head drops the migration")
 				})))
+			}
+			return answers
+		}},
+		{"workflow pullRequestOpened and askAtReopen: a reopen of the held parent's closed pull request at the same head, with each kind of ask on record, and what it asks and holds", func(t *testing.T, h heldParent) any {
+			var answers []string
+			for _, ask := range heldParentAsks {
+				closedWith := func(ctx context.Context, tx pgx.Tx) (intake.Result, error) {
+					pr, err := h.r.engine.store.PullRequest(ctx, tx, key)
+					if err != nil || pr == nil {
+						return intake.Result{}, fmt.Errorf("read #42: %+v, %w", pr, err)
+					}
+					closed := withAsk(*pr, ask)
+					closed.State = record.PullRequestClosed
+					return intake.Result{}, h.r.engine.store.PutPullRequest(ctx, tx, closed)
+				}
+				reopen := intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/" + key, Base: "main", HeadSHA: "head",
+					UpdatedAt: h.r.engine.now().Add(time.Hour), Reopened: true}
+				answers = append(answers, fmt.Sprintf("%s ask of %s: %s", ask.Role, ask.Phase, h.r.written(t, key, closedWith, h.r.applying(reopen))))
 			}
 			return answers
 		}},
@@ -689,33 +782,34 @@ func heldParentReaders() []heldParentReader {
 				h.r.written(t, key, h.r.applying(ownersStop(t, h.issue(t), "a")), merged),
 			}
 		}},
-		{"workflow tellChecks: the roles a settlement of the head's checks tells", func(t *testing.T, h heldParent) any {
-			mark := h.r.mark(t)
-			applyRefusingNothing(t, h.r.pool, h.r.engine, settledAt("head", 1, "unit"))
-			return roleMessagesSince(t, h.r.pool, mark)
+		{"workflow tellChecks: the roles a settlement of the head's checks tells, in a rig of its own (heldParentOn)", func(t *testing.T, h heldParent) any {
+			p := heldParentOn(t, h.onOldLine())
+			mark := lastOutboxID(t, p.r.pool)
+			applyRefusingNothing(t, p.r.pool, p.r.engine, settledAt("head", 1, "unit"))
+			return roleMessagesSince(t, p.r.pool, mark)
 		}},
-		{"workflow tellConfirmedConflict: the recipient of the conflict notice of two conflicting reads, and ConflictNoticeAt, the daemon's conflict-notice fence", func(t *testing.T, h heldParent) any {
-			mark := h.r.mark(t)
+		{"workflow tellConfirmedConflict: the recipient of the conflict notice of two conflicting reads, and ConflictNoticeAt, the daemon's conflict-notice fence, in a rig of its own (heldParentOn)", func(t *testing.T, h heldParent) any {
+			p := heldParentOn(t, h.onOldLine())
+			mark := lastOutboxID(t, p.r.pool)
 			read := intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: "head",
 				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, HeadChecks: record.HeadChecksConcluded}
 			for i, at := range []time.Duration{3 * time.Hour, 3*time.Hour + conflictConfirmWait + time.Second} {
-				h.r.at(at)
-				if result := h.r.apply(fmt.Sprintf("conflicting-read-%d", i+1), read); result.Refusal != nil {
+				p.r.at(at)
+				if result := p.r.apply(fmt.Sprintf("conflicting-read-%d", i+1), read); result.Refusal != nil {
 					t.Fatalf("conflicting read %d was refused: %+v", i+1, result.Refusal)
 				}
 			}
-			answers := roleMessagesSince(t, h.r.pool, mark)
-			queued, err := queuedSince(t.Context(), h.r.pool, record.OutboxKindRoleMessage, mark)
+			answers := roleMessagesSince(t, p.r.pool, mark)
+			queued, err := queuedSince(t.Context(), p.r.pool, mark)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, payload := range queued {
-				message := payload.(record.RoleMessage)
+			for _, message := range queuedOn[record.RoleMessage](queued) {
 				if message.Conflict == nil {
 					continue
 				}
-				answers = append(answers, fmt.Sprintf("the fence delivers it: %t", h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, _ record.Issue) (any, error) {
-					issue, _, err := ConflictNoticeAt(ctx, h.r.engine.store, tx, key, *message.Conflict, claim.Token(message.Role))
+				answers = append(answers, fmt.Sprintf("the fence delivers it: %t", p.rolledBack(t, func(ctx context.Context, tx pgx.Tx, _ record.Issue) (any, error) {
+					issue, _, err := ConflictNoticeAt(ctx, p.r.engine.store, tx, key, *message.Conflict, claim.Token(message.Role))
 					return issue != nil, err
 				})))
 			}
@@ -752,7 +846,7 @@ func TestAParentHeldForItsChildrenIsReadAsOnTheOldLine(t *testing.T) {
 		if got := intake.HeldParentWaitsBefore(record.PlacedAt(oldLine.issue(t))); got != "its retro" {
 			t.Errorf("the parent held from retro waits before %q, want its retro", got)
 		}
-		newMark, oldMark := newLine.r.mark(t), oldLine.r.mark(t)
+		newMark, oldMark := lastOutboxID(t, newLine.r.pool), lastOutboxID(t, oldLine.r.pool)
 		childLeavesDone(t, newLine.r.pool, newLine.r.engine)
 		childLeavesDone(t, oldLine.r.pool, oldLine.r.engine)
 

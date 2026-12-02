@@ -2494,9 +2494,10 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 }
 
 // retryPhase gives issue the phase from back — a held issue leaves its hold — and starts that
-// phase's worker, told why it runs again. It re-decides no CI
-// result: a settlement that reached the issue while it was held moved nothing, as it would
-// have moved nothing had it arrived with the issue in its phase (dispatch://INFRA-714/spec
+// phase's worker, told why it runs again. Each caller passes from as the phase the issue stands at
+// (record.StandsAt), as record.PlacedAt's rule has a put-back of a held phase read it. It
+// re-decides no CI result: a settlement that reached the issue while it was held moved nothing, as
+// it would have moved nothing had it arrived with the issue in its phase (dispatch://INFRA-714/spec
 // R1), so there is no standing red left for the retry to act on, and the restored worker reads
 // the head's checks itself. From
 // reviewing a review round held open may already have both of its halves - the reviewer
@@ -2541,8 +2542,10 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // move's own row chose that target (transition).
 func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, from phase.Phase, reason string, freshSession bool) (phase.Phase, error) {
 	held := issue.Phase == phase.Held
-	// The retry keeps the task's place (moveTask): it puts back Hold.From, the phase that place
-	// derives, so the task never moved.
+	// The retry moves no task (moveTask): from is the phase the task's place derives
+	// (record.PlacedAt) wherever the run has plan rows, since its callers release or refuse a
+	// parent held for its children, the one issue whose two phases differ, before they reach here
+	// (releaseHeldRoot, planHoldRefusal), and WriteIssue refuses a phase the place does not derive.
 	issue.Phase, issue.Hold = from, nil
 	// The daemon's own line for the release (R11), written whether or not a worker is started
 	// below: the hold is gone either way, and the reason is the one the restarted role's task

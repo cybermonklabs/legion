@@ -67,7 +67,7 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 			t.Parallel()
 			r := newRetroRig(t)
 			steps := taskTree(t, r, tc.pr)
-			mark := r.mark(t)
+			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-210", "done")
 
 			start := assertOneRetroStart(t, r.pool, "LEGION-210", 3, mark)

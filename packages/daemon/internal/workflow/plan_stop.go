@@ -101,11 +101,12 @@ func StoppedStepRole(issue record.Issue) claim.Role {
 // awaiting_person, which no hold is from: the issues table refuses such a hold
 // (issues_held_from_check), and a wait's columns outside awaiting_person (issues_awaiting_shape).
 // So its task cannot stop there, and the owner changes it with a later version of its plan, or
-// stops it once the person has answered (TaskAwaitsPerson). Every other place an issue of the
-// workflow stands is one a hold is from, held itself among them, since a held issue's place is
-// the phase its hold is from (record.StandsAt), except awaiting_children: no hold is from it
-// either (issues_held_from_check), and taskStopped refuses a stop there first, before it calls
-// stopTask (waitingRefusal).
+// stops it once the person has answered (TaskAwaitsPerson). The stop's hold is from the phase the
+// issue stands at (record.StandsAt, as stopTask writes it), and every other phase an issue of the
+// workflow stands at is one a hold can be from, a held issue's among them: the phase its hold is
+// from, or its retro for a parent held for its children. The exception is awaiting_children: no
+// hold is from it either (issues_held_from_check), and taskStopped refuses a stop there first,
+// before it calls stopTask (waitingRefusal).
 func stopRefusal(issue record.Issue, task string) *intake.Refusal {
 	if record.StandsAt(issue) == phase.AwaitingPerson {
 		return intake.TaskAwaitsPerson(issue.Key, task)

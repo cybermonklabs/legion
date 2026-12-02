@@ -134,7 +134,7 @@ func TestSignOffStartsTheMergerAndTheRetro(t *testing.T) {
 		}
 	}
 
-	mark := r.mark(t)
+	mark := lastOutboxID(t, r.pool)
 	if result := signsOff(t, r.pool, r.engine, "LEGION-208"); result.Refusal != nil {
 		t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 	}
@@ -154,7 +154,7 @@ func TestTheLastStepWithNoAcceptanceStartsTheMergerAndTheRetro(t *testing.T) {
 	firstStep(t, r.pool, r.engine, "LEGION-208")
 	r.walkTo(t, "LEGION-208", phase.Testing)
 
-	mark := r.mark(t)
+	mark := lastOutboxID(t, r.pool)
 	move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, "", roleRowOf(t, r.pool, r.engine, "LEGION-208", claim.RoleTester))
 
 	assertWalksAt(t, r.pool, r.engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
@@ -179,18 +179,18 @@ func TestRetroBesideTheMerge(t *testing.T) {
 		t.Fatalf("the run_retros row of the child in merging = %+v (found %t), want its retro open", row, found)
 	}
 
-	before := r.mark(t)
+	before := lastOutboxID(t, r.pool)
 	result := r.apply("implementer-moves-back", intake.BackwardMove{Issue: "LEGION-209", Requester: claim.RoleImplementer, To: phase.Implementing,
 		Reason: "the retro found a gap in the tests"})
 	if refusalCode(result) != "BACKWARD_REFUSED" {
 		t.Fatalf("the implementer's move back while its retro runs beside the merge = %+v, want BACKWARD_REFUSED", result.Refusal)
 	}
 	issueStandsIn(t, r.pool, "LEGION-209", phase.Merging)
-	if got := r.mark(t); got != before {
+	if got := lastOutboxID(t, r.pool); got != before {
 		t.Fatalf("the refused move back wrote outbox rows up to %d past %d, want none", got, before)
 	}
 
-	merge := r.mark(t)
+	merge := lastOutboxID(t, r.pool)
 	r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 	if issue := issueRecord(t, r.pool, "LEGION-209"); issue.Phase != phase.Done || issue.Status != record.DoneStatus {
 		t.Fatalf("the child after its merge stands in %s, %s; want done at the merge, its retro still open", issue.Phase, issue.Status)
@@ -203,7 +203,7 @@ func TestRetroBesideTheMerge(t *testing.T) {
 	}
 	assertSpared(t, r.pool, "LEGION-209", merge, claim.RoleImplementer)
 
-	report := r.mark(t)
+	report := lastOutboxID(t, r.pool)
 	if result := r.report(t, "LEGION-209", 3); result.Refusal != nil {
 		t.Fatalf("the retro's report after the close was refused: %+v", result.Refusal)
 	}
@@ -246,7 +246,7 @@ func TestOneRetroForEachRun(t *testing.T) {
 	}
 
 	r.at(time.Hour)
-	back := r.mark(t)
+	back := lastOutboxID(t, r.pool)
 	if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Implementing,
 		Reason: "the merge queue refused the head"}); result.Refusal != nil {
 		t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
@@ -265,7 +265,7 @@ func TestOneRetroForEachRun(t *testing.T) {
 	}
 
 	r.at(5 * time.Hour)
-	again := r.mark(t)
+	again := lastOutboxID(t, r.pool)
 	r.walkTo(t, key, phase.Merging)
 	supervises := supervisesSince(t, r.pool, key, again)
 	if mergers := phaseStartsOf(supervises, phase.Merging); len(mergers) != 1 {
@@ -340,7 +340,7 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 		t.Fatalf("the run_retros row while the merger is held = %+v, want the retro still open", row)
 	}
 
-	report := r.mark(t)
+	report := lastOutboxID(t, r.pool)
 	if result := r.report(t, key, 1); result.Refusal != nil {
 		t.Fatalf("the retro's report while the merger is held was refused: %+v", result.Refusal)
 	}
@@ -353,7 +353,7 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 	}
 	issueStandsIn(t, r.pool, key, phase.Held)
 
-	retry := r.mark(t)
+	retry := lastOutboxID(t, r.pool)
 	if result := r.apply("retry", intake.RetryOrEscalate{Issue: key, Decision: intake.RetryDecision, Reason: "the merger's pod is back"}); result.Refusal != nil {
 		t.Fatalf("the retry of the held merging was refused: %+v", result.Refusal)
 	}
@@ -443,7 +443,7 @@ func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"})
 	issueStandsIn(t, r.pool, key, phase.Accepting)
 
-	mark := r.mark(t)
+	mark := lastOutboxID(t, r.pool)
 	if result := signsOff(t, r.pool, r.engine, key); result.Refusal != nil {
 		t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 	}
@@ -492,7 +492,7 @@ func TestTheRetroBesideTheMergeOutlastsALongRoundAfterTheMergersReturn(t *testin
 		t.Fatalf("the run_retros row past the first give's bound while the issue stands in implementing = %+v, want the retro still open, its task waiting for the next pass of the last step", row)
 	}
 
-	again := r.mark(t)
+	again := lastOutboxID(t, r.pool)
 	r.walkTo(t, key, phase.Merging)
 	if retros := retroStartsOf(supervisesSince(t, r.pool, key, again)); len(retros) != 1 || retros[0].RetroRun != 1 {
 		t.Fatalf("starts of the retro at the next sign-off = %+v, want the implementer's one, of run 1", retros)
@@ -553,7 +553,7 @@ func TestAnOpenRetroWhoseTaskWaitsIsGivenItsTaskAtTheClose(t *testing.T) {
 				t.Fatalf("the run_retros row past the first give's bound = %+v, want the retro open, its task waiting", row)
 			}
 
-			mark := r.mark(t)
+			mark := lastOutboxID(t, r.pool)
 			tc.close(t, r)
 			issueStandsIn(t, r.pool, tc.key, phase.Done)
 			start := assertOneRetroStart(t, r.pool, tc.key, tc.run, mark)
@@ -576,7 +576,7 @@ func TestAnOpenRetroWhoseTaskWaitsIsGivenItsTaskAtTheClose(t *testing.T) {
 		r.root(t, phase.Admitted)
 		r.runTo(t, key, phase.Merging)
 		r.at(time.Hour)
-		mark := r.mark(t)
+		mark := lastOutboxID(t, r.pool)
 		r.person(t, key, "done")
 		issueStandsIn(t, r.pool, key, phase.Done)
 		if starts := retroStartsOf(supervisesSince(t, r.pool, key, mark)); len(starts) != 0 {
@@ -630,7 +630,7 @@ func TestAWaitingRetroOfAnIssueMovedToTheBacklogEndsAtABound(t *testing.T) {
 		t.Fatalf("the run_retros row past the first give's bound = %+v, want the retro open, its task waiting", row)
 	}
 
-	parked := r.mark(t)
+	parked := lastOutboxID(t, r.pool)
 	r.person(t, key, "backlog")
 	if issue := issueRecord(t, r.pool, key); issue.Phase != phase.Done || InWorkflow(*issue) {
 		t.Fatalf("%s after a person's backlog stands in %s, status %s; want it out of the workflow", key, issue.Phase, issue.Status)
@@ -641,7 +641,7 @@ func TestAWaitingRetroOfAnIssueMovedToTheBacklogEndsAtABound(t *testing.T) {
 	}
 
 	r.at(2*RetroAfterCloseBound + 3*time.Hour)
-	ended := r.mark(t)
+	ended := lastOutboxID(t, r.pool)
 	if err := comesDue(); err != nil {
 		t.Fatalf("the bound row come due again after the backlog = %v, want the retro ended", err)
 	}
@@ -707,7 +707,7 @@ func TestAReturnedRetroWaitsThroughTheHoldOfItsParentForItsChildren(t *testing.T
 		t.Fatalf("the run_retros row past the first give's bound while the parent is held for its children = %+v, want the retro open, its task waiting", row)
 	}
 
-	mark := r.mark(t)
+	mark := lastOutboxID(t, r.pool)
 	childLeavesDone(t, r.pool, r.engine)
 	issueStandsIn(t, r.pool, key, phase.Merging)
 	supervises := supervisesSince(t, r.pool, key, mark)
@@ -832,7 +832,7 @@ func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testi
 		t.Fatalf("%s after the second pass stands in %s with hold %+v, want held %+v", key, held.Phase, held.Hold, want)
 	}
 
-	before, mark := len(mergeForwardMessages(t, r.pool)), r.mark(t)
+	before, mark := len(mergeForwardMessages(t, r.pool)), lastOutboxID(t, r.pool)
 	read := intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: "head",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, HeadChecks: record.HeadChecksConcluded}
 	for i, at := range []time.Duration{3 * time.Hour, 3*time.Hour + conflictConfirmWait + time.Second} {
@@ -1076,7 +1076,7 @@ func TestTheEndOfARetroBesideTheMergeIsTheEndOfItsStep(t *testing.T) {
 			r.root(t, phase.Admitted)
 			r.runTo(t, key, phase.Merging)
 
-			mark := r.mark(t)
+			mark := lastOutboxID(t, r.pool)
 			tc.end(t, r)
 			if _, ends, _ := retroStepsSince(t, r.pool, key, mark); len(ends) != 1 || resultOf(ends[0]) != string(tc.result) {
 				t.Fatalf("the retro's step ends at %s = %+v, want one, %s", tc.name, ends, tc.result)
