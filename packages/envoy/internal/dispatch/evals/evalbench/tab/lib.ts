@@ -44,7 +44,13 @@
 // <a,b>`, which run.sh does at the end of such a run) this file prints the interleaved summary
 // (interleaveCli): for each case, the candidate-to-frozen ratio of each pair's timed load, judged
 // and raw, its median and 90th percentile and a 95% interval of the median ratio (interleaveRows).
-import { readFileSync, statSync } from "node:fs";
+// It also holds the recompute drive's I/O pressure and disk-counter readers (ioPressureOf,
+// mountDeviceOf, diskStatsOf, ioLine, readIoPressure, readDiskStats), the Postgres jsonlog lock
+// wait and checkpoint filter (`bun lib.ts pglog --file <path>`, pglogSummary, pglogOutputLines,
+// pglogCli), and the project-timeline recompute read-kind and fallback summary
+// (`bun lib.ts timeline --serverlog <path>`, timelineRecomputeSummary, timelineRecomputeLines,
+// timelineCli).
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { SQL } from "bun";
@@ -3562,4 +3568,354 @@ export function interleaveCli(argv: readonly string[]): number {
   return missed ? MISSED_EXIT : 0;
 }
 
-if (import.meta.main) process.exit(interleaveCli(process.argv.slice(2)));
+// ---------------------------------------------------------------------------------------------
+// Recompute drive I/O pressure, disk counters, Postgres jsonlog and timeline recompute summary
+
+/** One reading of /proc/pressure/io: cumulative stall microseconds (`some` and `full`) and their
+ *  10-second moving averages. */
+export interface IoPressure {
+  someTotalUs: number;
+  fullTotalUs: number;
+  someAvg10: number;
+  fullAvg10: number;
+}
+
+export type IoPressureReading = { ok: true; value: IoPressure } | { ok: false; reason: string };
+
+/** One device's counters from /proc/diskstats (Documentation/admin-guide/iostats.rst): fields 4,
+ *  8, 13 and 14 (reads completed, writes completed, ms doing I/O, weighted ms doing I/O). */
+export interface DiskStats {
+  dev: string;
+  readIos: number;
+  writeIos: number;
+  ioMs: number;
+  weightedIoMs: number;
+}
+
+export type DiskStatsReading = { ok: true; value: DiskStats } | { ok: false; reason: string };
+
+/** Parses one line of /proc/pressure/io (`<kind> avg10=<x> ... total=<n>`). */
+function parsePsiLine(line: string): { avg10: number; total: number } | null {
+  const avgMatch = /\bavg10=([0-9]+(?:\.[0-9]+)?)\b/.exec(line);
+  const totalMatch = /\btotal=([0-9]+)\b/.exec(line);
+  if (avgMatch?.[1] === undefined || totalMatch?.[1] === undefined) return null;
+  const avg10 = Number(avgMatch[1]);
+  const total = Number(totalMatch[1]);
+  if (!Number.isFinite(avg10) || !Number.isFinite(total)) return null;
+  return { avg10, total };
+}
+
+/** Parses Linux's /proc/pressure/io text into some/full totals and avg10. */
+export function ioPressureOf(text: string): IoPressureReading {
+  if (text.trim() === "") return { ok: false, reason: "empty_psi" };
+  let some: { avg10: number; total: number } | null = null;
+  let full: { avg10: number; total: number } | null = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line.startsWith("some ")) some = parsePsiLine(line);
+    else if (line.startsWith("full ")) full = parsePsiLine(line);
+  }
+  if (some === null || full === null) return { ok: false, reason: "malformed_psi" };
+  return {
+    ok: true,
+    value: {
+      someTotalUs: some.total,
+      fullTotalUs: full.total,
+      someAvg10: some.avg10,
+      fullAvg10: full.avg10,
+    },
+  };
+}
+
+/** Trims trailing slashes from an absolute path while keeping `"/"` intact. */
+function trimTrailingSlash(path: string): string {
+  let end = path.length;
+  while (end > 1 && path[end - 1] === "/") end -= 1;
+  return path.slice(0, end);
+}
+
+/** Finds the `<major>:<minor>` device of the mount holding `targetPath` in /proc/self/mountinfo:
+ *  longest mount-point prefix wins, and later lines win ties (stacked mounts). */
+export function mountDeviceOf(
+  mountinfo: string,
+  targetPath: string
+): { ok: true; dev: string } | { ok: false; reason: string } {
+  if (targetPath === "") return { ok: false, reason: "no_pgdata" };
+  const target = trimTrailingSlash(targetPath);
+  let bestLen = -1;
+  let bestDev: string | null = null;
+  for (const raw of mountinfo.split("\n")) {
+    const line = raw.trim();
+    if (line === "") continue;
+    const parts = line.split(/\s+/);
+    const dev = parts[2];
+    const rawMount = parts[4];
+    if (dev === undefined || rawMount === undefined || !/^\d+:\d+$/.test(dev)) continue;
+    const unescaped = rawMount.replace(/\\([0-7]{3})/g, (_, oct: string) =>
+      String.fromCharCode(Number.parseInt(oct, 8))
+    );
+    const mountPoint = trimTrailingSlash(unescaped);
+    const matches =
+      mountPoint === "/"
+        ? target.startsWith("/")
+        : target === mountPoint || target.startsWith(`${mountPoint}/`);
+    if (matches && mountPoint.length >= bestLen) {
+      bestLen = mountPoint.length;
+      bestDev = dev;
+    }
+  }
+  if (bestDev === null) return { ok: false, reason: "no_mount" };
+  return { ok: true, dev: bestDev };
+}
+
+/** Reads the counters of `<major>:<minor>` device `dev` from /proc/diskstats text. */
+export function diskStatsOf(diskstats: string, dev: string): DiskStatsReading {
+  for (const raw of diskstats.split("\n")) {
+    const line = raw.trim();
+    if (line === "") continue;
+    const parts = line.split(/\s+/);
+    if (parts.length < 14) continue;
+    if (`${parts[0]}:${parts[1]}` !== dev) continue;
+    const readIos = Number(parts[3]);
+    const writeIos = Number(parts[7]);
+    const ioMs = Number(parts[12]);
+    const weightedIoMs = Number(parts[13]);
+    if (
+      !Number.isFinite(readIos) ||
+      !Number.isFinite(writeIos) ||
+      !Number.isFinite(ioMs) ||
+      !Number.isFinite(weightedIoMs)
+    ) {
+      return { ok: false, reason: `malformed_diskstats:${dev}` };
+    }
+    return { ok: true, value: { dev, readIos, writeIos, ioMs, weightedIoMs } };
+  }
+  return { ok: false, reason: `not_in_diskstats:${dev}` };
+}
+
+/** Short token for an error thrown by node:fs reads (its errno code where present). */
+function errorCodeOf(err: unknown): string {
+  if (err !== null && typeof err === "object" && "code" in err) {
+    const { code } = err;
+    if (typeof code === "string" && code !== "") return code;
+  }
+  if (err instanceof Error && err.message !== "") return err.message;
+  return "read_error";
+}
+
+/** Reads /proc/pressure/io on this host; never throws. */
+export function readIoPressure(path = "/proc/pressure/io"): IoPressureReading {
+  try {
+    return ioPressureOf(readFileSync(path, "utf8"));
+  } catch (err) {
+    return { ok: false, reason: errorCodeOf(err) };
+  }
+}
+
+/** Reads /proc/diskstats for the block device holding `targetPath` via /proc/self/mountinfo; never
+ *  throws. */
+export function readDiskStats(
+  targetPath: string | undefined,
+  mountinfoPath = "/proc/self/mountinfo",
+  diskstatsPath = "/proc/diskstats"
+): DiskStatsReading {
+  if (targetPath === undefined || targetPath === "") return { ok: false, reason: "no_pgdata" };
+  let resolved: string;
+  try {
+    resolved = realpathSync(targetPath);
+  } catch {
+    resolved = resolve(targetPath);
+  }
+  let mountinfo: string;
+  try {
+    mountinfo = readFileSync(mountinfoPath, "utf8");
+  } catch (err) {
+    return { ok: false, reason: `mountinfo:${errorCodeOf(err)}` };
+  }
+  const mounted = mountDeviceOf(mountinfo, resolved);
+  if (!mounted.ok) return mounted;
+  let diskstats: string;
+  try {
+    diskstats = readFileSync(diskstatsPath, "utf8");
+  } catch (err) {
+    return { ok: false, reason: `diskstats:${errorCodeOf(err)}` };
+  }
+  return diskStatsOf(diskstats, mounted.dev);
+}
+
+/** Formats a reason token on a RESULT line: one bare word, or JSON-quoted if it holds whitespace or
+ *  quotes. */
+function reasonWord(reason: string): string {
+  return reason === "" ? "unknown" : /[\s"\\]/.test(reason) ? JSON.stringify(reason) : reason;
+}
+
+/** Formats the `tab io` RESULT body for a recompute phase boundary (`start` or `end`). */
+export function ioLine(
+  phase: string,
+  rate: string,
+  at: "start" | "end",
+  psi: IoPressureReading,
+  disk: DiskStatsReading
+): string {
+  const psiFields = psi.ok
+    ? `psi_some_total_us=${psi.value.someTotalUs} psi_full_total_us=${psi.value.fullTotalUs} ` +
+      `psi_some_avg10=${psi.value.someAvg10.toFixed(2)} psi_full_avg10=${psi.value.fullAvg10.toFixed(2)}`
+    : `psi=unread psi_reason=${reasonWord(psi.reason)}`;
+  const diskFields = disk.ok
+    ? `dev=${disk.value.dev} read_ios=${disk.value.readIos} write_ios=${disk.value.writeIos} ` +
+      `io_ms=${disk.value.ioMs} weighted_io_ms=${disk.value.weightedIoMs}`
+    : `dev=unread dev_reason=${reasonWord(disk.reason)}`;
+  return `tab io phase=${phase} rate=${rate} at=${at} ${psiFields} ${diskFields}`;
+}
+
+/** Matched Postgres jsonlog lock-wait and checkpoint lines and their counts (pglogSummary). */
+export interface PglogSummary {
+  lines: string[];
+  lockWaits: number;
+  checkpoints: number;
+}
+
+/** Keeps every Postgres jsonlog line whose JSON `message` is a lock wait (`still waiting for`,
+ *  `acquired`) or a checkpoint (`checkpoint starting`, `checkpoint complete`), whole and in log
+ *  order, and counts each kind. */
+export function pglogSummary(rawLines: readonly string[]): PglogSummary {
+  const lines: string[] = [];
+  let lockWaits = 0;
+  let checkpoints = 0;
+  for (const raw of rawLines) {
+    const trimmed = raw.trim();
+    if (trimmed === "") continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    if (!("message" in parsed) || typeof parsed.message !== "string") continue;
+    const { message } = parsed;
+    const isLockWait = message.includes("still waiting for") || message.includes("acquired");
+    const isCheckpoint =
+      message.includes("checkpoint starting") || message.includes("checkpoint complete");
+    if (isLockWait) lockWaits += 1;
+    if (isCheckpoint) checkpoints += 1;
+    if (isLockWait || isCheckpoint) lines.push(trimmed);
+  }
+  return { lines, lockWaits, checkpoints };
+}
+
+/** Lines printed at the end of the recompute drive for Postgres jsonlog: each matched line behind
+ *  `PGLOG `, then `RESULT tab recompute pglog lock_waits=<n> checkpoints=<n>`. */
+export function pglogOutputLines(rawLines: readonly string[]): string[] {
+  const summary = pglogSummary(rawLines);
+  return [
+    ...summary.lines.map((line) => `PGLOG ${line}`),
+    `RESULT tab recompute pglog lock_waits=${summary.lockWaits} checkpoints=${summary.checkpoints}`,
+  ];
+}
+
+/** CLI subcommand `bun lib.ts pglog --file <path>`: filters Postgres jsonlog lock waits and
+ *  checkpoints and prints each behind `PGLOG ` followed by the summary RESULT line. */
+export function pglogCli(argv: readonly string[]): number {
+  const given = flags(argv);
+  const rawLines = readFileSync(need(given, "file"), "utf8").split("\n");
+  for (const line of pglogOutputLines(rawLines)) console.log(line);
+  return 0;
+}
+
+/** Summary of one read kind (`patched` or `full`) of the project-timeline live view's recomputes. */
+export interface TimelineReadStats {
+  read: "patched" | "full";
+  count: number;
+  medianMs: number | null;
+  p90Ms: number | null;
+  maxMs: number | null;
+}
+
+/** Project-timeline recompute counts and read_ms distributions by read kind, plus full-read
+ *  fallback counts. */
+export interface TimelineRecomputeSummary {
+  reads: readonly [TimelineReadStats, TimelineReadStats];
+  fallbacks: ReadonlyMap<string, number>;
+}
+
+const TIMELINE_RECOMPUTE_MARKER = "dispatch: delivery live recompute view=project-timeline ";
+const TIMELINE_READ_MS = /\bread_ms=([0-9]+(?:\.[0-9]+)?)(?=[\s"]|$)/;
+const TIMELINE_READ_KIND = /\bread=(patched|full)(?=[\s"]|$)/;
+const TIMELINE_FALLBACK = /\bfallback=([A-Za-z0-9_-]+)(?=[\s"]|$)/;
+
+/** Counts project-timeline recompute lines (`api/delivery_live_hub_worker.go`, finishRecompute)
+ *  apart by `read=<patched|full>` with `read_ms` median, p90 and max, and counts full reads by
+ *  `fallback=<case>` (a full read naming no fallback counts as `none`). */
+export function timelineRecomputeSummary(lines: readonly string[]): TimelineRecomputeSummary {
+  const patchedMs: number[] = [];
+  const fullMs: number[] = [];
+  const fallbacks = new Map<string, number>();
+  for (const line of lines) {
+    if (!line.includes(TIMELINE_RECOMPUTE_MARKER)) continue;
+    const readMatch = TIMELINE_READ_KIND.exec(line);
+    const readMsMatch = TIMELINE_READ_MS.exec(line);
+    if (readMatch?.[1] === undefined || readMsMatch?.[1] === undefined) continue;
+    const readMs = Number(readMsMatch[1]);
+    if (!Number.isFinite(readMs)) continue;
+    if (readMatch[1] === "patched") {
+      patchedMs.push(readMs);
+    } else {
+      fullMs.push(readMs);
+      const fallback = TIMELINE_FALLBACK.exec(line)?.[1] ?? "none";
+      fallbacks.set(fallback, (fallbacks.get(fallback) ?? 0) + 1);
+    }
+  }
+  const statsOf = (read: "patched" | "full", xs: readonly number[]): TimelineReadStats =>
+    xs.length === 0
+      ? { read, count: 0, medianMs: null, p90Ms: null, maxMs: null }
+      : {
+          read,
+          count: xs.length,
+          medianMs: quantileOf(xs, 0.5),
+          p90Ms: quantileOf(xs, 0.9),
+          maxMs: Math.max(...xs),
+        };
+  return {
+    reads: [statsOf("patched", patchedMs), statsOf("full", fullMs)],
+    fallbacks,
+  };
+}
+
+/** Formats the `RESULT tab recompute timeline` lines for `patched`, `full`, and each fallback case
+ *  (sorted by case name). */
+export function timelineRecomputeLines(lines: readonly string[]): string[] {
+  const summary = timelineRecomputeSummary(lines);
+  const out: string[] = [];
+  for (const stat of summary.reads) {
+    out.push(
+      `RESULT tab recompute timeline read=${stat.read} count=${stat.count} ` +
+        `read_ms_median=${ms(stat.medianMs)} read_ms_p90=${ms(stat.p90Ms)} read_ms_max=${ms(stat.maxMs)}`
+    );
+  }
+  for (const [fallback, count] of [...summary.fallbacks.entries()].sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0
+  )) {
+    out.push(`RESULT tab recompute timeline fallback=${fallback} count=${count}`);
+  }
+  return out;
+}
+
+/** CLI subcommand `bun lib.ts timeline --serverlog <path>`: prints the project-timeline recompute
+ *  read-kind and fallback summary RESULT lines. */
+export function timelineCli(argv: readonly string[]): number {
+  const given = flags(argv);
+  const lines = readFileSync(need(given, "serverlog"), "utf8").split("\n");
+  for (const line of timelineRecomputeLines(lines)) console.log(line);
+  return 0;
+}
+
+/** Entry point when lib.ts runs as a script: `timeline`, `pglog`, or the interleaved summary. */
+export function libCli(argv: readonly string[]): number {
+  const [sub, ...rest] = argv;
+  if (sub === "timeline") return timelineCli(rest);
+  if (sub === "pglog") return pglogCli(rest);
+  return interleaveCli(argv);
+}
+
+if (import.meta.main) process.exit(libCli(process.argv.slice(2)));

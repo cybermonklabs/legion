@@ -85,15 +85,28 @@
 # writes, which the paint's split and the drive's trace state. A split run's paint.ts also
 # records V8's CPU profile of each case's timed
 # load and places its first paint's script time in the app's sources through the source maps
-# job.sh builds the split run's web app with (EVALBENCH_WEB_MAPS; tab/paint.ts's header). Once the
-# recompute drive's server stops, every run prints every line its log holds from that server's
-# start to its stop of the live hub's change reads (`delivery live hub read changes`) and
-# recomputes (`delivery live hub timed a recompute`) and of the refresher's pages (`the eval
-# day-row refresher read a page`), slow passes (`refresher's pass took`) and settings rewrites
-# (`rewrote what a delivery settings change moved`), whole and in log order, each behind
-# `SERVERLOG `, then `RESULT tab recompute serverlog lines=<n>`, how many: a plain run's server
-# logs at info, so its lines are the slow recomputes, pages and passes and the rewrites, and a
-# split run's are every one.
+# job.sh builds the split run's web app with (EVALBENCH_WEB_MAPS; tab/paint.ts's header). At the
+# start and end of each recompute phase (A to D), tab/recompute.ts prints a `RESULT tab io` line
+# with /proc/pressure/io and /proc/diskstats counters for the mount holding EVALBENCH_PGDATA
+# (defaulting to EVALBENCH_WORK), or `psi=unread` / `dev=unread` with the reason, to surface I/O
+# pressure or disk stalls beside Postgres's logs
+# (dispatch://INFRA-2918/comment/aa28aa14-6766-4405-8395-b1a90cc0d086, point 5). Once the recompute
+# drive's server stops, every run prints every line its log holds from that server's start to its
+# stop of the live hub's change reads (`delivery live hub read changes`), recompute timings
+# (`delivery live hub timed a recompute`), project-timeline recomputes (`delivery live recompute
+# view=project-timeline`, logged at every level), and of the refresher's pages (`the eval day-row
+# refresher read a page`), slow passes (`refresher's pass took`) and settings rewrites (`rewrote
+# what a delivery settings change moved`), whole and in log order, each behind `SERVERLOG `, then
+# `RESULT tab recompute serverlog lines=<n>`, how many: a plain run's server logs at info, so its
+# lines are the slow recomputes, pages and passes, the rewrites, and every project-timeline
+# recompute, and a split run's are every one. After that it prints the project-timeline reads
+# counted apart by `read=<patched|full>` (`RESULT tab recompute timeline read=… count=…
+# read_ms_median=… read_ms_p90=… read_ms_max=…`) and each full-read fallback case
+# (`RESULT tab recompute timeline fallback=<case> count=<n>`, a full read naming none counted as
+# `fallback=none`), then every line of Postgres's jsonlog (EVALBENCH_PG_LOG) written during the
+# recompute drive whose message is a lock wait (`still waiting for`, `acquired`) or a checkpoint
+# (`checkpoint starting`, `checkpoint complete`), whole behind `PGLOG `, followed by
+# `RESULT tab recompute pglog lock_waits=<n> checkpoints=<n>`.
 #
 # The tab's browser times are judged by INFRA-979's ruling on the first screen and the machine
 # (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0, as its rulings of 2026-11-29
@@ -171,7 +184,11 @@
 #   EVALBENCH_MEASURE     the built measure command (required by every command but migrate); in tab,
 #                         tab/paint.ts's --measure, whose `deflate` counts the first payload's bytes
 #                         on the wire
-#   EVALBENCH_PG_LOG      Postgres's jsonlog file, with log_destination jsonlog (required by measure)
+#   EVALBENCH_PG_LOG      Postgres's jsonlog file, with log_destination jsonlog (required by measure;
+#                         in tab, read for lock waits and checkpoints during the recompute drive)
+#   EVALBENCH_PGDATA      tab: Postgres's data directory, passed as tab/recompute.ts's --pgdata so
+#                         /proc/self/mountinfo resolves its block device in /proc/diskstats
+#                         (job.sh exports it; defaults to EVALBENCH_WORK)
 #   EVALBENCH_PORT        the port the server serves on (58111)
 #   EVALBENCH_GITHUB_PORT the port the GitHub stand-in serves on in mode k14 (58112)
 #   EVALBENCH_SOURCE      the checkout the server was built from, whose read path k13 greps
@@ -599,13 +616,17 @@ if [ "$command" = tab ]; then
   # supervisor appends to the file).
   recompute_log=$work/server-recompute.log
   recompute_log_from=$(stat -c %s "$recompute_log" 2>/dev/null || echo 0)
+  pg_log_from=0
+  if [ -n "${EVALBENCH_PG_LOG:-}" ]; then
+    pg_log_from=$(stat -c %s "$EVALBENCH_PG_LOG" 2>/dev/null || echo 0)
+  fi
   start_server "$recompute_log"
   step_flags_of "$recompute_log"
   recompute_cpu=$(cpu_stat)
   # shellcheck disable=SC2086 # EVALBENCH_RECOMPUTE_ARGS is flags, split on purpose.
   drive=0
   bun "$EVALBENCH_TAB/recompute.ts" --url "$url" --database "$database_url" --project INFRA --rate "$mode" \
-    --token-file "$token_file" "${step_flags[@]}" ${EVALBENCH_RECOMPUTE_ARGS:-} || drive=$?
+    --token-file "$token_file" --pgdata "${EVALBENCH_PGDATA:-$work}" "${step_flags[@]}" ${EVALBENCH_RECOMPUTE_ARGS:-} || drive=$?
   tab_drive_status recompute.ts "" "$drive"
   driver_cpu recompute "$recompute_cpu"
   stop_server
@@ -616,11 +637,23 @@ if [ "$command" = tab ]; then
   serverlog=$work/server-recompute.serverlog
   tail -c +"$((recompute_log_from + 1))" "$recompute_log" |
     grep -F -e 'delivery live hub read changes' -e 'delivery live hub timed a recompute' \
+      -e 'delivery live recompute view=project-timeline' \
       -e 'the eval day-row refresher read a page' -e "refresher's pass took" \
       -e 'rewrote what a delivery settings change moved' >"$serverlog" || true
+  timeline_summary=$work/server-recompute.timeline
+  bun "$EVALBENCH_TAB/lib.ts" timeline --serverlog "$serverlog" >"$timeline_summary"
+  pglog_slice=$work/server-recompute.pglog.raw
+  : >"$pglog_slice"
+  if [ -n "${EVALBENCH_PG_LOG:-}" ] && [ -r "$EVALBENCH_PG_LOG" ]; then
+    tail -c +"$((pg_log_from + 1))" "$EVALBENCH_PG_LOG" >"$pglog_slice"
+  fi
+  pglog_out=$work/server-recompute.pglog
+  bun "$EVALBENCH_TAB/lib.ts" pglog --file "$pglog_slice" >"$pglog_out"
   python3 -c 'import os; os.set_blocking(1, True)'
   sed 's/^/SERVERLOG /' "$serverlog"
   echo "RESULT tab recompute serverlog lines=$(($(wc -l <"$serverlog")))"
+  cat "$timeline_summary"
+  cat "$pglog_out"
   echo "MARK $(date -u +%FT%TZ) run.sh tab $mode exits $status"
   exit "$status"
 fi

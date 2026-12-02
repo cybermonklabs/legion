@@ -47,6 +47,13 @@
 #                  reads each write's commit; the install, the web app's build and the tab's
 #                  checks each print the driver's CPU over them (`RESULT tab driver cpu`,
 #                  driver_cpu), beside run.sh's of each paint case and the recompute drive
+#                  Postgres runs with log_lock_waits=on and log_checkpoints=on (set explicitly so the
+#                  run does not depend on Postgres 15+'s default) and exports EVALBENCH_PGDATA so
+#                  run.sh prints Postgres's lock-wait and checkpoint jsonlog lines (`PGLOG `,
+#                  `RESULT tab recompute pglog`), per-phase /proc/pressure/io and /proc/diskstats
+#                  counters (`RESULT tab io`), and project-timeline patched vs full read counts
+#                  (`RESULT tab recompute timeline`) to name the cause of any database stall
+#                  (dispatch://INFRA-2918/comment/aa28aa14-6766-4405-8395-b1a90cc0d086, point 5)
 #   job.sh tab, interleaved   with EVALBENCH_INTERLEAVE_PAIRS (N), EVALBENCH_FROZEN_PATCH_URL and
 #                  EVALBENCH_FROZEN_PATCH_SHA256 all set: the first paint of a frozen web build and
 #                  of the candidate's, alternated in this one job, on this one host and one Chromium
@@ -385,12 +392,17 @@ stop_postgres() {
 }
 trap stop_postgres EXIT
 "$PGBIN/initdb" --pgdata "$work/pg" --username postgres --auth=trust --encoding=UTF8 --no-sync >"$work/initdb.log"
+# log_lock_waits and log_checkpoints (on by default since Postgres 15; set explicitly so the run
+# does not depend on the default) write lock waits and checkpoints to the jsonlog so a database
+# stall during a run names a lock wait or a checkpoint if one occurred
+# (dispatch://INFRA-2918/comment/aa28aa14-6766-4405-8395-b1a90cc0d086, point 5).
 pg_options="-p $port -k $work/sock \
   -c listen_addresses=127.0.0.1 -c max_connections=200 -c shared_buffers=${EVALBENCH_SHARED_BUFFERS:-1GB} \
   -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=top -c pg_stat_statements.track_utility=off \
   -c pg_stat_statements.track_planning=on \
   -c compute_query_id=on -c logging_collector=on -c log_destination=jsonlog -c log_directory=$work/pglog \
   -c log_filename=postgres.log -c log_rotation_age=0 -c log_rotation_size=0 -c log_timezone=UTC \
+  -c log_lock_waits=on -c log_checkpoints=on \
   -c wal_level=minimal -c max_wal_senders=0 \
   -c max_wal_size=4GB -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off"
 # The tab's drive reads each write's commit time (pg_xact_commit_timestamp), which
@@ -448,6 +460,7 @@ fi
 mark "built the generator and the instruments at $commit and envoy-dispatch at $stamp"
 
 export EVALBENCH_WORK=$work/run EVALBENCH_MEASURE=$work/bin/measure EVALBENCH_PG_LOG=$work/pglog/postgres.json
+export EVALBENCH_PGDATA=$work/pg
 export EVALBENCH_SOURCE=$server_source EVALBENCH_NOW=$now EVALBENCH_PAGES=$work/bin/timelinepages
 export EVALBENCH_BASE_TIMELINE=${EVALBENCH_BASE_TIMELINE:-$work/base-timeline.json}
 EVALBENCH_PG_RESTART=$(printf '%q ' "$here/supervise.sh" exec "$control/postgres" "$work/pg-ctl.log" "$PGBIN/pg_ctl" \

@@ -80,9 +80,17 @@
 // `SERVER recompute <the line>`, at most 200, then `SERVER recompute lines=<n> printed=<m>`
 // (lib.ts's printServerWarnings).
 //
+// At the start and at the end of each phase (A to D, before its unmeasured undo), the step prints
+// one `RESULT tab io phase=<p> rate=<r> at=<start|end> …` line (lib.ts's ioLine, readIoPressure,
+// readDiskStats) from /proc/pressure/io and /proc/diskstats for the block device holding --pgdata
+// (resolved through /proc/self/mountinfo), or `psi=unread` / `dev=unread` with the reason where
+// the kernel does not expose them, so a database stall during a phase names I/O pressure or disk
+// busyness beside Postgres's lock waits and checkpoints
+// (dispatch://INFRA-2918/comment/aa28aa14-6766-4405-8395-b1a90cc0d086, point 5).
+//
 //   bun recompute.ts --url <server> --database <url> --project INFRA [--rate stated|ten] \
-//     [--token-file <file holding the agent token>] [--server-log <file>] [--split 1] \
-//     [--traced 10] [--phases A,B,C,D] [lat_r16.py's phase flags]
+//     [--token-file <file holding the agent token>] [--server-log <file>] [--pgdata <dir>] \
+//     [--split 1] [--traced 10] [--phases A,B,C,D] [lat_r16.py's phase flags]
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
@@ -94,6 +102,7 @@ import {
   flags,
   flatten,
   frameKey,
+  ioLine,
   LiveLog,
   LOGGED,
   type Logged,
@@ -113,8 +122,10 @@ import {
   queryOf,
   Replay,
   rank,
+  readDiskStats,
   readerContext,
   readFrames,
+  readIoPressure,
   recomputes,
   result,
   rewriteText,
@@ -142,6 +153,7 @@ const split = splitOf(given);
 // The server's log, which every run names (the header), and where the step's span in it begins.
 const serverLog = given.get("server-log");
 const serverFrom = serverLog === undefined ? 0 : logSize(serverLog);
+const pgdata = given.get("pgdata");
 const o = {
   aSeconds: numberOf(given, "a-seconds", 300),
   aRate: numberOf(given, "a-rate", 0),
@@ -827,6 +839,7 @@ async function runPhase(name: string, writes: Write[], note: string): Promise<vo
   // position.
   const logFrom = serverLog === undefined ? 0 : logSize(serverLog);
   const changesFrom = await changesHead();
+  result(ioLine(name, rate, "start", readIoPressure(), readDiskStats(pgdata)));
   const started = Date.now();
   const base0 = started + 300;
   for (const write of writes) if (write.atMs !== undefined) write.atMs += base0;
@@ -839,6 +852,7 @@ async function runPhase(name: string, writes: Write[], note: string): Promise<vo
   const settled = await settle(last, o.phaseSettle, Math.max(o.cap, 180));
   polling = false;
   await pollTask;
+  result(ioLine(name, rate, "end", readIoPressure(), readDiskStats(pgdata)));
   const watches = tabs.map((tab) => tab.watch);
   for (const tab of tabs) tab.watch = null;
   await commitTimes(writes, tracked);

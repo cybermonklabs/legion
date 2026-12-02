@@ -21,6 +21,10 @@
 // the pairs a run's ABBA order makes, a pair that lacks a variant, the median and the 90th
 // percentile of an even and an odd count (medianOf, quantileOf) and the bootstrap interval's bounds
 // on a known input (bootstrapMedianCi).
+// The recompute drive's I/O pressure and disk counters (ioPressureOf, mountDeviceOf, diskStatsOf,
+// ioLine, readIoPressure, readDiskStats), Postgres jsonlog filter (pglogSummary, pglogOutputLines,
+// pglogCli), and project-timeline recompute summary (timelineRecomputeSummary,
+// timelineRecomputeLines, timelineCli).
 import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,6 +52,7 @@ import {
   cpuThrottled,
   type DomCount,
   dbTopLines,
+  diskStatsOf,
   domAt,
   domLine,
   driverCpuLine,
@@ -63,6 +68,8 @@ import {
   interleaveCli,
   interleaveLine,
   interleaveRows,
+  ioLine,
+  ioPressureOf,
   type Judged,
   judge,
   judgedByRule,
@@ -74,6 +81,7 @@ import {
   MODULE_CACHE_CHROMIUM,
   mainThreadTasks,
   medianOf,
+  mountDeviceOf,
   nameOf,
   otherRecomputes,
   type Page,
@@ -84,13 +92,18 @@ import {
   payloadSplitLines,
   payloadTexts,
   payloadViewOf,
+  pglogCli,
+  pglogOutputLines,
+  pglogSummary,
   printServerWarnings,
   profileLines,
   profileOf,
   profileSpanLines,
   profileSpans,
   quantileOf,
+  readDiskStats,
   readFrames,
+  readIoPressure,
   recomputedOf,
   recomputesWithin,
   recordLine,
@@ -120,6 +133,9 @@ import {
   throttledLine,
   throttleFields,
   timedLoads,
+  timelineCli,
+  timelineRecomputeLines,
+  timelineRecomputeSummary,
   type View,
   type WireBytes,
   wireOf,
@@ -2309,6 +2325,254 @@ describe("the interleaved run's summary", () => {
       expect(() => interleaveCli([...whole, "--cases", CASE, "--pairs", "0"])).toThrow(
         "whole number from 1"
       );
+    } finally {
+      spy.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+describe("the recompute drive's I/O pressure and disk counters", () => {
+  const samplePsi = [
+    "some avg10=1.25 avg60=0.50 avg300=0.10 total=987654",
+    "full avg10=0.40 avg60=0.15 avg300=0.05 total=123456",
+    "",
+  ].join("\n");
+
+  const sampleMountinfo = [
+    "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw",
+    "35 22 0:42 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw",
+    "41 22 8:1 /var/lib/kubelet/pods/abc/volumes/kubernetes.io~empty-dir/scratch /scratch rw,relatime - ext4 /dev/sda1 rw",
+    "42 22 259:1 /sub /scratch/with\\040space rw,relatime - ext4 /dev/nvme0n1p1 rw",
+    "43 22 8:16 /upper /stacked rw,relatime - ext4 /dev/sdb rw",
+    "44 43 8:32 /top /stacked rw,relatime - ext4 /dev/sdc rw",
+  ].join("\n");
+
+  const sampleDiskstats = [
+    "   8       0 sda 2000 10 100000 800 5000 20 200000 1500 0 1200 2300 0 0 0 0 10 5",
+    "   8       1 sda1 1234 5 56789 450 4321 15 123456 980 0 777 1888 0 0 0 0 4 2",
+    " 259       1 nvme0n1p1 100 0 800 12 200 0 1600 34 0 22 46",
+  ].join("\n");
+
+  test("reads /proc/pressure/io and names a reason when unread or malformed", () => {
+    expect(ioPressureOf(samplePsi)).toEqual({
+      ok: true,
+      value: {
+        someTotalUs: 987654,
+        fullTotalUs: 123456,
+        someAvg10: 1.25,
+        fullAvg10: 0.4,
+      },
+    });
+    expect(ioPressureOf("")).toEqual({ ok: false, reason: "empty_psi" });
+    expect(ioPressureOf("some avg10=0.00 avg60=0.00 avg300=0.00 total=10\n")).toEqual({
+      ok: false,
+      reason: "malformed_psi",
+    });
+    expect(readIoPressure("/nonexistent/evalbench-pressure-io")).toEqual({
+      ok: false,
+      reason: "ENOENT",
+    });
+  });
+
+  test("resolves the mount holding pgdata from /proc/self/mountinfo and reads /proc/diskstats", () => {
+    expect(mountDeviceOf(sampleMountinfo, "/scratch/pg")).toEqual({ ok: true, dev: "8:1" });
+    expect(mountDeviceOf(sampleMountinfo, "/scratch/pg/")).toEqual({ ok: true, dev: "8:1" });
+    expect(mountDeviceOf(sampleMountinfo, "/scratch/with space/pg")).toEqual({
+      ok: true,
+      dev: "259:1",
+    });
+    // Stacked mounts on one path: the later mount overlays the earlier one.
+    expect(mountDeviceOf(sampleMountinfo, "/stacked/pg")).toEqual({ ok: true, dev: "8:32" });
+    expect(mountDeviceOf(sampleMountinfo, "/tmp/pg")).toEqual({ ok: true, dev: "0:42" });
+    expect(mountDeviceOf(sampleMountinfo, "")).toEqual({ ok: false, reason: "no_pgdata" });
+    expect(mountDeviceOf("", "/scratch/pg")).toEqual({ ok: false, reason: "no_mount" });
+
+    expect(diskStatsOf(sampleDiskstats, "8:1")).toEqual({
+      ok: true,
+      value: {
+        dev: "8:1",
+        readIos: 1234,
+        writeIos: 4321,
+        ioMs: 777,
+        weightedIoMs: 1888,
+      },
+    });
+    expect(diskStatsOf(sampleDiskstats, "259:1")).toEqual({
+      ok: true,
+      value: {
+        dev: "259:1",
+        readIos: 100,
+        writeIos: 200,
+        ioMs: 22,
+        weightedIoMs: 46,
+      },
+    });
+    expect(diskStatsOf(sampleDiskstats, "0:42")).toEqual({
+      ok: false,
+      reason: "not_in_diskstats:0:42",
+    });
+    expect(readDiskStats(undefined)).toEqual({ ok: false, reason: "no_pgdata" });
+    expect(
+      readDiskStats("/scratch/pg", "/nonexistent/evalbench-mountinfo", "/nonexistent/diskstats")
+    ).toEqual({ ok: false, reason: "mountinfo:ENOENT" });
+  });
+
+  test("formats the tab io RESULT line with counters or unread reasons", () => {
+    const psi = ioPressureOf(samplePsi);
+    const disk = diskStatsOf(sampleDiskstats, "8:1");
+    expect(ioLine("B", "ten", "start", psi, disk)).toBe(
+      "tab io phase=B rate=ten at=start psi_some_total_us=987654 psi_full_total_us=123456 " +
+        "psi_some_avg10=1.25 psi_full_avg10=0.40 dev=8:1 read_ios=1234 write_ios=4321 io_ms=777 weighted_io_ms=1888"
+    );
+    expect(
+      ioLine(
+        "A",
+        "stated",
+        "end",
+        { ok: false, reason: "ENOENT" },
+        { ok: false, reason: "not_in_diskstats:0:42" }
+      )
+    ).toBe(
+      "tab io phase=A rate=stated at=end psi=unread psi_reason=ENOENT dev=unread dev_reason=not_in_diskstats:0:42"
+    );
+  });
+});
+
+describe("Postgres jsonlog lock wait and checkpoint filtering", () => {
+  const lockWait1 = JSON.stringify({
+    timestamp: "2026-12-02 01:00:01.000 UTC",
+    error_severity: "LOG",
+    message: "process 123 still waiting for ShareLock on transaction 456 after 1000.123 ms",
+  });
+  const lockWait2 = JSON.stringify({
+    timestamp: "2026-12-02 01:00:02.500 UTC",
+    error_severity: "LOG",
+    message: "process 123 acquired ShareLock on transaction 456 after 2500.456 ms",
+  });
+  const ckptStart = JSON.stringify({
+    timestamp: "2026-12-02 01:00:03.000 UTC",
+    error_severity: "LOG",
+    message: "checkpoint starting: time",
+  });
+  const ckptEnd = JSON.stringify({
+    timestamp: "2026-12-02 01:00:05.000 UTC",
+    error_severity: "LOG",
+    message: "checkpoint complete: wrote 42 buffers (0.3%); 0 WAL file(s) added",
+  });
+  const noiseJson = JSON.stringify({
+    timestamp: "2026-12-02 01:00:00.000 UTC",
+    error_severity: "LOG",
+    message: "database system is ready to accept connections",
+    query: "select 'acquired checkpoint starting'",
+  });
+
+  test("keeps only lock waits and checkpoints whole behind PGLOG and counts them", () => {
+    const input = [noiseJson, "not json at all", lockWait1, ckptStart, lockWait2, ckptEnd, ""];
+    expect(pglogSummary(input)).toEqual({
+      lines: [lockWait1, ckptStart, lockWait2, ckptEnd],
+      lockWaits: 2,
+      checkpoints: 2,
+    });
+    expect(pglogOutputLines(input)).toEqual([
+      `PGLOG ${lockWait1}`,
+      `PGLOG ${ckptStart}`,
+      `PGLOG ${lockWait2}`,
+      `PGLOG ${ckptEnd}`,
+      "RESULT tab recompute pglog lock_waits=2 checkpoints=2",
+    ]);
+    expect(pglogOutputLines([])).toEqual(["RESULT tab recompute pglog lock_waits=0 checkpoints=0"]);
+  });
+
+  test("pglogCli reads the file and prints the matched lines and summary", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalbench-pglog-"));
+    const printed: string[] = [];
+    const spy = spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      printed.push(parts.join(" "));
+    });
+    try {
+      const file = join(dir, "postgres.json");
+      writeFileSync(file, `${[noiseJson, ckptStart, lockWait1].join("\n")}\n`);
+      expect(pglogCli(["--file", file])).toBe(0);
+      expect(printed).toEqual([
+        `PGLOG ${ckptStart}`,
+        `PGLOG ${lockWait1}`,
+        "RESULT tab recompute pglog lock_waits=1 checkpoints=1",
+      ]);
+    } finally {
+      spy.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the project-timeline recompute summary", () => {
+  const line = (view: string, readMs: number, tail: string) =>
+    `time=2026-12-02T01:00:00.000Z level=INFO msg="dispatch: delivery live recompute view=${view} cause=change elapsed_ms=10 prs=5 runs=5 subscribers=2 sent=2 read_ms=${readMs.toFixed(1)} compute_ms=0.5 encode_ms=0.1 revision_ms=0.1 diff_ms=0.1 read_cards_ms=0.0 read_priority_ms=0.0 read_facts_ms=0.0 read_grow_ms=0.0 read_open_ms=0.0 read_open_grow_ms=0.0 read_cursor_ms=0.0 read_wait_ms=0.0 read_other_ms=${readMs.toFixed(1)} marks=job:1${tail}"`;
+
+  test("counts patched and full project-timeline reads apart with quantiles and fallback counts", () => {
+    const lines = [
+      line("evals", 50.0, ""),
+      line("project-timeline", 10.0, " read=patched"),
+      line("project-timeline", 20.0, " read=patched"),
+      line("project-timeline", 30.0, " read=patched"),
+      // An expiry recompute names no read= and is ignored.
+      line("project-timeline", 0.0, ""),
+      // Full reads: one with no fallback (counts as fallback=none), two F3, one cap.
+      line("project-timeline", 100.0, " read=full"),
+      line("project-timeline", 120.0, " read=full fallback=F3"),
+      line("project-timeline", 200.0, " read=full fallback=F3"),
+      "2026/12/02 01:00:01 dispatch: delivery live recompute view=project-timeline cause=change elapsed_ms=150 prs=5 runs=5 subscribers=2 sent=2 read_ms=140.0 marks=job:1 read=full fallback=cap",
+      'time=2026-12-02T01:00:02.000Z level=INFO msg="dispatch: delivery live hub timed a recompute" view=project-timeline read_ms=999.0 read=full',
+    ];
+    const summary = timelineRecomputeSummary(lines);
+    expect(summary.reads[0]).toEqual({
+      read: "patched",
+      count: 3,
+      medianMs: 20,
+      p90Ms: 28,
+      maxMs: 30,
+    });
+    expect(summary.reads[1]).toEqual({
+      read: "full",
+      count: 4,
+      medianMs: 130,
+      p90Ms: 182,
+      maxMs: 200,
+    });
+    expect(timelineRecomputeLines(lines)).toEqual([
+      "RESULT tab recompute timeline read=patched count=3 read_ms_median=20.0 read_ms_p90=28.0 read_ms_max=30.0",
+      "RESULT tab recompute timeline read=full count=4 read_ms_median=130.0 read_ms_p90=182.0 read_ms_max=200.0",
+      "RESULT tab recompute timeline fallback=F3 count=2",
+      "RESULT tab recompute timeline fallback=cap count=1",
+      "RESULT tab recompute timeline fallback=none count=1",
+    ]);
+    expect(timelineRecomputeLines([])).toEqual([
+      "RESULT tab recompute timeline read=patched count=0 read_ms_median=none read_ms_p90=none read_ms_max=none",
+      "RESULT tab recompute timeline read=full count=0 read_ms_median=none read_ms_p90=none read_ms_max=none",
+    ]);
+  });
+
+  test("timelineCli reads the serverlog file and prints the summary lines", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalbench-timeline-"));
+    const printed: string[] = [];
+    const spy = spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      printed.push(parts.join(" "));
+    });
+    try {
+      const file = join(dir, "server.serverlog");
+      writeFileSync(
+        file,
+        `${[
+          line("project-timeline", 5.5, " read=patched"),
+          line("project-timeline", 80.2, " read=full fallback=F4"),
+        ].join("\n")}\n`
+      );
+      expect(timelineCli(["--serverlog", file])).toBe(0);
+      expect(printed).toEqual([
+        "RESULT tab recompute timeline read=patched count=1 read_ms_median=5.5 read_ms_p90=5.5 read_ms_max=5.5",
+        "RESULT tab recompute timeline read=full count=1 read_ms_median=80.2 read_ms_p90=80.2 read_ms_max=80.2",
+        "RESULT tab recompute timeline fallback=F4 count=1",
+      ]);
     } finally {
       spy.mockRestore();
       rmSync(dir, { recursive: true, force: true });
