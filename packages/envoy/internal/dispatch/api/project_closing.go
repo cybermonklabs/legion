@@ -14,17 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A switch of a project to private first closes it to developer boxes (access.StartClosing): the
-// membership answer then says so. The closing state commits on its own, whatever the switch
-// answers, so the broker reads it. A later transaction stamps its visibility. The switch
-// completes only after that stamp is developerBoxSettle old and the broker counts no live
-// developer-box tokens for the project. The owner's switch to public ends the closing state
-// (access.SetVisibility).
-
-// developerBoxSettle starts at the closing state's visibility stamp. One projectaccess.CacheTTL
-// covers an open answer asked for just before the closing state became visible. A second gives
-// margin for clock skew between the broker and the database and keeps the switch at least that
-// long after closing_since, which the listener relies on (dispatch://INFRA-6179).
+// developerBoxSettle is measured from the closing state's visibility stamp on the database's
+// clock. One projectaccess.CacheTTL covers an open answer the broker asked for just before the
+// closing state became visible. The broker ages its answers on its own clock, and Dispatch ages
+// the stamp on the database's clock. A fixed offset between the clocks cancels out. The second
+// projectaccess.CacheTTL gives margin if either clock drifts or steps.
+//
+// The listener relies on the switch waiting at least developerBoxSettle after closing_since.
 const developerBoxSettle = 60 * time.Second
 
 // lockClosingForOwner takes the project's access-write lock and checks that by owns the project
@@ -42,11 +38,12 @@ func lockClosingForOwner(ctx context.Context, tx pgx.Tx, key string, by model.Ac
 // needed and commits. A project that is already private and no longer closing is returned as is.
 // The second transaction records the closing state's visibility stamp if it has none.
 //
-// Only after the floor passes does the switch ask the broker for the count, with no transaction
-// holding the project's lock. The count waits for stores that already hold the broker's project
-// lock; a store that takes that lock later checks the age of its answers then. If the count is
-// zero, the final transaction checks the owner again and completes the switch only if the
-// closing state is still the one the first transaction read.
+// Only once the stamp is at least developerBoxSettle old does the switch ask the broker for the
+// count, with no transaction holding the project's lock. The count waits for stores that already
+// hold the broker's project lock. A store that takes that lock later checks the age of its answers
+// then. If the count is zero, the final transaction checks the owner again and completes the switch
+// only if the closing state is still the one the first transaction read. The owner's switch to
+// public ends the closing state (access.SetVisibility).
 //
 // It answers the access as the last transaction it committed left it, and the events each of them
 // appended, alongside any refusal or other failure.
@@ -123,8 +120,8 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 		if count.LastExpiresAt != nil {
 			last = ", the last expiring at " + count.LastExpiresAt.UTC().Format(time.RFC3339)
 		}
-		return current, committed, errorf(apicode.DeveloperBoxTokensLive, "the switch to private completes only once no developer-box token lists the project: %s has been closing since %s, the secrets broker counts %d live developer-box tokens that list it%s, and the switch completes once that count is 0 and no sooner than %s",
-			key, since.UTC().Format(time.RFC3339), count.Live, last, earliest.UTC().Format(time.RFC3339))
+		return current, committed, errorf(apicode.DeveloperBoxTokensLive, "the switch to private completes only once no developer-box token lists the project: %s has been closing since %s, the secrets broker counts %d live developer-box tokens that list it%s, and the switch completes once that count is 0",
+			key, since.UTC().Format(time.RFC3339), count.Live, last)
 	}
 
 	var private model.ProjectAccess
