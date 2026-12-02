@@ -155,6 +155,16 @@ type publishFrameResponderInput struct {
 	Responding bool `json:"responding"`
 }
 
+// agentStreamHook is the in-process source a test hook publishes into (agentstream.Memory), which
+// a process with test hooks and no NATS serves its viewers from. hookAgentStream finds it in the
+// deps; the production build finds none.
+type agentStreamHook interface {
+	Publish(sessionID string, frame agentstream.Frame)
+	SetReplay(sessionID string, frame agentstream.Frame)
+	SetResponder(sessionID string, responding bool)
+	Drop(sessionID string)
+}
+
 // publishAgentStreamFrame injects one frame into a session's viewers on every process. Mounted
 // only with Deps.TestHooksEnabled: the e2e harness runs Dispatch with NATS disabled, so a browser
 // test of the conversation view has no session and no bus to take frames from, and each process
@@ -165,7 +175,7 @@ func (s *server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request)
 	if _, ok := s.actingPerson(w, r); !ok {
 		return
 	}
-	if _, ok := s.deps.AgentStream.(*agentstream.Memory); !ok {
+	if _, ok := hookAgentStream(s.deps.AgentStream); !ok {
 		writeError(w, r, apicode.StreamUnavailable,
 			"this deployment's relay takes frames from sessions, not from a test hook")
 		return

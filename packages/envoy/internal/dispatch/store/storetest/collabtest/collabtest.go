@@ -1,3 +1,5 @@
+//go:build testhooks
+
 // Package collabtest is the xid window rigs' structural check on Dispatch's collaborators: the
 // services, stores and HTTP peers Dispatch calls outside its own Postgres. A call to one of them
 // made inside a transaction's xid window - from the transaction's first statement that writes,

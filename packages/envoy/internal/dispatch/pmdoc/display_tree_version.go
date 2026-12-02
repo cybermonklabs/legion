@@ -35,14 +35,5 @@ var displayTreeVersionNow = func() *atomic.Int64 {
 
 // DisplayTreeVersionNow is the version every store of a tree, and every lookup of one, keys by:
 // DisplayTreeVersion, unless a test is standing this process at another
-// (SetDisplayTreeVersionForTest).
+// (SetDisplayTreeVersionForTest, in the testhooks build alone).
 func DisplayTreeVersionNow() int { return int(displayTreeVersionNow.Load()) }
-
-// SetDisplayTreeVersionForTest stands this process at version, the way a deploy of a build with a
-// higher constant does, until the function it answers puts the version it found back. It is for
-// tests alone: no server changes the version it runs at, and a caller outside a test would leave
-// readers served trees two builds disagree about.
-func SetDisplayTreeVersionForTest(version int) (restore func()) {
-	previous := displayTreeVersionNow.Swap(int64(version))
-	return func() { displayTreeVersionNow.Store(previous) }
-}

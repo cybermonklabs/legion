@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import "sync/atomic"
@@ -6,6 +8,15 @@ import "sync/atomic"
 // background waits on before it logs the connection and runs onConnect (connectInBackground). Only
 // tests set it (HoldFirstConnectForTest); it is nil otherwise, and the callback waits for nothing.
 var firstConnectGate atomic.Pointer[<-chan struct{}]
+
+// awaitFirstConnectGate waits, in the first-connect callback (connectInBackground), until the gate
+// HoldFirstConnectForTest installed is closed, and returns at once when none is installed. The
+// production build's twin does nothing.
+func awaitFirstConnectGate() {
+	if gate := firstConnectGate.Load(); gate != nil {
+		<-*gate
+	}
+}
 
 // HoldFirstConnectForTest makes the first-connect callback of every client that connects in the
 // background from here on wait until gate is closed, until the function it answers puts the gate
@@ -26,6 +37,15 @@ func (c *Client) AwaitingConnectionForTest() bool { return c.awaitingFirstConnec
 // closes the connection. Only tests set it (AfterSeverResetForTest); it is nil otherwise, and Sever
 // calls nothing between the two.
 var severResetHook atomic.Pointer[func()]
+
+// afterSeverReset calls the hook AfterSeverResetForTest installed, if any: Sever calls it once it
+// has reset every socket of the connection and before it closes the connection. The production
+// build's twin does nothing.
+func afterSeverReset() {
+	if reset := severResetHook.Load(); reset != nil {
+		(*reset)()
+	}
+}
 
 // AfterSeverResetForTest makes every Sever from here on call reset once it has reset every socket
 // of the connection (severableDialer.sever) and before it closes the connection, until the

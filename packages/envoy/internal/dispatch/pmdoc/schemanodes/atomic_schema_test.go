@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package schemanodes
 
 import (
@@ -24,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 // serverMain is where the server registers the schema channel. The test reads it, because what
 // makes the reinstall safe is that the registration is a Wake and not a Handle.

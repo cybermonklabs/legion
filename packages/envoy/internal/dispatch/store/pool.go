@@ -53,10 +53,11 @@ var ErrNestedAcquire = errors.New(
 // transaction, or one it acquired directly. One writer sets it and one reader tests it, so a
 // flag is the whole state - a transaction never opens a second transaction of its own. wrote
 // records that a test's statement tracer saw the transaction write (OpenXidWindow), which is what
-// gives it its transaction id; the release that clears connection clears it too.
+// gives it its transaction id; the release that clears connection clears it too. Only the
+// testhooks build opens a window: the production build's xidWindowMark is empty.
 type holding struct {
 	connection atomic.Bool
-	wrote      atomic.Bool
+	wrote      xidWindowMark
 }
 
 type holdingKey struct{}
@@ -93,7 +94,7 @@ func hold(ctx context.Context) func() {
 	state.connection.Store(true)
 	return sync.OnceFunc(func() {
 		state.connection.Store(false)
-		state.wrote.Store(false)
+		state.wrote.clear()
 	})
 }
 
@@ -109,30 +110,6 @@ func holdsConnection(ctx context.Context) bool {
 // ErrNestedAcquire refuses, and for optional work a quiet skip is better than that refusal, whose
 // stack names a call site that is working as intended.
 func HoldsPooledConnection(ctx context.Context) bool { return holdsConnection(ctx) }
-
-// InXidWindow reports whether ctx's caller holds one of this pool's connections and its
-// transaction is inside its xid window: a test's statement tracer saw a statement of it write
-// (OpenXidWindow), so it holds a transaction id from there until it ends. The xid window rigs'
-// collaborator check (storetest/collabtest) reads it. Nothing in production opens a window, so
-// there it is always false, and nothing in production reads it.
-func InXidWindow(ctx context.Context) bool {
-	state, ok := ctx.Value(holdingKey{}).(*holding)
-	return ok && state.connection.Load() && state.wrote.Load()
-}
-
-// OpenXidWindow is the xid window rigs' hook: storetest.XidTracer, a pgx tracer a test installs on
-// its pool, calls it with the context of the first statement whose own result says it wrote, inline
-// or in a batch, and from then until the transaction ends InXidWindow answers true for that context
-// and every context derived from it. It reports whether it marked anything: a context the pool
-// cannot see, or one that holds no connection, has nothing to mark. No production code calls it.
-func OpenXidWindow(ctx context.Context) bool {
-	state, ok := ctx.Value(holdingKey{}).(*holding)
-	if !ok || !state.connection.Load() {
-		return false
-	}
-	state.wrote.Store(true)
-	return true
-}
 
 // ForConcurrentRead returns a context for one of a caller's reads that run side by side: ctx's
 // deadline, cancellation and values, with a hold mark of its own, so that read takes one

@@ -478,13 +478,14 @@ func main() {
 	// The live agent conversation relay takes a connection of its own: a viewer's core
 	// subscription must not be lost to the publisher client replacing a shared one, and this
 	// connection never touches JetStream. With test hooks and no NATS it is an in-process
-	// source the e2e harness publishes into instead.
+	// source the e2e harness publishes into instead (testHookAgentStream, which the production
+	// build answers nil).
 	var agentStream agentstream.Source
 	if natsClient == nil {
 		if boot.TestHooksEnabled {
-			agentStream = agentstream.NewMemory()
-			slog.Info("dispatch: agent conversation relay served from the test hook")
-		} else {
+			agentStream = testHookAgentStream()
+		}
+		if agentStream == nil {
 			slog.Info("dispatch: agent conversation relay off: it needs NATS")
 		}
 	} else {
@@ -524,13 +525,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	// A test process told to creates the elements its manifest stages for the next version. The
-	// switch is set before the first install and is apart from the manifest, so no reinstall
-	// clears it.
-	if boot.CreateStaged {
-		pmdoc.CreateStagedForTest()
-		slog.Warn("dispatch: this test process creates the elements its block schema stages for the next version", "setting", "DISPATCH_TEST_CREATE_STAGED=1")
-	}
+	// A test process told to creates the elements its manifest stages for the next version
+	// (applyStagedSetting, which the production build answers with nothing). The switch is set
+	// before the first install and is apart from the manifest, so no reinstall clears it.
+	applyStagedSetting(boot)
 	// A type is a node of the store, and the schema this process validates writes against and
 	// serves to an editor is built from those nodes (migration 20261109051232). The first
 	// install is here, beside the migration run: a process serving on a schema that is not the
@@ -1539,16 +1537,9 @@ func main() {
 	// way out from here waits for it (waitCounts) before the pool closes: once ctx is cancelled it
 	// returns at once, rolling back the fill, fold or recount in flight. The three
 	// DISPATCH_TEST_COVERAGE_* settings, read only under DISPATCH_TEST_HOOKS=1, shorten the fill's
-	// timeout and the route's bound and make fills fail, for a test of each.
-	if boot.CoverageFillTimeout > 0 {
-		embedqueue.ShortenCoverageFillTimeoutForTest(boot.CoverageFillTimeout)
-	}
-	if boot.CoverageStatementTimeout > 0 {
-		embedqueue.ShortenCoverageBoundForTest(boot.CoverageStatementTimeout)
-	}
-	if boot.CoverageFillFailures > 0 {
-		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
-	}
+	// timeout and the route's bound and make fills fail, for a test of each (applyCoverageSettings,
+	// which the production build answers with nothing).
+	applyCoverageSettings(boot)
 	countsStopped := make(chan struct{})
 	go func() {
 		defer close(countsStopped)

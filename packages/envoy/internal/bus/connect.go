@@ -148,9 +148,7 @@ func connectInBackground(logger *slog.Logger, name string, urls []string, refusa
 		o.IgnoreAuthErrorAbort = true
 		connectedCB, reconnectedCB, report := o.ConnectedCB, o.ReconnectedCB, o.AsyncErrorCB
 		o.ConnectedCB = func(nc *nats.Conn) {
-			if gate := firstConnectGate.Load(); gate != nil {
-				<-*gate
-			}
+			awaitFirstConnectGate()
 			refusals.reset()
 			logger.Info("envoy nats connected", slog.String("name", name), slog.String("server", natsconn.ServerPosition(urls, nc.ConnectedUrl())))
 			if connectedCB != nil {
