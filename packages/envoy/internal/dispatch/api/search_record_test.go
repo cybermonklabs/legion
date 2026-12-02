@@ -350,6 +350,23 @@ func (a *scriptedAnswerer) wantRecord(login, agent, project, words string) store
 	return want
 }
 
+// issueSpecID is the id of issue's spec, its primary document, as the list of its documents
+// answers it.
+func issueSpecID(t *testing.T, handler http.Handler, issue string) string {
+	t.Helper()
+	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/artifacts", nil, "alice")
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list %s's documents: status=%d body=%s", issue, listed.Code, listed.Body.String())
+	}
+	for _, document := range decodeBody[[]model.Artifact](t, listed) {
+		if document.Primary {
+			return document.ID
+		}
+	}
+	t.Fatalf("%s holds no spec", issue)
+	return ""
+}
+
 // heldDeadline is an answer run's deadline that the test passes itself (pass): a context that
 // ends, with context.DeadlineExceeded as a run's own deadline ends it, when the test says so
 // rather than at a time a loaded machine may reach first. It carries the run's values.
@@ -450,7 +467,7 @@ func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 	const question, asker = "when do the pelicans arrive?", "Mozilla/5.0 (X11; Linux x86_64)"
 	answerer := &scriptedAnswerer{searches: map[string][]string{question: {"pelican", "migration", "spring arrival"}}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{answerer: answerer})
-	seedGoingProject(t, handler, "ENTRY")
+	entry, _ := seedGoingProject(t, handler, "ENTRY")
 	// A drive sends the searches of one source and answers the record each should store: a route
 	// search's under the search_id its answer carries, holding the results it answered, and each
 	// search of an answer run's, holding the hits that search answered.
@@ -472,9 +489,11 @@ func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 			askAs(t, handler, "/api/v1/going/requests", "alice", asker, map[string]any{"words": question, "project": "ENTRY"})
 			// What each search answered is read once the run is over.
 			served.detached.wait()
-			// The run's exact-name lookup names no hit, so the run goes on to its answer.
+			// The run's exact-name lookup searches the question's words, keywords alone: it finds the
+			// seeded issue and then its spec, and names neither, so the run goes on to its answer.
 			named := answerer.wantRecord("alice", asker, "ENTRY", question)
 			named.KeywordsOnly = true
+			named.ResultKinds, named.ResultIDs = []string{"issue", "document"}, []string{entry, issueSpecID(t, handler, entry)}
 			wants := []storedSearchRecord{named}
 			for _, words := range answerer.searches[question] {
 				wants = append(wants, answerer.wantRecord("alice", asker, "ENTRY", words))
