@@ -74,13 +74,16 @@ the branch added to the first three into the gate files and //ci: lines,
 refuses to load while it still binds one of those names.
 """
 
+import atexit
 import dataclasses
 import functools
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
 from ci_filter_coverage import CACHE_WORKFLOW, TEST_SUFFIX, Read, TagRun, exact, gotestsum_prefix, model_test_specs, repo_files, run
@@ -3101,20 +3104,89 @@ def model_validation_reads(why):
     return found
 
 
+def model_go_workspaces(root, modules):
+    """Temporary workspaces for model test modules not used by the root go.work."""
+    env = dict(os.environ, GOWORK="off", GOFLAGS="", GOPROXY="off", GOTOOLCHAIN="local")
+
+    def go(*args, **overrides):
+        result = subprocess.run(["go", *args], cwd=root, env=env | overrides, capture_output=True, text=True)
+        if result.returncode:
+            raise ValueError(f"go {' '.join(args)}: {result.stderr.strip()}")
+        return result.stdout
+
+    def quote(path):
+        return json.dumps(str(path), ensure_ascii=False)
+
+    @functools.cache
+    def module_path(directory):
+        return json.loads(go("mod", "edit", "-json", str(directory / "go.mod")))["Module"]["Path"]
+
+    root_work = root / "go.work"
+    work = json.loads(go("work", "edit", "-json", str(root_work))) if root_work.is_file() else {}
+    members = dict.fromkeys((root / use["DiskPath"]).resolve() for use in work.get("Use") or ())
+    outside = {}
+    for module in dict.fromkeys(modules):
+        directory = (root / module).resolve()
+        if directory not in members:
+            outside[module] = directory
+    if not outside:
+        return {}
+
+    # Listings may start as soon as a Run is declared; keep the workspaces through the walk.
+    scratch = TemporaryDirectory(prefix="model-go-work-")
+    atexit.register(scratch.cleanup)
+    scratch_root = Path(scratch.name)
+    tools = (root / "tools").resolve()
+    add_tools = tools not in members and (tools / "go.mod").is_file()
+    workspaces = {}
+    for index, (module, directory) in enumerate(outside.items()):
+        added = [directory, tools] if add_tools and directory != tools else [directory]
+        workdir = scratch_root / str(index)
+        workdir.mkdir()
+        gowork = workdir / "go.work"
+        lines = [f"go {work.get('Go') or '1.21'}"]
+        # Keep the root's use order. go work use sorts within blocks, not standalone lines.
+        lines.extend(f"use {quote(path)}" for path in (*members, *added))
+        for entry in work.get("Replace") or ():
+            old, new = entry["Old"], entry["New"]
+            target, version = new["Path"], new.get("Version")
+            if not version:
+                resolved = (root / target).resolve()
+                # The runner omits a local replace of an added member by its own directory.
+                if not old.get("Version") and resolved in added and module_path(resolved) == old["Path"]:
+                    continue
+                if not os.path.isabs(target):
+                    target = os.path.abspath(root / target)
+            lines.append(" ".join(filter(None, ("replace", quote(old["Path"]), old.get("Version"),
+                                                "=>", quote(target), version))))
+        gowork.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        go("work", "use", GOWORK=str(gowork))  # Raise the go version to match every member's go.mod.
+        try:
+            shutil.copyfile(root / "go.work.sum", workdir / "go.work.sum")
+        except FileNotFoundError:
+            pass
+        workspaces[module] = gowork
+    return workspaces
+
+
 def formal_model_runs(workflow, legs):
-    """The manifest's property-linked Go test package closures in the root workspace."""
+    """The manifest's property-linked Go test package closures in their runner workspaces."""
     try:
         tests = model_test_specs(Path("."))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         # The model tree still selects validate, which reports the bad manifest.
         return []
-    # The runner builds from the root go.work's use and replace entries, not a nearer go.work.
-    env = {"GOWORK": str(Path.cwd() / "go.work"), "GOOS": "linux", "GOARCH": "arm64"}
+    if not tests:
+        return []
+    root = Path.cwd()
+    # Use the root workspace when it uses the test's module; otherwise add the module and tools.
+    workspaces = model_go_workspaces(root, (module for _, module, _, _, _ in tests))
     return [
         script_run("tools/models/internal/runner/go.go",
                    'argv := goTestCommand(test, "-json", "-run", pattern)',
                    at(legs, "Run the formal models", workflow), module, [package],
-                   tags=",".join(tags), env=env)
+                   tags=",".join(tags), env={"GOWORK": str(workspaces.get(module, root / "go.work")),
+                                            "GOOS": "linux", "GOARCH": "arm64"})
         for _, module, package, _, tags in tests
     ]
 

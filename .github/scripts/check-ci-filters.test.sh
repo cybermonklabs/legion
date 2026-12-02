@@ -90,6 +90,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from contextlib import chdir, redirect_stdout
 from dataclasses import replace
 from io import StringIO
@@ -223,12 +224,13 @@ esac
     print("fuzz cache: only deep main saves and prunes; cleanup keeps this attempt, other models, refs and newer entries")
 
 
-def check_model_workspace_closure(reads):
+def check_model_workspace_closure(reads, *, outside_workspace=False):
     with TemporaryDirectory() as scratch, chdir(scratch):
+        imports = ["example.com/library/shared"]
+        expected = {"library/shared/*"}
         files = {
             "go.work": "go 1.23\nuse (\n  ./app\n  ./library\n)\n",
             "app/go.mod": "module example.com/app\ngo 1.23\n",
-            "app/replay_test.go": 'package app\nimport (\n  "testing"\n  _ "example.com/library/shared"\n)\nfunc TestReplay(t *testing.T) {}\n',
             "library/go.mod": "module example.com/library\ngo 1.23\n",
             "library/shared/shared.go": "package shared\n",
             "library/unrelated/unrelated.go": "package unrelated\n",
@@ -238,18 +240,39 @@ def check_model_workspace_closure(reads):
                 "go_tests": [{"name": "replay", "module": "app", "package": ".", "run": "^TestReplay$"}],
             }]}),
         }
+        if outside_workspace:
+            files.update({
+                "go.work": "go 1.23\nuse ./library\n"
+                           "replace example.com/tools => ./tools\n"
+                           "replace example.com/replacement => ./replacement\n",
+                "app/go.mod": "module example.com/app\ngo 1.24\nrequire example.com/replacement v0.0.0\n",
+                "tools/go.mod": "module example.com/tools\ngo 1.23\n",
+                "tools/shared/shared.go": "package shared\n",
+                "replacement/go.mod": "module example.com/replacement\ngo 1.23\n",
+                "replacement/shared/shared.go": "package shared\n",
+            })
+            imports += ["example.com/tools/shared", "example.com/replacement/shared"]
+            expected.update(("tools/shared/*", "replacement/shared/*"))
+        files["app/replay_test.go"] = (
+            'package app\nimport (\n  "testing"\n'
+            + "".join(f'  _ "{pkg}"\n' for pkg in imports)
+            + ")\nfunc TestReplay(t *testing.T) {}\n"
+        )
         for name, text in files.items():
             path = Path(name)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        with patch.object(engine, "REPO", Path.cwd()):
+        # The full harness exits this fork with os._exit; keep its scratch inside the fixture.
+        with patch.object(engine, "REPO", Path.cwd()), patch.object(tempfile, "tempdir", scratch):
             runs = reads.formal_model_runs("ci-job-formal-models.yaml", "formal-models-legs")
             session = engine.Session()
             patterns = [r.glob for run in runs for r in engine.closure(session, {}, run, set())]
         rule = PathsFilter(patterns, "some-with-excludes")
-        if "library/shared/*" not in patterns or rule.covers("library/unrelated/unrelated.go"):
-            raise AssertionError(f"expected reads of library/shared/*, not the whole library module; got {patterns}")
-        print("workspace-only test import: library/shared/* selected, unrelated package not selected")
+        label = "model outside the root workspace" if outside_workspace else "workspace-only test import"
+        if session.problems or not expected.issubset(patterns) or rule.covers("library/unrelated/unrelated.go"):
+            raise AssertionError(f"{label}: expected {sorted(expected)} and no unrelated package; "
+                                 f"got {patterns}, problems={session.problems}")
+        print(f"{label}: {', '.join(sorted(expected))} selected, unrelated package not selected")
 
 
 def check_formal_models(filters):
@@ -290,6 +313,7 @@ def check_formal_models(filters):
     repo = Path.cwd()
     check_fuzz_cache(repo)
     check_model_workspace_closure(reads)
+    check_model_workspace_closure(reads, outside_workspace=True)
     gate_file = repo / ".github/ci-gates/formal-models.py"
     with TemporaryDirectory() as scratch, chdir(scratch):
         model_dir = Path("tests/models")
@@ -1176,6 +1200,20 @@ run_generate "$root" PATH="$root/fakego/bin:$PATH" CI_FILTERS_JOBS=4
 check "the wrapper exits 0" "$(is "$status" 0)"
 check "names the command that failed and why" "$(contains "$out" 'go list .*\./lib failed, so the closure of .* is unknown: go: a planted failure for \./lib')"
 check "and falls open" "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')"
+
+echo "case: a named package with an Error and no Dir fails generation"
+root=$(fixture named-package-no-dir)
+mkdir -p "$root/other"
+printf 'module example.com/other\n\ngo 1.21\n' > "$root/other/go.mod"
+printf 'go 1.21\n\nuse ./other\n' > "$root/go.work"
+run_check "$root" generate "$root.out.yaml"
+named=$(contains "$out" 'go list cannot load \./cmd/app .*not one of the workspace modules listed in go.work')
+check "generation exits 1" "$(is "$status" 1)"
+check "the refusal names the package and its Go error" "$named"
+check "no filters were written" "$(is "$(test -e "$root.out.yaml" && echo yes || echo no)" no)"
+if [[ $status != 1 || $named != true ]]; then
+  printf 'generate exit=%s\n%s\n' "$status" "$out"
+fi
 
 # A branch made before the gates and the //ci: lines moved keeps its old tables in ci_job_reads.py,
 # and the committed filters file, when it merges main. Both are refused, naming the converter.

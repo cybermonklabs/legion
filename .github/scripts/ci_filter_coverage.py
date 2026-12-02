@@ -947,15 +947,19 @@ def closure(session: Session, rules: dict, run_: Run, seen: set) -> list:
     reads += [Read(b, f"{run_.why} (the overlay's replacement for {a})") for a, b in run_.overlay]
     dirs = set()
     for pkg in listed:
-        if pkg.get("Standard") or not pkg.get("Dir"):
+        if pkg.get("Standard"):
             continue
-        d = rel(pkg["Dir"])
-        if d is None:
-            continue  # the module cache: third-party code
+        directory = pkg.get("Dir")
+        d = rel(directory) if directory else None
+        if d is None and (directory or not pkg.get("Match")):
+            continue  # the module cache, or an unavailable dependency the command did not name
         load_error = (pkg.get("Error") or {}).get("Err", "")
-        if load_error and "build constraints exclude" not in load_error:
-            session.problems.append(error(None, f"{d}: go list cannot load {pkg.get('ImportPath')} for {run_.why}, so "
+        if load_error and (d is None or "build constraints exclude" not in load_error):
+            where = d if d is not None else run_.workdir
+            session.problems.append(error(None, f"{where}: go list cannot load {pkg.get('ImportPath')} for {run_.why}, so "
                                               f"its imports are unknown: {' '.join(load_error.split())[:300]}"))
+        if d is None:
+            continue
         if (REPO / d).is_dir() and d not in dirs:
             dirs.add(d)
             reads += directory_reads(d, tests[d], f"{run_.why} (go list -deps)")
