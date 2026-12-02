@@ -1,4 +1,4 @@
-import { signInScopes } from "@legion/contracts";
+import { signInScopes } from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
 import type { RecordResponse } from "../../api/types";
@@ -7,8 +7,8 @@ import {
   quoteAccentBorder,
   quoteBodyText,
   textMutedOnCanvas,
-  textPrimaryOnCanvas,
 } from "../../theme/classes";
+import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { Timestamp } from "../refs/Timestamp";
 import { ACT_AS_YOU, signInScopeChoice } from "../settings/dispatch-scope-choices";
 import { machineName } from "./logic/machineLogins";

@@ -186,12 +186,13 @@ type Broker struct {
 	// never a proof, a token, a request object or key material. Nil logs nothing.
 	Log *slog.Logger
 	// Clock is the time the helper's own timers run on: the refresh loop's schedule, the
-	// expiry watch's warning and drop, and the bound Start waits on its first refresh. Nil is
-	// clock.Real, and production (cmd/cipher-helper) leaves it nil: a fake set there holds those
-	// still until something moves it, so the expiry watch never drops a credential that has
-	// lapsed. A test hands it a clocktest.Fake and moves it rather than waiting a timer out. The
-	// moments the helper signs proofs and records with stay the wall clock's, since the broker
-	// verifies them against its own.
+	// expiry watch's warning and drop, the bound Start waits on its first refresh, and the wait
+	// before each poll of a machine login (loginWait). Nil is clock.Real, and production
+	// (cmd/cipher-helper) leaves it nil: a fake set there holds those still until something
+	// moves it, so the expiry watch never drops a credential that has lapsed. A test hands it a
+	// clocktest.Fake and moves it rather than waiting a timer out. The moments the helper signs
+	// proofs and records with stay the wall clock's, since the broker verifies them against its
+	// own.
 	Clock clock.Clock
 
 	cred            atomic.Pointer[machineCredential]
@@ -903,19 +904,15 @@ func (b *Broker) pollLogin(key *ecdsa.PrivateKey, cfg *oauth2.Config, da *oauth2
 	}
 }
 
-// loginWait waits d before pollLogin's next poll, or until ctx ends (the code's lifetime passing),
-// or, in a test, hands d and the device authorization to testLoginWait and returns at once.
+// loginWait waits d on the Broker's clock before pollLogin's next poll, or until ctx ends (the
+// code's lifetime passing), or, in a test, hands d and the device authorization to testLoginWait
+// and returns at once.
 func (b *Broker) loginWait(ctx context.Context, d time.Duration, da *oauth2.DeviceAuthResponse) {
 	if b.testLoginWait != nil {
 		b.testLoginWait(d, da)
 		return
 	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-	case <-ctx.Done():
-	}
+	_ = b.clock().Sleep(ctx, d)
 }
 
 // devicePoll is one poll of da's device code (RFC 8628 section 3.4) through client, under ctx,

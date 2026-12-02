@@ -101,6 +101,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: openedAt},
 		ServingRetroRun:  3,
 		LastStartRow:     811, DeliveredRows: []int64{809, 811},
+		Start: supervise.StartWork{Phase: phase.Implementing, Generation: 3},
 		Locator: &runtime.Locator{
 			Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(podUID, 5),
 			Sandbox: &runtime.SandboxLocator{
