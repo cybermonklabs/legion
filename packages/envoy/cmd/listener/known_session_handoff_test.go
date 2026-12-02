@@ -137,6 +137,7 @@ func TestASendToAStoppedLegionAgentTheKnownStoreHoldsIsHandedToItsDaemon(t *test
 // the body names no source_session, so the card the agent reads names whom to answer. The control
 // is a send with no broker token, whose hand-off names the body's source_session.
 func TestAHandedOffSendNamesTheSessionItsBrokerTokenProved(t *testing.T) {
+	t.Parallel()
 	rig := newKnownSessionRig(t)
 	const (
 		agent       = "ses_known_stopped_stamp"

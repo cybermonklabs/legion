@@ -835,6 +835,7 @@ func wakeReportRole(t *testing.T, msg *natsgo.Msg) string {
 // med. Each publish and each copy goes to a role of its own, since a wake report names the role
 // alone.
 func TestALowDaemonPublishToARoleWithNoHolderRaisesNoWakeReport(t *testing.T) {
+	t.Parallel()
 	d, client := keptRoleDeps(t)
 	wakesCtx, stopWakes := context.WithCancel(context.Background())
 	t.Cleanup(stopWakes)
@@ -1129,6 +1130,7 @@ func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
 // that carries that session's sender stamp and no source_session wakes the role on the sweep as
 // well (wakesItsRole).
 func TestALowPublishOfATokenSessionWithNoSourceSessionWakesTheRole(t *testing.T) {
+	t.Parallel()
 	d, client := keptRoleDeps(t)
 	wakesCtx, stopWakes := context.WithCancel(context.Background())
 	t.Cleanup(stopWakes)
