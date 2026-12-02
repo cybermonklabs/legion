@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/xidwindow"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
 // A loaded machine can hold every P the process has: a goroutine's thread that waits its turn on a
@@ -26,7 +26,7 @@ func TestXidWindowKeepsD6WhenTheLoadHoldsThePs(t *testing.T) {
 	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
 	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
 	// (requireMeasuredAlone) It also sets GOMAXPROCS to xidLoadProcs itself.
-	xidwindow.RequireXidGapJudgment(t)
+	xidwindowtest.RequireXidGapJudgment(t)
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(xidLoadProcs))
 	_, database, tracer := xidService(t)
 	crowded := crowdACPU(t)
@@ -75,10 +75,10 @@ func TestXidWindowKeepsD6WhenTheLoadHoldsThePs(t *testing.T) {
 	}
 	gap := window.Gaps[0]
 	t.Logf("%d Ps in the operation, %d goroutines of the load holding them; the gap made %s in %s on the clock, its goroutine %s runnable on the runtime",
-		procs, held, xidwindow.XidMillis(gap.Made()), xidwindow.XidMillis(gap.Clock), xidwindow.XidMillis(gap.GoRunnable))
-	if gap.Clock <= xidwindow.XidMaxGap || gap.Runnable <= 0 {
+		procs, held, xidwindowtest.XidMillis(gap.Made()), xidwindowtest.XidMillis(gap.Clock), xidwindowtest.XidMillis(gap.GoRunnable))
+	if gap.Clock <= xidwindowtest.XidMaxGap || gap.Runnable <= 0 {
 		t.Fatalf("the crowded gap took %s on the clock, %s of it waiting for a CPU: the crowding opened no gap past %s, so this run proves nothing\n%s",
-			xidwindow.XidMillis(gap.Clock), xidwindow.XidMillis(gap.Runnable), xidwindow.XidMillis(xidwindow.XidMaxGap), window.Detail())
+			xidwindowtest.XidMillis(gap.Clock), xidwindowtest.XidMillis(gap.Runnable), xidwindowtest.XidMillis(xidwindowtest.XidMaxGap), window.Detail())
 	}
 	if err := report.Err(); err != nil {
 		t.Fatalf("a gap whose system calls returned while the load held the process's Ps broke D6:\n%v", err)

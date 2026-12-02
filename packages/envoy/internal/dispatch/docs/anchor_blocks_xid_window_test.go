@@ -8,10 +8,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/xidwindow"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
-// The anchor-block backfill's own write transaction under xidwindow's xid rig (INFRA-636). The
+// The anchor-block backfill's own write transaction under xidwindowtest's xid rig (INFRA-636). The
 // command is a one-off an operator runs, and it writes comment and ask rows the server is
 // serving, so it is a write route for this issue's purposes: a backfill nobody counted is the
 // writer nobody measured.
@@ -29,7 +29,7 @@ func TestXidWindowAnchorBlockBackfill(t *testing.T) {
 	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
 	// (requireMeasuredAlone).
 	service, database, tracer := xidService(t)
-	spec, quotes := xidwindow.XidSpec("DOC", 1)
+	spec, quotes := xidwindowtest.XidSpec("DOC", 1)
 	artifactID := createIssueDocument(t, database, 1, spec)
 	// The live text the quote is resolved against: the backfill reads the document through the
 	// room, and the reads that load it run in the row's own transaction (Service.Join).
@@ -42,7 +42,7 @@ func TestXidWindowAnchorBlockBackfill(t *testing.T) {
 	var backfill AnchorBlockBackfill
 	report := tracer.Measure(t, database.Pool, func() {
 		var err error
-		backfill, err = service.BackfillAnchorBlocks(xidwindow.MarkXid(context.Background()))
+		backfill, err = service.BackfillAnchorBlocks(xidwindowtest.MarkXid(context.Background()))
 		if err != nil {
 			t.Errorf("backfill anchor blocks: %v", err)
 		}
@@ -73,6 +73,6 @@ func TestXidWindowAnchorBlockBackfill(t *testing.T) {
 		}
 	}
 
-	xidwindow.AssertXidWindows(t, report, xidwindow.XidWindowOf(2,
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(2,
 		"the one update that pins the row's block and its COMMIT"))
 }

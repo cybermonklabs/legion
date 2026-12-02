@@ -19,12 +19,12 @@ import (
 	"testing"
 )
 
-// storetestImport and xidwindowImport are the test-support packages under internal/dispatch that
+// storetestImport and xidwindowtestImport are the test-support packages under internal/dispatch that
 // read the process environment for themselves (DISPATCH_TEST_DATABASE_URL and
 // DISPATCH_XID_REQUIRE_GAP_JUDGMENT), which only test files may import.
 const (
-	storetestImport = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	xidwindowImport = "github.com/sjawhar/envoy/internal/dispatch/xidwindow"
+	storetestImport     = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	xidwindowtestImport = "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
 // environmentReaders are the functions that read the process environment, by package.
@@ -37,19 +37,19 @@ var environmentReaders = map[string][]string{
 // an environment reader as "<path> <package>.<name>", whatever name the file imports the package
 // under, and each dot import of a reader's package as "<path> import . <package>": with the
 // package's names unqualified, a read cannot be told from a call to the file's own function, so
-// the import is the finding. It also returns the files that import storetest or xidwindow.
+// the import is the finding. It also returns the files that import storetest or xidwindowtest.
 func environmentReads(roots ...string) (reads, fixtureImporters []string, err error) {
 	readers := slices.Sorted(maps.Keys(environmentReaders))
 	_, err = goFiles(roots, false, func(at string, file *ast.File, fileSet *token.FileSet) {
 		// A file of the Postgres fixture's or xid window rig's own tree is test support: its
-		// environment reads are the fixture's, and its import of storetest or xidwindow is a
+		// environment reads are the fixture's, and its import of storetest or xidwindowtest is a
 		// shared helper's that only test files import in turn
 		// (TestTheGuardFindsAStoretestImportOutsideTheFixtureTree).
 		slashed := filepath.ToSlash(at)
-		if strings.Contains(slashed, "store/storetest/") || strings.Contains(slashed, "dispatch/xidwindow/") {
+		if strings.Contains(slashed, "store/storetest/") || strings.Contains(slashed, "dispatch/xidwindowtest/") {
 			return
 		}
-		if len(importNames(file, storetestImport)) > 0 || len(importNames(file, xidwindowImport)) > 0 {
+		if len(importNames(file, storetestImport)) > 0 || len(importNames(file, xidwindowtestImport)) > 0 {
 			fixtureImporters = append(fixtureImporters, at)
 		}
 		// The name each environment-reading package has in this file.
@@ -163,7 +163,7 @@ func TestNoReaderBypassesTheSettingsTable(t *testing.T) {
 		t.Errorf("environment reads outside the settings table: %q, want only %q (processSettings). Add the variable as a row of the settings table (cmd/dispatch/settings.go) and hand its reader the value", reads, want)
 	}
 	if len(fixtureImporters) > 0 {
-		t.Errorf("non-test files import %s or %s, which read the process environment outside the settings table: %q", storetestImport, xidwindowImport, fixtureImporters)
+		t.Errorf("non-test files import %s or %s, which read the process environment outside the settings table: %q", storetestImport, xidwindowtestImport, fixtureImporters)
 	}
 }
 
@@ -191,18 +191,18 @@ func TestTheGuardSeesAReadUnderAnyImportName(t *testing.T) {
 
 // The guard's fixture rule is that only test code imports the Postgres fixture or xid window rig:
 // a test file, or a file of those fixtures' own trees under store/storetest/ or
-// dispatch/xidwindow/, which are test support the guard already reads as fixture for their
+// dispatch/xidwindowtest/, which are test support the guard already reads as fixture for their
 // environment reads - a shared helper there, such as the lock-step prover
 // (store/storetest/lockstep), is imported only by test files itself. A non-test file anywhere else
 // that imports either package is still found.
 func TestTheGuardFindsAStoretestImportOutsideTheFixtureTree(t *testing.T) {
 	t.Parallel()
-	for _, imp := range []string{storetestImport, xidwindowImport} {
+	for _, imp := range []string{storetestImport, xidwindowtestImport} {
 		probe := "package probe\n\nimport _ \"" + imp + "\"\n"
 		for name, want := range map[string]bool{
 			filepath.Join("auth", "probe.go"):                              true,
 			filepath.Join("store", "storetest", "lockstep", "lockstep.go"): false,
-			filepath.Join("dispatch", "xidwindow", "probe.go"):             false,
+			filepath.Join("dispatch", "xidwindowtest", "probe.go"):         false,
 		} {
 			t.Run(path.Base(imp)+"/"+filepath.ToSlash(name), func(t *testing.T) {
 				path := writeFile(t, name, probe)

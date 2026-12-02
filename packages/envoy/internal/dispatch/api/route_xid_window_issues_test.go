@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/xidwindow"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
 // issueRouteXidWindows is the rows of the route window table (route_xid_window_test.go) for the
@@ -28,7 +28,7 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	// reopen restores; this fixture restores two.
 	{
 		name: "the issue reopen", route: "PATCH /api/v1/issues/{key} reopening a closed issue (patchIssue, prepareRestoration)",
-		ready: readyIssueReopen, closedIssue: true, window: xidwindow.XidWindowOf(5,
+		ready: readyIssueReopen, closedIssue: true, window: xidwindowtest.XidWindowOf(5,
 			"the issue row's own update, the two reads that load the issue it answers with (its row "+
 				"with its advances chain, then its external links), the batch restoring its asks, writing "+
 				"their blocks, marking its owed documents, indexing the asks' parts and appending "+
@@ -39,7 +39,7 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	// delete, and the shape counts it.
 	{
 		name: "the design gates route", route: "PUT /api/v1/issues/{key}/design-gates (putIssueDesignGates)",
-		ready: readyDesignGates, window: xidwindow.XidWindowOf(3,
+		ready: readyDesignGates, window: xidwindowtest.XidWindowOf(3,
 			"the delete of the gates the publish no longer names, the upsert of the ones it names and the COMMIT ending them"),
 	},
 	// The issue holds the tester ses-a and the publication moves it to ses-b (readyRoleHolders),
@@ -50,41 +50,41 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	// it is outside the window.
 	{
 		name: "the role holders route", route: "PUT /api/v1/issues/{key}/role-holders (putIssueRoleHolders)",
-		ready: readyRoleHolders, window: xidwindow.XidWindowOf(5,
+		ready: readyRoleHolders, window: xidwindowtest.XidWindowOf(5,
 			"the delete of the pairs the publication no longer names, the insert of the ones not stored yet, "+
 				"the read of the stored set it answers with, the batch appending issue.role_holders_changed "+
 				"and the COMMIT ending them"),
 	},
 	{
 		name: "the project default assignee route", route: "PUT /api/v1/projects/{key}/default-assignee (putProjectDefaultAssignee)",
-		ready: readyProjectDefaultAssignee, window: xidwindow.XidWindowOf(3,
+		ready: readyProjectDefaultAssignee, window: xidwindowtest.XidWindowOf(3,
 			"the project row's update, the batch appending settings.project_default_assignee.updated and the COMMIT ending them"),
 	},
 	{
 		name: "the project gated steps route", route: "PUT /api/v1/projects/{key}/gated-steps (putProjectGatedSteps)",
-		ready: readyProjectGatedSteps, window: xidwindow.XidWindowOf(3,
+		ready: readyProjectGatedSteps, window: xidwindowtest.XidWindowOf(3,
 			"the project row's update, the batch appending project.updated and the COMMIT ending them"),
 	},
 	// The read of the project the two proven-sessions routes answer with runs after their
 	// transaction has ended, so it is outside the window.
 	{
 		name: "the project proven sessions on route", route: "PUT /api/v1/projects/{key}/proven-sessions (putProjectProvenSessions)",
-		ready: readyProjectProvenSessionsOn, window: xidwindow.XidWindowOf(3,
+		ready: readyProjectProvenSessionsOn, window: xidwindowtest.XidWindowOf(3,
 			"the project row's update, the batch appending project.updated and the COMMIT ending them"),
 	},
 	{
 		name: "the project proven sessions off route", route: "DELETE /api/v1/projects/{key}/proven-sessions (deleteProjectProvenSessions)",
-		ready: readyProjectProvenSessionsOff, window: xidwindow.XidWindowOf(3,
+		ready: readyProjectProvenSessionsOff, window: xidwindowtest.XidWindowOf(3,
 			"the project row's update, the batch appending project.updated and the COMMIT ending them"),
 	},
 	{
 		name: "the handoff route", route: "POST /api/v1/issues/{key}/handoffs/{phase} (recordHandoff)",
-		ready: readyHandoff, window: xidwindow.XidWindowOf(3,
+		ready: readyHandoff, window: xidwindowtest.XidWindowOf(3,
 			"the handoff's insert, the batch appending handoff.recorded and the COMMIT ending them"),
 	},
 	{
 		name: "the claim release route", route: "DELETE /api/v1/issues/{key}/claim (releaseIssueClaim, claimWrite)",
-		ready: readyClaimRelease, window: xidwindow.XidBatchedWindow,
+		ready: readyClaimRelease, window: xidwindowtest.XidBatchedWindow,
 	},
 	// A patch naming a repository writes it in the issue row's own update and reads or locks no
 	// other row for it: an issue's own repository is any owner/name GitHub could hold
@@ -94,7 +94,7 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	// write advice, none of it inside the window.
 	{
 		name: "the issue patch setting its repository while closing it", route: "PATCH /api/v1/issues/{key} naming a repository (patchIssue, prepareWithdrawal)",
-		ready: readyIssuePatchNamingRepository, window: xidwindow.XidWindowOf(5,
+		ready: readyIssuePatchNamingRepository, window: xidwindowtest.XidWindowOf(5,
 			"the issue row's own update, the two reads that load the issue it answers with, "+
 				"the batch withdrawing its asks and its COMMIT"),
 	},
@@ -103,7 +103,7 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	// and reference index, all of the harness's size, and its write advice.
 	{
 		name: "the issue create naming a repository", route: "POST /api/v1/issues naming a repository (createIssue)",
-		ready: readyIssueCreateNamingRepository, window: xidwindow.XidWindowOf(10,
+		ready: readyIssueCreateNamingRepository, window: xidwindowtest.XidWindowOf(10,
 			"the create's inline steering writes - the project's next number, the rank lock, the rank read, the issue row, whose batch carries the issue's and the spec's node, its blocked_by links and its artifact row - "+
 				"the two reads that load the issue it answers with, the queued batch and its COMMIT"),
 	},
@@ -116,7 +116,7 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	// transaction id of the create's.
 	{
 		name: "the issue create of a near copy whose refusal was not recorded", route: "POST /api/v1/issues past an unrecorded refusal (createIssue, writeNearCopyCheck)",
-		ready: readyIssueCreateUnrecordedNearCopy, window: xidwindow.XidWindowOf(11,
+		ready: readyIssueCreateUnrecordedNearCopy, window: xidwindowtest.XidWindowOf(11,
 			"the create's inline steering writes - the project's next number, the rank lock, the rank read, the issue row, whose batch carries the issue's and the spec's node, its blocked_by links and its artifact row - "+
 				"the two reads that load the issue it answers with, its near_copy_checks row, the queued batch and its COMMIT"),
 	},
@@ -126,7 +126,7 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	// write phase's.
 	{
 		name: "the issue patch stating an advances relation", route: "PATCH /api/v1/issues/{key} naming advances (patchIssue, writeIssueAdvances)",
-		ready: readyIssuePatchStatingAdvances, window: xidwindow.XidWindowOf(8,
+		ready: readyIssuePatchStatingAdvances, window: xidwindowtest.XidWindowOf(8,
 			"the issue row's own update, the reads of the issue and of the priority it advances, the relation's tuple, "+
 				"the two reads that load the issue it answers with, the batch appending issue.updated and its COMMIT"),
 	},
@@ -139,7 +139,7 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	// resolves (refs.resolveIssueTargets). A window with one blocker and a wait graph one link deep.
 	{
 		name: "the issue create naming a blocker in another project", route: "POST /api/v1/issues naming a blocked_by target in another project (createIssue, lockIssueDependencyWrite, writeBlockedBy)",
-		ready: readyIssueCreateBlockedAcrossProjects, window: xidwindow.XidWindowOf(14,
+		ready: readyIssueCreateBlockedAcrossProjects, window: xidwindowtest.XidWindowOf(14,
 			"the create's inline steering writes - the project's next number, the rank lock, the rank read, the issue row, whose batch carries the issue's and the spec's node, "+
 				"the target's project read, the wait walk, the blocked_by delete and insert and its artifact row - "+
 				"the two reads that load the issue it answers with, the read resolving the blocker its event names, "+
@@ -149,7 +149,7 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	// lock, and its write phase is the row's update and writeBlockedBy's reads and writes.
 	{
 		name: "the issue patch naming a blocker in another project", route: "PATCH /api/v1/issues/{key} naming a blocked_by target in another project (patchIssue, lockIssueDependencyWrite, writeBlockedBy)",
-		ready: readyIssuePatchBlockedAcrossProjects, window: xidwindow.XidWindowOf(10,
+		ready: readyIssuePatchBlockedAcrossProjects, window: xidwindowtest.XidWindowOf(10,
 			"the issue row's own update, the target's project read, the wait walk, the blocked_by delete and insert, "+
 				"the two reads that load the issue it answers with, the read resolving the blocker its event names, "+
 				"the batch appending issue.updated and its COMMIT"),

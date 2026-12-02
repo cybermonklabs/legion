@@ -697,7 +697,7 @@ through a field of the server that only a test sets, as `server.mentionLookupBou
 `server.duplicateBound` do; a package variable would change it for the parallel tests beside it
 (`comment_delivery_sender_test.go`, `TestMentionLookupsOfOneCommentRunAtOnce`).
 
-A test in `internal/dispatch/docs`, and a helper it calls (`storetest`, `lockstep`, `docstest`, `xidwindow`),
+A test in `internal/dispatch/docs`, and a helper it calls (`storetest`, `lockstep`, `docstest`, `xidwindowtest`),
 registers its cleanups with `testcleanup.Add(t, f)`, not `t.Cleanup(f)`. testing keeps a finished
 parallel test, and every closure its cleanups captured, until the package's last parallel test
 ends, so a document service, a room of a 400 KB document or a peer that a cleanup shuts down stays

@@ -485,7 +485,7 @@ packages/envoy:
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/collabtest
       - internal/dispatch/store/storetest/lockstep
-      - internal/dispatch/xidwindow
+      - internal/dispatch/xidwindowtest
     # The Dispatch store, in two legs, a group of its tests each
     # (.github/go-legs/packages/envoy/internal/dispatch/store.yaml, modelled 295 s a group): whole,
     # beside delivery, it took 583-654 s in the 12 green merge groups of 2026-11-27 10:48Z-16:49Z,

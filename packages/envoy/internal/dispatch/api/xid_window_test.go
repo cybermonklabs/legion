@@ -14,21 +14,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/xidwindow"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
 // The xid window tests (INFRA-636, plan test T1) drive each write route through the real handler
 // on a fixture the size of the load harness's large specs, and judge the transaction the request
-// ran with xidwindow's xid rig: from the statement that gave the transaction its xid to its
+// ran with xidwindowtest's xid rig: from the statement that gave the transaction its xid to its
 // COMMIT, no statement-free gap over 5 ms, and no more time in gaps than in statements (plan D6).
-// Every measurement declares the shape of the window it shows (xidwindow.XidShape): the most
+// Every measurement declares the shape of the window it shows (xidwindowtest.XidShape): the most
 // statements that window may hold and what they are, which the rig holds it to in every build -
-// xidwindow.XidBatchedWindow for a route whose write phase is one queued batch, and
-// xidwindow.XidWindowOf for one whose window legitimately holds more. A route that runs an
+// xidwindowtest.XidBatchedWindow for a route whose write phase is one queued batch, and
+// xidwindowtest.XidWindowOf for one whose window legitimately holds more. A route that runs an
 // advisory read in its transaction (write advice, the claim's Legion-managed walk) is also held
 // to running none inside the window (refuseAdvisoryReadsInXidWindow): those reads are queries,
 // back to back, which D6 alone would pass. Each request runs under a marked context
-// (xidwindow.MarkXid), so only the transactions the request itself ran are judged; the server's
+// (xidwindowtest.MarkXid), so only the transactions the request itself ran are judged; the server's
 // background work shares the pool but not the verdict. The server settles documents only after
 // xidFixtureSettlesNothing, past any test's deadline, so no settlement races the measured request,
 // except where a route needs settlement to have run first (the block ask). The fixture itself is
@@ -36,7 +36,7 @@ import (
 //
 // This file, the route window table's (route_xid_window_test.go and the files of its rows),
 // issue_ask_repair_xid_window_test.go and delivery's xid_window_test.go build without the race
-// detector (`//go:build !race`). Under it the rig judges no gap (xidwindow.XidJudgesGaps) and the
+// detector (`//go:build !race`). Under it the rig judges no gap (xidwindowtest.XidJudgesGaps) and the
 // shape is the same rule in either build, so a race run of these tests proved nothing the plain
 // run does not, at about four times the plain run's cost: envoy-go-alone's step "Test the xid
 // window rows, the API's issue-list bound and the auth service's storm, alone" runs them, judging
@@ -101,33 +101,33 @@ func (f *xidFixture) revise() (from, to string) {
 // transactions it ran against shape, the window the route is declared to hold. A request that
 // does not answer want is the rig's failure, not a finding, and stops the test before any
 // verdict.
-func (f *xidFixture) measure(t *testing.T, want int, shape xidwindow.XidShape, request func(http.Handler) *httptest.ResponseRecorder) *xidwindow.XidReport {
+func (f *xidFixture) measure(t *testing.T, want int, shape xidwindowtest.XidShape, request func(http.Handler) *httptest.ResponseRecorder) *xidwindowtest.XidReport {
 	t.Helper()
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.handler.ServeHTTP(w, r.WithContext(xidwindow.MarkXid(r.Context())))
+		f.handler.ServeHTTP(w, r.WithContext(xidwindowtest.MarkXid(r.Context())))
 	})
 	var response *httptest.ResponseRecorder
 	report := f.tracer.Measure(t, f.database.Pool, func() { response = request(marked) })
 	if response.Code != want {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the measured request answered %d, want %d: %s", response.Code, want, response.Body.String())
 	}
-	xidwindow.AssertXidWindows(t, report, shape)
+	xidwindowtest.AssertXidWindows(t, report, shape)
 	return report
 }
 
 // measureAdvised is measure for a write that runs an advisory read (advisoryStatement), which also
 // refuses that read inside the xid window.
-func (f *xidFixture) measureAdvised(t *testing.T, want int, shape xidwindow.XidShape, request func(http.Handler) *httptest.ResponseRecorder) {
+func (f *xidFixture) measureAdvised(t *testing.T, want int, shape xidwindowtest.XidShape, request func(http.Handler) *httptest.ResponseRecorder) {
 	t.Helper()
 	refuseAdvisoryReadsInXidWindow(t, f.measure(t, want, shape, request))
 }
 
 // measureBatched is measure for a write whose route runs the two phases as one batch
 // (write_queue.go), so its window is the shape the plan asks of every route that queues its
-// writes: that batch and the COMMIT ending it (xidwindow.XidBatchedWindow).
+// writes: that batch and the COMMIT ending it (xidwindowtest.XidBatchedWindow).
 func (f *xidFixture) measureBatched(t *testing.T, want int, request func(http.Handler) *httptest.ResponseRecorder) {
 	t.Helper()
-	f.measure(t, want, xidwindow.XidBatchedWindow, request)
+	f.measure(t, want, xidwindowtest.XidBatchedWindow, request)
 }
 
 // advisoryStatement opens the savepoint of each advisory read a write runs in its transaction: a
@@ -139,13 +139,13 @@ const advisoryStatement = "set local statement_timeout = '500ms'"
 // An advisory read is queries, so D6 cannot see it: each runs back to back with the next. The plan
 // moves write advice to the read phase of every caller (M3) and makes the claim's walk xid-free
 // (M1), so the queries a write runs to advise its caller hold back no reader's snapshot.
-func refuseAdvisoryReadsInXidWindow(t *testing.T, report *xidwindow.XidReport) {
+func refuseAdvisoryReadsInXidWindow(t *testing.T, report *xidwindowtest.XidReport) {
 	t.Helper()
 	for _, window := range report.Windows {
 		for index, statement := range window.Statements {
 			if strings.TrimSpace(statement.SQL) == advisoryStatement {
 				t.Errorf("XID WINDOW VIOLATION (INFRA-636 M3/M1) %s\n  an advisory read (write advice or the claim's Legion-managed walk) ran inside the xid window, from statement %d at %s after the window opened\n%s",
-					window.Summary(), index, xidwindow.XidMillis(statement.Start.Sub(window.Start)), window.Detail())
+					window.Summary(), index, xidwindowtest.XidMillis(statement.Start.Sub(window.Start)), window.Detail())
 				break
 			}
 		}
@@ -219,7 +219,7 @@ func TestXidWindowsOnTheLargeSpec(t *testing.T) {
 
 func xidWindowCommentCreateAnchored(t *testing.T, f *xidFixture) {
 	quote := f.takeSpare(t)
-	f.measureAdvised(t, http.StatusCreated, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measureAdvised(t, http.StatusCreated, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues/"+f.issueKey+"/comments", map[string]any{
 			"body": "Does this still hold once the outbox is sharded?", "anchor": map[string]any{"artifact": "spec", "quote": quote},
 			"actor": sessionActor(),
@@ -228,7 +228,7 @@ func xidWindowCommentCreateAnchored(t *testing.T, f *xidFixture) {
 }
 
 func xidWindowCommentCreateReplyOnAnchoredThread(t *testing.T, f *xidFixture) {
-	f.measureAdvised(t, http.StatusCreated, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measureAdvised(t, http.StatusCreated, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues/"+f.issueKey+"/comments", map[string]any{
 			"body": "It does: the listener keeps its interests in the bucket.", "reply_to": f.comments[0], "actor": sessionActor(),
 		})
@@ -237,7 +237,7 @@ func xidWindowCommentCreateReplyOnAnchoredThread(t *testing.T, f *xidFixture) {
 
 func xidWindowAskCreateAnchored(t *testing.T, f *xidFixture) {
 	quote := f.takeSpare(t)
-	f.measureAdvised(t, http.StatusCreated, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measureAdvised(t, http.StatusCreated, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues/"+f.issueKey+"/asks", map[string]any{
 			"question": "Which team signs off on this requirement?",
 			"options":  []map[string]string{{"label": "Platform"}, {"label": "Product"}},
@@ -265,7 +265,7 @@ func newBlockAskFixture(t *testing.T) (*xidFixture, string) {
 func TestXidWindowAskAnswerBlock(t *testing.T) {
 	// Not parallel: the xid rig measures only in a test that runs alone in the process.
 	f, askID := newBlockAskFixture(t)
-	f.measure(t, http.StatusOK, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measure(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
 			"text": "REST first.",
 		}, "alice")
@@ -275,7 +275,7 @@ func TestXidWindowAskAnswerBlock(t *testing.T) {
 func TestXidWindowAskResolveBlock(t *testing.T) {
 	// Not parallel: the xid rig measures only in a test that runs alone in the process.
 	f, askID := newBlockAskFixture(t)
-	f.measure(t, http.StatusOK, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measure(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", map[string]any{
 			"kind": "resolved", "reason": "Settled in the thread",
 		}, "alice")
@@ -296,7 +296,7 @@ func TestXidWindowAskBlockEditThenIssueClose(t *testing.T) {
 }
 
 func xidWindowAskEditBlockText(t *testing.T, f *xidFixture, askID string) {
-	f.measure(t, http.StatusOK, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measure(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
 			"question": "Which transport ships first?",
 		}, "alice")
@@ -327,7 +327,7 @@ func xidWindowAskedOf(t *testing.T, f *xidFixture) {
 		t.Fatalf("open the ask to hand on: status=%d body=%s", created.Code, created.Body.String())
 	}
 	ask := decodeBody[model.Ask](t, created)
-	f.measure(t, http.StatusOK, xidwindow.XidWindowOf(5,
+	f.measure(t, http.StatusOK, xidwindowtest.XidWindowOf(5,
 		"the ask row's own update, the batch appending ask.asked_of, the two reads that load the "+
 			"ask it answers with and the COMMIT ending them"), func(h http.Handler) *httptest.ResponseRecorder {
 		return handAskTo(t, h, ask.ID, "bob", "alice")
@@ -338,7 +338,7 @@ func xidWindowAskedOf(t *testing.T, f *xidFixture) {
 // step resolves another (xidWindowCommentResolve).
 func xidWindowCommentReopen(t *testing.T, f *xidFixture) {
 	f.resolveComment(t, f.comments[2])
-	f.measure(t, http.StatusOK, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measure(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPost, "/api/v1/comments/"+f.comments[2]+"/reopen", nil, "alice")
 	})
 }
@@ -347,7 +347,7 @@ func xidWindowCommentEdit(t *testing.T, f *xidFixture) {
 	comment := createThreadComment(t, f.handler, f.issueKey, map[string]any{
 		"body": "First wording.", "anchor": map[string]any{"artifact": "spec", "quote": f.takeSpare(t)},
 	}, "alice")
-	f.measure(t, http.StatusOK, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measure(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]any{"body": "Second wording."}, "alice")
 	})
 }
@@ -360,20 +360,20 @@ func xidWindowCommentDelete(t *testing.T, f *xidFixture) {
 	comment := createThreadComment(t, f.handler, f.issueKey, map[string]any{
 		"body": "A wording to withdraw.", "anchor": map[string]any{"artifact": "spec", "quote": f.takeSpare(t)},
 	}, "alice")
-	f.measure(t, http.StatusOK, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measure(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodDelete, "/api/v1/comments/"+comment.ID, nil, "alice")
 	})
 }
 
 func xidWindowCommentResolve(t *testing.T, f *xidFixture) {
-	f.measure(t, http.StatusOK, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measure(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPost, "/api/v1/comments/"+f.comments[1]+"/resolve", nil, "alice")
 	})
 }
 
 func xidWindowSuggestionAccept(t *testing.T, f *xidFixture) {
 	suggestion := f.suggest(t)
-	f.measure(t, http.StatusOK, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measure(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPost, "/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{}, "alice")
 	})
 	f.accepted(suggestion)
@@ -381,14 +381,14 @@ func xidWindowSuggestionAccept(t *testing.T, f *xidFixture) {
 
 func xidWindowSuggestionReject(t *testing.T, f *xidFixture) {
 	suggestion := f.suggest(t)
-	f.measure(t, http.StatusOK, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measure(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPost, "/api/v1/comments/"+suggestion.ID+"/reject", map[string]any{}, "alice")
 	})
 }
 
 func xidWindowSpecEdit(t *testing.T, f *xidFixture) {
 	from, to := f.revise()
-	f.measureAdvised(t, http.StatusOK, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measureAdvised(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/artifacts/"+f.specID+"/edits", map[string]any{
 			"ops":   []map[string]string{{"op": "replace", "find": from, "with": to}},
 			"actor": sessionActor(),
@@ -402,7 +402,7 @@ func xidWindowSpecEdit(t *testing.T, f *xidFixture) {
 func xidWindowUploadReplace(t *testing.T, f *xidFixture) {
 	f.revise()
 	base := uploadBase(t, f.handler, f.specID)
-	f.measureAdvised(t, http.StatusCreated, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measureAdvised(t, http.StatusCreated, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues/"+f.issueKey+"/artifacts", map[string]any{
 			"name": "spec.md", "content": f.spec, "summary": "Bump the revision", "actor": sessionActor(),
 			"precondition": base,
@@ -452,7 +452,7 @@ func xidWindowNamedVersion(t *testing.T, f *xidFixture) {
 	}); edited.Code != http.StatusOK {
 		t.Fatalf("edit the spec before naming a version: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	f.measure(t, http.StatusCreated, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measure(t, http.StatusCreated, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/artifacts/"+f.specID+"/versions", map[string]any{
 			"summary": "Revision one", "actor": sessionActor(),
 		})
@@ -476,7 +476,7 @@ func TestXidWindowDocumentRebuild(t *testing.T) {
 	}
 	broken.failNextLoad(f.specID)
 	f.revise()
-	f.measure(t, http.StatusOK, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measure(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPost, "/api/v1/artifacts/"+f.specID+"/rebuild", map[string]any{"markdown": f.spec}, "alice")
 	})
 }
@@ -583,7 +583,7 @@ func xidWindowPlanReview(t *testing.T, f *xidFixture) {
 
 func xidWindowIssueCreateWithSpec(t *testing.T, f *xidFixture) {
 	spec, _ := xidSpec(2)
-	f.measureAdvised(t, http.StatusCreated, xidwindow.XidWindowOf(10,
+	f.measureAdvised(t, http.StatusCreated, xidwindowtest.XidWindowOf(10,
 		"the create's inline steering writes - the project's next number, the rank lock, the rank read, the issue row, its blocked_by links and its artifact row - "+
 			"the two reads that load the issue it answers with, the queued batch and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -610,7 +610,7 @@ func xidWindowExistingExternalIssue(t *testing.T, f *xidFixture) {
 	// xid comes with the batch that inserts the related_checks row, and the window holds that batch
 	// and the COMMIT ending it. Nothing here holds a lock the insert waits on, so the record always
 	// lands within the request and a run with no window fails.
-	f.measureAdvised(t, http.StatusOK, xidwindow.XidWindowOf(2,
+	f.measureAdvised(t, http.StatusOK, xidwindowtest.XidWindowOf(2,
 		"the related-item check's record in its own transaction (insertRelatedChecks): the batch inserting "+
 			"the related_checks row, and the COMMIT ending it"), func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues", body)
@@ -618,7 +618,7 @@ func xidWindowExistingExternalIssue(t *testing.T, f *xidFixture) {
 }
 
 func xidWindowIssuePatch(t *testing.T, f *xidFixture) {
-	f.measureAdvised(t, http.StatusOK, xidwindow.XidWindowOf(5,
+	f.measureAdvised(t, http.StatusOK, xidwindowtest.XidWindowOf(5,
 		"the issue row's own update, the two reads that load the issue it answers with, the queued batch and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPatch, "/api/v1/issues/"+f.issueKey, map[string]any{
 			"title": "Large spec under review, second pass", "actor": sessionActor(),
@@ -627,7 +627,7 @@ func xidWindowIssuePatch(t *testing.T, f *xidFixture) {
 }
 
 func xidWindowMessageCreate(t *testing.T, f *xidFixture) {
-	f.measureAdvised(t, http.StatusCreated, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measureAdvised(t, http.StatusCreated, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues/"+f.issueKey+"/messages", map[string]any{
 			"body":  "Status: the spec at dispatch://" + f.issueKey + " has twenty open anchors; replies welcome.",
 			"actor": sessionActor(),
@@ -640,7 +640,7 @@ func xidWindowMessageCreate(t *testing.T, f *xidFixture) {
 // (editMessage).
 func xidWindowMessageEdit(t *testing.T, f *xidFixture) {
 	message := createIssueMessage(t, f.handler, f.issueKey, map[string]any{"body": "Status: the first wording."}, "alice")
-	f.measure(t, http.StatusOK, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measure(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPatch, "/api/v1/messages/"+message.ID, map[string]any{"body": "Status: the second wording."}, "alice")
 	})
 }
@@ -650,13 +650,13 @@ func xidWindowMessageEdit(t *testing.T, f *xidFixture) {
 // the message.deleted event go in the one batch the route runs itself (deleteMessage).
 func xidWindowMessageDelete(t *testing.T, f *xidFixture) {
 	message := createIssueMessage(t, f.handler, f.issueKey, map[string]any{"body": "Status: a wording to withdraw."}, "alice")
-	f.measure(t, http.StatusOK, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measure(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodDelete, "/api/v1/messages/"+message.ID, nil, "alice")
 	})
 }
 
 func xidWindowClaim(t *testing.T, f *xidFixture) {
-	f.measureAdvised(t, http.StatusOK, xidwindow.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
+	f.measureAdvised(t, http.StatusOK, xidwindowtest.XidBatchedWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPost, "/api/v1/issues/"+f.issueKey+"/claim", map[string]any{}, "alice")
 	})
 }
@@ -666,7 +666,7 @@ func xidWindowClaim(t *testing.T, f *xidFixture) {
 // the spec (docs.WriteIssueAskStates) before it records each ask withdrawn. That document work
 // reads and rewrites the whole spec, so it is the close's read phase, before its first write.
 func xidWindowIssueCloseWithOpenAsks(t *testing.T, f *xidFixture) {
-	f.measure(t, http.StatusOK, xidwindow.XidWindowOf(5,
+	f.measure(t, http.StatusOK, xidwindowtest.XidWindowOf(5,
 		"the issue row's own update, the two reads that load the issue it answers with, the batch withdrawing its asks and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPatch, "/api/v1/issues/"+f.issueKey, map[string]any{"status": "done"}, "alice")
 	})
@@ -704,7 +704,7 @@ func xidWindowIssueCreateUnderAParent(t *testing.T, f *xidFixture) {
 	parentKey := decodeBody[model.Issue](t, parent).Key
 	awaitQuietDatabase(t, f.database, true)
 	spec, _ := xidSpec(3)
-	f.measureAdvised(t, http.StatusCreated, xidwindow.XidWindowOf(12,
+	f.measureAdvised(t, http.StatusCreated, xidwindowtest.XidWindowOf(12,
 		"the create's inline steering writes - the project's next number, the rank lock, the rank read, the parent's row read for share, the issue row, its blocked_by links and its artifact row - "+
 			"the two reads that load the issue it answers with, the walk of its ancestors for its event, the queued batch and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -717,7 +717,7 @@ func xidWindowIssueCreateUnderAParent(t *testing.T, f *xidFixture) {
 // A close with open asks, with the rule on: the close's window of xidWindowIssueCloseWithOpenAsks,
 // and the second read of the issue's open children after its update.
 func xidWindowIssueCloseUnderTheRule(t *testing.T, f *xidFixture) {
-	f.measure(t, http.StatusOK, xidwindow.XidWindowOf(6,
+	f.measure(t, http.StatusOK, xidwindowtest.XidWindowOf(6,
 		"the issue row's own update, the read of its open children, the two reads that load the issue it answers with, the batch withdrawing its asks and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPatch, "/api/v1/issues/"+f.issueKey, map[string]any{"status": "done"}, "alice")
 	})
@@ -736,7 +736,7 @@ func xidWindowIssueCloseUnderTheRule(t *testing.T, f *xidFixture) {
 // these locks.
 func xidWindowResultRecorded(t *testing.T, f *xidFixture) {
 	f.uploadVerification(t)
-	f.measure(t, http.StatusCreated, xidwindow.XidWindowOf(3,
+	f.measure(t, http.StatusCreated, xidwindowtest.XidWindowOf(3,
 		"the batch appending result.recorded, the result row's insert and the COMMIT ending them"), func(h http.Handler) *httptest.ResponseRecorder {
 		return recordResult(t, h, f.issueKey, resultBody("k1", "pass", headCommit, map[string]any{
 			"observed": "41 passed", "negative_control": "Cut the route and the row fails.",
@@ -763,7 +763,7 @@ func xidWindowResultRetracted(t *testing.T, f *xidFixture) {
 		t.Fatalf("record the result this test retracts: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
 	result := decodeBody[recordedResult](t, recorded).Result
-	f.measure(t, http.StatusCreated, xidwindow.XidWindowOf(3,
+	f.measure(t, http.StatusCreated, xidwindowtest.XidWindowOf(3,
 		"the batch appending result.retracted, the retraction row's insert and the COMMIT ending them"), func(h http.Handler) *httptest.ResponseRecorder {
 		return retractAsPerson(t, h, result.ID, "The run was taken against the wrong commit.")
 	})
@@ -788,7 +788,7 @@ func xidWindowUserIssueState(t *testing.T, f *xidFixture) {
 	if seeded.Code != http.StatusOK {
 		t.Fatalf("seed the viewer's state row: status=%d body=%s", seeded.Code, seeded.Body.String())
 	}
-	f.measure(t, http.StatusOK, xidwindow.XidWindowOf(3,
+	f.measure(t, http.StatusOK, xidwindowtest.XidWindowOf(3,
 		"the state row's upsert, the batch appending user_state.updated and the COMMIT ending them"), func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPut, "/api/v1/me/issues/"+f.issueKey+"/state", map[string]any{
 			"pinned": true, "last_read_seq": 3, "dismissed": []string{"ask-1"},
@@ -817,7 +817,7 @@ func xidWindowUserThreadRead(t *testing.T, f *xidFixture) {
 	reply := sessionComment(t, f.handler, "/api/v1/issues/"+f.issueKey+"/comments", map[string]any{
 		"body": "It does, and the next release carries it.", "reply_to": root.ID,
 	})
-	f.measure(t, http.StatusNoContent, xidwindow.XidWindowOf(3,
+	f.measure(t, http.StatusNoContent, xidwindowtest.XidWindowOf(3,
 		"the thread row's update, the batch appending user_thread_state.updated and the COMMIT ending them"),
 		func(h http.Handler) *httptest.ResponseRecorder {
 			return markThreadRead(t, h, "alice", root.ID, reply.CreatedAt)
@@ -895,7 +895,7 @@ func xidWindowCommentDeliveryReply(t *testing.T, f *xidFixture) {
 		"mentions": []map[string]any{{"target": "session:s1"}},
 	}))
 	settledCommentDeliveries(t, f.database, comment.ID)
-	f.measure(t, http.StatusCreated, xidwindow.XidWindowOf(9,
+	f.measure(t, http.StatusCreated, xidwindowtest.XidWindowOf(9,
 		"the attempt row's lock, the reply's insert, its author's follow of the ask it joins, the one "+
 			"batch writing its block index and its references, the attempt's update, the thread's "+
 			"logins, the batch appending comment.answered, the stamp of its references and the COMMIT "+
@@ -922,7 +922,7 @@ func xidWindowMessageDeliveryReply(t *testing.T, f *xidFixture) {
 		"body":   "Can this ship?\n\nThe migration section is the one to read.",
 		"target": "session:s1", "delivery": "steer",
 	}, "alice")
-	f.measure(t, http.StatusCreated, xidwindow.XidWindowOf(10,
+	f.measure(t, http.StatusCreated, xidwindowtest.XidWindowOf(10,
 		"the parent message's lock, the attempt row's lock, the reply's insert, the one batch writing "+
 			"its block index and its references, its thread, the thread's logins, the batch appending "+
 			"message.answered, the stamp of its references, the attempt's update and the COMMIT ending "+
@@ -949,7 +949,7 @@ func xidWindowDeliveryAccepted(t *testing.T, f *xidFixture) {
 		t.Fatalf("direct message to s1: status=%d body=%s", created.Code, created.Body.String())
 	}
 	root := decodeBody[model.Message](t, created)
-	f.measure(t, http.StatusOK, xidwindow.XidWindowOf(5,
+	f.measure(t, http.StatusOK, xidwindowtest.XidWindowOf(5,
 		"the message row's lock, the read its checks are judged by, the attempt's update, the batch "+
 			"appending message.accepted and the COMMIT ending them"), func(h http.Handler) *httptest.ResponseRecorder {
 		return xidSessionReply(t, h, "/api/v1/messages/"+root.ID+"/deliveries/1/accept", map[string]any{})
@@ -982,7 +982,7 @@ func xidWindowPendingDeliveryRecorded(t *testing.T, f *xidFixture) {
 		"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
 		"in_reply_to": parent.ID, "in_reply_to_block": "b2",
 	}, "alice")
-	f.measure(t, http.StatusCreated, xidwindow.XidWindowOf(6,
+	f.measure(t, http.StatusCreated, xidwindowtest.XidWindowOf(6,
 		"the message row's lock, the read of the pending attempt it would resume, the new attempt's insert, "+
 			"the block the message answers, its thread and the COMMIT ending them"), func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
