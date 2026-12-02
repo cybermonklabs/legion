@@ -2507,7 +2507,7 @@ So a statement sent past the settings, on a bare connection of the request pool,
 The two builds of a release share these names ("Two builds at once", above).
 
 **The role, `dispatch_app`.**
-Migration `20261129182418_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
+Migration `20261202101606_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
 So the login may `set role dispatch_app`, and never holds the role's privileges as its own.
 The role reads and writes every table and uses every sequence of schema `public`, and default privileges give it the same on each table and sequence a later migration makes.
 It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and `search_coverage_filled`, nor on the deltas' sequence: they count every project, and only the release before this one uses them (`20261128230939`, below).
@@ -2582,7 +2582,7 @@ It guards against a query that forgets a rule, not against SQL injection.
 
 **The views read under their reader's row security.**
 `graph_edges` is `security_invoker` (migration `20261128165639_graph_edges_security_invoker`), so each arm reads its table under the row security of whoever reads the view.
-A migration that states the view again replaces its options, so it states `security_invoker = on` again, as `20261129152640_graph_edges_leakproof_arms` does, which keeps the view's 28 arms, their columns and their order.
+A migration that states the view again replaces its options, so it states `security_invoker = on` again, as `20261129152640_graph_edges_leakproof_arms` and `20261202101605_graph_edges_ask_arms_kept` do, which keep the view's 28 arms, their columns and their order.
 `graph_edge_links`, which that migration makes `security_invoker` too, holds the six arms of `graph_edges` whose edge kind is a column (`refs`, the four tables of block links, and the tuples), word for word, so a keyed read of an edge's end compares text columns of their own tables.
 
 **The migrations of row security.**
@@ -2595,7 +2595,7 @@ Each changes no value a reader had, and its census answers `0`, with its reason 
 - `20261128165629` to `20261128165638`, one for each group of classes, and later `20261128230940_row_security_merged_tables` and `20261129072917_row_security_doc_retired_clients` for the tables merges of `main` brought: each `alter table … enable row level security` and `create policy viewer on …`, catalog-only statements that take `ACCESS EXCLUSIVE` on each table for the moment they run, under the runner's `lock_timeout`.
   `20261128230940` sets its own `lock_timeout` of 500 ms, since the counting triggers take its coverage tables in both orders.
 
-- `20261128165639_graph_edges_security_invoker` and `20261129152640_graph_edges_leakproof_arms`, the views above.
+- `20261128165639_graph_edges_security_invoker`, `20261129152640_graph_edges_leakproof_arms` and `20261202101605_graph_edges_ask_arms_kept`, the views above; the last states both views again with the ask arms' change of `20261125163554_graph_edges_asks_and_tuple_arm_filter`, which `20261129152640` stated the view without.
 
 - `20261128230939_search_coverage_project_counts`, the search coverage counts by project (below).
 
@@ -2604,7 +2604,7 @@ Each changes no value a reader had, and its census answers `0`, with its reason 
 - `20261129162727`, `20261129162728` and `20261129162729` index `components (project_key, parent)`, `component_depends (project_key, to_id)` and `issue_component_members (project_key, component_id)`, and `20261129165555`, `20261129165556` and `20261129165557` index `ask_block_refs`, `comment_block_refs` and `message_block_refs` on `(to_kind, to_id, <item>_id)`.
   Each is `-- pgmigrate:non-transactional` with one `create index concurrently if not exists` alone, so no build holds `SHARE` on a component or block-link table against the writes of the release before this one.
 
-- `20261129182418_dispatch_app_role`, the role above, last.
+- `20261202101606_dispatch_app_role`, the role above, last.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
 The numbered versions are the sequence the set grew up with;

@@ -29,6 +29,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -1245,14 +1247,19 @@ func unsignedPlatformToken(account string, expiry time.Time) string {
 
 // verifyPlatformTokens is a Deps.ServiceToken that verifies each of tokens alone: the account it
 // names, a Kubernetes one, issued now and lapsing in an hour.
-func verifyPlatformTokens(tokens ...string) func(context.Context, string) (string, bool, time.Time, time.Time, error) {
+func verifyPlatformTokens(tokens ...string) func(context.Context, string) (identity.Caller, error) {
 	issued := time.Now()
-	return func(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+	return func(_ context.Context, raw string) (identity.Caller, error) {
 		if !slices.Contains(tokens, raw) {
-			return "", false, time.Time{}, time.Time{}, errors.New("the token did not verify")
+			return identity.Caller{}, errors.New("the token did not verify")
 		}
 		account, err := natscred.Identity(raw)
-		return account, false, issued, issued.Add(time.Hour), err
+		if err != nil {
+			return identity.Caller{}, err
+		}
+		return identity.Caller{
+			Account: identity.Account{Kind: kubernetes.Kind, Address: account}, IssuedAt: issued, Expiry: issued.Add(time.Hour),
+		}, nil
 	}
 }
 

@@ -41,6 +41,7 @@ var shadowKeyTables = map[string][]string{
 	"artifact_reviews":         {"artifact_reviews"},
 	"check_results":            {"check_results"},
 	"check_result_retractions": {"check_result_retractions"},
+	"graph_tuples":             {}, // its shadow holds no row and reads none (emptyAtEveryCut)
 }
 
 // planRelations names, sorted and once each, every relation a plan of EXPLAIN (format json) scans,
@@ -76,8 +77,10 @@ func planRelations(t *testing.T, explained []byte) []string {
 // an owner-run function keyed by those rows, so a plan under the request role reads no other table
 // with row security. At a cut of now, each shadow answers a viewer exactly the rows its table
 // answers that viewer at the present: none of a private project the viewer does not see, so no
-// owner-run step hands it a row of another scope, and every one of a project it sees. Each table a
-// read at a cut reads with no shadow (asof.CutReadTables) is read under its own row security.
+// owner-run step hands it a row of another scope, and every one of a project it sees. A shadow
+// that holds no row at any cut (emptyAtEveryCut) answers no viewer a row.
+// Each table a read at a cut reads with no shadow (asof.CutReadTables) is read under its own row
+// security.
 //
 // The seed is a row of every shadowed table in the project ASOF (seedEveryShadowedTable), made
 // private.
@@ -159,7 +162,11 @@ func TestEveryShadowKeepsTheViewer(t *testing.T) {
 				if err := request.Pool.QueryRow(asof.WithCut(viewed, cut), "select count(*) from "+table).Scan(&atTheCut); err != nil {
 					t.Fatalf("%s: count %s at a cut of now: %v", name, table, err)
 				}
-				if atTheCut != present {
+				switch {
+				case emptyAtEveryCut[table] && atTheCut != 0:
+					t.Errorf("%s: the %s shadow at a cut of now answers %d rows, and it holds none at any cut",
+						name, table, atTheCut)
+				case !emptyAtEveryCut[table] && atTheCut != present:
 					t.Errorf("%s: the %s shadow at a cut of now answers %d rows, and the table at the present %d: a read at a cut must keep the viewer",
 						name, table, atTheCut, present)
 				}

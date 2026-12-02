@@ -306,8 +306,9 @@ func TestAChunkedRowIsStoppedWholeAndLeavesNoChunkOfItsOldLayout(t *testing.T) {
 	}
 }
 
-// Every private stream pattern supplies a concrete subject to a row that also follows a team
-// topic. The reaper keeps the team topic alone, even for subjects an earlier row could contain.
+// Every private stream pattern, in either form (the private one under the project ACME), supplies
+// a concrete subject to a row that also follows a team topic. The reaper keeps the team topic
+// alone, even for subjects an earlier row could contain.
 func TestAStoppedRowKeepsNoPrivateStreamSubject(t *testing.T) {
 	t.Parallel()
 	clock := &manualClock{at: time.Now()}
@@ -315,7 +316,7 @@ func TestAStoppedRowKeepsNoPrivateStreamSubject(t *testing.T) {
 	const team = "notifications.team.stopped-inventory"
 	for i, pattern := range bus.PrivateStreamSubjects() {
 		t.Run(pattern, func(t *testing.T) {
-			private := strings.TrimSuffix(pattern, ">") + "stopped-inventory"
+			private := strings.ReplaceAll(strings.TrimSuffix(pattern, ">"), "*", "ACME") + "stopped-inventory"
 			if !bus.StreamCaptures(private) || !bus.ReachesPrivateStreamSubject("ses_inventory", private, nil) {
 				t.Fatalf("%q is not a concrete private subject under %q", private, pattern)
 			}
