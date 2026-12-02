@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // liveSub is the one subscription a dashboard socket holds: the events view, the event feed a
@@ -39,19 +42,29 @@ type liveFrames struct {
 	havePrev bool
 }
 
+// framedEvent is one event of the feed as the server writes it (model.Event), read for its id and
+// its time alone: its payload is passed over rather than decoded, since a frame reader reads every
+// frame of a run.
+type framedEvent struct {
+	model.Event
+	Payload skippedJSON `json:"payload"`
+}
+
+// skippedJSON is a JSON value read past and kept nowhere.
+type skippedJSON struct{}
+
+func (*skippedJSON) UnmarshalJSON([]byte) error { return nil }
+
 // frame is the frame of one event JSON that arrived at at, with id the connection's own id for it.
 // idFromEvent takes the id the event names instead, which is the SSE reader's rule; the live
 // socket keeps the frame's id.
 func (fs *liveFrames) frame(at, id int64, event []byte, idFromEvent bool) liveFrame {
 	f := liveFrame{at: at, id: id}
 	f.marker, _ = findMarker(event, fs.nonce)
-	var ev struct {
-		ID        *int64    `json:"id"`
-		CreatedAt time.Time `json:"created_at"`
-	}
+	var ev framedEvent
 	if json.Unmarshal(event, &ev) == nil {
-		if idFromEvent && ev.ID != nil {
-			f.id = *ev.ID
+		if idFromEvent && ev.ID != 0 {
+			f.id = ev.ID
 		}
 		if !ev.CreatedAt.IsZero() {
 			f.created = ev.CreatedAt.UnixNano()
@@ -78,20 +91,10 @@ func liveSubscribe(since int64) map[string]any {
 	return frame
 }
 
-// liveMessage is the part of any frame Dispatch sends that the reader reads.
-type liveMessage struct {
-	Type           string          `json:"type"`
-	Sub            string          `json:"sub"`
-	ID             string          `json:"id"`
-	Event          json.RawMessage `json:"event"`
-	ReplayComplete bool            `json:"replay_complete"`
-	Reason         string          `json:"reason"`
-	Code           string          `json:"code"`
-	Message        string          `json:"message"`
-}
-
 // readLive subscribes conn to the events view, resuming after the event since (0: from the feed's
-// head), and reads it until the socket ends. onStart gets the arrival of each events_start frame
+// head), and reads it until the socket ends. Every frame is read as the server's event frame
+// (api.LiveEventFrame), whose type and sub every frame carries, and a frame of another type as its
+// own server type. onStart gets the arrival of each events_start frame
 // and its replay_complete, the subscription's word that it replayed every event after the resume
 // it was sent; onFrame gets each event frame with at set from now(), its message's bytes and the
 // marker of the run with this nonce. The order check starts over with each call, one socket. A
@@ -116,17 +119,23 @@ func readLive(conn *websocket.Conn, nonce, since int64, now func() time.Time, on
 		}
 		at := now().UnixNano()
 		n += int64(len(data))
-		var m liveMessage
+		var m dispatchapi.LiveEventFrame
 		if json.Unmarshal(data, &m) != nil || m.Sub != liveSub {
 			continue
 		}
 		switch m.Type {
 		case "events_start":
+			var start dispatchapi.LiveEventsStart
+			if json.Unmarshal(data, &start) != nil {
+				continue
+			}
 			started = true
-			onStart(at, m.ReplayComplete)
+			onStart(at, start.ReplayComplete)
 		case "ended":
+			var ended dispatchapi.LiveEnded
+			_ = json.Unmarshal(data, &ended)
 			if !started {
-				return n, fmt.Errorf("the events subscription ended before it started (%s)", m.Reason)
+				return n, fmt.Errorf("the events subscription ended before it started (%s)", ended.Reason)
 			}
 			started = false
 			next := int64(0)
@@ -137,7 +146,9 @@ func readLive(conn *websocket.Conn, nonce, since int64, now func() time.Time, on
 				return n, err
 			}
 		case "error":
-			return n, fmt.Errorf("the events subscription was refused: %s: %s", m.Code, m.Message)
+			var refusal dispatchapi.LiveError
+			_ = json.Unmarshal(data, &refusal)
+			return n, fmt.Errorf("the events subscription was refused: %s: %s", refusal.Code, refusal.Message)
 		case "event":
 			f := fr.frame(at, parseLiveID(m.ID), m.Event, false)
 			f.bytes = int64(len(data))

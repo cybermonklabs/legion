@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // A replay bundle is one project's Dispatch state at an instant `at` plus every write of its issues
@@ -56,27 +58,14 @@ type replayState struct {
 	BlockMaps map[string]*replayBlockMap `json:"block_maps,omitempty"`
 }
 
-// replayIssue is one issue as it stood strictly before At: the fields of its last issue.created,
-// issue.updated or issue.closed snapshot, with every later issue.claimed and issue.released
-// applied.
+// replayIssue is one issue as it stood strictly before At: the server's issue of its last
+// issue.created, issue.updated or issue.closed snapshot, with every later issue.claimed and
+// issue.released applied, and what the bundle adds to it: whether the issue exists at At, and its
+// artifacts, comments and asks at At.
 type replayIssue struct {
-	Key    string `json:"key"`
-	Number int    `json:"number"`
-	// Exists is false for a placeholder, whose other fields are all empty.
-	Exists   bool     `json:"exists"`
-	Title    string   `json:"title,omitempty"`
-	Status   string   `json:"status,omitempty"`
-	Parent   *string  `json:"parent,omitempty"`
-	Priority *int     `json:"priority,omitempty"`
-	Labels   []string `json:"labels,omitempty"`
-	// Route is the issue's route, e.g. "session:<id>" or "role:<name>"; nil when unrouted.
-	Route *string `json:"route,omitempty"`
-	// Claim is the claim in force at At; nil when unclaimed (a release clears it).
-	Claim             *replayClaim `json:"claim,omitempty"`
-	BlockedBy         []string     `json:"blocked_by,omitempty"`
-	PrimaryArtifactID string       `json:"primary_artifact_id,omitempty"`
-	CreatedAt         time.Time    `json:"created_at"`
-	CreatedBy         *replayActor `json:"created_by,omitempty"`
+	model.Issue
+	// Exists is false for a placeholder, which holds its key and number alone.
+	Exists bool `json:"exists"`
 	// Artifacts are the issue's artifacts that had a version before At and are still listed today.
 	Artifacts []replayArtifact `json:"artifacts,omitempty"`
 	// Comments are in creation order, resolved ones included.
@@ -85,35 +74,10 @@ type replayIssue struct {
 	Asks []replayAsk `json:"asks,omitempty"`
 }
 
-// replayClaim is who held an issue's claim and since when.
-type replayClaim struct {
-	Actor replayActor `json:"actor"`
-	At    time.Time   `json:"at"`
-}
-
-// replayActor is a Dispatch actor: kind is session, user or service; Origin is where a session
-// ran, when Dispatch recorded it.
-type replayActor struct {
-	Kind   string        `json:"kind"`
-	ID     string        `json:"id"`
-	Origin *replayOrigin `json:"origin,omitempty"`
-}
-
-// replayOrigin is the part of an actor's origin the replay re-sends.
-type replayOrigin struct {
-	SessionTitle string `json:"session_title,omitempty"`
-	Machine      string `json:"machine,omitempty"`
-	Cwd          string `json:"cwd,omitempty"`
-}
-
-// replayArtifact is one artifact at At.
+// replayArtifact is one artifact at At: the artifact today's listing answers (its Versions left
+// out: VersionSizes carries what the replay reads of them) and the version current at At.
 type replayArtifact struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Slug      string    `json:"slug"`
-	Kind      string    `json:"kind"` // doc, or a file kind (file, image, ...)
-	Primary   bool      `json:"primary"`
-	CreatedAt time.Time `json:"created_at"`
+	model.Artifact
 	// Version is the artifact's version at At: the largest number created before At.
 	Version int `json:"version"`
 	// Size is Version's size in bytes, MIME its type, when the listing gives them.
@@ -154,108 +118,79 @@ type replayInnerBlock struct {
 	Text string `json:"text,omitempty"`
 }
 
-// replayComment is one comment at At.
+// replayComment is one comment at At: the server's comment as its last comment.* event before At
+// carried it, and what the bundle adds to it. Its Body is the body at At, after every
+// comment.edited before it, and deletedPostBody for a comment its author deleted, whose every event
+// Dispatch serves without its body. Its DeletedAt is the delete mark its events carry; one deleted
+// before At stands live in the seed, written from deletedPostBody, since the seed's Dispatch
+// (35efd326) has no delete route; its count is replayCounts.CommentsDeleted.
 type replayComment struct {
-	ID        string    `json:"id"`
-	CreatedAt time.Time `json:"created_at"`
+	model.Comment
 	// Actor is the comment.created event's actor, which carries the origin the comment's own
 	// author field lacks.
-	Actor replayActor `json:"actor"`
-	// Body is the body at At, after every comment.edited before it; deletedPostBody for a comment
-	// its author deleted, whose every event Dispatch serves without its body.
-	Body       string  `json:"body"`
-	ArtifactID *string `json:"artifact_id,omitempty"`
-	ReplyTo    *string `json:"reply_to,omitempty"`
+	Actor model.Actor `json:"actor"`
 	// ThreadRootID is the payload's thread_root_id, or else the end of the reply_to chain; nil for
 	// a root comment.
 	ThreadRootID *string `json:"thread_root_id,omitempty"`
-	// Anchor is the anchor at At (anchor refreshes before At applied); nil when unanchored.
-	Anchor *replayAnchor `json:"anchor,omitempty"`
-	AskID  *string       `json:"ask_id,omitempty"`
 	// Open is false once a resolve before At was not followed by a reopen before At.
-	Open       bool         `json:"open"`
-	ResolvedAt *string      `json:"resolved_at,omitempty"`
-	ResolvedBy *replayActor `json:"resolved_by,omitempty"`
-	// DeletedAt is when the comment's author deleted it, as the delete mark its events carry
-	// (deleted_at); nil on a comment that stands. One deleted before At stands live in the seed,
-	// written from deletedPostBody, since the seed's Dispatch (35efd326) has no delete route; its
-	// count is replayCounts.CommentsDeleted.
-	DeletedAt *time.Time `json:"deleted_at,omitempty"`
+	Open bool `json:"open"`
 	// WindowRefs is true when a window event refers to the comment: a reply whose reply_to or
 	// thread root is it, its comment.resolved, reopened, anchor_refreshed or edited, or a
 	// comment.deleted of it or of a comment in its thread.
 	WindowRefs bool `json:"window_refs"`
 }
 
-// replayAnchor is where an anchored comment or ask points in a document.
-type replayAnchor struct {
-	ArtifactID string  `json:"artifact_id"`
-	Quote      string  `json:"quote"`
-	BlockID    *string `json:"block_id,omitempty"`
-	Orphaned   bool    `json:"orphaned"`
-}
-
 // replayAsk is one ask at At, with what re-creating it needs: an ask open or answered at At, or a
 // typed ask block resolved before At whose block is in its document's text at At. POST
 // /api/v1/issues/{key}/asks takes question, kind, options, multiple, urgency, anchor
 // {artifact, quote} and actor; an approval ask is opened by the server when a document's review is
-// requested (Approval), and a typed ask block lives in its document (BlockID, BlockArtifactID),
-// so those two are re-created through the document rather than that POST.
+// requested (Approval), and a typed ask block lives in its document (BlockID, BlockArtifact), so
+// those two are re-created through the document rather than that POST.
 type replayAsk struct {
-	ID        string            `json:"id"`
-	Kind      string            `json:"kind"`  // question or approval
-	State     string            `json:"state"` // open, answered, or resolved (a typed ask block only)
-	Question  string            `json:"question"`
-	Options   []replayAskOption `json:"options,omitempty"`
-	Multiple  bool              `json:"multiple"`
-	Urgency   string            `json:"urgency,omitempty"`
-	Author    replayActor       `json:"author"`
-	CreatedAt time.Time         `json:"created_at"`
-	// ArtifactID is the document the ask belongs to, when it is a document's ask.
-	ArtifactID      *string            `json:"artifact_id,omitempty"`
-	Anchor          *replayAnchor      `json:"anchor,omitempty"`
-	BlockID         *string            `json:"block_id,omitempty"`
-	BlockArtifactID *string            `json:"block_artifact_id,omitempty"`
-	Answer          *replayAskAnswer   `json:"answer,omitempty"`
-	Approval        *replayAskApproval `json:"approval,omitempty"`
+	model.Ask
 	// AnswerVersion is, for an answered typed ask block, the version of its block's document whose
 	// settlement carried the answer (the first listed version created at or after the answer); 0
 	// when the listing names none at or below the document's Version.
 	AnswerVersion int `json:"answer_version,omitempty"`
-	// Resolution is a resolved typed ask block's resolution; ResolveVersion the version of its
-	// block's document the resolve wrote (the first listed version created at or after the
-	// resolve), 0 when the listing names none at or below the document's Version.
-	Resolution     *replayAskResolution `json:"resolution,omitempty"`
-	ResolveVersion int                  `json:"resolve_version,omitempty"`
+	// ResolveVersion is, for a resolved typed ask block, the version of its block's document the
+	// resolve wrote (the first listed version created at or after the resolve), 0 when the listing
+	// names none at or below the document's Version.
+	ResolveVersion int `json:"resolve_version,omitempty"`
 }
 
-// replayAskOption is one answer choice.
-type replayAskOption struct {
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
+// blockDocument is the id of the document a typed ask block lives in; nil for any other ask.
+func (a *replayAsk) blockDocument() *string {
+	if a.BlockArtifact == nil {
+		return nil
+	}
+	return &a.BlockArtifact.ID
 }
 
-// replayAskAnswer is a human's answer to an answered ask.
-type replayAskAnswer struct {
-	User     string    `json:"user"`
-	Selected []string  `json:"selected,omitempty"`
-	Text     *string   `json:"text,omitempty"`
-	At       time.Time `json:"at"`
-}
-
-// replayAskResolution is how and by whom an ask was resolved: kind is resolved or retracted.
-type replayAskResolution struct {
-	Kind   string      `json:"kind"`
-	Reason string      `json:"reason"`
-	By     replayActor `json:"by"`
-	At     time.Time   `json:"at"`
-}
-
-// replayAskApproval is the document version an approval ask asks a human to approve.
-type replayAskApproval struct {
-	ArtifactID       string `json:"artifact_id"`
-	Version          int    `json:"version"`
-	RequestedVersion int    `json:"requested_version"`
+// UnmarshalJSON reads a bundle replay-fetch wrote at 4a5720f4 or later. A bundle of 4a5720f4 and
+// before kept a typed ask block's document as block_artifact_id and a resolution's actor as by,
+// where the server's ask carries block_artifact.id and resolution.actor; each is read into the
+// server's field, and a bundle of the server's shape reads as it is.
+func (a *replayAsk) UnmarshalJSON(data []byte) error {
+	type plain replayAsk
+	var legacy struct {
+		BlockArtifactID *string `json:"block_artifact_id"`
+		Resolution      *struct {
+			By *model.Actor `json:"by"`
+		} `json:"resolution"`
+	}
+	if err := json.Unmarshal(data, (*plain)(a)); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return err
+	}
+	if a.BlockArtifact == nil && legacy.BlockArtifactID != nil {
+		a.BlockArtifact = &model.AskBlockArtifact{ID: *legacy.BlockArtifactID}
+	}
+	if a.Resolution != nil && a.Resolution.Actor == (model.Actor{}) && legacy.Resolution != nil && legacy.Resolution.By != nil {
+		a.Resolution.Actor = *legacy.Resolution.By
+	}
+	return nil
 }
 
 // replayRosterEntry is one session the replay acts as (roster.json is a list of them): claim
@@ -368,42 +303,51 @@ const (
 	evPrefixUserState = "user_state."
 )
 
-// decodePayload decodes one event's payload, naming the event and its type in the error.
-func decodePayload[T any](ev replayEvent) (T, error) {
-	var v T
-	if err := json.Unmarshal(ev.Payload, &v); err != nil {
-		return v, fmt.Errorf("event %d (%s): %w", ev.ID, ev.Type, err)
+// decodePayload decodes one event's payload into v, the server's own type of that payload,
+// naming the event and its type in the error. Every payload the replay reads goes through it.
+func decodePayload(ev replayEvent, v any) error {
+	if err := json.Unmarshal(ev.Payload, v); err != nil {
+		return fmt.Errorf("event %d (%s): %w", ev.ID, ev.Type, err)
 	}
-	return v, nil
+	return nil
 }
 
-// replayEvent is one window.jsonl line. Payload is left raw for the consumer to decode per Type;
-// Raw is the whole line as served.
+// replayEvent is one served event (a window.jsonl line), the server's event with its payload left
+// raw for the consumer to decode per Type (decodePayload); Raw is the whole line as served.
 type replayEvent struct {
-	ID         int64           `json:"id"`
-	IssueKey   *string         `json:"issue_key"`
-	ArtifactID *string         `json:"artifact_id"`
-	Project    string          `json:"project"`
-	Seq        int             `json:"seq"`
-	Type       string          `json:"type"`
-	Actor      replayActor     `json:"actor"`
-	Notify     bool            `json:"notify"`
-	CreatedAt  time.Time       `json:"created_at"`
-	Payload    json.RawMessage `json:"payload"`
-	Raw        []byte          `json:"-"`
+	model.Event
+	Payload json.RawMessage `json:"payload"`
+	Raw     []byte          `json:"-"`
 }
 
-// parseReplayEvent decodes one served event, keeping its compact bytes as Raw.
+// artifactCreatedPayload is the payload of artifact.created, which the server writes as a map
+// (docs.ArtifactCreatedEventPayload): the artifact the upload made.
+type artifactCreatedPayload struct {
+	Artifact model.Artifact `json:"artifact"`
+}
+
+// artifactVersionPayload is the payload of artifact.version, which the server writes as a map
+// (docs.ArtifactVersionEventPayload): the document, its name, the version and the diff of a named
+// version.
+type artifactVersionPayload struct {
+	ArtifactID string        `json:"artifact_id"`
+	Name       string        `json:"name"`
+	Version    model.Version `json:"version"`
+	Diff       *string       `json:"diff"`
+}
+
+// parseReplayEvent decodes one served event (model.Event), keeping its compact bytes as Raw.
 func parseReplayEvent(b []byte) (replayEvent, error) {
 	var buf bytes.Buffer
 	if err := json.Compact(&buf, b); err != nil {
 		return replayEvent{}, err
 	}
+	b = buf.Bytes()
 	var ev replayEvent
-	if err := json.Unmarshal(buf.Bytes(), &ev); err != nil {
+	if err := json.Unmarshal(b, &ev); err != nil {
 		return replayEvent{}, err
 	}
-	ev.Raw = buf.Bytes()
+	ev.Raw = b
 	return ev, nil
 }
 

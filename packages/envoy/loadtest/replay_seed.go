@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 )
 
@@ -299,7 +300,7 @@ func jsonBody(v any) rawBody {
 
 // actorOf is how the seed acts as a logged actor: a session through the agent bearer with the
 // session named in the body, a user through the identity header.
-func actorOf(a *replayActor) (who, map[string]any, error) {
+func actorOf(a *model.Actor) (who, map[string]any, error) {
 	if a == nil {
 		return who{}, sessionActor(replaySeedActorID), nil
 	}
@@ -417,17 +418,19 @@ func (s *replaySeeder) addMark(docID string, n int) {
 	s.mu.Unlock()
 }
 
+// createdAnswer is what idOf reads of a write's answer: the created object's id, at the top of a
+// comment's, a message's, an ask's or an issue's answer, under artifact in an upload's and under
+// ask in an approval request's.
+type createdAnswer struct {
+	ID       string          `json:"id"`
+	Artifact *model.Artifact `json:"artifact"`
+	Ask      *model.Ask      `json:"ask"`
+}
+
 // idOf decodes the id of a created object: top-level "id", or the "artifact" an upload answers
 // with, or the "ask" an approval request answers with.
 func idOf(body []byte) string {
-	type withID struct {
-		ID string `json:"id"`
-	}
-	var r struct {
-		ID       string  `json:"id"`
-		Artifact *withID `json:"artifact"`
-		Ask      *withID `json:"ask"`
-	}
+	var r createdAnswer
 	_ = json.Unmarshal(body, &r)
 	switch {
 	case r.ID != "":
@@ -466,10 +469,7 @@ func (s *replaySeeder) createIssue(ctx context.Context, p seedIssuePlan) error {
 	if err != nil {
 		return err
 	}
-	var created struct {
-		Key               string `json:"key"`
-		PrimaryArtifactID string `json:"primary_artifact_id"`
-	}
+	var created model.Issue
 	if err := json.Unmarshal(res, &created); err != nil || created.Key == "" {
 		return fmt.Errorf("issue-create %s: undecodable response (%d bytes)", p.Key, len(res))
 	}
@@ -560,7 +560,7 @@ type issueDoc struct {
 // resolve.
 func blockSteps(is *replayIssue, a *replayArtifact) (steps []askStep, versions []int) {
 	for i, ask := range is.Asks {
-		if ask.BlockID == nil || ask.BlockArtifactID == nil || *ask.BlockArtifactID != a.ID {
+		if doc := ask.blockDocument(); ask.BlockID == nil || doc == nil || *doc != a.ID {
 			continue
 		}
 		if ask.State == "answered" || (ask.State == "resolved" && ask.Answer != nil) {
@@ -967,10 +967,7 @@ func (s *replaySeeder) restoreOps(ctx context.Context, d *issueDoc, markdown, pa
 	if !res.ok() {
 		return nil, &seedError{step: "blocks-read", logged: d.a.ID, status: res.status, code: errorCode(res.body)}
 	}
-	var blocks []struct {
-		ID   string `json:"id"`
-		From int    `json:"from"`
-	}
+	var blocks []model.ArtifactBlock
 	if err := json.Unmarshal(res.body, &blocks); err != nil {
 		return nil, fmt.Errorf("blocks-read %s: undecodable response", d.a.ID)
 	}
@@ -1231,7 +1228,7 @@ func (s *replaySeeder) mapCreated(ctx context.Context, kind, logged string, res 
 }
 
 // choose is chooseAnchor for a logged anchor on a seeded document.
-func (s *replaySeeder) choose(d *issueDoc, logged string, a *replayAnchor, skipLogged bool) anchorChoice {
+func (s *replaySeeder) choose(d *issueDoc, logged string, a *model.Anchor, skipLogged bool) anchorChoice {
 	blockID := ""
 	if a.BlockID != nil {
 		blockID = *a.BlockID
@@ -1261,7 +1258,7 @@ func (s *replaySeeder) recordAnchor(ctx context.Context, kind, logged, local str
 // in order; when Dispatch refuses the logged quote, the choice is made again without it. It
 // records the branch, the fallback when the quote is not the logged one, the document's new mark
 // and the mapping, and returns the local id.
-func (s *replaySeeder) anchored(ctx context.Context, kind, key string, d *issueDoc, logged string, a *replayAnchor, w who, path string, body map[string]any) (string, error) {
+func (s *replaySeeder) anchored(ctx context.Context, kind, key string, d *issueDoc, logged string, a *model.Anchor, w who, path string, body map[string]any) (string, error) {
 	rowKind, fallbackKind := idComment, idFallbackComment
 	if kind == "ask" {
 		rowKind, fallbackKind = idAsk, idFallbackAsk

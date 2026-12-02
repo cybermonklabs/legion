@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // replay-fetch reads one project's issues, event logs, artifact listings and document texts from
@@ -197,27 +199,23 @@ func (f *replayFetcher) fetchLog(ctx context.Context, key string, number int, un
 	}
 }
 
-// listedArtifact is one entry of GET /api/v1/issues/{key}/artifacts.
-type listedArtifact struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Slug      string          `json:"slug"`
-	Kind      string          `json:"kind"`
-	Primary   bool            `json:"primary"`
-	CreatedAt time.Time       `json:"created_at"`
-	Versions  []listedVersion `json:"versions"`
+// versionText is the answer of GET /api/v1/artifacts/{id}/versions/{number} for a document: the
+// server's version and its markdown, nil when the answer holds none.
+type versionText struct {
+	Markdown *string `json:"markdown"`
+	model.Version
 }
 
-type listedVersion struct {
-	Number    int       `json:"number"`
-	Size      *int      `json:"size"`
-	MIME      *string   `json:"mime"`
-	CreatedAt time.Time `json:"created_at"`
+// documentText is the answer of GET /api/v1/artifacts/{id}/text: the document's markdown and the
+// token a write that replaces it names as its base.
+type documentText struct {
+	Markdown string `json:"markdown"`
+	Token    string `json:"token"`
 }
 
 // versionAt is the listed version current at at: the largest number created before it.
-func versionAt(versions []listedVersion, at time.Time) (listedVersion, bool) {
-	var best listedVersion
+func versionAt(versions []model.Version, at time.Time) (model.Version, bool) {
+	var best model.Version
 	found := false
 	for _, v := range versions {
 		if v.CreatedAt.Before(at) && (!found || v.Number > best.Number) {
@@ -253,9 +251,7 @@ func (f *replayFetcher) docText(ctx context.Context, id string, n int) ([]byte, 
 	} else if err != nil {
 		return nil, false, err
 	}
-	var v struct {
-		Markdown *string `json:"markdown"`
-	}
+	var v versionText
 	if err := json.Unmarshal(body, &v); err != nil {
 		return nil, false, fmt.Errorf("artifact %s version %d: %w", id, n, err)
 	}
@@ -275,9 +271,7 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 	if err != nil {
 		return counts, err
 	}
-	var listed []struct {
-		Key string `json:"key"`
-	}
+	var listed []model.IssueSummary
 	if err := json.Unmarshal(listBody, &listed); err != nil {
 		return counts, fmt.Errorf("issue listing: %w", err)
 	}
@@ -322,14 +316,14 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 	}
 	f.lg.Printf("logs: %d issues at at, %d window events", countExisting(rec.State.Issues), len(rec.Window))
 
-	listings := make(map[string][]listedArtifact)
+	listings := make(map[string][]model.Artifact)
 	var existing []string
 	for _, is := range rec.State.Issues {
 		if is.Exists {
 			existing = append(existing, is.Key)
 		}
 	}
-	listingsByIdx := make([][]listedArtifact, len(existing))
+	listingsByIdx := make([][]model.Artifact, len(existing))
 	g, gctx = errgroup.WithContext(ctx)
 	g.SetLimit(f.conc)
 	for i, k := range existing {
@@ -352,7 +346,7 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 		listings[k] = listingsByIdx[i]
 	}
 	unlisted := attachArtifacts(&rec.State, listings, rec.CreatedBefore, at)
-	byID := map[string]listedArtifact{}
+	byID := map[string]model.Artifact{}
 	for _, ls := range listings {
 		for _, la := range ls {
 			byID[la.ID] = la

@@ -437,7 +437,7 @@ type replayPlanner struct {
 	issueComments map[string][]string
 	snap          map[string]map[string]json.RawMessage
 	stateIssue    map[string]*replayIssue
-	claim         map[string]*replayActor
+	claim         map[string]*model.Actor
 	firstSize     map[string]int // the first logged version size of each artifact in the window
 	// bornAt is the offset of the write that creates each comment and document the window creates:
 	// a read sent before it never names the object.
@@ -462,7 +462,7 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 		}},
 		artifacts: map[string]*replayArtifact{}, docs: map[string]*rpDoc{}, issueDocs: map[string][]string{},
 		issueComments: map[string][]string{}, snap: map[string]map[string]json.RawMessage{}, stateIssue: map[string]*replayIssue{},
-		claim: map[string]*replayActor{}, firstSize: map[string]int{}, bornAt: map[string]time.Duration{},
+		claim: map[string]*model.Actor{}, firstSize: map[string]int{}, bornAt: map[string]time.Duration{},
 		threadDoc: map[string]string{}, askDoc: map[string]string{}, messages: map[string]bool{},
 	}
 	pl.key = func(k string) bool { return keepIssue(o.rngSeed, k, o.rate) && (o.keys == nil || o.keys[k]) }
@@ -490,8 +490,8 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 			}
 		}
 		for _, a := range is.Asks {
-			if a.BlockID != nil && a.BlockArtifactID != nil {
-				pl.askDoc[a.ID] = *a.BlockArtifactID
+			if doc := a.blockDocument(); a.BlockID != nil && doc != nil {
+				pl.askDoc[a.ID] = *doc
 			}
 		}
 		if pl.key(is.Key) {
@@ -526,15 +526,15 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 	for _, ev := range events {
 		switch ev.Type {
 		case evArtifactVersion:
-			var v rpVersion
-			if json.Unmarshal(ev.Payload, &v) == nil && v.Version.Size != nil {
+			var v artifactVersionPayload
+			if decodePayload(ev, &v) == nil && v.Version.Size != nil {
 				if _, ok := pl.firstSize[v.ArtifactID]; !ok {
 					pl.firstSize[v.ArtifactID] = *v.Version.Size
 				}
 			}
 		case evArtifactCreated:
-			var c rpArtifactCreated
-			if json.Unmarshal(ev.Payload, &c) == nil && c.Artifact.Kind == "doc" && len(c.Artifact.Versions) > 0 && c.Artifact.Versions[0].Size != nil {
+			var c artifactCreatedPayload
+			if decodePayload(ev, &c) == nil && c.Artifact.Kind == "doc" && len(c.Artifact.Versions) > 0 && c.Artifact.Versions[0].Size != nil {
 				createdSizes = append(createdSizes, *c.Artifact.Versions[0].Size)
 			}
 		}
@@ -610,8 +610,8 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 			readsOn := *ev.IssueKey
 			if ev.Type == evIssueCreated {
 				readsOn = ""
-				var is rpIssueCreated
-				if json.Unmarshal(ev.Payload, &is) == nil && is.Parent != nil {
+				var is model.IssueEventPayload
+				if decodePayload(ev, &is) == nil && is.Parent != nil {
 					readsOn = *is.Parent
 				}
 			}
@@ -749,86 +749,12 @@ func (pl *replayPlanner) doc(id string) (*rpDoc, error) {
 
 // --- payloads --------------------------------------------------------------------------------------
 
-type rpAnchor struct {
-	ArtifactID string  `json:"artifact_id"`
-	Quote      string  `json:"quote"`
-	BlockID    *string `json:"block_id"`
-}
-
-// rpComment is a comment.* payload; DeletedAt is the delete mark of a comment its author deleted
-// since, whose events then carry no body.
-type rpComment struct {
-	ID        string     `json:"id"`
-	Body      string     `json:"body"`
-	ReplyTo   *string    `json:"reply_to"`
-	AskID     *string    `json:"ask_id"`
-	Anchor    *rpAnchor  `json:"anchor"`
-	DeletedAt *time.Time `json:"deleted_at"`
-}
-
-type rpVersion struct {
-	ArtifactID string  `json:"artifact_id"`
-	Name       string  `json:"name"`
-	Diff       *string `json:"diff"`
-	Version    struct {
-		Named   bool    `json:"named"`
-		Size    *int    `json:"size"`
-		MIME    *string `json:"mime"`
-		Summary *string `json:"summary"`
-	} `json:"version"`
-}
-
-type rpArtifactCreated struct {
-	Artifact struct {
-		ID       string `json:"id"`
-		Name     string `json:"name"`
-		Kind     string `json:"kind"`
-		Versions []struct {
-			Size    *int    `json:"size"`
-			MIME    *string `json:"mime"`
-			Summary *string `json:"summary"`
-		} `json:"versions"`
-	} `json:"artifact"`
-}
-
-type rpIssueCreated struct {
-	Title             string       `json:"title"`
-	Parent            *string      `json:"parent"`
-	PrimaryArtifactID string       `json:"primary_artifact_id"`
-	Claim             *replayClaim `json:"claim"`
-}
-
-// rpMessage is a message.* payload; DeletedAt is as rpComment's.
-type rpMessage struct {
-	ID        string     `json:"id"`
-	Body      string     `json:"body"`
-	DeletedAt *time.Time `json:"deleted_at"`
-}
-
-// rpClaimed is the claim an issue.claimed or issue.updated payload carries.
-type rpClaimed struct {
-	Claim *replayClaim `json:"claim"`
-}
-
-type rpAsk struct {
-	ID       string            `json:"id"`
-	Question string            `json:"question"`
-	Kind     string            `json:"kind"`
-	Options  []replayAskOption `json:"options"`
-	Multiple bool              `json:"multiple"`
-	Urgency  string            `json:"urgency"`
-	Anchor   *rpAnchor         `json:"anchor"`
-	// BlockID and BlockArtifact name a typed ask block and its document.
-	BlockID       *string `json:"block_id"`
-	BlockArtifact *struct {
-		ID string `json:"id"`
-	} `json:"block_artifact"`
-	Answer     *replayAskAnswer `json:"answer"`
-	Resolution *struct {
-		Kind   string `json:"kind"`
-		Reason string `json:"reason"`
-	} `json:"resolution"`
-}
+// Every payload the planner reads is the server's own type of it (decodePayload): a comment.* the
+// comment (model.CommentEventPayload), an artifact.version or artifact.created the record of the
+// map the server writes (artifactVersionPayload, artifactCreatedPayload), an issue.created or
+// issue.updated the issue (model.IssueEventPayload), an issue.claimed the claim
+// (model.IssueClaimEventPayload), a message.* the message (model.MessageEventPayload) and an ask.*
+// the ask (model.AskEventPayload).
 
 // replayPatchFields are the issue fields an issue.updated is re-sent with when they changed.
 var replayPatchFields = []string{"title", "status", "labels", "priority", "route", "assignee", "parent", "blocked_by", "repo", "external_links"}
@@ -836,16 +762,23 @@ var replayPatchFields = []string{"title", "status", "labels", "priority", "route
 // --- writes ----------------------------------------------------------------------------------------
 
 // actorFor is how a logged actor writes: a session through the bearer with the session in the
-// body, a person through the identity header.
-func actorFor(a replayActor) (person string, actor map[string]any) {
+// body, a person through the identity header. A session re-sends the part of its origin the replay
+// re-sends (sentOrigin).
+func actorFor(a model.Actor) (person string, actor map[string]any) {
 	if a.Kind == "user" {
 		return a.ID, nil
 	}
 	actor = map[string]any{"kind": "session", "id": a.ID}
 	if a.Origin != nil {
-		actor["origin"] = a.Origin
+		actor["origin"] = sentOrigin(*a.Origin)
 	}
 	return "", actor
+}
+
+// sentOrigin is the part of a logged origin the replay re-sends: the session's title, machine and
+// working directory.
+func sentOrigin(o model.ActorOrigin) *model.ActorOrigin {
+	return &model.ActorOrigin{SessionTitle: o.SessionTitle, Machine: o.Machine, Cwd: o.Cwd}
 }
 
 func issueRef(key string) replayRef { return replayRef{Kind: idIssue, Logged: key} }
@@ -868,8 +801,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 	eid := strconv.FormatInt(ev.ID, 10)
 	switch ev.Type {
 	case evCommentCreated:
-		c, err := decodePayload[rpComment](ev)
-		if err != nil {
+		var c model.CommentEventPayload
+		if err := decodePayload(ev, &c); err != nil {
 			return nil, "", err
 		}
 		if c.DeletedAt != nil {
@@ -918,8 +851,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		pl.issueComments[key] = append(pl.issueComments[key], c.ID)
 		pl.bornAt[c.ID] = offset
 	case evArtifactVersion:
-		v, err := decodePayload[rpVersion](ev)
-		if err != nil {
+		var v artifactVersionPayload
+		if err := decodePayload(ev, &v); err != nil {
 			return nil, "", err
 		}
 		if ev.Actor.Kind == "user" {
@@ -990,10 +923,14 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		}
 		d.text, d.size = next, size
 	case evIssueUpdated, evIssueClosed:
-		cur, err := decodePayload[map[string]json.RawMessage](ev)
-		if err != nil {
+		// The snapshot is read field by field, as the patch re-sends each field of
+		// replayPatchFields as it was served (every one a field of model.IssueEventPayload).
+		var cur map[string]json.RawMessage
+		if err := decodePayload(ev, &cur); err != nil {
 			return nil, "", err
 		}
+		var is model.IssueEventPayload
+		typed := decodePayload(ev, &is) == nil
 		prev := pl.snap[key]
 		if prev == nil {
 			prev = stateSnapshot(pl.stateIssue[key])
@@ -1009,13 +946,9 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			if sameJSON(was, now) {
 				continue
 			}
-			if f == "parent" {
-				var p *string
-				_ = json.Unmarshal(now, &p)
-				if p != nil {
-					body[f] = issueRef(*p)
-					continue
-				}
+			if f == "parent" && typed && is.Parent != nil {
+				body[f] = issueRef(*is.Parent)
+				continue
 			}
 			body[f] = nullIfEmpty(now)
 			statusChanged = statusChanged || f == "status"
@@ -1035,16 +968,15 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		}
 		act.Stages = [][]*replayReq{{getIssue(key)}, {{Method: "PATCH", Path: "/api/v1/issues/{key}", Params: keyParams(key), Person: person, Body: body}}}
 		pl.snap[key] = cur
-		var c rpClaimed
-		if json.Unmarshal(ev.Payload, &c) == nil {
+		if typed {
 			pl.claim[key] = nil
-			if c.Claim != nil {
-				pl.claim[key] = &c.Claim.Actor
+			if is.Claim != nil {
+				pl.claim[key] = &is.Claim.Actor
 			}
 		}
 	case evIssueCreated:
-		is, err := decodePayload[rpIssueCreated](ev)
-		if err != nil {
+		var is model.IssueEventPayload
+		if err := decodePayload(ev, &is); err != nil {
 			return nil, "", err
 		}
 		act.Kind = rkIssueCreate
@@ -1087,14 +1019,14 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		pl.issueDocs[key] = append(pl.issueDocs[key], docID)
 		pl.bornAt[docID] = offset
 		var snap map[string]json.RawMessage
-		_ = json.Unmarshal(ev.Payload, &snap)
+		_ = decodePayload(ev, &snap)
 		pl.snap[key] = snap
 		if is.Claim != nil {
 			pl.claim[key] = &is.Claim.Actor
 		}
 	case evArtifactCreated:
-		c, err := decodePayload[rpArtifactCreated](ev)
-		if err != nil {
+		var c artifactCreatedPayload
+		if err := decodePayload(ev, &c); err != nil {
 			return nil, "", err
 		}
 		a := c.Artifact
@@ -1136,8 +1068,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		pl.issueDocs[key] = append(pl.issueDocs[key], a.ID)
 		pl.bornAt[a.ID] = offset
 	case evCommentResolved:
-		c, err := decodePayload[rpComment](ev)
-		if err != nil {
+		var c model.CommentEventPayload
+		if err := decodePayload(ev, &c); err != nil {
 			return nil, "", err
 		}
 		act.Kind = rkResolve
@@ -1148,8 +1080,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		act.Stages = [][]*replayReq{{r}}
 		act.Doc = pl.threadDoc[c.ID]
 	case evCommentDeleted:
-		c, err := decodePayload[rpComment](ev)
-		if err != nil {
+		var c model.CommentEventPayload
+		if err := decodePayload(ev, &c); err != nil {
 			return nil, "", err
 		}
 		// The delete projects the thread's margin mark again, so it is a write on its anchored
@@ -1162,8 +1094,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		act.Stages = [][]*replayReq{{r}}
 		act.Doc = pl.threadDoc[c.ID]
 	case evMessageCreated:
-		m, err := decodePayload[rpMessage](ev)
-		if err != nil {
+		var m model.MessageEventPayload
+		if err := decodePayload(ev, &m); err != nil {
 			return nil, "", err
 		}
 		post := &replayReq{Method: "POST", Path: "/api/v1/issues/{key}/messages", Params: keyParams(key), Person: person,
@@ -1182,8 +1114,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			act.Stages = [][]*replayReq{{post}}
 		}
 	case evMessageDeleted:
-		m, err := decodePayload[rpMessage](ev)
-		if err != nil {
+		var m model.MessageEventPayload
+		if err := decodePayload(ev, &m); err != nil {
 			return nil, "", err
 		}
 		// A message no planned write creates - one written before the window, which the seed
@@ -1198,8 +1130,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		}
 		act.Stages = [][]*replayReq{{r}}
 	case evAskOpened, evAskAnswered, evAskResolved:
-		a, err := decodePayload[rpAsk](ev)
-		if err != nil {
+		var a model.AskEventPayload
+		if err := decodePayload(ev, &a); err != nil {
 			return nil, "", err
 		}
 		askParams := map[string]replayArg{"id": refArg(replayRef{idAsk, a.ID})}
@@ -1248,8 +1180,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			act.Doc = pl.askDoc[a.ID]
 		}
 	case evIssueClaimed:
-		c, err := decodePayload[rpClaimed](ev)
-		if err != nil {
+		var c model.IssueClaimEventPayload
+		if err := decodePayload(ev, &c); err != nil {
 			return nil, "", err
 		}
 		act.Kind = rkClaim

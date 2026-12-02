@@ -378,7 +378,7 @@ func TestAzureEmbedSendsAMaxInputCharsTextWhole(t *testing.T) {
 	full := longText()
 	var got string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body azureEmbedRequest
+		var body AzureEmbedRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode request body: %v", err)
 		}
@@ -399,7 +399,7 @@ func TestAzureEmbedSendsAMaxInputCharsTextWhole(t *testing.T) {
 func TestAzureEmbedTruncatesAnOverlongTextByRunes(t *testing.T) {
 	var got string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body azureEmbedRequest
+		var body AzureEmbedRequest
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		got = body.Input[0]
 		_, _ = w.Write(azureAnswer(0))

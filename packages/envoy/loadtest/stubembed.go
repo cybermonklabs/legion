@@ -50,6 +50,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
 // What Dispatch's Azure client sends and accepts, held here because the client holds them
@@ -80,15 +82,6 @@ const stubEmbedCertLife = 30 * 24 * time.Hour
 // stubEmbedDefaultHosts is what the certificate covers when -host names nothing: the loopback
 // names a Dispatch on the same box dials.
 var stubEmbedDefaultHosts = []string{"localhost", "127.0.0.1", "::1"}
-
-// stubEmbedRequest is the body Dispatch's client sends (azure.go:azureEmbedRequest).
-type stubEmbedRequest struct {
-	Model          string   `json:"model"`
-	Input          []string `json:"input"`
-	InputType      string   `json:"input_type"`
-	Dimensions     int      `json:"dimensions"`
-	EncodingFormat string   `json:"encoding_format"`
-}
 
 // stubEmbedVector is one answered vector: the index of the text it embeds, which the client
 // places the vector by rather than trusting the order (azure.go:placeAzureVectors).
@@ -178,7 +171,7 @@ func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 	case len(payload) > stubEmbedRequestLimit:
 		return stubEmbedRefuse(http.StatusRequestEntityTooLarge, "request_too_large")
 	}
-	var request stubEmbedRequest
+	var request embed.AzureEmbedRequest
 	if err := json.Unmarshal(payload, &request); err != nil {
 		return stubEmbedRefuse(http.StatusBadRequest, "invalid_request")
 	}

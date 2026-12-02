@@ -12,6 +12,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var (
@@ -94,7 +96,7 @@ func TestBuildStateMergesSnapshotsAndClaims(t *testing.T) {
 }
 
 func TestVersionAtPicksLargestBeforeAt(t *testing.T) {
-	vs := []listedVersion{{Number: 1, CreatedAt: mins(-60)}, {Number: 3, CreatedAt: mins(-1)}, {Number: 2, CreatedAt: mins(-30)}, {Number: 4, CreatedAt: tAt}}
+	vs := []model.Version{{Number: 1, CreatedAt: mins(-60)}, {Number: 3, CreatedAt: mins(-1)}, {Number: 2, CreatedAt: mins(-30)}, {Number: 4, CreatedAt: tAt}}
 	v, ok := versionAt(vs, tAt)
 	if !ok || v.Number != 3 {
 		t.Fatalf("versionAt = %d %v, want 3", v.Number, ok)
@@ -107,10 +109,10 @@ func TestVersionAtPicksLargestBeforeAt(t *testing.T) {
 func TestAttachArtifactsAndUnlisted(t *testing.T) {
 	st := replayState{Issues: []replayIssue{{Key: "PRJ-1", Number: 1, Exists: true}}}
 	size := 10
-	listings := map[string][]listedArtifact{"PRJ-1": {
-		{ID: "d1", Kind: "doc", CreatedAt: mins(-60), Versions: []listedVersion{{Number: 1, CreatedAt: mins(-60), Size: &size}, {Number: 2, CreatedAt: mins(5)}}},
-		{ID: "d2", Kind: "doc", CreatedAt: mins(5), Versions: []listedVersion{{Number: 1, CreatedAt: mins(5)}}},
-		{ID: "f1", Kind: "file", CreatedAt: mins(-60), Versions: []listedVersion{{Number: 1, CreatedAt: mins(-60)}}},
+	listings := map[string][]model.Artifact{"PRJ-1": {
+		{ID: "d1", Kind: "doc", CreatedAt: mins(-60), Versions: []model.Version{{Number: 1, CreatedAt: mins(-60), Size: &size}, {Number: 2, CreatedAt: mins(5)}}},
+		{ID: "d2", Kind: "doc", CreatedAt: mins(5), Versions: []model.Version{{Number: 1, CreatedAt: mins(5)}}},
+		{ID: "f1", Kind: "file", CreatedAt: mins(-60), Versions: []model.Version{{Number: 1, CreatedAt: mins(-60)}}},
 	}}
 	unlisted := attachArtifacts(&st, listings, map[string][]string{"PRJ-1": {"d1", "gone"}}, tAt)
 	arts := st.Issues[0].Artifacts
@@ -291,12 +293,12 @@ func TestOpenAsks(t *testing.T) {
 	}
 	a2 := asks[1]
 	if a2.Kind != "approval" || a2.Approval == nil || a2.Approval.Version != 3 || a2.Approval.RequestedVersion != 2 ||
-		a2.BlockArtifactID == nil || *a2.BlockArtifactID != "d1" || *a2.BlockID != "b1" {
+		a2.blockDocument() == nil || *a2.blockDocument() != "d1" || *a2.BlockID != "b1" {
 		t.Fatalf("approval ask %+v", a2)
 	}
 	a4 := asks[2]
 	if a4.ID != "a4" || a4.State != "resolved" || a4.Resolution == nil || a4.Resolution.Kind != "retracted" || a4.Resolution.Reason != "why" ||
-		a4.Resolution.By.ID != "s2" || !a4.Resolution.At.Equal(mins(-13)) || a4.BlockArtifactID == nil || *a4.BlockArtifactID != "d1" {
+		a4.Resolution.Actor.ID != "s2" || !a4.Resolution.At.Equal(mins(-13)) || a4.blockDocument() == nil || *a4.blockDocument() != "d1" {
 		t.Fatalf("resolved typed ask block %+v", a4)
 	}
 	if a5 := asks[3]; a5.ID != "a5" || a5.State != "open" || a5.Resolution != nil {
@@ -307,17 +309,17 @@ func TestOpenAsks(t *testing.T) {
 func TestRosterOrderAndDedupe(t *testing.T) {
 	route := func(s string) *string { return &s }
 	st := replayState{Issues: []replayIssue{
-		{Key: "PRJ-1", Exists: true, Route: route("session:r1"), Claim: &replayClaim{Actor: replayActor{Kind: "session", ID: "c2", Origin: &replayOrigin{SessionTitle: "own"}}}},
-		{Key: "PRJ-2", Exists: true, Route: route("role:x"), Claim: &replayClaim{Actor: replayActor{Kind: "session", ID: "c1"}}},
-		{Key: "PRJ-3", Exists: true, Route: route("session:c1"), Claim: &replayClaim{Actor: replayActor{Kind: "user", ID: "u"}}},
+		{Key: "PRJ-1", Exists: true, Route: route("session:r1"), Claim: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "c2", Origin: &model.ActorOrigin{SessionTitle: "own"}}}},
+		{Key: "PRJ-2", Exists: true, Route: route("role:x"), Claim: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "c1"}}},
+		{Key: "PRJ-3", Exists: true, Route: route("session:c1"), Claim: &model.IssueClaim{Actor: model.Actor{Kind: "user", ID: "u"}}},
 	}}
 	window := []replayEvent{
-		{Actor: replayActor{Kind: "session", ID: "w1"}},
-		{Actor: replayActor{Kind: "user", ID: "u2"}},
-		{Actor: replayActor{Kind: "session", ID: "r1"}},
-		{Actor: replayActor{Kind: "session", ID: "w1"}},
+		{Actor: model.Actor{Kind: "session", ID: "w1"}},
+		{Actor: model.Actor{Kind: "user", ID: "u2"}},
+		{Actor: model.Actor{Kind: "session", ID: "r1"}},
+		{Actor: model.Actor{Kind: "session", ID: "w1"}},
 	}
-	got := buildRoster(st, window, map[string]replayOrigin{"c1": {Machine: "mx"}})
+	got := buildRoster(st, window, map[string]model.ActorOrigin{"c1": {Machine: "mx"}})
 	want := []replayRosterEntry{
 		{SessionID: "c2", Source: "claim", SessionTitle: "own"},
 		{SessionID: "c1", Source: "claim", Machine: "mx"},
@@ -335,7 +337,7 @@ func TestRosterOrderAndDedupe(t *testing.T) {
 }
 
 func TestStateCountsWrittenDocs(t *testing.T) {
-	anchored := func(doc string) *replayAnchor { return &replayAnchor{ArtifactID: doc} }
+	anchored := func(doc string) *model.Anchor { return &model.Anchor{ArtifactID: doc} }
 	reply := "x"
 	st := replayState{Issues: []replayIssue{{Key: "PRJ-1", Exists: true,
 		Artifacts: []replayArtifact{{ID: "d1", Kind: "doc"}, {ID: "d2", Kind: "doc"}, {ID: "d3", Kind: "doc"}},
