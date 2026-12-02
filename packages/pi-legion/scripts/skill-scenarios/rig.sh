@@ -492,10 +492,9 @@ superpowers_skills=(writing-plans brainstorming)
 model_standin=standin/standin-model
 model_standin_unrouted=http://model-standin.invalid
 # The owner-walk world's repository, which the label's engine and launch record (TestRigWorld,
-# TestRigLaunch), its Dispatch project (OWNER_WALK_PROJECT of scored-runs-contracts.ts), and the
-# stage of owner-walk.ts's OWNER_WALK_STAGES every run's world is of (run_owner_walk, cmd_cell).
+# TestRigLaunch), and the stage of owner-walk.ts's OWNER_WALK_STAGES every run's world is of
+# (run_owner_walk, cmd_cell).
 owner_walk_repo=example/csv-importer
-owner_walk_project=LWEVAL
 owner_walk_stage=guidance
 
 mkdir -p "$work"
@@ -1171,7 +1170,7 @@ fresh_gateway_key() {
 #     of /etc names (resolv.conf's, under /run). A /dev of its own, its PID namespace's /proc, and
 #     an empty /dev/shm and /var/tmp, since the machine's are every run's.
 #   - The run's directory, writable, with its own tmp at /tmp: an agent writes scratch files to /tmp
-#     under fixed names (`/tmp/lweval1_review.json`, say), which another run would read in the
+#     under fixed names (`/tmp/issue1_review.json`, say), which another run would read in the
 #     machine's /tmp.
 #   - The label's packed plugins and model key, read-only, and none of the profile's own records
 #     (checkout, built-from), which name the label's checkout.
@@ -2748,11 +2747,12 @@ pod_standins() {
 # $R/fixture.json, on the label's own texts (the header's "An owner's run"), for the run NAME, whose
 # label's built-from the map holds (<work>/maps/built-from/NAME).
 scored_session() {
-  local fixture=$R/fixture.json texts=$R/texts owner tree_root phase port guidance='' file i
+  local fixture=$R/fixture.json texts=$R/texts owner project tree_root phase port guidance='' file i
   mkdir -p "$texts" "$R/state" "$R/secrets"
   chmod 0700 "$R/secrets"
   (umask 077 && openssl rand -hex 16 >"$R/secrets/boot")
   owner=$(jq -r .owner "$fixture")
+  project=$(jq -r .project "$fixture")
   # The world's root issue; never `root`, which names this checkout for every helper below.
   tree_root=$(jq -r '.issues[] | select(.part == "root") | .key' "$fixture")
   # The world, through the label's engine.
@@ -2764,14 +2764,14 @@ scored_session() {
   # branch, the label's contract and its register_plan, which reads the run's Dispatch itself, not
   # through the proxy. Its project is the project's token, lower case, as the daemon's
   # claim.ProjectToken makes it from the Dispatch project.
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "${owner_walk_project,,}" "$owner" architect \
+  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "${project,,}" "$owner" architect \
     "$(jq -r .repository "$texts/world-request.json")" "$(jq -r .defaultBranch "$texts/world-request.json")" "$phase" \
     --tree "$tree_root" --issues "$texts/issues.json" --label "$co" --dispatch "http://127.0.0.1:$dispatch_port" "$work/services/dispatch-token"
   await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
   # The agent's Dispatch: the proxy, which answers the plans read with the recorded answer.
   start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" \
-    --plans "$R/plans-answer.json" "$owner_walk_project"
+    --plans "$R/plans-answer.json" "$project"
   await_start proxy "$proxy_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Dispatch proxy to listen" grep -q '^listening on ' "$R/logs/proxy.log"
   # The pane, and the launch through the label's composer and runtime.
   base_env
@@ -2965,11 +2965,12 @@ cmd_unpatch_holds() {
 
 # plans_source ANSWER COMMIT prints the source of the recorded plans answer ANSWER
 # (PlansAnswerSource): COMMIT, the capture's label commit, the answer's sha256, and the key map:
-# the answer's project to the run's (LWEVAL), and its issues, in the order of their numbers, to
-# LWEVAL-1 to LWEVAL-N, the keys a run's Dispatch gives them as seed.ts owner-walk files them, first
-# and in that order.
+# the answer's project to WORLD_PROJECT.key, and its issues, in the order of their numbers, to
+# the first keys that seed.ts owner-walk gets from Dispatch.
 plans_source() {
-  jq -c --arg commit "$2" --arg sha256 "$(sha256sum <"$1" | cut -d' ' -f1)" --arg project "$owner_walk_project" '
+  local project
+  project=$(jq -er .project.key "$here/rig-world.json") || fail "$here/rig-world.json names no project.key"
+  jq -c --arg commit "$2" --arg sha256 "$(sha256sum <"$1" | cut -d' ' -f1)" --arg project "$project" '
     ([.issues[].issue] | unique | sort_by(sub("^.*-"; "") | tonumber)) as $keys
     | {commit: $commit, sha256: $sha256,
        keyMap: ({(.project): $project} + ([range(0; $keys | length) | {($keys[.]): "\($project)-\(. + 1)"}] | add // {}))}' "$1"

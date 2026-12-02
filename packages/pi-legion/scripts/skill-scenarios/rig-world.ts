@@ -1,8 +1,8 @@
 /**
- * The repository and default branch of every phase worker's world, from rig-world.json, the one
- * place they are written: the pane's addressing (daemon-pane.go, through `workerPane`), the
- * stand-in daemon's state and rig.sh's git fixture and gh routes all read them, so the text an
- * agent gets and the world the agent reads name one repository.
+ * rig-world.json is the one place that names the Dispatch project each world seeds, and the
+ * repository and default branch of every phase worker's world. The pane's addressing, the
+ * stand-in daemon's state and rig.sh's git fixture and gh routes use the same repository and
+ * branch, so the text an agent gets names the world it reads.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -11,13 +11,20 @@ import { z } from "zod";
 const World = z.strictObject({
   repository: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/),
   defaultBranch: z.string().min(1),
+  project: z.strictObject({ key: z.string().regex(/^[A-Z][A-Z0-9]*$/), name: z.string().min(1) }),
 });
 
 /** rig-world.json, beside this file. */
 export const RIG_WORLD_FILE = path.join(import.meta.dir, "rig-world.json");
 
-/** The world's repository (`owner/name`) and its default branch. */
+/** The world's repository (`owner/name`), default branch and Dispatch project. */
 export const RIG_WORLD = World.parse(JSON.parse(readFileSync(RIG_WORLD_FILE, "utf8")));
+
+/** The Dispatch project seeded in each world. */
+export const WORLD_PROJECT = RIG_WORLD.project;
+
+/** The key of issue number `n` in the world's Dispatch project. */
+export const worldIssueKey = (n: number) => `${WORLD_PROJECT.key}-${n}`;
 
 /** The owner of the world's repository. */
 export const RIG_OWNER = RIG_WORLD.repository.split("/")[0] ?? "";
