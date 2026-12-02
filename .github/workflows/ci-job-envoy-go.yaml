@@ -34,6 +34,10 @@ on:
 # check.
 env:
   GOPROXY: https://proxy.golang.org|direct
+  # Every go test of these jobs, the scripts' among them, runs each test binary through the
+  # wrapper, which records its CPU time; go vet, list and build ignore -exec.
+  # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+  GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
 jobs:
   # The unit step's legs, each over its share of .github/go-legs.yaml's envoy-go packages.
@@ -49,8 +53,9 @@ jobs:
         leg: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['legs'] }}
     # The unit step's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 2 minutes of setup, then the unit step's own timeout-minutes of
-    # 30 (its comment below says why 30), then the connections report's own 1, within 35.
-    timeout-minutes: 35
+    # 30 (its comment below says why 30), then the connections report's own 1, and the CPU
+    # record's 3 (its start's 1 and its report's 2), within 38.
+    timeout-minutes: 38
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -59,7 +64,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -69,7 +74,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 35 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 38 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -156,6 +161,11 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      - name: Record the runner's facts and start its CPU sample
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: ./.github/actions/go-cpu-start
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -205,7 +215,9 @@ jobs:
           } >> "$GITHUB_ENV"
       # Runs this leg's share of envoy's plain Go test targets. GO_TEST_WRAP_TESTV=1 records
       # every test's events in test.log; the envoy-go fan-in job below runs database-skips.sh
-      # --report over the reached broker/cipher/holdrecord targets.
+      # --report over the reached broker/cipher/holdrecord targets. go-cpu-exec runs each test
+      # under that wrapper (--run_under), which writes the CPU row of each Go test binary.
+      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Unit test envoy Go package
         timeout-minutes: 30
         uses: ./.github/actions/bazel-test
@@ -213,6 +225,7 @@ jobs:
           job: envoy-go
           unit: legs
           leg: ${{ matrix.leg }}
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=1200 --test_env=TESTCONTAINERS_RYUK_DISABLED --test_env=DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1 --test_env=QUINT --test_env=QUINT_HOME --test_env=QUINT_VERSION --test_env=QUINT_EVALUATOR_VERSION
       - name: Report the service's peak connections
         if: always()
@@ -230,6 +243,20 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
+      - name: Report the CPU time of each test binary
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/go-cpu-report
+        with:
+          postgres: ${{ job.services.postgres.id }}
+      # The CPU record (cpu/) and each Go test target's events, which bazel-test read back from its
+      # test.log (*.jsonl), as the artifact go-test-events-<job id> that go_cpu_record.py reads.
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -247,8 +274,8 @@ jobs:
     # Each go test's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it. The lines run one after another, each under its own 10-minute
     # -timeout: twelve of the rows whose bound is on time and five of the race-impossible rows,
-    # 170 minutes at most after about 2 of setup, so 175.
-    timeout-minutes: 175
+    # 170 minutes at most after about 2 of setup, then the CPU record's 3, so 178.
+    timeout-minutes: 178
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -257,7 +284,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -267,7 +294,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 175 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 178 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -313,6 +340,14 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # No sampler: nothing but the rows that measure time may load this runner.
+      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      - name: Record the runner's facts and start its CPU sample
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: ./.github/actions/go-cpu-start
+        with:
+          sampler: "false"
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -349,7 +384,22 @@ jobs:
         with:
           job: envoy-go
           unit: alone
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=600
+      - name: Report the CPU time of each test binary
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/go-cpu-report
+        with:
+          postgres: ${{ job.services.postgres.id }}
+      # The CPU record (cpu/) and each Go test target's events, which bazel-test read back from its
+      # test.log (*.jsonl), as the artifact go-test-events-<job id> that go_cpu_record.py reads.
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -363,10 +413,10 @@ jobs:
     name: envoy-go (race-impossible)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['pg-stat'] != null
     runs-on: ubuntu-24.04-arm
-    # The step's three lines run one after another, each under its own 10-minute -timeout, 30
-    # minutes at most after about 2 of setup and the pg_stat_statements Postgres's own
-    # timeout-minutes of 3, so 35.
-    timeout-minutes: 35
+    # Four sequential Go test commands have a 10-minute timeout each, 40 minutes at most after
+    # about 2 of setup, the pg_stat_statements Postgres's own timeout-minutes of 3 and the CPU
+    # record's 3, so 48.
+    timeout-minutes: 48
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -375,7 +425,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -385,12 +435,13 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 35 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 48 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: envoy-go/race-impossible
       BAZEL_TARGETS: >-
         //packages/envoy/internal/bus:bus_norace_test
+        //packages/envoy/internal/dispatch/api:api_norace_test
         //packages/envoy/internal/dispatch/docs:docs_norace_test
       BAZEL_UNIT_2: envoy-go/pg-stat
       BAZEL_TARGETS_2: //packages/envoy/internal/dispatch/api:api_pg_stat_test
@@ -415,6 +466,11 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      - name: Record the runner's facts and start its CPU sample
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: ./.github/actions/go-cpu-start
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -438,18 +494,21 @@ jobs:
             echo "GOMODCACHE=$(go env GOMODCACHE)"
             echo "GOROOT=$(go env GOROOT)"
           } >> "$GITHUB_ENV"
-      # Plain tests the race build cannot run (internal/bus allocation count and internal/dispatch/docs
-      # memory bounds and render-reuse storms).
+      # Plain tests the race build cannot run (internal/bus allocation count, internal/dispatch/api's
+      # two counts of the work of the walks of the list of terms, and internal/dispatch/docs memory
+      # bounds and render-reuse storms).
       - name: Test what the race build cannot run at all or at full size
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go
           unit: race-impossible
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=600
       # The priorities read's four tests need a Postgres that preloads pg_stat_statements. The
       # service above is held to postgres-service-settings.sh --command (check-workflow-files.sh
       # rule 7), which preloads nothing, so start a second container on port 5433 before pg-stat.
+      # why: .github/ci-notes/ci.md#why-envoy-go-race-impossible-starts-a-second-postgres
       - name: Start a Postgres that preloads pg_stat_statements
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['pg-stat'] != null
         timeout-minutes: 3
@@ -463,7 +522,23 @@ jobs:
         with:
           job: envoy-go
           unit: pg-stat
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=600 --test_env=DISPATCH_TEST_DATABASE_URL=postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
+      - name: Report the CPU time of each test binary
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/go-cpu-report
+        with:
+          postgres: ${{ job.services.postgres.id }}
+          containers: pg-stat-statements
+      # The CPU record (cpu/) and each Go test target's events, which bazel-test read back from its
+      # test.log (*.jsonl), as the artifact go-test-events-<job id> that go_cpu_record.py reads.
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -472,7 +547,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The skip counter's own test, the store-form count and the two vets, beside the legs.
+  # The skip counter's own test, the store-form count and the tagged vets, beside the legs.
   envoy-go-skips:
     name: envoy-go (skip counter)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['skips'] != null
@@ -480,9 +555,9 @@ jobs:
     # Each step's limit must leave its go test's -timeout room to fire before the runner cancels
     # the job: about 2 minutes of setup, the store-form count's own 5 (two packages, which go test
     # starts at once, so its -timeout bounds the step), the skip counter's test's own
-    # timeout-minutes of 15, the two vets' minutes and the route adopter's own 5 after install-jj's
-    # seconds, so 35.
-    timeout-minutes: 35
+    # timeout-minutes of 15, the two vets' minutes, the route adopter's own 5 after install-jj's
+    # seconds and the CPU record's 3, so 38.
+    timeout-minutes: 38
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -491,7 +566,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -501,7 +576,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 35 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 38 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: envoy-go/skips
@@ -512,6 +587,9 @@ jobs:
         //packages/envoy/cmd/dispatch-route-adopt:dispatch-route-adopt_test
         //packages/envoy:go_vet_modellive_agentloop
         //packages/envoy:go_vet_moto_cipher
+        //packages/envoy:go_vet_cipher_no_kubernetes
+        //packages/envoy:go_vet_cipher_no_google
+        //packages/envoy:go_vet_cipher_no_github
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -533,6 +611,11 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      - name: Record the runner's facts and start its CPU sample
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: ./.github/actions/go-cpu-start
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -559,12 +642,14 @@ jobs:
             echo "GOROOT=$(go env GOROOT)"
           } >> "$GITHUB_ENV"
       # Runs the reached skips-unit targets: store-form backend-count rows, database-skips' own
-      # harness, dispatch-route-adopt, and the modellive/moto vets.
+      # harness, dispatch-route-adopt, the modellive/moto vets and the vets of each build that
+      # leaves an identity provider out (-tags cipher_no_<kind>).
       - name: Run the reached skips, route-adopter and live-vet targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go
           unit: skips
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=900
       # Count each reached backend-count test's passes on every store in the registry via
       # backend-count.sh --report over Bazel's GO_TEST_WRAP_TESTV=1 test.log.
@@ -588,6 +673,20 @@ jobs:
             exit 0
           fi
           packages/envoy/scripts/backend-count.sh --report "$events" -- "${tests[@]}"
+      - name: Report the CPU time of each test binary
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/go-cpu-report
+        with:
+          postgres: ${{ job.services.postgres.id }}
+      # The CPU record (cpu/) and each Go test target's events, which bazel-test read back from its
+      # test.log (*.jsonl), as the artifact go-test-events-<job id> that go_cpu_record.py reads.
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -604,9 +703,9 @@ jobs:
     # Each go test's -timeout must fire before the runner cancels the job: about 2 minutes of
     # setup, natslive's default 10, the bus matrix's own 5, the auth service's own 5, the edge
     # grant's own 5 and the edge listener's own 10 (its relay socket's rows wait out a 30 s token
-    # twice and a consumer's 60 s ack wait), which is 37, the integration step's 5 and the callout
-    # check's own 6, so 50.
-    timeout-minutes: 50
+    # twice and a consumer's 60 s ack wait), which is 37, the integration step's 5, the callout
+    # check's own 6 and the CPU record's 3, so 53.
+    timeout-minutes: 53
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -615,7 +714,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -625,7 +724,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 50 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 53 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -663,6 +762,11 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      - name: Record the runner's facts and start its CPU sample
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: ./.github/actions/go-cpu-start
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -676,7 +780,8 @@ jobs:
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
       # Every image the tests here start: testnats.HubImage, which the natslive step below runs
-      # Envoy on, testnats.Image (nats:2.10), which only the tests of that server itself and of the
+      # Envoy on, testnats.VMHubImage, which only natsgrant's rows of the VM hub's $JS.API. reaches
+      # start, testnats.Image (nats:2.10), which only the tests of that server itself and of the
       # listener's refusal of it start, and tests3.Image, pulled first for the reason the action
       # gives.
       - name: Pull test container images
@@ -685,6 +790,7 @@ jobs:
           consts: |
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
+            packages/envoy/internal/testnats/nats.go VMHubImage
             packages/envoy/internal/tests3/seaweedfs.go Image
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -714,6 +820,7 @@ jobs:
         with:
           job: envoy-go
           unit: natslive
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=600 --test_env=TESTCONTAINERS_RYUK_DISABLED
       - name: Integration test envoy and prove the hub behind the NATS auth service
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive-plain'] != null
@@ -723,7 +830,22 @@ jobs:
         with:
           job: envoy-go
           unit: natslive-plain
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=360
+      - name: Report the CPU time of each test binary
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/go-cpu-report
+        with:
+          postgres: ${{ job.services.postgres.id }}
+      # The CPU record (cpu/) and each Go test target's events, which bazel-test read back from its
+      # test.log (*.jsonl), as the artifact go-test-events-<job id> that go_cpu_record.py reads.
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

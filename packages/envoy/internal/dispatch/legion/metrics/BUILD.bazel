@@ -39,6 +39,7 @@ go_test(
         "observed_partition_test.go",
         "out_of_workflow_test.go",
         "population_test.go",
+        "precision_test.go",
         "rework_fallback_test.go",
         "rework_test.go",
         "role_events_plan_test.go",
@@ -55,5 +56,16 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/golden_issue_parts.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/legionfacts:__pkg__",
     ],
 )

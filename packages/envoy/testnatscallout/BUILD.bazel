@@ -7,6 +7,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",

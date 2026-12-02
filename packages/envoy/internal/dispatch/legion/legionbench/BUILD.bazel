@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "legionbench",
+    srcs = [
+        "delivery.go",
+        "infra.go",
+        "legionbench.go",
+        "standin.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/legionbench",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/textversions",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

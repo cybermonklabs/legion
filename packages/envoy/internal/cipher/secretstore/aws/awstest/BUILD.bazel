@@ -4,6 +4,7 @@ go_library(
     name = "awstest",
     srcs = [
         "builders.go",
+        "endpoint_retryer.go",
         "local.go",
         "use.go",
     ],
@@ -14,6 +15,7 @@ go_library(
         "//packages/envoy/internal/cipher/secretstore/aws",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2//aws/retry",
         "@com_github_aws_aws_sdk_go_v2_service_kms//:kms",
         "@com_github_aws_aws_sdk_go_v2_service_kms//types",
         "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",

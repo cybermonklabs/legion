@@ -3,8 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "shimwire",
     srcs = [
+        "agentpreload.go",
         "chunks.go",
         "dedupe.go",
+        "env.go",
         "frames.go",
         "reader.go",
         "shimargv.go",
@@ -15,6 +17,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/shimwire",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
         "//packages/envoy/steprecord",
     ],
@@ -23,6 +26,7 @@ go_library(
 go_test(
     name = "shimwire_test",
     srcs = [
+        "agentpreload_test.go",
         "chunks_test.go",
         "dedupe_test.go",
         "frames_test.go",

@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "timewords",
+    srcs = ["timewords.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/timewords",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "timewords_test",
+    srcs = ["timewords_test.go"],
+    embed = [":timewords"],
+)

@@ -78,6 +78,29 @@ filegroup(
 )
 
 filegroup(
+    name = "action_go_cpu_report",
+    srcs = [
+        "//.github/actions/go-cpu-report:all_files",
+        "//.github/scripts:go-cpu-runner.py",
+    ],
+)
+
+filegroup(
+    name = "action_go_cpu_start",
+    srcs = [
+        "//.github/actions/go-cpu-start:all_files",
+        "//.github/scripts:go-cpu-runner.py",
+    ],
+)
+
+filegroup(
+    name = "action_go_test_events_upload",
+    srcs = [
+        "//.github/actions/go-test-events-upload:all_files",
+    ],
+)
+
+filegroup(
     name = "action_install_claude_code",
     srcs = [
         "//:.claude-code-pin",
@@ -272,6 +295,7 @@ filegroup(
         "//scripts:e2e/stage3-devbox-workflow.sh",
         "//scripts:e2e/stage4a-sandbox-runtime.sh",
         "//scripts:e2e/stage4b-sandbox-tree.sh",
+        "//scripts:e2e/tar-pin.sh",
         "//scripts:e2e/verifiers-staging-token.sh",
         "//scripts/e2e/lib:bridge-tunnel.sh",
         "//scripts/e2e/lib:kind-sandbox.sh",
@@ -678,12 +702,16 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_cpu_report",
+        ":action_go_cpu_start",
+        ":action_go_test_events_upload",
         ":action_install_jj",
         ":action_install_model_tools",
         ":action_pull_test_images",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
+        "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy/internal/testnats:nats.go",
@@ -712,6 +740,8 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_cpu_report",
+        ":action_go_cpu_start",
         ":action_install_helm",
         ":action_setup_bazel",
         ":action_setup_bun",

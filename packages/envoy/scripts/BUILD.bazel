@@ -435,6 +435,13 @@ exports_files(
 # packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
 # whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
 # packages' own files, whose odatrace files no default build compiles) and the hooks.
+# A run that names no -server hooks the nats-server the workspace links, 2.15.1, which the VM hub
+# runs: when go.mod moves to a version testdata/hooked has no hooks for, the script refuses it and
+# the run fails until the hooks are ported. The v2.15.3 runs hook the clustered hub's server.
+# The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
+# cmd/listener's row runs on the linked server and v2.15.3 alone: it holds the hooked server where
+# a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
+# yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing).
 # keep
 harness_test(
     name = "forced_order_daemon_test",
@@ -461,12 +468,66 @@ harness_test(
 
 # keep
 harness_test(
+    name = "forced_order_daemon_v2_15_3_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/daemon",
+        "-server",
+        "2.15.3",
+        "./internal/testnats/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_go_srcs",
+        "//:go_work",
+        "//packages/daemon/internal/testnats:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+harness_test(
     name = "forced_order_linked_test",
     timeout = "long",
     src = "forced-order.sh",
     args = [
         "-C",
         "packages/envoy",
+        "./internal/testnats/hooktest/",
+        "./cmd/listener/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_go_srcs",
+        "//:go_work",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/internal/testnats/hooktest:all_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+harness_test(
+    name = "forced_order_v2_15_3_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-server",
+        "2.15.3",
         "./internal/testnats/hooktest/",
         "./cmd/listener/",
     ],

@@ -4,6 +4,7 @@ go_library(
     name = "storetest",
     srcs = [
         "causes.go",
+        "holds.go",
         "large_arguments.go",
         "leases.go",
         "locks.go",
@@ -70,6 +71,7 @@ go_test(
         "xidwindow_gaps_test.go",
         "xidwindow_measure_test.go",
         "xidwindow_quota_linux_test.go",
+        "xidwindow_record_test.go",
         "xidwindow_softirq_linux_test.go",
         "xidwindow_softirq_test.go",
         "xidwindow_threadclock_linux_test.go",

@@ -65,6 +65,7 @@ go_test(
             "//packages/envoy/internal/fixtureenv",
             "//packages/envoy/internal/redact",
             "//packages/envoy/internal/testtmp",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/testexec",
         ],
         "@rules_go//go/platform:linux": [
@@ -75,6 +76,7 @@ go_test(
             "//packages/envoy/internal/fixtureenv",
             "//packages/envoy/internal/redact",
             "//packages/envoy/internal/testtmp",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/testexec",
         ],
         "//conditions:default": [],

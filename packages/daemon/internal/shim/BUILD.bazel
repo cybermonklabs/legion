@@ -15,6 +15,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/shim",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
@@ -30,6 +31,8 @@ go_library(
 go_test(
     name = "shim_test",
     srcs = [
+        "adopt_task_test.go",
+        "agentpreload_test.go",
         "agentsecrets_test.go",
         "childstarts_test.go",
         "config_test.go",
@@ -57,14 +60,17 @@ go_test(
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/startwalk",
+        "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/workspace",
     ],
 )

@@ -12,7 +12,6 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/oidc",
     ],
 )
 
@@ -29,6 +28,10 @@ go_test(
     ],
     deps = [
         ":exchange",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/github",
+        "//packages/envoy/internal/cipher/identity/google",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/oauthwire",
     ],
 )

@@ -24,7 +24,11 @@ jobs:
   conflicts-script:
     runs-on: ubuntu-24.04-arm
     env:
-      JOB_TIMEOUT_MINUTES: 360 # GitHub's default timeout-minutes, which this job keeps, for gh-read.sh's wait
+      # GitHub's default timeout-minutes, which this job keeps, for gh-read.sh's wait. It is more
+      # than twice the job read as the test target's bound is read (scripts/conflicts/BUILD.bazel):
+      # green job 143029919332 (run 46755317678) took 39 s, which at the 65 times of failed job
+      # 143022563965 (run 46753311702) is 42 min, and the 40 rows each at that bound would be 67 min.
+      JOB_TIMEOUT_MINUTES: 360
       BAZEL_UNIT: conflicts-script/conflicts-script
       BAZEL_TARGETS: >-
         //scripts/conflicts:lint

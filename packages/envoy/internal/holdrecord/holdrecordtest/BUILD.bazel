@@ -8,6 +8,8 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/cipher/store/storetest",

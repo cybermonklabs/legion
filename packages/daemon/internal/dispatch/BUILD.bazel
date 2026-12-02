@@ -23,6 +23,7 @@ go_test(
         "artifact_changes_test.go",
         "broker_test.go",
         "client_plan_test.go",
+        "client_results_test.go",
         "client_step_test.go",
         "client_test.go",
         "credential_tail_test.go",
@@ -32,6 +33,7 @@ go_test(
         "unreachable_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     ],

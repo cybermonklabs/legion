@@ -157,6 +157,7 @@ exports_files(
         "//packages/daemon/internal/podsafety:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/workspace:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 
@@ -250,6 +251,7 @@ filegroup(
         "//packages/daemon/internal/experiment:all_files",
         "//packages/daemon/internal/fixtureenv:all_files",
         "//packages/daemon/internal/fixturegit:all_files",
+        "//packages/daemon/internal/fleetalert:all_files",
         "//packages/daemon/internal/ghbranch:all_files",
         "//packages/daemon/internal/ghconfig:all_files",
         "//packages/daemon/internal/ghrepo:all_files",
@@ -313,6 +315,7 @@ filegroup(
         "//packages/daemon/internal/testbinary:all_files",
         "//packages/daemon/internal/testbuild:all_files",
         "//packages/daemon/internal/testdoc:all_files",
+        "//packages/daemon/internal/testenvoy:all_files",
         "//packages/daemon/internal/testfifo:all_files",
         "//packages/daemon/internal/testgolden:all_files",
         "//packages/daemon/internal/testkernel:all_files",
@@ -326,6 +329,7 @@ filegroup(
         "//packages/daemon/internal/testtypes:all_files",
         "//packages/daemon/internal/testwait:all_files",
         "//packages/daemon/internal/textcheck:all_files",
+        "//packages/daemon/internal/timewords:all_files",
         "//packages/daemon/internal/tlsalert:all_files",
         "//packages/daemon/internal/treelifecycle:all_files",
         "//packages/daemon/internal/volumestat:all_files",

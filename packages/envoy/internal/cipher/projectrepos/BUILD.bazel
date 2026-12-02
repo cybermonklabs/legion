@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/clock",
     ],
 )
 
@@ -22,5 +23,7 @@ go_test(
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/testwait",
     ],
 )

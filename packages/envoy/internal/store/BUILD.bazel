@@ -71,6 +71,7 @@ go_test(
         "role_release_interest_test.go",
         "role_release_set_test.go",
         "role_renewal_record_test.go",
+        "stopped_interest_test.go",
         "subject_index_test.go",
         "topic_matcher_test.go",
     ],

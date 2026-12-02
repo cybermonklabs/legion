@@ -59,7 +59,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -164,7 +164,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -279,7 +279,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -342,19 +342,26 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The forced-order tests on the hooked nats-server (linked and v2.10.29) and forced-order.sh's
-  # own refusal harness. Needs no Postgres service.
+  # The forced-order tests on the hooked nats-server (linked, v2.15.3 and v2.10.29) and
+  # forced-order.sh's own refusal harness. Needs no Postgres service. Each forced-order run compiles
+  # a hooked nats-server and the packages above it under the detector, up to 5 minutes, and runs
+  # under forced-order.sh's -timeout of 10 minutes, 15 each, so 45 for the three; the linked and
+  # v2.15.3 runs also compile cmd/listener, the heaviest race package, against their hooked
+  # server, 5 minutes more each, so 55; the harness compiles two more hooked builds, up to 5
+  # minutes each, so 65, and the setup's minute makes 66, under 70, should Bazel run the four one
+  # after another.
   envoy-go-race-forced-order:
     name: envoy-go-race (forced-order)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['forced-order'] != null
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 70
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 70 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: envoy-go-race/forced-order
       BAZEL_TARGETS: >-
         //packages/envoy/scripts:forced_order_test
         //packages/envoy/scripts:forced_order_linked_test
+        //packages/envoy/scripts:forced_order_v2_15_3_test
         //packages/envoy/scripts:forced_order_v2_10_29_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

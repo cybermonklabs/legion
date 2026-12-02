@@ -21,6 +21,7 @@ go_test(
         "conditional_test.go",
         "githubrest_test.go",
         "page_test.go",
+        "poststatus_test.go",
         "pullrequest_test.go",
         "transport_test.go",
     ],

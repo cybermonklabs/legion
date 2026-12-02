@@ -104,6 +104,19 @@ harness_test(
     ],
 )
 
+# Job test: "Test the Go CPU record's reader". It reads fixtures captured from real runs, served by
+# a stand-in gh, with bash, Python and jq, and reads no network.
+harness_test(
+    name = "go_cpu_record_test",
+    src = "go_cpu_record.test.sh",
+    data = glob(["testdata/go-cpu/**"]) + [
+        "go-cpu-runner.py",
+        "go_build_tags.py",
+        "go_cpu_record.py",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: "Test the Bun pin check".
 harness_test(
     name = "check_bun_version_test",
@@ -425,6 +438,17 @@ harness_test(
         "check-fireevent-reasons.sh",
         "test-lib.sh",
         "//packages/dispatch:reads_github_scripts",
+    ],
+)
+
+# Job test: "Test the reader's-place check". Each case runs the check over a scratch tree of its
+# own.
+harness_test(
+    name = "check_readers_place_test",
+    src = "check-readers-place.test.sh",
+    data = [
+        "check-readers-place.sh",
+        "test-lib.sh",
     ],
 )
 
@@ -837,6 +861,20 @@ harness_test(
     ],
 )
 
+# Job test: "Test the Go CPU record's wrapper and runner". Its W12 case runs the host go's go test,
+# go run, go vet and go list through the wrapper over a scratch module that imports nothing, with a
+# build cache, module cache and GOFLAGS of its own; its runner cases read fixtures captured from
+# real runners.
+harness_test(
+    name = "go_cpu_test",
+    src = "go-cpu.test.sh",
+    data = glob(["testdata/go-cpu/**"]) + [
+        "go-cpu-exec.py",
+        "go-cpu-runner.py",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: "Check that every checksum a root workspace download needs is committed". Not a
 # harness: the check itself, over a copy of the root workspace's go.work, go.work.sum and the
 # go.mod and go.sum of each module go.work uses (//:go_work). The host go downloads every module
@@ -1139,6 +1177,8 @@ exports_files(
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "gh-read.sh",
+        "go-cpu-exec.py",
+        "go-cpu-runner.py",
         "go-release-notices.sh",
         "go-tagged-tests.sh",
         "go_build_tags.py",

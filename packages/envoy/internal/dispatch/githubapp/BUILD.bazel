@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "githubapp",
     srcs = [
+        "artifact.go",
         "check_run.go",
         "client.go",
         "commits.go",
@@ -21,6 +22,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/githubappjwt",
+        "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/serverwait",
         "@org_golang_x_sync//singleflight",
     ],
@@ -29,6 +31,7 @@ go_library(
 go_test(
     name = "githubapp_test",
     srcs = [
+        "artifact_test.go",
         "branch_test.go",
         "check_run_test.go",
         "client_statuses_test.go",

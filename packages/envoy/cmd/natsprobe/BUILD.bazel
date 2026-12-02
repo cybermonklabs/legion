@@ -28,6 +28,7 @@ go_test(
     embed = [":natsprobe_lib"],
     deps = [
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipherclient",

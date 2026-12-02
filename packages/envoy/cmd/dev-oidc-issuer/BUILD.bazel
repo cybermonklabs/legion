@@ -23,7 +23,8 @@ go_test(
     srcs = ["main_test.go"],
     embed = [":dev-oidc-issuer_lib"],
     deps = [
-        "//packages/envoy/internal/cipher/enroll",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",

@@ -1,11 +1,25 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# Job conflicts-script: "Test the conflict measurement script" (`bun test scripts/conflicts` from
-# the root). Its modules import only one another, node: and bun:.
+# Job conflicts-script: "Test the conflict measurement script" (`bun test --timeout 100000
+# scripts/conflicts` from the root). Its modules import only one another, node: and bun:.
+#
+# Each row's bound is bun's --timeout, in ms. The slowest row of green job 143029919332 (run
+# 46755317678) took 742 ms (`fix states > classify M1 against a fix after, at, and before its
+# upstream parent`). On the runner of failed job 143022563965 (run 46753311702) each row that
+# runs git took 6.7 to 65 times its green time (`GitRepo > isAncestor answers for present
+# commits and throws for a missing one`: 77 ms, then killed at bun's default of 5,000 ms),
+# and the rows that run no git took the same time. Twice 65 times 742 ms is 96.5 s.
+# The target's own bound is Bazel's eternal (60 min), above the 42 min the whole job's 39 s
+# takes at those 65 times, so Bazel does not end a run that bun's row bound lets go on.
 bun_test(
     name = "bun_test",
+    timeout = "eternal",
     srcs = glob(["**/*.test.ts"]),
-    bun_args = ["scripts/conflicts"],
+    bun_args = [
+        "--timeout",
+        "100000",
+        "scripts/conflicts",
+    ],
     data = glob(
         ["**"],
         exclude = ["**/*.test.ts"],

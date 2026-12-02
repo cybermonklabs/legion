@@ -16,6 +16,7 @@ go_library(
         "state_message.go",
         "store.go",
         "tree.go",
+        "waiting_line.go",
         "whole_read.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legion",
@@ -47,6 +48,7 @@ go_test(
         "intake_starting_point_test.go",
         "intake_test.go",
         "issue_test.go",
+        "observations_lock_test.go",
         "phase_work_test.go",
         "read_rule_model_test.go",
         "released_hold_test.go",
@@ -54,6 +56,7 @@ go_test(
         "setting_write_test.go",
         "state_message_step_role_test.go",
         "tree_test.go",
+        "waiting_line_test.go",
         "whole_read_test.go",
     ],
     data = [

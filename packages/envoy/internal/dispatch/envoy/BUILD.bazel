@@ -13,6 +13,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/redact",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",

@@ -11,6 +11,8 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/procgroup",
+        "//packages/envoy/tlstimeout",
         "@com_google_cloud_go_cloudsqlconn//:cloudsqlconn",
         "@org_golang_google_api//impersonate",
         "@org_golang_google_api//option",
@@ -32,13 +34,19 @@ go_test(
     srcs = [
         "close_race_test.go",
         "connector_test.go",
+        "connector_tls_timeout_test.go",
         "sessionproxy_test.go",
+        "testmain_test.go",
     ],
     embed = [":sessionproxy"],
     deps = [
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/tlstimeout",
+        "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_google_cloud_go_cloudsqlconn//:cloudsqlconn",
         "@org_golang_google_api//sqladmin/v1beta4",
     ],

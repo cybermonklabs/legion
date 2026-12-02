@@ -1,18 +1,26 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 
 # Job test: "Test the live proofs' libraries", the root manifest's test:e2e-lib script (`bun
-# test --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without nats-image.test.ts,
-# which is lint's (bun_test_nats_image). Eight workers. held-port.test.ts builds the listener
-# with the host go, which reads the job's module and build caches and fetches what they lack
-# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so the target runs outside the sandbox.
+# test --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without nats-image.test.ts
+# and worker-tar.test.ts, which are lint's (bun_test_nats_image, bun_test_worker_tar). Eight
+# workers. held-port.test.ts builds the listener with the host go, which reads the job's module
+# and build caches and fetches what they lack (--config=ci passes GOCACHE, GOMODCACHE and
+# GOPROXY), so the target runs outside the sandbox. tar-pin-verdict.test.ts parses the worker
+# image's Dockerfile.
 bun_test(
     name = "bun_test",
     timeout = "long",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = ["nats-image.test.ts"],
+        exclude = [
+            "nats-image.test.ts",
+            "worker-tar.test.ts",
+        ],
     ),
-    bun_args = ["--path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts"],
+    bun_args = [
+        "--path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts",
+        "--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts",
+    ],
     data = glob(
         ["**"],
         exclude = ["**/*.test.ts"],
@@ -23,6 +31,7 @@ bun_test(
         "//packages/contracts:api_documents",
         "//packages/contracts:daemon_api_fixtures",
         "//packages/contracts:srcs",
+        "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/internal/capabilities:reads_scripts_e2e_lib",
         "//packages/daemon/internal/controller:reads_scripts_e2e_lib",
         "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
@@ -65,6 +74,24 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+)
+
+# Job lint: "Check the worker image's tar sources and that every tar option called has a
+# tar-options.sh case" (`bun test scripts/e2e/lib/worker-tar.test.ts` from the root). The test
+# reads the image's tar sources (packages/daemon/docker/tar) and its Dockerfile, and runs git grep
+# over the tracked files for every call of tar, so it runs in the checkout itself, outside the
+# sandbox, and reads the whole tree, on every change, as lint runs it today, with the checkout's
+# node_modules, which lint's install fills (it imports @legion/test-fixtures).
+bun_test(
+    name = "bun_test_worker_tar",
+    srcs = ["worker-tar.test.ts"],
+    bun_args = ["scripts/e2e/lib/worker-tar.test.ts"],
+    checkout = True,
+    data = ["//:tree"],
+    directory = "",
+    install = False,
+    script = None,
+    tags = ["no-sandbox"],
 )
 
 # Job tooling-checks: "Typecheck the e2e scripts and their tests" (`bunx tsc --noEmit -p

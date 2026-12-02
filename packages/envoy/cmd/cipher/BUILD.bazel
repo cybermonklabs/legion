@@ -93,15 +93,18 @@ go_library(
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/backends",
         "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fileowner",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",
         "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/tlsalert",
+        "//packages/envoy/tlstimeout",
         "@com_github_google_uuid//:uuid",
         "@org_golang_x_term//:term",
     ] + select({
@@ -233,8 +236,11 @@ go_test(
     name = "cipher_test",
     timeout = "long",  # keep
     srcs = [
+        "airlock_git_test.go",
         "airlock_redact_linux_test.go",
+        "airlock_run_test.go",
         "airlock_test.go",
+        "airlock_vars_test.go",
         "answer_decoders_test.go",
         "answer_fields_line_test.go",
         "answer_id_test.go",
@@ -245,6 +251,7 @@ go_test(
         "chain_test.go",
         "children_linux_test.go",
         "cli_printed_test.go",
+        "client_tls_timeout_test.go",
         "client_transport_test.go",
         "config_test.go",
         "config_unix_test.go",
@@ -262,6 +269,7 @@ go_test(
         "login_test.go",
         "machine_linux_test.go",
         "machine_login_slow_broker_linux_test.go",
+        "machine_registrations_linux_test.go",
         "machine_test.go",
         "machinecache_test.go",
         "main_test.go",
@@ -299,6 +307,7 @@ go_test(
         "request_detail_test.go",
         "resolver_test.go",
         "result_grant_test.go",
+        "result_grant_tls_timeout_test.go",
         "secret_aws_printed_test.go",
         "secret_broker_calls_test.go",
         "secret_create_signal_linux_test.go",
@@ -321,6 +330,7 @@ go_test(
         "secret_project_channels_test.go",
         "secret_project_guard_test.go",
         "secret_project_test.go",
+        "secret_prompt_clock_linux_test.go",
         "secret_prompt_other_test.go",
         "secret_prompt_reader_test.go",
         "secret_proxy_tags_test.go",
@@ -364,6 +374,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":cipher",  # keep
+        "//packages/contracts:fixtures/short-thumbprint.json",  # keep
         "//packages/envoy/cmd/cipherd",  # keep
         "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],
@@ -403,6 +414,7 @@ go_test(
         "//packages/envoy/internal/cipher/settingsfields",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dpopproof/dpopprooftest",
@@ -416,6 +428,8 @@ go_test(
         "//packages/envoy/internal/tlsalert/tlsalerttest",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/tlstimeout",
+        "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2//aws/retry",
         "@com_github_aws_aws_sdk_go_v2//aws/signer/v4:signer",
@@ -427,6 +441,7 @@ go_test(
         "@com_github_aws_aws_sdk_go_v2_service_sts//:sts",
         "@com_github_aws_smithy_go//:smithy-go",
         "@com_github_google_uuid//:uuid",
+        "@com_github_googleapis_gax_go_v2//:gax-go",
         "@com_google_cloud_go_secretmanager//apiv1",
         "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
         "@org_golang_google_api//option",

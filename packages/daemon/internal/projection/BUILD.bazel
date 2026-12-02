@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "projection",
     srcs = [
+        "close_wait.go",
         "project.go",
         "waiting_line_reason.go",
         "why.go",
@@ -30,12 +31,14 @@ go_test(
         "admission_block_test.go",
         "assignments_test.go",
         "awaiting_children_placement_test.go",
+        "close_wait_test.go",
         "controller_claim_test.go",
         "held_test.go",
         "held_triaged_root_test.go",
         "held_unrecorded_root_test.go",
         "intake_giveups_test.go",
         "phase_entries_test.go",
+        "project_row_now_test.go",
         "project_test.go",
         "recordfields_test.go",
         "waiting_line_parts_test.go",

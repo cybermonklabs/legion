@@ -109,12 +109,19 @@ filegroup(
         "//packages/envoy/internal/cipher/dispatchread:all_files",
         "//packages/envoy/internal/cipher/e2e:all_files",
         "//packages/envoy/internal/cipher/enroll:all_files",
+        "//packages/envoy/internal/cipher/enroll/enrolltest:all_files",
         "//packages/envoy/internal/cipher/exchange:all_files",
         "//packages/envoy/internal/cipher/githubname:all_files",
         "//packages/envoy/internal/cipher/groups:all_files",
         "//packages/envoy/internal/cipher/groups/groupstest:all_files",
         "//packages/envoy/internal/cipher/helper:all_files",
         "//packages/envoy/internal/cipher/hold:all_files",
+        "//packages/envoy/internal/cipher/identity:all_files",
+        "//packages/envoy/internal/cipher/identity/boot:all_files",
+        "//packages/envoy/internal/cipher/identity/github:all_files",
+        "//packages/envoy/internal/cipher/identity/google:all_files",
+        "//packages/envoy/internal/cipher/identity/identitytest:all_files",
+        "//packages/envoy/internal/cipher/identity/kubernetes:all_files",
         "//packages/envoy/internal/cipher/judge:all_files",
         "//packages/envoy/internal/cipher/leasetime:all_files",
         "//packages/envoy/internal/cipher/logmask:all_files",
@@ -220,9 +227,13 @@ filegroup(
         "//packages/envoy/internal/dispatch/identity:all_files",
         "//packages/envoy/internal/dispatch/itemblocks:all_files",
         "//packages/envoy/internal/dispatch/legion:all_files",
+        "//packages/envoy/internal/dispatch/legion/legionbench:all_files",
+        "//packages/envoy/internal/dispatch/legion/legionbench/cmd:all_files",
         "//packages/envoy/internal/dispatch/legion/legiontest:all_files",
         "//packages/envoy/internal/dispatch/legion/metrics:all_files",
+        "//packages/envoy/internal/dispatch/legionfacts:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
+        "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:all_files",
         "//packages/envoy/internal/dispatch/mergewindow:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:all_files",
@@ -244,6 +255,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/retry:all_files",
         "//packages/envoy/internal/dispatch/routefile:all_files",
         "//packages/envoy/internal/dispatch/routes:all_files",
+        "//packages/envoy/internal/dispatch/searchorigin:all_files",
         "//packages/envoy/internal/dispatch/sessionanswers:all_files",
         "//packages/envoy/internal/dispatch/specform:all_files",
         "//packages/envoy/internal/dispatch/specform/ste:all_files",
@@ -292,6 +304,7 @@ filegroup(
         "//packages/envoy/internal/logtest:all_files",
         "//packages/envoy/internal/mcpbridge:all_files",
         "//packages/envoy/internal/metrics:all_files",
+        "//packages/envoy/internal/nettimeout:all_files",
         "//packages/envoy/internal/oauthrefusal:all_files",
         "//packages/envoy/internal/oidc:all_files",
         "//packages/envoy/internal/oidc/oidctest:all_files",
@@ -338,6 +351,7 @@ filegroup(
         "//packages/envoy/internal/webhook:all_files",
         "//packages/envoy/internal/weborigin:all_files",
         "//packages/envoy/internal/wirecheck:all_files",
+        "//packages/envoy/legiontasks:all_files",
         "//packages/envoy/listenerwire:all_files",
         "//packages/envoy/listenfd:all_files",
         "//packages/envoy/loadtest:all_files",
@@ -368,6 +382,8 @@ filegroup(
         "//packages/envoy/testnatsinprocess:all_files",
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
+        "//packages/envoy/tlstimeout:all_files",
+        "//packages/envoy/tlstimeout/tlstimeouttest:all_files",
     ],
     visibility = ["//visibility:public"],
 )
@@ -534,6 +550,84 @@ step_test(
         "-tags",
         "moto",
         "./cmd/cipher/",
+    ],
+    data = [
+        ":tree",
+        "//:go_work",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job envoy-go: its steps "Vet the build with no <kind> identity provider", one for each kind a
+# build can leave out with -tags cipher_no_<kind>, which drops that kind's file of
+# internal/cipher/identity/boot: each keeps every consumer of the registry compiling without it.
+# keep
+step_test(
+    name = "go_vet_cipher_no_kubernetes",
+    command = [
+        "go",
+        "vet",
+        "-tags",
+        "cipher_no_kubernetes",
+        "./cmd/cipherd/",
+        "./cmd/cipher/",
+        "./cmd/cipher-helper/",
+        "./internal/cipher/...",
+        "./internal/cipherclient/...",
+    ],
+    data = [
+        ":tree",
+        "//:go_work",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+step_test(
+    name = "go_vet_cipher_no_google",
+    command = [
+        "go",
+        "vet",
+        "-tags",
+        "cipher_no_google",
+        "./cmd/cipherd/",
+        "./cmd/cipher/",
+        "./cmd/cipher-helper/",
+        "./internal/cipher/...",
+        "./internal/cipherclient/...",
+    ],
+    data = [
+        ":tree",
+        "//:go_work",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+step_test(
+    name = "go_vet_cipher_no_github",
+    command = [
+        "go",
+        "vet",
+        "-tags",
+        "cipher_no_github",
+        "./cmd/cipherd/",
+        "./cmd/cipher/",
+        "./cmd/cipher-helper/",
+        "./internal/cipher/...",
+        "./internal/cipherclient/...",
     ],
     data = [
         ":tree",

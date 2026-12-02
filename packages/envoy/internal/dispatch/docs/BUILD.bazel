@@ -140,6 +140,7 @@ go_test(
         "approval_ask_test.go",
         "approval_carry_act_test.go",
         "approval_carry_approved_test.go",
+        "approval_carry_marks_test.go",
         "approval_carry_test.go",
         "approval_move_test.go",
         "approval_review_content_test.go",

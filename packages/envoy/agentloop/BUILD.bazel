@@ -16,6 +16,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/httpoutage",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/serverwait",
         "@com_github_anthropics_anthropic_sdk_go//option",
@@ -49,6 +50,8 @@ go_test(
     ],
     embed = [":agentloop"],
     deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
     ],

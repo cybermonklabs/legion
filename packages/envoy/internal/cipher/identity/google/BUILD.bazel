@@ -1,0 +1,50 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "google",
+    srcs = [
+        "entries.go",
+        "google.go",
+        "identity.go",
+        "launcher.go",
+        "machine.go",
+        "person.go",
+        "settings.go",
+        "settingsfields.go",
+        "subject.go",
+        "verify.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/identity/google",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/cipher/settingsfields",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/redact",
+        "@com_github_go_jose_go_jose_v4//jwt",
+    ],
+)
+
+go_test(
+    name = "google_test",
+    srcs = [
+        "contract_test.go",
+        "machine_test.go",
+        "settings_test.go",
+        "subject_test.go",
+        "verify_test.go",
+    ],
+    embed = [":google"],
+    deps = [
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/identitytest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+    ],
+)

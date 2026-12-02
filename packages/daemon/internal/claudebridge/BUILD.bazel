@@ -15,8 +15,10 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
+        "//packages/envoy/tlstimeout",
     ],
 )
 
@@ -29,6 +31,7 @@ go_test(
         "outcome_test.go",
         "turnoutcome_tail_test.go",
         "turnoutcome_test.go",
+        "turnoutcome_tls_timeout_test.go",
         "wallhold_test.go",
     ],
     data = glob(["testdata/**"]),
@@ -48,5 +51,7 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/tlstimeout",
+        "//packages/envoy/tlstimeout/tlstimeouttest",
     ],
 )

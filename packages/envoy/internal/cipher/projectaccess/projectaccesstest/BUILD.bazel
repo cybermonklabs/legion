@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "projectaccesstest.go",
         "refusing.go",
+        "silent.go",
         "swappable.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest",

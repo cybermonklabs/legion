@@ -56,6 +56,7 @@ go_test(
         "commit_outcome_test.go",
         "consumer_lag_test.go",
         "cutcontext_test.go",
+        "decode_merged_test.go",
         "dedupe_test.go",
         "drain_test.go",
         "dropped_settlement_test.go",

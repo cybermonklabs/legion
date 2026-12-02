@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/calloutd",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthwire",
     ],

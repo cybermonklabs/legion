@@ -162,6 +162,7 @@ exports_files(
         "e2e/README.md",
         "e2e/stage3-devbox-workflow.sh",
         "e2e/stage4b-sandbox-tree.sh",
+        "e2e/tar-pin.sh",
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",

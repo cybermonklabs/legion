@@ -9,6 +9,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/redact",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/tlsalert",
         "@org_golang_x_oauth2//:oauth2",
     ],

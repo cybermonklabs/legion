@@ -41,6 +41,7 @@ go_test(
         "push_subject_test.go",
         "step_answers_test.go",
         "subject_project_test.go",
+        "verdict_app_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_github_envelopes_all",  # keep

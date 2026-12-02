@@ -13,6 +13,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/fold",
     ],
 )

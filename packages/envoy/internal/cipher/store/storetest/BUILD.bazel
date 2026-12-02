@@ -14,6 +14,7 @@ go_library(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
@@ -24,6 +25,7 @@ go_test(
         "helpers_test.go",
         "lockwait_test.go",
         "login_test.go",
+        "main_test.go",
         "ownserver_linux_test.go",
         "ownserver_other_test.go",
         "ownserver_test.go",

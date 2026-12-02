@@ -13,6 +13,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/legiontasks",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -23,10 +24,12 @@ go_test(
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
         "lanes_test.go",
+        "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",
         "natsgrant_test.go",
         "privatehub_test.go",
         "session_fixture_test.go",
+        "task_bucket_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/session-grant.json",  # keep

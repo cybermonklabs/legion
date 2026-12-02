@@ -34,6 +34,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/cipher/oauthwire",

@@ -5,6 +5,7 @@ go_library(
     srcs = ["install.go"],
     importpath = "github.com/sjawhar/legion/tools/models/internal/modeltools",
     visibility = ["//tools/models:__subpackages__"],
+    deps = ["//tools/models/internal/manifest"],
 )
 
 go_test(
