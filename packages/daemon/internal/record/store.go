@@ -3666,8 +3666,8 @@ func (s *Postgres) EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish Gat
 	if err != nil {
 		return fmt.Errorf("enqueue the gated-steps publish of %s: %w", publish.Project, err)
 	}
-	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, $3::jsonb, 0, $4, '')
+	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, origin)
+		values ($1, $2, $3::jsonb, 0, $4, '', '')
 		on conflict (issue) where kind = 'gated_steps_publish'
 		do update set payload = excluded.payload where outbox.payload is distinct from excluded.payload`,
 		string(row.Kind), row.Issue, string(row.Payload), row.NextAt); err != nil {
@@ -3683,8 +3683,8 @@ func (s *Postgres) EnqueueProjectController(ctx context.Context, tx pgx.Tx, proj
 	if err := validateOutboxPayload(project, ProjectControllerPublish{}); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, '{}'::jsonb, 0, $3, '')
+	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, origin)
+		values ($1, $2, '{}'::jsonb, 0, $3, '', '')
 		on conflict (issue) where kind = 'project_controller_publish'
 		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = `+queueAgainLeaseSQL,
 		string(OutboxKindProjectControllerPublish), project, nextAt); err != nil {
@@ -3723,8 +3723,8 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 	if err != nil {
 		return fmt.Errorf("enqueue the design-gates publish of %s: %w", publish.Issue, err)
 	}
-	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, $3::jsonb, 0, $4, '')
+	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, origin)
+		values ($1, $2, $3::jsonb, 0, $4, '', '')
 		on conflict (issue) where kind = 'design_gates_publish'
 		do update set payload = excluded.payload, lease_token = `+queueAgainLeaseSQL+`
 		where outbox.payload is distinct from excluded.payload`,
@@ -3951,7 +3951,7 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 // of a row no pause held (OutboxRow.HeldByPause), and the three state columns are null on every
 // row but a committed state row's (OutboxRow.StateSeq).
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, state_seq, state_at, state_tx`
+	coalesce(held_by_pause, 0) as held_by_pause, state_seq, state_at, state_tx, origin`
 
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	if !json.Valid(row.Payload) {
@@ -3959,13 +3959,13 @@ func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error 
 	}
 	var err error
 	if row.CreatedAt.IsZero() {
-		_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
-			values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.LeaseToken, row.LeaseUntil)
-	} else {
-		_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
+		_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until, origin)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.CreatedAt, row.LeaseToken, row.LeaseUntil)
+			string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.LeaseToken, row.LeaseUntil, row.Origin)
+	} else {
+		_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, origin)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.CreatedAt, row.LeaseToken, row.LeaseUntil, row.Origin)
 	}
 	if err != nil {
 		return fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
@@ -3978,9 +3978,9 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
 	}
 	var id int64
-	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
-		values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
-		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.LeaseToken, row.LeaseUntil).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until, origin)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
+		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.LeaseToken, row.LeaseUntil, row.Origin).Scan(&id); err != nil {
 		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
 	return id, nil
@@ -4121,11 +4121,11 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
 			returning attempts, next_at, last_error, created_at)
-		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
+		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, origin)
 		select 'supervise', $1, $2, coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
-			coalesce(owed.created_at, now()), '', null
+			coalesce(owed.created_at, now()), '', null, $6
 		from (values (1)) as caller(one) left join owed on true`,
-		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError); err != nil {
+		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, row.Origin); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil
@@ -5232,11 +5232,13 @@ func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string
 func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(claim.Token, *RoleClaim)) error {
 	rows, err := tx.Query(ctx, `select c.token, c.state, c.generation, c.failure_cause, c.held_for,
 		c.tree, c.suspended_by, c.last_start_row, c.retired_at_write_mark, c.given_entry,
+		c.session, c.task_written, c.task_finished, c.task_finished_session,
 		c.last_ready, c.handshake_entry, c.handshake_generation, c.handshake_queued_at, c.handshake_confirmed_at,
 		c.update_round, c.step_at, c.turn_started_at,
 		c.activity_at, c.activity_background, c.activity_next_reminder_at,
 		d.claim_token is not null, coalesce(d.delivery_id, ''), coalesce(d.generation, 0), coalesce(d.phase, ''), coalesce(d.entry, 0), d.queued_at, d.confirmed_at,
-		coalesce(d.interrupted, false), coalesce(d.news_only, false), coalesce(d.check_look, 0), d.check_opened_at, coalesce(d.look_id, '')
+		coalesce(d.interrupted, false), coalesce(d.news_only, false), coalesce(d.check_look, 0), d.check_opened_at, coalesce(d.look_id, ''),
+		coalesce(d.number, 0), coalesce(d.turn_started, false)
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token where c.token = any($1)`, tokens)
 	if err != nil {
 		return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
@@ -5265,10 +5267,11 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		// rule that reads them (workflow.SilentPhaseWorker).
 		var reported, reminder *time.Time
 		if err := rows.Scan(&token, &held.State, &held.Launch, &cause, &heldFor, &held.Tree, &held.SuspendedBy, &held.LastStartRow, &held.RetiredAtWriteMark,
-			&held.GivenEntry, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
+			&held.GivenEntry, &held.Session, &held.TaskWritten, &held.TaskFinished, &held.TaskFinishedSession,
+			&ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
 			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &reminder,
 			&pending, &task.ID, &task.Generation, &task.Phase, &task.Entry, &queued, &confirmed, &task.Interrupted, &task.NewsOnly,
-			&task.CheckLook.Look, &lookOpened, &task.LookID); err != nil {
+			&task.CheckLook.Look, &lookOpened, &task.LookID, &task.Number, &task.TurnStarted); err != nil {
 			return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
 		}
 		held.FailureCause = supervise.DecodeCause(cause, heldFor)
@@ -5350,7 +5353,7 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var stateSeq, stateTx *int64
 	var stateAt *time.Time
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
-		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &stateSeq, &stateAt, &stateTx}, extra...)...); err != nil {
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &stateSeq, &stateAt, &stateTx, &out.Origin}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}
 	out.Kind = OutboxKind(kind)

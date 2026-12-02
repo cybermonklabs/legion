@@ -1,0 +1,21 @@
+# docs/kubernetes.md: Rolling back the release that adds task numbers (SQL block)
+begin;
+update claims set failure_cause = 'never_registered' where failure_cause = 'never_reconnected';
+update claims set pending_cause = 'never_registered' where pending_cause = 'never_reconnected';
+alter table claims drop column if exists task_written;
+alter table claims drop column if exists task_taken;
+alter table claims drop column if exists task_finished;
+alter table claims drop column if exists task_finished_session;
+alter table claims drop column if exists task_seen_epoch;
+alter table claims drop column if exists task_seen_revision;
+alter table claims drop column if exists task_take_state;
+alter table claims drop column if exists task_written_epoch;
+alter table claims drop column if exists task_written_revision;
+alter table pending_task_deliveries drop column if exists number;
+alter table pending_task_deliveries drop column if exists origin;
+alter table pending_task_deliveries drop column if exists taken_text;
+alter table pending_task_deliveries drop column if exists turn_started;
+alter table pending_task_deliveries drop column if exists take_told;
+alter table outbox drop column if exists origin;
+delete from schema_version where version = 20261202105859;
+commit;

@@ -36,6 +36,9 @@ type RegisterResponse struct {
 	// PromptAgents is the sorted names of every task agent the role's prompts dispatch; never
 	// null on the wire, so a role whose prompts name none answers an empty list.
 	PromptAgents []string `json:"promptAgents"`
+	// Task and Finished are present only for a registration that reports numbered work.
+	Task     *TaskValue `json:"task,omitempty"`
+	Finished uint64     `json:"finished,omitempty"`
 	// Replaces is the session this registration's session replaces: the session the claim
 	// abandoned when it last forgot one, where that is not the session registering now and no
 	// operator's release has freed it. The session names it as `previous_session_id` in its Envoy
@@ -124,11 +127,8 @@ const (
 // prompt_result carries for the same refusal.
 const TurnCodeCyberPolicy = "cyber_policy"
 
-// TurnOutcomeCaller is one of the two identities a turn outcome is reported under, and the type
-// of whichever one its body named (TurnOutcomeRequest.Caller). They are two types rather than
-// five fields of one, so the route reads the identity the caller gave rather than guessing from
-// which fields are filled in which combination.
-type TurnOutcomeCaller interface{ isTurnOutcomeCaller() }
+// Caller is the identity named in a claim request: either the agent or the launch's boot token.
+type Caller interface{ isCaller() }
 
 // AgentCaller is the producer inside the agent's own session, which holds the secret its
 // registration was issued and names the claim with it, as the ready and the exit do: pi-legion's
@@ -147,8 +147,8 @@ type BootCaller struct {
 	BootToken string `json:"bootToken,omitempty"`
 }
 
-func (AgentCaller) isTurnOutcomeCaller() {}
-func (BootCaller) isTurnOutcomeCaller()  {}
+func (AgentCaller) isCaller() {}
+func (BootCaller) isCaller()  {}
 
 // named is whether a body named this identity at all. Any one of the agent's three fields counts:
 // a body that named two of them meant this identity and gave it incompletely, which the route
@@ -158,6 +158,17 @@ func (c AgentCaller) named() bool {
 }
 
 func (c BootCaller) named() bool { return c.BootToken != "" }
+
+// callerOf returns the named identity, or false when the request names both or neither.
+func callerOf(agent AgentCaller, boot BootCaller) (Caller, bool) {
+	if agent.named() == boot.named() {
+		return nil, false
+	}
+	if boot.named() {
+		return boot, true
+	}
+	return agent, true
+}
 
 // TurnOutcomeRequest is the outcome of one turn, reported by the producer that ended it.
 // Sequence is that producer's own count of the turns it has ended at Generation, from 1, and the
@@ -200,21 +211,27 @@ type TurnOutcomeRequest struct {
 	Sequence   uint64 `json:"sequence"`
 	Outcome    string `json:"outcome"`
 	Message    string `json:"message,omitempty"`
-	HTTPStatus int    `json:"httpStatus,omitempty"`
-	Unprompted bool   `json:"unprompted,omitempty"`
-	Code       string `json:"code,omitempty"`
+	// Task is the number whose turn this report describes. Held names an accepted take whose
+	// text did not run in this turn.
+	Task          uint64         `json:"task,omitempty"`
+	ProviderError *ProviderError `json:"providerError,omitempty"`
+	Held          uint64         `json:"held,omitempty"`
+	HTTPStatus    int            `json:"httpStatus,omitempty"`
+	Unprompted    bool           `json:"unprompted,omitempty"`
+	Code          string         `json:"code,omitempty"`
 }
 
 // Caller is the identity the body named, and false when it named both or neither: each says who
 // is calling, and a caller that cannot say is not answered.
-func (r TurnOutcomeRequest) Caller() (TurnOutcomeCaller, bool) {
-	if r.AgentCaller.named() == r.BootCaller.named() {
-		return nil, false
-	}
-	if r.BootCaller.named() {
-		return r.BootCaller, true
-	}
-	return r.AgentCaller, true
+func (r TurnOutcomeRequest) Caller() (Caller, bool) { return callerOf(r.AgentCaller, r.BootCaller) }
+
+// ProviderError is the failure of the provider request that ended a turn.
+type ProviderError struct {
+	Status    int    `json:"status"`
+	Provider  string `json:"provider"`
+	Model     string `json:"model"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable"`
 }
 
 // TurnOutcomeResponse is what the daemon made of the report: the run of refused turns the claim's
@@ -236,6 +253,59 @@ func (r TurnOutcomeRequest) Caller() (TurnOutcomeCaller, bool) {
 type TurnOutcomeResponse struct {
 	RefusedRun int  `json:"refusedRun"`
 	Failed     bool `json:"failed"`
+}
+
+// TaskValue pairs a claim's task number with the bucket epoch and revision that advertised it.
+type TaskValue struct {
+	Number   uint64 `json:"number"`
+	Epoch    string `json:"epoch"`
+	Revision uint64 `json:"revision"`
+}
+
+// TaskRequest reads a claim's task value for the launch at Generation.
+type TaskRequest struct {
+	AgentCaller
+	BootCaller
+	Generation uint64 `json:"generation"`
+}
+
+func (r TaskRequest) Caller() (Caller, bool) { return callerOf(r.AgentCaller, r.BootCaller) }
+
+// TaskResponse contains the current value, if any, and the last task the claim finished.
+type TaskResponse struct {
+	Task     *TaskValue `json:"task"`
+	Finished uint64     `json:"finished"`
+}
+
+// TaskSeenRequest tells the daemon which task value the worker has seen.
+type TaskSeenRequest struct {
+	AgentCaller
+	BootCaller
+	Generation uint64 `json:"generation"`
+	Number     uint64 `json:"number"`
+	Epoch      string `json:"epoch"`
+	Revision   uint64 `json:"revision"`
+}
+
+func (r TaskSeenRequest) Caller() (Caller, bool) { return callerOf(r.AgentCaller, r.BootCaller) }
+
+// TakeRequest asks to take the task named by the value the worker holds.
+type TakeRequest struct {
+	AgentCaller
+	BootCaller
+	Generation uint64 `json:"generation"`
+	Number     uint64 `json:"number"`
+	Epoch      string `json:"epoch"`
+	Revision   uint64 `json:"revision"`
+}
+
+func (r TakeRequest) Caller() (Caller, bool) { return callerOf(r.AgentCaller, r.BootCaller) }
+
+// TakeResponse names the outcome, the accepted task's text, or the hold that refused the take.
+type TakeResponse struct {
+	Outcome string `json:"outcome"`
+	Text    string `json:"text,omitempty"`
+	Hold    string `json:"hold,omitempty"`
 }
 
 // ActivityRequest is a live role's session reporting what it is doing, after each of its turns

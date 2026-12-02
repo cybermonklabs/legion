@@ -175,6 +175,29 @@ func (s SuspendSource) RetiresPhaseTask() bool {
 	return !s.Holds() && s != SuspendedByReleased
 }
 
+// TakeState is the daemon's decision on a take of the claim's last seen value revision.
+// The empty state means no take came at that revision.
+type TakeState string
+
+const (
+	TakeMade     TakeState = "made"
+	TakeAccepted TakeState = "accepted"
+	TakeRefused  TakeState = "refused"
+)
+
+// TaskRevision pairs a write's revision with the epoch of the bucket that assigned it.
+// A recreated bucket counts revisions from 1 again.
+type TaskRevision struct {
+	Epoch    string
+	Revision uint64
+}
+
+// TurnOutcomeKey identifies one turn report by launch generation and sequence within it.
+type TurnOutcomeKey struct {
+	Generation uint64 `json:"generation"`
+	Sequence   uint64 `json:"sequence"`
+}
+
 // SessionLoss is why a launch forgot the session its claim recorded and started a fresh agent
 // (startFresh), and "" for a launch that lost nothing (Claim.SessionLost).
 type SessionLoss string
@@ -256,6 +279,17 @@ type Claim struct {
 	// worker's turn. Zero is a claim that has retired no confirmed task of an entry, which every
 	// claim of a daemon upgraded in place is until its role's next start.
 	ServedEntry int64
+	// TaskWritten, TaskTaken and TaskFinished are the numbers of the latest task queued, taken
+	// and finished, respectively. Zero means no numbered task reached that point.
+	TaskWritten         uint64
+	TaskTaken           uint64
+	TaskFinished        uint64
+	TaskFinishedSession string
+	// TaskSeenRevision is the last value revision the worker reported seeing. TaskTakeState
+	// records its take of that revision, and TaskWrittenRevision records the last write.
+	TaskSeenRevision    TaskRevision
+	TaskTakeState       TakeState
+	TaskWrittenRevision TaskRevision
 	// Handshake is the handshake between the daemon and this claim's worker over the last phase
 	// entry the claim was queued a task of: that entry, the issue generation the task was of, when
 	// a task of that entry was first queued to the claim and when a turn of its worker first
@@ -432,6 +466,9 @@ type Claim struct {
 	// and they are persisted, so a daemon restart reads the run the reports before it left rather
 	// than starting the count again. They go with the session whose turns they are (freshRun).
 	TurnOutcomes []TurnOutcome
+	// TurnOutcomeMark is the newest report dropped from the bounded window. It is stored
+	// with the oldest report still in the window, or zero if no report was dropped.
+	TurnOutcomeMark TurnOutcomeKey
 	// LastDeathCause is why the claim's process was last found gone — the runtime's own account of
 	// the death (runtime.Observation.Detail: an OOM kill, a node that went away, a pod the cluster
 	// evicted) — and LastStartFailure why its last start did not produce a running agent — a
@@ -593,6 +630,8 @@ type Claim struct {
 	// the machine of each claim it groups (Machine.RegisteredPods), and the store never writes or
 	// reads it (StoredClaim).
 	RegisteredPods RegisteredPods
+	// ReportOwed marks a take whose turn ended but whose report has not arrived. It is not stored.
+	ReportOwed bool
 	// PluginContract is the contract the current registration declared: 0 means no contract has
 	// been recorded, which every claim has at the first boot on this release. It is set whenever a
 	// registration records Session/SessionFile/CapabilityHash (register, reregister).
@@ -1049,6 +1088,14 @@ type ClaimView struct {
 	// launch waits (api's relaunchWaits); and the daemon's delivery wake reads it to hold a row
 	// until the turn of a launch that waits over no process (internal/daemon's wakeForDelivery).
 	WakeWaiting *WakeWaiting
+	// UnseenTask is the last task value the daemon wrote when its worker has not seen it.
+	UnseenTask *UnseenTask
+}
+
+// UnseenTask records the number and time of an unacknowledged value write.
+type UnseenTask struct {
+	Task      uint64
+	WrittenAt time.Time
 }
 
 // treeRoot is whether the claim is its tree's root claim (claim.IsTreeArchitect), which ends only
@@ -1165,6 +1212,10 @@ type Timeouts struct {
 	// Stop is how long a suspension that arrives while the agent is in a turn waits for that turn
 	// to end before it stops the process anyway (worker_stop_timeout_seconds).
 	Stop time.Duration
+	// Take bounds the wait for a worker to take a task after seeing its value.
+	Take time.Duration
+	// TurnStart bounds the wait for an accepted take to start its turn or report its end.
+	TurnStart time.Duration
 	// LaunchBackoff is the first wait before a launch is tried again after a charged launch
 	// failure, doubled for each failure charged since the claim was last ready, and jittered
 	// (backoff.Wait): a launch the runtime refused, and a process relaunched after its charge
@@ -1181,6 +1232,20 @@ type Timeouts struct {
 	// it answers a question about the write rather than about a deployment, and only tests set it.
 	// Zero takes defaultClaimWrite.
 	ClaimWrite time.Duration
+}
+
+// TaskValues is the store of numbered task values, keyed by claim token.
+type TaskValues interface {
+	Write(ctx context.Context, token claim.Token, number uint64) (epoch string, revision uint64, err error)
+	Delete(ctx context.Context, token claim.Token) error
+	Read(ctx context.Context, token claim.Token) (TaskValue, bool, error)
+}
+
+// TaskValue names a task and the bucket write that advertised it.
+type TaskValue struct {
+	Number   uint64
+	Epoch    string
+	Revision uint64
 }
 
 // Deps is what a machine is built from.
@@ -1332,6 +1397,8 @@ type Deps struct {
 	// asked only about a root architect's task of a run — never a phase worker's, never a task of
 	// no run such as an operator's or a production check's. nil sends every delivery.
 	RootHears func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	// MergeForwardOwed names the role that owes a merge-forward reply, if any.
+	MergeForwardOwed func(ctx context.Context, issue string) (claim.Role, bool, error)
 	// RootTask is what a root architect's held task of a run says now: its text, what it names of
 	// the decisions a person made while nobody in the root's tree could hear them (Delivery.Kept),
 	// and what it carries of news of the approved design (Delivery.News), re-read from the record at
@@ -1406,6 +1473,8 @@ type Deps struct {
 	// cannot import api), compared against each claim's recorded PluginContract to decide whether a
 	// registration or a restored claim is stale.
 	PluginContract int
+	// TaskTakeContract is the first plugin contract that takes tasks. Zero disables takes.
+	TaskTakeContract int
 	// PluginRelaunchable is whether this daemon can relaunch a stale process onto a plugin at all:
 	// true under tmux always (the pane resumes on the host's own plugin, which the boot gate holds
 	// to this daemon's contract), and under Kubernetes iff a plugin pair to install is known. False
@@ -1567,6 +1636,10 @@ type Deps struct {
 	// connection pool (store.ForConcurrentWorker, which this package cannot import: the store
 	// imports it). nil applies the decision on the machine's context unchanged.
 	Worker func(context.Context) context.Context
+	// TaskValues writes and reads the numbered task values; nil means no bucket.
+	TaskValues TaskValues
+	// LockIssue serializes takes that adopt the same issue's working copy. Nil locks nothing.
+	LockIssue func(issue string) (unlock func())
 	// BoundWrite is ctx for one claim or delivery write, or claim read, of a decision (bounded):
 	// the wait for a connection of the store ends acquire after it begins, and the call itself
 	// ends write after it holds one, so a write queued behind the pool's other callers is not cut
@@ -1577,6 +1650,9 @@ type Deps struct {
 }
 
 func (d Deps) check() error {
+	if d.TaskTakeContract < 0 {
+		return fmt.Errorf("supervise: task take contract must be nonnegative, got %d", d.TaskTakeContract)
+	}
 	for _, bound := range []struct {
 		name  string
 		value int

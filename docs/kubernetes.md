@@ -3804,6 +3804,42 @@ Each other later version of the plan and each `stop_task` on the issue is answer
 That lasts until the issue's next run, whose first step passes the plan over, or until the issue leaves the workflow, which ends the run.
 Rolling forward again also costs the window the other way: an issue the earlier release drew while it ran reads the empty word afterwards and runs as an issue with no experiment does.
 
+#### Rolling back the release that adds task numbers
+
+Migration `20261202105859_task_numbers.up.sql` adds task numbers to claims and pending deliveries and adds `outbox.origin`.
+It leaves existing deliveries unnumbered and marks their turns started only where `confirmed_at` is set.
+The earlier release reads `never_registered` instead of `never_reconnected`; outbox payloads need no change.
+
+Stop every daemon that uses this database before running the block and before starting the earlier release.
+Run it in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it.
+Remove `worker_take_timeout_seconds` and `worker_turn_start_timeout_seconds` from `legion.yaml` if present; the earlier release does not recognize them.
+
+```sql
+begin;
+update claims set failure_cause = 'never_registered' where failure_cause = 'never_reconnected';
+update claims set pending_cause = 'never_registered' where pending_cause = 'never_reconnected';
+alter table claims drop column if exists task_written;
+alter table claims drop column if exists task_taken;
+alter table claims drop column if exists task_finished;
+alter table claims drop column if exists task_finished_session;
+alter table claims drop column if exists task_seen_epoch;
+alter table claims drop column if exists task_seen_revision;
+alter table claims drop column if exists task_take_state;
+alter table claims drop column if exists task_written_epoch;
+alter table claims drop column if exists task_written_revision;
+alter table pending_task_deliveries drop column if exists number;
+alter table pending_task_deliveries drop column if exists origin;
+alter table pending_task_deliveries drop column if exists taken_text;
+alter table pending_task_deliveries drop column if exists turn_started;
+alter table pending_task_deliveries drop column if exists take_told;
+alter table outbox drop column if exists origin;
+delete from schema_version where version = 20261202105859;
+commit;
+```
+
+The migration header carries the same block.
+On a roll-forward, the daemon adds the columns again and fills `turn_started` from the confirmations the earlier release kept.
+
 #### Rolling back the release that adds the request kind, the merge read kind and the never-merged column
 
 This release's migration `20261201223438_merged_new_work.up.sql` adds the kind `request` to the table `defects`, the outbox kind `merge_read`, and the column `issues.never_merged_confirmed`.
@@ -5333,6 +5369,7 @@ This migration carries no way back.
 
 20261201223437_done_by_checks adds the phase `verifying`, the merge snapshot, the close wait's columns and the branch start's mark of `issues`, two columns of `production_checks`, one of `pending_task_deliveries`, the tables `defects` and `close_reads` and two outbox kinds, and it writes none of the six, so the block holds over it; a rollback past it runs the two blocks of its own section first, [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass), which drop what the migration adds and delete its version row, while `phases.entry` stands.
 20261201223438_merged_new_work adds the kind `request` to `defects`, the outbox kind `merge_read` and the column `issues.never_merged_confirmed`, and it writes none of the six, so the block holds over it; a rollback past it runs the block of its own section first, [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column), before the blocks of the release that closes an issue when its checks pass.
+20261202105859_task_numbers adds task numbers and their take state to claims and pending deliveries, fills `turn_started` from `confirmed_at`, and adds `outbox.origin`; it touches none of the six entry columns, so the block holds over it. To roll back past it, run [Rolling back the release that adds task numbers](#rolling-back-the-release-that-adds-task-numbers) first.
 
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.

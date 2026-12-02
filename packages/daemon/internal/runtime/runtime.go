@@ -1158,6 +1158,8 @@ type Observation struct {
 	// pod is the only thing the kubelet ends this way. It is a field rather than a shape of Detail
 	// for the reason Displaced is: Detail is prose for an operator and nothing else.
 	OutOfMemory bool
+	// DaemonAPIMoved marks a StaleAddress observation where LEGION_DAEMON_URL changed.
+	DaemonAPIMoved bool
 	// EndReading is what the runtime read about the cause of the end of the pod this process ran
 	// in, on a Gone or a NotRecordedProcess of a process that ran in one; "" on every other
 	// observation, and on an end the runtime read neither way. Only the Sandbox runtime reports

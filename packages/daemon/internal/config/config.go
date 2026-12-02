@@ -153,8 +153,12 @@ type Config struct {
 	WorkerBootRegistrationDeadlineIntervals int
 	WorkerRPCTimeout                        time.Duration
 	WorkerStopTimeout                       time.Duration
-	TreeStopTimeout                         time.Duration
-	SlowCommandTimeout                      time.Duration
+	// WorkerTakeTimeout bounds the wait for a take after the worker sees the task value.
+	WorkerTakeTimeout time.Duration
+	// WorkerTurnStartTimeout bounds the wait for a take's turn to start or for its end report.
+	WorkerTurnStartTimeout time.Duration
+	TreeStopTimeout        time.Duration
+	SlowCommandTimeout     time.Duration
 	// ProbeInterval is how often the runtime sweeps every recorded process.
 	ProbeInterval time.Duration
 

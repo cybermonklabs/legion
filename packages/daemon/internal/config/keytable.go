@@ -455,6 +455,18 @@ var topLevelKeys = func() []keyDescriptor {
 			Positive:    &positiveKey{Value: 10, Duration: func(c *Config) *time.Duration { return &c.WorkerStopTimeout }},
 		},
 		{
+			Name:        "worker_take_timeout_seconds",
+			RequiredBy:  "no",
+			Description: "How long a ready, idle worker with no hold has to ask to take a task after seeing its value, and how often the daemon writes a value no worker has reported seeing.",
+			Positive:    &positiveKey{Value: 300, Duration: func(c *Config) *time.Duration { return &c.WorkerTakeTimeout }},
+		},
+		{
+			Name:        "worker_turn_start_timeout_seconds",
+			RequiredBy:  "no",
+			Description: "How long the daemon waits for an accepted take's turn to start, and how long it waits for the worker's report after the turn ends.",
+			Positive:    &positiveKey{Value: 1500, Duration: func(c *Config) *time.Duration { return &c.WorkerTurnStartTimeout }},
+		},
+		{
 			Name: "tree_stop_timeout_seconds", RequiredBy: "no",
 			Description: "How long the stop of a tree's root process waits for that process to be gone before the stop reports what it found.",
 			Positive:    &positiveKey{Value: 60, Duration: func(c *Config) *time.Duration { return &c.TreeStopTimeout }},

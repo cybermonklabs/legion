@@ -148,6 +148,8 @@ type Hello2 struct {
 	BootToken    string             `json:"bootToken"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
 	ModelTotals  bool               `json:"modelTotals,omitempty"`
+	// BacklogWhole is true only if the shim can say it dropped no backlog frames.
+	BacklogWhole bool `json:"backlogWhole,omitempty"`
 }
 
 // AgentSecretsEnrollment hands the shim the broker's enrollment id for this pod generation; the

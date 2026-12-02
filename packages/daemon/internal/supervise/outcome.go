@@ -72,6 +72,8 @@ func Charges(o runtime.Outcome) bool {
 		return true
 	case runtime.OutcomeNeverRegistered:
 		return true
+	case runtime.OutcomeNeverReconnected:
+		return true
 	case runtime.OutcomeStalePlugin:
 		return true
 	case runtime.OutcomeEarlierReleaseProcessEnded:

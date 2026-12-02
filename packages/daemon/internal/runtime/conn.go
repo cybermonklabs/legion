@@ -187,9 +187,10 @@ type Conns interface {
 	Conn(claim claim.Token) (Conn, bool)
 }
 
-// ConnState is the agent's answer to `get_state`, reduced to the one field the daemon acts on.
+// ConnState reports whether the agent is streaming and the id of the get_state it answered.
 type ConnState struct {
 	IsStreaming bool
+	Ask         string
 }
 
 // LaunchTotals is one read of a launch's model totals: the generation of the launch whose

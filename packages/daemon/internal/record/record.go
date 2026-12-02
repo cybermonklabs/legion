@@ -2591,8 +2591,10 @@ type OutboxRow struct {
 	// pause's stop of a claim of another project's issue (SuperviseRequest.Issue) — and the same
 	// split_part(issue, '-', 1) that scopes an issue's row to its own daemon answers that key
 	// itself, since a project key holds no hyphen.
-	Issue      string
-	Payload    json.RawMessage
+	Issue   string
+	Payload json.RawMessage
+	// Origin is why a start was queued. It lives beside the payload, never in it.
+	Origin     string
 	Attempts   int
 	NextAt     time.Time
 	LastError  string
@@ -3902,10 +3904,14 @@ type RoleClaim struct {
 	// "" for a claim no failure is recorded on, which a retry's admission clears (supervise's
 	// retry). Its reader is the admission pass's repair, which passes over a claim held for
 	// OpenAI's cyber-policy refusal (HeldForCyberPolicy).
-	FailureCause supervise.FailureCause
-	Tree         string
-	SuspendedBy  supervise.SuspendSource
-	LastStartRow int64
+	FailureCause        supervise.FailureCause
+	Tree                string
+	SuspendedBy         supervise.SuspendSource
+	LastStartRow        int64
+	Session             string
+	TaskWritten         uint64
+	TaskFinished        uint64
+	TaskFinishedSession string
 	// UpdateRound is the round the claim is in, "" when none is open: a pod round over its pod
 	// or its own plugin round (supervise.Claim.UpdateRound). A rule over a run reads it to tell
 	// a worker the round itself prompts, whose replacement is what starts it again, from one

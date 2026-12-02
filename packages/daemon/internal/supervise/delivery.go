@@ -115,6 +115,16 @@ func (d Delivery) RetroWake() bool { return retroWakeTask(d.ID) }
 type Delivery struct {
 	ID   string
 	Task string
+	// Number is this task's number on the claim; zero identifies a push delivery.
+	Number uint64
+	// Origin names why the task was queued.
+	Origin string
+	// TakenText is the text returned by the accepted take, including any sentences it told.
+	TakenText string
+	// TurnStarted records whether the turn of an accepted take began.
+	TurnStarted bool
+	// TakeTold records which sentences the accepted take told.
+	TakeTold Sentences
 	// Generation is the issue generation this task belongs to, from the start row that queued it.
 	// A start delivers to whatever process the claim already has — a live worker is not
 	// relaunched — so the pane's own environment names the run it was launched for, which may be
@@ -343,6 +353,9 @@ func (d Delivery) SupersededBy(generation uint64, entry int64) bool {
 // composes, so what a prompt is marked as telling is what its text holds (Machine.carried, which
 // confirmCarrying reads).
 type sentences struct{ abandoned, ended bool }
+
+// Sentences marks which of the abandoned-session and ended-work records a take told.
+type Sentences struct{ Abandoned, Ended bool }
 
 // message is the prompt a delivery is sent as, and which of the claim's two untold records it
 // tells (sentences): its task, behind the sentences the claim's state gives it that say what
