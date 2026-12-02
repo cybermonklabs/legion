@@ -1,7 +1,6 @@
 package testdb
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,7 +16,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 
@@ -25,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -94,67 +93,34 @@ func TestSlotsChild(t *testing.T) {
 	}
 }
 
-// lockedBuffer is a child's output, which the row reads while the child writes it.
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-// slotsChild is one run of this test binary as TestSlotsChild.
+// slotsChild is one run of this test binary as TestSlotsChild: the process cmdtest started, its
+// output read while it writes, and its stdin, whose end tells a holding child to exit.
 type slotsChild struct {
-	cmd    *exec.Cmd
-	out    lockedBuffer
-	stdin  io.WriteCloser
-	exited chan struct{} // closed once the child exited and err holds what cmd.Wait answered
-	err    error
+	*cmdtest.Process
+	stdin io.WriteCloser
 }
 
 // startSlotsChild starts this test binary as TestSlotsChild with orders, args added to its
 // command line and env to its environment, which carries neither SlotHolderEnv nor SlotsEnv of
 // this process. Its -test.timeout is 2m unless args name another, so a child whose take waits
 // when it should not ends at its bound rather than at this test's. The child is killed when the
-// test ends.
+// test ends (cmdtest.Start).
 func startSlotsChild(t *testing.T, orders slotsOrders, args []string, env ...string) *slotsChild {
 	t.Helper()
 	raw, err := json.Marshal(orders)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &slotsChild{exited: make(chan struct{})}
-	c.cmd = exec.Command(os.Args[0], append([]string{"-test.run=^TestSlotsChild$", "-test.count=1", "-test.v", "-test.timeout=2m"}, args...)...)
+	cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestSlotsChild$", "-test.count=1", "-test.v", "-test.timeout=2m"}, args...)...)
 	inherited := slices.DeleteFunc(os.Environ(), func(pair string) bool {
 		return strings.HasPrefix(pair, SlotHolderEnv+"=") || strings.HasPrefix(pair, SlotsEnv+"=")
 	})
-	c.cmd.Env = append(append(inherited, slotsChildEnv+"="+string(raw)), env...)
-	c.cmd.Stdout, c.cmd.Stderr = &c.out, &c.out
-	if c.stdin, err = c.cmd.StdinPipe(); err != nil {
+	cmd.Env = append(append(inherited, slotsChildEnv+"="+string(raw)), env...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.cmd.Start(); err != nil {
-		t.Fatalf("start a child: %v", err)
-	}
-	go func() {
-		c.err = c.cmd.Wait()
-		close(c.exited)
-	}()
-	t.Cleanup(func() {
-		c.stdin.Close()
-		_ = c.cmd.Process.Kill()
-		<-c.exited
-	})
-	return c
+	return &slotsChild{Process: cmdtest.Start(t, "a slots child", cmd), stdin: stdin}
 }
 
 // await waits until the child's output matches re and answers the match, failing t where the child
@@ -162,27 +128,31 @@ func startSlotsChild(t *testing.T, orders slotsOrders, args []string, env ...str
 func (c *slotsChild) await(t *testing.T, re *regexp.Regexp, what string) []string {
 	t.Helper()
 	match := testwait.Until(t, what, func() ([]string, bool) {
-		if match := re.FindStringSubmatch(c.out.String()); match != nil {
+		if match := re.FindStringSubmatch(c.Output.String()); match != nil {
 			return match, true
 		}
 		select {
-		case <-c.exited:
-			return re.FindStringSubmatch(c.out.String()), true
+		case <-c.Exited:
+			return re.FindStringSubmatch(c.Output.String()), true
 		default:
 			return nil, false
 		}
 	})
 	if match == nil {
-		t.Fatalf("the child exited (%v) without printing %s:\n%s", c.err, what, c.out.String())
+		t.Fatalf("the child exited (%v) without printing %s:\n%s", c.Cmd.ProcessState, what, c.Output.String())
 	}
 	return match
 }
 
-// wait waits for the child to exit and answers what cmd.Wait answered.
+// wait waits for the child to exit and answers how it exited, as cmd.Wait would: nil for a
+// success, and otherwise an *exec.ExitError.
 func (c *slotsChild) wait(t *testing.T, what string) error {
 	t.Helper()
-	testwait.Receive(t, what, c.exited)
-	return c.err
+	testwait.Receive(t, what, c.Exited)
+	if state := c.Cmd.ProcessState; !state.Success() {
+		return &exec.ExitError{ProcessState: state}
+	}
+	return nil
 }
 
 // lockedSlots is the slot files of dir a lock is held on right now, by name: those a LOCK_EX|LOCK_NB
@@ -228,10 +198,11 @@ func heldByOne(pid int) string {
 // pid in its waiting line, and takes the slot once the first ends. Control: a take that does not
 // lock its slots (no flock in try) lets the second take at once, with no waiting line.
 func TestASecondBinaryWaitsForTheSlotTheFirstHoldsAndTakesItOnceTheFirstEnds(t *testing.T) {
+	t.Parallel()
 	waitsForTheOneSlot(t, func(first *slotsChild) {
 		first.stdin.Close()
 		if err := first.wait(t, "the first child's exit"); err != nil {
-			t.Fatalf("the first child failed (%v):\n%s", err, first.out.String())
+			t.Fatalf("the first child failed (%v):\n%s", err, first.Output.String())
 		}
 	})
 }
@@ -240,14 +211,15 @@ func TestASecondBinaryWaitsForTheSlotTheFirstHoldsAndTakesItOnceTheFirstEnds(t *
 // binary waiting for the slot takes it. Control: a holder whose lock outlived it, as a lock file
 // whose existence held the slot would, leaves the waiter waiting to its bound.
 func TestAHolderKilledWithSIGKILLFreesItsSlotToAWaiter(t *testing.T) {
+	t.Parallel()
 	waitsForTheOneSlot(t, func(first *slotsChild) {
-		if err := first.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		if err := first.Cmd.Process.Signal(syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}
 		err := first.wait(t, "the first child's death")
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
-			t.Fatalf("the first child answered %v, want death by SIGKILL:\n%s", err, first.out.String())
+			t.Fatalf("the first child answered %v, want death by SIGKILL:\n%s", err, first.Output.String())
 		}
 	})
 }
@@ -260,29 +232,29 @@ func waitsForTheOneSlot(t *testing.T, end func(first *slotsChild)) {
 	dir := t.TempDir()
 	first := startSlotsChild(t, slotsOrders{Dir: dir, Count: 1, Tests: 1, Hold: true}, nil)
 	if took := first.await(t, slotsResult, "the first child's take"); took[1] != "1" {
-		t.Fatalf("the first child took %s slots, want 1:\n%s", took[1], first.out.String())
+		t.Fatalf("the first child took %s slots, want 1:\n%s", took[1], first.Output.String())
 	}
 	second := startSlotsChild(t, slotsOrders{Dir: dir, Count: 1, Tests: 1}, nil)
 	waiting := second.await(t, waitingLine, "the second child's waiting line")
-	if got := waiting[1:6]; !slices.Equal(got, []string{"1", "1", slotsServer, dir, heldByOne(first.cmd.Process.Pid)}) {
+	if got := waiting[1:6]; !slices.Equal(got, []string{"1", "1", slotsServer, dir, heldByOne(first.Cmd.Process.Pid)}) {
 		t.Fatalf("the second child's waiting line reads %q, want 1 of 1 on %s in %s, %s:\n%s",
-			got, slotsServer, dir, heldByOne(first.cmd.Process.Pid), second.out.String())
+			got, slotsServer, dir, heldByOne(first.Cmd.Process.Pid), second.Output.String())
 	}
-	if slotsResult.MatchString(second.out.String()) {
-		t.Fatalf("the second child took the slot the first holds:\n%s", second.out.String())
+	if slotsResult.MatchString(second.Output.String()) {
+		t.Fatalf("the second child took the slot the first holds:\n%s", second.Output.String())
 	}
 	end(first)
 	if took := second.await(t, slotsResult, "the second child's take once the first ended"); took[1] != "1" {
-		t.Fatalf("the second child took %s slots, want 1:\n%s", took[1], second.out.String())
+		t.Fatalf("the second child took %s slots, want 1:\n%s", took[1], second.Output.String())
 	}
 	if err := second.wait(t, "the second child's exit"); err != nil {
-		t.Fatalf("the second child failed (%v):\n%s", err, second.out.String())
+		t.Fatalf("the second child failed (%v):\n%s", err, second.Output.String())
 	}
 	content, err := os.ReadFile(filepath.Join(dir, "slot-0"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := ownerOf(second.cmd.Process.Pid); string(content) != want {
+	if want := ownerOf(second.Cmd.Process.Pid); string(content) != want {
 		t.Errorf("slot-0 reads %q once the second child took it, want %q", content, want)
 	}
 }
@@ -293,6 +265,7 @@ func waitsForTheOneSlot(t *testing.T, end func(first *slotsChild)) {
 // Control: answer the need's own tests and processes in place of the lowered ones, and the rows'
 // tests, processes and took lines differ.
 func TestANeedAboveTheCountTakesEverySlotAndLowersTestsAndProcesses(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name             string
 		orders           slotsOrders
@@ -313,11 +286,11 @@ func TestANeedAboveTheCountTakesEverySlotAndLowersTestsAndProcesses(t *testing.T
 			count := strconv.Itoa(orders.Count)
 			result := child.await(t, slotsResult, "the child's take")
 			if got, want := result[1:7], []string{count, count, row.tests, row.processes, "false", row.tests}; !slices.Equal(got, want) {
-				t.Fatalf("the child took, of, tests, processes, copy, -test.parallel %q, want %q:\n%s", got, want, child.out.String())
+				t.Fatalf("the child took, of, tests, processes, copy, -test.parallel %q, want %q:\n%s", got, want, child.Output.String())
 			}
 			took := child.await(t, tookLine, "the child's took line")
 			if took[5] != row.lowered {
-				t.Errorf("the took line says %q of what it lowered, want %q:\n%s", took[5], row.lowered, child.out.String())
+				t.Errorf("the took line says %q of what it lowered, want %q:\n%s", took[5], row.lowered, child.Output.String())
 			}
 			var want []string
 			for i := range orders.Count {
@@ -331,13 +304,13 @@ func TestANeedAboveTheCountTakesEverySlotAndLowersTestsAndProcesses(t *testing.T
 				if err != nil {
 					t.Fatal(err)
 				}
-				if string(content) != ownerOf(child.cmd.Process.Pid) {
-					t.Errorf("%s reads %q, want %q", name, content, ownerOf(child.cmd.Process.Pid))
+				if string(content) != ownerOf(child.Cmd.Process.Pid) {
+					t.Errorf("%s reads %q, want %q", name, content, ownerOf(child.Cmd.Process.Pid))
 				}
 			}
 			child.stdin.Close()
 			if err := child.wait(t, "the child's exit"); err != nil {
-				t.Fatalf("the child failed (%v):\n%s", err, child.out.String())
+				t.Fatalf("the child failed (%v):\n%s", err, child.Output.String())
 			}
 		})
 	}
@@ -351,6 +324,7 @@ func TestANeedAboveTheCountTakesEverySlotAndLowersTestsAndProcesses(t *testing.T
 // pid without probing the lock, and the first child is a copy; skip the variable, and the second
 // waits to its bound.
 func TestASlotHolderVariableExemptsOnlyACopyOfALiveHolder(t *testing.T) {
+	t.Parallel()
 	t.Run("a live process that holds no slot", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "slot-0"), []byte(ownerOf(os.Getpid())), 0o644); err != nil {
@@ -359,37 +333,37 @@ func TestASlotHolderVariableExemptsOnlyACopyOfALiveHolder(t *testing.T) {
 		child := startSlotsChild(t, slotsOrders{Dir: dir, Count: 2, Tests: 1}, nil, SlotHolderEnv+"="+strconv.Itoa(os.Getpid()))
 		result := child.await(t, slotsResult, "the child's take")
 		if result[1] != "2" || result[5] != "false" {
-			t.Fatalf("the child took %s slots, copy=%s; want 2 and no copy:\n%s", result[1], result[5], child.out.String())
+			t.Fatalf("the child took %s slots, copy=%s; want 2 and no copy:\n%s", result[1], result[5], child.Output.String())
 		}
-		if copyLine.MatchString(child.out.String()) {
-			t.Errorf("the child printed a copy line:\n%s", child.out.String())
+		if copyLine.MatchString(child.Output.String()) {
+			t.Errorf("the child printed a copy line:\n%s", child.Output.String())
 		}
 		if err := child.wait(t, "the child's exit"); err != nil {
-			t.Fatalf("the child failed (%v):\n%s", err, child.out.String())
+			t.Fatalf("the child failed (%v):\n%s", err, child.Output.String())
 		}
 	})
 	t.Run("a live holder", func(t *testing.T) {
 		dir := t.TempDir()
 		holder := startSlotsChild(t, slotsOrders{Dir: dir, Count: 1, Tests: 1, Hold: true}, nil)
 		holder.await(t, slotsResult, "the holder's take")
-		holderPid := strconv.Itoa(holder.cmd.Process.Pid)
+		holderPid := strconv.Itoa(holder.Cmd.Process.Pid)
 		child := startSlotsChild(t, slotsOrders{Dir: dir, Count: 1, Tests: 4, Processes: 2}, nil, SlotHolderEnv+"="+holderPid)
 		if err := child.wait(t, "the copy's exit"); err != nil {
-			t.Fatalf("the copy failed (%v):\n%s", err, child.out.String())
+			t.Fatalf("the copy failed (%v):\n%s", err, child.Output.String())
 		}
-		copied := copyLine.FindStringSubmatch(child.out.String())
+		copied := copyLine.FindStringSubmatch(child.Output.String())
 		if copied == nil || copied[1] != holderPid || copied[2] != slotsServer {
-			t.Fatalf("the copy printed no copy line naming pid %s on %s:\n%s", holderPid, slotsServer, child.out.String())
+			t.Fatalf("the copy printed no copy line naming pid %s on %s:\n%s", holderPid, slotsServer, child.Output.String())
 		}
-		result := slotsResult.FindStringSubmatch(child.out.String())
+		result := slotsResult.FindStringSubmatch(child.Output.String())
 		if result == nil {
-			t.Fatalf("the copy printed no result:\n%s", child.out.String())
+			t.Fatalf("the copy printed no result:\n%s", child.Output.String())
 		}
 		if got, want := result[1:6], []string{"0", "1", "4", "2", "true"}; !slices.Equal(got, want) {
 			t.Errorf("the copy's took, of, tests, processes, copy are %q, want %q", got, want)
 		}
-		if waitingLine.MatchString(child.out.String()) {
-			t.Errorf("the copy waited:\n%s", child.out.String())
+		if waitingLine.MatchString(child.Output.String()) {
+			t.Errorf("the copy waited:\n%s", child.Output.String())
 		}
 		if locked := lockedSlots(t, dir); !slices.Equal(locked, []string{"slot-0"}) {
 			t.Errorf("the slot files a lock is held on are %q, want the holder's slot-0", locked)
@@ -402,6 +376,7 @@ func TestASlotHolderVariableExemptsOnlyACopyOfALiveHolder(t *testing.T) {
 // holds them, and has freed the slot it took in the meantime, which the error therefore does not
 // name. Control: drop the slots' release from giveUp, and slot-1 is still locked after the error.
 func TestAWaitThatReachesItsBoundEndsWithAnErrorNamingTheHolders(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	holder := startSlotsChild(t, slotsOrders{Dir: dir, Count: 1, Tests: 1, Hold: true}, nil)
 	holder.await(t, slotsResult, "the holder's take")
@@ -409,26 +384,26 @@ func TestAWaitThatReachesItsBoundEndsWithAnErrorNamingTheHolders(t *testing.T) {
 	err := waiter.wait(t, "the waiter's give-up")
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("the waiter answered %v, want exit status 1:\n%s", err, waiter.out.String())
+		t.Fatalf("the waiter answered %v, want exit status 1:\n%s", err, waiter.Output.String())
 	}
-	failure := slotsError.FindStringSubmatch(waiter.out.String())
+	failure := slotsError.FindStringSubmatch(waiter.Output.String())
 	if failure == nil {
-		t.Fatalf("the waiter printed no error:\n%s", waiter.out.String())
+		t.Fatalf("the waiter printed no error:\n%s", waiter.Output.String())
 	}
 	for _, want := range []string{
 		"gave up waiting for 2 of 2 test connection slots on " + slotsServer + " in " + dir,
-		heldByOne(holder.cmd.Process.Pid),
+		heldByOne(holder.Cmd.Process.Pid),
 	} {
 		if !strings.Contains(failure[1], want) {
 			t.Errorf("the waiter's error %q does not say %q", failure[1], want)
 		}
 	}
-	if own := fmt.Sprintf("pid %d ", waiter.cmd.Process.Pid); strings.Contains(failure[1], own) {
+	if own := fmt.Sprintf("pid %d ", waiter.Cmd.Process.Pid); strings.Contains(failure[1], own) {
 		t.Errorf("the waiter's error %q names its own %s: it kept the slot it took", failure[1], own)
 	}
-	locked := slotsLockedAfterError.FindStringSubmatch(waiter.out.String())
+	locked := slotsLockedAfterError.FindStringSubmatch(waiter.Output.String())
 	if locked == nil || locked[1] != "slot-0" {
-		t.Errorf("after the error the slot files a lock is held on are %q, want the holder's slot-0 alone:\n%s", locked, waiter.out.String())
+		t.Errorf("after the error the slot files a lock is held on are %q, want the holder's slot-0 alone:\n%s", locked, waiter.Output.String())
 	}
 }
 
@@ -439,6 +414,7 @@ func TestAWaitThatReachesItsBoundEndsWithAnErrorNamingTheHolders(t *testing.T) {
 // TestsAtWork, and sets the flag so; SlotsEnv takes the place of the server's count, and a value
 // that is not a positive integer is an error naming it. No line names the URL's password.
 func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
+	t.Parallel()
 	admin := os.Getenv("DISPATCH_TEST_DATABASE_URL")
 	if admin == "" {
 		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to read a server's slot count")
@@ -479,7 +455,7 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 		t.Helper()
 		child := startSlotsChild(t, slotsOrders{Server: true}, args, append(env, "GOMAXPROCS=16")...)
 		t.Cleanup(func() {
-			if password != "" && strings.Contains(child.out.String(), password) {
+			if password != "" && strings.Contains(child.Output.String(), password) {
 				t.Errorf("the child printed the URL's password")
 			}
 		})
@@ -493,13 +469,13 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 		took := strconv.Itoa(min(TestsAtWork+1, count))
 		want := []string{took, strconv.Itoa(count), strconv.Itoa(TestsAtWork), "0", "false", strconv.Itoa(TestsAtWork), filepath.Join(tmp, "dispatch-test-slots", id)}
 		if got := result[1:8]; !slices.Equal(got, want) {
-			t.Fatalf("the child's took, of, tests, processes, copy, -test.parallel, dir are %q, want %q:\n%s", got, want, child.out.String())
+			t.Fatalf("the child's took, of, tests, processes, copy, -test.parallel, dir are %q, want %q:\n%s", got, want, child.Output.String())
 		}
 		if line := child.await(t, tookLine, "the child's took line"); line[3] != server.Host {
 			t.Errorf("the took line names the server %q, want %q", line[3], server.Host)
 		}
 		if err := child.wait(t, "the child's exit"); err != nil {
-			t.Fatalf("the child failed (%v):\n%s", err, child.out.String())
+			t.Fatalf("the child failed (%v):\n%s", err, child.Output.String())
 		}
 	})
 	t.Run("SlotsEnv's count", func(t *testing.T) {
@@ -509,13 +485,13 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 		// need 12+1 = 13 of 2: tests max(1, 12*1/12) = 1.
 		want := []string{"2", "2", "1", "0", "false", "1", filepath.Join(tmp, "dispatch-test-slots", id)}
 		if got := result[1:8]; !slices.Equal(got, want) {
-			t.Fatalf("the child's took, of, tests, processes, copy, -test.parallel, dir are %q, want %q:\n%s", got, want, child.out.String())
+			t.Fatalf("the child's took, of, tests, processes, copy, -test.parallel, dir are %q, want %q:\n%s", got, want, child.Output.String())
 		}
 		if line := child.await(t, tookLine, "the child's took line"); line[5] != "; -test.parallel 12 -> 1" {
 			t.Errorf("the took line says %q of what it lowered, want \"; -test.parallel 12 -> 1\"", line[5])
 		}
 		if err := child.wait(t, "the child's exit"); err != nil {
-			t.Fatalf("the child failed (%v):\n%s", err, child.out.String())
+			t.Fatalf("the child failed (%v):\n%s", err, child.Output.String())
 		}
 	})
 	t.Run("SlotsEnv not a positive integer", func(t *testing.T) {
@@ -525,7 +501,7 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 			t.Errorf("the child's error %q does not say %q", failure[1], want)
 		}
 		if err := child.wait(t, "the child's exit"); err == nil {
-			t.Errorf("the child exited 0 on its error:\n%s", child.out.String())
+			t.Errorf("the child exited 0 on its error:\n%s", child.Output.String())
 		}
 	})
 }

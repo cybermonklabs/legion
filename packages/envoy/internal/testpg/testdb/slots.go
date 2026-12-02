@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -89,8 +88,10 @@ var heldSlots []*os.File
 // is spent, and lowers -test.parallel and the processes where it takes fewer.
 //
 // A failure names the server by its host and port only, since adminURL carries a credential. The
-// caller prints the error and exits 1 without running its tests; TakeSlots itself prints only its
-// waiting and took lines, to stderr.
+// caller prints the error and exits 1 without running its tests. TakeSlots itself prints its
+// waiting and took lines to stderr, and at the wait's bound testwait.InHelper writes its own
+// give-up line there first (`testwait: testdb.TakeSlots: gave up waiting for …`); the error then
+// repeats that text with who holds the slots.
 func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 	slotsTaken.once.Do(func() { slotsTaken.slots, slotsTaken.err = takeSlots(adminURL, processes, fewest) })
 	return slotsTaken.slots, slotsTaken.err
@@ -100,21 +101,16 @@ func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 // tests. It parses the command line where nothing has (flag.Parse), as TakeSlots does. Where
 // adminURL is empty, or the command line names -test.list (go test -list runs TestMain and no test,
 // and packages/envoy/scripts/database-skips.sh runs it in CI), it takes nothing and answers
-// -test.parallel's value as Tests, processes as Processes, and true. Otherwise it answers
-// TakeSlots's take and true, or, where TakeSlots fails, writes the error to stderr as one line and
-// answers false, for the caller to exit 1 without running its tests. storetest's Run calls it for
-// every package that runs it, and internal/dispatch/store's and internal/pgmigrate's TestMains for
-// theirs.
+// processes as Processes, and true. Otherwise it answers TakeSlots's take and true, or, where
+// TakeSlots fails, writes the error to stderr as one line and answers false, for the caller to
+// exit 1 without running its tests. storetest's Run calls it for every package that runs it, and
+// internal/dispatch/store's and internal/pgmigrate's TestMains for theirs.
 func MainSlots(adminURL string, processes, fewest int) (Slots, bool) {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
 	if list := flag.Lookup("test.list"); adminURL == "" || list != nil && list.Value.String() != "" {
-		tests := 0
-		if parallel := flag.Lookup("test.parallel"); parallel != nil {
-			tests, _ = strconv.Atoi(parallel.Value.String())
-		}
-		return Slots{Tests: tests, Processes: processes}, true
+		return Slots{Processes: processes}, true
 	}
 	slots, err := TakeSlots(adminURL, processes, fewest)
 	if err != nil {
@@ -212,12 +208,13 @@ func slotsOverride() (int, error) {
 }
 
 // serverSlots reads the slot count of server and its system identifier, which names its slot
-// directory, over one connection to its postgres database, closed before any wait. The count is
-// max_connections less superuser_reserved_connections, reserved_connections and OtherClients,
-// over SlotConnections, and at least 1: 49 for CI's max_connections 1000. reserved_connections is
-// PostgreSQL 16's; a server before it knows no such setting (SQLSTATE 42704) and reserves none.
-// pg_control_system() needs no superuser. The connect is bounded as a TestMain's are
-// (WithConnectEnd with testwait.MainGiveUpAt), and the reads by the same end.
+// directory, in one statement on one connection to its postgres database, closed before any wait.
+// The count is max_connections less superuser_reserved_connections, reserved_connections and
+// OtherClients, over SlotConnections, and at least 1: 49 for CI's max_connections 1000.
+// reserved_connections is PostgreSQL 16's; current_setting's missing_ok answers null for it on a
+// server before 16, which reserves none. pg_control_system() needs no superuser. The connect is
+// bounded as a TestMain's are (WithConnectEnd with testwait.MainGiveUpAt), and the read by the
+// same end.
 func serverSlots(server url.URL) (int, string, error) {
 	end, bounded := testwait.MainGiveUpAt()
 	admin, err := WithConnectEnd(databaseURL(server, "postgres"), end, bounded)
@@ -235,26 +232,14 @@ func serverSlots(server url.URL) (int, string, error) {
 		return 0, "", fmt.Errorf("testdb: connect to the Postgres server at %s to read its connection budget: %w", server.Host, err)
 	}
 	defer conn.Close(context.Background())
-	var settings [3]int
-	for i, name := range []string{"max_connections", "superuser_reserved_connections", "reserved_connections"} {
-		var value string
-		err := conn.QueryRow(ctx, "show "+name).Scan(&value)
-		var pgErr *pgconn.PgError
-		if name == "reserved_connections" && errors.As(err, &pgErr) && pgErr.Code == "42704" {
-			continue
-		}
-		if err == nil {
-			settings[i], err = strconv.Atoi(value)
-		}
-		if err != nil {
-			return 0, "", fmt.Errorf("testdb: read %s on %s: %w", name, server.Host, err)
-		}
-	}
+	const read = `select current_setting('max_connections')::int, current_setting('superuser_reserved_connections')::int,
+		coalesce(current_setting('reserved_connections', true), '0')::int, system_identifier::text from pg_control_system()`
+	var connections, superuser, reserved int
 	var id string
-	if err := conn.QueryRow(ctx, "select system_identifier::text from pg_control_system()").Scan(&id); err != nil {
-		return 0, "", fmt.Errorf("testdb: read the system identifier of %s: %w", server.Host, err)
+	if err := conn.QueryRow(ctx, read).Scan(&connections, &superuser, &reserved, &id); err != nil {
+		return 0, "", fmt.Errorf("testdb: read the connection settings and system identifier of %s: %w", server.Host, err)
 	}
-	return max(1, (settings[0]-settings[1]-settings[2]-OtherClients)/SlotConnections), id, nil
+	return max(1, (connections-superuser-reserved-OtherClients)/SlotConnections), id, nil
 }
 
 // need is what one binary asks of a server's budget: its tests at work at once, the Dispatch
@@ -344,16 +329,20 @@ func takeSlotsIn(dir, server string, count int, n need, w io.Writer) (Slots, err
 	return Slots{Took: k, Of: count, Tests: tests, Processes: processes, Dir: dir}, nil
 }
 
-// take is one binary's take of slots in progress: dir's gate, whether it holds it, and the slots
-// of count it holds, until it holds k.
+// take is one binary's take of slots in progress: dir's gate, whether it holds it, each slot file
+// it has opened, and the slots of count it holds, until it holds k.
 type take struct {
 	dir      string
 	count, k int
 	gate     *os.File
 	gated    bool
-	slots    []*os.File
-	has      []bool // has[i]: slot-<i> is among slots
-	owner    []byte // what the take writes into each file it locks (ownerLine)
+	// files[i] is slot-<i>, opened at the first try that reaches it and kept open to the take's
+	// end, so a wait asks the lock again on the same file rather than opening it anew at each try:
+	// an open file that holds no lock blocks no other binary's flock.
+	files []*os.File
+	slots []*os.File
+	has   []bool // has[i]: slot-<i> is among slots
+	owner []byte // what the take writes into each file it locks (ownerLine)
 }
 
 // openTake opens dir's gate, made where it is missing, for a take of k of count slots.
@@ -367,7 +356,7 @@ func openTake(dir string, count, k int) (*take, error) {
 	// it counts, for .github/scripts/testcontainers_links.py, as starting its own test binary, and
 	// so would forbid testcontainers to every package whose tests import this one.
 	owner := fmt.Sprintf("%d %s\n", os.Getpid(), filepath.Base(flag.CommandLine.Name()))
-	return &take{dir: dir, count: count, k: k, gate: gate, has: make([]bool, count), owner: []byte(owner)}, nil
+	return &take{dir: dir, count: count, k: k, gate: gate, files: make([]*os.File, count), has: make([]bool, count), owner: []byte(owner)}, nil
 }
 
 // try is one try of the take: it locks the gate where it does not hold it yet, then each free
@@ -387,21 +376,22 @@ func (t *take) try() (bool, error) {
 		if t.has[i] {
 			continue
 		}
-		slot, err := os.OpenFile(filepath.Join(t.dir, "slot-"+strconv.Itoa(i)), os.O_RDWR|os.O_CREATE, 0o644)
-		if err != nil {
-			return false, fmt.Errorf("testdb: open a test connection slot: %w", err)
-		}
-		locked, err := tryLock(slot)
-		if err != nil || !locked {
-			slot.Close()
+		if t.files[i] == nil {
+			slot, err := os.OpenFile(filepath.Join(t.dir, "slot-"+strconv.Itoa(i)), os.O_RDWR|os.O_CREATE, 0o644)
 			if err != nil {
-				return false, err
+				return false, fmt.Errorf("testdb: open a test connection slot: %w", err)
 			}
+			t.files[i] = slot
+		}
+		locked, err := tryLock(t.files[i])
+		if err != nil {
+			return false, err
+		}
+		if !locked {
 			continue
 		}
-		// Kept before the write, so a write that fails leaves it for giveUp to close.
-		t.slots, t.has[i] = append(t.slots, slot), true
-		if err := own(slot, t.owner); err != nil {
+		t.slots, t.has[i] = append(t.slots, t.files[i]), true
+		if err := own(t.files[i], t.owner); err != nil {
 			return false, err
 		}
 	}
@@ -420,14 +410,16 @@ func (t *take) waitingOn() string {
 	return text
 }
 
-// giveUp ends a take that failed with err, and answers err: it frees the slots the take holds,
-// then, where the wait reached its bound (waited), adds who holds the slots it waited for, and
-// frees the gate.
+// giveUp ends a take that failed with err, and answers err: it frees the slots the take holds and
+// closes every slot file it opened, then, where the wait reached its bound (waited), adds who holds
+// the slots it waited for, and frees the gate.
 func (t *take) giveUp(err error, waited bool) error {
-	for _, slot := range t.slots {
-		slot.Close()
+	for _, file := range t.files {
+		if file != nil {
+			file.Close()
+		}
 	}
-	t.slots = nil
+	t.files, t.slots = nil, nil
 	if waited {
 		err = fmt.Errorf("%w; %s", err, t.waitingOn())
 	}
@@ -435,11 +427,16 @@ func (t *take) giveUp(err error, waited bool) error {
 	return err
 }
 
-// keep ends a take that holds its k slots: it frees the gate and keeps the slots locked for the
-// life of the process (heldSlots).
+// keep ends a take that holds its k slots: it frees the gate, closes each slot file it opened and
+// holds no lock on, and keeps the slots locked for the life of the process (heldSlots).
 func (t *take) keep() {
 	_ = unix.Flock(int(t.gate.Fd()), unix.LOCK_UN)
 	t.gate.Close()
+	for i, file := range t.files {
+		if file != nil && !t.has[i] {
+			file.Close()
+		}
+	}
 	heldSlots = append(heldSlots, t.slots...)
 }
 

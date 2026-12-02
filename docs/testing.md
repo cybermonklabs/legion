@@ -1193,7 +1193,8 @@ A binary that asks for more slots than the count takes every slot and runs fewer
 `cmd/dispatch` also runs fewer Dispatch processes at once (`; Dispatch processes <old> -> <new>`), but never fewer than `testlimits.FewestProcesses`, the most that one of its tests holds at once: that is the one case where a binary can use more connections than its slots.
 At a slot count of 1 the binaries run one after the other.
 The wait ends at the binary's `-timeout`, counted from its start, less testwait's margin (`testwait.MainGiveUpAt`), which is before cmd/go kills the binary at its `-timeout` plus a minute.
-At that bound, and on any other failure of the take, the binary writes the error with the slots' holders and exits 1, and runs no test.
+At that bound testwait writes its give-up line (`testwait: testdb.TakeSlots: gave up waiting for …`), and the binary then writes the take's error, which repeats it and names the slots' holders; on any other failure of the take it writes the error alone.
+Either way the binary exits 1 and runs no test.
 A run under `go test -list`, or with `DISPATCH_TEST_DATABASE_URL` unset, takes nothing.
 
 A copy of a test binary that one of its tests starts (above, "A Go test that starts a copy of its own test binary") takes no slot and does not wait: its connections count in the slots of the binary that started it.

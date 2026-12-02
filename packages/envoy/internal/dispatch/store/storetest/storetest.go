@@ -851,9 +851,10 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // <count> test connection slots on <host:port> in <dir>; held by pid <p> (<name>) x<slots>, …`
 // where other binaries hold the slots it needs; and in a copy of a binary that holds slots, which
 // takes none, `testdb: a copy of pid <p>, which holds slots on <host:port>: taking none`. The wait
-// ends by testwait.MainGiveUpAt. At that bound, which names who holds the slots, and on any other
-// failure of the take, it writes the error as one line and answers 1, running neither run nor any
-// step below.
+// ends by testwait.MainGiveUpAt. At that bound testwait writes its own give-up line, and the take's
+// error, which repeats it and names who holds the slots, follows it as one line; on any other
+// failure of the take that error is the one line. Either way it answers 1, running neither run nor
+// any step below.
 //
 // It then finds or makes Open's template on the server DISPATCH_TEST_DATABASE_URL names
 // (resolveOpen), so no test pays for it, and writes one line to stderr, naming the server by the
