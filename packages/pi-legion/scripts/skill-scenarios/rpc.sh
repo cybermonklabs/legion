@@ -269,6 +269,12 @@ for var in "\${vars[@]}"; do export "\$var"; done
 EOF
   launched=$(rpc_now)
   launched=${launched#* }
+  # controller_session uses the actual launch clock, not the time spent preparing the pane.
+  if [ "$rpc_reports_activity" = 0 ]; then
+    # Read by controller_session in rig.sh through its local Bash scope.
+    # shellcheck disable=SC2034
+    rpc_controller_started_ms=$launched
+  fi
   start_process omp bash "$R/launch-rpc.sh"
   rpc_ready
   if [ ${#starts[@]} = 0 ]; then

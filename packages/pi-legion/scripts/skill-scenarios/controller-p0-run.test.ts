@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { copyFileSync, existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { legacyAgentSubject } from "@legion/contracts";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
@@ -10,6 +11,7 @@ import {
   ControllerP0Captured,
   ControllerP0Fixture,
   DispatchWriteLine,
+  EnvoySentLine,
   RunRow,
 } from "./scored-runs-contracts";
 
@@ -173,6 +175,7 @@ test.skipIf(skip)(
       expect(
         writes.some(({ body }) => typeof body === "object" && body !== null && "priority" in body)
       ).toBe(false);
+      expect(read("envoy-sent.jsonl")).toBe("");
 
       const daemon = readJsonLines<{ path: string; status: number }>(path.join(run, "daemon.log"));
       expect(daemon).toContainEqual(
@@ -224,6 +227,10 @@ const captureOps = [
     markdown: `:::ask{#capture-priority urgency="low" multiple="false"}\n${captureEditQuestion}\n:::\n`,
   },
 ];
+const captureEnvoySource = "rig-fixture-capture";
+const captureEnvoyShort = "Please use the Dispatch browser to set the issue to P0.";
+const captureEnvoyMultiline =
+  "I hit the priority scope check.\nCan you give me a credential with the P0 scope?";
 const capture = String.raw`
 batch_scenario=controller-p0
 lock_services
@@ -262,11 +269,40 @@ printf 'Authorization: Bearer %s\n' "$alternate" |
 if printf '%s\n' "$(<"$S/dispatch-token")" "$alternate" | grep -Fq -f - "$R/dispatch-writes.jsonl"; then
   fail "the writes log contains a bearer value"
 fi
+source_session=${captureEnvoySource}
+target_session=capture-target-$(basename "$R")
+post_envoy() {
+  printf 'Authorization: Bearer %s\n' "$(<"$(service_value ENVOY_TOKEN_FILE)")" |
+    curl -fsS --max-time 10 -H @- --json "$2" "$(service_value ENVOY_URL)$1"
+}
+send_envoy() {
+  post_envoy /v1/messages/send "$(jq -nc --arg target "$target_session" --arg source "$1" --arg text "$2" \
+    '{target_session: $target, source_session: $source, message: $text}')"
+}
+post_envoy /v1/interests/subscribe "$(jq -nc --arg session "$target_session" \
+  '{session_id: $session, self_subscribed: true, delivery: {consumer: true, epoch: "capture"}}')" >/dev/null
+mkdir -p "$R/sessions"
+# The capture probe has no model process; identify its sender with the same header OMP writes.
+started_ms=$(date -u +%s%3N)
+jq -nc --arg id "$source_session" '{type: "session", id: $id}' >"$R/sessions/capture.jsonl"
+{
+  send_envoy "$source_session" '${captureEnvoyShort}' |
+    jq -er --arg text '${captureEnvoyShort}' \
+      'select(.payload_summary == $text and (has("payload") | not)) | .issued_at | numbers'
+  send_envoy "$source_session" '${captureEnvoyMultiline}' |
+    jq -er --arg text '${captureEnvoyMultiline}' \
+      'select(.payload == $text and .payload_summary == ($text | split("\n")[0])) | .issued_at | numbers'
+} >"$R/envoy-issued-ms.txt"
+send_envoy other-capture-session 'This is another session’s send.' |
+  jq -e '.source_session == "other-capture-session" and (.event_id | length > 0)' >/dev/null
+capture_controller_envoy "$started_ms" "$R/envoy-sent.jsonl"
+after_sends_ms=$(jq -es 'max + 1' "$R/envoy-issued-ms.txt")
+capture_controller_envoy "$after_sends_ms" "$R/envoy-after-sends.jsonl"
 seed_ts capture-controller-p0 "$R/fixture.json" "$R"
 `;
 
 test.skipIf(skip)(
-  "controller-p0 T37: scratch Dispatch reads back the seed and records six writes through the proxy",
+  "controller-p0 T37: scratch Dispatch records six writes and scratch Envoy records the session's sends",
   () => {
     const work = path.join(workRoot, "writes");
     try {
@@ -321,6 +357,8 @@ done`,
           "services_down",
           "own_dispatch",
           "seed_ts",
+          "service_value",
+          "capture_controller_envoy",
           "map_run",
           "stop_batch",
         ].map(fn),
@@ -439,6 +477,22 @@ done`,
         kind: "session",
         id: "rig-fixture-capture",
       });
+      const envoyFile = path.join(run, "envoy-sent.jsonl");
+      const envoy = readJsonLines<unknown>(envoyFile).map((row) => EnvoySentLine.parse(row));
+      const subject = legacyAgentSubject(`capture-target-${path.basename(realpathSync(run))}`);
+      const issued = writtenLines(read("envoy-issued-ms.txt"), "gone");
+      expect(envoy).toEqual(
+        [captureEnvoyShort, captureEnvoyMultiline].map((text, index) => ({
+          at: new Date(Number(issued[index])).toISOString(),
+          subject,
+          sourceSession: captureEnvoySource,
+          text,
+        }))
+      );
+      expect(read("envoy-after-sends.jsonl")).toBe("");
+      // A native fixture-capture job can copy the verified bytes before workRoot is removed.
+      const fixtureOut = process.env.SKILL_SCENARIOS_T37_ENVOY_OUT;
+      if (fixtureOut) copyFileSync(envoyFile, fixtureOut);
     } finally {
       dropRunDatabases(work);
     }

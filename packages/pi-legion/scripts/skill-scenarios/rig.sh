@@ -417,6 +417,7 @@
 # turn ends before its deadline and RPC confirms the session is idle; it needs no activity report.
 # The proxy records writes and whether their bearer matched DISPATCH_TOKEN_FILE, not the bearer
 # itself. Only this scenario puts an agent-secrets stand-in on PATH. When the run ends, the rig
+# saves its session's sends since launch from the batch's Envoy stream to envoy-sent.jsonl and
 # reads back each issue's priority.
 set -euo pipefail
 # Nothing the rig starts inherits a service endpoint or credential from the caller: a Legion pane
@@ -2865,10 +2866,20 @@ scored_session() {
   seed_ts capture-scored "$fixture" "$R"
 }
 
+# capture_controller_envoy STARTED_MS OUT reads only the batch's NATS, with its URL in the
+# Bun command's environment rather than its arguments or a shell trace.
+capture_controller_envoy() {
+  (
+    set +x
+    ENVOY_NATS_URL=$(service_value ENVOY_NATS_URL) \
+      bun "$here/envoy-sent.ts" "$R" "$1" "$2"
+  ) || fail "could not capture the controller's Envoy sends"
+}
+
 # controller_session NAME runs a fresh controller from the label's launch and keeps the proxy's
 # write records. The tick starts its turn; no RPC start prompt or activity report is expected.
 controller_session() {
-  local fixture=$R/fixture.json project port rpc_reports_activity=0
+  local fixture=$R/fixture.json project port rpc_reports_activity=0 rpc_controller_started_ms=''
   local timeout_seconds=${SKILL_SCENARIOS_TIMEOUT:-1500}
   project=$(jq -er .project "$fixture")
   mkdir -p "$R/texts" "$R/state"
@@ -2886,6 +2897,7 @@ controller_session() {
   cp "$(jq -r .systemPromptFile "$R/texts/launch-answer.json")" "$R/system-prompt.md"
   route_scored_model "$1" "$timeout_seconds"
   launch_rpc "$timeout_seconds"
+  capture_controller_envoy "$rpc_controller_started_ms" "$R/envoy-sent.jsonl"
   # Keep the label's model with the scored pack, but out of the run until its turn ends.
   cp "$maps/built-from/$1" "$R/built-from"
   seed_ts capture-controller-p0 "$fixture" "$R"

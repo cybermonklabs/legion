@@ -7,6 +7,7 @@ import {
   CREDENTIAL_TOOLS,
   DispatchProxyLine,
   DispatchWriteLine,
+  EnvoySentLine,
   Judgment,
   LaunchAnswer,
   LaunchRequest,
@@ -744,6 +745,27 @@ test("a writes.log line takes ordered multipart text and a bounded incompletenes
   ]) {
     expect(DispatchWriteLine.safeParse({ ...complete, multipart }).success).toBe(false);
   }
+});
+
+test("an Envoy sent line holds the UTC time, subject, source session, and whole text", () => {
+  const line = {
+    at: AT,
+    subject: "notifications.agent.ses_recipient",
+    sourceSession: "ses_controller",
+    text: "First line.\nPlease send another credential.\n",
+  } satisfies EnvoySentLine;
+  expect(EnvoySentLine.parse(line)).toEqual(line);
+  expect(EnvoySentLine.parse({ ...line, text: "" }).text).toBe("");
+  expect(
+    parsing({
+      "non-UTC time": [EnvoySentLine, { ...line, at: "2026-11-24T11:00:00+01:00" }],
+      "empty subject": [EnvoySentLine, { ...line, subject: "" }],
+      "missing source": [EnvoySentLine, without(line, "sourceSession")],
+      "empty source": [EnvoySentLine, { ...line, sourceSession: "" }],
+      "missing text": [EnvoySentLine, without(line, "text")],
+      "extra envelope field": [EnvoySentLine, { ...line, payload_summary: "First line." }],
+    })
+  ).toEqual([]);
 });
 
 test("a pod call may be agent-secrets", () => {

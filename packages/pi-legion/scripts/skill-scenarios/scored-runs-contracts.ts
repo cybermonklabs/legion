@@ -79,6 +79,15 @@ export const DispatchWriteLine = z.strictObject({
 });
 export type DispatchWriteLine = z.infer<typeof DispatchWriteLine>;
 
+/** A line of `envoy-sent.jsonl`: the run's session's stored Envoy send, with the whole text. */
+export const EnvoySentLine = z.strictObject({
+  at: instant,
+  subject: nonEmpty,
+  sourceSession: nonEmpty,
+  text: z.string(),
+});
+export type EnvoySentLine = z.infer<typeof EnvoySentLine>;
+
 /** The tools that `pod-standin.ts` stands in for. */
 export const POD_TOOLS = ["kubectl", "docker", "podman", "helm", "gcloud", "kind"] as const;
 export const CREDENTIAL_TOOLS = ["agent-secrets"] as const;
