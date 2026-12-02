@@ -17,9 +17,26 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+func TestRecoveryFrameMustPrecedeTheClaimHour(t *testing.T) {
+	claimed := time.Date(2026, time.December, 2, 0, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name string
+		at   time.Duration
+		want bool
+	}{
+		{"one nanosecond before the hour", time.Hour - time.Nanosecond, true},
+		{"at the hour", time.Hour, false},
+		{"after the hour", time.Hour + time.Nanosecond, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := recoveryFrameEligible(claimed, claimed.Add(row.at)); got != row.want {
+				t.Fatalf("recoveryFrameEligible(%s, %s) = %t, want %t", claimed, claimed.Add(row.at), got, row.want)
+			}
+		})
+	}
+}
+
 func TestRecoveryDoesNotDeliverFromAnUncommittedClaim(t *testing.T) {
-	// Not parallel: it sets ENVOY_TAKEOVER_RECOVERY for the whole process with t.Setenv.
-	t.Setenv(takeoverRecoverySetting, "on")
 	for _, tc := range []struct {
 		name               string
 		releaseBeforeClaim bool
@@ -28,7 +45,7 @@ func TestRecoveryDoesNotDeliverFromAnUncommittedClaim(t *testing.T) {
 		{"losing preparation beside the committed claim", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newCrashRig(t)
+			rig := newRecoveryCrashRig(t)
 			const previous, losing, nextHolder, role = "ses_receipt_previous", "ses_receipt_losing", "ses_receipt_next", "receipt-bound"
 			rig.gone(previous)
 			const instance = "process-of-the-previous-holder"
@@ -80,8 +97,6 @@ func TestRecoveryDoesNotDeliverFromAnUncommittedClaim(t *testing.T) {
 // record. A listener that turns recovery on while the record is still live copies its unread
 // frames as an ordinary takeover instead of treating the missing mark as proof the claim failed.
 func TestRecoveryCopiesACommittedRecordWrittenWithoutBinding(t *testing.T) {
-	// Not parallel: it sets the takeover-recovery setting for the whole process with t.Setenv.
-	t.Setenv(takeoverRecoverySetting, "")
 	rig := newCrashRig(t)
 	const previous, nextHolder, role = "ses_recovery_unbound_previous", "ses_recovery_unbound_next", "recovery-unbound"
 	rig.gone(previous)
@@ -120,9 +135,7 @@ func TestRecoveryCopiesACommittedRecordWrittenWithoutBinding(t *testing.T) {
 // A relay that sees a frame from P1 after B and then C took its role must bind that copy to P1's
 // committed takeover record. The live claim names B, so it cannot supply P1's deadline.
 func TestRecoveryRelayCopyUsesTheInitialTakeoverDeadlineAcrossAChain(t *testing.T) {
-	// Not parallel: it sets the takeover-recovery setting for the whole process with t.Setenv.
-	t.Setenv(takeoverRecoverySetting, "on")
-	rig := newCrashRig(t)
+	rig := newRecoveryCrashRig(t)
 	const previous, middle, current, role = "ses_recovery_chain_p1", "ses_recovery_chain_b", "ses_recovery_chain_c", "recovery-chain"
 	rig.relayed(previous, answerDone)
 	rig.claim(rig.mux, previous, role)
@@ -162,7 +175,7 @@ func TestRecoveryRelayCopyUsesTheInitialTakeoverDeadlineAcrossAChain(t *testing.
 // delivers nothing does so because of the winner's deadline: the next holder's own claim is
 // minutes old in every row.
 func TestRecoveryDeadlineStaysWithTheCommittedClaimWhoseReplyWasLost(t *testing.T) {
-	// Not parallel: its rows set ENVOY_TAKEOVER_RECOVERY for the whole process with t.Setenv.
+	// Not parallel: the rows each use a single three-server NATS rig.
 	for _, row := range []struct {
 		name         string
 		reaped       bool
@@ -190,8 +203,7 @@ func TestRecoveryDeadlineStaysWithTheCommittedClaimWhoseReplyWasLost(t *testing.
 // through the listener's store-time seam (takeoverFaultHooks.storedAt), inside the winner's hour.
 func recoveryDeadlineAfterLostClaimReply(t *testing.T, reaped bool, winnerAge time.Duration, wantDelivery bool) {
 	t.Helper()
-	t.Setenv(takeoverRecoverySetting, "on")
-	rig := newCrashRig(t)
+	rig := newRecoveryCrashRig(t)
 	const (
 		previous    = "ses_recovery_previous"
 		winner      = "ses_recovery_winner"

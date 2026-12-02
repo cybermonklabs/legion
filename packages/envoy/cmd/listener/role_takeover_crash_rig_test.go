@@ -11,7 +11,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -73,9 +72,19 @@ type crashRig struct {
 	afterStore atomic.Pointer[func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)]
 }
 
+type crashRigOptions struct {
+	takeoverRecovery bool
+}
+
 func newCrashRig(t *testing.T) *crashRig {
 	t.Helper()
 	return newCrashRigOn(t, testnats.URL(t))
+}
+
+func newRecoveryCrashRig(t *testing.T) *crashRig {
+	t.Helper()
+	url := testnats.URL(t)
+	return newCrashRigAs(t, url, url, crashRigOptions{takeoverRecovery: true})
 }
 
 // newCrashRigOn is newCrashRig over the server url names, as the NATS user it carries.
@@ -88,7 +97,7 @@ func newCrashRigOn(t *testing.T, url string) *crashRig {
 // the user listenerURL carries, and the row's own - its sessions' stand-ins, its session's
 // connection and its view of the session consumers - as the user sessionsURL carries, so a row can
 // hold the listener to a grant its sessions and its reads do not share.
-func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
+func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...crashRigOptions) *crashRig {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{listenerURL}, bus.WithReplicas(1))
 	if err != nil {
@@ -99,7 +108,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 	rig.harness = newListenerDeliveryHarnessOn(t, client)
 	cfg := &rig.harness.config
 	cfg.now = rig.clock.Now
-	cfg.takeoverRecovery = takeoverRecoveryEnabled(os.Getenv(takeoverRecoverySetting))
+	cfg.takeoverRecovery = len(options) != 0 && options[0].takeoverRecovery
 	forward := cfg.forwardRole
 	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
