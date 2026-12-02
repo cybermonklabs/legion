@@ -173,22 +173,28 @@ export function scrollRoom(page: Page): Promise<number> {
   );
 }
 
-/** Scrolls the document so row `id` stands just under what sticks at the top of the screen. */
+/** Scrolls the document so row `id` stands just under what sticks at the top of the screen. The
+ *  view row sticks only once the page has scrolled past its place: below 761 px the header above
+ *  it scrolls away (design part 3), so at the page's top the row's lower edge stands under the
+ *  header, where it will not stay. The band is read again after the first scroll, where it has
+ *  stuck, and the row is placed under it there. */
 export async function scrollRowToTop(page: Page, id: string): Promise<void> {
   await expect(rowOf(page, id), `the page draws no row of ${id}`).toHaveCount(1);
   await page.evaluate(
     async ({ id, sticky }) => {
       const row = document.querySelector(`[data-node-row][data-node-id="${CSS.escape(id)}"]`);
       if (row === null) return;
-      const band = [...document.querySelectorAll(sticky)].reduce(
-        (bottom, element) => Math.max(bottom, element.getBoundingClientRect().bottom),
-        0
-      );
-      window.scrollBy(0, row.getBoundingClientRect().top - band);
-      for (let frame = 0; frame < 2; frame += 1) {
-        const drawn = Promise.withResolvers<void>();
-        requestAnimationFrame(() => drawn.resolve());
-        await drawn.promise;
+      for (const _pass of ["to the band as it stands", "to the band where it stuck"]) {
+        const band = [...document.querySelectorAll(sticky)].reduce(
+          (bottom, element) => Math.max(bottom, element.getBoundingClientRect().bottom),
+          0
+        );
+        window.scrollBy(0, row.getBoundingClientRect().top - band);
+        for (let frame = 0; frame < 2; frame += 1) {
+          const drawn = Promise.withResolvers<void>();
+          requestAnimationFrame(() => drawn.resolve());
+          await drawn.promise;
+        }
       }
     },
     { id, sticky: "[data-filter-row]" }
@@ -342,11 +348,19 @@ export const CONTROL_REGIONS = [
 /** A line of a list that is its own target (part 4's fourth row): a Contents or index entry, a
  *  menu item, a state of the Filter menu, a row of Plan's chart, and the two rows of In short,
  *  "How it gets done" and "What you will be shown", each one line of its list whose whole line is
- *  its target (`[data-brief-row]`). */
+ *  its target (`[data-brief-row]`). A state of the Filter menu is the shared display menu's
+ *  choice (`DisplayMenu.tsx`'s `Choice`): a `label` whose whole line holds its native radio, so
+ *  the line is the label, and the radio, 16 px, only its mark. */
 const LIST_LINES =
   '[data-contents-entry], [data-index-entry], [role="menuitem"], [role="menuitemradio"], ' +
   '[role="menuitemcheckbox"], [role="option"], [role="dialog"] [role="radio"], ' +
+  '[role="dialog"] label:has(input[type="radio"]), ' +
   "[data-plan-chart] [data-node-row], [data-brief-row]";
+
+/** A text box (part 4's third row): the Filter menu's words box, a search in a menu. A1 and A2
+ *  read no height of it, which part 4 gives apart from the first row's; a layer that holds it
+ *  alone, as Conversation's Filter menu does with no state to offer, still stands. */
+const TEXT_BOXES = 'input[type="search"], input[type="text"], textarea';
 
 /** Part 4's first row, found by role: a button, a chip, a toggle and a menu's control, and the
  *  Outline control, Hide, Close and a section's heading, which are buttons. */
@@ -473,6 +487,18 @@ export function listLines(page: Page, scope = "body"): Promise<ListLine[]> {
           return { height: Math.round(box.height * 10) / 10, line: `"${words}"` };
         }),
     { lists: LIST_LINES, outside: OUTSIDE_THE_VIEWS, scope }
+  );
+}
+
+/** How many text boxes (`TEXT_BOXES`) `scope` draws now, the layer open over the page among
+ *  them: the words box a Filter menu holds even where it offers no state. */
+export function textBoxCount(page: Page, scope: string): Promise<number> {
+  return page.evaluate(
+    ({ boxes, scope }) =>
+      [...document.querySelectorAll(scope)]
+        .flatMap((root) => [...root.querySelectorAll<HTMLElement>(boxes)])
+        .filter((box) => box.checkVisibility({ visibilityProperty: true })).length,
+    { boxes: TEXT_BOXES, scope }
   );
 }
 
@@ -655,7 +681,10 @@ export function drawnStatementsAndChecks(page: Page): Promise<string[]> {
 
 /** The heading line under the view row now (part 5), and the group whose rows are at the top of
  *  the column: the group around the first row below what sticks at the top, or for Conversation
- *  the first-level row it stands under, or the row itself for a statement or a step. */
+ *  the first-level row it stands under, or the row itself for a statement or a step. A line the
+ *  next group's first line has pushed up under the row ("the next group's heading takes its place
+ *  as it comes up", part 5) still names its group, and covers no row: the rows at the column's
+ *  top are then read from the row's lower edge. */
 export interface HeadingReading {
   readonly expected: string | null;
   readonly stuck: readonly { readonly id: string; readonly text: string }[];
@@ -669,17 +698,23 @@ export function headingReading(page: Page, view: View): Promise<HeadingReading> 
       const lines = [
         ...document.querySelectorAll<HTMLElement>("[data-issue-page] [data-heading-line]"),
       ];
-      const stuck = lines
-        .filter((line) => {
+      const drawn = lines
+        .filter((line) => line.checkVisibility() && line.getBoundingClientRect().height > 0)
+        .map((line) => {
           const box = line.getBoundingClientRect();
-          return line.checkVisibility() && box.height > 0 && Math.abs(box.top - rowBottom) <= 1;
-        })
-        .map((line) => ({
-          bottom: line.getBoundingClientRect().bottom,
-          id: line.getAttribute("data-heading-line") ?? "",
-          text: (line.textContent ?? "").replace(/\s+/g, " ").trim(),
-        }));
-      const band = Math.max(rowBottom, ...stuck.map((line) => line.bottom));
+          return {
+            bottom: box.bottom,
+            id: line.getAttribute("data-heading-line") ?? "",
+            pushed: box.top < rowBottom - 1 && box.bottom > rowBottom + 1,
+            text: (line.textContent ?? "").replace(/\s+/g, " ").trim(),
+            top: box.top,
+          };
+        });
+      const stuck = drawn.filter((line) => line.pushed || Math.abs(line.top - rowBottom) <= 1);
+      const band = Math.max(
+        rowBottom,
+        ...stuck.filter((line) => !line.pushed).map((line) => line.bottom)
+      );
       const rows = [
         ...document.querySelectorAll<HTMLElement>("[data-issue-page] [data-node-row]"),
       ].filter(
@@ -762,10 +797,12 @@ export function rowEdges(page: Page, body: string): Promise<RowEdges[]> {
 }
 
 /** Each pair of a row and the row under it one level deeper, by the left of each one's text: the
- *  outline's rows (`[data-node-words]`) or the Contents entries (`[data-contents-line]`). */
+ *  outline's rows (`[data-node-words]`) or the Contents entries (`[data-contents-line]`), with the
+ *  child's level (`aria-level`, the first level at 1). */
 export interface IndentPair {
   readonly child: string;
   readonly childLeft: number;
+  readonly childLevel: number;
   readonly column: number;
   readonly parent: string;
   readonly parentLeft: number;
@@ -791,6 +828,7 @@ export function indentPairs(scope: Locator, rows: string, words: string): Promis
           pairs.push({
             child: idOf(next),
             childLeft: left(next),
+            childLevel: level + 1,
             column: root.getBoundingClientRect().width,
             parent: idOf(row),
             parentLeft: left(row),
@@ -922,7 +960,14 @@ export function decisionGaps(page: Page): Promise<EntryGap[]> {
         for (const [at, entry] of entries.entries()) {
           const next = entries[at + 1];
           if (next === undefined) continue;
-          next.scrollIntoView({ block: "center" });
+          // The space between the two is brought to the middle of the screen, where
+          // `elementsFromPoint` answers: an entry taller than the screen (the seed's longest
+          // decision at 390 px) centred on its own would put that space above the screen's top.
+          window.scrollBy(
+            0,
+            (entry.getBoundingClientRect().bottom + next.getBoundingClientRect().top) / 2 -
+              window.innerHeight / 2
+          );
           const above = entry.getBoundingClientRect();
           const below = next.getBoundingClientRect();
           const x = above.left + above.width / 2;

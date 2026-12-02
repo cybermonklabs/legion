@@ -204,6 +204,7 @@ import {
   stateKey,
   stuckBands,
   TOUCH_SIZES,
+  textBoxCount,
   VIEW_BODIES,
   type View,
   type ViewSize,
@@ -297,10 +298,13 @@ async function readEveryControl(
   const take = async (state: string, layer?: string) => {
     const controls = await controlTargets(page, layer === undefined ? undefined : [layer]);
     const lines = await listLines(page, layer);
-    // A menu holds lines of its list alone (part 4's fourth row), and no control of the first.
+    // A menu holds lines of its list (part 4's fourth row) and no control of the first; the
+    // Filter menu holds its words box (part 4's third row) too, and Conversation's, which has no
+    // state to offer (part 5), holds that box alone, so a text box counts as what stands there.
+    const boxes = layer === undefined ? 0 : await textBoxCount(page, layer);
     expect(
-      controls.length + lines.length,
-      `no control of part 4's first row and no list line stands in ${state} at ${sizeName(size)}`
+      controls.length + lines.length + boxes,
+      `no control of part 4's first row, no text box and no list line stands in ${state} at ${sizeName(size)}`
     ).toBeGreaterThan(0);
     read.controls.push(...controls.map((control) => ({ ...control, state })));
     read.lines.push(...lines.map((line) => ({ ...line, state })));
@@ -1724,6 +1728,12 @@ test("A18 a group of more than 50 checks draws 50 under its sticking heading and
   });
 });
 
+/** How many levels an indent grows through: "the indent ... stops growing after six levels"
+ *  (design part 5.1, root R16; part 3.2 for an entry), so a row of the seventh level, as the
+ *  seed's thread under an open question reaches (the question, then its six levels of comments),
+ *  stands at the sixth's indent, and A19's pairs are the ones within the six. */
+const INDENT_LEVELS = 6;
+
 // SLOW(>=2s): the views seed, then at two sizes Conversation loaded at a deep thread, its rows and
 // the pane's or the sheet's entries read.
 test("A19 a child stands to the right of its parent and each row that holds rows draws its fold control @views", async ({
@@ -1744,7 +1754,11 @@ test("A19 a child stands to the right of its parent and each row that holds rows
       expect(rows.length, `the outline draws no row under another at ${where}`).toBeGreaterThan(0);
       expect(
         rows
-          .filter((pair) => pair.childLeft - pair.parentLeft < (pair.column >= 480 ? 24 : 16))
+          .filter(
+            (pair) =>
+              pair.childLevel <= INDENT_LEVELS &&
+              pair.childLeft - pair.parentLeft < (pair.column >= 480 ? 24 : 16)
+          )
           .map(
             (pair) =>
               `${pair.child} starts ${Math.round(pair.childLeft - pair.parentLeft)} px right of ${pair.parent}`
@@ -1762,7 +1776,9 @@ test("A19 a child stands to the right of its parent and each row that holds rows
       );
       expect(
         entries
-          .filter((pair) => pair.childLeft - pair.parentLeft < 16)
+          .filter(
+            (pair) => pair.childLevel <= INDENT_LEVELS && pair.childLeft - pair.parentLeft < 16
+          )
           .map(
             (pair) =>
               `${pair.child} starts ${Math.round(pair.childLeft - pair.parentLeft)} px right of ${pair.parent}`
@@ -2166,7 +2182,7 @@ test("A24 a focused row's line of acts stays just above the box at the foot, pre
       const where = sizeName(size);
       await openView(page, seed, "conversation");
       // The reader's own long thread: drawn whole at the base, which cuts no person's words, so
-      // its focused row is taller than the screen on either page, and hers to edit.
+      // its focused row is taller than the screen on either page.
       const long = rowOf(page, seed.comments.mine).first();
       await expect(
         long,
@@ -2208,13 +2224,23 @@ test("A24 a focused row's line of acts stays just above the box at the foot, pre
         )
         .toBe(true);
 
-      await long.focus();
-      await long.press("Enter");
+      // Enter puts the caret in a row's own text where it lives, its block of a document
+      // (`useTreeKeymap.ts`'s `tree-edit`); the reader's own comment is edited in the box at the
+      // foot (`outline-writer.tsx`'s `edit`), so on her thread's row Enter opens no editor, at
+      // the base as here. The row whose editor is read is the statement of 12,000 words, a
+      // block of the spec and taller than the screen as her thread is.
+      const statement = rowOf(page, seed.long).first();
       await expect(
-        long.locator('[contenteditable="true"]').first(),
-        `Enter opened no editor in the long row at ${where}`
+        statement,
+        `Conversation draws no row of the long statement at ${where}`
+      ).toHaveCount(1);
+      await statement.focus();
+      await statement.press("Enter");
+      await expect(
+        statement.locator('[contenteditable="true"]').first(),
+        `Enter opened no editor in the long statement's row at ${where}`
       ).toBeFocused();
-      const editing = await actsReading(long);
+      const editing = await actsReading(statement);
       expect
         .soft(
           editing.covered,

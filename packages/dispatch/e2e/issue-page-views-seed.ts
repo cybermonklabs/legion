@@ -984,7 +984,13 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
   held(landingQuestion !== undefined, "the landing issue's question waits on nobody");
 
   const step = (index: number) => nodeOf(slugs.plan, planTaskBlockId(index));
-  const roots = comments.filter((comment) => comment.reply_to === null);
+  // The reader's plain threads, oldest first: a comment under no comment and no ask. A reply in
+  // a thread under an ask carries no `reply_to` either, since the server stores the thread's head
+  // there and the head of such a thread is the ask (`threadHeadOf` in the API's
+  // comment_create.go), so `reply_to` alone would name thread 4's last reply as the last thread.
+  const plainThreads = comments.filter(
+    (comment) => comment.reply_to === null && comment.ask_id === null && comment.answers === null
+  );
   return {
     asks: { open, specQuestion },
     changedSince: statement(CHANGED_SINCE_STATEMENT),
@@ -999,7 +1005,7 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
       change: byBody(DECISIONS.changed.change),
       deep,
       early: byBody("Thread 2 of the reader opens here."),
-      late: roots.at(-1)?.id ?? "",
+      late: plainThreads.at(-1)?.id ?? "",
       long: comments.find((comment) => comment.body.startsWith(LONG_COMMENT_OPENING))?.id ?? "",
       mine: comments.find((comment) => comment.body.startsWith(MINE_OPENING))?.id ?? "",
       nested: byBody("Thread 4 of the reader opens here."),
