@@ -378,7 +378,8 @@ type Service struct {
 	// only while launches holds for that service and the pod's account (sameLauncher), so this
 	// setting decides that end as it decides an enrollment. A login of another account or service
 	// is refused ErrNotEnrollingCredential, and a person's login ErrOperatorMismatch (authorized).
-	// Unset, a login launches only the pods of its own service.
+	// Unset, a login launches only the pods of its own service; the login that made an enrollment
+	// under the setting still ends it after the setting is removed (Revoke).
 	ServiceEnrollers map[string][]string
 	// VMServicesByAccount is BROKER_VM_SERVICES, keyed by a Google service account's email: the
 	// service the machines of that account are listed as. AuthenticateLauncher reads it for

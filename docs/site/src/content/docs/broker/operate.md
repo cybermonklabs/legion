@@ -413,7 +413,7 @@ no account to `legion-daemon`, the service its daemon logs in as, and list
 `legion-daemon=legion-worker`. A person's pod login (`BROKER_POD_OPERATORS`, below) enrols its own
 pod alone, whatever the setting lists. The broker reads the setting when it starts, so a change is
 an edit and a redeploy of the broker; a pod whose pair the change takes out asks as no service from
-its next call, and loses `S`'s secrets.
+its next call, and loses `S`'s secrets, while the login that made its enrolment can still end it.
 
 An account on the `BROKER_SERVICE_LOGINS` list that `BROKER_POD_OPERATORS` does not map (below)
 may also call `POST /v1/oauth/exchange/pod-sessions`, the route that registers which pod may write

@@ -744,7 +744,8 @@ type Config struct {
 	// legion-worker and no account to legion-daemon, the service its daemon logs in as. An entry
 	// given twice is one pair. A person's pod login (BROKER_POD_OPERATORS) enrols its own pod
 	// alone, whatever this lists. Unset or empty, each login enrols, beside its own pod, only the
-	// pods of its own service.
+	// pods of its own service; the login that made an enrollment under the setting still ends it
+	// after the setting is removed.
 	ServiceEnrollers map[string][]string
 	// BROKER_POD_REGISTRARS: who may register which pods at POST /v1/oauth/exchange/pod-sessions,
 	// whitespace-separated <registrar account>=<pod account> entries, such as
