@@ -91,6 +91,21 @@ export function dialogOpen(): boolean {
   return openDialogs.size > 0;
 }
 
+/** Every listener `hearDialogsOpen` registered. */
+const openingHeard = new Set<(container: HTMLElement) => void>();
+
+/** Hears each dialog that has an element as it opens, by that element: in the layout phase of the
+ *  commit that opens it, before it reads where the focus is, so a listener that moves the focus
+ *  moves where the dialog gives it back as it closes. A shared panel the dialog would open under
+ *  closes then, and hands the focus it holds to its anchor (`AnchoredPanel`). Answers what stops
+ *  hearing. */
+export function hearDialogsOpen(hear: (container: HTMLElement) => void): () => void {
+  openingHeard.add(hear);
+  return () => {
+    openingHeard.delete(hear);
+  };
+}
+
 /** The mark of an element a dialog gives the focus back to as it closes where the control it was
  *  to give the focus back to has gone since: a row of the new issue page, whose acts are drawn
  *  only while the row holds the focus, so a dialog opened from an act takes the act away as it
@@ -214,6 +229,8 @@ export interface DialogHandle<T extends HTMLElement> {
  * At close the focus goes back to the element that held it at open, or to the target another
  * dialog handed it; where that element has gone, to the element marked `DIALOG_RETURN_ATTRIBUTE`
  * nearest around it as a dialog opened from it, while that one is on the page; else to the body.
+ * Before a dialog with an element reads where the focus is as it opens, every listener of
+ * `hearDialogsOpen` hears it: an open shared panel closes then, its focus handed to its anchor.
  */
 export function useDialog<T extends HTMLElement>({
   initialFocusRef,
@@ -260,6 +277,13 @@ export function useDialog<T extends HTMLElement>({
       return;
     }
     const container = containerRef.current;
+    // A shared panel this dialog would open under closes first, and hands the focus it holds to
+    // its anchor, which is then where this dialog gives it back (`hearDialogsOpen`).
+    if (container !== null) {
+      for (const hear of [...openingHeard]) {
+        hear(container);
+      }
+    }
     const active = document.activeElement;
     // The focus goes back where it was, unless that was the body: a commit that removed the
     // control that held the focus as it opened this dialog leaves it there.
