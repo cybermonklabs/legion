@@ -1,11 +1,13 @@
 package api
 
 import (
+	"cmp"
 	"net/http"
 	"slices"
 	"strconv"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -31,13 +33,18 @@ const (
 	causeIssueNotHeld       = "a role of an issue Dispatch does not hold"
 	causeProjectNotHeld     = "a controller of a project Dispatch does not hold"
 	causeOwnRoleClaimed     = "a role the deployment defines, with a claim of it recorded"
+	causePrivateUnseen      = "a role of a private project its writer does not see"
+	causePrivateSeen        = "a role of a private project its writer sees"
+	causeOtherProjectPart   = "a workflow role whose token's project part is not its issue's project"
+	causeRegistryDownHanded = "a workflow role whose registry read does not answer, handed to its newest agent at the publish"
 )
 
 var unheldRoleCauses = []string{
 	causeNewestAnswers, causeNoEntryAnswering, causeNoEntryNotAnswer, causeNewestNotAnswering,
 	causeRegistryDown, causeController, causeNoLegionRole, causeConnectedOnly, causeOperatorHold,
 	causeControllerHold, causeExitSuspended, causeHoldOfNoDaemon, causeMisspeltRole,
-	causeIssueNotHeld, causeProjectNotHeld, causeOwnRoleClaimed,
+	causeIssueNotHeld, causeProjectNotHeld, causeOwnRoleClaimed, causePrivateUnseen, causePrivateSeen,
+	causeOtherProjectPart, causeRegistryDownHanded,
 }
 
 // The outcomes of a role route no live session holds.
@@ -51,6 +58,10 @@ const (
 	// failedAtTheRole is the failure the row names, recorded with no session, and nothing
 	// published or sent.
 	failedAtTheRole = "failed"
+	// handedOffAtThePublish is the send kept on the role's topic that the listener handed to the
+	// daemon of the role's newest stopped agent: one publish, the attempt sent to that session with
+	// the publish's envelope, and that session's reply taken.
+	handedOffAtThePublish = "handed to the newest session at the publish"
 )
 
 // heldClaimState is a state document of TEST's daemon (legionStateOf) whose issue TEST-1 has its
@@ -66,45 +77,68 @@ func heldClaimState(state, hold string) string {
 
 // TestARoleMentionWithNoHolderIsKeptAndHandedToLegion is the inventory of what a comment's mention
 // and a targeted message do with a role no live session holds (unheldRoleTarget). A Legion
-// workflow role whose newest registry entry's project answers goes to that entry's session, as
-// cybermonklabs/legion#6218 sends it. Every other workflow role - no entry whether or not the role
-// read says its project answers, a newest entry whose project does not answer, a registry read
-// that does not answer - and a project controller's role, which is read from no registry, are kept
-// for the role: Dispatch publishes each through the listener's publish route on the role's topic,
-// from dispatch and naming the post it delivers, which the listener keeps on the role's kept lane
-// and hands to Legion as the role's wake, and records the attempt queued, naming no session, no
-// error and the kept copy's envelope, with no resolve error. A role that is no Legion role keeps
+// workflow role whose newest registry entry's project answers goes to that entry's session. Every
+// other workflow role - no entry whether or not the role read says its project answers, a newest
+// entry whose project does not answer, a registry read that does not answer - and a project
+// controller's role, which is read from no registry, are kept for the role: Dispatch publishes each
+// through the listener's publish route on the role's topic, from dispatch and naming the post it
+// delivers, which the listener keeps on the role's kept lane and hands to Legion as the role's
+// wake, and records the attempt queued, naming no session, no error and the kept copy's envelope,
+// with no resolve error. A publish the listener hands to the daemon of the role's newest stopped
+// agent instead, naming that agent's session as its recipient - the registry read before it did not
+// answer, and the role's project answers - records that session, sent, with the publish's
+// envelope, and that session's reply to each attempt is taken. A role that is no Legion role keeps
 // the listener's no-holder answer.
 //
+// A role of a private project the post's writer does not see keeps the listener's no-holder
+// answer before anything of the role is read: no registry read, no read of the claim's hold - the
+// project's daemon holds the claim at a person's request, so a read of it would fail the attempt
+// with that reason instead - and no publish. A writer who sees the project is kept as any other.
+//
 // A keep is only for a role of Legion's that Dispatch holds (keptForRole). A misspelt role of an
-// issue Dispatch holds whose daemon recorded no claim of it, a role of an issue Dispatch does not
-// hold, and a controller of a project Dispatch does not hold each fail at once with the listener's
-// no-holder answer and publish nothing; a role the deployment defines is kept once the daemon
-// recorded a claim of it on the issue. A keep reads who holds the role's claim from the daemon's
-// state as Dispatch's whole read records it (legion.ReadClaimRecord): a claim an operator or a
-// controller holds fails with the hold's reason and publishes nothing, since only that holder's
-// resume starts its agent; a claim whose hold was lifted and that its own exit suspended, and a
-// hold an earlier daemon left in a project that names no daemon now, are kept. A connected-only
-// send asks for a running session, which no keep gives, so it fails with the listener's no-holder
-// answer and publishes nothing.
+// issue Dispatch holds whose daemon recorded no claim of it, a token whose project part is not its
+// issue's project, a role of an issue Dispatch does not hold, and a controller of a project
+// Dispatch does not hold each fail at once with the listener's no-holder answer and publish
+// nothing; a role the deployment defines is kept once the daemon recorded a claim of it on the
+// issue. A keep reads who holds the role's claim from the daemon's state as Dispatch's whole read
+// records it (legion.ReadClaimRecord): a claim an operator or a controller holds fails with the
+// hold's reason and publishes nothing, since only that holder's resume starts its agent; a claim
+// whose hold was lifted and that its own exit suspended, and a hold an earlier daemon left in a
+// project that names no daemon now, are kept. A connected-only send asks for a running session,
+// which no keep gives, so it fails with the listener's no-holder answer and publishes nothing.
 //
 // The stand-in listener (stoppedAgentListener) holds two stopped planner sessions of
 // legion-test-test-1-planner and no entry for legion-test-test-1-reviewer, and each row reads its
 // registry as the row's cause says. Each row's Dispatch holds the project TEST and its issue
-// TEST-1, and no other. The daemon's state is served by a stand-in daemon and recorded through the
-// intake's own whole read (fakeLegionDaemon). No route makes a connected-only send to a role, so
-// that row sends the role's resolved target as a connected-only send directly.
+// TEST-1, and no other but in the rows of a private project, whose Dispatch holds PRIV and its
+// issue PRIV-1 too, PRIV private and owned by bob, whom no other person is. Alice writes each
+// row's message and comment but where the row names another writer. The daemon's state is served
+// by a stand-in daemon and recorded through the intake's own whole read (fakeLegionDaemon). No
+// route makes a connected-only send to a role, so that row sends the role's resolved target as a
+// connected-only send directly.
 func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 	t.Parallel()
 	const controllerRole = "legion-test-controller"
+	// privateRole is PRIV-1's reviewer, a role of the project PRIV, which the private rows make
+	// private.
+	const privateRole = "legion-priv-priv-1-reviewer"
 	type row struct {
 		cause                      string
 		role                       string
 		notAnswering, registryDown bool
 		connectedOnly              bool
+		// handsOff has the listener hand each role publish to the daemon of the role's newest
+		// stopped agent (stoppedAgentListener.handOffPublishes).
+		handsOff bool
 		// daemon records the daemon's state for the issue the role names before the sends, nil for
 		// a project that names no daemon.
 		daemon func(t *testing.T, handler http.Handler, database *store.Store)
+		// private files PRIV-1 before the sends and makes PRIV private, owned by bob, with its
+		// daemon holding PRIV-1's reviewer claim by privateHold where that is not empty.
+		private     bool
+		privateHold string
+		// writer is who writes the message and the comment: alice where it is empty.
+		writer string
 		want   string
 		// failure is the failure a failedAtTheRole row records.
 		failure string
@@ -181,6 +215,19 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			},
 			want: keptForTheRole, readsRegistry: true,
 		},
+		{
+			cause: causePrivateUnseen, role: privateRole, private: true, privateHold: "operator",
+			want: failedAtTheRole, failure: "no holder for role " + privateRole,
+		},
+		{cause: causePrivateSeen, role: privateRole, private: true, writer: "bob", want: keptForTheRole, readsRegistry: true},
+		{
+			cause: causeOtherProjectPart, role: "legion-tes-test-1-reviewer",
+			want: failedAtTheRole, failure: "no holder for role legion-tes-test-1-reviewer", readsRegistry: true,
+		},
+		{
+			cause: causeRegistryDownHanded, role: registeredRole, registryDown: true, handsOff: true,
+			want: handedOffAtThePublish, readsRegistry: true,
+		},
 	}
 	for _, r := range rows {
 		if !slices.Contains(unheldRoleCauses, r.cause) {
@@ -197,6 +244,7 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			listener := newStoppedAgentListener(t)
 			listener.notAnswering.Store(r.notAnswering)
 			listener.registryDown.Store(r.registryDown)
+			listener.handOffPublishes.Store(r.handsOff)
 			if r.connectedOnly {
 				// No route of the API makes a connected-only send to a role: only a person's own
 				// issue-less switch asks for one (isSessionSwitch), and an issue-less message names a
@@ -206,7 +254,7 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 				handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 				createInteractionIssue(t, handler, "TEST", "A role nobody holds", "before")
 				roleTarget := "role:" + r.role
-				found := served.resolveDeliveryTarget(t.Context(), model.Route{Kind: "role", ID: r.role}, "aside")
+				found := served.resolveDeliveryTarget(t.Context(), model.Actor{Kind: "user", ID: "alice"}, model.Route{Kind: "role", ID: r.role}, "aside")
 				if found.redirect == nil || found.redirect.keepForRole != r.role || found.resolveError != "" {
 					t.Fatalf("the role resolves to %+v, want it kept for %s", found, r.role)
 				}
@@ -222,7 +270,7 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 				}
 				return
 			}
-			handler, database := newTargetedMessageHandler(t, listener.URL)
+			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 			issue := createInteractionIssue(t, handler, "TEST", "A role nobody holds", "before")
 			if issue.Key != "TEST-1" {
 				t.Fatalf("the issue is %s, want TEST-1, the issue the stand-in's role tokens name", issue.Key)
@@ -230,28 +278,59 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			if r.daemon != nil {
 				r.daemon(t, handler, database)
 			}
+			if r.private {
+				if private := createInteractionIssue(t, handler, privateTestProject, "A private role nobody holds", "before"); private.Key != "PRIV-1" {
+					t.Fatalf("the private issue is %s, want PRIV-1, the issue %s names", private.Key, privateRole)
+				}
+				if r.privateHold != "" {
+					newFakeLegionDaemon(t, handler, privateTestProject).read(t, database, legionStateOf(privateTestProject,
+						`"PRIV-1":{"key":"PRIV-1","phase":"reviewing","workers":{"reviewer":{"claim":{"state":"suspended","hold":"`+r.privateHold+`"}}}}`))
+				}
+				seedExec(t, database, "bob, a full member", `insert into people (email, member_kind) values ('bob', 'full')
+					on conflict (email) do update set member_kind = excluded.member_kind`)
+				tx, err := database.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatalf("begin the access writes: %v", err)
+				}
+				defer tx.Rollback(t.Context())
+				by := model.Actor{Kind: "user", ID: "alice"}
+				if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, privateTestProject, "bob", by); err != nil {
+					t.Fatalf("give %s to bob: %v", privateTestProject, err)
+				}
+				if _, _, err := access.SetVisibility(t.Context(), tx, deps.Events, privateTestProject, model.ProjectPrivate, by); err != nil {
+					t.Fatalf("make %s private: %v", privateTestProject, err)
+				}
+				if err := tx.Commit(t.Context()); err != nil {
+					t.Fatalf("commit the access writes: %v", err)
+				}
+			}
+			writer := cmp.Or(r.writer, "alice")
 			roleTarget := "role:" + r.role
 			roleTopic := "notifications.role." + r.role
 
-			// kept checks the publish of the post, the index-th the listener took, and answers the
-			// envelope of the copy it kept.
-			kept := func(what string, index int, kind, id string) string {
+			// published checks the publish of the post, the index-th the listener took, and
+			// answers the envelope the listener named for it: the copy it kept, or the publish it
+			// handed to the role's newest stopped agent.
+			published := func(what string, index int, kind, id string) string {
 				t.Helper()
-				published := listener.published()
-				if len(published) != index+1 {
-					t.Fatalf("%s: the listener took publishes %#v, want %d", what, published, index+1)
+				took := listener.published()
+				if len(took) != index+1 {
+					t.Fatalf("%s: the listener took publishes %#v, want %d", what, took, index+1)
 				}
-				got := published[index]
+				got := took[index]
 				if post, _ := got["dispatch_post"].(map[string]any); got["topic"] != roleTopic || got["keep"] != true ||
 					got["source"] != "dispatch" || post["kind"] != kind || post["id"] != id {
 					t.Fatalf("%s: publish %#v, want it kept on %s, from dispatch, naming the %s %s", what, got, roleTopic, kind, id)
+				}
+				if r.handsOff {
+					return "handed-off-publish-" + strconv.Itoa(index+1)
 				}
 				return "kept-" + strconv.Itoa(index+1)
 			}
 
 			message := createIssueMessage(t, handler, issue.Key, map[string]any{
 				"body": "Who holds this?", "target": roleTarget, "delivery": "aside", "connected_only": r.connectedOnly,
-			}, "alice")
+			}, writer)
 			attempts := message.Deliveries
 			if len(attempts) != 1 {
 				t.Fatalf("the role message's attempts = %#v, want one", attempts)
@@ -263,7 +342,7 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 					t.Fatalf("the role message's attempt = %#v (error %q), want it sent to the newest session %s", attempt, deref(attempt.Error), stoppedNewest)
 				}
 			case keptForTheRole:
-				envelope := kept("the role message", 0, "message", message.ID)
+				envelope := published("the role message", 0, "message", message.ID)
 				if attempt.State != model.DeliveryStateQueued || attempt.SessionID != "" || attempt.Error != nil ||
 					attempt.EnvelopeID == nil || *attempt.EnvelopeID != envelope {
 					t.Fatalf("the role message's attempt = %#v (error %q), want it queued for the role with no session and the kept copy's envelope %s",
@@ -273,12 +352,19 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 				if attempt.State != model.DeliveryStateFailed || attempt.SessionID != "" || deref(attempt.Error) != r.failure || attempt.EnvelopeID != nil {
 					t.Fatalf("the role message's attempt = %#v (error %q), want it failed %q with no session", attempt, deref(attempt.Error), r.failure)
 				}
+			case handedOffAtThePublish:
+				envelope := published("the role message", 0, "message", message.ID)
+				if attempt.State != model.DeliveryStateSent || attempt.SessionID != stoppedNewest || attempt.Error != nil ||
+					attempt.EnvelopeID == nil || *attempt.EnvelopeID != envelope {
+					t.Fatalf("the role message's attempt = %#v (error %q), want it sent to the newest session %s with the publish's envelope %s",
+						attempt, deref(attempt.Error), stoppedNewest, envelope)
+				}
 			}
 
 			if !r.connectedOnly {
-				comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
+				comment := decodeMentionedComment(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 					"body": "Can the role explain this?", "delivery": "btw", "mentions": []map[string]any{{"target": roleTarget}},
-				}))
+				}, writer))
 				settled := settledCommentDeliveries(t, database, comment.ID)
 				if len(settled) != 1 {
 					t.Fatalf("the role mention's attempts = %#v, want one", settled)
@@ -290,7 +376,7 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 						t.Fatalf("the role mention's attempt = %#v (error %q), want it sent to the newest session %s", mention, deref(mention.Error), stoppedNewest)
 					}
 				case keptForTheRole:
-					envelope := kept("the role mention", 1, "comment", comment.ID)
+					envelope := published("the role mention", 1, "comment", comment.ID)
 					if mention.State != model.DeliveryStateQueued || mention.SessionID != nil || mention.Error != nil ||
 						mention.ResolveError != nil || mention.EnvelopeID == nil || *mention.EnvelopeID != envelope {
 						t.Fatalf("the role mention's attempt = %#v (error %q, resolve error %q), want it queued for the role with no session, no resolve error and the kept copy's envelope %s",
@@ -303,23 +389,43 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 					if mention.State != model.DeliveryStateFailed || mention.SessionID != nil || deref(mention.Error) != r.failure || mention.EnvelopeID != nil {
 						t.Fatalf("the role mention's attempt = %#v (error %q), want it failed %q with no session", mention, deref(mention.Error), r.failure)
 					}
+				case handedOffAtThePublish:
+					envelope := published("the role mention", 1, "comment", comment.ID)
+					if mention.State != model.DeliveryStateSent || deref(mention.SessionID) != stoppedNewest || mention.Error != nil ||
+						mention.ResolveError != nil || mention.EnvelopeID == nil || *mention.EnvelopeID != envelope {
+						t.Fatalf("the role mention's attempt = %#v (session %q, error %q, resolve error %q), want it sent to the newest session %s with the publish's envelope %s",
+							mention, deref(mention.SessionID), deref(mention.Error), deref(mention.ResolveError), stoppedNewest, envelope)
+					}
+					if row := commentAttemptRow(t, database, comment.ID, roleTarget, 1); row != model.DeliveryStateSent+"///"+stoppedNewest {
+						t.Fatalf("the role mention's attempt row = %q, want sent to %s", row, stoppedNewest)
+					}
+					// The daemon replies to each attempt as the session the listener handed it to,
+					// which is the attempt's own.
+					assertAnswered(t, "the role message", replyAs(t, handler, message.ID, stoppedNewest, "I planned it."), message.ID)
+					answered := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+						"actor": map[string]any{"kind": "session", "id": stoppedNewest}, "attempt": 1, "target": roleTarget,
+						"body": "Answered by " + stoppedNewest + "'s daemon.",
+					})
+					if answered.Code != http.StatusCreated {
+						t.Fatalf("%s's reply to the role mention: status=%d body=%s, want 201", stoppedNewest, answered.Code, answered.Body.String())
+					}
 				}
 			}
 
-			sent, published := listener.sent(), listener.published()
+			sent, took := listener.sent(), listener.published()
 			switch r.want {
 			case toNewestSession:
-				if len(sent) != 2 || sent[0] != stoppedNewest || sent[1] != stoppedNewest || len(published) != 0 {
+				if len(sent) != 2 || sent[0] != stoppedNewest || sent[1] != stoppedNewest || len(took) != 0 {
 					t.Fatalf("the listener took sends %v and publishes %#v, want the message and the mention sent to %s and nothing published",
-						sent, published, stoppedNewest)
+						sent, took, stoppedNewest)
 				}
-			case keptForTheRole:
+			case keptForTheRole, handedOffAtThePublish:
 				if len(sent) != 0 {
-					t.Fatalf("the listener took sends %v, want none: the role is kept, not sent to a session", sent)
+					t.Fatalf("the listener took sends %v, want none: the role is published for, not sent to a session", sent)
 				}
 			case failedAtTheRole:
-				if len(sent) != 0 || len(published) != 0 {
-					t.Fatalf("the listener took sends %v and publishes %#v, want none", sent, published)
+				if len(sent) != 0 || len(took) != 0 {
+					t.Fatalf("the listener took sends %v and publishes %#v, want none", sent, took)
 				}
 			}
 			reads := listener.roleRegistryReads()

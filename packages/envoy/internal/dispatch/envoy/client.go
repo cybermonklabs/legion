@@ -1169,17 +1169,21 @@ type RolePublishInput struct {
 }
 
 // RolePublishResult is what the listener did with a role publish it took. Kept false is its 200:
-// a live holder of the role took the message, and EnvelopeID names the envelope forwarded to it.
-// Kept true is its 202: no live session holds the role, and the listener keeps the message on the
-// role's kept lane for the next session that holds the role live, until KeptUntil (milliseconds
-// since the epoch, zero when the listener named no end); EnvelopeID names the kept copy, which for
-// a repeat of an idempotency key whose copy is still kept is that earlier copy. The result carries
-// no duplicate verdict: the route answers one for a repeat, and EnvelopeID names the copy the
-// listener holds either way, since this client reads the key-taken answer (post).
+// a live holder of the role took the message, and EnvelopeID names the envelope forwarded to it;
+// or no live session holds the role and the listener handed the message to the daemon that answers
+// for the role's stopped newest agent (its handOffToLegion), and Recipient names that agent's
+// session, which the daemon answers as. Recipient is empty on every other answer. Kept true is its
+// 202: no live session holds the role, and the listener keeps the message on the role's kept lane
+// for the next session that holds the role live, until KeptUntil (milliseconds since the epoch,
+// zero when the listener named no end); EnvelopeID names the kept copy, which for a repeat of an
+// idempotency key whose copy is still kept is that earlier copy. The result carries no duplicate
+// verdict: the route answers one for a repeat, and EnvelopeID names the copy the listener holds
+// either way, since this client reads the key-taken answer (post).
 type RolePublishResult struct {
 	EnvelopeID string
 	Kept       bool
 	KeptUntil  int64
+	Recipient  string
 }
 
 // PublishToRole publishes a Dispatch frame on a role's topic (contracts.RoleTopicPrefix + role)
@@ -1187,12 +1191,14 @@ type RolePublishResult struct {
 // message for the role's next holder when no live session holds the role (keep true, the route's
 // own default written out), and naming the post the publish delivers
 // (listenerwire.PublishRequest.DispatchPost). The route answers a role publish one of three ways
-// (roleSend): 200, a live holder took it; 202, it was kept (RolePublishResult.Kept); 404, nothing
-// was kept, which is an error carrying the listener's own text that matches ErrNoRoleHolder. Every
-// other answer and every failure is Send's: a refusal the listener named is its reason alone; a
-// listener outage (listenerwire.Outage: a 408, a 429, each 5xx but 500) and a transport failure
-// are ErrUnavailable and ErrUnreachable; and a publish written whose answer missed the client's
-// window is ErrReceiptTimeout, since the listener keeps or forwards the message before it answers.
+// (roleSend): 200, a live holder took it, or the listener handed it to the daemon of the role's
+// stopped newest agent (RolePublishResult.Recipient, listenerwire.PublishResponse.Recipient); 202,
+// it was kept (RolePublishResult.Kept); 404, nothing was kept, which is an error carrying the
+// listener's own text that matches ErrNoRoleHolder. Every other answer and every failure is
+// Send's: a refusal the listener named is its reason alone; a listener outage
+// (listenerwire.Outage: a 408, a 429, each 5xx but 500) and a transport failure are ErrUnavailable
+// and ErrUnreachable; and a publish written whose answer missed the client's window is
+// ErrReceiptTimeout, since the listener keeps or forwards the message before it answers.
 //
 // The publish names no session, and the listener keeps such a publish only for the post it names,
 // whose copy's end it tells Dispatch (internal/dispatch/outbox settles the attempt it carried); it
@@ -1243,6 +1249,7 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 		EnvelopeID: answer.EventID,
 		Kept:       response.StatusCode == http.StatusAccepted,
 		KeptUntil:  answer.KeptUntil,
+		Recipient:  answer.Recipient,
 	}, nil
 }
 

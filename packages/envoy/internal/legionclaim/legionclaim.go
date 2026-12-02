@@ -1,9 +1,9 @@
 // Package legionclaim is Legion's role grammar and claim token as Envoy reads them: the six roles
 // of an issue, the grammar a role the deployment defines takes, the one split of a claim token in
-// Envoy, and the project controller's token (IsControllerToken). It imports the standard library
-// alone, so each reader of a role or of a token's issue - the secrets broker, Dispatch's role
-// holders and its reading of a session's title, the Legion agent registry - takes it without the
-// dependencies of any of the others.
+// Envoy, and the one split of the project controller's token (CutControllerToken). It imports the
+// standard library alone, so each reader of a role or of a token's issue - the secrets broker,
+// Dispatch's role holders and its reading of a session's title, the Legion agent registry - takes
+// it without the dependencies of any of the others.
 package legionclaim
 
 import (
@@ -67,14 +67,26 @@ func CutClaimToken(token string) (project, issue, agent string, ok bool) {
 }
 
 // controllerTokenPattern is a Legion project controller's role token, legion-<project>-controller
-// (the daemon's claim.ControllerToken), where <project> is a Legion project token: lower-case
-// letters and digits, as the daemon's claim.ProjectToken spells a project.
-var controllerTokenPattern = regexp.MustCompile(`^legion-[a-z0-9]+-controller$`)
+// (the daemon's claim.ControllerToken), where <project>, its one group, is a Legion project token:
+// lower-case letters and digits, as the daemon's claim.ProjectToken spells a project.
+var controllerTokenPattern = regexp.MustCompile(`^legion-([a-z0-9]+)-controller$`)
 
-// IsControllerToken reports whether token is a Legion project controller's role token,
+// CutControllerToken reads the Legion project token out of a project controller's role token,
 // legion-<project>-controller for a Legion project token <project>: the token the daemon's
-// claim.Token.IsController reads back. It names no issue, so CutClaimToken refuses it, and a
-// token of any other shape - a claim of an issue among them - is none.
+// claim.Token.IsController reads back. It names no issue, so CutClaimToken refuses it, and ok is
+// false for a token of any other shape, a claim of an issue among them. It is the one split of a
+// controller's token in Envoy.
+func CutControllerToken(token string) (project string, ok bool) {
+	match := controllerTokenPattern.FindStringSubmatch(token)
+	if match == nil {
+		return "", false
+	}
+	return match[1], true
+}
+
+// IsControllerToken reports whether token is a Legion project controller's role token
+// (CutControllerToken).
 func IsControllerToken(token string) bool {
-	return controllerTokenPattern.MatchString(token)
+	_, ok := CutControllerToken(token)
+	return ok
 }

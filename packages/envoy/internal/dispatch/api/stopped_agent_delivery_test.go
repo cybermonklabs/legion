@@ -43,6 +43,9 @@ const (
 // daemon answering for the agent does. It records every role publish's body too, and answers it as
 // the publish route answers a role no live session holds: 202 kept, or, while publishAnswer names
 // it, 200 for a live holder that claimed the role meanwhile or 404 for a publish it kept nothing of.
+// While handOffPublishes is set it answers each role publish as the route answers one it handed to
+// the daemon of the role's newest stopped agent, whose project answers: 200 naming stopped-2 as the
+// recipient.
 // While storeSends is set it takes each send as the listener takes a send to a session Envoy still
 // knows that no daemon answers for: 200, stored for that session, state stopped. Its role lookup
 // names roleHolder as the role's holder while that is set - live, or unresponsive while
@@ -63,6 +66,7 @@ type stoppedAgentListener struct {
 	rolesDown          atomic.Bool
 	holderUnresponsive atomic.Bool
 	publishAnswer      atomic.Int32
+	handOffPublishes   atomic.Bool
 	roleHolder         atomic.Pointer[string]
 
 	mu        sync.Mutex
@@ -179,6 +183,12 @@ func newStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 			listener.publishes = append(listener.publishes, input)
 			count := len(listener.publishes)
 			topic, _ := input["topic"].(string)
+			if listener.handOffPublishes.Load() {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"event_id": "handed-off-publish-" + strconv.Itoa(count), "topic": topic, "recipient": stoppedNewest,
+				})
+				return
+			}
 			switch listener.publishAnswer.Load() {
 			case http.StatusOK:
 				_ = json.NewEncoder(w).Encode(map[string]any{

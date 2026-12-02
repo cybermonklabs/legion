@@ -1470,8 +1470,9 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 // source, the frame as a JSON string, the key, the urgency, expects_reply, keep true and the post
 // it delivers (dispatch_post), and names no session. It is made on Dispatch's identity, never on
 // the shared token the client also holds. The route's three answers are told apart by status: 200
-// a live holder took it, 202 the listener kept it until kept_until, 404 nothing was kept -
-// ErrNoRoleHolder carrying the listener's own text.
+// a live holder took it, or the listener handed it to the daemon of the role's stopped newest
+// agent, whose session it names as the recipient; 202 the listener kept it until kept_until; 404
+// nothing was kept - ErrNoRoleHolder carrying the listener's own text.
 func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	identity, account := identityTokenFile(t)
 	const role = "legion-infra-infra-204-planner"
@@ -1489,6 +1490,11 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 			name: "a live holder took it", status: http.StatusOK,
 			body: `{"event_id":"envelope-1","topic":"notifications.role.` + role + `","holder":"s1","holder_state":"live"}`,
 			want: RolePublishResult{EnvelopeID: "envelope-1"},
+		},
+		{
+			name: "the listener handed it to the role's stopped newest agent", status: http.StatusOK,
+			body: `{"event_id":"envelope-3","topic":"notifications.role.` + role + `","recipient":"stopped-2"}`,
+			want: RolePublishResult{EnvelopeID: "envelope-3", Recipient: "stopped-2"},
 		},
 		{
 			name: "the listener kept it for the role's next holder", status: http.StatusAccepted,

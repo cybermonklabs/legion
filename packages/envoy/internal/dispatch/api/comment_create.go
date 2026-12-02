@@ -698,12 +698,15 @@ type commentWrite struct {
 // with no such route commits at once, and its mentions' senders wait out the take-over under the
 // attempts the commit made durable, resolving the mention again. Every lookup runs at once, so a
 // comment waits about one take-over window however many mentions it carries
-// (validateCommentMentions allows ten).
-// The lookups share the request's tracking mark because they call only the listener and never
-// take a pooled connection; one that read the database would need a mark of its own, as each
-// send on the mention sender's lanes takes (store.WithTransactionTracking in sendCommentMention).
+// (validateCommentMentions allows ten). Each lookup is made for writer, the comment's author
+// (resolveDeliveryTarget).
+// The lookups share the request's tracking mark: they call the listener, and a lookup of a role no
+// live session holds reads the database only in single statements (writerSeesRole, roleClaimHold),
+// which hold no connection past their own statement and so mark nothing. One that held a
+// connection - a cursor or a transaction - would need a mark of its own, as each send on the
+// mention sender's lanes takes (store.WithTransactionTracking in sendCommentMention).
 func (s *server) resolveCommentDeliveries(
-	ctx context.Context, owner owner, input commentInput, targets []string, delivery string,
+	ctx context.Context, writer model.Actor, owner owner, input commentInput, targets []string, delivery string,
 ) (commentResolution, error) {
 	if len(targets) == 0 {
 		return commentResolution{}, nil
@@ -724,11 +727,11 @@ func (s *server) resolveCommentDeliveries(
 	var lookups sync.WaitGroup
 	for index, target := range targets {
 		lookups.Go(func() {
-			resolved.mentions[index], resolved.takeovers[index] = s.resolveThroughTakeover(ctx, target, delivery, wait)
+			resolved.mentions[index], resolved.takeovers[index] = s.resolveThroughTakeover(ctx, writer, target, delivery, wait)
 		})
 	}
 	if route.route != "" && mentioned < 0 {
-		lookups.Go(func() { routeResolution, _ = s.resolveThroughTakeover(ctx, route.route, "steer", wait) })
+		lookups.Go(func() { routeResolution, _ = s.resolveThroughTakeover(ctx, writer, route.route, "steer", wait) })
 	}
 	lookups.Wait()
 	switch {
@@ -931,7 +934,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	start, err := resolveThenLock(r.Context(),
 		func(ctx context.Context) (commentResolution, error) {
-			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
+			return s.resolveCommentDeliveries(ctx, actor, owner, input, mentionTargets, delivery)
 		},
 		func(ctx context.Context, resolved commentResolution) (commentWrite, error) {
 			return s.beginCommentWrite(ctx, owner, resolved, write)
