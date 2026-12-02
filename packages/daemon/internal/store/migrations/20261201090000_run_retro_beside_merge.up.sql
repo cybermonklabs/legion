@@ -27,7 +27,26 @@
 -- highest recorded row (store.SchemaVersionTx), that release's own again; store.apply then runs
 -- this file again at the roll-forward, which adds the column false on every row.
 --
+-- The release before walks one line, its steps then the retro and the merge, and holds a parent
+-- for its children (record.HoldForChildren) before its retro alone: held from retro, its task at
+-- its retro's place, as this release holds it on a run whose row holds false (workflow's
+-- holdBeforeRetro). On the line of the retro beside the merge this release holds such a parent
+-- from merging, its task at its merge's place, which the release before cannot release: it reads
+-- the parent as standing at its merge, and its start of the held retro refuses a task that does not
+-- stand at its retro, which fails the settle of each fact that would release the parent and each
+-- admission pass of its project. So the way back first writes each parent held from merging for
+-- its children as the release before holds it: the task of the issue's run, the one task of the
+-- plan of the issue's generation, moves to its retro's place, running, as record.Postgres.MoveTask
+-- writes that move, and then the issue is held from retro. A hold from merging for another reason,
+-- escalated or task-stopped, is one the release before writes itself, and keeps its place. The
+-- roll-forward adds the column false on the parent's run too, so the parent walks the line it is
+-- then held on.
+--
 -- begin;
+-- update plan_tasks set running_kind = 'retro', position = 0, state = 'running', stopped_reason = ''
+--   where exists (select 1 from issues where issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
+--     and issues.phase = 'held' and issues.held_from = 'merging' and issues.hold_reason = 'children');
+-- update issues set held_from = 'retro' where phase = 'held' and held_from = 'merging' and hold_reason = 'children';
 -- alter table run_retros drop column if exists retro_beside_merge;
 -- delete from schema_version where version = 20261201090000;
 -- commit;
