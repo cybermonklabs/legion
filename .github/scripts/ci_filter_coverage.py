@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
-from audited_scripts import Unreadable, reading_of
+from audited_scripts import AUDITED_SCRIPTS, Unreadable, names_audited, reading_of
 from go_build_tags import constraint_names, decode_stream, go_files, go_skips_dir, is_tag, platforms
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, PathsFilter,
                             UniqueKeyLoader, events, glob_regex, merge_group_check_name, one_line, unread_filter_patterns)
@@ -3032,11 +3032,48 @@ def rewrite_push_paths(path: str, name: str, patterns: list, problems: list[Anno
         (REPO / path).write_text(text)
 
 
-# A line of a run: script that runs `go test` passing both -tags and -run: it runs only the tests
-# its tag adds to the package, so another job must run that package's untagged tests. A `go vet`
-# or `go build` line is no such step, and `-runtime` or `-tagsomething` is not the flag.
+# A line of a run: script that runs `go test` passing -run and a tag beyond its module's base tag:
+# it runs only the tests its tag adds to the package, so another job must run that package's
+# untagged tests. A `go vet` or `go build` line is no such step, and `-runtime` or `-tagsomething`
+# is not the flag. A base tag (ci_job_reads.BASE_TAGS: `testhooks`, which every go test of the envoy
+# module passes) is no tag a step leans on another job for, since every run of the module passes it
+# too: `-tags testhooks -run` selects among the package's tests as a plain -run does, and
+# `-tags natslive,testhooks -run` runs what natslive adds.
 TAG_RUN_TEST = re.compile(r"\bgo\s+(?:-C\s+\S+\s+)?test\b")
-TAG_RUN_FLAGS = (re.compile(r"(?<![\w-])-tags\b"), re.compile(r"(?<![\w-])-run\b"))
+TAG_RUN_FLAG = re.compile(r"(?<![\w-])-run\b")
+# A go line's -tags, as the steps write it: `-tags T` or `-tags=T`, T bare or quoted.
+TAGS_FLAG = re.compile(r"""(?<![\w-])-tags(?:=|\s+)("[^"]*"|'[^']*'|[^\s'"]+)""")
+# A go test or go vet command, and the directory its `go -C` names; `envoy-go test` is no go word.
+GO_TEST_OR_VET = re.compile(r"(?<![\w./-])go\s+(?:-C\s+(\S+)\s+)?(?:test|vet)\b")
+
+
+def line_tags(line: str):
+    """The tags a go test or go vet line's go command passes: those of its last -tags after the go
+    word, which is the one go reads (a lister before a pipe passes flags of its own), split at commas
+    and, go's older form, at spaces; an empty set for a command with none; None for a value the shell
+    expands (it holds a `$`), whose tags the line does not say."""
+    go = GO_TEST_OR_VET.search(line)
+    found = TAGS_FLAG.findall(line[go.start():] if go else line)
+    if not found:
+        return frozenset()
+    value = found[-1]
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        value = value[1:-1]
+    if "$" in value:
+        return None
+    return frozenset(t for t in re.split(r"[,\s]+", value) if t)
+
+
+def base_tags_of(data) -> frozenset:
+    """Every module's base tag (ci_job_reads.BASE_TAGS), which rule 15 reads no line's tag as."""
+    return frozenset(data.BASE_TAGS.values())
+
+
+def runs_tag_tests(line: str, base: frozenset) -> bool:
+    """Whether a go test line runs only what a tag adds: it passes -run and a tag beyond `base`, or a
+    -tags the shell expands, whose tags it cannot tell from the base tags."""
+    tags = line_tags(line)
+    return bool(TAG_RUN_FLAG.search(line)) and (tags is None or bool(tags - base))
 
 
 def step_go_lines(document: dict, job: dict, step: dict) -> list:
@@ -3056,13 +3093,13 @@ def step_go_lines(document: dict, job: dict, step: dict) -> list:
     return [line for line in script_lines(run if reading is None else reading.script) if TAG_RUN_TEST.search(line)]
 
 
-def tag_run_steps(documents: dict) -> tuple[list, list]:
-    """Every run: step of ci.yaml and the workflows it calls that runs `go test` with both -tags
-    and -run, as (the workflow file, the job, the step); and every run: step whose go test lines
-    cannot be read, because it names an audited script in a form no entry reads, as (the file, the
-    job, the step, why). Read with step_go_lines, so a comment is no trigger, both flags must be on
-    the go test line itself, as every such step of ci.yaml writes them, and a step that is an
-    audited script is read through that script's entry."""
+def tag_run_steps(documents: dict, base: frozenset = frozenset()) -> tuple[list, list]:
+    """Every run: step of ci.yaml and the workflows it calls that runs `go test` with -run and a tag
+    beyond the base tags `base` (runs_tag_tests), as (the workflow file, the job, the step); and
+    every run: step whose go test lines cannot be read, because it names an audited script in a
+    form no entry reads, as (the file, the job, the step, why). Read with step_go_lines, so a
+    comment is no trigger, both flags must be on the go test line itself, as every such step of
+    ci.yaml writes them, and a step that is an audited script is read through that script's entry."""
     found, unreadable = [], []
     for path, document in documents.items():
         for name, job in (document.get("jobs") or {}).items():
@@ -3072,7 +3109,7 @@ def tag_run_steps(documents: dict) -> tuple[list, list]:
                 except Unreadable as why:
                     unreadable.append((path, name, step, str(why)))
                     continue
-                if any(all(flag.search(line) for flag in TAG_RUN_FLAGS) for line in lines):
+                if any(runs_tag_tests(line, base) for line in lines):
                     found.append((path, name, step))
     return found, unreadable
 
@@ -3085,11 +3122,12 @@ def check_tag_runs(documents: dict, data, filters: dict, quantifiers: dict, gate
     (tag_step_files) and every file of the tag step's filter's listed block (`listed`); the
     generation puts them in that filter (tag_held_files), so this holds the generation to it. The
     table is no entry's to opt into: a `go test`
-    step of ci.yaml or of a workflow it calls passing both -tags and -run that no entry names is
-    a failure of its own, and
+    step of ci.yaml or of a workflow it calls passing -run and a tag beyond its module's base tag
+    (ci_job_reads.BASE_TAGS, read as no tag here) that no entry names is a failure of its own, and
     so is a stale entry - one naming a filter the changes job does not have, a job its own
     workflow does
-    not have, a step that job does not have, or a step that runs no `go test` with a -run on it.
+    not have, a step that job does not have, or a step that runs no `go test` with a -run on it, or
+    none with a tag beyond the base tag beside that -run.
     What a step runs is its go test lines (step_go_lines): its run:'s own, or, for a run: that is
     an AUDITED_SCRIPTS script, those of the entry's reading, which audited_scripts.reading_of gives,
     the function go-test-step-expansion.py reads the same step through. Both sides of the rule read
@@ -3102,6 +3140,7 @@ def check_tag_runs(documents: dict, data, filters: dict, quantifiers: dict, gate
     tests is looked for in every document of the set, since it may hold its steps in a called file
     of its own. Returns the report lines."""
     report = []
+    base = base_tags_of(data)
     # Every job id the set holds, in any of its documents: what the untagged job is held to.
     every_job = {job_id for document in documents.values() for job_id in (document.get("jobs") or {})}
     for entry in data.TAG_RUNS:
@@ -3139,9 +3178,16 @@ def check_tag_runs(documents: dict, data, filters: dict, quantifiers: dict, gate
                                                 f"whether that step passes -run: run the script as its entry reads "
                                                 f"it, or read the new form into .github/scripts/audited_scripts.py"))
             continue
-        if not any(TAG_RUN_FLAGS[1].search(line) for line in ran):
+        if not any(TAG_RUN_FLAG.search(line) for line in ran):
             problems.append(error(entry.source, f"TAG_RUNS names {where}, which passes no "
                                                 f"-run, so it runs the package's untagged tests itself; drop the entry"))
+            continue
+        if not any(runs_tag_tests(line, base) for line in ran):
+            beyond = (f"no tag but {' and '.join(sorted(base))}, the base tag every go test of its module passes"
+                      if base else "no tag")
+            problems.append(error(entry.source, f"TAG_RUNS names {where}, whose -run runs under {beyond}, so it "
+                                                f"runs no test a tag adds and leans on no other job for the "
+                                                f"package's tests; drop the entry"))
             continue
         untagged = PathsFilter(filters[entry.untagged_filter], quantifiers[entry.untagged_filter])
         held, counted, named = tag_step_files(entry, gate_files, selection)
@@ -3168,7 +3214,7 @@ def check_tag_runs(documents: dict, data, filters: dict, quantifiers: dict, gate
     # entry names - a step added without one, or an entry deleted while its step stayed. A step
     # whose entry is itself stale is named all the same, so it keeps the refusal above rather
     # than drawing a second, confusing one; so does a step the rule cannot read.
-    found, unreadable = tag_run_steps(documents)
+    found, unreadable = tag_run_steps(documents, base)
 
     def named_by_entry(path: str, name: str, step: dict) -> bool:
         """Whether a TAG_RUNS entry names this step: by its file, its job and the step itself, as
@@ -3216,6 +3262,157 @@ def check_tag_runs(documents: dict, data, filters: dict, quantifiers: dict, gate
                               f"the check holds the job that runs that package's untagged tests to running in every "
                               f"run this step runs"))
     return report
+
+
+# ---------------------------------------------------------------- the base tag
+# A module of ci_job_reads.BASE_TAGS compiles code under its base tag that its production build
+# leaves out - the envoy module's test hooks and the test seams, under `testhooks` - so every go
+# test, go vet and test compile of it passes the tag, joined with its own tags, and only the steps
+# PRODUCTION_BUILD_STEPS names test the production build with no tag (rule 28).
+# A line of a script that moves the lines after it: `cd <directory>`.
+CD_LINE = re.compile(r"cd\s+(\S+)")
+# A line that moves its own command: `cd <directory> && go …`, `(cd <directory> && go …)`.
+CD_PREFIX = re.compile(r"\(?\s*cd\s+(\S+)\s*&&")
+# The form of a vet over the tag sets .github/scripts/go_build_tags.py prints
+# (ci_job_reads.darwin_vet_script): the step takes them into a variable and passes each as the
+# whole `-tags=` flag of its go vet, so the line itself writes no -tags.
+TAG_SETS_STEP = re.compile(r"\$\(python3 [^)\n]*\.github/scripts/go_build_tags\.py ")
+
+
+def moved(directory, to: str):
+    """`directory` (repository-relative) after a `cd` or `go -C` to `to`; None, a directory this
+    reading cannot tell, where either is unknown or `to` is the shell's to expand."""
+    to = to.strip("'\"")
+    if directory is None or "$" in to:
+        return None
+    return clean_dir(os.path.normpath(os.path.join(directory, to)))
+
+
+def go_lines_by_directory(workdir: str, script: str) -> list:
+    """The go test and go vet lines of a script that runs in `workdir`, each with the directory its
+    go command runs in: the script's, moved by each `cd <directory>` line before it, by a `cd
+    <directory> &&` in front of the command and by its `go -C`; None where the shell would decide
+    it. No other shell syntax is read."""
+    here, found = workdir, []
+    for line in script_lines(script):
+        whole = CD_LINE.fullmatch(line)
+        if whole:
+            here = moved(here, whole.group(1))
+            continue
+        go = GO_TEST_OR_VET.search(line)
+        if not go:
+            continue
+        where = here
+        prefix = CD_PREFIX.match(line)
+        if prefix and prefix.end() <= go.start():
+            where = moved(where, prefix.group(1))
+        if go.group(1):
+            where = moved(where, go.group(1))
+        found.append((where, line))
+    return found
+
+
+def module_dir(directory: str):
+    """The directory of the Go module a go command run in `directory` (repository-relative) is of:
+    the nearest directory at or above it that holds a go.mod, up to the repository root; None where
+    none does, as at the root, whose go.work binds modules of their own."""
+    here = Path(directory)
+    for candidate in (here, *here.parents):
+        if (REPO / candidate / "go.mod").is_file():
+            return clean_dir(candidate.as_posix())
+    return None
+
+
+def check_base_tags(data, documents: dict, problems: list[Annotation]) -> list:
+    """Rule 28: every go test and go vet line of a module of BASE_TAGS, a test compile's
+    `go test -c` and `-run '^$'` among them, passes the module's base tag in its -tags, but in a
+    step PRODUCTION_BUILD_STEPS names (by its job and its name), which tests the production build
+    with no tag. The steps are every run: step of `documents`, every workflow of .github/workflows,
+    a fill of ci-caches.yaml and a release workflow as much as ci.yaml and the files it calls. A
+    step's lines are its run:'s, or the lines of audited_scripts.reading_of's reading of the script
+    it runs, in the script's module (step_go_lines' reading, its go vet lines too); each line's
+    module is the one whose go.mod holds the directory its command runs in (go_lines_by_directory,
+    module_dir), so packages/envoy/infra and packages/daemon, modules of their own, are not the
+    envoy module's. A line's tags are its last -tags (line_tags); one the shell expands is refused,
+    since whether it holds the tag is unknown. A vet over go_build_tags.py's sets (TAG_SETS_STEP)
+    passes: the first set holds every tag a constraint of the module names, the base tag among them
+    as soon as a file does, and rule 20 holds the sets to every file go builds under some tags. A
+    step that names an audited script of such a module in a form no entry reads is refused, as
+    rule 15 refuses one. So is an entry of PRODUCTION_BUILD_STEPS that names a step no workflow
+    has, or a step that runs no such line without the tag. A refusal names the workflow file, the
+    job, the step and the first line, and says to pass the tag or list the step. Returns the
+    report lines."""
+    base_tags = data.BASE_TAGS
+    exempt = {(job, step) for job, step in data.PRODUCTION_BUILD_STEPS}
+    answered, untagged_exempt, refused = set(), set(), []
+    lines = steps = 0
+    for path, document in documents.items():
+        for name, job in (document.get("jobs") or {}).items():
+            for step in (job or {}).get("steps") or []:
+                if "run" not in step:
+                    continue
+                key = (name, step.get("name"))
+                if key in exempt:
+                    answered.add(key)
+                label = f"{name} step \"{step_label(step)}\" of {path}"
+                workdir = step_workdir(document, job or {}, step)
+                run = as_go_test(str(step["run"]))
+                try:
+                    reading = reading_of(workdir, run)
+                except Unreadable as why:
+                    held = sorted({AUDITED_SCRIPTS[p].module for p in names_audited(run)} & set(base_tags))
+                    if held:
+                        refused.append(error(path, f"{label} {why}; rule 28 reads what a step runs only in those "
+                                                   f"forms, so it cannot tell whether its go test passes -tags "
+                                                   f"{base_tags[held[0]]}, the base tag of {held[0]}: run the script "
+                                                   f"as its entry reads it, or read the new form into "
+                                                   f".github/scripts/audited_scripts.py"))
+                    continue
+                pairs = (go_lines_by_directory(workdir, run) if reading is None
+                         else go_lines_by_directory(reading.entry.module, reading.script))
+                ours = [(module, line) for module, line in
+                        ((None if where is None else module_dir(where), line) for where, line in pairs)
+                        if module in base_tags]
+                if not ours:
+                    continue
+                steps += 1
+                lines += len(ours)
+                takes_sets = TAG_SETS_STEP.search(run)
+                missing = [(module, line, tags) for module, line in ours for tags in [line_tags(line)]
+                           if not (takes_sets and tags == frozenset())
+                           and (tags is None or base_tags[module] not in tags)]
+                if not missing:
+                    continue
+                if key in exempt:
+                    untagged_exempt.add(key)
+                    continue
+                module, line, tags = missing[0]
+                tag = base_tags[module]
+                command = line[GO_TEST_OR_VET.search(line).start():]
+                shown = command if len(command) <= 160 else command[:157] + "..."
+                said = ("its -tags the shell expands, so whether it holds the tag is unknown" if tags is None
+                        else f"-tags {','.join(sorted(tags))}" if tags else "no -tags")
+                count = f"{len(missing)} go test or go vet lines" if len(missing) > 1 else "a go test or go vet line"
+                refused.append(error(path, f"{label} runs {count} of {module} without its base tag {tag}, the "
+                                           f"first with {said}: `{shown}`. Every go test, go vet and test compile "
+                                           f"of {module} passes -tags {tag}, joined with its own tag (-tags "
+                                           f"natslive,{tag}), so that it compiles what only that tag builds: pass "
+                                           f"-tags {tag} on the line, or, for a step that tests the production "
+                                           f"build with no tag, list the step in PRODUCTION_BUILD_STEPS of "
+                                           f".github/scripts/ci_job_reads.py"))
+    for job, step in sorted(exempt - answered):
+        refused.append(error(".github/scripts/ci_job_reads.py",
+                             f"PRODUCTION_BUILD_STEPS names step \"{step}\" of job {job}, which no workflow of "
+                             f".github/workflows has: add the step, or drop the entry"))
+    for job, step in sorted(answered - untagged_exempt):
+        refused.append(error(".github/scripts/ci_job_reads.py",
+                             f"PRODUCTION_BUILD_STEPS names step \"{step}\" of job {job}, which runs no go test or go "
+                             f"vet of a module of BASE_TAGS without its base tag, so it tests no production build: "
+                             f"drop the entry"))
+    problems += refused
+    return [f"base tags ({', '.join(f'{m}: {t}' for m, t in sorted(base_tags.items())) or 'none'}): {lines} go test "
+            f"and go vet lines in {steps} steps, {len(untagged_exempt)} steps PRODUCTION_BUILD_STEPS names, "
+            f"{len(refused)} refused"]
 
 
 # ---------------------------------------------------------------- the references lane's spec files
@@ -4230,6 +4427,9 @@ def check() -> int:
     report += check_push_workflows(data, filters, mode, problems)
     report += check_tag_runs(documents, data, filters, quantifiers, gate_files, Selection(filters, quantifiers, files),
                              listed, problems)
+    # Rule 28: every go test and go vet of a module of BASE_TAGS passes its base tag, but the steps
+    # PRODUCTION_BUILD_STEPS names, which test its production build with no tag.
+    report += check_base_tags(data, rules.directory_workflows(), problems)
     # Rule 24: the references lane's spec files are ones its EXCLUDED filter matches.
     report += check_references_lane(data, quantifier, problems)
     report.append(f"{GENERATED_FILE}: {len(computed)} filters, {sum(len(c.positives) for c in computed.values())} "

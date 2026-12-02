@@ -8,7 +8,9 @@
 #   1. a skipped test planted in ./internal/cipher/api/, ./cmd/cipherd/, ./internal/holdrecord/
 #      and ./internal/dispatch/api/, one at a time, through a Go overlay (GOFLAGS=-overlay) that adds
 #      zz_planted_skip_test.go, is printed as `SKIP <package> TestPlantedSkip` and fails the
-#      counter; the same run without the overlay passes;
+#      counter; the same run without the overlay passes; and one planted in a file under
+#      `//go:build testhooks`, the module's base tag, is counted too, since the counter's go test
+#      builds under that tag as every go test of the module in CI does;
 #   2. with its variable unset or empty, the counter prints `database_skips=UNKNOWN` naming it,
 #      runs no test and fails;
 #   3. --report of a report that shows no run prints `database_skips=UNKNOWN` and fails: one
@@ -165,16 +167,17 @@ if [ -z "$api_expected" ] || [ -z "$airlock_expected" ]; then
   exit 1
 fi
 
-# plant NAME DIR BODY: an overlay file adding DIR/zz_planted_skip_test.go, in DIR's package, holding
-# BODY; its path is NAME.overlay.
+# plant NAME DIR BODY [CONSTRAINT]: an overlay file adding DIR/zz_planted_skip_test.go, in DIR's
+# package, holding BODY, under `//go:build CONSTRAINT` when one is given; its path is NAME.overlay.
 plant() {
-  local name="$1" dir="$2" body="$3" package
+  local name="$1" dir="$2" body="$3" constraint="${4:-}" package
   package="$(cd "$ENVOY" && go list -f '{{.Name}}' "./$dir/")"
   [ ! -e "$ENVOY/$dir/zz_planted_skip_test.go" ] || {
     echo "database-skips.test.sh: $dir/zz_planted_skip_test.go exists, so an overlay would replace a real file" >&2
     exit 1
   }
-  printf 'package %s\n\nimport (\n\t"testing"\n\t"time"\n)\n\nvar _ = time.Second\n\n%s\n' "$package" "$body" >"$WORK/$name.go"
+  { [ -z "$constraint" ] || printf '//go:build %s\n\n' "$constraint"
+    printf 'package %s\n\nimport (\n\t"testing"\n\t"time"\n)\n\nvar _ = time.Second\n\n%s\n' "$package" "$body"; } >"$WORK/$name.go"
   jq -n --arg path "$ENVOY/$dir/zz_planted_skip_test.go" --arg file "$WORK/$name.go" '{Replace: {($path): $file}}' >"$WORK/$name.overlay"
 }
 SKIP_BODY='func TestPlantedSkip(t *testing.T) { t.Skip("planted") }'
@@ -206,6 +209,16 @@ for row in "internal/cipher/api ^(TestPlantedSkip|TestHealthzIsPublic)$" \
     grep -qxF 'go_test_exit=0' "$WORK/$name-none.out" && echo 0 || echo 1)" \
     "control 1: the same run of ./$dir/ without the planted test passes" "$(seen "$name-none")"
 done
+# The counter builds under the module's base tag, so a test in a file only that tag compiles runs,
+# and its skip is counted; a counter that dropped -tags testhooks would leave the file out, and the
+# run, holding only TestHealthzIsPublic, would pass.
+plant planted-base internal/cipher/api "$SKIP_BODY" testhooks
+count planted-base env GOFLAGS="-overlay=$WORK/planted-base.overlay -run=^(TestPlantedSkip|TestHealthzIsPublic)$" \
+  bash "$COUNTER" --var BROKER_TEST_DATABASE_URL ./internal/cipher/api/
+judge "$([ "$(code planted-base)" = 1 ] && grep -qxF "SKIP $MODULE/internal/cipher/api TestPlantedSkip" "$WORK/planted-base.out" &&
+  grep -qxF 'database_skips=1' "$WORK/planted-base.out" && echo 0 || echo 1)" \
+  "control 1: a test planted under //go:build testhooks that skips is counted, the counter building under the base tag" \
+  "$(seen planted-base)"
 
 echo "database-skips.test.sh: control 2, the variable unset" >&2
 # Narrowed like every run here, so a counter that ran with the variable unset would take seconds,

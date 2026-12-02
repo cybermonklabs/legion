@@ -105,12 +105,13 @@ UNIT_SKIP = ("'^(TestABatchCutOffInFlightKeepsItsOrder|"
 # `xargs <path>` (xargs). reading_of says which of them a step's run: is.
 AUDITED_SCRIPTS = {
     # It moves into packages/envoy (`cd "$(dirname "$0")/.."`) and runs one `go test -json
-    # -count=1` over its packages. It counts skips in the temporary report, and tee keeps the
-    # same bytes for the job's artifact when RUNNER_TEMP is set. With no package argument it
+    # -count=1 -tags testhooks` over its packages, the module's base tag on every go list and go
+    # test it runs. It counts skips in the temporary report, and tee keeps the same bytes for the
+    # job's artifact when RUNNER_TEMP is set. With no package argument it
     # counts its DEFAULT_PACKAGES, ./internal/cipher/..., ./cmd/cipherd/ and ./internal/holdrecord/,
     # less the import paths its DEFAULT_EXCEPT takes out of `go list` of them with `grep -Ev`, none
     # today since that pattern is empty (ci_job_reads.DATABASE_SKIPS_PATTERN, built from
-    # DATABASE_SKIPS_RACE_ONLY), with no -tags, -race, -run or -skip, under -timeout
+    # DATABASE_SKIPS_RACE_ONLY), with no other tag and no -race, -run or -skip, under -timeout
     # "${GO_TEST_TIMEOUT:-15m}". A package argument replaces those packages, `--race` adds -race,
     # `--skip P` adds -skip P, `--timeout D` sets the -timeout, and `--var NAME` decides only
     # whether it runs at all. `--count-table` runs every package its arguments name, in go list's
@@ -122,29 +123,31 @@ AUDITED_SCRIPTS = {
         module="packages/envoy",
         commands={},
         xargs={
-            f"--timeout 20m --skip {UNIT_SKIP} --count-table": f"go test -json -count=1 -skip {UNIT_SKIP} -timeout 20m",
+            f"--timeout 20m --skip {UNIT_SKIP} --count-table":
+                f"go test -json -count=1 -tags testhooks -skip {UNIT_SKIP} -timeout 20m",
             # envoy-go-race-api's legs: the API package, and the leg's group as `-run=^(Name|...)$`,
             # come from go_legs.py through xargs, so the command carries neither.
             "--var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m":
-                "go test -json -count=1 -race -timeout 70m",
+                "go test -json -count=1 -tags testhooks -race -timeout 70m",
         },
-        sha256="8c2187d9fb6096508072cfa4e2a11989b8bc714e5463fba33bdec11ba46838dc",
+        sha256="3d5872ba43d495c067fda176e98f573b6e87bec3bfaa993b7867692e45bcad95",
     ),
     # It moves into packages/envoy (`cd "$(dirname "$0")/.."`) and runs one `go test -json
-    # -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|…)$'` over the packages before its
-    # `--`, the -run built from the test names after it, then counts each test's passes on each
-    # store the registry holds (the base names of internal/cipher/secretstore/backends' files).
-    # tee keeps the same report for the job's artifact when RUNNER_TEMP is set.
+    # -count=1 -tags testhooks -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|…)$'` over the
+    # packages before its `--`, the -run built from the test names after it and the tag the
+    # module's base tag, then counts each test's passes on each store the registry holds (the base
+    # names of internal/cipher/secretstore/backends' files). tee keeps the same report for the job's
+    # artifact when RUNNER_TEMP is set.
     # GO_TEST_SKIP adds a -skip. The job sets neither GO_TEST_SKIP nor GO_TEST_TIMEOUT.
     # envoy-go's count step passes the argument list below.
     "packages/envoy/scripts/backend-count.sh": AuditedScript(
         module="packages/envoy",
         commands={
             "./cmd/cipher/ ./internal/cipher/api/ -- " + " ".join(BACKEND_COUNT_TESTS):
-                f"go test -json -count=1 -timeout 5m -run '^({'|'.join(BACKEND_COUNT_TESTS)})$' "
+                f"go test -json -count=1 -tags testhooks -timeout 5m -run '^({'|'.join(BACKEND_COUNT_TESTS)})$' "
                 "./cmd/cipher/ ./internal/cipher/api/",
         },
-        sha256="5d32f894f30f869de8bf2c86a4baa0e5d5d5f99bbb9e533f45a1b084ad14cdb5",
+        sha256="df7f0d7f6f5e33b577ef55a193b860c8f248b2f3795d8ce4be7e9ae76cbfec7b",
     ),
     # It moves into packages/envoy/infra (`cd "$(dirname "$0")/.."`) and, given `run`, runs one
     # `go test -json -count=1 -race` through gotestsum, which writes a separate test2json file.

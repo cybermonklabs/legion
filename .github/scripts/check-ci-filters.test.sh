@@ -33,7 +33,9 @@
 # exactly the packages of that entry's lane (DAEMON_RACE_PACKAGES, ENVOY_RACE_LANE),
 # ci_job_reads.py's WORKSPACES must name exactly the workspaces of the root package.json, and no
 # workflow but ci.yaml may run on a merge group, the job TAG_RUNS pairs with a tag step that
-# passes -run must have a filter covering every file the tag step reads, every dorny/paths-filter
+# passes -run must have a filter covering every file the tag step reads, a tag being one beyond the
+# module's base tag, every go test and go vet line of a module with a base tag (BASE_TAGS) must
+# pass it but in a step PRODUCTION_BUILD_STEPS names, every dorny/paths-filter
 # step of every workflow must hand the action exactly the generated file, after the step that
 # writes it, every output of the changes job must name that step and a filter the gates declare
 # (but for the list of matched filters, held to its one value), a step reading its filter out of
@@ -163,8 +165,15 @@ def alone_held(root, alone, packages):
     return "held"
 
 
+def base_alone_held(root, alone, packages):
+    """alone_held, with the fixture module given the base tag of the envoy module in BASE_TAGS."""
+    reads.BASE_TAGS[root] = reads.BASE_TAGS[reads.ENVOY]
+    return alone_held(root, alone, packages)
+
+
 questions = {"derived": derived, "listed": listed, "refused": refused, "legs_held": legs_held,
-             "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held}
+             "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held,
+             "base_alone_held": base_alone_held}
 
 
 def field():
@@ -281,6 +290,8 @@ RACE_FILLS = [(DAEMON_RACE_FILL_JOB, "DAEMON_RACE_FILL_JOB", [f"./{p}/" for p in
                "DAEMON_RACE_PACKAGES", ".github/workflows/ci.yaml's race step", ".github/workflows/ci.yaml",
                ".github/workflows/ci.yaml's two race steps follow it already")]
 READ_SETS = {}
+BASE_TAGS = {}
+PRODUCTION_BUILD_STEPS = []
 GATES, EXCLUDED, TAG_RUNS = load_gate_files(globals())
 RULES, DIRECTIVES = load_directives(repo_files(), READ_SETS)
 PY
@@ -3282,6 +3293,192 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the step: its go test selects nothing, so it runs the untagged tests itself" \
   "$(contains "$out" 'TAG_RUNS names image step "Build", which passes no -run, so it runs the package.s untagged tests itself')"
+
+# The base tag. ci_job_reads.py's BASE_TAGS names a module's base tag - `testhooks` for
+# packages/envoy, whose test hooks build under it alone - and every go test and go vet of the
+# module then passes it (rule 28), while rule 15 reads a line's tags less it. Here the fixture's
+# module mod takes the envoy module's place.
+# base_module <root>: BASE_TAGS gives mod the base tag testhooks, and the app job's step passes it,
+# its Run with it, so the fixture passes rule 28 as it is.
+base_module() {
+  replace "$1/.github/scripts/ci_job_reads.py" 'BASE_TAGS = {}' 'BASE_TAGS = {"mod": "testhooks"}'
+  replace "$1/.github/workflows/ci.yaml" "        run: go test ./cmd/app ./lib" \
+    "        run: go test -tags testhooks ./cmd/app ./lib"
+  replace "$1/.github/ci-gates/app.py" 'text="go test ./cmd/app ./lib")' \
+    'text="go test -tags testhooks ./cmd/app ./lib", tags="testhooks")'
+}
+# base_step <root> <the run: line> [<its working-directory>]: the image job's step runs that line,
+# in mod unless another directory is given. Its filter is EXCLUDED, so no Run claims its go command.
+base_step() {
+  replace "$1/.github/workflows/ci.yaml" "        run: go build ./..." \
+    "        run: $2
+        working-directory: ${3:-mod}"
+}
+
+echo "case: a step whose -run runs under the base tag alone needs no TAG_RUNS entry"
+root=$(fixture tag-run-base-tag)
+base_module "$root"
+base_step "$root" "go test -tags testhooks -count=1 -run TestLive ./..."
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+
+echo "case: a step whose -run runs under a tag joined with the base tag needs one"
+root=$(fixture tag-run-base-joined)
+base_module "$root"
+base_step "$root" "go test -tags natslive,testhooks -count=1 -run TestLive ./..."
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step and the gate file to bind its entry in" \
+  "$(contains "$out" 'image step "Build" of .github/workflows/ci.yaml runs only what its tag adds (-run), but no TAG_RUNS entry names it')"
+tag_run "$root" "$entry"
+run_check "$root"
+check "and passes with its entry" "$(is "$status" 0)"
+
+echo "case: a TAG_RUNS entry whose step's -run runs under the base tag alone"
+root=$(fixture tag-run-base-stale)
+base_module "$root"
+base_step "$root" "go test -tags testhooks -count=1 -run TestLive ./..."
+tag_run "$root" "$entry"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "calls the entry stale, on the gate file that binds it" \
+  "$(contains "$out" '::error file=.github/ci-gates/image.py::TAG_RUNS names image step "Build", whose -run runs under no tag but testhooks, the base tag every go test of its module passes, so it runs no test a tag adds')"
+
+echo "case: every go test line of a module with a base tag passes it"
+root=$(fixture base-tag-passed)
+base_module "$root"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "reports the line it read" \
+  "$(contains "$out" '^report: base tags (mod: testhooks): 1 go test and go vet lines in 1 steps, 0 steps PRODUCTION_BUILD_STEPS names, 0 refused$')"
+
+echo "case: a go test line of a module with a base tag that does not pass it"
+root=$(fixture base-tag-untagged)
+replace "$root/.github/scripts/ci_job_reads.py" 'BASE_TAGS = {}' 'BASE_TAGS = {"mod": "testhooks"}'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the workflow file, the job, the step and the line, and says to pass the tag or list the step" \
+  "$(contains "$out" '::error file=.github/workflows/ci.yaml::app step "Test the app" of .github/workflows/ci.yaml runs a go test or go vet line of mod without its base tag testhooks, the first with no -tags: `go test ./cmd/app ./lib`. .*pass -tags testhooks on the line, or, for a step that tests the production build with no tag, list the step in PRODUCTION_BUILD_STEPS of .github/scripts/ci_job_reads.py')"
+
+echo "case: an untagged line in a step PRODUCTION_BUILD_STEPS names"
+root=$(fixture base-tag-production)
+replace "$root/.github/scripts/ci_job_reads.py" 'BASE_TAGS = {}' 'BASE_TAGS = {"mod": "testhooks"}'
+replace "$root/.github/scripts/ci_job_reads.py" 'PRODUCTION_BUILD_STEPS = []' \
+  'PRODUCTION_BUILD_STEPS = [("app", "Test the app")]'
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "reports the step the list names" \
+  "$(contains "$out" '^report: base tags (mod: testhooks): 1 go test and go vet lines in 1 steps, 1 steps PRODUCTION_BUILD_STEPS names, 0 refused$')"
+
+echo "case: a module the table names no base tag of keeps its flags"
+root=$(fixture base-tag-other-module)
+base_module "$root"
+mkdir -p "$root/mod/tool"
+printf 'module example.com/tool\n\ngo 1.21\n' > "$root/mod/tool/go.mod"
+printf 'package tool\n' > "$root/mod/tool/tool.go"
+base_step "$root" "go vet ./..." mod/tool
+run_check "$root"
+check "passes a line of a module of its own under mod" "$(is "$status" 0)"
+
+# Each form a step writes its go test or go vet in is read: a vet, a tag joined with the base
+# tag, a test compile behind a `cd`, a -tags the shell expands, and a step of a workflow ci.yaml
+# does not call.
+echo "case: an untagged go vet line"
+root=$(fixture base-tag-vet)
+base_module "$root"
+base_step "$root" "go vet ./..."
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step and its vet" \
+  "$(contains "$out" 'image step "Build" of .github/workflows/ci.yaml runs a go test or go vet line of mod without its base tag testhooks, the first with no -tags: `go vet ./...`')"
+
+echo "case: a line whose -tags joins its own tag with the base tag"
+root=$(fixture base-tag-joined)
+base_module "$root"
+base_step "$root" "go test -tags live,testhooks -count=1 ./..."
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+
+echo "case: a test compile behind a cd, from the repository root"
+root=$(fixture base-tag-cd)
+base_module "$root"
+base_step "$root" "(cd mod && go test -count=1 -run Nothing -tags live ./...)" .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "reads the line as mod's, under its own tag alone" \
+  "$(contains "$out" 'image step "Build" of .github/workflows/ci.yaml runs a go test or go vet line of mod without its base tag testhooks, the first with -tags live: `go test -count=1 -run Nothing -tags live ./...)`')"
+
+echo "case: a line whose -tags the shell expands"
+root=$(fixture base-tag-expanded)
+base_module "$root"
+base_step "$root" 'go test -tags "$tags" -count=1 ./...'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "says whether it holds the tag is unknown" \
+  "$(contains "$out" 'image step "Build" of .github/workflows/ci.yaml runs a go test or go vet line of mod without its base tag testhooks, the first with its -tags the shell expands, so whether it holds the tag is unknown')"
+
+echo "case: a vet over the tag sets go_build_tags.py prints"
+root=$(fixture base-tag-sets)
+base_module "$root"
+replace "$root/.github/workflows/ci.yaml" "        run: go build ./..." "        run: |
+          flags=\$(python3 ../.github/scripts/go_build_tags.py . darwin arm64)
+          while IFS= read -r flag; do
+            GOOS=darwin GOARCH=arm64 go vet \"\$flag\" ./...
+          done <<< \"\$flags\"
+        working-directory: mod"
+run_check "$root"
+check "passes: the first set holds every tag a constraint of the module names, and rule 20 holds the sets" \
+  "$(is "$status" 0)"
+
+echo "case: a step of a workflow ci.yaml does not call"
+root=$(fixture base-tag-fill)
+base_module "$root"
+cat > "$root/.github/workflows/fill.yaml" <<'YAML'
+name: Fill
+on:
+  push:
+    branches: [main]
+jobs:
+  fill:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Build the test binaries
+        run: go test -c -o /dev/null ./lib
+        working-directory: mod
+YAML
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file it is in" \
+  "$(contains "$out" '::error file=.github/workflows/fill.yaml::fill step "Build the test binaries" of .github/workflows/fill.yaml runs a go test or go vet line of mod without its base tag testhooks')"
+
+echo "case: a PRODUCTION_BUILD_STEPS entry naming a step no workflow has"
+root=$(fixture base-tag-entry-gone)
+base_module "$root"
+replace "$root/.github/scripts/ci_job_reads.py" 'PRODUCTION_BUILD_STEPS = []' \
+  'PRODUCTION_BUILD_STEPS = [("app", "Test the production build untagged")]'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the entry, on the table" \
+  "$(contains "$out" '::error file=.github/scripts/ci_job_reads.py::PRODUCTION_BUILD_STEPS names step "Test the production build untagged" of job app, which no workflow of .github/workflows has')"
+
+echo "case: a PRODUCTION_BUILD_STEPS entry naming a step that passes the base tag"
+root=$(fixture base-tag-entry-tagged)
+base_module "$root"
+replace "$root/.github/scripts/ci_job_reads.py" 'PRODUCTION_BUILD_STEPS = []' \
+  'PRODUCTION_BUILD_STEPS = [("app", "Test the app")]'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "calls the entry stale" \
+  "$(contains "$out" '::error file=.github/scripts/ci_job_reads.py::PRODUCTION_BUILD_STEPS names step "Test the app" of job app, which runs no go test or go vet of a module of BASE_TAGS without its base tag')"
+
+echo "case: a step naming an audited script of a module with a base tag in a form no entry reads"
+root=$(fixture base-tag-audited-unreadable)
+replace "$root/.github/scripts/ci_job_reads.py" 'BASE_TAGS = {}' 'BASE_TAGS = {"packages/envoy": "testhooks"}'
+audited_step "$root" 'scripts/database-skips.sh --no-such-argument' packages/envoy
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "says it cannot tell whether the script's go test passes the tag" \
+  "$(contains "$out" 'image step "Build" of .github/workflows/ci.yaml names packages/envoy/scripts/database-skips.sh in a form no AUDITED_SCRIPTS entry reads.*rule 28 reads what a step runs only in those forms, so it cannot tell whether its go test passes -tags testhooks, the base tag of packages/envoy')"
 
 # A job that calls a reusable workflow keeps its gate in ci.yaml and gives its steps away, so a
 # why cites the step in the file that holds it. ci.yaml's docs job does that with docs-site.yaml.
@@ -7436,6 +7633,33 @@ out=$(derived "$root" "pkg")
 check "refuses rather than guessing what the race build compiles" \
   "$(contains "$out" 'RAISED: .*x_test.go'"$colon"' `//go:build !race && !windows` names race in a form ci_job_reads.py does not read')"
 
+# The compound lines a file of the race lane carries when it names a symbol only the test hooks'
+# build declares: the plain and the race runs of packages/envoy both pass the base tag testhooks, so
+# `!race && testhooks` is `!race` to the walk, in either order, `race && testhooks` is `race`, and
+# `testhooks` alone is no constraint; another shape that names race is still refused.
+echo "case: a //go:build that joins race or !race with the base tag"
+root="$work/race-base-tag"
+mkdir -p "$root/pkg"
+printf '//go:build !race && testhooks\n\npackage pkg\n\nimport "testing"\n\nfunc TestNoRaceHooked(t *testing.T) {}\n' \
+  > "$root/pkg/norace_hooks_test.go"
+printf '//go:build testhooks && !race\n\npackage pkg\n\nimport "testing"\n\nfunc TestNoRaceHookedReversed(t *testing.T) {}\n' \
+  > "$root/pkg/norace_reversed_test.go"
+printf '//go:build race && testhooks\n\npackage pkg\n\nconst raceEnabled = true\n' > "$root/pkg/race_constant_test.go"
+printf '//go:build testhooks\n\npackage pkg\n\nimport "testing"\n\nfunc TestHookedSmaller(t *testing.T) {\n\tif raceEnabled {\n\t\tt.Skip("smaller")\n\t}\n}\n\nfunc TestHookedPlain(t *testing.T) {}\n' \
+  > "$root/pkg/hooks_test.go"
+printf '//go:build natslive && testhooks\n\npackage pkg\n\nimport "testing"\n\nfunc TestLiveHooked(t *testing.T) {}\n' \
+  > "$root/pkg/live_hooks_test.go"
+out=$(derived "$root" "pkg")
+check "names the tests of both orders of !race and the base tag, and the base-tag test that reads raceEnabled" \
+  "$(is "$out" 'gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-pkg.jsonl" --format standard-quiet --raw-command -- go test -json'" -count=1 -timeout 10m -run '^(TestHookedSmaller|TestNoRaceHooked|TestNoRaceHookedReversed)\$' ./pkg")"
+echo "case: a //go:build that joins race with the base tag in a form the walk does not read"
+root="$work/race-base-tag-unread"
+mkdir -p "$root/pkg"
+printf '//go:build !race || testhooks\n\npackage pkg\n\nfunc TestLambda(t *testing.T) {}\n' > "$root/pkg/x_test.go"
+out=$(derived "$root" "pkg")
+check "refuses it, naming the line as written" \
+  "$(contains "$out" 'RAISED: .*x_test.go'"$colon"' `//go:build !race || testhooks` names race in a form ci_job_reads.py does not read')"
+
 echo "case: the lane names a package that is not there"
 out=$(derived "$work/race-unattributable" "pkg/gone")
 check "refuses" "$(contains "$out" 'RAISED: the race lane names pkg/gone, which is no directory under ')"
@@ -8261,6 +8485,35 @@ echo "case: the alone list names a test another unit package declares too"
 check "is refused" "$(contains "$(alone_held '{"a": ["TestShared"]}')" "^RAISED: UNIT_ALONE_TESTS names TestShared, which b declare(s) too, where the legs' -skip would leave it out")"
 echo "case: the alone list names a package no unit leg runs"
 check "is refused" "$(contains "$(alone_held '{"c": ["TestOwn"]}')" '^RAISED: UNIT_ALONE_TESTS names c, which no envoy-go leg of .github/go-legs.yaml runs')"
+
+# declared_tests compiles the envoy module's files under its base tag: a test of a
+# `//go:build testhooks` file is one the alone step, which passes -tags testhooks, runs, and one of
+# a `natslive && testhooks` or a `!testhooks` file is none. The fixture module is given that base tag
+# (base_alone_held); a module BASE_TAGS does not name is listed with no tag (alone_held).
+base_alone_held() { ask base_alone_held "$work/alone-base" "$1" "a b"; }
+mkdir -p "$work/alone-base/a" "$work/alone-base/b"
+printf 'module example.com/alonebase\n\ngo 1.21\n' > "$work/alone-base/go.mod"
+printf 'package a\n\nimport "testing"\n\nfunc TestOwn(t *testing.T) {}\n' > "$work/alone-base/a/a_test.go"
+printf '//go:build testhooks\n\npackage a\n\nimport "testing"\n\nfunc TestHooked(t *testing.T) {}\n' > "$work/alone-base/a/hooks_test.go"
+printf '//go:build natslive && testhooks\n\npackage a\n\nimport "testing"\n\nfunc TestLiveHooked(t *testing.T) {}\n' \
+  > "$work/alone-base/a/live_hooks_test.go"
+printf '//go:build !testhooks\n\npackage a\n\nimport "testing"\n\nfunc TestProduction(t *testing.T) {}\n' \
+  > "$work/alone-base/a/production_test.go"
+printf 'package b\n\nimport "testing"\n\nfunc TestOther(t *testing.T) {}\n' > "$work/alone-base/b/b_test.go"
+echo "case: under the base tag, the alone list holds a test of a //go:build testhooks file"
+check "passes" "$(is "$(base_alone_held '{"a": ["TestHooked"]}')" held)"
+check "and a test of no constraint" "$(is "$(base_alone_held '{"a": ["TestOwn"]}')" held)"
+echo "case: under the base tag, the alone list names a test of a natslive && testhooks file"
+check "is refused" \
+  "$(contains "$(base_alone_held '{"a": ["TestLiveHooked"]}')" '^RAISED: UNIT_ALONE_TESTS names TestLiveHooked, which no _test.go file .*behind a tag or for another platform, is none')"
+echo "case: under the base tag, the alone list names a test of a !testhooks file"
+check "is refused" \
+  "$(contains "$(base_alone_held '{"a": ["TestProduction"]}')" '^RAISED: UNIT_ALONE_TESTS names TestProduction, which no _test.go file')"
+echo "case: with no base tag, the same module's lists read the other way (control)"
+check "a test of a //go:build testhooks file is refused" \
+  "$(contains "$(ask alone_held "$work/alone-base" '{"a": ["TestHooked"]}' "a b")" '^RAISED: UNIT_ALONE_TESTS names TestHooked, which no _test.go file')"
+check "and a test of a !testhooks file is held" \
+  "$(is "$(ask alone_held "$work/alone-base" '{"a": ["TestProduction"]}' "a b")" held)"
 
 # The header's run recipe, run as the header writes it, from a fixture's root and over a module
 # cache that holds no toolchain, with GOPROXY=off so that go can fetch none. Where the go PATH

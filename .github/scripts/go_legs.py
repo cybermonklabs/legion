@@ -9,8 +9,8 @@ directory of the repository, `packages/daemon`), each as `./<directory>/`, in th
 which is the order go test starts them in; or, for a leg that runs a group of one package's tests,
 that group's `-run=^(<name>|…)$` and then the package. <legs> is how many legs the job's matrix
 runs, `${{ strategy.job-total }}`; the build flags are the leg's own `go test`'s (`-race`), under
-which a split package's tests are listed, so the listing is the build the run then reuses. A leg's
-go test step pipes what this prints to xargs:
+which, with the module's base tag (BASE_TAGS), a split package's tests are listed, so the listing
+is the build the run then reuses. A leg's go test step pipes what this prints to xargs:
 
     python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs go test …
 
@@ -34,7 +34,9 @@ itself, by the same rule in every leg.
 directory whose every .go file a build constraint excludes is none, and one with only _test.go
 files is one. The packages are compared by directory under the module, read from go list's
 `{{.Dir}}`. `go test -list .` decides what a test is, under the same build flags as the run, so a
-test behind a build tag the leg does not pass is in neither the listing nor the run.
+test behind a build tag the leg does not pass is in neither the listing nor the run. A module of
+BASE_TAGS is listed under its base tag too, joined with the leg's own `-tags=` or added as one:
+every go test of that module passes it, so a package or a test behind it alone is one the legs run.
 
 Everything but the lines for xargs goes to standard error, the problems as GitHub error and
 warning annotations on the file they are about, so nothing else reaches the go test.
@@ -62,6 +64,12 @@ TWICE = "twice"
 UNLISTED = "unlisted"
 # The module keys that are no job: each other key of a module's entry is a job whose legs it lists.
 NOT_JOBS = (ELSEWHERE, TWICE, UNLISTED)
+# The build tag every `go test` and `go vet` of a module passes beside its own tags, by the module's
+# directory: the envoy module compiles its test hooks under `testhooks` alone, so its CI tests that
+# build (`-tags testhooks`, `-tags multiprocess,testhooks`) and only the steps that test the
+# production build pass no tag. The modules that link it (packages/envoy/infra, packages/daemon)
+# test against its production build and have none. ci_job_reads.py reads this one table.
+BASE_TAGS = {"packages/envoy": "testhooks"}
 # Where a split package's groups are: GROUPS/<module>/<package>.yaml.
 GROUPS = ".github/go-legs"
 # A name `go test -run` matches at the top level: what `go test -list .` prints for each test,
@@ -270,21 +278,41 @@ def problems(module: str, entry: dict, packages: list, legs_path: str = LEGS) ->
     return found
 
 
+def base_flags(module: str, flags: list) -> list:
+    """The leg's build flags with the module's base tag (BASE_TAGS) joined to each `-tags=` that
+    lacks it, or added as `-tags=<tag>` where the leg passes none: every go test of the module
+    passes the base tag, and go reads the last -tags given, so each one carries it."""
+    tag = BASE_TAGS.get(module)
+    if tag is None:
+        return list(flags)
+    joined = []
+    for flag in flags:
+        if flag.startswith("-tags="):
+            tags = [name for name in flag.removeprefix("-tags=").split(",") if name]
+            flag = "-tags=" + ",".join(tags if tag in tags else tags + [tag])
+        joined.append(flag)
+    return joined if any(flag.startswith("-tags=") for flag in flags) else joined + [f"-tags={tag}"]
+
+
 def go_packages(module: str) -> list:
     """The packages `go list ./...` prints in the module, as directories under it. It lists them as
     `go list -e -find -f {{.Dir}} ./...` with GOPROXY=off and GOFLAGS empty, as
-    go_build_tags.compiled does. `-find` names each package without loading its imports, so an
-    import no module cache holds fails nothing. Module mode still resolves imports, and in a
+    go_build_tags.compiled does, under the module's base tag (BASE_TAGS) where it has one. `-find`
+    names each package without loading its imports, so an import no module cache holds fails
+    nothing. Module mode still resolves imports, and in a
     workspace it downloads a module the cache lacks and writes its checksum into go.work.sum when a
     proxy answers, so GOPROXY=off is what keeps the listing offline: a cold machine, the changes
     job's, lists the module with no network and writes nothing. -e keeps a package with an error of
     its own, a parse error say, in the listing rather than failing it. go-legs.test.sh holds the
     offline listing with a workspace whose module imports one only a file:// proxy serves. The
-    directories are the same as plain `go list ./...` prints: a directory whose every file a
-    constraint excludes is no package either way."""
+    directories are the same as `go list ./...` prints under the base tag, which every go test of
+    the module passes: a directory whose every file a constraint excludes is no package either way,
+    and one whose every file carries the base tag is one."""
     directory = ROOT / module
-    listing = subprocess.run(["go", "list", "-e", "-find", "-f", "{{.Dir}}", "./..."], cwd=directory,
-                             capture_output=True, text=True, env={**os.environ, "GOPROXY": "off", "GOFLAGS": ""})
+    tag = BASE_TAGS.get(module)
+    listing = subprocess.run(["go", "list", "-e", "-find", *(["-tags", tag] if tag else []), "-f", "{{.Dir}}", "./..."],
+                             cwd=directory, capture_output=True, text=True,
+                             env={**os.environ, "GOPROXY": "off", "GOFLAGS": ""})
     if listing.returncode != 0:
         sys.stderr.write(listing.stderr)
         raise RuntimeError(f"`go list ./...` in {module} failed (its errors are above), so which packages the "
@@ -300,8 +328,8 @@ def go_packages(module: str) -> list:
 
 
 def go_tests(module: str, package: str, flags: list) -> list:
-    """The top-level tests `go test -list .` prints for the package under the leg's build flags:
-    each name -run matches, a benchmark's apart."""
+    """The top-level tests `go test -list .` prints for the package under the leg's build flags,
+    the module's base tag among them (base_flags): each name -run matches, a benchmark's apart."""
     target = package_argument(package)
     listing = subprocess.run(["go", "test", "-list", ".", *flags, target], cwd=ROOT / module,
                              capture_output=True, text=True)
@@ -431,7 +459,8 @@ def main(argv: list) -> int:
         print("go_legs.py: usage: go_legs.py <module> <job> <leg> <legs> [<build flag>...], <legs> a number "
               "above 0, each build flag one of the leg's go test's own (-race)", file=sys.stderr)
         return 2
-    module, job, leg, launched, flags = argv[0], argv[1], argv[2], int(argv[3]), argv[4:]
+    module, job, leg, launched = argv[0], argv[1], argv[2], int(argv[3])
+    flags = base_flags(module, argv[4:])
     try:
         entry = module_entry(module, ROOT / LEGS)
     except LookupError as missing:

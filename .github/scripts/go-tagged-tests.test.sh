@@ -161,6 +161,59 @@ for shape in 'demo && linux' '!demo' 'demo || linux' '(demo || othertag) && linu
   check "'$shape' names the constraint line" "$(contains "$err" "//go:build $shape")"
 done
 
+echo "case: a tag joined with the base tag testhooks, in either order"
+# Every go test of the envoy module passes -tags testhooks beside its own tag, so a file of a tag
+# that names a symbol only the test hooks' build declares carries the compound line. The rows are
+# the compound lines of the tags whose steps run this script, and of basebuild; the last one is
+# written without spaces.
+row_number=0
+for row in 'natslive natslive && testhooks' 'natslive testhooks && natslive' 'memory memory && testhooks' \
+  'multiprocess multiprocess && testhooks' 'twobuild twobuild && testhooks' \
+  'basebuild basebuild && testhooks' 'serverchange serverchange&&testhooks'; do
+  row_number=$((row_number + 1))
+  read -r row_tag row_constraint <<<"$row"
+  root=$(fixture "base$row_number")
+  gofile "$root/bare_test.go" "$row_tag" 'func TestOfTheBareTag(t *testing.T) {}'
+  gofile "$root/compound_test.go" "$row_constraint" 'func TestOfTheCompound(t *testing.T) {}'
+  gofile "$root/base_test.go" testhooks 'func TestOfTheBaseTagAlone(t *testing.T) {}'
+  run_lister "$row_tag" "$root"
+  check "'$row_constraint' exits 0" "$(is "$status" 0)"
+  check "'$row_constraint' is read as $row_tag, and the base tag alone contributes nothing" \
+    "$(is "$out" '^(TestOfTheBareTag|TestOfTheCompound)$')"
+  check "'$row_constraint' says nothing on standard error" "$(is "$err" "")"
+done
+
+echo "case: a compound line alone is the tag's file"
+root=$(fixture base-only)
+gofile "$root/compound_test.go" 'memory && testhooks' 'func TestOfTheCompound(t *testing.T) {}'
+run_lister memory "$root"
+check "exits 0" "$(is "$status" 0)"
+check "its tests are the tag's" "$(is "$out" '^(TestOfTheCompound)$')"
+
+echo "case: a line joining the base tag in a shape it refuses"
+shape_number=0
+for shape in 'natslive || testhooks' 'testhooks || natslive' '!natslive && testhooks' \
+  'natslive && testhooks && linux' '(natslive && testhooks)' 'natslive && !testhooks'; do
+  shape_number=$((shape_number + 1))
+  root=$(fixture "base-shape$shape_number")
+  gofile "$root/ok_test.go" natslive 'func TestOfTheTag(t *testing.T) {}'
+  gofile "$root/compound_test.go" "$shape" 'func TestOfTheCompound(t *testing.T) {}'
+  run_lister natslive "$root"
+  check "'$shape' exits non-zero" "$(is "$((status != 0))" 1)"
+  check "'$shape' prints nothing on standard output" "$(is "$out" "")"
+  check "'$shape' names the file and the constraint line" \
+    "$(contains "$err" "$root/compound_test.go: '//go:build $shape' names 'natslive' in a shape this script will not read")"
+done
+
+echo "case: the base tag itself, asked for by name, reads no compound line as its own"
+root=$(fixture base-asked)
+gofile "$root/base_test.go" testhooks 'func TestOfTheBaseTagAlone(t *testing.T) {}'
+gofile "$root/compound_test.go" 'natslive && testhooks' 'func TestOfTheCompound(t *testing.T) {}'
+run_lister testhooks "$root"
+check "exits non-zero" "$(is "$((status != 0))" 1)"
+check "names the compound file, whose tests the base tag adds only beside natslive" \
+  "$(contains "$err" "$root/compound_test.go: '//go:build natslive && testhooks' names 'testhooks' in a shape")"
+
 echo "case: a constraint that merely begins with the tag is no refusal"
 root=$(fixture neighbour)
 gofile "$root/neighbour_test.go" demonstration 'func TestOfTheOtherTag(t *testing.T) {}'

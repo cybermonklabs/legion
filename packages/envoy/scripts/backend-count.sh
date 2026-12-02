@@ -10,9 +10,11 @@
 # `--`, then the tests, and runs, from packages/envoy, only the named tests in only those
 # packages:
 #
-#   go test -json -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|...)$' [-skip "$GO_TEST_SKIP"] PACKAGE...
+#   go test -json -count=1 -tags testhooks -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|...)$' [-skip "$GO_TEST_SKIP"] PACKAGE...
 #
-# and prints one line per named test, `TEST aws=N gcp=M memory=K`, each count the `pass` events
+# `-tags testhooks` is the module's base tag, which every go test of it in CI passes, so the named
+# tests run in the build the unit legs run their packages in. It prints one line per named test,
+# `TEST aws=N gcp=M memory=K`, each count the `pass` events
 # of `TEST/<store>` in any of the packages, then `go_test_exit=E`. It counts only the tests it is
 # given, so another test's store subtests cannot stand in for a named test's, and a named test
 # that lives in none of the packages reads 0 on every store. The database broker suites' skips
@@ -79,7 +81,7 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
   artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/backend-count-XXXXXX")")
 fi
 pipeline_status=(0 0)
-go test -json -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run "$run" ${GO_TEST_SKIP:+-skip "$GO_TEST_SKIP"} "${packages[@]}" 2>"$work/stderr" |
+go test -json -count=1 -tags testhooks -timeout "${GO_TEST_TIMEOUT:-5m}" -run "$run" ${GO_TEST_SKIP:+-skip "$GO_TEST_SKIP"} "${packages[@]}" 2>"$work/stderr" |
   tee "${artifacts[@]}" >"$events" || pipeline_status=("${PIPESTATUS[@]}")
 go_test_exit=${pipeline_status[0]}
 if [ "${pipeline_status[1]}" -ne 0 ]; then

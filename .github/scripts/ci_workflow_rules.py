@@ -107,12 +107,13 @@ WORKFLOW_SUFFIXES = (".yaml", ".yml")
 @cache
 def directory_workflows() -> dict:
     """Every workflow of this repository, as {its repository-relative path: the parsed document},
-    in path order. The six rules that walk the directory - the push-condition rule (through
+    in path order. The seven rules that walk the directory - the push-condition rule (through
     ci_only_documents), the cache rule, the filter-input rule (check_filter_inputs of
     ci_filter_coverage, rule 21), the merge-group rule, the report rule (check_report_steps of
-    ci_report_rule, rule 26) and the results-workflow rule (check_ci_results_workflow, rule 27) -
-    read this one answer, the filter-input rule and the report rule as main() hands it to them:
-    parsing each file for each of them is a second read of every workflow in the repository."""
+    ci_report_rule, rule 26), the results-workflow rule (check_ci_results_workflow, rule 27) and the
+    base-tag rule (check_base_tags of ci_filter_coverage, rule 28) - read this one answer, the
+    filter-input rule, the report rule and the base-tag rule as main() hands it to them: parsing
+    each file for each of them is a second read of every workflow in the repository."""
     try:
         paths = sorted(p for p in (REPO / WORKFLOW_DIR).iterdir() if p.suffix in WORKFLOW_SUFFIXES)
     except Exception as exc:

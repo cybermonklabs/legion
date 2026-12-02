@@ -106,6 +106,28 @@ DOCS_SITE = ".github/workflows/docs-site.yaml"
 BROWSER_SITE = ".github/workflows/dispatch-browser.yaml"
 BROWSER_NIGHTLY = ".github/workflows/dispatch-browser-nightly.yaml"
 BUILD_TAGS = ".github/scripts/go_build_tags.py"
+# The build tag every `go test`, `go vet` and test compile of a module passes beside its own, by the
+# module's directory (go_legs.py's table, which the legs' own lister reads): the envoy module's test
+# hooks build under `testhooks` alone, so CI tests that build, and only the steps
+# PRODUCTION_BUILD_STEPS names test its production build with no tag. check-ci-filters.sh's rules
+# read it from here: rule 15 reads a line's tags less the base tag, and rule 28 refuses a go test or
+# go vet line of such a module that does not pass it.
+BASE_TAGS = go_legs.BASE_TAGS
+
+
+def base_constraint(constraint: str) -> str:
+    """A file's `//go:build` constraint as a run that passes the base tag reads it: the base tag
+    alone is no constraint, and `X && <base>` or `<base> && X`, X one tag or one negated tag, is X -
+    the compound line a file of tag X carries when it names a symbol only the base tag's build
+    declares (`natslive && testhooks`, `!race && testhooks`). Any other line is read as written, so
+    a reader that refuses a form it does not read still refuses `!race || testhooks`."""
+    for tag in sorted(set(BASE_TAGS.values())):
+        if constraint == tag:
+            return ""
+        found = re.fullmatch(rf"(!?[\w.]+)\s*&&\s*{re.escape(tag)}|{re.escape(tag)}\s*&&\s*(!?[\w.]+)", constraint)
+        if found:
+            return found.group(1) or found.group(2)
+    return constraint
 
 
 # A ci.yaml job's `uses:` is the one place that says which file holds its steps: the halves of a
@@ -1051,8 +1073,9 @@ GO_TEST_FUNC = re.compile(r"^func ((?:Test|Fuzz|Example)(?:[^\Wa-z]\w*)?)\(", re
 # reads neither `// +build` lines nor the file's name, and would read such a line inside a raw
 # string too.
 GO_BUILD_LINE = re.compile(r"^//go:build +(.+?) *$", re.M)
-# The build a CI runner's go test compiles with no -tags and no -race: GOOS linux, cgo on (a native
-# build on a GitHub runner, which has a C compiler) and the runner's GOARCH, which a caller names.
+# The build a CI runner's go test compiles with no tag but the module's base tag (BASE_TAGS) and no
+# -race: GOOS linux, cgo on (a native build on a GitHub runner, which has a C compiler) and the
+# runner's GOARCH, which a caller names.
 RUNNER_GOOS = "linux"
 AMD64 = "amd64"  # ubuntu-24.04's GOARCH
 ARM64 = "arm64"  # ubuntu-24.04-arm's GOARCH
@@ -1062,17 +1085,21 @@ def declared_tests(module, directories, names, arches, always=()) -> dict:
     """The tests each _test.go file of `directories` (each a package directory of `module`)
     declares that a runner of each GOARCH of `arches` compiles: per file, as a posix path, the
     GO_TEST_FUNC names of its code (go_code_only), TestMain apart. Which files a runner compiles is
-    `go list -e -find` under GOOS linux, that GOARCH, CGO_ENABLED=1, no -tags and GOPROXY=off
-    (go_build_tags.compiled), one listing per GOARCH over every directory, so a `//go:build linux`
-    file and an `x_linux_test.go` count, and a `//go:build natslive` file, a `// +build darwin`
-    file and an `x_darwin_test.go` do not; a file compiled on one GOARCH of `arches` and not on
-    another is read as compiled on none. A file is read only when its text writes one of `names`,
-    or `always` names it, since go_code_only walks a file character by character; a file the
-    runners do not compile is read as declaring none. The one reader the holds below use."""
+    `go list -e -find` under GOOS linux, that GOARCH, CGO_ENABLED=1, GOPROXY=off and no -tags but
+    the module's base tag (BASE_TAGS: `-tags testhooks` for packages/envoy, whose every step passes
+    it; none for packages/daemon) (go_build_tags.compiled), one listing per GOARCH over every
+    directory, so a `//go:build linux` file, an `x_linux_test.go` and in packages/envoy a
+    `//go:build testhooks` file count, and a `//go:build natslive` file, a `natslive && testhooks`
+    one, a `!testhooks` one, a `// +build darwin` file and an `x_darwin_test.go` do not; a file
+    compiled on one GOARCH of `arches` and not on another is read as compiled on none. A file is
+    read only when its text writes one of `names`, or `always` names it, since go_code_only walks a
+    file character by character; a file the runners do not compile is read as declaring none. The
+    one reader the holds below use."""
     directories = [Path(directory) for directory in directories]
+    base = [BASE_TAGS[module]] if module in BASE_TAGS else []
     built = None
     for arch in arches:
-        files = compiled(Path(module), RUNNER_GOOS, arch, [], directories, CGO_ENABLED="1", GOFLAGS="")
+        files = compiled(Path(module), RUNNER_GOOS, arch, base, directories, CGO_ENABLED="1", GOFLAGS="")
         built = files if built is None else built & files
     found = {}
     for directory in directories:
@@ -1788,10 +1815,11 @@ UNIT_TEST_TIMEOUT = "20m"
 
 # The tests envoy-go's step "Count the store-form rows on each backend" runs through
 # packages/envoy/scripts/backend-count.sh, by package, counting each one's passes on each store
-# (the verification's check c8). It runs them in envoy-go-skips, with the job's env, no -tags and
-# no -race, the build the unit legs run cmd/cipher and internal/cipher/api in, so a second run in
-# a leg asked nothing the count does not: the legs skip them by name, and the count is their one
-# run (O15 of dispatch://INFRA-1408, which go-test-step-expansion.py's duplicate verdict reads;
+# (the verification's check c8). It runs them in envoy-go-skips, with the job's env, no tag but the
+# module's base tag (testhooks) and no -race, the build the unit legs run cmd/cipher and
+# internal/cipher/api in, so a second run in a leg asked nothing the count does not: the legs skip
+# them by name, and the count is their one run (O15 of dispatch://INFRA-1408, which
+# go-test-step-expansion.py's duplicate verdict reads;
 # .github/scripts/audited_scripts.py's BACKEND_COUNT_TESTS is this list).
 BACKEND_COUNT_AGENT_SECRETS = "cmd/cipher"
 BACKEND_COUNT_BROKER_API = f"{DATABASE_SKIPS_TREE}/api"
@@ -1863,6 +1891,19 @@ ENVOY_RACE_LEGS_JOB = "envoy-go-race-legs"
 ENVOY_INTEGRATION_PACKAGE = "internal/integration"
 ENVOY_LEGS = go_legs.module_entry(ENVOY, Path(GO_LEGS))
 UNIT_TEST_STEP = "Unit test envoy Go package"
+# The steps that compile the envoy module's production build with no tag, which rule 28 of
+# check-ci-filters.sh lets run a go test or go vet line without the module's base tag (BASE_TAGS),
+# each as (the job, the step's name); every other go test, go vet and test compile of the module
+# passes `-tags testhooks`, joined with its own tag. envoy-go-build's untagged vet is the oracle that
+# every file naming a symbol only the test hooks' build declares carries the tag, and
+# envoy-go-alone's untagged step runs the tests of the production build (the refusals and the
+# `!testhooks` bodies) by name on Postgres. The production build itself, envoy-go-build's
+# `go build ./cmd/dispatch ./cmd/listener` and its untagged `openapi --check`, runs no go test or go
+# vet and needs no entry. The rule refuses an entry no workflow's step answers, and one whose step
+# runs no such line without the tag.
+PRODUCTION_VET_STEP = "Vet the production build untagged"
+PRODUCTION_TESTS_STEP = "Test the production build untagged"
+PRODUCTION_BUILD_STEPS = [("envoy-go-build", PRODUCTION_VET_STEP), (ENVOY_ALONE_JOB, PRODUCTION_TESTS_STEP)]
 
 
 def within(package, lane_package):
@@ -2136,9 +2177,10 @@ def hold_unit_alone_tests(alone=None, packages=None, module=ENVOY):
     file of another package of the unit legs declares too (the legs' -skip, read in every package
     a leg runs, would leave that test out there, where no alone step runs it). A test is what
     hold_plugin_pack_tests() reads one as (declared_tests), in a file the alone step's runner
-    (ubuntu-24.04-arm, arm64) compiles with no -tags (declared_tests): a `//go:build linux` file
-    and an `x_linux_test.go` do, and a `//go:build natslive` file and an `x_darwin_test.go` do
-    not. check-ci-filters.test.sh holds the refusals on a fixture module."""
+    (ubuntu-24.04-arm, arm64) compiles with no tag but the module's base tag (declared_tests): a
+    `//go:build linux` file, an `x_linux_test.go` and a `//go:build testhooks` file do, and a
+    `//go:build natslive` file, a `natslive && testhooks` one, a `!testhooks` one and an
+    `x_darwin_test.go` do not. check-ci-filters.test.sh holds the refusals on a fixture module."""
     alone = UNIT_ALONE_TESTS if alone is None else alone
     packages = ENVOY_UNIT_PACKAGES if packages is None else packages
     wanted = {name for names in alone.values() for name in names}
@@ -2157,9 +2199,9 @@ def hold_unit_alone_tests(alone=None, packages=None, module=ENVOY):
             where = declared.get(name, set())
             if package not in where:
                 problems.append(f"{name}, which no _test.go file of {module}/{package} that the runner's "
-                                f"linux/arm64 build compiles declares as a test `go test` runs (neither the alone "
-                                f"step nor the legs pass -tags, so a declaration in a file that build leaves out, "
-                                f"behind a tag or for another platform, is none)")
+                                f"linux/arm64 build compiles declares as a test `go test` runs (the alone step and "
+                                f"the legs pass no tag but the module's base tag, so a declaration in a file that build "
+                                f"leaves out, behind a tag or for another platform, is none)")
             elif len(where) > 1:
                 problems.append(f"{name}, which {', '.join(sorted(where - {package}))} declare(s) too, where the "
                                 f"legs' -skip would leave it out and no alone step runs it")
@@ -2194,9 +2236,9 @@ def hold_web_fixture_tests():
     reading and a stale fixture the web app's view tests draw would be gone with every step
     green. A test is what hold_plugin_pack_tests() reads one as: every top-level Test, Fuzz or
     Example of GO_TEST_FUNC, TestMain apart (declared_tests), and only in a file the -run step's
-    runner (envoy-go-build, ubuntu-24.04, amd64) compiles with no -tags (declared_tests), since
-    neither step passes -tags and a name behind a tag is one the -run cannot reach and the -skip
-    need not skip.
+    runner (envoy-go-build, ubuntu-24.04, amd64) compiles with no tag but the module's base tag
+    (declared_tests), since neither step passes another and a name behind a tag is one the -run
+    cannot reach and the -skip need not skip.
     Of that precedent's two rules this ports the first and not the second - that its list name
     every test of the one file the job took whole - as hold_supervise_table_tests() does not,
     for that guard's reason and one of this list's own. Its reason: the whole-file rule holds a
@@ -2227,10 +2269,10 @@ def hold_web_fixture_tests():
                          f"top-level `func Test…`, `func Fuzz…` or `func Example…`, TestMain apart): the fixture "
                          f"step's -run matches nothing of that name and passes green, and the unit step's -skip skips "
                          f"nothing, so the committed fixture is written by a run carrying no --check and checked by no "
-                         f"run at all. Neither step passes -tags, so a declaration in a file that build leaves out, "
-                         f"behind a tag or for another platform, is none here. Follow the rename, move the test to a "
-                         f"file that build compiles, or, where the fixture check has gone, take the name out and "
-                         f"leave the test to the unit step")
+                         f"run at all. Neither step passes a tag but the module's base tag, so a declaration in a "
+                         f"file that build leaves out, behind a tag or for another platform, is none here. Follow the "
+                         f"rename, move the test to a file that build compiles, or, where the fixture check has gone, "
+                         f"take the name out and leave the test to the unit step")
 
 
 hold_web_fixture_tests()
@@ -2407,12 +2449,14 @@ def race_impossible_tests_of(path: Path) -> set:
     the claim model's), and it is refused unless it carries the tag and its tests are exactly the
     names that list holds for it. A file PG_STAT_STATEMENTS_TESTS names keeps its tests here, and
     is refused on the same two counts, since race_impossible_script() runs the names that list
-    holds on another Postgres."""
+    holds on another Postgres. The line is read as a run that passes the base tag reads it
+    (base_constraint): `!race && testhooks` is `!race`, and `testhooks` alone no constraint."""
     text = path.read_text()
     found = GO_BUILD_LINE.search(text)
-    constraint = found.group(1) if found else ""
+    written = found.group(1) if found else ""
+    constraint = base_constraint(written)
     if constraint not in ("", "race", "!race") and re.search(r"\brace\b", constraint):
-        raise ValueError(f"{path}: `//go:build {constraint}` names race in a form ci_job_reads.py does not read; "
+        raise ValueError(f"{path}: `//go:build {written}` names race in a form ci_job_reads.py does not read; "
                          "teach race_impossible_tests_of() the form, or the plain step loses the file's tests")
     exempt = BY_NAME_TESTS.get(path.as_posix())
     if exempt is not None and constraint != "!race":

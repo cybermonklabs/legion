@@ -288,10 +288,15 @@
 #      envoy_go_race takes .github/scripts/go-tagged-tests.sh, which listener-server-change's soak
 #      takes its -run from. This check holds the computed filters to it again and reports each
 #      pairing. The table is no entry's to opt into: every `go test` step of those files that
-#      passes both `-tags` and `-run` must be named by an entry, matched by the file it is in and
-#      by its job and step name, and one no entry names fails naming that file, the job and the
-#      step, so a tag step added without an entry, or an entry deleted while its step stays, is
-#      held too. What a step runs is its go test lines: its run:'s own, or, where the run: is an
+#      passes `-run` and a tag beyond its module's base tag (ci_job_reads.py's BASE_TAGS, the
+#      `testhooks` every go test of the envoy module passes, which adds no test a step leans on
+#      another job for: `-tags testhooks -run` selects among the package's tests as a plain -run
+#      does, and `-tags natslive,testhooks -run` runs what natslive adds) must be named by an entry,
+#      matched by the file it is in and by its job and step name, and one no entry names fails
+#      naming that file, the job and the step, so a tag step added without an entry, or an entry
+#      deleted while its step stays, is held too. A step whose -run runs under no tag but the base
+#      one is no tag step, and an entry naming it is stale. What a step runs is its go test lines:
+#      its run:'s own, or, where the run: is an
 #      audited_scripts.AUDITED_SCRIPTS script, the go test commands of that entry's reading, which
 #      a person made and the script's SHA-256 pins. audited_scripts.reading_of says which: a run:
 #      that is the script's path, alone or followed by an argument list the entry lists, from the
@@ -556,6 +561,26 @@
 #      CI_RESULTS_CONFIG, since the rules above hold those two files alone, and another workflow,
 #      a pull_request_target one among them, could hand a value to a fork's code or print it
 #      unmasked.
+#  28. a go test or go vet line of a module ci_job_reads.py's BASE_TAGS names - the envoy module,
+#      packages/envoy, whose test hooks build under `testhooks` alone - that does not pass the
+#      module's base tag in its -tags, a test compile (`go test -c`, `go test -run '^$'`) among
+#      them, in a step of any workflow of .github/workflows, but in a step ci_job_reads.py's
+#      PRODUCTION_BUILD_STEPS names by its job and its name: those test the production build with
+#      no tag (envoy-go-build's untagged vet, the oracle that every file naming a tag-only symbol
+#      carries the tag, and envoy-go-alone's untagged tests of the production refusals and the
+#      `!testhooks` bodies). The refusal names the file, the job, the step and the first such line,
+#      and says to pass the tag or list the step. A step's lines are read as rule 15 reads them, its
+#      go vet lines too: its run:'s, or its audited script's reading, run in the script's module;
+#      a line's module is the one whose go.mod holds the directory its command runs in (the
+#      step's, moved by a `cd <dir>` line, a `cd <dir> &&` in front of the command and its
+#      `go -C`), so packages/envoy/infra and packages/daemon, modules of their own that link the
+#      production build, keep their flags. A line whose -tags the shell expands is refused, since
+#      whether it holds the tag is unknown; a vet over the tag sets go_build_tags.py prints (the
+#      darwin vets) passes, since the first set holds every tag a constraint of the module names
+#      and rule 20 holds the sets to every file. A step naming an audited script of such a module
+#      in a form no entry reads fails too, and so does a PRODUCTION_BUILD_STEPS entry naming a
+#      step no workflow has, or one that runs no line without the tag. A `go build` or `go run`
+#      line is neither, and passes: the production build is `go build ./cmd/dispatch`.
 #
 # A branch made before the gates and the //ci: lines moved out of ci_job_reads.py keeps its old
 # RULES and GATES there, and .github/ci-filters.yaml, when it merges main: the table refuses to
