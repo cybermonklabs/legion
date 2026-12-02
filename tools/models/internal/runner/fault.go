@@ -5,8 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"sync"
-	"sync/atomic"
+	"slices"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -14,62 +13,92 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-type faultTask func(context.Context) []report.Row
+// A faultCheck is one row of a planted fault with what the check that gave it used. One fault can
+// give two rows, the simulator's and TLC's, and each check is metered on its own, from its start.
+type faultCheck struct {
+	row  report.Row
+	used report.Usage
+}
+
+type faultTask func(context.Context) []faultCheck
 type faultTasks map[string]faultTask
+
+// oneCheck runs a fault task that is a single check under a meter of its own, from its start.
+func oneCheck(ctx context.Context, check func(context.Context) []report.Row) []faultCheck {
+	rows, used := measure(ctx, check)
+	checks := make([]faultCheck, 0, len(rows))
+	for _, row := range rows {
+		checks = append(checks, faultCheck{row, used})
+	}
+	return checks
+}
+
+// unmetered gives rows that no check produced, so they carry no usage.
+func unmetered(rows ...report.Row) []faultCheck {
+	checks := make([]faultCheck, 0, len(rows))
+	for _, row := range rows {
+		checks = append(checks, faultCheck{row: row})
+	}
+	return checks
+}
+
+func unfinishedChecks(checks []faultCheck) bool {
+	return len(checks) == 0 || slices.ContainsFunc(checks, func(c faultCheck) bool { return c.row.Verdict.Status == verdict.NoResult })
+}
 
 func faultConcurrency(jobs, workers, tasks int) int {
 	return min(tasks, max(1, jobs/workers))
 }
 
-func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTasks, workers int) {
-	ordered := make([]faultTask, 0, len(tasks))
+// runFaultsWhenReady checks the planted faults that have a task, each once ready closes for it,
+// and records them in manifest order.
+func (s *session) runFaultsWhenReady(ctx context.Context, m manifest.Model, tasks faultTasks, ready map[string]<-chan struct{}, workers int) {
+	var ordered []faultTask
+	var when []<-chan struct{}
 	for _, f := range m.Faults {
 		if task := tasks[f.Name]; task != nil {
+			ordered, when = append(ordered, task), append(when, ready[f.Name])
+		}
+	}
+	runCheckPoolWhenReady(ctx, s.options.Jobs, workers, when, func(ctx context.Context, i int) []faultCheck {
+		return ordered[i](ctx)
+	}, unfinishedChecks, s.recordFaultChecks(m))
+}
+
+// recordFaultChecks records a fault's rows, each with its own usage; the pool's spans the whole
+// task, its waits and tree included.
+func (s *session) recordFaultChecks(m manifest.Model) func(int, []faultCheck, report.Usage) {
+	return func(_ int, checks []faultCheck, _ report.Usage) {
+		for _, c := range checks {
+			c.used.Go = c.row.Go
+			s.time(m.ID, c.row.Stage+" fault "+c.row.Fault, c.row.Bounds, c.row.Elapsed, c.used)
+			s.record(c.row)
+		}
+	}
+}
+
+// runFaults checks the planted faults that have a task, and records them in manifest order. It
+// starts the faults waits names after every other, so a fault that waits for a baseline holds no
+// pool worker another fault could have run in.
+func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTasks, workers int, waits map[string]bool) {
+	ordered := make([]faultTask, 0, len(tasks))
+	var ready, later []int
+	for _, f := range m.Faults {
+		if task := tasks[f.Name]; task != nil {
+			if waits[f.Name] {
+				later = append(later, len(ordered))
+			} else {
+				ready = append(ready, len(ordered))
+			}
 			ordered = append(ordered, task)
 		}
 	}
 	if len(ordered) == 0 {
 		return
 	}
-	type result struct {
-		index int
-		rows  []report.Row
-	}
-	parallel := faultConcurrency(s.options.Jobs, workers, len(ordered))
-	results := make(chan result, parallel)
-	var pool sync.WaitGroup
-	var next atomic.Int64
-	for range parallel {
-		pool.Go(func() {
-			for interruptErr(ctx) == nil {
-				i := int(next.Add(1) - 1)
-				if i >= len(ordered) {
-					return
-				}
-				results <- result{i, ordered[i](ctx)}
-			}
-		})
-	}
-	go func() {
-		pool.Wait()
-		close(results)
-	}()
-	pending := make(map[int][]report.Row)
-	printIndex := 0
-	for finished := range results {
-		if interruptErr(ctx) != nil {
-			continue // Drain the workers without recording unfinished checks.
-		}
-		pending[finished.index] = finished.rows
-		for rows, ok := pending[printIndex]; ok; rows, ok = pending[printIndex] {
-			for _, row := range rows {
-				s.results.Time(m.ID, row.Stage+" fault "+row.Fault, row.Bounds, row.Elapsed)
-				s.record(row)
-			}
-			delete(pending, printIndex)
-			printIndex++
-		}
-	}
+	runCheckPoolInOrder(ctx, s.options.Jobs, workers, len(ordered), append(ready, later...), func(ctx context.Context, i int) []faultCheck {
+		return ordered[i](ctx)
+	}, unfinishedChecks, s.recordFaultChecks(m))
 }
 
 func (s *session) faultTree(ctx context.Context, m manifest.Model, f manifest.Fault, opts treeOptions) (string, error) {
@@ -110,14 +139,14 @@ type faultSearch struct {
 	base verdict.Verdict
 }
 
-func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.Property, f manifest.Fault, searches []faultSearch, backed bool) []report.Row {
+func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.Property, f manifest.Fault, searches []faultSearch, backed bool) []faultCheck {
 	if len(searches) == 0 {
 		v := verdict.Verdict{Status: verdict.NotRun, Detail: "fault requires exhaustive"}
 		if detail := limitDetail(ctx, ""); detail != "" {
 			v = noResult(detail)
 		}
-		return []report.Row{{Model: m.ID, Property: p.Name, Fault: f.Name, Stage: "exhaustive", Backend: report.Pipeline,
-			Verdict: v}}
+		return unmetered(report.Row{Model: m.ID, Property: p.Name, Fault: f.Name, Stage: "exhaustive", Backend: report.Pipeline,
+			Verdict: v})
 	}
 	var tree string
 	for _, q := range searches {
@@ -128,42 +157,45 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 				if limitDetail(ctx, "") != "" {
 					break // Emit every unfinished stage below.
 				}
-				row := q.row(p.Name, "fault", verdict.Verdict{})
+				row := q.row(p.Name, "fault", f.Timeout, verdict.Verdict{})
 				row.Fault = f.Name
-				return faultTreeError(ctx, row, err)
+				return unmetered(faultTreeError(ctx, row, err)...)
 			}
-			defer os.RemoveAll(tree)
+			defer s.removeTree(tree)
 			break
 		}
 	}
 	follows := len(searches) == 2
-	var rows []report.Row
+	var checks []faultCheck
 	for _, q := range searches {
 		if interruptErr(ctx) != nil {
 			break
 		}
 		var row report.Row
+		var used report.Usage
 		switch {
 		case limitDetail(ctx, "") != "":
-			row = q.row(p.Name, "fault", noResult(limitDetail(ctx, "")))
+			row = q.row(p.Name, "fault", f.Timeout, noResult(limitDetail(ctx, "")))
 			row.Fault = f.Name
 		case q.unavailable() || q.base.Status == verdict.Pass:
-			row = q.one(ctx, tree, p, "fault", f.Name)
+			row, used = measure(ctx, func(ctx context.Context) report.Row {
+				return q.one(ctx, tree, p, "fault", f, !q.tlc() && f.Stage != "simulate")
+			})
 		case !q.tlc() && follows && q.base.Status == verdict.Deferred:
 			continue
 		default:
-			row = q.row(p.Name, "fault", noResult(unpatched))
+			row = q.row(p.Name, "fault", f.Timeout, noResult(unpatched))
 			row.Fault = f.Name
 		}
 		if follows && !q.tlc() {
 			row = deferSample(row)
 		}
-		rows = append(rows, row)
+		checks = append(checks, faultCheck{row, used})
 		if !q.tlc() && backed && row.Verdict.Status == verdict.Pass {
 			break
 		}
 	}
-	return rows
+	return checks
 }
 
 func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Property, f manifest.Fault, warm, backend string, passed bool) []report.Row {
@@ -195,7 +227,7 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 }
 
 func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Fault, test manifest.GoTest, exe, warm string, depth manifest.Depth, row report.Row) []report.Row {
-	row.Fault, row.Elapsed = f.Name, nil
+	row.Fault, row.Elapsed, row.Go = f.Name, nil, nil
 	if detail := limitDetail(ctx, ""); detail != "" {
 		row.Seed = ""
 		return faultError(row, detail)

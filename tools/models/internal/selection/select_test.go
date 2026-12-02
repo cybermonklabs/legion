@@ -275,13 +275,13 @@ func TestMatrixFlagsFollowSelectedFamiliesStagesAndProperties(t *testing.T) {
 		o    Options
 		want []Leg
 	}{
-		{Options{Depth: "ci", Models: []string{"fixture"}}, []Leg{{ID: "fixture", Kind: "quint"}}},
-		{Options{Depth: "deep", Models: []string{"fixture"}}, []Leg{{ID: "fixture", Kind: "quint", Java: true, Bun: true}}},
-		{Options{Depth: "deep", Stages: []string{"simulate"}}, []Leg{{ID: "fixture", Kind: "quint"}}},
-		{Options{Depth: "deep", Properties: []string{"violation"}}, []Leg{{ID: "fixture", Kind: "quint"}}},
-		{Options{Depth: "deep", Stages: []string{"go-tests"}, Properties: []string{"compare"}}, []Leg{{ID: "airlock", Kind: "lean", Lean: true, Postgres: true}}},
-		{Options{Depth: "deep", Stages: []string{"fuzz"}, Properties: []string{"compare"}}, []Leg{{ID: "airlock", Kind: "lean", Lean: true, Fuzz: true, Postgres: true}}},
-		{Options{Depth: "deep", Properties: []string{"T1"}}, []Leg{{ID: "airlock", Kind: "lean", Lean: true}}},
+		{Options{Depth: "ci", Models: []string{"fixture"}}, []Leg{{ID: "fixture", Model: "fixture", Kind: "quint"}}},
+		{Options{Depth: "deep", Models: []string{"fixture"}}, []Leg{{ID: "fixture", Model: "fixture", Kind: "quint", Java: true, Bun: true}}},
+		{Options{Depth: "deep", Stages: []string{"simulate"}}, []Leg{{ID: "fixture", Model: "fixture", Kind: "quint"}}},
+		{Options{Depth: "deep", Properties: []string{"violation"}}, []Leg{{ID: "fixture", Model: "fixture", Kind: "quint"}}},
+		{Options{Depth: "deep", Stages: []string{"go-tests"}, Properties: []string{"compare"}}, []Leg{{ID: "airlock", Model: "airlock", Kind: "lean", Lean: true, Postgres: true}}},
+		{Options{Depth: "deep", Stages: []string{"fuzz"}, Properties: []string{"compare"}}, []Leg{{ID: "airlock", Model: "airlock", Kind: "lean", Lean: true, Fuzz: true, Postgres: true}}},
+		{Options{Depth: "deep", Properties: []string{"T1"}}, []Leg{{ID: "airlock", Model: "airlock", Kind: "lean", Lean: true}}},
 	} {
 		got, err := Matrix(t.Context(), root, models, row.o, nil, io.Discard)
 		if err != nil || !slices.Equal(got, row.want) {
@@ -289,7 +289,7 @@ func TestMatrixFlagsFollowSelectedFamiliesStagesAndProperties(t *testing.T) {
 		}
 	}
 	models[0].Inputs[0].Generate[0] = "go"
-	if got, err := Matrix(t.Context(), root, models[:1], Options{Depth: "deep"}, nil, io.Discard); err != nil || !slices.Equal(got, []Leg{{ID: "fixture", Kind: "quint", Java: true}}) {
+	if got, err := Matrix(t.Context(), root, models[:1], Options{Depth: "deep"}, nil, io.Discard); err != nil || !slices.Equal(got, []Leg{{ID: "fixture", Model: "fixture", Kind: "quint", Java: true}}) {
 		t.Fatalf("non-Bun generator: %v (%v)", got, err)
 	}
 	models[0].Inputs[0].Generate[0] = "bun"
@@ -297,7 +297,7 @@ func TestMatrixFlagsFollowSelectedFamiliesStagesAndProperties(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "bun"), nil, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := Matrix(t.Context(), root, models[:1], Options{Depth: "deep"}, nil, io.Discard); err != nil || !slices.Equal(got, []Leg{{ID: "fixture", Kind: "quint", Java: true}}) {
+	if got, err := Matrix(t.Context(), root, models[:1], Options{Depth: "deep"}, nil, io.Discard); err != nil || !slices.Equal(got, []Leg{{ID: "fixture", Model: "fixture", Kind: "quint", Java: true}}) {
 		t.Fatalf("repository file named bun: %v (%v)", got, err)
 	}
 }
