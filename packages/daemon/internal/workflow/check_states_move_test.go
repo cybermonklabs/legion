@@ -194,17 +194,9 @@ func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 		implementing, _ := w.PlaceOf(phase.Implementing)
 		// A run with no plan rows holds no mark, so its testing step reads k3 as it reads the
 		// rest and its fail sends the work back.
-		k3 := struct {
-			want   phase.Phase
-			result string
-			back   *int
-		}{walk.passTo, string(ResultPassed), nil}
+		k3Want, k3Result, k3Back := walk.passTo, string(ResultPassed), (*int)(nil)
 		if walk.plan == nil {
-			k3 = struct {
-				want   phase.Phase
-				result string
-				back   *int
-			}{phase.Implementing, string(ResultFailed), &implementing.Position}
+			k3Want, k3Result, k3Back = phase.Implementing, string(ResultFailed), &implementing.Position
 		}
 		tested := 0
 		for i, step := range w.Steps {
@@ -221,7 +213,7 @@ func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 				back   *int
 			}{
 				{"each check reads yes", []intake.DispatchCheckState{passOf("k1", "tester"), passOf("k2", "tester")}, walk.passTo, string(ResultPassed), nil},
-				{"a check that a CI job runs reads no", k3Failed, k3.want, k3.result, k3.back},
+				{"a check that a CI job runs reads no", k3Failed, k3Want, k3Result, k3Back},
 				{"a check reads no", []intake.DispatchCheckState{passOf("k1", "tester"), stateOf("k2", "no", "fail")}, phase.Implementing, string(ResultFailed), &implementing.Position},
 			} {
 				t.Run(fmt.Sprintf("%s, step %d (%s): %s", walk.name, place, p, tc.name), func(t *testing.T) {

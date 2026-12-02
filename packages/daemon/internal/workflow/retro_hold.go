@@ -33,8 +33,8 @@ type endHold struct {
 //  2. record.HoldForFix, with the check and the head of a fix of its task that reads its job or
 //     runs (record.Store.RunningFix): the steps beside a fix wait for it.
 //  3. record.HoldForCI, with what of the CI at its task's head has not passed (ciWaits), for
-//     every task of a run that takes a fix, with plan rows or none: each check that a CI job runs
-//     must pass at the head.
+//     every task of a run that takes a fix (record.Store.RunFixesCI), which only a run with plan
+//     rows can be: each check that a CI job runs must pass at the head.
 //
 // The hold for CI is the run's to take: a run that takes no fix
 // (record.Store.RunFixesCI) ends its task as it does before this release, with no wait at its
@@ -58,14 +58,18 @@ func (e *Engine) retroHold(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if held.code != "" {
 		return endHold{reason: record.HoldForChildren, held: held}, nil
 	}
-	if w.Stored {
-		fix, err := e.store.RunningFix(ctx, tx, issue.Key, issue.Generation, w.Task)
-		if err != nil {
-			return endHold{}, err
-		}
-		if fix != nil {
-			return endHold{reason: record.HoldForFix, waits: []string{fix.Check, fix.Head}}, nil
-		}
+	if !w.Stored {
+		// A run with no plan rows takes no fix: plan_tasks stands on a row of issue_plans at the
+		// run's generation (20261117034837_issue_plans), which such a run has none of, so
+		// record.Store.RunFixesCI reads false for it and the read is not made.
+		return endHold{}, nil
+	}
+	fix, err := e.store.RunningFix(ctx, tx, issue.Key, issue.Generation, w.Task)
+	if err != nil {
+		return endHold{}, err
+	}
+	if fix != nil {
+		return endHold{reason: record.HoldForFix, waits: []string{fix.Check, fix.Head}}, nil
 	}
 	fixesCI, err := e.store.RunFixesCI(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || !fixesCI {

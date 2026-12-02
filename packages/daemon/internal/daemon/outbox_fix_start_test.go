@@ -91,7 +91,10 @@ func newFixStartRig(t *testing.T, stands func(*record.Issue)) *fixStartRig {
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records, log: quietLogger()}).phaseHolds
-	adoptingAsTheDaemonDoes(sup)
+	// The two deps a phase task's adopting send needs, and not the background read: this
+	// supervisor is built over no store (newOutboxSupervisor), and no agent of the rig reports
+	// background work, so the read would have nothing to answer from (adoptingWithNoBackgroundRead).
+	adoptingWithNoBackgroundRead(sup)
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	logs := &syncBuffer{}

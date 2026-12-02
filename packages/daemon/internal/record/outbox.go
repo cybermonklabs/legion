@@ -4080,8 +4080,8 @@ func designReview(decision DecisionKind) bool {
 // any longer (workflow's StartHeldRetro). It is told once for each of the three holds and each run
 // of the retro (workflow's tellRetroHeld). Or a task whose last step passed, held while a fix of it
 // runs (HoldForFix) or until each check a CI job runs passes at its head (HoldForCI), the end hold
-// every task has (workflow's retroHold, endHoldNotice): its reason names the fix's check and head,
-// or each check not yet passed, and what the owner can do before then.
+// of every task whose run takes a fix (workflow's retroHold, endHoldNotice): its reason names the
+// fix's check and head, or each check not yet passed, and what the owner can do before then.
 //
 // `plan-not-taken` is a plan its issue's first step did not take, the first step telling the
 // issue's architect once, whatever number of versions it passed over, after it deleted their
