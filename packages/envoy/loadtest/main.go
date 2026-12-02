@@ -90,6 +90,12 @@ func main() {
 		err = runProxy(os.Args[2:])
 	case "copy":
 		err = runCopy(os.Args[2:])
+	case "mix-fetch":
+		err = runMixFetch(os.Args[2:])
+	case "mix-redact":
+		err = runMixRedact(os.Args[2:])
+	case "route-census":
+		err = runRouteCensus(os.Args[2:])
 	case "seed":
 		err = runSeed(os.Args[2:])
 	case "seed-refs":

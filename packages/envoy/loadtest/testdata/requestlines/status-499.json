@@ -1,0 +1,18 @@
+[
+  {
+    "insertId": "5jipzmtzj8muypvd",
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "container_name": "envoy-dispatch",
+        "namespace_name": "dispatch",
+        "project_id": "example-project"
+      }
+    },
+    "severity": "ERROR",
+    "textPayload": "time=2026-12-01T03:59:53.507Z level=INFO msg=\"dispatch: request\" method=GET route=/api/v1/agents/{session_id}/answers path=/api/v1/agents/00000000-0000-4000-9000-000000000001/answers caller_kind=token caller=person-1@example.com host=dispatch.example.internal address=192.0.2.1 peer=192.0.2.2 user_agent=Bun/1.4.4 status=499 elapsed_ms=81 bytes=52 db_ms=81 db_calls=3 db_wait_ms=0 roster_wait_ms=0",
+    "timestamp": "2026-12-01T03:59:53.508193075Z",
+    "receiveTimestamp": "2026-12-01T03:59:56.434325865Z"
+  }
+]
