@@ -49,21 +49,25 @@ interface SeededTree {
 }
 
 /** A parent with open issues two levels under it (`SeededTree`), named for `name`. The parent is
- *  left in work, or in `parentStatus` where the caller names another: the board's rows seed it
- *  in Todo, one status away from the Backlog they move it to. */
+ *  left in work, or in `parentStatus` where the caller names another: the board's rows seed it in
+ *  Todo, one status away from the Backlog they move it to. Each create skips Dispatch's duplicate
+ *  check (`force`), so a row may seed more than one tree. */
 export async function seedTree(name: string, parentStatus = "in_progress"): Promise<SeededTree> {
-  const parent = await createIssue({ project: "CORE", title: `${name} parent` });
+  const parent = await createIssue({ force: true, project: "CORE", title: `${name} parent` });
   const working = await createIssue({
+    force: true,
     parent: parent.key,
     project: "CORE",
     title: `${name} child in todo`,
   });
   const grandchild = await createIssue({
+    force: true,
     parent: working.key,
     project: "CORE",
     title: `${name} grandchild`,
   });
   const waiting = await createIssue({
+    force: true,
     parent: parent.key,
     project: "CORE",
     title: `${name} child in backlog`,
