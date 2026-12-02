@@ -108,19 +108,19 @@ func TestMergeWindowRepositoriesRender(t *testing.T) {
 		},
 		{
 			name: "missing owner", repos: []string{"repo-a"}, withImage: true,
-			wantError: `mergeWindowRepos[0] "repo-a" must be a GitHub owner/name`,
+			wantError: `mergeWindowRepos[0] "repo-a": must be a GitHub owner/name (owner up to 39 characters, name up to 100)`,
 		},
 		{
 			name: "invalid name after trimming .git", repos: []string{"owner-a/.GIT"}, withImage: true,
-			wantError: `mergeWindowRepos[0] "owner-a/.GIT" must be a GitHub owner/name`,
+			wantError: `mergeWindowRepos[0] "owner-a/.GIT": must be a GitHub owner/name (owner up to 39 characters, name up to 100)`,
 		},
 		{
 			name: "comma", repos: []string{"owner-a/repo-a,owner-b/repo-b"}, withImage: true,
-			wantError: `mergeWindowRepos[0] "owner-a/repo-a,owner-b/repo-b" must be a GitHub owner/name`,
+			wantError: `mergeWindowRepos[0] "owner-a/repo-a,owner-b/repo-b": must be a GitHub owner/name (owner up to 39 characters, name up to 100)`,
 		},
 		{
 			name: "whitespace", repos: []string{"owner-a/repo-a "}, withImage: true,
-			wantError: `mergeWindowRepos[0] "owner-a/repo-a " must be a GitHub owner/name`,
+			wantError: `mergeWindowRepos[0] "owner-a/repo-a ": must be a GitHub owner/name (owner up to 39 characters, name up to 100)`,
 		},
 		{
 			name: "managed user", repos: []string{"mona-cat_octo/widgets"}, withImage: true,
@@ -128,11 +128,11 @@ func TestMergeWindowRepositoriesRender(t *testing.T) {
 		},
 		{
 			name: "leading dot", repos: []string{"acme/.github"}, withImage: true,
-			wantError: `mergeWindowRepos[0] "acme/.github" must be a GitHub owner/name`,
+			wantError: `mergeWindowRepos[0] "acme/.github": must be a GitHub owner/name (owner up to 39 characters, name up to 100)`,
 		},
 		{
 			name: "leading hyphen", repos: []string{"acme/-widgets"}, withImage: true,
-			wantError: `mergeWindowRepos[0] "acme/-widgets" must be a GitHub owner/name`,
+			wantError: `mergeWindowRepos[0] "acme/-widgets": must be a GitHub owner/name (owner up to 39 characters, name up to 100)`,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

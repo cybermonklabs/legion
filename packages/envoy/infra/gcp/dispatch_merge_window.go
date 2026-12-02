@@ -44,7 +44,7 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 	}
 	for i, repo := range repos {
 		if err := conflicts.CheckRepo(strings.ToLower(repo)); err != nil {
-			return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos[%d] %q must be a GitHub owner/name without commas or whitespace", i, repo)
+			return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos[%d] %q: %v", i, repo, err)
 		}
 	}
 	return nil

@@ -23,6 +23,4 @@
 -- column unread. A reopen that release records leaves the column as it is, so a pull request this
 -- release read closed stays out of chains until a read or an event of this release says it is
 -- open: the window then judges the pull requests stacked on it Not judged, never passed.
--- The identifier is a 14-digit UTC timestamp, as `migrationid` requires, and sorts after
--- 20261201075933_graph_supertags_plan_role.
 alter table pull_request_window_facts add column closed_head text;
