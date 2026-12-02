@@ -108,8 +108,9 @@ func (s Set) String() string {
 }
 
 // Key is one configured embedder: its identity, the text version it embeds and its size, which
-// registration reads, and the client that embeds a search's query, the deployment that client
-// sends a query to and the floor of its set, which a search of its set reads with (Snapshot).
+// registration reads; the client that embeds a search's query, the deployment that client sends
+// a query to and the floor of its set, which a search of its set reads with (Snapshot); and the
+// tokens a minute its service is configured with.
 type Key struct {
 	Identity    string
 	TextVersion itemblocks.TextVersion
@@ -120,6 +121,13 @@ type Key struct {
 	// pipeline version names it (api's searchPipelineInputs); nothing of the catalog reads it,
 	// since the two deployments serve one model's space and so one set.
 	QueryDeployment string
+	// TokensPerMinute is the quota the embedder's model service is configured with, as its
+	// setting gives it (DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE, DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE);
+	// 0 for a place that takes no such row. It paces the set's background pass through the
+	// client's own limits, two thirds of it (embed.Limits.BackgroundTokensPerMinute), and the
+	// setting itself is what a search's pipeline version names for the next embedder (api's
+	// searchPipelineInputs): the two thirds are rounded, so they name no one quota.
+	TokensPerMinute int
 	// Embedder embeds the query of a search that reads the key's set, under Identity. Nil where
 	// nothing searches the set with the key: search then answers by keywords alone.
 	Embedder embed.Embedder
@@ -203,8 +211,8 @@ func (s *Sets) CurrentIdentity() string { return s.current.Identity }
 // Keys is the embedders the process registered (Register): the current embedder's key and the
 // next one's, each nil where it registered none. They are copies, so a reader changes nothing a
 // search reads. A search's pipeline version is taken from them (api's searchPipelineInputs):
-// they hold every setting search reads of either embedder, its identity, its query deployment,
-// its size, its text version and its floor.
+// they hold every setting of either embedder that the version names, its identity, its query
+// deployment, its size, its text version, its floor and its tokens a minute.
 func (s *Sets) Keys() Setup {
 	var setup Setup
 	if s.currentID != 0 {

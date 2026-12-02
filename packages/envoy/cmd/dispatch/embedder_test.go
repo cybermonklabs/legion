@@ -404,10 +404,10 @@ func TestResolveEmbedderReadsEveryRowOfTheSpecTable(t *testing.T) {
 		want vectorsets.Key
 	}{
 		{"current", vectorSetKey(boot.Embedder, currentClient), vectorsets.Key{
-			Identity: "azure:embed.example/embed-v-5-pro", QueryDeployment: "embed-v-5-fast",
+			Identity: "azure:embed.example/embed-v-5-pro", QueryDeployment: "embed-v-5-fast", TokensPerMinute: 300_000,
 			TextVersion: itemblocks.TextTwo, Dimension: 1024, Embedder: currentClient, Floor: 0.31}},
 		{"next", vectorSetKey(*boot.NextEmbedder, nextClient), vectorsets.Key{
-			Identity: "azure:next-embed.example/embed-v-5-large", QueryDeployment: "embed-v-5-large-fast",
+			Identity: "azure:next-embed.example/embed-v-5-large", QueryDeployment: "embed-v-5-large-fast", TokensPerMinute: 600_000,
 			TextVersion: itemblocks.TextTwo, Dimension: 768, Embedder: nextClient, Floor: 0.29}},
 	} {
 		if *key.got != key.want {
@@ -462,7 +462,10 @@ func TestTheCurrentEmbedderTakesMainsValuesWithItsNewRowsUnset(t *testing.T) {
 			if err != nil {
 				t.Fatalf("newEmbedder: %v", err)
 			}
-			want := vectorsets.Key{Identity: client.Identity(), TextVersion: itemblocks.TextOne, Dimension: 1536, Embedder: client, Floor: 0.25}
+			// The tokens a minute is the row's own, which main's Azure deployment sets too: the
+			// key carries it, and no new row of this issue is set here.
+			want := vectorsets.Key{Identity: client.Identity(), TextVersion: itemblocks.TextOne, Dimension: 1536,
+				TokensPerMinute: row.want.AzureTokensPerMinute, Embedder: client, Floor: 0.25}
 			if got := *vectorSetKey(row.boot.Embedder, client); got != want {
 				t.Errorf("vector set key = %+v, want main's %+v", got, want)
 			}

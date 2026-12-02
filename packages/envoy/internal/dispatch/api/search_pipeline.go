@@ -9,18 +9,23 @@ import (
 )
 
 // searchPipelineInputs is everything a search's answer rests on beside the data it reads: the
-// build's commit and each setting search reads. A search's record names the version of these
-// (searchPipelineVersion), so a reader comparing two days of records can tell the searches one
-// pipeline answered from another's. Each field is fixed for the life of a process, so the server
-// computes the version once, when it registers (register).
+// build's commit, each setting search reads, and every row of the next embedder. A search's
+// record names the version of these (searchPipelineVersion), so a reader comparing two days of
+// records can tell the searches one pipeline answered from another's. Each field is fixed for
+// the life of a process, so the server computes the version once, when it registers (register).
 //
 // The settings of both embedders are here, the current one's and the next one's: a build that
 // fills a next set answers from it the moment search moves to it (vectorsets.Sets.Snapshot), with
 // no setting changed and no restart, so two builds that differ in a next embedder's row answer
-// differently and name two versions (RC5 of dispatch://INFRA-5538). The rows a next embedder has
-// beside these - the tokens a minute its background pass is paced at - are no input: no search
-// reads them, and a build that only paces its queue otherwise answers what the same build at
-// another rate answers.
+// differently and name two versions (RC5 of dispatch://INFRA-5538).
+//
+// The next embedder's tokens a minute is an input though no search reads it: RC5 adds "the next
+// embedder's rows" whole, and its quota is always one of them (the decision of the issue's
+// architect, dispatch://INFRA-5538/comment/0a0058bc-113b-4808-af01-93184da04c3d). The current
+// embedder's tokens a minute is no input: RC5 does not name it, and INFRA-5536's rule is every
+// setting search reads, which a row only the background pass reads is not. The value is the
+// configured quota itself (vectorsets.Key.TokensPerMinute), never the two thirds the background
+// pass is paced at, which rounds and so names no one quota.
 //
 // A change that makes search read a new setting adds it here as a field, and a row for it to
 // TestEachPipelineInputChangesTheVersion, which fails for a field with no row: a setting search
@@ -40,12 +45,15 @@ type searchPipelineInputs struct {
 	EmbedderSize            int
 	EmbedderTextVersion     int
 	EmbedderFloor           float64
-	// The next embedder's settings, the same five, each the zero value where none is configured.
+	// The next embedder's settings, the same five, each the zero value where none is configured,
+	// and the tokens a minute its service is configured with, which the current embedder's
+	// settings leave out.
 	NextEmbedderIdentity        string
 	NextEmbedderQueryDeployment string
 	NextEmbedderSize            int
 	NextEmbedderTextVersion     int
 	NextEmbedderFloor           float64
+	NextEmbedderTokensPerMinute int
 }
 
 // searchPipelineInputsOf is the inputs deps gives a server: its build's commit and the embedders
@@ -68,6 +76,7 @@ func searchPipelineInputsOfKeys(commit string, keys vectorsets.Setup) searchPipe
 	if key := keys.Next; key != nil {
 		inputs.NextEmbedderIdentity, inputs.NextEmbedderQueryDeployment = key.Identity, key.QueryDeployment
 		inputs.NextEmbedderSize, inputs.NextEmbedderTextVersion, inputs.NextEmbedderFloor = key.Dimension, key.TextVersion.Number(), key.Floor
+		inputs.NextEmbedderTokensPerMinute = key.TokensPerMinute
 	}
 	return inputs
 }

@@ -25,24 +25,31 @@ const (
 	searchPipelineNextQueryDeployment = "embed-v-5-large-fast"
 	// searchPipelineNextFloor is the next embedder's floor, the one fitted for its set (RC7).
 	searchPipelineNextFloor = 0.31
+	// The quotas the two embedders' services are configured with
+	// (DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE and DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE). The
+	// current embedder's is no input of the pipeline version and is set here all the same, so
+	// the base is a whole configuration.
+	searchPipelineTokensPerMinute     = 300_000
+	searchPipelineNextTokensPerMinute = 600_000
 )
 
-// pipelineKey is key with the deployment its queries go to and the floor search reads its set at,
-// the two settings of an embedder the vector set tests' own keys leave unset.
-func pipelineKey(key vectorsets.Key, queryDeployment string, floor float64) *vectorsets.Key {
-	key.QueryDeployment, key.Floor = queryDeployment, floor
+// pipelineKey is key with the deployment its queries go to, the floor search reads its set at
+// and the tokens a minute its service is configured with, the three settings of an embedder the
+// vector set tests' own keys leave unset.
+func pipelineKey(key vectorsets.Key, queryDeployment string, floor float64, tokensPerMinute int) *vectorsets.Key {
+	key.QueryDeployment, key.Floor, key.TokensPerMinute = queryDeployment, floor, tokensPerMinute
 	return &key
 }
 
 // searchPipelineSetup is the embedders the settings test changes one row of: a current embedder
 // at main's text, size and floor with a query deployment of its own, and a next embedder beside
-// it at another model, query deployment, size, text and floor. Its current key is main's, so
-// vectorsets.Register gives it the embeddings store's set and a server of it searches as main
+// it at another model, query deployment, size, text, floor and quota. Its current key is main's,
+// so vectorsets.Register gives it the embeddings store's set and a server of it searches as main
 // does; no key names a client, so a search of such a server answers keyword-only, which records
 // its pipeline version as every other search does.
 var searchPipelineSetup = vectorsets.Setup{
-	Current: pipelineKey(mainCurrentKey, searchPipelineQueryDeployment, vectorsets.DefaultFloor),
-	Next:    pipelineKey(nextSetKey, searchPipelineNextQueryDeployment, searchPipelineNextFloor),
+	Current: pipelineKey(mainCurrentKey, searchPipelineQueryDeployment, vectorsets.DefaultFloor, searchPipelineTokensPerMinute),
+	Next:    pipelineKey(nextSetKey, searchPipelineNextQueryDeployment, searchPipelineNextFloor, searchPipelineNextTokensPerMinute),
 }
 
 // searchPipelineBase is the fixed inputs the version tests change one field of at a time: the
@@ -70,6 +77,9 @@ var searchPipelineChanges = map[string]func(*searchPipelineInputs){
 	"NextEmbedderSize":        func(inputs *searchPipelineInputs) { inputs.NextEmbedderSize = 768 },
 	"NextEmbedderTextVersion": func(inputs *searchPipelineInputs) { inputs.NextEmbedderTextVersion = 1 },
 	"NextEmbedderFloor":       func(inputs *searchPipelineInputs) { inputs.NextEmbedderFloor = 0.4 },
+	"NextEmbedderTokensPerMinute": func(inputs *searchPipelineInputs) {
+		inputs.NextEmbedderTokensPerMinute = searchPipelineNextTokensPerMinute / 2
+	},
 }
 
 // The pipeline version reads every input: walked by reflect, each field of searchPipelineInputs
@@ -132,10 +142,10 @@ func withNextKey(setup vectorsets.Setup, change func(*vectorsets.Key)) vectorset
 	return setup
 }
 
-// searchEmbedderSettings is one change of each setting of an embedder that search reads: the
-// current embedder's identity, query deployment, size, text version and floor, and the next
-// embedder's own five. The tokens a minute of either embedder is no row here: it paces the
-// background pass alone, and no search reads it, so two builds that differ in it answer alike
+// searchEmbedderSettings is one change of each setting of an embedder the pipeline version
+// names: the current embedder's identity, query deployment, size, text version and floor, the
+// next embedder's own five, and the next embedder's tokens a minute. The current embedder's
+// tokens a minute has no row: it is no input, which the test holds to below
 // (searchPipelineInputs).
 var searchEmbedderSettings = []searchEmbedderSetting{
 	{rows: "DISPATCH_EMBEDDER, DISPATCH_AZURE_EMBED_ENDPOINT and DISPATCH_AZURE_EMBED_DEPLOYMENT, the current embedder's identity",
@@ -175,6 +185,9 @@ var searchEmbedderSettings = []searchEmbedderSetting{
 	{rows: "DISPATCH_NEXT_EMBED_FLOOR", change: func(setup vectorsets.Setup) vectorsets.Setup {
 		return withNextKey(setup, func(key *vectorsets.Key) { key.Floor = 0.4 })
 	}},
+	{rows: "DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE", recorded: true, change: func(setup vectorsets.Setup) vectorsets.Setup {
+		return withNextKey(setup, func(key *vectorsets.Key) { key.TokensPerMinute = searchPipelineNextTokensPerMinute / 2 })
+	}},
 }
 
 // recordedPipelineVersion is the pipeline version the record of one search names, on a server
@@ -195,10 +208,10 @@ func recordedPipelineVersion(t *testing.T, what string, setup vectorsets.Setup) 
 	return oneSearchRecord(t, database, "id = $1::uuid", id).PipelineVersion
 }
 
-// RC5 and the check cc-version: each setting of an embedder that search reads changes the
-// pipeline version, one setting at a time with the build's commit fixed. A change of the floor
-// alone and a change of the query deployment alone also change the version that the record of a
-// search names, read from a server of each.
+// RC5 and the check cc-version: each setting of an embedder the pipeline version names changes
+// that version, one setting at a time with the build's commit fixed. A change of the floor
+// alone, of the query deployment alone and of the next embedder's tokens a minute alone also
+// change the version that the record of a search names, read from a server of each.
 func TestEachEmbedderSettingChangesThePipelineVersion(t *testing.T) {
 	t.Parallel()
 	base := searchPipelineVersion(searchPipelineBase)
@@ -229,6 +242,13 @@ func TestEachEmbedderSettingChangesThePipelineVersion(t *testing.T) {
 			t.Errorf("with %s changed a search records the pipeline version %s, want %s, the version of the changed settings", setting.rows, got, want)
 		}
 	}
+	// The current embedder's tokens a minute is left out, by the decision of the issue's
+	// architect (dispatch://INFRA-5538/comment/0a0058bc-113b-4808-af01-93184da04c3d): RC5 names
+	// the next embedder's rows whole and not that one, and no search reads it.
+	ownQuota := withCurrentKey(searchPipelineSetup, func(key *vectorsets.Key) { key.TokensPerMinute = searchPipelineTokensPerMinute / 2 })
+	if version := searchPipelineVersion(searchPipelineInputsOfKeys(searchPipelineCommit, ownQuota)); version != base {
+		t.Errorf("a change of DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE alone gives the pipeline version %s, want %s: no search reads the current embedder's quota", version, base)
+	}
 }
 
 // Equal inputs give one version, however they were built, and a version is 16 lower-case hex
@@ -248,6 +268,7 @@ func TestEqualPipelineInputsGiveOneVersion(t *testing.T) {
 		NextEmbedderSize:            nextSetSize,
 		NextEmbedderTextVersion:     2,
 		NextEmbedderFloor:           searchPipelineNextFloor,
+		NextEmbedderTokensPerMinute: searchPipelineNextTokensPerMinute,
 	}
 	if again != searchPipelineBase {
 		t.Fatalf("the inputs of the test's embedders are %+v, want %+v, the settings those keys name", searchPipelineBase, again)

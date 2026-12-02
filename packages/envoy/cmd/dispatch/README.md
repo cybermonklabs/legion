@@ -5303,7 +5303,8 @@ No two overlap, so their sum is at most `total_us`, which for a route search is 
 `status` is `ok`, `timed_out` (a statement its bound ended, which a route answers `503 SEARCH_TIMEOUT`), `canceled` (the search's own context ended) or `failed`, a failure after `runSearch` answered included;
 `http_status` is the status the route wrote, 499 where the request's access-log line names 499 (a failure that was its client's own close, `accesslog.MarkedClosedByClient`), and null for an answerer search.
 `pipeline_version` is the first 16 hex characters of the SHA-256 of what a search rests on beside the data: the build's commit, and, for the current embedder and for the next one where one is configured, its identity, the deployment its queries go to, its size, the version of the text it embeds and the floor search reads its set at (`searchPipelineInputs`).
-The server computes it once as it starts, so a reader of two days of records tells one pipeline's searches from another's.
+The next embedder's tokens a minute is named too, as the setting gives it, the next embedder's rows being named whole; the current embedder's tokens a minute is not, no search reading it.
+The server computes the version once as it starts, so a reader of two days of records tells one pipeline's searches from another's.
 
 A route search's record is stored once its handler has written its answer, with the status it wrote, and an answerer search's when `runSearch` returns, each in one insert on the server's background work, which a shutdown waits for (`storeSearchRecord`).
 So no answer waits on the insert, a search whose client went away still stores its record, and a search at a past time stores its own now (Reads at a past time, below).

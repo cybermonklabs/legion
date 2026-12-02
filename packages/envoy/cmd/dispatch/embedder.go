@@ -446,13 +446,15 @@ func newAzureEmbedder(cfg embedderConfig) (*embed.AzureClient, string, error) {
 }
 
 // vectorSetKey is the key vectorsets.Register turns client, built from cfg, into: the client's
-// identity, cfg's query deployment, text version, size and floor, and the client itself, which
-// embeds the query of a search that reads the key's set. The query deployment reaches the API
-// through the key, which holds every setting of the embedder that search reads, so a search's
-// pipeline version names it (api's searchPipelineInputs).
+// identity, cfg's query deployment, text version, size, floor and tokens a minute, and the
+// client itself, which embeds the query of a search that reads the key's set. The query
+// deployment and the tokens a minute reach the API through the key, which holds every setting of
+// the embedder that a search's pipeline version names (api's searchPipelineInputs); the tokens a
+// minute is the configured quota itself, which the client holds only as the two thirds its
+// background work is paced at (embed.Limits.BackgroundTokensPerMinute, rounded).
 func vectorSetKey(cfg embedderConfig, client embed.Embedder) *vectorsets.Key {
 	return &vectorsets.Key{
 		Identity: client.Identity(), QueryDeployment: cfg.AzureQueryDeployment, TextVersion: cfg.TextVersion,
-		Dimension: cfg.Size, Embedder: client, Floor: cfg.Floor,
+		Dimension: cfg.Size, TokensPerMinute: cfg.AzureTokensPerMinute, Embedder: client, Floor: cfg.Floor,
 	}
 }
