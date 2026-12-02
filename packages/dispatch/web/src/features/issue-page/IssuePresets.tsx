@@ -82,7 +82,6 @@ export function IssuePresets({
   filter,
   issueKey,
   onFilterChange,
-  outline,
   signals,
   sheet,
   threads,
@@ -94,14 +93,10 @@ export function IssuePresets({
   active: Preset;
   issueKey: string;
   onFilterChange?: (next: string) => void;
-  /** The Outline control, beside the one control below 1024 px where the Contents pane is not
-   *  drawn (R14), and undefined wherever no Outline control is drawn. */
-  outline?: ReactNode;
   /** The Outline sheet below 1024 px, handed the two small controls this row moves into it there
    *  - the version control and the filter by words (part N's R4) - with a view on too. Where it
    *  is not given the two stand at the row's right end, as on Documents and on a document drawn
-   *  as the stage, which draw no sheet. A caller that gives it leaves `outline` undefined, so
-   *  the row draws one Outline control (`slots/view-row.tsx`). */
+   *  as the stage, which draw no sheet. */
   sheet?: (tools: ReactNode) => ReactNode;
   /** What each filter control counts after its name (`presets.ts`'s `filterSignals`). Dashboard,
    *  Conversation and Documents draw no count. The whole record is undefined until the counts can
@@ -117,9 +112,7 @@ export function IssuePresets({
   toolbar?: ReactNode;
 }): ReactNode {
   const navigate = useNavigate();
-  const { pathname } = useLocation();
-  // Part N's Documents hands its list the address it is pressed at (`press`).
-  const { search } = useLocation();
+  const { pathname, search } = useLocation();
   const openKeys = useShortcutHelpOpener();
   // The row of eight is drawn exactly where the one control is not.
   const row = !useMediaQuery(ONE_CONTROL_QUERY);
@@ -152,9 +145,9 @@ export function IssuePresets({
     return preset === "threads" && threads !== undefined ? { preset, signal: threads } : undefined;
   };
   const activeSignal = drawnSignal(active);
-  // Part N's version control opens its panel, and the page still opens at most one menu at a
-  // time: opening the panel shuts the row's own, and the row's shuts the panel.
-  const [versionOpen, setVersionOpen] = useState(false);
+  // The version control opens its panel as one value of `open`, so at most one menu or panel is
+  // open at a time.
+  const versionOpen = open === "version";
   const versionPanelId = `${ids}-version`;
   const versionToggle = useRef<HTMLButtonElement>(null);
   // The last press React carried up through the version panel (`onPointerDown` below): a press
@@ -177,71 +170,27 @@ export function IssuePresets({
   // More, the row's menu button at its very end, which takes the focus back as the one control
   // does.
   const more = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (open !== undefined) setVersionOpen(false);
-  }, [open]);
-  useEffect(() => {
-    if (!versionOpen) return;
-    setOpen(undefined);
-    const inDialog = (target: EventTarget | null) =>
-      target instanceof Element && target.closest('[role="dialog"]') !== null;
-    // A press in the list the panel's picker opened (`MultiSelect`) is no press outside it,
-    // though the list stands outside the panel, portalled to the body: as `AnchoredPanel` counts
-    // a press in a panel opened inside it as one in itself, the reader picking a version, or
-    // typing in the list's text box, is still in the panel they opened the list from. The panel
-    // is no `AnchoredPanel`, since it is drawn while it is shut too, so it reads that press as
-    // React carries it: through the portal along React's own tree, to the panel's own handler.
-    // React hears the press at the body the list is portalled to, before it reaches this
-    // listener at the document, so the handler has marked it by then (`versionPress`).
-    const closeOutside = (event: PointerEvent) => {
-      if (inDialog(event.target) || event === versionPress.current) return;
-      if (!(event.target instanceof Node) || wrapper.current?.contains(event.target) !== true) {
-        setVersionOpen(false);
-      }
-    };
-    // The press is the open menu's alone: the page's own Escape - which closes a document
-    // opened in place of the outline and turns a view off - waits for the next one. An Escape
-    // in the picker's list never reaches here: the list's `AnchoredPanel` takes it at the
-    // document's capture phase and stops it, so it closes the list alone and puts the reader
-    // back on the picker's trigger in the panel (`useNestedPanels`), whose next Escape is this.
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || inDialog(event.target)) return;
-      event.preventDefault();
-      setVersionOpen(false);
-      // The panel's Escape gives the focus back to its control, as the row's menu to its chooser.
-      if (document.getElementById(versionPanelId)?.contains(document.activeElement) === true) {
-        versionToggle.current?.focus({ preventScroll: true });
-      }
-    };
-    document.addEventListener("pointerdown", closeOutside);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOutside);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [versionOpen, versionPanelId]);
 
   useEffect(() => {
-    // The menu that opened or closed: the one control's or More's.
-    const menu = open ?? wasOpen.current;
-    const opened = wasOpen.current === undefined && open !== undefined;
-    const closed = wasOpen.current !== undefined && open === undefined;
+    const prev = wasOpen.current;
     wasOpen.current = open;
-    if (opened) {
-      // The one control's menu opens on the view that is on, and More's on its first item.
-      const item =
-        menu === "more" ? '[role^="menuitem"]' : '[role="menuitemradio"][aria-checked="true"]';
-      wrapper.current?.querySelector<HTMLElement>(item)?.focus();
+    if (open === "presets" || open === "more") {
+      if (prev !== open) {
+        // The one control's menu opens on the view that is on, and More's on its first item.
+        const item =
+          open === "more" ? '[role^="menuitem"]' : '[role="menuitemradio"][aria-checked="true"]';
+        wrapper.current?.querySelector<HTMLElement>(item)?.focus();
+      }
       return;
     }
-    if (!closed) return;
+    if (open !== undefined || (prev !== "presets" && prev !== "more")) return;
     if (leftByTab.current) {
       leftByTab.current = false;
       return;
     }
     const focus = document.activeElement;
     if (focus === null || focus === document.body || wrapper.current?.contains(focus) === true) {
-      (menu === "more" ? more : chooser).current?.focus();
+      (prev === "more" ? more : chooser).current?.focus();
     }
   }, [open]);
 
@@ -251,34 +200,54 @@ export function IssuePresets({
     // Escape: the row's menu waits for it.
     const inDialog = (target: EventTarget | null) =>
       target instanceof Element && target.closest('[role="dialog"]') !== null;
+    // A press in the list the version panel's picker opened (`MultiSelect`) is no press outside
+    // it, though the list stands outside the panel, portalled to the body: as `AnchoredPanel`
+    // counts a press in a panel opened inside it as one in itself, the reader picking a version,
+    // or typing in the list's text box, is still in the panel they opened the list from. The panel
+    // is no `AnchoredPanel`, since it is drawn while it is shut too, so it reads that press as
+    // React carries it: through the portal along React's own tree, to the panel's own handler.
+    // React hears the press at the body the list is portalled to, before it reaches this listener
+    // at the document, so the handler has marked it by then (`versionPress`).
     const closeOutside = (event: PointerEvent) => {
-      if (inDialog(event.target)) return;
+      if (inDialog(event.target) || (open === "version" && event === versionPress.current)) return;
       if (!(event.target instanceof Node) || wrapper.current?.contains(event.target) !== true) {
         setOpen(undefined);
       }
     };
     // The press is the open menu's alone: the page's own Escape - Details' among them - waits for
-    // the next one. The menu reads it in the capture phase, so it marks the press before any
-    // listener of the page's that a layer under it added earlier. A dialog open over the row
+    // the next one. The one control's and More's menus read it in the capture phase, so they mark
+    // the press before any listener of the page's that a layer under them added earlier; the
+    // version panel reads it in the bubble phase so its picker's list (`AnchoredPanel`), which
+    // takes Escape in the capture phase and stops it, closes itself alone and puts the reader back
+    // on the picker's trigger, whose next Escape closes the panel. A dialog open over the row
     // takes the press wherever the focus is: on the dialog itself in its first frame, on its
     // field, or gone to the page after a press on its text. Whether one is open is `useDialog`'s
     // registry's answer (`dialogOpen()`), which also decides which dialog the key closes, as
     // Details' drawer asks it. An input method's Escape (`inputMethodKey`) is the input method's,
-    // and the menu stays open: the focus can be in a field while it is, as `e` opens the title's
-    // editor without closing it.
+    // and the menu or panel stays open: the focus can be in a field while it is, as `e` opens the
+    // title's editor without closing it, or in the version picker's search box.
+    const capture = open !== "version";
     const closeOnEscape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || inputMethodKey(event) || inDialog(event.target)) return;
       if (dialogOpen()) return;
       event.preventDefault();
       setOpen(undefined);
+      // The version panel's Escape gives the focus back to its control, as a menu to its chooser;
+      // if that control then moves back into More, `useRowFit` hands focus to More.
+      if (
+        open === "version" &&
+        document.getElementById(versionPanelId)?.contains(document.activeElement) === true
+      ) {
+        versionToggle.current?.focus({ preventScroll: true });
+      }
     };
     document.addEventListener("pointerdown", closeOutside);
-    document.addEventListener("keydown", closeOnEscape, true);
+    document.addEventListener("keydown", closeOnEscape, capture);
     return () => {
       document.removeEventListener("pointerdown", closeOutside);
-      document.removeEventListener("keydown", closeOnEscape, true);
+      document.removeEventListener("keydown", closeOnEscape, capture);
     };
-  }, [open]);
+  }, [open, versionPanelId]);
 
   // A press on a view turns it on, or off where it is the one on; Conversation turns every view
   // off, and is a press that changes nothing only where Conversation is on at its own address or
@@ -306,15 +275,8 @@ export function IssuePresets({
       });
       return;
     }
-    // The view pressed draws with the words, and the box keeps them.
-    if (words !== "") {
-      const to = preset === active && preset !== "conversation" ? "conversation" : preset;
-      navigate(`${presetPath(issueKey, to)}${words}`);
-      return;
-    }
-    navigate(
-      presetPath(issueKey, preset === active && preset !== "conversation" ? "conversation" : preset)
-    );
+    const to = preset === active && preset !== "conversation" ? "conversation" : preset;
+    navigate(`${presetPath(issueKey, to)}${words}`);
   };
   const walk = (event: KeyboardEvent<HTMLElement>, from: Preset) => {
     // The arrow keys walk the toggles drawn on the row alone: a toggle in More takes no focus.
@@ -371,7 +333,7 @@ export function IssuePresets({
     filter: () => wrapper.current?.querySelector<HTMLElement>(WORDS_CONTROL)?.click(),
     keys: showKeys,
     version: () => {
-      flushSync(() => setVersionOpen(true));
+      flushSync(() => setOpen("version"));
       versionToggle.current?.focus({ preventScroll: true });
     },
   };
@@ -410,7 +372,7 @@ export function IssuePresets({
             aria-controls={versionPanelId}
             aria-expanded={versionOpen}
             className={pageHeaderControl}
-            onClick={() => setVersionOpen((shown) => !shown)}
+            onClick={() => setOpen((shown) => (shown === "version" ? undefined : "version"))}
             ref={versionToggle}
             type="button"
             {...pageChrome}
@@ -540,7 +502,6 @@ export function IssuePresets({
         </div>
         {/* After the one control, as the 390 px picture draws it. */}
         {sheet === undefined ? null : sheet(inTheSheet)}
-        {outline}
         {phone ? null : (
           <>
             <span className="flex-1" />
@@ -734,9 +695,9 @@ export function MenuMark(): ReactNode {
   );
 }
 
-/** Which of the row's menus is open: the one control's or More's; the page opens at most one at
- *  a time. */
-type OpenMenu = "presets" | "more" | undefined;
+/** Which of the row's menus is open: the one control's, More's or the version control's; the
+ *  page opens at most one at a time. */
+type OpenMenu = "presets" | "more" | "version" | undefined;
 
 /** A control of the row from 1280 px, by the name it carries (`ROW_CONTROL_ATTRIBUTE`). */
 type RowName = Preset | "filter" | "keys" | "version";

@@ -625,16 +625,25 @@ function KeysList({ children }: { children: ReactNode }): ReactNode {
  *  `done` takes it down and puts the width and the reads back. `address` is the first location
  *  of the page's history, as a cold load draws it, unless `before` names one the router held
  *  before it, which makes it a later location, as a follow inside the page does. With `keys` the
- *  row draws Keys, which opens `KeysList`. */
+ *  row draws Keys, which opens `KeysList`. With `dialog` a modal dialog over the row opens on
+ *  `?`. */
 function drawPageRow(
   address: string,
   {
     before,
+    dialog = false,
     issue = ROW_ISSUE,
     keys = false,
     state,
     width = DESKTOP_WIDTH,
-  }: { before?: string; issue?: IssueDetails; keys?: boolean; state?: unknown; width?: number } = {}
+  }: {
+    before?: string;
+    dialog?: boolean;
+    issue?: IssueDetails;
+    keys?: boolean;
+    state?: unknown;
+    width?: number;
+  } = {}
 ): { container: HTMLElement; done: () => void } {
   const restoreMatchMedia = stubViewport(width);
   const reads = stubReads();
@@ -653,6 +662,7 @@ function drawPageRow(
         ) : (
           <PageRow issue={issue} />
         )}
+        {dialog ? <DialogOverTheRow /> : null}
       </AppProviders>
     </MemoryRouter>
   );
@@ -1188,6 +1198,72 @@ test("Escape in the version panel puts the focus back on its control", async () 
     await user.keyboard("{Escape}");
     expectVersionPanel(false, "after Escape");
     expect(versionControl()).toHaveFocus();
+  } finally {
+    row.done();
+  }
+});
+
+// An Escape that ends an input method's composition in the version picker's search box belongs to
+// the input method, not to the picker's list or the version panel: both stay open, and plain
+// Escape after it closes the list first and then the panel.
+test("an input method's Escape in the version picker's search box leaves the panel open", async () => {
+  const user = userEvent.setup();
+  const row = drawPageRow(SPEC, { issue: VERSIONED_ISSUE });
+  try {
+    await openVersionPicker(user);
+    const search = screen.getByRole("combobox", { name: CONTROL_LABELS.search_versions });
+    await user.click(search);
+    expect(
+      pressAsInputMethod(search, "Escape", {
+        beforePlain: () => {
+          expect(
+            screen.queryByRole("listbox", { name: VERSION_LIST }),
+            "an input method's Escape closed the picker's list"
+          ).not.toBeNull();
+          expectVersionPanel(true, "after an input method's Escape in the picker's search box");
+        },
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
+    expect(
+      screen.queryByRole("listbox", { name: VERSION_LIST }),
+      "the plain Escape left the picker's list open"
+    ).toBeNull();
+    expectVersionPanel(true, "after the plain Escape closed the picker's list");
+    await user.keyboard("{Escape}");
+    expectVersionPanel(false, "after the second plain Escape");
+  } finally {
+    row.done();
+  }
+});
+
+// With a modal dialog open over the version panel, Escape closes the dialog alone even after a
+// press on the dialog's text moves focus to the page body; the next Escape closes the panel.
+test("Escape with a modal dialog open over the version panel closes the dialog and leaves the panel open", async () => {
+  const user = userEvent.setup();
+  const row = drawPageRow(SPEC, { dialog: true, issue: VERSIONED_ISSUE });
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.version }));
+    expectVersionPanel(true, "after opening the version panel");
+    const dialog = () => screen.queryByRole("dialog", { name: "Over the row" });
+
+    await user.keyboard("?");
+    expect(dialog(), "? drew no dialog").not.toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement, "the dialog's frame gave its control no focus").toBe(
+        screen.getByRole("button", { name: "in the dialog" })
+      )
+    );
+    await user.click(screen.getByText("Words of the dialog"));
+    expect(document.activeElement, "a press on the dialog's text kept the focus off the page").toBe(
+      document.body
+    );
+
+    await user.keyboard("{Escape}");
+    expect(dialog(), "Escape with the focus on the page left the dialog open").toBeNull();
+    expectVersionPanel(true, "that Escape closed the version panel under the dialog");
+
+    await user.keyboard("{Escape}");
+    expectVersionPanel(false, "the next Escape left the version panel open");
   } finally {
     row.done();
   }
