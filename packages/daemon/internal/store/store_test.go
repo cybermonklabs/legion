@@ -1107,8 +1107,8 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // plan task (20261124022547) and the task copies (20261202072600) add a column to
 // 20261117034837's issue_plans and plan_tasks: applied as main's, before that table exists, each
 // fails on the missing table. So do the launch totals' 20261125171320 and the owner's told
-// columns' 20261128211638, which alter step_starts (20261117004117). This branch's
-// 20261202072600 is now the last migration that writes outbox_kind_check: it stands above the
+// columns' 20261128211638, which alter step_starts (20261117004117).
+// 20261202072600 is the last migration that writes outbox_kind_check: it stands above the
 // close wait's 20261201223438 and 20261201223437, which stand above main's 20261201022639, which
 // stands above main's 20261129041016, which stands above 20261126164240, which stands above
 // main's 20261126163320, which stands above 20261126110259, and those, 20261122154643,
@@ -1182,8 +1182,8 @@ var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable"
 // project_controller_publish of 20261201022639 are refused too, unless the task copies' list
 // (20261202072600), which runs after each list that names them, preserves them beside its own
 // task_branch, as it preserves the three kinds of the close wait's two migrations, which no lane
-// runs (verifying_schema_test.go): this branch's 20261202072600 is now the last migration that
-// writes outbox_kind_check, standing above the close wait's 20261201223438 and 20261201223437
+// runs (verifying_schema_test.go): 20261202072600 is the last migration that writes
+// outbox_kind_check, standing above the close wait's 20261201223438 and 20261201223437
 // and main's 20261201022639, 20261129041016, 20261126164240, 20261126163320 and 20261126110259.
 func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()

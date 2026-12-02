@@ -391,8 +391,8 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // release whose owner's plan picks the steps to any release before it takes that way back too
 // (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"), which drops
 // the plan's tables and columns, so the roll forward creates them again empty. The ways back of
-// the later migrations of those tables run too, newest first as that section gives them, before
-// it: the task copies', in the header of the migration whose name ends _task_copies.up.sql, which
+// the later migrations of those tables run too, newest first as their migrations' headers give
+// them, before it: the task copies', in the header of the migration whose name ends _task_copies.up.sql, which
 // drops plan_tasks.branch, plan_tasks.join_conflicts and plan_branches and deletes its version
 // row; then the name of each step's agent, in the header of the one whose name ends
 // _plan_step_agent.up.sql, which drops plan_steps.agent and deletes its version row; and then the
