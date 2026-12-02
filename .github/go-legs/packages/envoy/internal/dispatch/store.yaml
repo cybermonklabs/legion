@@ -46,8 +46,11 @@
   - TestCensusTakesEveryVersionTheRunnerHasNotRecordedAsPending  # 0.5 s
   - TestEachBeginRefusalIsKeyedToItsCaller  # 0.0 s
   - TestEmbeddingsMigrationsLockOneTableAtATime  # 36.8 s
+  - TestEveryCheckConstraintHasAKind
+  - TestEveryEnumerationCheckMatchesItsGoSet
   - TestEveryMigrationFromTheCensusRuleOnDeclaresACensus  # 0.5 s
   - TestEveryMigrationLeavesANewDatabaseHoldingBtreeGin  # 0.4 s
+  - TestEveryPredicateCheckAgreesWithItsGoCode
   - TestGraphEdgesCarryBlockMentionsAndPartOf  # 0.3 s
   - TestGraphEdgesUnionsMentionsWithEveryStructuralRelation  # 0.5 s
   - TestHealthyAnswersWhileCloseWaitsForAConnectionInUse  # 1.6 s

@@ -33,6 +33,9 @@ const (
 	ReviewKindPlanReview = "plan_review"
 )
 
+// ReviewKinds are the kinds that may be recorded on an artifact review.
+var ReviewKinds = []string{ReviewKindPerson, ReviewKindPlanReview}
+
 // ReviewColumns selects one artifact_reviews row in the order ScanReview reads it.
 const ReviewColumns = `id::text, artifact_id::text, version, state, kind, actor, reason, ask_id::text, created_at, event_seq, content_sha256, content_sha256_source`
 

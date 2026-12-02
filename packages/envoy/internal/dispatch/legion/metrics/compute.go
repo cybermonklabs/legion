@@ -118,6 +118,9 @@ const (
 // classes is every class, in the order legion-splitting's series list them.
 var classes = []string{ClassInTreeAtDesign, ClassInTreeLater, ClassOutOfTree, ClassByTheController}
 
+// FilingClasses returns the classes a filing may record, in display order.
+func FilingClasses() []string { return slices.Clone(classes) }
+
 // BarPart is one issue's part of one bar of metric 2: its hours on the bar and their five
 // segments, and whether any of its bar spans fall on the bar at all (HoldsHours), which is what a
 // bar's issue count counts. A bar's whole time is the sum of its parts' segments, and its median

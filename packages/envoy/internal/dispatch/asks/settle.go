@@ -26,6 +26,9 @@ const (
 	StateResolved = "resolved"
 )
 
+// States are the states a settlement may leave on an ask.
+var States = []string{StateOpen, StateAnswered, StateResolved}
+
 // ErrStateMoved is a Settle whose Change names the state it answers from (Change.From) over an
 // ask the row no longer holds in that state: another write decided it first.
 var ErrStateMoved = errors.New("the ask is no longer in the state this write answers from")

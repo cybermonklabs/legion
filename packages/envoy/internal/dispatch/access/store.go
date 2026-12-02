@@ -45,6 +45,9 @@ const (
 	PrincipalGroup  = "group"
 )
 
+// PrincipalKinds are the kinds a project access row grants.
+var PrincipalKinds = []string{PrincipalPerson, PrincipalGroup}
+
 // groupName is the form of a group's name, which access_groups' own check repeats.
 var groupName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 

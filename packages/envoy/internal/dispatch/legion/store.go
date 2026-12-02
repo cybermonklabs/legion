@@ -327,6 +327,9 @@ const (
 	readKindEvents = "events"
 )
 
+// ReadKinds are the kinds of read recorded for the Legion board.
+var ReadKinds = []string{readKindRead, readKindEvents}
+
 // ReadRetention is how long legion_reads keeps a read of a daemon. The Legion board reads the
 // newest row of a project and nothing reads an older one, so the rest are a week of history for
 // whoever asks why a daemon stopped answering, or how late its events reached Dispatch

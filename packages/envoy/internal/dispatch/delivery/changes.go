@@ -55,6 +55,12 @@ const (
 	ChangeKindIssueFilings = "issue_filings"
 )
 
+// ChangeKinds are the kinds written to the delivery change log.
+var ChangeKinds = []string{ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings, ChangeKindIssueFacts, ChangeKindIssueFilings}
+
+// PendingChangeKinds are the change kinds that go through the delivery outbox.
+var PendingChangeKinds = []string{ChangeKindIssueFacts, ChangeKindIssueFilings}
+
 // ChangeRetention is how long delivery_changes keeps a row: a page away longer reads its window once.
 const ChangeRetention = 24 * time.Hour
 

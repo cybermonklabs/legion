@@ -1,0 +1,117 @@
+package storetest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// CheckRow compares a row with its Go mirror. Clause, when set, gives the expected answer for
+// a row decided by a clause that has no Go mirror. The Go answer is still logged in that case.
+type CheckRow struct {
+	Name   string
+	Values map[string]any
+	Go     bool
+	Clause *bool
+}
+
+// HoldCheckRows exercises the named CHECK from db without requiring the real table's other
+// columns, constraints or related rows. Neither the probe table nor its rows are committed.
+func HoldCheckRows(t testing.TB, db *store.Store, constraint string, rows []CheckRow) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("check %s: begin: %v", constraint, err)
+	}
+	defer func() {
+		if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil {
+			t.Errorf("check %s: roll back probe table: %v", constraint, err)
+		}
+	}()
+
+	var definition string
+	var columns, types []string
+	err = tx.QueryRow(ctx, `
+		select pg_get_constraintdef(c.oid),
+		       array_agg(a.attname::text order by k.pos),
+		       array_agg(format_type(a.atttypid, a.atttypmod) order by k.pos)
+		from pg_constraint c
+		cross join lateral unnest(c.conkey) with ordinality k(attnum, pos)
+		join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
+		where c.oid = (
+			select oid from pg_constraint
+			where contype = 'c' and connamespace = 'public'::regnamespace and conname = $1
+		)
+		group by c.oid
+	`, constraint).Scan(&definition, &columns, &types)
+	if err != nil {
+		t.Fatalf("check %s: read constraint: %v", constraint, err)
+	}
+	if len(columns) == 0 {
+		t.Fatalf("check %s: no column references", constraint)
+	}
+
+	fields, quoted, params := make([]string, len(columns)+1), make([]string, len(columns)), make([]string, len(columns))
+	for i, column := range columns {
+		quoted[i] = pgx.Identifier{column}.Sanitize()
+		fields[i] = quoted[i] + " " + types[i]
+		params[i] = fmt.Sprintf("$%d", i+1)
+	}
+	fields[len(columns)] = "constraint " + pgx.Identifier{constraint}.Sanitize() + " " + strings.TrimSuffix(definition, " NOT VALID")
+	if _, err := tx.Exec(ctx, "create temporary table check_row_probe ("+strings.Join(fields, ", ")+")"); err != nil {
+		t.Fatalf("check %s: create probe table: %v", constraint, err)
+	}
+	insert := "insert into pg_temp.check_row_probe (" + strings.Join(quoted, ", ") + ") values (" + strings.Join(params, ", ") + ")"
+	values := make([]any, len(columns))
+	for _, row := range rows {
+		if len(row.Values) != len(columns) {
+			t.Fatalf("check %s %s: want values for %v, got %v", constraint, row.Name, columns, row.Values)
+		}
+		for i, column := range columns {
+			value, ok := row.Values[column]
+			if !ok {
+				t.Fatalf("check %s %s: no value for %s", constraint, row.Name, column)
+			}
+			values[i] = value
+		}
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
+			t.Fatalf("check %s %s: savepoint: %v", constraint, row.Name, err)
+		}
+		_, insertErr := savepoint.Exec(ctx, insert, values...)
+		if err := savepoint.Rollback(ctx); err != nil {
+			t.Fatalf("check %s %s: roll back savepoint: %v", constraint, row.Name, err)
+		}
+		accepted := insertErr == nil
+		if !accepted {
+			var pgErr *pgconn.PgError
+			if !errors.As(insertErr, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != constraint {
+				t.Fatalf("check %s %s: unexpected insert error: %v", constraint, row.Name, insertErr)
+			}
+		}
+		want := row.Go
+		if row.Clause == nil {
+			t.Logf("check %s %s: postgres=%s go=%s", constraint, row.Name, checkAnswer(accepted), checkAnswer(row.Go))
+		} else {
+			want = *row.Clause
+			t.Logf("check %s %s: postgres=%s clause=%s go=%s", constraint, row.Name, checkAnswer(accepted), checkAnswer(want), checkAnswer(row.Go))
+		}
+		if accepted != want {
+			t.Errorf("check %s %s disagrees: postgres=%s want=%s", constraint, row.Name, checkAnswer(accepted), checkAnswer(want))
+		}
+	}
+}
+
+func checkAnswer(accepted bool) string {
+	if accepted {
+		return "accepted"
+	}
+	return "refused"
+}

@@ -138,6 +138,9 @@ const (
 	DeliveryRunKindPRChecks DeliveryRunKind = "pr_checks"
 )
 
+// DeliveryRunKinds are the kinds of workflow run the delivery store keeps.
+var DeliveryRunKinds = []DeliveryRunKind{DeliveryRunKindDeploy, DeliveryRunKindPRChecks}
+
 // DeliveryRunConclusion is a concluded run's result: delivery_runs' check constraint accepts only
 // these three. A separate, wider DeliveryJobConclusion exists for a job's result -- the two are
 // genuinely different types (not the same type reused) so the Go compiler, not just the
@@ -149,6 +152,9 @@ const (
 	DeliveryRunConclusionFailure   DeliveryRunConclusion = "failure"
 	DeliveryRunConclusionCancelled DeliveryRunConclusion = "cancelled"
 )
+
+// DeliveryRunConclusions are the non-null conclusions of a workflow run.
+var DeliveryRunConclusions = []DeliveryRunConclusion{DeliveryRunConclusionSuccess, DeliveryRunConclusionFailure, DeliveryRunConclusionCancelled}
 
 // DeliveryJobConclusion is a concluded job's result: delivery_run_jobs' check constraint accepts
 // these five (three more than a run: "skipped" and "timed_out" are real job outcomes with no run-
@@ -162,6 +168,11 @@ const (
 	DeliveryJobConclusionSkipped   DeliveryJobConclusion = "skipped"
 	DeliveryJobConclusionTimedOut  DeliveryJobConclusion = "timed_out"
 )
+
+// DeliveryJobConclusions are the non-null conclusions of a workflow job.
+var DeliveryJobConclusions = []DeliveryJobConclusion{
+	DeliveryJobConclusionSuccess, DeliveryJobConclusionFailure, DeliveryJobConclusionCancelled, DeliveryJobConclusionSkipped, DeliveryJobConclusionTimedOut,
+}
 
 // DeliveryRun is one run of the deploy workflow or the PR-checks workflow on the configured
 // deploy repository, identified by (Repo, RunID). CompletedAt and Conclusion are nil while the

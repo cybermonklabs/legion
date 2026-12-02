@@ -381,7 +381,7 @@ var DispatchTools = []DispatchTool{
 			{Name: "issue", Kind: ToolFieldString, Description: "An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue."},
 			{Name: "project", Kind: ToolFieldString, Description: "A project key such as ACME. With project, the call records a CI job's result of a check of the spec files."},
 			{Name: "check", Kind: ToolFieldString, Description: "The check block's id, or its canonical reference dispatch://KEY/artifact/verification-md#b-<id> when the id is not unique among the issue's Verification document and those of the issues above it. With project, the check's id as the spec files hold it."},
-			{Name: "role", Kind: ToolFieldString, Description: "Who ran it: implementer, tester, reviewer. At most 32 characters of a-z and -, printed in the pull-request line.", Max: new(float64(32))},
+			{Name: "role", Kind: ToolFieldString, Description: "Who ran it: implementer, tester, reviewer. At most 32 characters of a-z, 0-9 and -, printed in the pull-request line.", Max: new(float64(32))},
 			{Name: "verdict", Kind: ToolFieldEnum, Description: "Whether the check passed. could_not_run goes with project alone: the test did not finish.", Values: []string{"pass", "fail", "could_not_run"}},
 			{Name: "commit", Kind: ToolFieldString, Description: "The 40-character lowercase hex commit the check ran at."},
 			{Name: "surface", Kind: ToolFieldString, Description: "Where a person reaches the change."},

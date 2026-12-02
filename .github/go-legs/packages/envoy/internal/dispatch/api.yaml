@@ -200,6 +200,7 @@
   - TestARequestKeysRowIsOneOfItsStates  # 0.2 s
   - TestARestoredBlockAnsweredBeforeTheApprovalCarriesNothing  # 1.5 s
   - TestARestoredTextAroundTheApproversOwnAnswerCarriesByTheAnswerCarry  # 1.7 s
+  - TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded
   - TestAResultOfAnIssueRecordedUnderARepositorysOldNameStandsAtItsHead  # 1.1 s
   - TestAResultsDryRunJudgesALinkedCommitAsTheRecordDoes  # 4.6 s
   - TestAResultsReadResolvesTheDefaultRepositoryWithRepoProjectsDropped  # 1.1 s
@@ -849,6 +850,13 @@
   - TestTheBodysActorNamesTheActingSessionWhereTheCredentialProvedNone  # 1.1 s
   - TestTheCIPullRequestLineDropsIssueKeysFromTheRunName  # 0.8 s
   - TestTheChangeSetNamesOneOfTwoSwappedSectionsMoved  # 0.8 s
+  - TestTheCheckRowsAgreeWithCheckResultInput
+  - TestTheCheckRowsAgreeWithDeployProgram
+  - TestTheCheckRowsAgreeWithParseIssuePriority
+  - TestTheCheckRowsAgreeWithResultCommitSHA
+  - TestTheCheckRowsAgreeWithValidDelivery
+  - TestTheCheckRowsAgreeWithValidMessageUrgency
+  - TestTheCheckRowsAgreeWithValidSpecCheckResultInput
   - TestTheContractRequiresTheRoleAndTheSessionOfEachHolder  # 0.2 s
   - TestTheCoverageReadCarriesARequirementsContentWhole  # 0.9 s
   - TestTheDaemonPublishesTheRoleHoldersOfAnIssue  # 0.8 s

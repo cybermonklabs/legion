@@ -1,0 +1,579 @@
+package store_test
+
+import (
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/legionclaim"
+)
+
+type checkKind string
+
+const (
+	enumeration checkKind = "enumeration"
+	predicate   checkKind = "predicate"
+	unmirrored  checkKind = "unmirrored"
+)
+
+type checkClass struct {
+	kind             checkKind
+	reason           string
+	values           func() []string
+	allowsNull       bool
+	reserved         []string
+	reservedReason   string
+	rows             func() []storetest.CheckRow
+	internalTest     string
+	unmirroredClause string
+	clauseReason     string
+}
+
+var checkKinds = map[string]checkClass{
+	// Enumerations name the set that governs the stored column, not a reader's similarly named set.
+	"agent_read_tokens.agent_read_tokens_scopes_check": {
+		kind: enumeration, reason: "model.ReadTokenScopes names the words tokenScopes allows on the read-only token path",
+		values: goWords(&model.ReadTokenScopes), unmirroredClause: "'read' = any(scopes)",
+		clauseReason: "the mint route selects this table inline when the request includes read",
+	},
+	"agent_tokens.agent_tokens_scopes_check": {
+		kind: enumeration, reason: "model.Scopes names personal write-token scopes; legion-status and read are stored elsewhere",
+		values: goWords(&model.Scopes), unmirroredClause: "'approve' <> all(scopes) or 'person' = any(scopes)",
+		clauseReason: "api.tokenScopes checks the dependency inline while handling HTTP, with no standalone predicate",
+	},
+	"artifact_reviews.artifact_reviews_kind_check":                             words("docs.ReviewKinds", goWords(&docs.ReviewKinds), false),
+	"artifacts.artifacts_role_check":                                           words("model.ArtifactRoles", goWords(&model.ArtifactRoles), true),
+	"asks.asks_state_check":                                                    words("asks.States", goWords(&asks.States), false),
+	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":                    words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
+	"comment_deliveries.comment_deliveries_state_check":                        words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
+	"delivery_changes.delivery_changes_kind_check":                             changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
+	"delivery_changes_pending.delivery_changes_pending_kind_check":             changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
+	"delivery_run_jobs.delivery_run_jobs_conclusion_check":                     words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
+	"delivery_runs.delivery_runs_conclusion_check":                             words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
+	"delivery_runs.delivery_runs_kind_check":                                   words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
+	"design_gates.design_gates_step_check":                                     words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false),
+	"embedding_window_states.embedding_window_states_kind_check":               words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
+	"github_read_attempts.github_read_attempts_read_check":                     words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false),
+	"issue_filings.issue_filings_class_check":                                  words("metrics.FilingClasses", metrics.FilingClasses, false),
+	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
+	"message_deliveries.message_deliveries_accepted_as_check":                  words("api.MessageDeliveryAcceptances", goWords(&api.MessageDeliveryAcceptances), true),
+	"message_deliveries.message_deliveries_connected_only_check":               words("model.ConnectedOnlyMarks", goWords(&model.ConnectedOnlyMarks), true),
+	"message_deliveries.message_deliveries_state_check":                        words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
+	"near_copy_checks.near_copy_checks_outcome_check":                          words("api.NearCopyOutcomes", goWords(&api.NearCopyOutcomes), false),
+	"near_copy_checks.near_copy_checks_read_stage_check":                       words("api.NearCopyReadStages", goWords(&api.NearCopyReadStages), true),
+	"near_copy_checks.near_copy_checks_reason_check":                           words("api.NearCopyNotMadeReasons", goWords(&api.NearCopyNotMadeReasons), true),
+	"outbox_role_copy_expiries.outbox_role_copy_expiries_outcome_check":        words("outbox.RoleCopyExpiryOutcomes", goWords(&outbox.RoleCopyExpiryOutcomes), true),
+	"outbox_role_undelivered_notes.outbox_role_undelivered_notes_reason_check": words("model.RoleUndeliveredReasons", goWords(&model.RoleUndeliveredReasons), false),
+	"people.people_member_kind_check":                                          words("model.MemberKinds", goWords(&model.MemberKinds), false),
+	"project_access.project_access_principal_kind_check":                       words("access.PrincipalKinds", goWords(&access.PrincipalKinds), false),
+	"projects.projects_gated_steps_check":                                      words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false),
+	"projects.projects_visibility_check":                                       words("model.ProjectVisibilities", goWords(&model.ProjectVisibilities), false),
+	"pull_request_heads.pull_request_heads_state_check":                        words("delivery.PullRequestHeadStates", delivery.PullRequestHeadStates, false),
+	"related_checks.related_checks_outcome_check":                              words("api.RelatedCheckOutcomes", goWords(&api.RelatedCheckOutcomes), false),
+	"related_checks.related_checks_reason_check":                               words("api.RelatedCheckReasons", goWords(&api.RelatedCheckReasons), true),
+	"related_checks.related_checks_search_check":                               words("api.RelatedCheckSearchModes", goWords(&api.RelatedCheckSearchModes), true),
+	"search_records.search_records_fallback_reason_check":                      words("api.SearchRecordFallbackReasons", goWords(&api.SearchRecordFallbackReasons), true),
+	"search_records.search_records_source_check":                               words("searchorigin's route and answerer sources", searchSources, false),
+	"search_records.search_records_status_check":                               words("api.SearchRecordStatuses", goWords(&api.SearchRecordStatuses), false),
+	"search_text_versions.search_text_versions_body_from_check":                words("textversions.BodySources", goWords(&textversions.BodySources), false),
+	"search_text_versions.search_text_versions_kind_check":                     words("textversions.ItemKinds", goWords(&textversions.ItemKinds), false),
+
+	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
+	"check_results.check_results_check":                        testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results.check_results_commit_sha_check":             testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"check_results.check_results_excluded_check":               testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results.check_results_failed_check":                 testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results.check_results_skipped_check":                testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results.check_results_verdict_check":                testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"comment_deliveries.comment_deliveries_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
+	"comment_mentions.comment_mentions_delivery_check":         testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
+	"deploys.deploys_commit_sha_check":                         testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"deploys.deploys_program_check":                            testedIn("api.deployProgram", "api.TestTheCheckRowsAgreeWithDeployProgram"),
+	"github_read_attempts.github_read_attempts_cause_fits":     testedBy("githubreads.Cause", causeLengthRows),
+	"handoffs.handoffs_phase_check":                            testedBy("contracts.HandoffPhasePattern", handoffPhaseRows),
+	"issues.issues_priority_check":                             testedIn("api.parseIssuePriority", "api.TestTheCheckRowsAgreeWithParseIssuePriority"),
+	"message_deliveries.message_deliveries_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
+	"message_deliveries.message_deliveries_urgency_check":      testedIn("api.validMessageUrgency", "api.TestTheCheckRowsAgreeWithValidMessageUrgency"),
+	"projects.projects_key_check":                              testedBy("contracts.ProjectKeyPattern", projectKeyRows),
+	"projects.projects_slack_channels_check":                   testedIn("access.slackChannel and MaxSlackChannels", "access.TestTheCheckRowsAgreeWithSlackChannel"),
+	"spec_check_results.spec_check_results_commit_sha_check":   testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"spec_check_results.spec_check_results_attempt_check":      testedBy("oauthwire.ParseCIRun", ciRunNumberRows("attempt")),
+	"spec_check_results.spec_check_results_check_run_id_check": testedBy("oauthwire.ParseCIRun", ciRunNumberRows("check_run_id")),
+	"spec_check_results.spec_check_results_run_id_check":       testedBy("oauthwire.ParseCIRun", ciRunNumberRows("run_id")),
+	"spec_check_results.spec_check_results_verdict_check":      testedIn("api.validSpecCheckResultInput", "api.TestTheCheckRowsAgreeWithValidSpecCheckResultInput"),
+	"access_groups.access_groups_name_check":                   testedBy("access.ValidGroupName", groupNameRows),
+	"check_results.check_results_role_check": {
+		kind: predicate, reason: "resultRoleOf reads the holder's role, which legionclaim.IsRole decides",
+		rows: resultRoleRows, unmirroredClause: "role = ''",
+		clauseReason: "resultRoleOf produces an empty role inline when it cannot take a session's held role",
+	},
+	"issue_role_holders.issue_role_holders_role_check": testedBy("legionclaim.IsRole", issueRoleRows),
+
+	// Database invariants are grouped by the reason they have no Go mirror.
+	"embedder_active.embedder_active_one_check":                                       singleton,
+	"access_group_members.access_group_members_person_check":                          canonicalText,
+	"access_groups.access_groups_owner_check":                                         canonicalText,
+	"agent_tokens.agent_tokens_projects_check":                                        onlySQL("the mint route does not write this legacy project list or apply its cardinality limit"),
+	"artifact_reviews.artifact_reviews_content_sha256_hex":                            onlySQL("the database's review trigger and hash function produce the digest; no Go writer validates the stored grammar"),
+	"artifact_reviews.artifact_reviews_content_sha256_source_check":                   onlySQL("database triggers set review digest provenance during insert or backfill; Go reads it but does not validate the pairing"),
+	"artifact_reviews.artifact_reviews_event_seq_positive":                            numericInvariant,
+	"artifact_reviews.artifact_reviews_state_check":                                   onlySQL("the review routes map answers to state literals and give those to QueueReview; they have no state enum or validator"),
+	"artifacts.artifacts_kind_check":                                                  onlySQL("artifactKind detects the upload's kind and returns literals; it does not check a supplied kind"),
+	"artifacts.artifacts_one_owner":                                                   rowInvariant,
+	"artifacts.artifacts_primary_has_issue":                                           rowInvariant,
+	"artifacts.artifacts_primary_is_doc":                                              rowInvariant,
+	"artifacts.artifacts_role_is_an_issue_document":                                   rowInvariant,
+	"asks.asks_answer_state_check":                                                    rowInvariant,
+	"asks.asks_approval_kind_check":                                                   onlySQL("approval JSON is assembled from typed documents and versions; Go does not validate the stored JSON shape or its regex bounds"),
+	"asks.asks_handed_back_reply_approval":                                            rowInvariant,
+	"asks.asks_kind_check":                                                            onlySQL("the question and approval writers each choose their own kind literal"),
+	"asks.asks_one_owner":                                                             rowInvariant,
+	"asks.asks_options_array":                                                         onlySQL("the Go writer marshals a list; it does not validate that the result is a JSON array"),
+	"asks.asks_resolution_state_check":                                                rowInvariant,
+	"ask_blocks.ask_blocks_check":                                                     rowInvariant,
+	"block_grammar_owed.block_grammar_owed_kind_check":                                onlySQL("migrations seed this queue; Go drains it but does not choose its stored kinds"),
+	"broker_revocations.broker_revocations_check":                                     rowInvariant,
+	"broker_revocations.broker_revocations_email_check":                               canonicalText,
+	"broker_revocations.broker_revocations_issuer_check":                              canonicalText,
+	"broker_revocations.broker_revocations_subject_check":                             canonicalText,
+	"check_result_retractions.check_result_retractions_reason_check":                  canonicalText,
+	"ci_reconcile_passes.ci_reconcile_passes_ended_with_an_outcome":                   rowInvariant,
+	"comment_blocks.comment_blocks_check":                                             rowInvariant,
+	"comment_fallback_copies.comment_fallback_copies_check":                           rowInvariant,
+	"comment_thread_follows.comment_thread_follows_session_id_check":                  canonicalText,
+	"comment_watermarks.comment_watermarks_one_owner":                                 rowInvariant,
+	"comments.comments_one_owner":                                                     rowInvariant,
+	"comments.comments_turn_requires_ask":                                             rowInvariant,
+	"comments.comments_turn_value":                                                    onlySQL("writers choose the turn literal from the author; no Go set for the persisted turn"),
+	"delivery_pull_requests.delivery_pull_requests_attribution_inputs":                onlySQL("all four attribution inputs are present together or all absent; ANY counts null columns, not enum values"),
+	"delivery_session_groups.delivery_session_groups_name_check":                      canonicalText,
+	"delivery_settings.delivery_settings_production_job_names_check":                  onlySQL("settings normalize names and supply a default; no Go validator checks cardinality and NULL elements of the stored array together"),
+	"delivery_settings.delivery_settings_singleton_check":                             singleton,
+	"deploys.deploys_source_check":                                                    onlySQL("the route and delivery run paths insert different SQL literals"),
+	"doc_conditional_edit_queue.doc_conditional_edit_queue_queued_check":              numericInvariant,
+	"document_edit_notices.document_edit_notices_named_when_due":                      rowInvariant,
+	"document_search_backfill.document_search_backfill_singleton_check":               singleton,
+	"embeddings.embeddings_kind_check":                                                onlySQL("no Go list holds all nine kinds; embedqueue's windowCoverageKinds covers four"),
+	"embeddings_project_key_backfill.embeddings_project_key_backfill_singleton_check": singleton,
+	"embeddings_rate_limit.embeddings_rate_limit_id_check":                            singleton,
+	"event_horizon.event_horizon_id_check":                                            singleton,
+	"events.events_one_owner":                                                         rowInvariant,
+	"github_read_attempts.github_read_attempts_cause_when_failed":                     rowInvariant,
+	"going_events.going_events_sequence_check":                                        numericInvariant,
+	"going_request_posts.going_request_posts_one_post":                                rowInvariant,
+	"handoffs.handoffs_version_check":                                                 numericInvariant,
+	"issue_components.issue_components_check":                                         rowInvariant,
+	"issue_components.issue_components_mode_check":                                    onlySQL("the component write paths use SQL mode literals rather than a Go enum"),
+	"issue_links.issue_links_check":                                                   rowInvariant,
+	"issue_links.issue_links_kind_check":                                              onlySQL("replaceBlockers writes the SQL literal blocked_by, not a Go enum"),
+	"issue_role_holders.issue_role_holders_session_check":                             canonicalText,
+	"issues.issues_claim_complete":                                                    rowInvariant,
+	"issues.issues_task_progress_complete":                                            rowInvariant,
+	"legion_event_cursors.legion_event_cursors_check":                                 rowInvariant,
+	"legion_reads.legion_reads_bytes_check":                                           numericInvariant,
+	"legion_reads.legion_reads_check":                                                 rowInvariant,
+	"machine_login_revocations.machine_login_revocations_email_check":                 canonicalText,
+	"message_blocks.message_blocks_check":                                             rowInvariant,
+	"message_deliveries.message_deliveries_accepted_check":                            rowInvariant,
+	"messages.messages_issue_or_target":                                               rowInvariant,
+	"near_copy_checks.near_copy_checks_check":                                         rowInvariant,
+	"near_copy_checks.near_copy_checks_check1":                                        rowInvariant,
+	"near_copy_checks.near_copy_checks_check2":                                        rowInvariant,
+	"near_copy_checks.near_copy_checks_check3":                                        rowInvariant,
+	"near_copy_checks.near_copy_checks_read_ms_check":                                 numericInvariant,
+	"outbox_kept_expiry_cursor.outbox_kept_expiry_cursor_id_check":                    singleton,
+	"outbox_role_copy_expiries.outbox_role_copy_expiries_check":                       rowInvariant,
+	"outbox_role_copy_expiries.outbox_role_copy_expiries_keep_attempt_check":          numericInvariant,
+	"outbox_role_undelivered_notes.outbox_role_undelivered_notes_check":               rowInvariant,
+	"outbox_role_undelivered_notes.outbox_role_undelivered_notes_keeps_check":         numericInvariant,
+	"owner_lock_legacy_mark.owner_lock_legacy_mark_singleton_check":                   singleton,
+	"parent_status_fix.parent_status_fix_id_check":                                    singleton,
+	"parent_status_fix.parent_status_fix_moved_check":                                 numericInvariant,
+	"parent_status_fix.parent_status_fix_unlinked_check":                              numericInvariant,
+	"people.people_check":                                                             rowInvariant,
+	"people.people_email_check":                                                       canonicalText,
+	"post_body_history.post_body_history_one_owner":                                   rowInvariant,
+	"project_access.project_access_principal_check":                                   canonicalText,
+	"project_controllers.project_controllers_publication_revision_check":              numericInvariant,
+	"project_controllers.project_controllers_session_check":                           canonicalText,
+	"projects.projects_default_assignee_check":                                        canonicalText,
+	"projects.projects_default_repo_check":                                            canonicalText,
+	"projects.projects_owner_check":                                                   canonicalText,
+	"pull_request_reads_owed.pull_request_reads_owed_reason_check":                    onlySQL("the reconciliation statements write their own reason literals"),
+	"pull_request_reviews.pull_request_reviews_state_check":                           onlySQL("the intake maps GitHub review events and states; it has no separate Go closed set for the stored states"),
+	"refs_forms_owed.refs_forms_owed_kind_check":                                      onlySQL("migrations and their triggers supply the kinds; Go drains the queue"),
+	"refs_grammar_owed.refs_grammar_owed_kind_check":                                  onlySQL("migrations and their triggers supply the kinds; Go drains the queue"),
+	"related_checks.related_checks_check":                                             rowInvariant,
+	"related_checks.related_checks_check1":                                            rowInvariant,
+	"related_checks.related_checks_check2":                                            rowInvariant,
+	"related_checks.related_checks_check3":                                            rowInvariant,
+	"related_checks.related_checks_source_kind_check":                                 onlySQL("relatedSourceKinds filters reads; the check writers supply source kinds as literals"),
+	"repo_projects.repo_projects_check":                                               rowInvariant,
+	"request_keys.request_keys_attempt_check":                                         numericInvariant,
+	"request_keys.request_keys_check":                                                 rowInvariant,
+	"request_keys.request_keys_check1":                                                rowInvariant,
+	"route_roster.route_roster_id_check":                                              singleton,
+	"route_roster_session_projects.route_roster_session_projects_id_check":            singleton,
+	"search_coverage_filled.search_coverage_filled_id_check":                          singleton,
+	"search_opened_hits.search_opened_hits_rank_check":                                numericInvariant,
+	"search_records.search_records_check":                                             rowInvariant,
+	"search_records.search_records_check1":                                            rowInvariant,
+	"search_term_queue.search_term_queue_kind_check":                                  onlySQL("search term triggers write the queue; Go reads and drains it"),
+	"search_text_versions_fill.search_text_versions_fill_id_check":                    singleton,
+	"session_owners.session_owners_login_check":                                       canonicalText,
+	"session_owners.session_owners_session_id_check":                                  canonicalText,
+	"session_projects.session_projects_project_key_check":                             canonicalText,
+	"session_projects.session_projects_session_id_check":                              canonicalText,
+	"session_reached_projects.session_reached_projects_project_key_check":             canonicalText,
+	"session_reached_projects.session_reached_projects_session_id_check":              canonicalText,
+	"session_titles.session_titles_title_check":                                       canonicalText,
+	"session_titles_backfill.session_titles_backfill_singleton_check":                 singleton,
+	"suggestion_outcome_cursor.suggestion_outcome_cursor_singleton_check":             singleton,
+	"user_threads.user_threads_kind_check":                                            onlySQL("user_threads_record and the triggers that call it choose the stored kind"),
+	"write_suggestions.write_suggestions_check":                                       rowInvariant,
+	"write_suggestions.write_suggestions_check1":                                      rowInvariant,
+	"write_suggestions.write_suggestions_check2":                                      rowInvariant,
+	"write_suggestions.write_suggestions_outcome_check":                               onlySQL("the outcome sweeper's SQL derives and writes the outcomes, not a Go enum"),
+	"write_suggestions.write_suggestions_role_check":                                  onlySQL("the check admits related, decision and other_project; persistSuggestions writes related and other_project as literals. decision remains for rows from releases before 20261111212235_write_suggestions_other_project"),
+	"write_suggestions.write_suggestions_source_kind_check":                           onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
+}
+
+var (
+	rowInvariant     = onlySQL("the check relates fields of the stored row; no Go predicate rechecks that relation")
+	canonicalText    = onlySQL("the check rejects noncanonical or empty stored text; no Go predicate checks the same storage rule")
+	numericInvariant = onlySQL("the check bounds an internal count, sequence or identifier; no matching Go bound governs the stored value")
+	singleton        = onlySQL("the schema restricts the primary key to one value to keep a single state row")
+)
+
+func onlySQL(reason string) checkClass {
+	return checkClass{kind: unmirrored, reason: reason}
+}
+
+func changeWords(goCode string, values *[]string) checkClass {
+	class := words(goCode, goWords(values), false)
+	class.reserved = []string{"eval_readings", "eval_versions", "eval_days"}
+	class.reservedReason = "migration 20261117100001 reserves these kinds for a writer that does not yet exist"
+	return class
+}
+
+func goWords[S ~string](values *[]S) func() []string {
+	return func() []string { return stringsOf(*values) }
+}
+
+func stringsOf[S ~string](values []S) []string {
+	words := make([]string, len(values))
+	for i, value := range values {
+		words[i] = string(value)
+	}
+	return words
+}
+
+func searchSources() []string {
+	return []string{
+		searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(),
+		searchorigin.V2SearchResults.String(), searchorigin.AnswererSource,
+	}
+}
+
+func ciRunNumberRows(column string) func() []storetest.CheckRow {
+	return func() []storetest.CheckRow {
+		const repo = "example-org/example-repo"
+		const sha = "0123456789abcdef0123456789abcdef01234567"
+		var rows []storetest.CheckRow
+		for _, value := range []int64{-1, 0, 1, 2} {
+			run := oauthwire.CIRun{
+				Repository: repo, WorkflowRef: repo + "/.github/workflows/check.yml@refs/heads/main",
+				Ref: "refs/heads/main", SHA: sha, JobWorkflowSHA: sha, EventName: "push", RunnerEnvironment: "github-hosted",
+				RunID: "1", RunAttempt: "1", CheckRunID: "1",
+			}
+			number := strconv.FormatInt(value, 10)
+			switch column {
+			case "attempt":
+				run.RunAttempt = number
+			case "check_run_id":
+				run.CheckRunID = number
+			case "run_id":
+				run.RunID = number
+			}
+			_, err := oauthwire.ParseCIRun(run)
+			rows = append(rows, storetest.CheckRow{Name: number, Values: map[string]any{column: value}, Go: err == nil})
+		}
+		return rows
+	}
+}
+
+func testedBy(goCode string, rows func() []storetest.CheckRow) checkClass {
+	return checkClass{kind: predicate, reason: goCode, rows: rows}
+}
+
+func testedIn(goCode, test string) checkClass {
+	return checkClass{kind: predicate, reason: goCode, internalTest: test}
+}
+
+func words(goCode string, values func() []string, allowsNull bool) checkClass {
+	return checkClass{kind: enumeration, reason: goCode, values: values, allowsNull: allowsNull}
+}
+
+func issueRoleRows() []storetest.CheckRow {
+	return stringCheckRows("role", legionclaim.IsRole, "architect", "planner", "implementer", "tester", "reviewer", "merger",
+		"translator", "qa2", "qa-2", "controller", "Architect", "-x", "a", strings.Repeat("a", 32), strings.Repeat("a", 33), "1a", "qa_2", "a\n")
+}
+
+func resultRoleRows() []storetest.CheckRow {
+	accepted := true
+	return append(issueRoleRows(), storetest.CheckRow{
+		Name: "''", Values: map[string]any{"role": ""}, Go: legionclaim.IsRole(""), Clause: &accepted,
+	})
+}
+
+func groupNameRows() []storetest.CheckRow {
+	return stringCheckRows("name", access.ValidGroupName, "a", "0", "a.b_c-d9", strings.Repeat("a", 63), strings.Repeat("a", 64), ".a", "-a", "A", "a/b")
+}
+
+func projectKeyRows() []storetest.CheckRow {
+	return stringCheckRows("key", regexp.MustCompile(contracts.ProjectKeyPattern).MatchString,
+		"A", "A0", "AB", "A012345678", "A0123456789", "0A", "a0", "AA-", "A0\n")
+}
+
+func handoffPhaseRows() []storetest.CheckRow {
+	return stringCheckRows("phase", regexp.MustCompile(contracts.HandoffPhasePattern).MatchString,
+		"", "a", "a2-b", strings.Repeat("a", 32), strings.Repeat("a", 33), "-a", "1a", "A", "a_b", "a\n")
+}
+
+func causeLengthRows() []storetest.CheckRow {
+	values := []string{"", strings.Repeat("a", 1024), strings.Repeat("a", 1025), strings.Repeat("é", 512), strings.Repeat("é", 513)}
+	rows := make([]storetest.CheckRow, 0, len(values))
+	for _, value := range values {
+		rows = append(rows, storetest.CheckRow{
+			Name:   fmt.Sprintf("%d bytes, %d runes", len(value), len([]rune(value))),
+			Values: map[string]any{"cause": value}, Go: githubreads.Cause(value) == value,
+		})
+	}
+	return rows
+}
+
+func stringCheckRows(column string, accepts func(string) bool, values ...string) []storetest.CheckRow {
+	rows := make([]storetest.CheckRow, 0, len(values))
+	for _, value := range values {
+		rows = append(rows, storetest.CheckRow{Name: fmt.Sprintf("%q", value), Values: map[string]any{column: value}, Go: accepts(value)})
+	}
+	return rows
+}
+
+func readChecks(t *testing.T, db *store.Store) map[string]string {
+	t.Helper()
+	rows, err := db.Pool.Query(t.Context(), `select conrelid::regclass, conname, pg_get_constraintdef(oid) from pg_constraint where contype = 'c' and connamespace = 'public'::regnamespace order by 1, 2`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	checks := make(map[string]string)
+	for rows.Next() {
+		var table, name, definition string
+		if err := rows.Scan(&table, &name, &definition); err != nil {
+			t.Fatal(err)
+		}
+		checks[table+"."+name] = definition
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(checks) == 0 {
+		t.Fatal("migrated database returned no CHECK constraints")
+	}
+	return checks
+}
+
+func TestEveryCheckConstraintHasAKind(t *testing.T) {
+	checks := readChecks(t, store.OpenMigratedTestStoreForTest(t))
+	counts := make(map[checkKind]int)
+	for _, id := range slices.Sorted(maps.Keys(checks)) {
+		class, ok := checkKinds[id]
+		if !ok {
+			t.Errorf("%s has no kind", id)
+			continue
+		}
+		switch class.kind {
+		case enumeration:
+			if class.values == nil {
+				t.Errorf("%s names no Go set", id)
+			}
+		case predicate:
+			if (class.rows == nil) == (class.internalTest == "") {
+				t.Errorf("%s must supply rows or name one internal test", id)
+			}
+			if class.rows != nil && len(class.rows()) == 0 {
+				t.Errorf("%s has no predicate rows", id)
+			}
+		case unmirrored:
+		default:
+			t.Errorf("%s has invalid kind %q", id, class.kind)
+		}
+		counts[class.kind]++
+		if class.reason == "" {
+			t.Errorf("%s has no reason", id)
+		}
+		if len(class.reserved) != 0 && class.reservedReason == "" {
+			t.Errorf("%s has reserved values without a reason", id)
+		}
+		if class.unmirroredClause != "" && class.clauseReason == "" {
+			t.Errorf("%s has an unmirrored clause without a reason", id)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(checkKinds)) {
+		if _, ok := checks[id]; !ok {
+			t.Errorf("%s is classified but absent from the migrated schema", id)
+		}
+	}
+	t.Logf("check constraints: %d", len(checks))
+	for _, kind := range []checkKind{enumeration, predicate, unmirrored} {
+		t.Logf("%s: %d", kind, counts[kind])
+	}
+}
+
+func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
+	db := store.OpenMigratedTestStoreForTest(t)
+	checks := readChecks(t, db)
+	for _, id := range slices.Sorted(maps.Keys(checkKinds)) {
+		class := checkKinds[id]
+		if class.kind != enumeration {
+			continue
+		}
+		t.Run(id, func(t *testing.T) {
+			column, parsed, ok := parseCheckWords(checks[id], class.unmirroredClause != "")
+			if !ok {
+				t.Fatalf("%s: cannot parse enumeration definition %q", id, checks[id])
+			}
+			table, _, _ := strings.Cut(id, ".")
+			var nullable bool
+			// An enum comparison with NULL is unknown, which a CHECK accepts even without
+			// an explicit IS NULL branch. Read the column's NOT NULL rule as well.
+			if err := db.Pool.QueryRow(t.Context(), `
+				select not attnotnull from pg_attribute
+				where attrelid = ('public.' || quote_ident($1))::regclass and attname = $2
+			`, table, column).Scan(&nullable); err != nil {
+				t.Fatalf("%s: read nullability of %s: %v", id, column, err)
+			}
+			if nullable != class.allowsNull {
+				t.Errorf("%s: allows NULL: postgres=%t go=%t", id, nullable, class.allowsNull)
+			}
+			if class.values == nil {
+				t.Fatal("no Go set")
+			}
+			want := make(map[string]bool)
+			for _, value := range class.values() {
+				want[value] = true
+			}
+			for _, value := range class.reserved {
+				if want[value] {
+					t.Errorf("%s: reserved value %q is now in Go", id, value)
+				}
+				want[value] = true
+			}
+			for _, value := range slices.Sorted(maps.Keys(want)) {
+				if !slices.Contains(parsed, value) {
+					t.Errorf("%s: Go or reserved value %q is missing from Postgres", id, value)
+				}
+			}
+			for _, value := range parsed {
+				if !want[value] {
+					t.Errorf("%s: Postgres value %q is missing from Go and reserved values", id, value)
+				}
+			}
+		})
+	}
+}
+
+// Postgres deparses IN as = ANY and puts parentheses around each operator. Only the documented
+// leading enumeration may have a trailing AND clause; every other shape must match in full.
+var (
+	checkWord = regexp.MustCompile(`^'((?:[^']|'')*)'::text$`)
+	wordCheck = regexp.MustCompile(`^\(([a-z_][a-z_0-9]*) (?:= ANY \(ARRAY\[(.*)\]\)|<@ ARRAY\[(.*)\]|= ('.*'::text))\)$`)
+	nullCheck = regexp.MustCompile(`^\(\(([a-z_][a-z_0-9]*) IS NULL\) OR (.*)\)$`)
+)
+
+func parseCheckWords(definition string, hasClause bool) (column string, values []string, ok bool) {
+	definition = strings.TrimSuffix(definition, " NOT VALID")
+	if !strings.HasPrefix(definition, "CHECK (") || !strings.HasSuffix(definition, ")") {
+		return "", nil, false
+	}
+	expr := definition[len("CHECK (") : len(definition)-1]
+	var nullColumn string
+	if match := nullCheck.FindStringSubmatch(expr); match != nil {
+		nullColumn, expr = match[1], match[2]
+	}
+	if hasClause {
+		if !strings.HasPrefix(expr, "(") || !strings.HasSuffix(expr, ")") {
+			return "", nil, false
+		}
+		first, _, found := strings.Cut(expr[1:len(expr)-1], ") AND ")
+		if !found {
+			return "", nil, false
+		}
+		expr = first + ")"
+	}
+	match := wordCheck.FindStringSubmatch(expr)
+	if match == nil || nullColumn != "" && match[1] != nullColumn {
+		return "", nil, false
+	}
+	list := match[2] + match[3] + match[4]
+	for _, literal := range strings.Split(list, ", ") {
+		word := checkWord.FindStringSubmatch(literal)
+		if word == nil {
+			return "", nil, false
+		}
+		values = append(values, strings.ReplaceAll(word[1], "''", "'"))
+	}
+	return match[1], values, true
+}
+
+func TestEveryPredicateCheckAgreesWithItsGoCode(t *testing.T) {
+	db := store.OpenMigratedTestStoreForTest(t)
+	checks := readChecks(t, db)
+	for _, id := range slices.Sorted(maps.Keys(checkKinds)) {
+		class := checkKinds[id]
+		if class.kind != predicate {
+			continue
+		}
+		if _, ok := checks[id]; !ok {
+			t.Errorf("%s is classified but absent from the migrated schema", id)
+			continue
+		}
+		if class.internalTest != "" {
+			continue
+		}
+		t.Run(id, func(t *testing.T) {
+			if class.rows == nil {
+				t.Fatal("predicate has no rows or internal test")
+			}
+			rows := class.rows()
+			if len(rows) == 0 {
+				t.Fatal("predicate has no rows")
+			}
+			_, name, _ := strings.Cut(id, ".")
+			storetest.HoldCheckRows(t, db, name, rows)
+		})
+	}
+}

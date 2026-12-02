@@ -37,10 +37,9 @@ import (
 // child's pull request answers for nothing against its parent's check. The comparison itself
 // is answered in results_comparison.go.
 
-// checkResultRole bounds the role a request may still name: a word of a-z and -. The role is never
-// stored (resultRoleOf), and the answer echoes it (answerRole), so a role outside this bound is
-// refused as before.
-var checkResultRole = regexp.MustCompile(`^[a-z-]{1,32}$`)
+// checkResultRole accepts 1 to 32 lowercase letters, digits or hyphens. The requested role is
+// never stored (resultRoleOf); the response reports when it differs from the held role.
+var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
 // resultCommitSHA is the commit a result ran at, as the column's own check spells it.
 var resultCommitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -835,7 +834,7 @@ func (input checkResultInput) refusal() error {
 	}
 	if input.Role != "" && !checkResultRole.MatchString(input.Role) {
 		return errorf(apicode.ResultInput,
-			"role is optional, and Dispatch records the role that the session holds, not this one. A role this call names is at most 32 characters of a-z and -")
+			"role is optional, and Dispatch records the role that the session holds, not this one. A role this call names is at most 32 characters of a-z, 0-9 and -")
 	}
 	if input.Verdict != "pass" && input.Verdict != "fail" {
 		return errorf(apicode.ResultInput, "verdict is pass or fail")
