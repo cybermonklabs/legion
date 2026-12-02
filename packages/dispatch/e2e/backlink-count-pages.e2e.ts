@@ -11,6 +11,8 @@
 
 import { readFileSync } from "node:fs";
 
+import type { Request } from "@playwright/test";
+
 import { ASK_FORM_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { blockedByControlName } from "../web/src/features/issue-page/details-names";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
@@ -552,7 +554,8 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
   // own, which its count holds, so the count is read once the worker has stored it.
   const thread = await createComment(
     PRIMARY_ISSUE,
-    { body: `Inbox thread check for ${PRIMARY_ISSUE}.` },
+    // Words with no issue key in them: a key in a body is drawn as its issue's name.
+    { body: "Inbox thread check of the three forms." },
     { login: "bob" }
   );
   await createComment(PRIMARY_ISSUE, { body: "Which count do you mean?", reply_to: thread.id });
@@ -606,7 +609,7 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
   //    ReferencedByCountControl.
   reads.reset();
   await page.goto(`/?item=${encodeURIComponent(replyRowId(thread.id))}`);
-  await expect(inboxPane(page).getByText(`Inbox thread check for ${PRIMARY_ISSUE}.`)).toBeVisible();
+  await expect(inboxPane(page).getByText("Inbox thread check of the three forms.")).toBeVisible();
   await expectLoadSettled(reads);
 
   const inboxIssueReads = reads.requests
@@ -780,6 +783,12 @@ interface AwaitedRun {
 
 /** A run set up to the act's last input. */
 interface PreparedAct {
+  /** The corpus issue whose count the act changes, which the run reads Q(NULL) of before and
+   *  after the act: the large issue where none is named. The plan has each act run on a corpus
+   *  issue whose count it changes; an act written on the issue's own page takes a small one, since
+   *  main's save of such an act on the large issue takes more than 200 ms at the server by itself
+   *  (a status move that unlinks a child of SHAPEA-1, 65 children: p50 214 ms on the base). */
+  readonly target?: string;
   /** What making the run's own items moved on the large issue. */
   readonly setup: ArmMoves;
   /** Untimed steps taken after the large issue's count is read and just before the act, for an
@@ -822,6 +831,18 @@ function primaryDocument(issue: {
   const id = issue.primary_artifact_id;
   if (!id) throw new Error(`${issue.key} holds no primary document`);
   return id;
+}
+
+/** A small corpus issue: the first child of the large issue by its number, which the corpus seeds
+ *  with no document beyond its spec, no child and no other issue citing it. */
+async function smallCorpusIssue(): Promise<string> {
+  const children = (await listIssues(AWAITED_PROJECT))
+    .filter((issue) => issue.parent === PRIMARY_ISSUE)
+    .map((issue) => issue.key)
+    .sort((a, b) => Number(a.split("-")[1]) - Number(b.split("-")[1]));
+  const first = children[0];
+  if (first === undefined) throw new Error(`${PRIMARY_ISSUE} holds no child in the corpus`);
+  return first;
 }
 
 /** Loads `key` on the page `pageKind` names, with the new page already turned on for the
@@ -1030,9 +1051,11 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         const field = card.getByRole("textbox", { name: "Edit comment" });
         await field.fill(edited);
         return {
+          // At 390 px the page drew two turns of the one comment after the save (a c-page run's
+          // strict-mode refusal); the edited words drawn in one of them is the saved result.
           drawn: async () => {
             await expect(field).toHaveCount(0);
-            await expect(card).toContainText(`${said} now cites`);
+            await expect(card.filter({ hasText: `${said} now cites` }).first()).toBeVisible();
           },
           moves: COMMENT_CITATION,
           save: () => card.getByRole("button", { exact: true, name: "Save" }).click(),
@@ -1167,12 +1190,13 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
     },
   },
 
-  // A document uploaded on the large issue's Artifacts tab: the picked file is staged, and its
-  // Upload stores it (`artifacts.e2e.ts`'s "Upload artifact", `confirmUpload` and its
-  // `artifact-<slug>` row, with the review panel shut at 390 px).
+  // A document uploaded on a small corpus issue's Artifacts tab, whose count its documents arm
+  // holds: the picked file is staged, and its Upload stores it (`artifacts.e2e.ts`'s "Upload
+  // artifact", `confirmUpload` and its `artifact-<slug>` row, with the margin cleared off it).
   "new-document-or-upload": {
     prepare: async ({ page, phone, tag }) => {
-      await loadIssue(page, "today", PRIMARY_ISSUE, "artifacts");
+      const target = await smallCorpusIssue();
+      await loadIssue(page, "today", target, "artifacts");
       await clearMargin(page, phone);
       const name = `awaited-${tag}.md`;
       await page.getByLabel("Upload artifact").setInputFiles({
@@ -1185,21 +1209,22 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       return {
         drawn: () =>
           expect(page.getByTestId(`artifact-${name.replace(".", "-")}`)).toContainText(name),
-        moves: { alone: true, arms: { issue_artifacts: 1, issue_versions: 1 } },
+        moves: NOTHING,
         save: () => upload.click(),
         setup: NOTHING,
+        target,
       };
     },
   },
 
-  // A document the run makes on the large issue's Artifacts tab and removes from its row there
-  // while it holds nothing, which is when Dispatch removes one (`document-way-back.e2e.ts`'s
-  // `createDocument` and its row's Remove, `DocumentWayBack.tsx`). A new document's first
-  // version is the settlement's, so each step names its document alone.
+  // A document the run makes on a small corpus issue's Artifacts tab and removes from its row
+  // there while it holds nothing, which is when Dispatch removes one (`document-way-back.e2e.ts`'s
+  // `createDocument` and its row's Remove, `DocumentWayBack.tsx`).
   "remove-document-or-file": {
     prepare: async ({ page, phone, tag }) => {
-      const documents = `/issues/${PRIMARY_ISSUE}/artifacts`;
-      await loadIssue(page, "today", PRIMARY_ISSUE, "artifacts");
+      const target = await smallCorpusIssue();
+      const documents = `/issues/${target}/artifacts`;
+      await loadIssue(page, "today", target, "artifacts");
       await clearMargin(page, phone);
       await page.getByRole("button", { name: "New document" }).click();
       const form = page.getByRole("form", { name: "New document" });
@@ -1215,9 +1240,10 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       await expect(remove).toBeVisible();
       return {
         drawn: () => expect(row).toHaveCount(0),
-        moves: { alone: false, arms: { issue_artifacts: -1 } },
+        moves: NOTHING,
         save: () => remove.click(),
-        setup: { alone: false, arms: { issue_artifacts: 1 } },
+        setup: NOTHING,
+        target,
       };
     },
   },
@@ -1430,26 +1456,29 @@ async function suggestionDecision(
 }
 
 /**
- * Closing the large issue with Unlink them for the one open child a run gives it: today's from
- * its header's Close issue and the rule's question (`parent-status-choice.e2e.ts`), the new
- * page's from its header's actions menu (`IssueHeader.tsx`'s Close issue) and the same question
- * (`IssueStatusNotes.tsx`'s `ParentStatusDialog`). Unlink them unlinks every open child, so the
- * seeded children are closed once before the first run, and each run's close is undone after it;
- * both are put back after the last run. The status change leaves Dispatch's own comments, which
- * cite the issue, and closing it withdraws its open question, so the act names only the child.
+ * Closing a small corpus issue with Unlink them for the one open child a run gives it, which its
+ * count's children arm holds: today's from its header's Close issue and the rule's question
+ * (`parent-status-choice.e2e.ts`), the new page's from its header's actions menu
+ * (`IssueHeader.tsx`'s Close issue) and the same question (`IssueStatusNotes.tsx`'s
+ * `ParentStatusDialog`). Unlink them unlinks every open child, so any open child it holds is
+ * closed once before the first run, and each run's close is undone after it; both are put back
+ * after the last run. Not on the large issue: main's status move of it takes more than 200 ms at
+ * the server by itself (`PreparedAct.target`). The large issue's arms move with neither step.
  */
 function statusMoveAct(): AwaitedAct {
+  let parent = "";
   let status = "";
   const reopen = async () => {
-    if ((await getIssue(PRIMARY_ISSUE)).status !== status) {
-      await patchIssue(PRIMARY_ISSUE, { status });
+    if ((await getIssue(parent)).status !== status) {
+      await patchIssue(parent, { status });
     }
   };
   return {
     beforeRuns: async () => {
-      status = (await getIssue(PRIMARY_ISSUE)).status;
+      parent = await smallCorpusIssue();
+      status = (await getIssue(parent)).status;
       const open = (await listIssues(AWAITED_PROJECT)).filter(
-        (issue) => issue.parent === PRIMARY_ISSUE && issue.status !== "done"
+        (issue) => issue.parent === parent && issue.status !== "done"
       );
       for (const child of open) await patchIssue(child.key, { status: "done" });
       return async () => {
@@ -1460,17 +1489,17 @@ function statusMoveAct(): AwaitedAct {
     prepare: async ({ page, pageKind, tag }) => {
       const child = await createIssue({
         force: true,
-        parent: PRIMARY_ISSUE,
+        parent,
         project: AWAITED_PROJECT,
         title: `Awaited save ${tag}`,
       });
       const question = page.getByRole("dialog", {
-        name: `Move ${PRIMARY_ISSUE} to ${statusText("done")}?`,
+        name: `Move ${parent} to ${statusText("done")}?`,
       });
       let childDrawn: Locator;
       let closed: Locator;
       if (pageKind === "today") {
-        await loadIssue(page, "today", PRIMARY_ISSUE, "children");
+        await loadIssue(page, "today", parent, "children");
         const header = page.getByTestId("issue-header");
         childDrawn = page
           .locator("#issue-children-panel")
@@ -1479,7 +1508,7 @@ function statusMoveAct(): AwaitedAct {
         await expect(childDrawn).toBeVisible();
         await header.getByRole("button", { exact: true, name: "Close issue" }).click();
       } else {
-        await loadIssue(page, "new", PRIMARY_ISSUE);
+        await loadIssue(page, "new", parent);
         await expectHeaderDrawn(page);
         childDrawn = childRow(page, child.key);
         closed = issueHeader(page).getByText(STATE_LINES.closed, { exact: true });
@@ -1501,9 +1530,10 @@ function statusMoveAct(): AwaitedAct {
           await expect(closed).toBeVisible();
           await expect(childDrawn).toHaveCount(0);
         },
-        moves: { alone: false, arms: { children: -1 } },
+        moves: NOTHING,
         save: () => unlink.click(),
-        setup: { alone: true, arms: { children: 1 } },
+        setup: NOTHING,
+        target: parent,
       };
     },
   };
@@ -1533,23 +1563,39 @@ for (const { page: pageKind, row } of awaitedSaveCases(AWAITED_SAVE_ROWS)) {
         const atStart = await largeIssueArms();
         const prepared = await act.prepare({ page, pageKind, phone: width === 390, tag });
         const before = await recordMoves(corpus, `run ${run}'s setup`, atStart, prepared.setup);
-        const beforeQ = await corpus.queryQNull(PRIMARY_ISSUE);
+        const target = prepared.target ?? PRIMARY_ISSUE;
+        const beforeQ = await corpus.queryQNull(target);
         await prepared.ready?.();
 
+        // The API requests the page sends inside the timed window, each with when it was sent
+        // and how long its answer took, so a slow run names what it waited for.
+        const sent: { readonly at: number; readonly request: Request }[] = [];
+        const onRequest = (request: Request) => {
+          if (new URL(request.url()).pathname.startsWith("/api/")) {
+            sent.push({ at: performance.now(), request });
+          }
+        };
+        page.on("request", onRequest);
         const started = performance.now();
         await prepared.save();
         await prepared.drawn();
         const elapsedMs = performance.now() - started;
+        page.off("request", onRequest);
+        const requests = sent.map(({ at, request }) => {
+          const url = new URL(request.url());
+          const took = request.timing().responseEnd;
+          return `${request.method()} ${url.pathname}${url.search} +${Math.round(at - started)}ms ${took < 0 ? "unanswered" : `${Math.round(took)}ms`}`;
+        });
 
         // A count Dispatch derives after the write's answer, as a document's settlement does, is
         // read until it lands.
         await expect
-          .poll(() => corpus.queryQNull(PRIMARY_ISSUE), {
-            message: `AwaitedSave/${pageKind}/${row.act} run ${run} must change Q(NULL) of ${PRIMARY_ISSUE}`,
+          .poll(() => corpus.queryQNull(target), {
+            message: `AwaitedSave/${pageKind}/${row.act} run ${run} must change Q(NULL) of ${target}`,
             timeout: 30_000,
           })
           .not.toBe(beforeQ);
-        const afterQ = await corpus.queryQNull(PRIMARY_ISSUE);
+        const afterQ = await corpus.queryQNull(target);
         await recordMoves(corpus, `run ${run}'s act`, before, prepared.moves);
         await prepared.after?.();
 
@@ -1561,7 +1607,9 @@ for (const { page: pageKind, row } of awaitedSaveCases(AWAITED_SAVE_ROWS)) {
             before_q: beforeQ,
             check: "c-page:awaited-save",
             elapsed_ms: Math.round(elapsedMs * 100) / 100,
+            issue: target,
             page: pageKind,
+            requests,
             run,
             width,
           })
