@@ -110,7 +110,10 @@ It carries:
   The binary embeds no rule file:
   the private-name rules a pod runs are the deployment's own, which the daemon hands each launch ([The deployment's private-name rules](#the-deployments-private-name-rules)).
   So a pod can meet a rule file that is missing or that the guard cannot use, and the guard then refuses every write but a push that can only write to a local path as a setup failure.
-  The rules read a push's added paths and diff as git writes them and scan each one as it arrives, and a refusal shows at most 40 lines and counts the rest, so the pass holds one line, the record in hand, and one commit's author, committer and message, whatever the number and size of the push's files; what grows with the push is the list of its commit ids, and with one long line that line's size, held whole a few times over (a 73 MB line took 416 MiB), since a split line could hide a match that crosses the split.
+  The rules scan each record of a push as it arrives, and a refusal shows at most 40 lines and counts the rest.
+  A commit of at most one parent is read from its blobs: git lists the files it changes one entry at a time, and one `git cat-file --batch` for the commit hands the guard one file at a time, so the pass holds the record in hand, one commit's author, committer and message, the changed file being read (at most 32 MiB, [What the rules read](#the-deployments-private-name-rules)), the set of that file's distinct lines, and one line of the file it is compared with, held whole however long.
+  A merge is read from its combined diff as git writes it, one line at a time, and one long line is held whole a few times over (a 73 MB line took 416 MiB), since a split line could hide a match that crosses the split.
+  What grows with the push is the list of its commit ids, and with a commit the entries it holds back for git's answer on a file with a zero byte, with that answer for each of their paths.
 
 - the shared public leak check those wrappers and that hook run, which is not in the image:
   it is published by tag from a repository the deployment names, and the image carries the pin alone (`ARG LEAK_CHECK_TAG`, exported as `ENV LEGION_LEAK_CHECK_TAG`), so moving the pin is an image build, and a deployment that names a manifest digest (below) moves its `manifest_sha256` in the same change.
@@ -189,6 +192,12 @@ It carries:
 
 - `unzip` from Debian trixie's archive, at `/usr/bin/unzip`:
   `model-gateway/apply_test.sh` of example-org/deployment calls it, and no package runner in the image reaches it.
+  A role cannot install it in its pod either:
+  the pod's `/usr/local/bin` and `/opt` are read-only, and `apt-get` cannot take dpkg's lock;
+
+- `patch` from Debian trixie's archive, at `/usr/bin/patch`:
+  GNU patch, which `packages/envoy/scripts/forced-order.sh` applies its nats-server hooks with, passing GNU patch's `--batch --forward --fuzz=0 --no-backup-if-mismatch`, and which `approve-check.sh` makes its control builds with (`patch -s -p1`).
+  No package runner in the image reaches it.
   A role cannot install it in its pod either:
   the pod's `/usr/local/bin` and `/opt` are read-only, and `apt-get` cannot take dpkg's lock;
 
@@ -3409,7 +3418,7 @@ This change writes no column and runs no migration, so no dump and no `alter tab
 
 #### Rolling back the broker release that holds a pod's grants to the daemon that enrolled it
 
-This release's broker migration `0037_pod_carry_launcher` rewrites, once, the `carry_principal` of every pod enrollment that carries the pod's account alone and that a token login which proved an account enrolled: to the pair of that account and the login's account, `account:<pod account> launched-by account:<login account>` (`exchange.PodLaunchPrincipal`).
+This release's broker migration `0037_pod_carry_launcher` rewrites, once, the `carry_principal` of every pod enrollment that carries the pod's account alone and that a token login which proved an account enrolled: to the pair of that account and the login's account, `account:<pod account> launched-by account:<login account>` (`exchange.LaunchedBy`).
 Every pod enrollment of a session that this release's broker writes under such a login carries the pair as well.
 A broker from before this release spells a pod's carry principal as its account alone, so its `adopt` takes no row that carries the pair by the session rule, the rewritten ones and the ones this release wrote alike.
 A broker of the release that records whose a request is (migration `0035_enrollment_owner`) also adopts by the claim rule, which reads no carry principal: a pod enrolled under a claim takes what a dormant enrollment of the same claim and the same login account still holds, pair or no pair.
@@ -5149,6 +5158,12 @@ A rollback that keeps `pod_replacements` can leave the column and the version ro
 20261130114611_claim_start_work, of dispatch://INFRA-4333, adds `claims.start_phase` and `claims.start_generation` at their defaults, the empty string and 0, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, with every daemon of the database stopped, which drops the two columns and deletes its version row.
 20261130141605_deployment_roles writes the role checks of `claims`, `phases` and `issue_releases` and the checks `issues_phase_check` and `issues_held_from_check` again, and touches none of the six, so the block holds over it; a rollback past it runs that migration's own way back first ([Rolling back the release whose deployment defines roles](#rolling-back-the-release-whose-deployment-defines-roles)), so that the roll-forward writes the checks again.
 20261130141611_observed_step_role, of dispatch://INFRA-4333, adds `issues.observed_step_role`, the role of the step an issue at `step`, or held from it, stands at as each write of the issue records it, filled from the plan rows of each such issue, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, which drops the column and deletes its version row, with every daemon of the database stopped: `issues` holds the rows of every project that shares the database, and a daemon of this release still running for another project would fail every write of an issue once the column is gone.
+
+20261201022639_project_controller_publish adds the controller publication outbox kind and allows one pending publication per project.
+20261201022640_controller_publication_revision adds the revision of a controller publication.
+The phase-entry rollback leaves both migrations in place.
+For their own steps, see **Rolling back or recovering controller publication** below.
+
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:
@@ -5156,6 +5171,77 @@ two supervise starts carrying `entry`, one of them `resendEntry` beside it, a su
 The first run printed `BEGIN`, three `ALTER TABLE`s, `UPDATE 2`, six `ALTER TABLE`s, `DELETE 1` and `COMMIT`, and the second printed the nine `NOTICE`s with their `ALTER TABLE`s, `UPDATE 0`, `DELETE 0` and the same `COMMIT`; both exited 0.
 After them the three assignment columns stood, none of the six entry columns did, `claims.leak_check_cause` still stood, `schema_version` held 132 rows with none of 20261111225552 and its highest still at 20261112180548, the two supervise payloads had lost both keys and kept every other key they carried — the `assignment` the second of them carried among them — and the `notice` row kept its own `entry`.
 Running `Migrate` again then applied that one migration a second time, reporting one migration applied: the six entry columns stood on the three tables again, the three assignment columns were dropped again, and `schema_version` held 133 rows, 20261111225552 among them and 20261112180548 still the highest.
+
+**Rolling back or recovering controller publication.**
+
+20261201022639_project_controller_publish extends `outbox_kind_check` to accept `project_controller_publish` and adds a partial unique index that allows one pending publication per project.
+It touches none of the phase-entry block's six columns.
+Keep the additive schema on rollback.
+Before starting a daemon that predates publication or switching to `dispatch_token_file`, stop all publishers for the affected project.
+Before clearing the binding, confirm that Dispatch finished processing every publication already sent by those publishers.
+A publication still in flight can restore a binding after a clear.
+Do not proceed if you cannot confirm the requests have finished.
+While Dispatch still serves the route, clear the binding with `PUT /api/v1/projects/<KEY>/controller` and `{"session":null}` on a credential that can write the project's issues.
+A bearer that does not prove a session must also send its session actor in the body: `"actor":{"kind":"session","id":"<session-id>"}`.
+Confirm that `GET` on the same route returns `session: null` before starting the earlier daemon.
+That daemon cannot maintain the binding and ignores the new outbox kind.
+To discard a pending publication for one project, delete only its `project_controller_publish` row, whose `outbox.issue` is the bare project key.
+Before restoring an older `outbox_kind_check` that excludes this kind, delete all pending rows of this kind with publishers stopped.
+A broker-enabled daemon that supports publication queues the current controller at boot, even if no row was pending.
+
+20261201022640_controller_publication_revision adds `controllers.publication_revision`, a non-null `bigint` that starts at 1 on existing rows.
+Capability mints, registrations, and broker-enabled boots advance the revision on the daemon's controller row.
+It touches none of the phase-entry block's six columns.
+Leave the revision column in place on rollback.
+An earlier daemon can change the registered session without advancing the revision.
+When the publisher returns on the same database, its boot advances the revision before it sends the new session.
+
+A reset or an older backup can leave the daemon's revision behind Dispatch's.
+Dispatch ignores a lower revision and returns its current record.
+The daemon logs a warning with both revisions when they differ.
+
+Stop all publishers and clear the Dispatch binding before you start a broker-enabled daemon on a reset or restored database.
+Boot can advance a restored revision even if the stored session belongs to a retired controller.
+
+1. Stop all publishers for the project.
+   Confirm that Dispatch processed their requests.
+   Clear the project's binding as described above.
+
+2. Read `GET /api/v1/projects/<KEY>/controller`.
+   Confirm that `session` is `null`.
+   Record the returned `revision`, which the clear does not reset.
+   Skip step 4 if `revision` is `null`, which means Dispatch has not accepted a publication.
+
+3. Check the `controllers` row for the lower-case project key in the daemon database before boot.
+   Proceed only if the row is absent, the session is empty, or the session belongs to the intended controller.
+   If the session is retired or unverified, keep publication stopped.
+   Replace the registration through the normal startup procedure on a daemon that does not publish.
+   Use this release without `dispatch_token_broker`, or use a release from before controller publication.
+   Stop that daemon and check the row again.
+
+4. If the existing row's revision is lower than the value from `GET`, an authorized database operator can raise it.
+   Keep all publishers stopped.
+   Connect to the [daemon's database](#reaching-the-daemons-database-by-hand) with `psql`.
+   Set `dispatch_revision` with `\set dispatch_revision <revision-from-GET>`.
+   Set `daemon_project` with `\set daemon_project <lower-case-project-key>`.
+   Run this statement:
+
+   ```sql
+   update controllers
+   set publication_revision = greatest(publication_revision, :'dispatch_revision'::bigint)
+   where project = :'daemon_project';
+   ```
+
+   This statement does not lower a revision or create a row.
+   It does not change the session or credential fields.
+
+5. Start the broker-enabled daemon.
+   If there is no registration, let `controller: daemon` register a new controller or run `legion controller start` under `controller: operator`.
+   If the daemon's revision is still behind, the binding stays clear while its revision advances.
+   To recover sooner once a row exists, stop the publishers again and repeat steps 1 through 5.
+
+6. Read `GET` again.
+   The controller can use the P0 exception only when Dispatch reports its current registered session.
 
 **Each issue's experiment assignments in the state (daemon API contract 141).**
 A release at contract 141 carries, on every issue of `GET /legion/v1/state`, `assignments`:
@@ -6149,6 +6235,19 @@ and `controller_service_account`, the account the daemon-launched controller's p
 A ConfigMap or Secret a volume names must exist in the daemon's namespace, with every key the volume asks of it:
 the image probe refuses the boot at once, naming it, when it does not, for every volume a `volume_mounts` entry mounts (the kubelet attempts no other) ([The image is probed before it publishes](#the-image-is-probed-before-it-publishes)).
 
+A volume of `pod` may not take the name of a volume Legion gives the slot of one of its roles: `launcher-<role>`, `private-<role>`, `state-<role>`, `gh-<role>` or `agent-secrets-key-<role>`, where `<role>` is one of Legion's six roles or `controller`.
+The daemon refuses such a name at boot, and `legion config check` refuses it too: `runtime.kubernetes.pod.volumes[<i>].name gh-implementer is a volume Legion puts in every pod`, where `<i>` is the volume's place in the list, from 0 (`CheckPod`, `packages/daemon/internal/runtime/sandbox/operatorpod.go`).
+A later release runs a second agent of one role in a slot of the agent's own name, and that slot's volumes take names of the same form: the agent is named `<role>-<n>`, from `implementer-2` on, the role cut so that the name holds at most 32 bytes.
+A volume of `pod` named so, `launcher-`, `private-`, `state-`, `gh-` or `agent-secrets-key-` and then `<role>-<n>` for one of Legion's roles or a role the deployment defines in `roles`, such as `state-implementer-2`, would collide with that slot's volume wherever a plan names that agent; Kubernetes refuses a pod with two volumes of one name, so that issue's pod could not start.
+The daemon takes such a name, and warns of it: it logs a warning for each such volume at boot, and `legion config check` prints the same warning after its OK line and still exits 0 (`PodVolumeWarnings`, `packages/daemon/internal/runtime/sandbox/operatorpod.go`):
+
+```text
+runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume
+```
+
+A name no agent can take collides with no slot and gets no warning: `gh-cache` where no role is `cache`, or `state-implementer-1`, since an agent's number starts at 2.
+Rename each volume that the warning names: give it a name of another form in `volumes`, and in each `volume_mounts` entry whose `volume` names it.
+
 A `secret` or `config_map` volume may set `default_mode`, the mode of every file it projects, in octal digits after a leading `0` or `0o`, from 0 to 0777:
 `secret: {name: <Secret>, items: [{key: <key>, path: key}], default_mode: 0440}`.
 `0o440` reads the same, and so does the string `"0440"`, the one spelling a pod block written as JSON can carry.
@@ -6590,6 +6689,18 @@ A push has these records:
 
 - Each added line, labelled by its file's path.
   The report's `on line <n>` is the line in that file.
+  A commit of at most one parent is read from the blobs of the files it changes (`git cat-file --batch`).
+  Every file is text unless a zero byte is in its first 8,000 bytes, which is git's own test, and a binary file adds no line.
+  So `-diff`, `binary` and the rest of `.gitattributes` change nothing for a file with no zero byte, whether the pushed commit adds the file or the tree holds it already.
+  A file with a zero byte is binary where git's own diff calls it binary, and text where git's diff calls it text, which its `diff` attribute, a driver's `diff.<name>.binary` or git's fallback driver `default` can do: git decides each side's blob on its own, through `git --literal-pathspecs diff-tree -r -z --numstat --no-renames <empty tree> <commit>` over the commit's paths whose blob holds a zero byte, then the same against `<commit>^` for the compared files whose blob holds one, only where the commit's file has a line left to compare, in the repository the push is made from, in more calls where the paths pass 64 KiB, and a path git prints with line counts is text.
+  Those calls run with `-c core.bigFileThreshold=33554432`, so git calls a blob above the bound binary from its size where no driver decides, and with `GIT_GLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` at 0, since git refuses `--literal-pathspecs` beside either, and `GIT_NOGLOB_PATHSPECS` at 0, which git accepts beside `--literal-pathspecs` and which changes no answer there, so that the call's pathspec settings are its command line's alone.
+  The guard reads no attribute and no config of its own, and where only the file the commit's file is compared with is binary, every line of the commit's file is added.
+  A commit's line records come in the listing's order, except those of the files git is asked about, which come last: first those held on the commit's file, then those held on the file it is compared with, each in the listing's order, so the order can differ from that of git's patch of the commit.
+  A line is added where the file it is compared with does not hold it anywhere: the parent's file at the same path, or the file a rename moved, and nothing for an added file.
+  So a line that the parent's file already holds at another place adds no record, and a pure rename or a change of mode adds none.
+  A text file above 32 MiB (33,554,432 bytes), the commit's own, or the file it is compared with where the commit's file has a line to compare with it, refuses the push as a setup failure before the guard reads it: `legion leak-check pre-push` exits 2, and the message names the commit, the path, the size and the bound.
+  git still reads one such file whole, for its `--numstat` line counts: one that holds a zero byte and that its `diff` attribute or its driver makes text.
+  A merge's added lines are read from its combined diff (`git diff-tree -c`), each line marked as added against one of its parents.
 
 A gh call has these records:
 
@@ -12781,12 +12892,14 @@ An issued token carries these claims and no others:
 
 - `credential_id` — the launcher credential the exchange minted for a machine presenting its Google identity token, which that machine enrols its session under.
   That credential names the machine's fleet and no person, whatever the fleet's entry says, so the sessions it enrols read the secrets that service owns and no person's.
-  A token traded from a person's own Google identity token, a person's sign-in on a machine, carries the launcher credential that sign-in holds, keyed by the person, the machine's account and the box key (`exchange.PersonSubject`): an ordinary trade mints, moves or extends that credential and names it (`personCredential`), and a read trade names the one the sign-in already holds and mints, moves and extends none (`signInCredential`).
+  A token traded from a person's own Google identity token, a person's sign-in on a machine, carries the launcher credential that sign-in holds, keyed by the person, the machine's account and the box key (`google.PersonSubject`): an ordinary trade mints, moves or extends that credential and names it (`personCredential`), and a read trade names the one the sign-in already holds and mints, moves and extends none (`signInCredential`).
   A token traded from a machine login's own access token carries that login's credential, which the subject token's session names, and for a `consented` token, a Dispatch sign-in's, introspection answers it as the member `sign_in`: a verifier builds the token's principal from it and the person, `consented:<person>:<sign-in>` (`oauthwire.ConsentedPrincipal`), and refuses a `consented` answer that names none.
   Every other kind of subject token carries none, and introspection answers `sign_in` for no other token.
 
-The subject token's own kind decides those claims (`packages/envoy/internal/cipher/exchange/exchange.go`).
-A pod's token needs an entry for its service account, which gives the person and the project, or no project for an entry that names none (`<service account>==<person>`), and may fix the session, and Kubernetes must have bound that token to a pod (`Set.Pod`).
+The subject token's own kind decides those claims, each kind in its own identity provider
+(`packages/envoy/internal/cipher/identity/kubernetes`, `/github` and `/google`, which the
+registry composes; the rules they share are `packages/envoy/internal/cipher/exchange`).
+A pod's token needs an entry for its service account, which gives the person and the project, or no project for an entry that names none (`<service account>==<person>`), and may fix the session, and Kubernetes must have bound that token to a pod (the kubernetes provider's `pod`).
 A read entry for the account (`BROKER_EXCHANGE_READ_ACCOUNTS`, `<service account>=<service>=<session>`) gives a service and a fixed session in their place.
 The token it mints for a trade that asks for no scope holds the scope `read` and the project scope `none`, names that service and that session, and names no person and no project.
 That token reads every read of Dispatch's read class that needs no OAuth scope, for every project:
@@ -12810,7 +12923,7 @@ The broker also refuses to mint or move a launcher credential onto a key a live 
 A read trade makes, moves and extends no launcher credential:
 a person's read trade names the credential the sign-in already holds, so once that credential lapses (with the identity token the sign-in's last ordinary trade presented) read trades are refused `invalid_grant` until one ordinary trade of the sign-in, which `agent-secrets` makes, renews it, and the read tokens it named end with it.
 A driver that renews a copy's read token keeps the sign-in trading ordinarily as well.
-A workflow run's token needs an entry for its repository, its workflow path and its ref (`Set.Workflow`).
+A workflow run's token needs an entry for its repository, its workflow path and its ref (the github provider's `workflow`).
 The path is the token's `workflow_ref` without its repository and without `@` and its `ref` claim (`oauthwire.WorkflowPath`), since a workflow file's name and a branch's name can each hold an `@`, and a `workflow_ref` of any other form is refused.
 A result entry (`BROKER_EXCHANGE_RESULT_WORKFLOWS`, `<repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person>`) lists a workflow by its repository, its path, the ref it takes the workflow file at, and a pattern of refs in its place, such as `refs/heads/*`, where a `*` stands for one segment of the ref.
 The workflow ref is a branch's ref spelled out whole with no wildcard, and must be the repository's default branch, such as `refs/heads/main`: a run is the entry's only where its job is written in that copy of the file, its token's `job_workflow_ref` exactly `<repository>/<workflow path>@<workflow ref>` and its `ref` matched by the pattern, so a workflow on the run's branch calls the entry's workflow as a reusable workflow, and the token must carry `job_workflow_sha`, the commit of that file the job ran.
@@ -12847,7 +12960,7 @@ No refusal quotes the URL's user, path, query or fragment.
 The person is the entry's configuration and ran no test, so Dispatch writes that person on no result and in no answer: a result names its run as the recorder.
 The run's token must carry every claim of the run, the `check_run_id` of its job among them, and a run whose ref two patterns match is refused.
 The broker refuses to start on a workflow that both settings list, because one workflow mints one kind of token.
-A machine's Google identity token needs an entry for the account its `email` claim names (`BROKER_VM_SERVICES`, `Set.Google`), which gives the service, may pin the Compute Engine project and instance names the machine may carry (`BROKER_VM_PROJECTS`, `BROKER_VM_INSTANCES`), and may give a person and a project as a pod's entry does (`BROKER_VM_EXCHANGE_ACCOUNTS`);
+A machine's Google identity token needs an entry for the account its `email` claim names (`BROKER_VM_SERVICES`, the google provider's `machine`), which gives the service, may pin the Compute Engine project and instance names the machine may carry (`BROKER_VM_PROJECTS`, `BROKER_VM_INSTANCES`), and may give a person and a project as a pod's entry does (`BROKER_VM_EXCHANGE_ACCOUNTS`);
 an entry that gives neither mints a token that names its service and no person at all.
 A request under an entry that names a person may name that entry's project or nothing, and is refused when it names any other;
 a machine's token that names no person is refused any project.
@@ -12863,8 +12976,8 @@ a job pod's entry that fixes no session takes a registration as a person's pod e
 The launcher credential a machine's job trade mints still records the account's `BROKER_VM_SERVICES` service.
 Every machine of a `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` account trades for a job's token and writes to Dispatch as the job, for no person, so list an account there only when every machine that runs as it is the job's.
 The broker refuses to start on an identity that a job setting and the setting of its kind that names a person both list, and on an account that `BROKER_EXCHANGE_JOB_ACCOUNTS` and `BROKER_EXCHANGE_READ_ACCOUNTS` both list, because one identity has one answer.
-A machine login's token needs no entry at all: the person is the login's approver and the scope is `person` (`Set.Machine`).
-A person's own Google identity token needs the machine's own as the actor token, of an account an entry lists (`Set.Person`):
+A machine login's token needs no entry at all: the person is the login's approver and the scope is `person` (`exchange.Set.Machine`, which every provider shares).
+A person's own Google identity token needs the machine's own as the actor token, of an account an entry lists (the google provider's `person`):
 the person's `hd` claim must name the Workspace domain `BROKER_SIGNIN_DOMAIN` gives, the scope is `person`, and the token names that person and that machine.
 
 A `person` token names the projects its trade asks for (`projects`, keys separated by spaces, at most 16, each a project key; `AGENT_SECRETS_PROJECTS` is where a session's client reads them from).

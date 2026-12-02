@@ -209,10 +209,10 @@ type heldMessage struct {
 // The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
 // retired. A reviewer whose issue pod is below the contract floor receives nothing there
 // (supervise.Deps.DeliveryWaits, reviewerPods.waits): the row waits for the pod's update round,
-// which the sweep opens at once and which ends with the reviewer relaunched in the pod that
-// replaces it, registered and ready there, each a change of the reviewer's claim, so the row waits
-// for any change of that claim (launchWait, record.WaitForClaim) and the reviewer is told in that
-// pod. A reviewer that is not released waits so at once; a released reviewer goes through the
+// which ends with the reviewer relaunched in the pod that replaces it, registered and ready there,
+// each a change of the reviewer's claim, so the row waits for any change of that claim
+// (launchWait, record.WaitForClaim) and the reviewer is told in that pod. A reviewer that is not
+// released waits so at once; a released reviewer goes through the
 // design gate and the wake first, and then waits so. A released merger is held by the rule that
 // holds its start (mergerWaitsForTheDesignGate: the design gate, and the news of the approved
 // design it is owed),

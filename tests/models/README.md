@@ -71,8 +71,8 @@ The count excludes properties and faults checked by Go.
 
 Run these commands from the repository root.
 The command searches up from its working directory until it finds `tools/go.mod` and `.github/ci-tools.yaml` in the same directory.
-It works in an exported checkout without `.git`.
-`validate` and `list` need `git` on `PATH` to check the fault patches.
+Commands work in an exported checkout without `.git`, except `run --changed-since`.
+`validate`, `list` and `run` need `git` on `PATH` to check the fault patches.
 
 ```sh
 go -C tools run ./models/cmd/models validate
@@ -80,6 +80,8 @@ go -C tools run ./models/cmd/models list
 go -C tools run ./models/cmd/models list --json
 go -C tools run ./models/cmd/models tools
 go -C tools run ./models/cmd/models reads
+go -C tools run ./models/cmd/models run fixture --depth ci --stage typecheck --stage test --stage go-tests
+go -C tools run ./models/cmd/models run airlock --depth ci
 ```
 
 `validate` checks paths, declarations, bounds and whether each fault patch applies to the current files.
@@ -91,9 +93,106 @@ It does not run the model checkers.
 The binary exits `0` on success, `1` for an operational failure and `2` for a usage or manifest error.
 On failure `go run` prints the binary's exit status, then exits `1` itself.
 
+### Run checks
+
+Name one or more models, or use `--all`.
+Use `--depth ci` or `--depth deep` to choose a manifest profile.
+Both profiles use `ci` inputs. The `deep` profile also uses `deep` inputs.
+The validator checks the shape of `limit`. `run` does not enforce this limit.
+Repeat `--stage` or `--property` to select stages or properties.
+Each name must belong to at least one selected model.
+Without `--stage`, `run` selects every stage of each selected model.
+
+| Model | Stage | What it checks |
+| --- | --- | --- |
+| Quint | `typecheck` | Types and effects of the main file and the main file overrides at the chosen depth. |
+| Quint | `test` | Declared Quint tests and selected `quint-test` files, using the pinned Rust evaluator. |
+| Lean | `build` | The selected Lean theorems and the model executable. |
+| Lean | `axioms` | Whether each selected theorem depends only on axioms that Lean's kernel admits. |
+| Both | `go-tests` | Properties that name a `go_test` entry. |
+| Lean | `fuzz` | Properties whose Go tests name a fuzz target, for the chosen depth's `fuzz` duration. |
+
+The Go command does not yet execute Quint's `simulate` and `exhaustive` stages or the planted faults.
+Selected search stages that are available at the chosen depth and selected planted faults are `NOTRUN`.
+A planted fault is selected only if its property and a stage that checks the fault are selected.
+Quint `typecheck` and `test` give results for the model, not for individual properties.
+Quint `test` uses the depth's simulation sample count, or 10,000 if the depth lacks a `simulate` entry.
+At `ci` it uses the simulation seed, or `0x51a7` if the depth lacks a `simulate` entry.
+At `deep` each Quint test draws a new seed.
+
+Lean `axioms`, `go-tests` and `fuzz` first need a successful build, even if you omit `build`.
+Only `axioms` can pass a theorem. Lean can build a theorem that uses `sorry`.
+If `lake` is not on `PATH`, `run` uses elan from `$ELAN_HOME` or, when unset, `MODELS_TOOLS_DIR/elan`.
+When needed, it installs elan with [the pinned installer](../../.github/actions/install-elan/install.sh).
+Use the same installation prerequisites as for `tools` below.
+Elan downloads the version in the model's `lean-toolchain` file.
+
+Put `go` on `PATH` for `go-tests` and `fuzz`.
+The runner uses the test entry's build tags to resolve packages, list tests and run them.
+It sets `LEGION_MODEL_INPUTS` to the scratch paths of the selected Go inputs, one per line, or to an empty string.
+It sets `LEGION_MODEL_SEEDS` to comma-separated decimal seeds and `LEGION_MODEL_CASES` to the decimal case count.
+It leaves each variable unset when the corresponding depth field is absent.
+`fuzz` reports the size of the target's corpus in Go's build cache.
+The runner saves new failing inputs next to `--report`, or under the system temporary directory without a report.
+
+### Results
+
+`run` prints each result with its backend, bounds, seed, completion and checker time.
+A check that did not start a checker omits `time=`.
+A check that uses several checker commands adds their wall times.
+The runner recognizes LF, CRLF and lone CR as line endings when it splits checker output.
+The runner uses Go string quoting for values in diagnostic messages.
+`--report <file>` writes `go test -json` events.
+The report uses `models:<id>` for model events and the manifest's property names as test names.
+It also includes Go events under their original package and test names.
+A property ends with `pass` only if its deciding stage passed and all its other rows passed.
+Any `FAIL` row ends the property with `fail`. An undecided property has no terminal event.
+A fault row counts toward the end event, but the summary does not count it as a deciding row.
+A terminal event's `Elapsed` matches the printed time: two decimal places for a property and three for a model.
+The model's `FAIL` output is a frame. Its `ok` output is plain. Output events have no `Elapsed`.
+
+`run` prints a Markdown summary after the results.
+`--summary <file>` also writes that summary to a file.
+The summary lists each check's time and each model's total, counting a check shared by several properties once.
+It lists `FAIL`, `NORESULT` and `NOTRUN` rows and properties not decided by this run.
+A selected deciding stage that produces no result records `NORESULT`.
+If no selected check ran for a model, the model also records `NORESULT`.
+If the simulator search runs without an exhaustive search, each selected temporal property records `NOTRUN` with detail `temporal properties require exhaustive`.
+If the model cannot start its tools or set up a stage, the run records no planted fault rows for that model.
+On interruption, each model that did not start gets a `NORESULT` row with detail `interrupted`.
+The exception is `--all` when an interrupt arrives before the manifest loads.
+In that case, the report has no model rows and the summary says `Run interrupted.`.
+An interrupted command exits `1` and prints `models: interrupted`.
+An interrupted run still writes its report and summary.
+The binary exits `1` for `FAIL` or `NORESULT`, `2` for incorrect usage, and `3` for `NOTRUN` if no check failed.
+Otherwise it exits `0`.
+
+### Select by change
+
+`--changed-since <rev>` compares the named commit with `HEAD`, not with uncommitted changes.
+Changes to the runner or shared tool pins select every model that matches the stage and property filters.
+Other changes select models whose model, code, fault, input or axioms script paths match.
+Changes to a Go test's module pins, package, compiled same-module dependencies or embedded files also select its model.
+The runner uses `go list` only if a changed path is in the test's module.
+If `go list` cannot find the packages, the runner selects the model and prints why.
+No matches select no models.
+
+### Scratch trees
+
+Each checker runs in a temporary tree with repository-relative paths preserved.
+Quint `typecheck` copies the model directory. Quint `test` also copies the selected `quint-test` inputs.
+Lean and Go checks also copy the model's `code` paths.
+The axioms check uses the build's tree and copies the declared script.
+Go checks copy the module pins, package and same-module dependency files, embeds, test data and selected Go inputs.
+Go checks of a Quint model also copy the tool pins for the replay harness.
+The runner refuses to copy a symlink that leaves the repository, a non-regular file, or a directory cycle.
+If the runner refuses a copy, the check gives `NORESULT`.
+The runner removes its scratch trees after the checks.
+
 ### Tools
 
 `tools` uses [the pinned installer](../../.github/actions/install-model-tools/install.sh) to install Quint and its Rust evaluator.
+`run` installs these tools only if it selects a Quint model.
 The installer needs Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
 It refuses with one line that names the missing prerequisites.
 Set `MODELS_TOOLS_DIR` to choose an install directory.
