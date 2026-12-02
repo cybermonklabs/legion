@@ -93,6 +93,8 @@ VERSION        quality-class=text
 CODEOWNERS     quality-class=config
 
 # Single files that their kind does not name.
+tests/models/reads.txt                             quality-class=generated
+tests/models/**/faults/*.patch                     quality-class=test-data
 .github/scripts/*.go                               quality-class=go-script
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 .github/changelog-packages                         quality-class=config

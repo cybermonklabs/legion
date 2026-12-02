@@ -3436,8 +3436,9 @@ step runs in legs by area, beside a job of the other steps
 ## Why envoy-go leg 5 installs Quint
 
 Leg 5 runs `modelreplay`, which checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
+It also runs `modelreplay/fixturelock`, which checks that the fixture's Go lock agrees with traces from its Quint model.
 The install step runs only in leg 5 and does not install Java.
-If the package moves to another leg without the install step, the test fails when it cannot find Quint.
+If either package moves to another leg without the install step, its test fails when it cannot find Quint.
 
 ## Why envoy's Go tests run in legs
 

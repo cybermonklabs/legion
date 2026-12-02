@@ -9,7 +9,6 @@ import (
 	"unicode"
 )
 
-// Options are the inputs of Validate beyond the files.
 type Options struct {
 	// Retired is each id the approved spec removed, which no node may hold again (R1). nil checks
 	// no id: the files hold no history, so only the approved spec can say which ids were removed.
@@ -122,7 +121,6 @@ type relationRule struct {
 	kinds  []string
 }
 
-// The relations of each kind of node, by the kind that sets them and the member.
 var (
 	statementParent = relationRule{member: "parent", kinds: []string{"statement"}}
 	statementServes = relationRule{member: "serves", kinds: []string{"statement"}}
@@ -132,7 +130,6 @@ var (
 	componentJoins  = relationRule{member: "joins", kinds: []string{"component"}}
 )
 
-// ruleKind is one kind of problem that Validate gives, an index of ruleKinds.
 type ruleKind int
 
 // The kinds of problem that Validate gives. numRuleKinds counts them, so each new kind is a place
@@ -165,9 +162,6 @@ const (
 	numRuleKinds
 )
 
-// ruleKinds is the format of the Detail of each kind of problem that Validate gives, which begins
-// with its rule; validator.problem fills it. Each value of the input in it is cut where the rule
-// passes it (Cut), so a long id or a long name of code prints its start and its end.
 var ruleKinds = [numRuleKinds]string{
 	ruleDoubledID:             "doubled-id: also at %s:%d",
 	ruleBadID:                 "bad-id: %q is not an id: words of lower-case ASCII letters and digits joined by single hyphens, with no word that states a position",
@@ -194,8 +188,6 @@ var ruleKinds = [numRuleKinds]string{
 	ruleCodeInText:            "code-in-text: %s names code: %s",
 }
 
-// problem records the problem of the kind kind of node at pos: its Detail is the kind's format
-// filled with args, and its rule the word before the Detail's first colon.
 func (v *validator) problem(pos Position, node string, kind ruleKind, args ...any) {
 	v.problems = append(v.problems, idProblem(pos, node, fmt.Sprintf(ruleKinds[kind], args...)))
 }
@@ -339,8 +331,6 @@ const sentenceSpace = `\s\v\x{1c}-\x{1f}\x{85}\p{Z}`
 // Node.js, ends no sentence.
 var sentenceEnd = regexp.MustCompile(`[.!?][` + sentenceSpace + `]+[^` + sentenceSpace + `]`)
 
-// hasWord reports whether s holds a letter or a digit: a name or a purpose of only spaces, or of
-// only a format character such as U+200B, is a missing one (R15).
 func hasWord(s string) bool {
 	return strings.IndexFunc(s, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) >= 0
 }
@@ -380,13 +370,10 @@ func (v *validator) component(c Component) {
 	v.code(c.Pos, c.ID, "purpose", c.Purpose)
 }
 
-// code records code-in-text when text, the field of node, names code, each name cut (Cut).
 func (v *validator) code(pos Position, node, field, text string) {
 	v.codeNames(pos, node, field, CodeNames(text))
 }
 
-// codeNames records code-in-text when names, the names of code that the field of node holds, are
-// any. Each name is cut, as each value of a problem is (Cut).
 func (v *validator) codeNames(pos Position, node, field string, names []string) {
 	if len(names) > 0 {
 		for i, name := range names {
@@ -396,7 +383,6 @@ func (v *validator) codeNames(pos Position, node, field string, names []string) 
 	}
 }
 
-// procedureCodeNames adds a program check's own Go test name to CodeNames, including bare Test.
 func procedureCodeNames(c Check) []string {
 	names := CodeNames(c.ProcedureText)
 	if c.Test == nil || c.Test.Runner != "go" {
