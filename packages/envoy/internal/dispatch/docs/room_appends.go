@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
 )
 
 // This file stores a room's browser updates in batches on the room-appends pool
@@ -207,7 +208,8 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 
 	opening := &pgx.Batch{}
-	opening.Queue(`select pg_advisory_lock(hashtext($1))`, room)
+	var locks advisory.Batch
+	locks.Queue(opening, advisory.LockDocumentRoom(room, advisory.Exclusive, advisory.Session))
 	opening.Queue(`begin`)
 	gate := queueAppendGate(opening, room, nil)
 	// finish is deferred only once the opening pipeline, which takes the session lock, has
@@ -216,7 +218,8 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	// session-level lock outlives the implicit transaction a later statement's error rolls back,
 	// so finish runs.
 	open = true
-	if err := send(ctx, opening); err != nil {
+	trips++
+	if err := locks.Send(ctx, conn, opening).Close(); err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			finish()
 		}

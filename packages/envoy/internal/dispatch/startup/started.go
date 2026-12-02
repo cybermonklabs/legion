@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
 )
 
 // Subject is the one subject Dispatch publishes its fleet's build on, mirrored by
@@ -72,13 +73,10 @@ const defaultPublishTimeout = 10 * time.Second
 // publishes together, so a database link that stalls mid-pass ends the pass rather than the loop.
 const publishPassTimeout = 30 * time.Second
 
-// announceLock is the transaction advisory lock a pass takes, with pg_try_advisory_xact_lock,
-// before it announces and again before it publishes, so one process at a time does either: two
-// processes finding the fleet agreeing at once insert one row, and two with a connected bus
-// publish it once. A pass that finds the lock held skips that step, since the holder is doing
-// it. It is a single 64-bit key ("DANNOUNC"), apart from every other single-key advisory lock of
-// the server for the reason processes' registryLock gives, and apart from that one.
-const announceLock int64 = 0x44414E4E4F554E43
+// A pass tries the advisory registry's build-announce lock before it announces and again before
+// it publishes, so one process at a time does either: two processes finding the fleet agreeing
+// at once insert one row, and two with a connected bus publish it once. A pass that finds the
+// lock held skips that step, since the holder is doing it.
 
 // Publisher is what an Announcer publishes through: the bus client.
 type Publisher interface {
@@ -169,7 +167,7 @@ func (a *Announcer) pass(ctx context.Context) {
 	}
 }
 
-// announce reads the latest announcement and, holding announceLock, inserts a new one when every
+// announce reads the latest announcement and, holding the build-announce lock, inserts a new one when every
 // live process serves one non-empty commit that is this process's own and that the latest does
 // not name: a fleet that serves two builds is mid-roll, a fleet any of whose processes carries no
 // stamp has no build to name, and a fleet still on the announced build has nothing new to say.
@@ -189,8 +187,8 @@ func (a *Announcer) announce(ctx context.Context) (bool, error) {
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	var locked bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&locked); err != nil {
+	locked, err := advisory.TryBuildAnnounce().Try(ctx, tx)
+	if err != nil {
 		return false, err
 	}
 	latest, unpublished, err := readAnnouncements(ctx, tx)
@@ -255,7 +253,7 @@ type pending struct {
 }
 
 // publish publishes every announcement whose published_at is null, oldest first, and sets
-// published_at on each one the stream acknowledges, holding announceLock so one process publishes
+// published_at on each one the stream acknowledges, holding the build-announce lock so one process publishes
 // at a time. It does nothing while the publisher is absent or disconnected, and nothing when
 // another process holds the lock. The first publish that fails ends the pass, so announcements
 // reach the stream in their order; the acknowledged ones before it are kept. A publish that
@@ -273,8 +271,8 @@ func (a *Announcer) publish(ctx context.Context) error {
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	var locked bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&locked); err != nil {
+	locked, err := advisory.TryBuildAnnounce().Try(ctx, tx)
+	if err != nil {
 		return err
 	}
 	if !locked {

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
 )
 
 // MachineLoginRevocations is the revocations of restricted members' machine logins Dispatch owes
@@ -47,11 +49,6 @@ type OwedMachineLoginRevocation struct {
 	ClaimedAt  time.Time
 }
 
-// machineLoginApprovalsLockSQL is the person's approval lock: $1 the address, as people.email holds
-// it; %s is pg_advisory_xact_lock, which waits for it, or pg_try_advisory_xact_lock, which answers
-// at once whether it took it.
-const machineLoginApprovalsLockSQL = `select %s(hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0))`
-
 // LockMachineLoginApprovals takes, for the rest of tx, the person email's approval lock, waiting
 // for an approval of theirs that Dispatch is relaying (HoldMachineLoginApprovals) to end. A removal
 // of the person from an access list that may owe the revocation of their machine logins takes it
@@ -59,7 +56,7 @@ const machineLoginApprovalsLockSQL = `select %s(hashtextextended('machine_login_
 // for an approve the broker has not answered holds up no other write of the project; the runbook's
 // block for a broker restored alone takes it too. Taking it again in tx returns at once.
 func LockMachineLoginApprovals(ctx context.Context, tx pgx.Tx, email string) error {
-	if _, err := tx.Exec(ctx, fmt.Sprintf(machineLoginApprovalsLockSQL, "pg_advisory_xact_lock"), email); err != nil {
+	if _, err := advisory.LockMachineLoginApprovals(email, advisory.Exclusive).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("wait for a person's machine-login approvals in flight: %w", err)
 	}
 	return nil
@@ -103,8 +100,8 @@ var ErrMachineLoginApprovalInFlight = errors.New("store: another holder has the 
 // waiting for it: at once where tx holds it already, and ErrMachineLoginApprovalInFlight while
 // another transaction holds it.
 func tryMachineLoginApprovals(ctx context.Context, tx pgx.Tx, email string) error {
-	var held bool
-	if err := tx.QueryRow(ctx, fmt.Sprintf(machineLoginApprovalsLockSQL, "pg_try_advisory_xact_lock"), email).Scan(&held); err != nil {
+	held, err := advisory.LockMachineLoginApprovals(email, advisory.Tried).Try(ctx, tx)
+	if err != nil {
 		return fmt.Errorf("take a person's machine-login approval lock: %w", err)
 	}
 	if !held {

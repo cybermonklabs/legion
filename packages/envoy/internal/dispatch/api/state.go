@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
 )
 
 type userIssueState struct {
@@ -647,11 +648,7 @@ const (
 	marksBesideTheInbox
 )
 
-// personMarksLockNamespace is the first key of a person's marks lock ("MARK"), its second the
-// hashtext of the person's canonical login (lockPersonMarks), as an owner lock's are
-// (store.OwnerLockNamespace and the owner's key). It is the two-key form, which Postgres keeps
-// apart from the one-key locks - a document's room (docs' lockDocumentRoom) among them.
-const personMarksLockNamespace int32 = 0x4D41524B
+const personMarksLockNamespace = advisory.PersonMarksNamespace
 
 // lockPersonMarks takes, in tx, the advisory lock of the marks of the person login names, the
 // canonical login, as the first lock of a transaction that writes more than one of one
@@ -666,13 +663,11 @@ const personMarksLockNamespace int32 = 0x4D41524B
 // holding nothing; two people's never share such a row. It is held to the commit, as every
 // transaction-scoped advisory lock is.
 func lockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode personMarksLock) error {
-	var err error
+	lockMode := advisory.Exclusive
 	if mode == marksBesideTheInbox {
-		_, err = tx.Exec(ctx, `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`, personMarksLockNamespace, login)
-	} else {
-		_, err = tx.Exec(ctx, `select pg_advisory_xact_lock($1, hashtext($2::text))`, personMarksLockNamespace, login)
+		lockMode = advisory.Shared
 	}
-	if err != nil {
+	if _, err := advisory.LockPersonMarks(login, lockMode).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("take the person's marks lock: %w", err)
 	}
 	return nil

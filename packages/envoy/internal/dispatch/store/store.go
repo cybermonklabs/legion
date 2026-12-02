@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -69,11 +70,11 @@ const DSNSetting = "DATABASE_URL"
 // sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
 // string that names its database. Its pool is PoolConfig's, so every connection it opens scans
 // timestamptz in UTC and carries sessionSettings, as every connection opened from Pool.Config
-// does; each also adds each statement and each wait for a connection a request makes to that
-// request's access-log line (requestTimer), and gives back a large statement's encoded arguments
-// when it returns to its pool (argumentReleaser). The pools Pool.separate copies from its
-// configuration do all four. A URL holding an "@" after its user part, where a password holding
-// an "@" or a "/" leaves part of itself, is refused by DSNSetting alone before anything connects
+// does. The tracer chain records advisory locks, adds each statement and wait for a connection
+// to its request's access-log line (requestTimer), and gives back a large statement's encoded
+// arguments when the connection returns to its pool (argumentReleaser). Pools that Pool.separate
+// copies from this configuration keep the chain. A URL holding an "@" after its user part, where
+// a password holding an "@" or a "/" leaves part of itself, is refused before anything connects
 // (pgdsn.Refusal), and every failure to parse, open or reach the database is named without the
 // URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too),
 // since Dispatch logs it.
@@ -148,6 +149,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
+	config.ConnConfig.Tracer = advisory.Tracer()
 	applySessionSettings(config.ConnConfig)
 	return config, nil
 }
@@ -160,6 +162,7 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	config.Tracer = advisory.Tracer()
 	applySessionSettings(config)
 	return config, nil
 }
@@ -311,7 +314,7 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 // read behind a held key. A change of key must change both:
 // TestTheDeployerTakesTheMigrationKeyThisPackageDefines reads the script's own key and fails when
 // only one of the two moves.
-const migrationLockKey int64 = 8150001
+const migrationLockKey = advisory.MigrationKey
 
 // migrationLockFirstPause and migrationLockMaxPause bound the sleep lockMigrations takes between
 // two tries for the key. The first is short enough that a boot queued behind a migration of a few
@@ -340,11 +343,12 @@ const (
 // holder's build sees it out at once.
 func lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 	started := time.Now()
+	lock := advisory.LockMigration()
 	pause := migrationLockFirstPause
 	waited := false
 	for {
-		var granted bool
-		if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", migrationLockKey).Scan(&granted); err != nil {
+		granted, err := lock.PollTry(ctx, conn, started)
+		if err != nil {
 			return fmt.Errorf("lock migrations: %w", err)
 		}
 		if granted {
@@ -421,7 +425,7 @@ func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, 
 // because the key may still be held by a session the unlock could not reach, or the reset left the
 // session's state unknown.
 func unlockMigrations(conn *pgxpool.Conn) {
-	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, "select pg_advisory_unlock($1)", migrationLockKey)
+	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, advisory.LockMigration().Unlock())
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -441,6 +445,7 @@ func closeBounded(ctx context.Context, conn *pgx.Conn) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), pgmigrate.LockTimeout)
 	defer cancel()
 	_ = conn.Close(cleanup)
+	advisory.ReportClosed(conn)
 }
 
 // prepareVersionTable readies schema_migrations before the runner applies anything, in one

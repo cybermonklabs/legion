@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
 )
 
 // PersonSeesProjectSQL is the rule for one person over one project row: true when the person,
@@ -47,7 +49,7 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 // change reads, and a tie written after waits for the change to commit, so the request it was
 // written for reads what the person sees after the change. The switch to private's trigger takes
 // no such lock.
-const SessionOwnerLock = "dispatch-session-owner"
+const SessionOwnerLock = advisory.SessionOwnerName
 
 // RecordReachedProjects writes, in tx, a pair (session, project) in session_reached_projects for
 // every session tied to one of people (session_owners) and every project of keys that person does
@@ -63,14 +65,14 @@ const SessionOwnerLock = "dispatch-session-owner"
 // (access.SessionContentClause); nothing removes one.
 //
 // It first takes each person's SessionOwnerLock, exclusive, in login order
-// (lockSessionOwnersSQL), so two changes that lock the same people never wait on each other in a
-// cycle; it is the last advisory lock its callers take. A pair is written only where no row holds
-// it, as session_projects' are.
+// (advisory.LockSessionOwners), so two changes that lock the same people never wait on each other
+// in a cycle; it is the last advisory lock its callers take. A pair is written only where no row
+// holds it, as session_projects' are.
 func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
+	if _, err := advisory.LockSessionOwners(people).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
 	}
 	lost := lostProjectSQL(`
@@ -90,14 +92,6 @@ func lostProjectSQL(join, who, projectAlias string) string {
 		left join people tied_person on tied_person.email = tied.login
 		where ` + who + `
 			and not coalesce(` + PersonSeesProjectSQLIn("", "tied.login", "coalesce(tied_person.member_kind, 'full')", projectAlias) + `, false)`
-}
-
-// lockSessionOwnersSQL takes SessionOwnerLock, exclusive, for each distinct login people (a from
-// and where over an alias tied with a login column) answers, in login order.
-func lockSessionOwnersSQL(people string) string {
-	return `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerLock + `'), hashtext(lost.login)))
-	from (select distinct tied.login ` + people + `
-		order by tied.login offset 0) as lost`
 }
 
 // insertReachedSQL writes a pair (session, project) for each session lost (lostProjectSQL) names,

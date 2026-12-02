@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
 )
 
 // DecisionStep is the step of this release's boot and of a tick of its own that brings what the
@@ -118,18 +119,16 @@ func (s *DecisionStep) log() *slog.Logger {
 	return logTo(s.logger)
 }
 
-// decisionStepLock is the session advisory lock the step's first two phases take ("DDECISNS"), a
-// single 64-bit key apart from every other single-key advisory lock of the server.
+// decisionStepLock is the session key the step's first two phases take, defined in advisory.
 // kept for one release: decisions-step
-const decisionStepLock int64 = 0x4444454349534E53
+const decisionStepLock = advisory.DecisionStepKey
 
 // stepConn is the connection the step holds its session locks on, one of the shared pool's, so it
-// is one store.ConnectionsPerProcess already counts, and held names the lock it may hold there
-// now: decisionStepLock, or 0 for none.
+// is one store.ConnectionsPerProcess already counts, and held says whether the lock may be held.
 // kept for one release: decisions-step
 type stepConn struct {
 	conn *pgxpool.Conn
-	held int64
+	held bool
 }
 
 // acquireStepConn takes the shared pool's connection the step holds its locks on, for one pass,
@@ -147,25 +146,25 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 	return &stepConn{conn: conn}, nil
 }
 
-// lock takes key, waiting for it where wait and otherwise trying it once, and reports whether the
-// connection holds it. key counts as held from before the statement, so a statement that fails
+// lock waits for the decision step's key where wait and otherwise tries it once, and reports
+// whether the connection holds it. It counts as held from before the statement, so a failure
 // leaves release to unlock it, or to close the connection where Postgres does not answer that the
 // unlock freed it.
 // kept for one release: decisions-step
-func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
-	c.held = key
+func (c *stepConn) lock(ctx context.Context, wait bool) (bool, error) {
+	c.held = true
 	if wait {
-		if _, err := c.conn.Exec(ctx, `select pg_advisory_lock($1)`, key); err != nil {
+		if _, err := advisory.LockDecisionStep(advisory.Exclusive).Exec(ctx, c.conn); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
-	var locked bool
-	if err := c.conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, key).Scan(&locked); err != nil {
+	locked, err := advisory.LockDecisionStep(advisory.Tried).Try(ctx, c.conn)
+	if err != nil {
 		return false, err
 	}
 	if !locked {
-		c.held = 0
+		c.held = false
 	}
 	return locked, nil
 }
@@ -176,19 +175,19 @@ func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error)
 // serves no later caller and keeps no other process's boot waiting. Its lines go to logger (logTo).
 // kept for one release: decisions-step
 func (c *stepConn) release(logger *slog.Logger) {
-	if c.held == 0 {
+	if !c.held {
 		c.conn.Release()
 		return
 	}
-	err := duty.FreeSessionLock(c.conn, `select pg_advisory_unlock($1)`, c.held)
+	err := duty.FreeSessionLock(c.conn, advisory.LockDecisionStep(advisory.Exclusive).Unlock())
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
 		logTo(logger).Info("dispatch: the decisions step's connection was closed before its unlock; its session ended the lock",
-			"key", c.held, "error", err)
+			"key", decisionStepLock, "error", err)
 	default:
 		logTo(logger).Error("dispatch: the decisions step's lock was not released; its connection leaves the pool",
-			"key", c.held, "error", err)
+			"key", decisionStepLock, "error", err)
 	}
 }
 
@@ -217,7 +216,7 @@ func (s *DecisionStep) Boot(ctx context.Context) error {
 		return err
 	}
 	defer conn.release(s.logger)
-	if _, err := conn.lock(ctx, decisionStepLock, true); err != nil {
+	if _, err := conn.lock(ctx, true); err != nil {
 		return fmt.Errorf("take the decision step's lock: %w", err)
 	}
 	if owed, err = graphcensus.AsksOwed(ctx, s.database); err != nil || !owed {
@@ -251,7 +250,7 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 		return err
 	}
 	defer conn.release(s.logger)
-	locked, err := conn.lock(ctx, decisionStepLock, false)
+	locked, err := conn.lock(ctx, false)
 	if err != nil {
 		return fmt.Errorf("take the decision step's lock: %w", err)
 	}

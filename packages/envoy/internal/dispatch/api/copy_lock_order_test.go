@@ -91,14 +91,13 @@ var afterFuncPackages = []string{
 // pending row, or an owner row an append of its own took, could close a cycle with it.
 //
 // It type-checks the Dispatch server's packages of this module from source, the packages they
-// import from their export data (go list -export), and finds each lock from the SQL that takes
-// it, read as TestNoForUpdateOnOwnerTables reads statements: the copy lock from
-// docs.projectCopiesLock, a pending row from an insert into, update of or delete from
-// doc_settlements_pending, and an event append from an insert into events. A function takes a
-// lock when its own statements do or a function it calls takes it. Each function body, a function
-// literal's included, is then read in statement order, and a call that takes the copy lock is
-// refused when a call before it, on some path that reaches it, took a pending row or appended an
-// event.
+// import from their export data (go list -export). It finds the copy lock at
+// advisory.LockProjectCopies and reads SQL as TestNoForUpdateOnOwnerTables does: a pending row
+// from an insert into, update of or delete from doc_settlements_pending, and an event append
+// from an insert into events. A function takes a lock when its own statements do or a function it
+// calls takes it. Each function body, a function literal's included, is then read in statement
+// order. The guard refuses a call that takes the copy lock when a call before it, on some path
+// that reaches it, took a pending row or appended an event.
 //
 // A call reaches what the type checker says it names: a function or method, every method of this
 // module's types that implements an interface method it calls (s.deps.Docs.SettleCopiesOf reaches
@@ -343,12 +342,11 @@ func buildCopyLockGraph() (*lockGraph, error) {
 	if err != nil {
 		return nil, err
 	}
-	copyLock, ok := constants["docs.projectCopiesLock"]
-	if !ok {
-		return nil, errors.New("docs.projectCopiesLock, the statement the copy lock is taken with, is gone: point the guard at its replacement")
-	}
-	copyLock = sqlWhitespace.ReplaceAllString(strings.ToLower(copyLock), " ")
 	graph := newLockGraph(root, modules, constants)
+	copyLock := graph.named["advisory.LockProjectCopies"]
+	if copyLock == nil {
+		return nil, errors.New("advisory.LockProjectCopies is gone: point the guard at its replacement")
+	}
 	for _, name := range ownTransactionFunctions {
 		fn := graph.named[name]
 		if fn == nil {
@@ -357,7 +355,10 @@ func buildCopyLockGraph() (*lockGraph, error) {
 		fn.ownTransaction = true
 	}
 	for _, fn := range graph.functions {
-		fn.seeds = statementLocks(fn, constants, copyLock)
+		fn.seeds = statementLocks(fn, constants)
+		if fn == copyLock {
+			fn.seeds |= takesCopyLock
+		}
 		fn.reach = fn.seeds
 	}
 	for changed := true; changed; {
@@ -601,7 +602,7 @@ func (g *lockGraph) funcTargets(fn *types.Func) []*lockFunction {
 
 // statementLocks is what fn's own statements take, read from the SQL they run, not counting the
 // function literals inside it, which are functions of their own.
-func statementLocks(fn *lockFunction, constants map[string]string, copyLock string) lockEffect {
+func statementLocks(fn *lockFunction, constants map[string]string) lockEffect {
 	var effect lockEffect
 	ast.Inspect(fn.body, func(node ast.Node) bool {
 		if _, ok := node.(*ast.FuncLit); ok {
@@ -616,9 +617,6 @@ func statementLocks(fn *lockFunction, constants map[string]string, copyLock stri
 			return true
 		}
 		statement := sqlWhitespace.ReplaceAllString(strings.ToLower(text), " ")
-		if strings.Contains(statement, copyLock) {
-			effect |= takesCopyLock
-		}
 		if pendingRowWrite.MatchString(statement) {
 			effect |= takesPendingRow
 		}

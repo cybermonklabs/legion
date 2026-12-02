@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
 )
 
 // The artifact upload handler (api's storeArtifact) and CreateDocument share the functions that
@@ -75,7 +76,7 @@ type NewArtifact struct {
 // a title correction or removal of a project document (beginArtifactWrite). These writes take
 // the project lock before any row lock, room lock or document owner lock.
 func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`, project); err != nil {
+	if _, err := advisory.LockProjectArtifacts(project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the project's documents: %w", err)
 	}
 	return nil

@@ -441,7 +441,7 @@ func raceWriter(ctx context.Context, t *testing.T, s *Store, shape writerShape, 
 	case advisoryWriter:
 		// The advisory statement alone, whatever its fleet read answers: the writer whose fleet
 		// read found no earlier build.
-		if _, err := tx.Exec(ctx, ownerLockExclusive.statement, ownerLockArgs(lockKeys(owners))...); err != nil {
+		if _, err := tx.Exec(ctx, OwnerLockStatement, ownerLockArgs(lockKeys(owners))...); err != nil {
 			return false, err
 		}
 	case fleetModeWriter:

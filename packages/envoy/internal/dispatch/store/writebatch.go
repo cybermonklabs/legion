@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
 )
 
 // WriteBatch is a transaction's write phase as its writers queue it: every write statement, in
@@ -27,7 +29,8 @@ type WriteBatch struct {
 	batch pgx.Batch
 	// builds holds, beside each statement queued, the function that builds its arguments when
 	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
-	builds []func() ([]any, error)
+	builds   []func() ([]any, error)
+	advisory advisory.Batch
 }
 
 // LatestEventID is the SQL expression for the id of the event this session appended last: the
@@ -62,6 +65,13 @@ func (b *WriteBatch) Queue(what, sql string, args ...any) Queued {
 	b.builds = append(b.builds, nil)
 	queued.Exec(nil)
 	return queued
+}
+
+// queueAdvisory preserves Queue's error context while tracking the lock's result in Send.
+func (b *WriteBatch) queueAdvisory(what string, take advisory.Take) {
+	sql, args := take.SQL()
+	queued := b.Queue(what, sql, args...)
+	b.advisory.Track(queued.query, take)
 }
 
 // QueueBuilt is Queue for a statement whose arguments build returns when Send reaches it, rather
@@ -175,8 +185,8 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	if b.batch.Len() == 0 {
 		return nil
 	}
-	queued, builds := b.batch.QueuedQueries, b.builds
-	b.batch, b.builds = pgx.Batch{}, nil
+	queued, builds, locks := b.batch.QueuedQueries, b.builds, b.advisory
+	b.batch, b.builds, b.advisory = pgx.Batch{}, nil, advisory.Batch{}
 	// measured is each statement's argument bytes once its arguments are built, -1 before: partEnd
 	// asks the size of the statement that starts the next part as well.
 	measured := make([]int, len(queued))
@@ -205,7 +215,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		end, buildErr := partEnd(start, len(queued), sendBound, size)
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
-			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+			if err := locks.Send(ctx, tx, &batch).Close(); err != nil {
 				return err
 			}
 			for index := start; index < end; index++ {

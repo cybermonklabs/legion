@@ -141,8 +141,8 @@ const (
 	dashboardAssetsExclusive = `select pg_advisory_xact_lock(hashtext($1))`
 	deployRepositorySQL      = `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1, 0))`
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
-	conditionalEditQueueSQL  = `select pg_advisory_xact_lock($1, hashtext($2))`
-	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
+	ConditionalEditQueueSQL  = `select pg_advisory_xact_lock($1, hashtext($2))`
+	ProjectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
 	decisionStepExclusive    = `select pg_advisory_lock($1)`
 	decisionStepTry          = `select pg_try_advisory_lock($1)`
 	decisionStepUnlock       = `select pg_advisory_unlock($1)`
@@ -151,8 +151,8 @@ const (
 	documentRoomSession      = `select pg_advisory_lock(hashtext($1))`
 	documentRoomTry          = `select pg_try_advisory_lock(hashtext($1))`
 	documentRoomUnlock       = `select pg_advisory_unlock(hashtext($1))`
-	dutyLeaseSQL             = `select pg_try_advisory_lock($1, hashtext($2))`
-	dutyLeaseUnlock          = `select pg_advisory_unlock($1, hashtext($2))`
+	DutyLeaseSQL             = `select pg_try_advisory_lock($1, hashtext($2))`
+	DutyLeaseUnlock          = `select pg_advisory_unlock($1, hashtext($2))`
 	SearchCoverageCountsSQL  = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 	filesBackfillSQL         = `select pg_try_advisory_lock($1)`
 	filesBackfillUnlock      = `select pg_advisory_unlock($1)`
@@ -273,12 +273,12 @@ var (
 	ConditionalEditQueue = Row{
 		Name: "conditional-edit-queue", Key: pair(literal(int64(ConditionalEditQueueNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards: "Admission to a document's conditional edit queue.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, conditionalEditQueueSQL}},
+		Statements: []Statement{{Exclusive, Transaction, ConditionalEditQueueSQL}},
 	}
 	ProjectCopies = Row{
 		Name: "project-copies", Key: pair(literal(int64(ProjectCopiesNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards: "Copies of asks and their source mappings in a project.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, projectCopiesSQL}},
+		Statements: []Statement{{Exclusive, Transaction, ProjectCopiesSQL}},
 	}
 	DecisionStep = Row{
 		Name: "decision-step", Key: single(literal(DecisionStepKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
@@ -300,7 +300,7 @@ var (
 		Name: "duty-lease", Key: pair(literal(int64(LeaseNamespace)), hashInput("")), Modes: Tried, Scopes: Session, Extent: PerEntity,
 		Guards: "One pass of a named background duty, including work done outside transactions.",
 		Why:    "Each lease name is one pass that one process runs at a time; other processes skip that pass rather than run it late.", ChanceMeeting: chance32,
-		Statements: []Statement{{Tried, Session, dutyLeaseSQL}}, UnlockSQL: dutyLeaseUnlock,
+		Statements: []Statement{{Tried, Session, DutyLeaseSQL}}, UnlockSQL: DutyLeaseUnlock,
 	}
 	SearchCoverageCounts = Row{
 		Name: "search-coverage-counts", Key: single(hashName("search-coverage-counts")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,

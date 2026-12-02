@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
 )
 
 // copiedAskSources finds the ask each block of blocks was copied from, keyed by block id, among the
@@ -232,22 +233,8 @@ type copiedSource struct {
 	document string
 }
 
-// projectCopiesLock is the statement lockProjectCopies takes the copy lock with: a two-key
-// transaction advisory lock, its first key copiedAsksLockNamespace and its second the project's
-// hashtext.
-const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
-
-// copiedAsksLockNamespace is the first key of every copy lock ("COPY"). The two-key form is taken
-// with a namespace of its own by each family of locks that uses it: the copy locks, the owner
-// locks (store.LockOwner, "OWNR"), the owner lock gate (store.OwnerLockGateNamespace, "OWNG"),
-// duty's leases (duty.leaseNamespace, "LOOP"), a conditional edit's admission
-// (conditionalEditQueueLockNamespace), the test hooks (the api package's
-// testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS), a person's marks (the
-// api package's personMarksLockNamespace, "MARK") and the boot's repository rename pass
-// (store.repoRenameLockNamespace, "RNAM"), and with the hashtext of a name by the
-// issue-dependency locks (api's lockProjectIssueDependencies and the deployment's own,
-// lockDeploymentIssueDependencies); no two of those first keys are equal.
-const copiedAsksLockNamespace int32 = 0x434F5059
+// See advisory for the project copy lock's statement and two-key namespace.
+const projectCopiesLock = advisory.ProjectCopiesSQL
 
 // lockProjectCopies serialises, for a project document, its project's copy bookkeeping: a
 // settlement's copy-source read (copiedAskSources), and the owed copies a settlement's retraction
@@ -266,22 +253,8 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // It takes the two-key form, whose key space Postgres keeps apart from the single-key one, so a
 // copy lock never waits on a single-key advisory lock - a document's room (lockDocumentRoom), a
 // project's rank allocation, an agent's artifacts, the migration runner's - whatever the project's
-// name hashes to. Within the two-key space only the copy locks take copiedAsksLockNamespace: the
-// server's other namespaces of it are the owner locks' (store.OwnerLockNamespace), which every
-// writer of an owner's rows takes, the owner lock gate's (store.OwnerLockGateNamespace), which a
-// writer takes shared before its owner lock while no earlier build is in the fleet,
-// internal/dispatch/duty's (duty.leaseNamespace), under which a
-// background loop holds the lease that keeps one process at a time running its periodic pass, the
-// test hooks' (the api package's testHookLockNamespace, under DISPATCH_TEST_HOOKS alone), under
-// which each process marks itself as one a hook call must reach, a person's marks' (the api
-// package's personMarksLockNamespace), under which one person's writes of several mark rows take
-// turns, a conditional edit's admission's (conditionalEditQueueLockNamespace), the issue
-// dependencies' (api's
-// lockProjectIssueDependencies, hashtext('dispatch-issue-dependencies')), the one dependency lock
-// that is no project's, which every dependency write takes last (api's
-// lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), and the
-// boot's repository rename pass's (store.repoRenameLockNamespace), so a copy lock cannot collide
-// with any of those. hashtext is 32 bits wide, so two projects can still share the second key.
+// name hashes to. See advisory for the two-key namespaces. hashtext is 32 bits wide, so two
+// projects can still share the second key.
 // They then take turns on their copy bookkeeping and on nothing else, and
 // cannot deadlock: a holder takes the copy lock before any doc_settlements_pending row and before
 // any event append (TestCopyLockComesBeforeEveryPendingRowAndEvent), and an append takes only its
@@ -297,7 +270,7 @@ func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) erro
 	if owner.IssueKey != nil || owner.Project == "" {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, projectCopiesLock, copiedAsksLockNamespace, owner.Project); err != nil {
+	if _, err := advisory.LockProjectCopies(owner.Project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the project's copied asks: %w", err)
 	}
 	return nil

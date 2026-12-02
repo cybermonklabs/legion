@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
 )
 
 type rankInput struct {
@@ -17,7 +18,7 @@ type rankInput struct {
 }
 
 func lockProjectRankAllocation(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
+	if _, err := advisory.LockIssueRank(project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock project rank allocation: %w", err)
 	}
 	return nil

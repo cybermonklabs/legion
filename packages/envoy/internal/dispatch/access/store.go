@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
 	"github.com/sjawhar/envoy/internal/principal"
 )
 
@@ -98,7 +99,7 @@ func MemberKind(ctx context.Context, q Querier, login string) (model.MemberKind,
 
 // LockGroupName takes, for the rest of tx, the lock that orders every write of group name.
 func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('access_group:' || $1, 0))`, name); err != nil {
+	if _, err := advisory.LockAccessGroupName(name).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock group %s: %w", name, err)
 	}
 	return nil
@@ -396,7 +397,7 @@ func SetSlackChannels(ctx context.Context, tx pgx.Tx, ev *events.Broker, key str
 // project's owner lock (lockProject, which LockForAccessWrite also takes) in the order every access
 // write takes its locks, and a project's row is written only under that project's owner lock.
 func lockSlackChannels(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-slack-channel'), 0)`); err != nil {
+	if _, err := advisory.LockSlackChannels().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the Slack channels: %w", err)
 	}
 	return nil
@@ -701,9 +702,11 @@ end
 // (store.RecordReachedProjects).
 func TieSession(ctx context.Context, q Querier, session, login string) error {
 	var written int
-	if err := q.QueryRow(ctx, `
+	lock := advisory.TieSession(session, login)
+	fragment, args := lock.SQL()
+	if err := lock.Embed(`
 		with locked as (
-			select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))
+			`+fragment+`
 		), written as (
 			insert into session_owners (session_id, login)
 			select $1, $2 from locked
@@ -712,7 +715,7 @@ func TieSession(ctx context.Context, q Querier, session, login string) error {
 			returning 1
 		)
 		select count(*), (select `+events.AnnounceSessionAccess+` from written limit 1) from written
-	`, session, login, store.SessionOwnerLock).Scan(&written, nil); err != nil {
+	`, args...).Scan(ctx, q, &written, nil); err != nil {
 		return fmt.Errorf("tie a session to its person: %w", err)
 	}
 	return nil
@@ -949,7 +952,7 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 // lock, so no two writes wait on each other in a cycle. Its errors name no person: an error can
 // reach a log line (TestNoAccessErrorNamesAPerson).
 func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-group-owner'), hashtext($1))`, owner); err != nil {
+	if _, err := advisory.LockGroupOwner(owner).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the groups of the owner: %w", err)
 	}
 	var held int
