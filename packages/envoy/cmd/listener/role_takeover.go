@@ -701,7 +701,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		return result, fmt.Errorf("read recovery binding for role %s: %w", record.Role, err)
 	}
 	if !committed {
-		cfg.logger.Warn("listener takeover pass could not resolve the recovery binding of its record",
+		cfg.logger.Warn("listener takeover pass left its recovery binding unresolved",
 			slog.String("role", record.Role),
 			slog.String("record", stored.Subject))
 		result.done = true
