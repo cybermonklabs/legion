@@ -1,4 +1,4 @@
-package api_test
+package google
 
 import (
 	"context"
@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -20,7 +19,7 @@ const (
 	googleTokenID       = "1234567890"
 )
 
-func newGoogleVerifier(t *testing.T) (api.GoogleTokens, *oidctest.Issuer, *oidctest.Key) {
+func newGoogleVerifier(t *testing.T) (tokens, *oidctest.Issuer, *oidctest.Key) {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-signing-key")
@@ -28,7 +27,7 @@ func newGoogleVerifier(t *testing.T) (api.GoogleTokens, *oidctest.Issuer, *oidct
 	if err != nil {
 		t.Fatalf("oidc.New: %v", err)
 	}
-	return api.GoogleTokens{Verifier: verifier}, issuer, key
+	return tokens{verifier: verifier}, issuer, key
 }
 
 func googleTokenClaims(issuer *oidctest.Issuer, audience string) map[string]any {
@@ -46,17 +45,17 @@ func googleTokenClaims(issuer *oidctest.Issuer, audience string) map[string]any 
 	return claims
 }
 
-// TestVerifyGoogleAnswersTheClaimsAndRefusesNothingOfItsOwn: it verifies the issuer, the
+// TestTokensVerifyAnswersTheClaimsAndRefusesNothingOfItsOwn: it verifies the issuer, the
 // audience, the signature and the expiry, and answers what the token says. Which of the claims
 // is a refusal is the caller's rule, so nothing here refuses one.
-func TestVerifyGoogleAnswersTheClaimsAndRefusesNothingOfItsOwn(t *testing.T) {
+func TestTokensVerifyAnswersTheClaimsAndRefusesNothingOfItsOwn(t *testing.T) {
 	t.Parallel()
 	verifier, issuer, key := newGoogleVerifier(t)
 	claims := googleTokenClaims(issuer, googleTokenAudience)
 
-	got, err := verifier.VerifyGoogle(context.Background(), issuer.Mint(t, key, claims))
+	got, err := verifier.verify(context.Background(), issuer.Mint(t, key, claims))
 	if err != nil {
-		t.Fatalf("VerifyGoogle: %v", err)
+		t.Fatalf("tokens.verify: %v", err)
 	}
 	if got.Identity.Account != googleTokenAccount || !got.Identity.EmailVerified {
 		t.Errorf("Identity = %+v, want the account %s with its email verified", got.Identity, googleTokenAccount)
@@ -74,19 +73,19 @@ func TestVerifyGoogleAnswersTheClaimsAndRefusesNothingOfItsOwn(t *testing.T) {
 	}
 }
 
-// TestVerifyGoogleAnswersATokenMintedOnNoInstance: a token minted through a workload identity
+// TestTokensVerifyAnswersATokenMintedOnNoInstance: a token minted through a workload identity
 // pool, and the one a pod's metadata server on Google Kubernetes Engine answers, carry no
 // google.compute_engine claims at all. Such a token comes back with no instance rather than
 // refused, which is what lets a caller that pins nothing take it.
-func TestVerifyGoogleAnswersATokenMintedOnNoInstance(t *testing.T) {
+func TestTokensVerifyAnswersATokenMintedOnNoInstance(t *testing.T) {
 	t.Parallel()
 	verifier, issuer, key := newGoogleVerifier(t)
 	claims := googleTokenClaims(issuer, googleTokenAudience)
 	delete(claims, "google")
 
-	got, err := verifier.VerifyGoogle(context.Background(), issuer.Mint(t, key, claims))
+	got, err := verifier.verify(context.Background(), issuer.Mint(t, key, claims))
 	if err != nil {
-		t.Fatalf("VerifyGoogle: %v", err)
+		t.Fatalf("tokens.verify: %v", err)
 	}
 	if got.Identity.Account != googleTokenAccount || !got.Identity.EmailVerified {
 		t.Errorf("Identity = %+v, want the account %s with its email verified", got.Identity, googleTokenAccount)
@@ -96,32 +95,32 @@ func TestVerifyGoogleAnswersATokenMintedOnNoInstance(t *testing.T) {
 	}
 }
 
-// TestVerifyGoogleAnswersAnUnverifiedAddress: email_verified is reported rather than refused,
+// TestTokensVerifyAnswersAnUnverifiedAddress: email_verified is reported rather than refused,
 // because a caller decides what an unverified address means to it.
-func TestVerifyGoogleAnswersAnUnverifiedAddress(t *testing.T) {
+func TestTokensVerifyAnswersAnUnverifiedAddress(t *testing.T) {
 	t.Parallel()
 	verifier, issuer, key := newGoogleVerifier(t)
 	claims := googleTokenClaims(issuer, googleTokenAudience)
 	claims["email_verified"] = false
 
-	got, err := verifier.VerifyGoogle(context.Background(), issuer.Mint(t, key, claims))
+	got, err := verifier.verify(context.Background(), issuer.Mint(t, key, claims))
 	if err != nil {
-		t.Fatalf("VerifyGoogle: %v", err)
+		t.Fatalf("tokens.verify: %v", err)
 	}
 	if got.Identity.Account != googleTokenAccount || got.Identity.EmailVerified {
 		t.Errorf("Identity = %+v, want the account %s with its email not verified", got.Identity, googleTokenAccount)
 	}
 }
 
-// TestVerifyGoogleRefusesATokenOfAnotherAudience: the verification it does keep is the token's
+// TestTokensVerifyRefusesATokenOfAnotherAudience: the verification it does keep is the token's
 // own — the issuer, the audience, the signature and the expiry — so a token minted for another
 // service is refused before any claim of it is read.
-func TestVerifyGoogleRefusesATokenOfAnotherAudience(t *testing.T) {
+func TestTokensVerifyRefusesATokenOfAnotherAudience(t *testing.T) {
 	t.Parallel()
 	verifier, issuer, key := newGoogleVerifier(t)
 
-	_, err := verifier.VerifyGoogle(context.Background(), issuer.Mint(t, key, googleTokenClaims(issuer, "other-audience")))
+	_, err := verifier.verify(context.Background(), issuer.Mint(t, key, googleTokenClaims(issuer, "other-audience")))
 	if !errors.Is(err, oidc.ErrAudience) {
-		t.Fatalf("VerifyGoogle error = %v, want %v", err, oidc.ErrAudience)
+		t.Fatalf("tokens.verify error = %v, want %v", err, oidc.ErrAudience)
 	}
 }
