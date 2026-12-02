@@ -1058,8 +1058,8 @@ func (a *AgentListener) step(ctx context.Context, request agentwire.StepRequest)
 	if refusal := goingRunID(request.Run, request.LeaseToken); refusal != nil {
 		return agentwire.StepAnswer{}, refusal
 	}
-	if request.Step < 1 || request.Kind == "" || !json.Valid(request.Body) || (request.Whole != nil && !json.Valid(request.Whole)) {
-		return agentwire.StepAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a step has a number from 1, a kind, a JSON body and a JSON whole answer or none")
+	if request.Step < 1 || request.Kind == "" || !json.Valid(request.Body) {
+		return agentwire.StepAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a step has a number from 1, a kind and a JSON body")
 	}
 	if refusal := goingFramesRefused(request.Frames, "a step"); refusal != nil {
 		return agentwire.StepAnswer{}, refusal

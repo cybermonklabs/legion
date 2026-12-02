@@ -675,8 +675,7 @@ func TestAClaimsHistoryHoldsNoWholeAnswer(t *testing.T) {
 // TestAStepSavesTheWholeAnswerOfAReadInAColumnOfItsOwn: a tool step sent with the whole answer of
 // a read beside its body (agentwire.StepRequest.Whole) is saved with that answer in the step's
 // column whole and its body as it came. A step sent with none saves whole null, and a body is
-// saved as it came whatever it holds, a member named whole too. A whole answer that is no JSON is
-// refused, and nothing of its step is saved.
+// saved as it came whatever it holds, a member named whole too.
 func TestAStepSavesTheWholeAnswerOfAReadInAColumnOfItsOwn(t *testing.T) {
 	t.Parallel()
 	rig := newGoingAgentRig(t, nil)
@@ -720,14 +719,6 @@ func TestAStepSavesTheWholeAnswerOfAReadInAColumnOfItsOwn(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a whole answer that is no JSON", func(t *testing.T) {
-		_, err := rig.client.Step(t.Context(), agentwire.StepRequest{Run: run, LeaseToken: token, Step: 9, Kind: agentwire.StepTool,
-			Body: json.RawMessage(told), Whole: json.RawMessage(`[{"key": `), Note: "a cut whole answer"})
-		requireAgentCode(t, err, agentwire.CodeBadRequest, "a step whose whole answer is no JSON")
-		if saved := rig.count(t, `select count(*) from going_run_steps where run_id = $1::uuid and step = 9`, run); saved != 0 {
-			t.Errorf("the refused step saved %d rows, want none", saved)
-		}
-	})
 }
 
 // TestARenewItsAgentClosedLogsNoWarning: the agent closes its renew's connection on purpose as a
