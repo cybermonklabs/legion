@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -40,35 +44,20 @@ func (r *outbox) retentionEnd(ctx context.Context, row record.OutboxRow, payload
 	if r.supervisor == nil {
 		return errors.New("retention end executor has no claim supervisor")
 	}
-	issue, err := r.recordedIssue(ctx, row.Issue)
+	// Read the holds in fact order, not while a close that opens a retro or check is committing.
+	// Retention does not reserve cleanup or close the lifecycle. A start queued by a later fact
+	// runs after this row on the issue's lifecycle lane and can relaunch a retired claim.
+	var issue *record.Issue
+	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelifecycle.Serialize(ctx, tx); err != nil {
+			return err
+		}
+		var err error
+		issue, err = r.retentionReady(ctx, tx, row)
+		return err
+	})
 	if err != nil || issue == nil {
 		return err
-	}
-	if record.InLegionsWork(*issue) {
-		r.log.Info("outbox retention end of an issue back in Legion's work; finished without acting", "row", row.ID, "issue", issue.Key,
-			"status", issue.Status, "phase", issue.Phase)
-		return nil
-	}
-	if until := issue.RetainedUntil; until != nil && r.now().Before(*until) {
-		return wait.Errorf("the retention of %s ends at %s", issue.Key, until.UTC().Format(time.RFC3339))
-	}
-	check, err := r.productionCheck(ctx, row.Issue)
-	if err != nil {
-		return err
-	}
-	if check != nil && check.Open() {
-		bound := check.BoundAt.Add(workflow.CheckLookBound)
-		return checkOwed{issue: issue.Key, error: wait.Until(bound, fmt.Sprintf(
-			"the retention of %s ends after the production check it owes, bound to end its last look by %s",
-			issue.Key, bound.UTC().Format(time.RFC3339)))}
-	}
-	until, held, err := r.retroHold(ctx, row.Issue)
-	if err != nil {
-		return err
-	}
-	if held {
-		return wait.Until(until, fmt.Sprintf("the retention of %s ends after the retro after a close that holds it, by %s",
-			issue.Key, until.UTC().Format(time.RFC3339)))
 	}
 	if err := r.retireStoppedClaims(ctx, row.Issue, "the end of its issue's retention"); err != nil {
 		return err
@@ -80,6 +69,42 @@ func (r *outbox) retentionEnd(ctx context.Context, row record.OutboxRow, payload
 	r.log.Info("outbox retention end: the issue's suspended and failed claims retired, its idle release's decline forgotten and its workspace removed", "row", row.ID, "issue", issue.Key,
 		"generation", payload.Generation, "entry", payload.Entry)
 	return nil
+}
+
+// retentionReady returns the issue if its retention can end, nil if the row should do nothing,
+// and a wait if a hold still stands. Its caller holds the fact serializer.
+func (r *outbox) retentionReady(ctx context.Context, tx pgx.Tx, row record.OutboxRow) (*record.Issue, error) {
+	issue, err := r.records.Issue(ctx, tx, row.Issue)
+	if err != nil || issue == nil {
+		return nil, err
+	}
+	if record.InLegionsWork(*issue) {
+		r.log.Info("outbox retention end of an issue back in Legion's work; finished without acting", "row", row.ID, "issue", issue.Key,
+			"status", issue.Status, "phase", issue.Phase)
+		return nil, nil
+	}
+	if until := issue.RetainedUntil; until != nil && r.now().Before(*until) {
+		return nil, wait.Errorf("the retention of %s ends at %s", issue.Key, until.UTC().Format(time.RFC3339))
+	}
+	check, err := r.records.ProductionCheck(ctx, tx, row.Issue)
+	if err != nil {
+		return nil, err
+	}
+	if check != nil && check.Open() {
+		bound := check.BoundAt.Add(workflow.CheckLookBound)
+		return nil, checkOwed{issue: issue.Key, error: wait.Until(bound, fmt.Sprintf(
+			"the retention of %s ends after the production check it owes, bound to end its last look by %s",
+			issue.Key, bound.UTC().Format(time.RFC3339)))}
+	}
+	until, held, err := r.retroHold(ctx, tx, *issue)
+	if err != nil {
+		return nil, err
+	}
+	if held {
+		return nil, wait.Until(until, fmt.Sprintf("the retention of %s ends after the retro after a close that holds it, by %s",
+			issue.Key, until.UTC().Format(time.RFC3339)))
+	}
+	return issue, nil
 }
 
 // checkOwed is the wait of a row on its issue's open production check, until the moment its

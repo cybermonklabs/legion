@@ -33,6 +33,10 @@ body: |-
   session's status write on a labelled issue is judged by the architect claim the Dispatch chain
   names, as that claim stood when the write was written, and one on an unknown chain is held
   until the chain is known.
+
+  A park's pending cleanup no longer closes the issue's lifecycle if a later `done` opens a
+  retro before the cleanup reserves it. The retro can resume its implementer in the kept
+  session. Failed outbox attempts log their issue key.
 time: 2026-11-22T22:26:12Z
 custom:
     Issue: pr4596

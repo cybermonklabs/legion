@@ -25,8 +25,8 @@ import (
 
 // keepsUndone is the rule the outbox gives a workflow cleanup of an issue whose production check is
 // not open (the daemon's cleanupClosedIssue): every status but done keeps the issue's lifecycle.
-func keepsUndone(status string) bool {
-	return status != record.DoneStatus
+func keepsUndone(_ context.Context, _ pgx.Tx, status string) (bool, error) {
+	return status != record.DoneStatus, nil
 }
 
 // openIssueLifecycle opens issue's own lifecycle under the workflow, as admission's promotion does.

@@ -130,10 +130,26 @@ type idleWakeRig struct {
 	// toolsPath holds the rig's `legion` and `omp` stand-ins, made once.
 	toolsPath string
 
-	// stop ends the running daemon, and done answers when it has.
+	*idleRigDaemonRun
+}
+
+// idleRigDaemonRun belongs to the parent rig, not the subtest's view of it.
+type idleRigDaemonRun struct {
 	stopMu sync.Mutex
 	stop   context.CancelFunc
 	done   chan error
+}
+
+// forSubtest uses the same running rig and closes nothing. Tests and helper failures through
+// this view belong to t; boot, restart and teardown still belong to the parent.
+func (r *idleWakeRig) forSubtest(t *testing.T) *idleWakeRig {
+	view := *r
+	view.t = t
+	view.api = &daemon{t: t, ctx: r.api.ctx, client: r.api.client, base: r.api.base}
+	listener := *r.listener
+	listener.t = t
+	view.listener = &listener
+	return &view
 }
 
 // idleRigIssue is one issue of the rig: its key, the key of its tree's root (its own key, but for a
@@ -231,7 +247,7 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	cfg.DispatchURL = board.url
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
 		kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener, listenerEnv: opts.ListenerEnv,
-		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}}
+		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, idleRigDaemonRun: &idleRigDaemonRun{}}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {

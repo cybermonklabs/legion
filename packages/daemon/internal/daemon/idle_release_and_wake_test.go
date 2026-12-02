@@ -437,9 +437,12 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	// the retro's agent's turn over and its pod released, a finding sent to the architect's role
 	// topic relaunches the retired architect in its kept session, and its process gets the finding
 	// once.
-	t.Run("AMessageToTheArchitectOfAParkedThenClosedGateRootRelaunchesIt", func(t *testing.T) {
-		idleRigParkedRootsArchitectRelaunched(t, rig)
-	})
+	if !t.Run("AMessageToTheArchitectOfAParkedThenClosedGateRootRelaunchesIt", func(t *testing.T) {
+		idleRigParkedRootsArchitectRelaunched(t, rig.forSubtest(t))
+	}) {
+		// The rig is still in the state the failed subtest left. End it and return NATS now.
+		t.FailNow()
+	}
 
 	// Last, because it restarts the daemon: the worker stream binds a port of its own on every
 	// boot, so the launchers of the pods the earlier subtests woke are left dialling the old one.
@@ -1286,7 +1289,22 @@ func idleRigParkedRootsArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 	idleRigEventually(t, "the architect of "+issue.key+" retired by the close", func() bool {
 		return rig.api.claim(token).State == string(supervise.StateRetired)
 	})
-	rig.awaitTask(issue, idleRigRetroTask)
+	idleRigEventually(t, "the woken role of "+issue.key+" given its wake's task", func() bool {
+		if idleRigCount(rig.newPrompts(issue), idleRigRetroTask) >= 1 {
+			return true
+		}
+		// Once cleanup reserves this lifecycle the queued start cannot bind to it. Fail on
+		// that fact rather than hold the rig's NATS lease until the binary's deadline.
+		var cleaning bool
+		if err := rig.pool.QueryRow(rig.api.ctx, `select cleanup_started from issue_lifecycles
+			where project = $1 and issue = $2`, rig.project, issue.key).Scan(&cleaning); err != nil {
+			t.Fatalf("read the lifecycle of %s while waiting for its retro: %v", issue.key, err)
+		}
+		if cleaning {
+			t.Fatalf("cleanup of %s started before its open retro got its task", issue.key)
+		}
+		return false
+	})
 	// As in s16, the retro's agent is released before the finding wakes the architect, so the pod
 	// starts one role.
 	rig.awaitReleased(issue)

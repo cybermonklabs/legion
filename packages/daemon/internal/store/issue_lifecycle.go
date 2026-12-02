@@ -34,16 +34,13 @@ func (s *Store) OpenIssueLifecycle(ctx context.Context, project, issue string, a
 // ReserveIssueCleanup records the workflow's cleanup of issue at the close of its run generation,
 // before any resource snapshot. A retry of an unconfirmed reservation resumes it whatever the
 // issue has done since; a retry after the cleanup confirmed reserves nothing; and a fresh
-// reservation first proves the issue is still at that generation and that keeps answers false for
-// its status, so a cleanup naming a generation the issue never had, or no generation, or one of an
-// issue whose status keeps its lifecycle, reserves nothing either, and the outbox's ordinary fences
-// finish it. So does a cleanup of an issue that never had a lifecycle, which holds nothing a
-// cleanup releases. keeps is the caller's rule for a status that keeps the issue's lifecycle open
-// (the outbox's: every status but done, and every status while the issue's production check is
-// open, whose look still starts a role), which the store does not restate. The record read is the
-// project's own (lower(project) = project), as AdmitClaim reads it.
+// reservation first proves the issue is still at that generation and that keeps answers false.
+// keeps reads any workflow holds using the reservation's transaction under the fact serializer,
+// so a fact that changes a hold cannot commit between the check and the reservation. A cleanup
+// naming a different run, an issue whose lifecycle is held, or an issue that never had a
+// lifecycle reserves nothing. The issue record is the project's own, as in AdmitClaim.
 func (s *Store) ReserveIssueCleanup(ctx context.Context, project, issue string, generation uint64,
-	keeps func(status string) bool) (treelifecycle.Lifecycle, bool, error) {
+	keeps func(context.Context, pgx.Tx, string) (bool, error)) (treelifecycle.Lifecycle, bool, error) {
 	var lifecycle treelifecycle.Lifecycle
 	var reserved bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -80,7 +77,14 @@ func (s *Store) ReserveIssueCleanup(ctx context.Context, project, issue string, 
 		if err != nil {
 			return fmt.Errorf("read workflow issue %s: %w", issue, err)
 		}
-		if uint64(stored) != generation || keeps(status) {
+		if uint64(stored) != generation {
+			return nil
+		}
+		keep, err := keeps(ctx, tx, status)
+		if err != nil {
+			return err
+		}
+		if keep {
 			return nil
 		}
 		lifecycle, err = treelifecycle.Issues.ReserveCleanup(ctx, tx, project, issue, treelifecycle.AuthorityWorkflow)

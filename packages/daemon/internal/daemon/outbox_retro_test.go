@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -438,6 +439,75 @@ func TestARetroStartResumesTheSuspendedImplementerOfAClosedIssue(t *testing.T) {
 			heldRetroTask(t, machine, 71, closed, run)
 		})
 	}
+}
+
+// closeBeforeCleanupReserve commits the close at the point where the suspension used to have
+// read no retro hold, but had not taken the fact serializer for its cleanup reservation.
+type closeBeforeCleanupReserve struct {
+	outboxTrees
+	close func()
+}
+
+func (s closeBeforeCleanupReserve) ReserveIssueCleanup(ctx context.Context, project, issue string, generation uint64,
+	keeps func(context.Context, pgx.Tx, string) (bool, error)) (treelifecycle.Lifecycle, bool, error) {
+	s.close()
+	return s.outboxTrees.ReserveIssueCleanup(ctx, project, issue, generation, keeps)
+}
+
+func TestAParkSuspensionWaitsForTheRetroOpenedBeforeItsCleanupReservation(t *testing.T) {
+	t.Parallel()
+	root := retroRunningTree()
+	root.HoldsGate = true
+	r := newRetroOutboxRig(t, []record.Issue{root})
+	engine := r.wakeEngine()
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.MarkRunStarted(ctx, tx, root.Key, root.Generation, root.Tree, time.Now().Add(-time.Hour))
+	}); err != nil {
+		t.Fatalf("mark the run started: %v", err)
+	}
+	move := func(seq int64, status string) {
+		t.Helper()
+		applyFact(t, r.pool, "dispatch", status, intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo,
+			Seq: seq, Type: "issue.updated", Status: status, Title: root.Title, Rank: root.Rank}, engine)
+	}
+	move(1, "backlog")
+	if parked := readIssue(t, r.pool, root.Key); parked.Status != "backlog" {
+		t.Fatalf("status before the suspension = %s, want backlog", parked.Status)
+	}
+	if retro := r.runRetro(root, root.Generation); retro == nil || retro.BoundAt != nil {
+		t.Fatalf("run before the close = %+v, want a started run with no retro after a close", retro)
+	}
+	// The park's role stop has already suspended the implementer, but its pod suspension has
+	// not reached cleanup. Run that row, inserting the person's done before the reservation.
+	machine, token := r.claimOf(root, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	suspension := claimDueOutboxRowOf(t, r.pool, record.OutboxKindIssueSuspend)
+	r.runner.trees = closeBeforeCleanupReserve{outboxTrees: r.st, close: func() { move(2, "done") }}
+	suspendErr := r.runner.execute(r.ctx, suspension)
+	retro := r.runRetro(root, root.Generation)
+	if retro == nil || retro.BoundAt == nil {
+		t.Fatalf("run after the close = %+v, want the close to have opened its retro", retro)
+	}
+	if !errors.Is(suspendErr, wait.ErrWaiting) {
+		t.Errorf("park suspension after the close = %v, want a wait on the open retro", suspendErr)
+	}
+	var cleaning bool
+	if err := r.pool.QueryRow(r.ctx, `select cleanup_started from issue_lifecycles where project = 'legion' and issue = $1`,
+		root.Key).Scan(&cleaning); err != nil {
+		t.Fatalf("read the issue lifecycle: %v", err)
+	}
+	if cleaning {
+		t.Error("park suspension started cleanup while the retro was open")
+	}
+	if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon {
+		t.Errorf("implementer after the park suspension = %s by %q, want it still suspended by the daemon", got.State, got.SuspendedBy)
+	}
+
+	start := claimDueOutboxRowOf(t, r.pool, record.OutboxKindSupervise)
+	if err := r.runner.execute(r.ctx, start); err != nil {
+		t.Fatalf("retro start = %v, want the implementer resumed", err)
+	}
+	relaunchedInItsSession(t, r.rt, token)
+	heldRetroTask(t, machine, start.ID, root, root.Generation)
 }
 
 // A retro start reaches an implementer that is retired: its agent's own exit retired it after the

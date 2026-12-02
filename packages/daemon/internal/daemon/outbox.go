@@ -304,7 +304,7 @@ type outboxTrees interface {
 	Pool() *store.Pool
 	IssueSuspension(ctx context.Context, project string, closing store.IssueClose, outOfWorkflow func(status string) bool) (bool, error)
 	ReserveIssueCleanup(ctx context.Context, project, issue string, generation uint64,
-		keeps func(status string) bool) (treelifecycle.Lifecycle, bool, error)
+		keeps func(context.Context, pgx.Tx, string) (bool, error)) (treelifecycle.Lifecycle, bool, error)
 	CleanupReservedIssue(ctx context.Context, project, issue string, epoch uint64, releaser store.IssueReleaser) error
 	IssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
 	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
@@ -536,7 +536,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 			r.log.Log(ctx, level, "outbox row waits", "row", row.ID, "kind", row.Kind, "issue", row.Issue,
 				"attempts", row.Attempts, "error", kept)
 		} else if !permanent {
-			r.log.Error("outbox row failed", "row", row.ID, "kind", row.Kind, "error", kept)
+			r.log.Error("outbox row failed", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "error", kept)
 		}
 		storetext.LogWhole(r.log, outboxErrorInFull, err.Error(), "row", row.ID, "kind", row.Kind, "issue", row.Issue)
 		if permanent {
@@ -3925,27 +3925,33 @@ func (r *outbox) cleanupClosedIssue(ctx context.Context, row record.OutboxRow, v
 	if r.pool == nil {
 		return nil
 	}
-	check, err := r.productionCheck(ctx, row.Issue)
-	if err != nil {
-		return err
-	}
-	until, held, err := r.retroHold(ctx, row.Issue)
-	if err != nil {
-		return err
-	}
-	if held {
-		return wait.Until(until, fmt.Sprintf("the cleanup of closed issue %s waits while a retro after a close holds it, until %s",
-			row.Issue, until.UTC().Format(time.RFC3339)))
-	}
-	// The issue keeps what a cleanup would release while a look of its open production check can
-	// still start a role, or while it is not done: an issue a stop took out of work keeps its
-	// lifecycle (above).
-	open := check != nil && check.Open()
-	lifecycle, reserved, err := r.trees.ReserveIssueCleanup(ctx, r.project, row.Issue, value.Generation, func(status string) bool {
-		return open || status != record.DoneStatus
-	})
+	var holdUntil time.Time
+	lifecycle, reserved, err := r.trees.ReserveIssueCleanup(ctx, r.project, row.Issue, value.Generation,
+		func(ctx context.Context, tx pgx.Tx, status string) (bool, error) {
+			issue, err := r.records.Issue(ctx, tx, row.Issue)
+			if err != nil || issue == nil {
+				return true, err
+			}
+			until, held, err := r.retroHold(ctx, tx, *issue)
+			if err != nil {
+				return false, err
+			}
+			if held {
+				holdUntil = until
+				return true, nil
+			}
+			if status != record.DoneStatus {
+				return true, nil
+			}
+			check, err := r.records.ProductionCheck(ctx, tx, row.Issue)
+			return check != nil && check.Open(), err
+		})
 	if err != nil {
 		return fmt.Errorf("reserve the cleanup of closed issue %s: %w", row.Issue, err)
+	}
+	if !holdUntil.IsZero() {
+		return wait.Until(holdUntil, fmt.Sprintf("the cleanup of closed issue %s waits while a retro after a close holds it, until %s",
+			row.Issue, holdUntil.UTC().Format(time.RFC3339)))
 	}
 	if !reserved {
 		return nil
@@ -3991,36 +3997,31 @@ func (r *outbox) retireStoppedClaims(ctx context.Context, issue, why string) err
 // wake's hour has passed. The moment is never earlier than a minute from now, so a hold whose bound
 // has come and whose bound row has not run yet is read again a minute on. An issue in Legion's
 // work is held by its work, and is answered false.
-func (r *outbox) retroHold(ctx context.Context, key string) (time.Time, bool, error) {
+func (r *outbox) retroHold(ctx context.Context, tx pgx.Tx, issue record.Issue) (time.Time, bool, error) {
+	if record.InLegionsWork(issue) {
+		return time.Time{}, false, nil
+	}
 	var until time.Time
 	var held bool
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := r.records.Issue(ctx, tx, key)
-		if err != nil || issue == nil || record.InLegionsWork(*issue) {
-			return err
-		}
-		open, err := r.records.OpenRetroOfIssue(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		if open != nil && open.BoundAt != nil {
-			until, held = *open.BoundAt, true
-		}
-		takes, wake, err := workflow.TakesRetroWake(ctx, r.records, tx, *issue, r.now())
-		if err != nil {
-			return err
-		}
-		if takes {
-			held = true
-			if wake.After(until) {
-				until = wake
-			}
-		}
-		return nil
-	}); err != nil {
-		return time.Time{}, false, fmt.Errorf("read whether a retro after a close holds the lifecycle of %s: %w", key, err)
+	open, err := r.records.OpenRetroOfIssue(ctx, tx, issue.Key)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("read the open retro of %s: %w", issue.Key, err)
 	}
-	if soonest := r.now().Add(time.Minute); held && until.Before(soonest) {
+	if open != nil && open.BoundAt != nil {
+		until, held = *open.BoundAt, true
+	}
+	now := r.now()
+	takes, wake, err := workflow.TakesRetroWake(ctx, r.records, tx, issue, now)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("read whether a retro wake holds %s: %w", issue.Key, err)
+	}
+	if takes {
+		held = true
+		if wake.After(until) {
+			until = wake
+		}
+	}
+	if soonest := now.Add(time.Minute); held && until.Before(soonest) {
 		until = soonest
 	}
 	return until, held, nil
