@@ -67,7 +67,8 @@ type heldRefusalOptions struct {
 // and the worker is held after the append gave back what it held, before its call returns (the
 // close the refusal starts has not started). The hold is released by held.let, which a cleanup
 // calls too, registered after the service's shutdown and so run before it, so a row that fails
-// while the worker is held leaves no shutdown waiting on it.
+// while the worker is held leaves no shutdown waiting on it. The close begins only after held.let,
+// and held.waitForClose waits for it to have begun before it waits for it to have run.
 func holdRefusal(t *testing.T, refusal stateRefusal, opts heldRefusalOptions) heldRefusal {
 	t.Helper()
 	database := storetest.Open(t)
@@ -101,9 +102,19 @@ func holdRefusal(t *testing.T, refusal stateRefusal, opts heldRefusalOptions) he
 			<-release
 		}
 	}
+	// The refusal's close begins only once the worker has returned from the hold above and the
+	// room's append failure has taken the refusal (appendFailed), so a row that waits for the
+	// close (parkedRefusal.waitForClose) waits for this first.
+	begun := make(chan struct{})
+	var begin sync.Once
+	service.beforeRefusedAppendClose = func(room string) {
+		if room == artifactID {
+			begin.Do(func() { close(begun) })
+		}
+	}
 	held := heldRefusal{
 		parkedRefusal: parkedRefusal{refusal: refusal, database: database, service: service, serverURL: server.URL,
-			artifactID: artifactID, alice: alice, let: let},
+			artifactID: artifactID, alice: alice, let: let, begun: begun},
 		text:     text,
 		releases: &releases,
 	}
@@ -197,7 +208,7 @@ func TestARefusedAppendsMarkIsTakenBeforeItsLockIsGivenBack(t *testing.T) {
 	}
 
 	held.let()
-	waitForRefusedAppendClose(t, service)
+	held.waitForClose(t)
 	stored := storedMarkdown(t, held.database, artifactID)
 	if !strings.Contains(stored, `state="resolved"`) {
 		t.Fatalf("the store renders %q, without the withdrawn ask's state, so the restore wrote nothing through the room and nothing here is tested", stored)
