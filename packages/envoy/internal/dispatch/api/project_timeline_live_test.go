@@ -615,6 +615,7 @@ func TestTheProjectTimelinePatchedReadHoldsTheRoutesBodyOverARandomSequence(t *t
 // the view's rows name; F10, a flip that moves where the first deploy's earlier rows start; and
 // the cap, a hold dropped for the bytes the views hold.
 func TestAProjectTimelineViewTakesTheFullReadInEachFallbackCase(t *testing.T) {
+	t.Parallel()
 	const widgets, gadgets = "acme/widgets", "acme/gadgets"
 	t.Run("F1 a view of a named window", func(t *testing.T) {
 		p := newPtpRig(t, ptpOptions{})

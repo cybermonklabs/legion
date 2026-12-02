@@ -1106,9 +1106,8 @@ async function judge(
 
 /** One row of delivery_changes the trace reads: its position, kind, repository (a project's key
  *  for an eval or Legion kind) and ref, the transaction that entered it (its 32-bit xid, as text),
- *  when it was written (`at`: a drained change keeps its outbox row's) and when the transaction
- *  that entered it committed (none without track_commit_timestamp), each in milliseconds since the
- *  epoch. */
+ *  when it entered the log (`at`: at drain time for a pending change) and when that transaction
+ *  committed (none without track_commit_timestamp), each in milliseconds since the epoch. */
 interface LoggedChange {
   seq: number;
   kind: string;
@@ -1162,7 +1161,7 @@ async function traceWrites(
     const from = (at: number | null | undefined) =>
       at === null || at === undefined ? null : at - commit;
     // The write's own change: a job write's run_job row, which its own transaction entered; a
-    // facts write's issue_facts row, which the Legion facts pass wrote after the write's commit.
+    // facts write's issue_facts row, which the drain logs after the Legion facts pass commits.
     const xid = write.xid ? String(BigInt(write.xid) % 4294967296n) : "";
     const own =
       write.family === "job"
@@ -1186,18 +1185,20 @@ async function traceWrites(
       page?.at(`${family}_committed_unix_us`) ??
       (spans > 0 ? (page?.at("page_committed_unix_us") ?? null) : null);
     const readAt = page?.at("read_unix_us") ?? null;
-    // The rewrite's own eval_days change: the project's first written between the page's read and
-    // the rewrite's commit, and the hub's read of the log that marked the views for it.
+    // A rewrite's pending eval_days rows only enter the log after the rewrite commits. The log
+    // no longer contains the pending timestamp. Use the first candidate for this project that
+    // entered after the rewrite and that the frame's change position covers.
+    const frameThrough = Number(frame.entry.seq);
     const dayChange =
-      own === undefined || readAt === null || rewritten === null
+      own === undefined || rewritten === null
         ? undefined
         : changes.find(
             (row) =>
               row.kind === "eval_days" &&
               row.repo === project &&
-              row.seq > own.seq &&
-              row.at >= readAt - 1 &&
-              row.at <= rewritten + 1
+              row.seq > (page?.number("through") ?? own.seq) &&
+              row.seq <= frameThrough &&
+              row.at >= rewritten - 1
           );
     const marked =
       dayChange === undefined

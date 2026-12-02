@@ -34,10 +34,8 @@ func liveHeap() uint64 {
 // measured by what the collector holds live (runtime.MemStats' HeapAlloc after two collections)
 // before the read and once it holds the hold alone, and again while it holds the population the
 // view keeps beside it (kept), which the hub held before the hold did.
-//
-// The test measures the heap, so it runs apart from the tests that run beside it: it is not
-// parallel.
 func TestAProjectTimelineViewAtTenTimesTheRateHoldsLessThanTheCap(t *testing.T) {
+	// Not parallel: liveHeap measures the process-wide heap before and after the read.
 	const (
 		days            = 84
 		deploysPerDay   = 200
