@@ -237,10 +237,12 @@ func fixWorkArgs(jj, fix, fixFrom string) []string {
 // work is resumed only where it is this fix's (fixOfCopy): the adoption before a fix's task runs
 // again each time that task is sent again. A copy that holds the work of another fix of the task —
 // one whose claim failed, say, leaving commits it never pushed — is not resumed: this fix starts on
-// a fresh commit over FixFrom, as a copy with no work of its own does, and the other fix's commits
-// stay in the clone, which abandons none of them, under the ids the shim logs. Then the copy is
-// bound to this fix (bindCopyToFix) and the adoption command runs there, so the fix's commits carry
-// the role's identity. The answer names that directory.
+// a fresh commit over FixFrom, as a copy with no work of its own does. The other fix's commits stay
+// in the clone's store, which abandons none of them, under the ids the shim logs, but under no
+// working copy and no bookmark: the pod's work read no longer counts them (workspace.WorkRevset),
+// so a release of the pod does not keep them. Then the copy is bound to this fix (bindCopyToFix)
+// and the adoption command runs there, so the fix's commits carry the role's identity. The answer
+// names that directory.
 // Every workspace of the clone shares its store, so a commit a step makes in the workspace is there
 // in the fix's working copy by its id, and a rewrite made from the fix's working copy of a commit
 // under the workspace's working copy leaves that working copy stale. So where the fix's working
@@ -295,7 +297,7 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) (fixDir, movedTo s
 			}
 			resumes := work != "" && boundToFix(bound, request.FixBranch)
 			if work != "" && !resumes {
-				s.log.Printf("[worker-shim] the working copy %s holds the work of %s, not of %s: its commits (%s) stay in the clone, and this fix starts on a fresh commit over %s",
+				s.log.Printf("[worker-shim] the working copy %s holds the work of %s, not of %s: its commits (%s) stay in the clone under no working copy or bookmark, so a release of the pod does not keep them, and this fix starts on a fresh commit over %s",
 					fix, bound, request.FixBranch, strings.Join(strings.Fields(work), " "), at)
 			}
 			if !resumes {
