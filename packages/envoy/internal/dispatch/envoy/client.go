@@ -262,7 +262,7 @@ type SendInput struct {
 	// ConnectedOnly asks the listener to refuse a stopped target rather than store the message
 	// for it: a 409 with the reason "the session is stopped", and nothing stored. Dispatch sets it
 	// on every send of a model or thinking switch the session runs as its own turn
-	// (api.isSessionSwitch), whose line would otherwise apply at an unknown later time, and on
+	// (model.IsSessionSwitch), whose line would otherwise apply at an unknown later time, and on
 	// every send of a message whose agents-route request asked for it. Unset, the field is left
 	// out of the body.
 	ConnectedOnly bool

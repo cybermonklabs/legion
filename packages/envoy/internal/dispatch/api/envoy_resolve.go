@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -202,7 +203,7 @@ const listenerUnreachablePrefix = "envoy listener: "
 // words its own 404 the same way (cmd/listener/api.go). sendResolvedDelivery records it bare for
 // a target that names no session. retryableDeliveryFailure, a mention's session pin
 // (resolveMentionTarget) and Dispatch's own queueing (mayQueueForUnknownSession) read it.
-const noLiveSessionPrefix = "no live session"
+const noLiveSessionPrefix = deliverymask.NoLiveSessionPrefix
 
 // listenerAnsweredPrefix begins the failure deliveryErrorText records for every other
 // dispatchenvoy.ErrUnavailable: a status the listener chose, such as the 401 it gives a token it

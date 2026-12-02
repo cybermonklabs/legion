@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -60,7 +61,7 @@ import (
 // delivery's project (withheldFromSession): nothing was sent, and no later try sends it, so
 // retryableDeliveryFailure does not retry it, and Dispatch queues nothing in the listener's place
 // (mayQueueForUnknownSession reads only noLiveSessionPrefix).
-const projectWithheldPrefix = "withheld: "
+const projectWithheldPrefix = deliverymask.ProjectWithheldPrefix
 
 // sightUnreadPrefix begins the failure a delivery records when Dispatch could not read whether its
 // session sees the delivery's project (withheldFromSession), as when its database failed for a
@@ -432,7 +433,7 @@ func (s *server) withheldFromSession(ctx context.Context, session string, issueK
 		return listenerUnreachablePrefix + "the stored listener record has expired and the listener did not answer again, " +
 			"so Dispatch could not read whether session " + session + " sees project " + project + " and sent nothing"
 	case access.SightHidden:
-		return projectWithheldPrefix + "session " + session + " does not see project " + project + ", so nothing was sent"
+		return deliverymask.WithheldText(session, project)
 	}
 	return ""
 }

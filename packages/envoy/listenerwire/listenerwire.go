@@ -213,7 +213,7 @@ type SendRequest struct {
 	MessageBody
 	TargetSession string `json:"target_session,omitempty"`
 	// ConnectedOnly asks for a stopped target to be refused rather than written to: Dispatch sets
-	// it on every send of a model or thinking switch (isSessionSwitch in internal/dispatch/api),
+	// it on every send of a model or thinking switch (model.IsSessionSwitch in internal/dispatch/model),
 	// because a switch that applied at an unknown later time is worse for its sender than no
 	// switch at all, and on every send of a message whose agents-route request set it. Absent,
 	// which is every other sender and every older client, nothing changes.
