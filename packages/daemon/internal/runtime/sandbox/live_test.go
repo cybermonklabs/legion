@@ -37,6 +37,8 @@
 // implement App the provisioning token comes from).
 package sandbox
 
+//ci:reads deploy/kubernetes/operator-route/*.yml newKindLiveEnv reads the operator route's models.yml, overlay.yml and pod.yml under the repository root
+
 import (
 	"bytes"
 	"context"
