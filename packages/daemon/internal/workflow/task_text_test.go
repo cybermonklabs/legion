@@ -699,7 +699,7 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	mustTake(t, "version 1", apply(planID(key, gen, 1),
 		ownersPlan(t, key, gen, 1, givenTask(t, one, "implementer", "tester", "reviewer"))))
 	mirrorChild(t, pool, cwChild, key, "done", 1)
-	move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	start := lastStart(t, pool, key, claim.RoleImplementer)
 	if !strings.HasSuffix(start, "\n"+one+"\n```\n") {
 		t.Fatalf("the implementer's start = %q, want it to end with its owner's part holding %q", start, one)
@@ -709,12 +709,12 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	var twice, sent, unplanned string
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
-		once, err := engine.returnTask(ctx, tx, held, issue, Standing{}, nil, false)
+		once, err := engine.returnTask(ctx, tx, held, issue, Standing{}, nil, childrenReturn{}, false)
 		if err != nil {
 			return err
 		}
 		held.Task = once
-		if twice, err = engine.returnTask(ctx, tx, held, issue, Standing{}, nil, false); err != nil {
+		if twice, err = engine.returnTask(ctx, tx, held, issue, Standing{}, nil, childrenReturn{}, false); err != nil {
 			return err
 		}
 		inTesting := issue
