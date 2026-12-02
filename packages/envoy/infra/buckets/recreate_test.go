@@ -15,8 +15,8 @@ import (
 )
 
 // recreate deletes no bucket and refuses before it reads or calls anything, whatever its
-// arguments: no arguments; a bucket and the server; that with each flag of the old observation
-// proof added; with --break-glass; and with a malformed flag. Every shape exits 1 with a refusal
+// arguments: no arguments; a bucket and the server; that with each flag of check's writer proof
+// added; with --break-glass; and with a malformed flag. Every shape exits 1 with a refusal
 // naming the writer hold, `envoy-infra hold`. It calls no kubectl, ssh or sh, sends no HTTP
 // request, opens no connection to the server, and leaves the bucket there as it was. The fake
 // world answers that no writer runs anywhere, so a proof that ran would pass and delete the bucket.

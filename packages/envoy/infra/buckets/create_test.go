@@ -1045,7 +1045,9 @@ func TestACreateWhoseConnectionReconnectsAfterItsAccountInfoSendsNoCreate(t *tes
 // A create whose connection drops after its lookup of the bucket, before the create's first read
 // of the server version, is refused for that version with create's own line, as one that drops
 // after the account info is. That first read (bus's addBucketStream) returns bus.ErrNoServerVersion
-// when the connection reports no version. The run asks for 3 copies.
+// when the connection reports no version. At 3 copies, an error that took the bus's
+// refused-settings path would name ENVOY_NATS_REPLICAS=3 (bus.refusedSettings), so the exact
+// match on create's own line also holds that the no-version error does not go that way.
 // TestACreateWhoseConnectionReconnectsAfterItsAccountInfoSendsNoCreate has the harness control.
 func TestACreateWhoseConnectionReconnectsAfterItsLookupIsRefusedForNoServerVersion(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
