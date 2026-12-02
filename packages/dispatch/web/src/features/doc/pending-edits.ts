@@ -164,7 +164,8 @@ export async function openPendingEdits(
   };
 }
 
-/** Deletes every row a document holds, from every client: the server said the document is gone. */
+/** Deletes every row a document holds, from every client: the server said the document is gone or
+ * deleted (`dropPendingEdits` in `connection.ts`). */
 export async function deletePendingEdits(artifactId: string): Promise<void> {
   const database = await openDatabase();
   if (database === undefined) {

@@ -65,6 +65,8 @@ test("keystrokes an open editor sends after its document's delete are not stored
     headers: { "Content-Type": "application/json", Origin: origin },
   });
   expect(restored.status()).toBe(200);
+  // The watch reads the stored text every 250 ms for WATCH_MS: no keystroke the restore let
+  // through may reach the store in that time, and WATCH_MS says why that window is long enough.
   for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; await sleep(250)) {
     const stored = await settledText(page, textUrl);
     if (stored !== null) {

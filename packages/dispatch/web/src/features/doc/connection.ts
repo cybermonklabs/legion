@@ -113,6 +113,26 @@ export function wsUrl(artifactId: string): string {
   return `${protocol}//${window.location.host}/ws/doc/${encodeURIComponent(artifactId)}`;
 }
 
+/**
+ * Deletes every row of edits this browser keeps of the document `artifactId`, every tab's
+ * (`deletePendingEdits`), once the page has learned from the server that the document is gone or
+ * deleted. A deleted document's room refuses every update it is sent, so no row reaches the
+ * document while it stays deleted, and the document's restore brings it back as it stood at the
+ * delete. The first writable admission after that is a new editor with a client id of its own, to
+ * which every row an earlier editor left is another client's, and `pending-sync.ts` applies each
+ * such row to the document and sends it, so the room would store the keystrokes it refused while
+ * the document was deleted as a person's edits. The module loads behind the same boundary as the
+ * transport's, which imports it too.
+ */
+export async function dropPendingEdits(artifactId: string): Promise<void> {
+  try {
+    const { deletePendingEdits } = await importWhenOnline(() => import("./pending-edits"));
+    await deletePendingEdits(artifactId);
+  } catch (error) {
+    console.error("Could not delete pending browser edits for a removed document", error);
+  }
+}
+
 // Hocuspocus and Yjs load with the first document that connects, not with the issue route: the
 // same lazy boundary `createEditor` puts around the editor itself. The connect they resolve to is
 // synchronous, so a host has one place to react to the connection.

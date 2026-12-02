@@ -4,7 +4,9 @@ body: |-
   had been deleted, stores nothing more of that room once the issue reopens or the document is
   restored: each later keystroke of that room builds on the dropped one, so a store that took it
   would hold an update whose predecessor it lacks. The room closes as before, and its browsers
-  reload the document from the store.
+  reload the document from the store. A page that learns its document was deleted also drops the
+  edits its browser kept of that document, every tab's, so a restore stores nothing typed after the
+  delete.
 time: 2026-12-01T18:58:02.000000000Z
 custom:
     Issue: pr6573

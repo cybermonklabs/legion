@@ -433,7 +433,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			// statement recorded is the one queued, and the batch is sent so Postgres runs it.
 			record("QueueBacklinkCounts", "QueueBacklinkCounts of kind "+kind, func() error {
 				batch := &pgx.Batch{}
-				if err := QueueBacklinkCounts(batch, who, kind, []string{"no-such-node"}, nil, map[string]int{}); err != nil {
+				if err := QueueBacklinkCounts(ctx, batch, who, kind, []string{"no-such-node"}, nil, map[string]int{}); err != nil {
 					return err
 				}
 				for _, queued := range batch.QueuedQueries {

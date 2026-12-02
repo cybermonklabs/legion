@@ -752,7 +752,6 @@
   - TestReplyEventsNameTheirThreadRootTarget  # 1.1 s
   - TestReplyMayNotCarryAnAnchor  # 0.8 s
   - TestReplyToResolvedRootReopensIt  # 2.0 s
-  - TestRepoProjectsReadAnswersTheStoredRows  # 0.3 s
   - TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded  # 0.6 s
   - TestResolveAskRejectsInvalidInputAndClosedIssues  # 1.0 s
   - TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn  # 1.9 s

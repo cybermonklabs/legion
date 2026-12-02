@@ -7,7 +7,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -921,12 +920,7 @@ func (r *pauseDaemonRig) answerIdle(sh *shim) {
 	if !ok {
 		r.t.Fatalf("the daemon sent %#v, want get_state before the phase task that adopts the working copy", frame)
 	}
-	streaming := false
-	data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
-	if err != nil {
-		r.t.Fatalf("encode the agent's state: %v", err)
-	}
-	sh.send(shimwire.Response{ID: asked.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
+	sh.answerState(asked.ID, false)
 }
 
 // noPrompt is sh reading no prompt from the daemon within a second: whatever else the daemon
