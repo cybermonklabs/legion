@@ -9,12 +9,24 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubcaptures"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // retentionChecks is a Verification document with a check of each `when`: k1 before_merge, the
@@ -65,8 +77,13 @@ type retentionGitHub struct {
 	onMain map[string]bool
 	// carries answers whether tip carries commit, where it is set, in place of onMain.
 	carries func(tip, commit string) bool
-	// pulls is a commit's pull requests as the test names them; nil names none.
-	pulls map[string]func(repo string) githubcaptures.Answer
+	// pulls is a commit's pull requests as the test names them, page by page; nil names none.
+	pulls map[string]func(repo string, page int) githubcaptures.Answer
+	// branches are the default branch's names the reads of retentionRepo answer in turn, the
+	// last one every read after it.
+	branches []string
+	// refsAsked is each branch whose ref was read, in order.
+	refsAsked []string
 	// compareFails is the status a comparison of a tip and the commit answers instead.
 	compareFails map[string]int
 	// pullReads counts the reads of each commit's pull requests.
@@ -75,8 +92,8 @@ type retentionGitHub struct {
 
 func newRetentionGitHub(t *testing.T) *retentionGitHub {
 	return &retentionGitHub{
-		t: t, tips: []string{retentionTip}, onMain: map[string]bool{},
-		pulls: map[string]func(string) githubcaptures.Answer{}, compareFails: map[string]int{}, pullReads: map[string]int{},
+		t: t, tips: []string{retentionTip}, branches: []string{"main"}, onMain: map[string]bool{},
+		pulls: map[string]func(string, int) githubcaptures.Answer{}, compareFails: map[string]int{}, pullReads: map[string]int{},
 	}
 }
 
@@ -93,11 +110,12 @@ func (g *retentionGitHub) next(list *[]string) string {
 func (g *retentionGitHub) compare(base, head string) (int, string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if status, fails := g.compareFails[head]; fails && base != "main" {
+	tip := len(base) == 40
+	if status, fails := g.compareFails[head]; fails && tip {
 		return status, ""
 	}
 	carried := g.onMain[head]
-	if g.carries != nil && base != "main" {
+	if g.carries != nil && tip {
 		carried = g.carries(base, head)
 	}
 	switch {
@@ -113,7 +131,18 @@ func (g *retentionGitHub) compare(base, head string) (int, string) {
 func (g *retentionGitHub) routes() []gitHubRoute {
 	none := githubcaptures.Capture(g.t, "none.http")
 	ref := githubcaptures.Capture(g.t, "ref-main.http")
+	repository := githubcaptures.Capture(g.t, "repository.http")
 	return []gitHubRoute{
+		// More specific than resultsGitHubOptions' own read of a repository, so it answers
+		// retentionRepo's: its default branch is the test's to move.
+		{"GET /repos/" + retentionRepo, func(w http.ResponseWriter, _ *http.Request) {
+			g.mu.Lock()
+			branch := g.next(&g.branches)
+			g.mu.Unlock()
+			body := repository.Object(g.t)
+			body["full_name"], body["default_branch"] = retentionRepo, branch
+			repository.WithBody(g.t, body).Serve(w)
+		}},
 		{"GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
 			g.mu.Lock()
 			sha := r.PathValue("sha")
@@ -124,7 +153,8 @@ func (g *retentionGitHub) routes() []gitHubRoute {
 				none.Serve(w)
 				return
 			}
-			answer(r.PathValue("owner") + "/" + r.PathValue("repo")).Serve(w)
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			answer(r.PathValue("owner")+"/"+r.PathValue("repo"), max(page, 1)).Serve(w)
 		}},
 		{"GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, `[]`)
@@ -132,6 +162,7 @@ func (g *retentionGitHub) routes() []gitHubRoute {
 		{"GET /repos/{owner}/{repo}/git/ref/heads/{branch}", func(w http.ResponseWriter, r *http.Request) {
 			g.mu.Lock()
 			tip := g.next(&g.tips)
+			g.refsAsked = append(g.refsAsked, r.PathValue("branch"))
 			g.mu.Unlock()
 			body := ref.Object(g.t)
 			body["ref"] = "refs/heads/" + r.PathValue("branch")
@@ -166,7 +197,7 @@ func (g *retentionGitHub) pullRequest(repo string, number int, head, state, titl
 func (g *retentionGitHub) names(commit string, pulls ...map[string]any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.pulls[commit] = func(string) githubcaptures.Answer {
+	g.pulls[commit] = func(string, int) githubcaptures.Answer {
 		listed := make([]any, len(pulls))
 		for i, pull := range pulls {
 			listed[i] = pull
@@ -175,8 +206,8 @@ func (g *retentionGitHub) names(commit string, pulls ...map[string]any) {
 	}
 }
 
-// answers makes GitHub answer commit's pull requests with answer.
-func (g *retentionGitHub) answers(commit string, answer func(repo string) githubcaptures.Answer) {
+// answers makes GitHub answer commit's pull requests, page by page, with answer.
+func (g *retentionGitHub) answers(commit string, answer func(repo string, page int) githubcaptures.Answer) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.pulls[commit] = answer
@@ -511,5 +542,1167 @@ func TestTheResultRetentionDeletesExactlyTheRowsItsRuleNames(t *testing.T) {
 	}
 	if held := rig.held(); !slices.Contains(held, openHead+" "+retentionRepo+" "+c(5)+" "+heldOpenPullRequest) {
 		t.Fatalf("the held pairs are %q; want %s's pair at its open pull request's head held for it", held, openHead)
+	}
+}
+
+// retentionRepos is the repositories the retention's stand-in GitHub's App is installed on.
+func retentionRepos() map[string]bool {
+	return map[string]bool{retentionRepo: true, "acme/gadgets": true}
+}
+
+// serverOn is a second Dispatch on database with the rig's GitHub: a restored database's, or the
+// same database's after a restart.
+func (r *retentionRig) serverOn(database *store.Store) (http.Handler, *server) {
+	r.t.Helper()
+	options := resultsGitHubOptions(r.t, retentionRepos(), nil, "main", r.github.compare, nil, r.github.routes()...)
+	options.store = database
+	handler, _, _, served := newRegisteredTestServer(r.t, options)
+	served.retentionPairs, served.retentionRepositories = r.served.retentionPairs, r.served.retentionRepositories
+	served.retentionBatch, served.retentionHeldIssues = r.served.retentionBatch, r.served.retentionHeldIssues
+	served.retentionFreshIssues = r.served.retentionFreshIssues
+	return handler, served
+}
+
+// restored is a Dispatch on a restore of the rig's database (storetest.Restore).
+func (r *retentionRig) restored() http.Handler {
+	r.t.Helper()
+	handler, _ := r.serverOn(storetest.Restore(r.t, r.database))
+	return handler
+}
+
+// supersede records two results of check k1 on issue as the implementer, at older and then at
+// newer, and answers their ids: the first superseded by the second.
+func (r *retentionRig) supersede(issue, older, newer string) (string, string) {
+	r.t.Helper()
+	return r.record(issue, "k1", "implementer", older), r.record(issue, "k1", "implementer", newer)
+}
+
+// isStored is whether the result id is stored.
+func (r *retentionRig) isStored(id string) bool {
+	r.t.Helper()
+	return slices.Contains(r.stored(), id)
+}
+
+// heldReason is the reason the pair of issue at commit in retentionRepo is held for, "" where it
+// is not held.
+func (r *retentionRig) heldReason(issue, repo, commit string) string {
+	r.t.Helper()
+	var reason string
+	err := r.database.Pool.QueryRow(context.Background(), `
+		select reason from check_results_retention_held where issue_key = $1 and repository = $2 and commit_sha = $3`,
+		issue, repo, commit).Scan(&reason)
+	if err != nil && !strings.Contains(err.Error(), "no rows") {
+		r.t.Fatalf("read the held pair of %s at %s: %v", issue, commit, err)
+	}
+	return reason
+}
+
+// mustPass runs one pass and fails the test where it fails.
+func (r *retentionRig) mustPass() {
+	r.t.Helper()
+	if err := r.pass(nil); err != nil {
+		r.t.Fatalf("a retention pass: %v", err)
+	}
+}
+
+// fullPage is a page of 100 pull requests whose heads are none of the commits the test records
+// at, numbered from first.
+func (g *retentionGitHub) fullPage(first int) []any {
+	page := make([]any, 100)
+	for i := range page {
+		number := first + i
+		page[i] = g.pullRequest(retentionRepo, number, fmt.Sprintf("%040x", 0xf0000000+number), "closed", "An unrelated change", "")
+	}
+	return page
+}
+
+// atBasis fails unless the results read of issue answers result id of check k1 at its basis.
+func atBasis(t *testing.T, handler http.Handler, issue, id, what string) {
+	t.Helper()
+	standsAt(t, readResults(t, handler, issue), "k1", id, what, "at_basis", false)
+}
+
+// A merged pull request Dispatch had not stored keeps the results at its head once GitHub names
+// it: the pass reads GitHub, stores the pull request, and keeps the result, which the results
+// read answers at that basis, on the database and on a restore of it, the pull request on
+// GitHub's second page included. A read of more than one page proves no absence, so it keeps its
+// result unheld, whether a pull request that closed between the page reads moved the merged one
+// off the pages read, or the pages name no pull request at the commit at all. GitHub's 422, a
+// failed read, a read past the page bound and a repository the App cannot read keep the result
+// and hold the pair for GitHub, and a later pass whose read answers the captured empty list on
+// one page deletes it. A pass reads GitHub for at most its bound of pairs, and for none a
+// commit_pull_reads row holds off.
+func TestTheResultRetentionKeepsAResultAtAMergedHeadOnlyGitHubNames(t *testing.T) {
+	t.Parallel()
+	t.Run("what GitHub names", func(t *testing.T) {
+		t.Parallel()
+		rig := newRetentionRig(t, "RETM")
+		g, c := rig.github, func(n int) string { return retentionCommit(100 + n) }
+		learned := rig.issue("A merged head only GitHub names", "")
+		learnedOld, _ := rig.supersede(learned, c(1), c(2))
+		second := rig.issue("A merged head on GitHub's second page", "")
+		secondOld, _ := rig.supersede(second, c(3), c(4))
+		shifted := rig.issue("A merged head shifted off the pages read", "")
+		shiftedOld, _ := rig.supersede(shifted, c(5), c(6))
+		twoPages := rig.issue("Two pages naming no pull request at the commit", "")
+		twoPagesOld, _ := rig.supersede(twoPages, c(7), c(8))
+		unknown := rig.issue("A commit GitHub answers 422 for", "")
+		unknownOld, _ := rig.supersede(unknown, c(9), c(10))
+		failing := rig.issue("A commit whose read fails", "")
+		failingOld, _ := rig.supersede(failing, c(11), c(12))
+		bounded := rig.issue("A commit past the page bound", "")
+		boundedOld, _ := rig.supersede(bounded, c(13), c(14))
+		hidden := issueInRepository(t, rig.handler, "RETH", "acme/hidden", "A repository the App cannot read")
+		uploadDocument(t, rig.handler, "/api/v1/issues/"+hidden.Key, "verification.md", retentionChecks)
+		hiddenOld, _ := rig.supersede(hidden.Key, c(15), c(16))
+		for _, issue := range []string{learned, second, shifted, twoPages, unknown, failing, bounded, hidden.Key} {
+			rig.close(issue, "8 days")
+		}
+
+		// What GitHub answers is set only now: the record's own read-through stores what GitHub
+		// names, and these pull requests are ones Dispatch has not stored.
+		g.names(c(1), g.pullRequest(retentionRepo, 201, c(1), "merged", learned+" the work", c(91)))
+		g.answers(c(3), func(_ string, page int) githubcaptures.Answer {
+			if page == 1 {
+				return githubcaptures.Capture(t, "none.http").WithBody(t, g.fullPage(1000))
+			}
+			return githubcaptures.Capture(t, "none.http").WithBody(t, []any{g.pullRequest(retentionRepo, 203, c(3), "merged", second+" the work", c(93))})
+		})
+		g.answers(c(5), func(_ string, page int) githubcaptures.Answer {
+			if page == 1 {
+				first := g.fullPage(1100)
+				first[0] = g.pullRequest(retentionRepo, 1100, fmt.Sprintf("%040x", 0xf1), "open", "An open change", "")
+				return githubcaptures.Capture(t, "none.http").WithBody(t, first)
+			}
+			return githubcaptures.Capture(t, "none.http").WithBody(t, []any{})
+		})
+		g.answers(c(7), func(_ string, page int) githubcaptures.Answer {
+			if page == 1 {
+				return githubcaptures.Capture(t, "none.http").WithBody(t, g.fullPage(1200))
+			}
+			return githubcaptures.Capture(t, "none.http").WithBody(t, g.fullPage(1300)[:1])
+		})
+		g.answers(c(9), func(string, int) githubcaptures.Answer { return githubcaptures.Capture(t, "unknown-422.http") })
+		g.answers(c(11), func(string, int) githubcaptures.Answer {
+			return githubcaptures.Answer{Status: http.StatusBadGateway, Header: http.Header{}, Body: []byte(`{"message":"Server Error"}`)}
+		})
+		g.answers(c(13), func(_ string, page int) githubcaptures.Answer {
+			return githubcaptures.Capture(t, "none.http").WithBody(t, g.fullPage(2000+100*page))
+		})
+
+		rig.mustPass()
+		for id, what := range map[string]string{
+			learnedOld: "a result at a merged head only GitHub named", secondOld: "a result at a merged head on GitHub's second page",
+			shiftedOld:  "a result whose merged head a closing pull request shifted off the pages read",
+			twoPagesOld: "a result at a commit two pages named no pull request at", unknownOld: "a result at a commit GitHub answered 422 for",
+			failingOld: "a result at a commit whose read failed", boundedOld: "a result at a commit past the page bound",
+			hiddenOld: "a result of a repository the App cannot read",
+		} {
+			if !rig.isStored(id) {
+				t.Errorf("%s is gone after the pass; want it kept", what)
+			}
+		}
+		for _, held := range []struct{ issue, repo, commit, reason string }{
+			{learned, retentionRepo, c(1), ""}, {shifted, retentionRepo, c(5), ""}, {twoPages, retentionRepo, c(7), ""},
+			{unknown, retentionRepo, c(9), heldGitHubUnanswered}, {failing, retentionRepo, c(11), heldGitHubUnanswered},
+			{bounded, retentionRepo, c(13), heldGitHubUnanswered}, {hidden.Key, "acme/hidden", c(15), heldGitHubUnanswered},
+		} {
+			if reason := rig.heldReason(held.issue, held.repo, held.commit); reason != held.reason {
+				t.Errorf("the pair of %s at %s is held for %q; want %q", held.issue, held.commit, reason, held.reason)
+			}
+		}
+		atBasis(t, rig.handler, learned, learnedOld, "the result at the merged head GitHub named, after the pass")
+		atBasis(t, rig.handler, second, secondOld, "the result at the merged head on GitHub's second page, after the pass")
+
+		for _, commit := range []string{c(9), c(11), c(13)} {
+			g.answers(commit, func(string, int) githubcaptures.Answer { return githubcaptures.Capture(t, "none.http") })
+		}
+		rig.mustPass()
+		for id, what := range map[string]string{unknownOld: "422", failingOld: "a failed read", boundedOld: "a read past the page bound"} {
+			if rig.isStored(id) {
+				t.Errorf("the result held after %s is stored after a pass whose read answered an empty list on one page; want it deleted", what)
+			}
+		}
+		if !rig.isStored(hiddenOld) || rig.heldReason(hidden.Key, "acme/hidden", c(15)) != heldGitHubUnanswered {
+			t.Errorf("the result of a repository the App cannot read: stored %t, held for %q; want it stored and held for GitHub",
+				rig.isStored(hiddenOld), rig.heldReason(hidden.Key, "acme/hidden", c(15)))
+		}
+		restored := rig.restored()
+		atBasis(t, restored, learned, learnedOld, "the result at the merged head GitHub named, on a restore")
+		atBasis(t, restored, second, secondOld, "the result at the merged head on GitHub's second page, on a restore")
+	})
+
+	t.Run("the bound of a pass and a read held off", func(t *testing.T) {
+		t.Parallel()
+		rig := newRetentionRig(t, "RETB")
+		rig.served.retentionPairs = 2
+		c := func(n int) string { return retentionCommit(200 + n) }
+		var olds []string
+		for i := range 4 {
+			issue := rig.issue(fmt.Sprintf("Superseded results %d", i), "")
+			old, _ := rig.supersede(issue, c(2*i), c(2*i+1))
+			olds = append(olds, old)
+			rig.close(issue, "8 days")
+		}
+		heldOff := rig.issue("A commit a read holds off", "")
+		heldOffOld, _ := rig.supersede(heldOff, c(20), c(21))
+		rig.close(heldOff, "8 days")
+		if _, err := rig.database.Pool.Exec(context.Background(),
+			`insert into commit_pull_reads (repo, sha, not_before) values ($1, $2, now() + interval '1 hour')`, retentionRepo, c(20)); err != nil {
+			t.Fatalf("hold a commit's read off: %v", err)
+		}
+		heldOffBefore := func() int {
+			rig.github.mu.Lock()
+			defer rig.github.mu.Unlock()
+			return rig.github.pullReads[c(20)]
+		}()
+		readsBefore := func() int {
+			rig.github.mu.Lock()
+			defer rig.github.mu.Unlock()
+			total := 0
+			for _, reads := range rig.github.pullReads {
+				total += reads
+			}
+			return total
+		}
+		before := readsBefore()
+		rig.mustPass()
+		if reads := readsBefore() - before; reads != 2 {
+			t.Fatalf("a pass of a bound of 2 pairs read %d commits' pull requests; want 2", reads)
+		}
+		for range 5 {
+			rig.mustPass()
+		}
+		for _, old := range olds {
+			if rig.isStored(old) {
+				t.Errorf("a superseded result is stored after the passes read every pair; want it deleted")
+			}
+		}
+		rig.github.mu.Lock()
+		heldOffReads := rig.github.pullReads[c(20)] - heldOffBefore
+		rig.github.mu.Unlock()
+		if heldOffReads != 0 || !rig.isStored(heldOffOld) {
+			t.Fatalf("the commit a commit_pull_reads row holds off was read %d times, and its result stored %t; want no read and the result kept",
+				heldOffReads, rig.isStored(heldOffOld))
+		}
+	})
+}
+
+// The default branch: GitHub's list of a commit's pull requests names, for a commit on it, the
+// pull request that brought it there and not every pull request whose head it is, so a result at
+// a commit the default branch carries is kept and not held, whatever a stored or cached answer
+// says; off it, a complete answer naming B keeps the result by B's stored row, and one naming none
+// deletes it; a comparison that fails keeps and holds it. A default branch switched or
+// force-pushed between the reads keeps and holds a result GitHub named only A for, and a later
+// pass whose reads find the branch moving forward, with an answer naming B, keeps it by B's row.
+func TestTheResultRetentionKeepsAResultAtACommitOnTheDefaultBranch(t *testing.T) {
+	t.Parallel()
+	c := func(n int) string { return retentionCommit(300 + n) }
+	t.Run("on and off the default branch", func(t *testing.T) {
+		t.Parallel()
+		rig := newRetentionRig(t, "RETD")
+		g := rig.github
+		onMain := rig.issue("A commit on the default branch", "")
+		onMainOld, _ := rig.supersede(onMain, c(1), c(2))
+		offB := rig.issue("A commit off the default branch that B heads", "")
+		offBOld, _ := rig.supersede(offB, c(3), c(4))
+		offNone := rig.issue("A commit off the default branch nothing heads", "")
+		offNoneOld, _ := rig.supersede(offNone, c(5), c(6))
+		failing := rig.issue("A commit whose comparison fails", "")
+		failingOld, _ := rig.supersede(failing, c(7), c(8))
+		storedNo := rig.issue("A commit a stored no puts off the default branch", "")
+		storedNoOld, _ := rig.supersede(storedNo, c(9), c(10))
+		for _, issue := range []string{onMain, offB, offNone, failing, storedNo} {
+			rig.close(issue, "8 days")
+		}
+		g.mu.Lock()
+		g.onMain[c(1)], g.onMain[c(9)] = true, true
+		g.compareFails[c(7)] = http.StatusBadGateway
+		g.mu.Unlock()
+		g.names(c(1), g.pullRequest(retentionRepo, 301, c(91), "merged", "A brought it to main", c(1)))
+		g.names(c(3), g.pullRequest(retentionRepo, 303, c(3), "merged", "B, merged into another branch", c(93)))
+		g.names(c(9), g.pullRequest(retentionRepo, 309, c(99), "merged", "A brought it to main", c(9)))
+		if _, err := rig.database.Pool.Exec(context.Background(),
+			`insert into branch_commits (repo, branch, sha, on_branch, checked_at) values ($1, 'main', $2, false, now() - interval '1 minute')`,
+			retentionRepo, c(9)); err != nil {
+			t.Fatalf("store a branch_commits no: %v", err)
+		}
+
+		rig.mustPass()
+		for _, row := range []struct {
+			issue, id, commit, reason, what string
+			stored                          bool
+		}{
+			{onMain, onMainOld, c(1), "", "a result at a commit the default branch carries", true},
+			{offB, offBOld, c(3), "", "a result off the default branch at B's head", true},
+			{offNone, offNoneOld, c(5), "", "a result off the default branch that nothing heads", false},
+			{failing, failingOld, c(7), heldGitHubUnanswered, "a result whose comparison failed", true},
+			{storedNo, storedNoOld, c(9), "", "a result at a commit a stored no puts off the default branch, which GitHub's tip carries", true},
+		} {
+			if rig.isStored(row.id) != row.stored {
+				t.Errorf("%s: stored %t after the pass; want %t", row.what, rig.isStored(row.id), row.stored)
+			}
+			if reason := rig.heldReason(row.issue, retentionRepo, row.commit); reason != row.reason {
+				t.Errorf("%s: held for %q; want %q", row.what, reason, row.reason)
+			}
+		}
+		restored := rig.restored()
+		for issue, id := range map[string]string{onMain: onMainOld, offB: offBOld, storedNo: storedNoOld} {
+			resultRead(t, readResults(t, restored, issue), "k1", id)
+		}
+	})
+
+	t.Run("a cached default branch of another name", func(t *testing.T) {
+		t.Parallel()
+		rig := newRetentionRig(t, "RETC")
+		g := rig.github
+		g.mu.Lock()
+		g.branches = []string{"trunk"}
+		g.mu.Unlock()
+		issue := rig.issue("A repository whose default branch the cache names trunk", "")
+		old, _ := rig.supersede(issue, c(11), c(12))
+		readResults(t, rig.handler, issue)
+		rig.close(issue, "8 days")
+		g.mu.Lock()
+		g.branches, g.refsAsked = []string{"main"}, nil
+		g.mu.Unlock()
+		rig.mustPass()
+		g.mu.Lock()
+		asked := slices.Clone(g.refsAsked)
+		g.mu.Unlock()
+		if len(asked) != 2 || asked[0] != "main" || asked[1] != "main" {
+			t.Fatalf("the pass read the refs %q; want main twice, the branch GitHub names now", asked)
+		}
+		if rig.isStored(old) {
+			t.Fatalf("a superseded result off main is stored; want it deleted")
+		}
+	})
+
+	for _, moved := range []struct {
+		name    string
+		prepare func(g *retentionGitHub)
+	}{
+		{"the default branch switched between the reads", func(g *retentionGitHub) {
+			g.branches = []string{"main", "trunk"}
+		}},
+		{"the default branch force-pushed between the reads", func(g *retentionGitHub) {
+			pushed := "8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f"
+			g.tips = []string{retentionTip, pushed}
+			g.carries = func(tip, commit string) bool { return tip == retentionTip && commit != pushed }
+		}},
+	} {
+		t.Run(moved.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRetentionRig(t, "RETF")
+			g := rig.github
+			issue := rig.issue("A commit on the branch before it moved", "")
+			old, _ := rig.supersede(issue, c(21), c(22))
+			rig.close(issue, "8 days")
+			g.names(c(21), g.pullRequest(retentionRepo, 321, c(97), "merged", "A brought it to main", c(21)))
+			g.mu.Lock()
+			moved.prepare(g)
+			g.mu.Unlock()
+			rig.mustPass()
+			if !rig.isStored(old) || rig.heldReason(issue, retentionRepo, c(21)) != heldGitHubUnanswered {
+				t.Fatalf("%s: the result is stored %t and held for %q; want it kept and held for GitHub",
+					moved.name, rig.isStored(old), rig.heldReason(issue, retentionRepo, c(21)))
+			}
+			g.mu.Lock()
+			g.branches, g.tips, g.carries = []string{"main"}, []string{retentionTip}, nil
+			g.mu.Unlock()
+			g.names(c(21), g.pullRequest(retentionRepo, 322, c(21), "merged", "B, merged into another branch", c(98)))
+			rig.mustPass()
+			if !rig.isStored(old) || rig.heldReason(issue, retentionRepo, c(21)) != "" {
+				t.Fatalf("%s, then a pass whose reads find the branch moving forward and an answer naming B: stored %t, held for %q; want it kept by B's row and not held",
+					moved.name, rig.isStored(old), rig.heldReason(issue, retentionRepo, c(21)))
+			}
+		})
+	}
+}
+
+// productionCheck is a Verification document of one after_merge check whose subject is
+// production: the live subject of an open issue a deploy reads (delivery/deploys.go).
+const productionCheck = ":::check{#live when=\"after_merge\" subject=\"production\"}\nProduction answers.\n:::\n"
+
+// resultAnswers is, for each check of a read, each result's id and where its commit stands, and
+// the check's pass_stands.
+type resultAnswers map[string]struct {
+	results    map[string]string
+	passStands string
+}
+
+func answersOf(read issueResults) resultAnswers {
+	answers := resultAnswers{}
+	for _, check := range read.Checks {
+		entry := answers[check.BlockID]
+		entry.results, entry.passStands = map[string]string{}, check.PassStands.Answer
+		for _, result := range check.Results {
+			stands := ""
+			if result.CommitStands != nil {
+				stands = result.CommitStands.Answer
+			}
+			entry.results[result.ID] = stands
+		}
+		answers[check.BlockID] = entry
+	}
+	return answers
+}
+
+// requireSurvivors fails unless after lists, of the results before listed, exactly the survivors,
+// each answered as before listed it, and every check's pass_stands as before; each failure names
+// the issue, the check and the result.
+func requireSurvivors(t *testing.T, what, issue string, before, after resultAnswers, survivors []string, names map[string]string, samePassStands bool) {
+	t.Helper()
+	for check, was := range before {
+		now := after[check]
+		for id, stands := range was.results {
+			got, listed := now.results[id]
+			switch {
+			case slices.Contains(survivors, id) && !listed:
+				t.Errorf("%s: issue %s, check %s: %s answers no result, and it did before the retention", what, issue, check, names[id])
+			case slices.Contains(survivors, id) && got != stands:
+				t.Errorf("%s: issue %s, check %s: %s stands %q, and stood %q before the retention", what, issue, check, names[id], got, stands)
+			case !slices.Contains(survivors, id) && listed:
+				t.Errorf("%s: issue %s, check %s: %s is still listed; want it gone", what, issue, check, names[id])
+			}
+		}
+		for id := range now.results {
+			if _, was := was.results[id]; !was {
+				t.Errorf("%s: issue %s, check %s: result %s is listed, and was not before the retention", what, issue, check, id)
+			}
+		}
+		if samePassStands && now.passStands != was.passStands {
+			t.Errorf("%s: issue %s, check %s: pass_stands %q, and %q before the retention", what, issue, check, now.passStands, was.passStands)
+		}
+	}
+}
+
+// Every read of a kept result answers as before the retention, on the database and on a restore
+// of it: the results route lists exactly the survivors, each standing where it stood, with each
+// check's pass_stands as before, among them an old merged head's result superseded by a newer
+// merged head's; the read at a past cut lists exactly the survivors among what it listed; each
+// check that had a result still has one (docs.CICheckRuleIn, ciCheckRecorded); a deploy finds
+// the open issue holding a production result (delivery.RecordDeploy, liveCheckIssues); a kept
+// result's retraction reads with its reason, a new retraction of a kept result is taken, and a
+// retraction of a deleted result answers 404. The test's switch deleteMergedHeads makes the rule
+// delete merged heads' results too, and the test then fails, naming the issue and the check of
+// #69's result.
+func TestEveryKeptResultAnswersTheSameAfterTheRetentionAndARestore(t *testing.T) {
+	t.Parallel()
+	const deleteMergedHeads = false
+	rig := newRetentionRig(t, "RETK")
+	rig.served.retentionDeletesMergedHeads = deleteMergedHeads
+	c := func(n int) string { return retentionCommit(400 + n) }
+	ctx := context.Background()
+	names := map[string]string{}
+
+	merged := rig.issue("Two merged pull requests", "")
+	writeHead(t, rig.database, retentionRepo, 69, c(69), "merged", merged)
+	writeHead(t, rig.database, retentionRepo, 70, c(70), "merged", merged)
+	stray := rig.record(merged, "k1", "implementer", c(1))
+	names[stray] = "the result at a commit no pull request heads"
+	at69 := rig.record(merged, "k1", "implementer", c(69))
+	names[at69] = "the result at #69, the older merged head"
+	at70 := rig.record(merged, "k1", "implementer", c(70))
+	names[at70] = "the result at #70, the newer merged head"
+	after := rig.record(merged, "k2", "implementer", c(70))
+	names[after] = "the after_merge result"
+	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/results/"+at69+"/retract",
+		map[string]any{"reason": "The run read an older build."}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("retract the result at #69: status=%d body=%s", response.Code, response.Body.String())
+	}
+	live := rig.issue("An open issue whose production check has a result", "")
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+live, "verification.md", productionCheck)
+	liveResult := rig.record(live, "live", "implementer", c(2))
+	names[liveResult] = "the open issue's production result"
+	rig.close(merged, "8 days")
+
+	beforeMerged, beforeLive := readResults(t, rig.handler, merged), readResults(t, rig.handler, live)
+	cut := settledResultsCut(t, rig.database, rig.served)
+	cutRead := func(handler http.Handler) resultAnswers {
+		checks, _ := readChecksAtTheCut(t, handler, "/api/v1/issues/"+merged+"/results", cut)
+		answers := resultAnswers{}
+		for block, check := range checks {
+			entry := answers[block]
+			entry.results = map[string]string{}
+			for _, result := range check.results {
+				id, _ := result["id"].(string)
+				entry.results[id] = ""
+			}
+			answers[block] = entry
+		}
+		return answers
+	}
+	beforeCut := cutRead(rig.handler)
+	rig.runToItsEnd(5)
+
+	survivors := []string{at69, at70, after, liveResult}
+	for _, read := range []struct {
+		what    string
+		handler http.Handler
+	}{{"the database after the retention", rig.handler}, {"a restore of it", rig.restored()}} {
+		requireSurvivors(t, read.what, merged, answersOf(beforeMerged), answersOf(readResults(t, read.handler, merged)), survivors, names, true)
+		requireSurvivors(t, read.what, live, answersOf(beforeLive), answersOf(readResults(t, read.handler, live)), survivors, names, true)
+		requireSurvivors(t, read.what+", read at a past cut", merged, beforeCut, cutRead(read.handler), survivors, names, false)
+	}
+	if retraction := resultRead(t, readResults(t, rig.handler, merged), "k1", at69).Retracted; retraction == nil || retraction.Reason != "The run read an older build." {
+		t.Fatalf("the kept result at #69 reads its retraction as %+v; want it with its reason", retraction)
+	}
+
+	restoredStore := storetest.Restore(t, rig.database)
+	for _, check := range []struct{ artifact, block string }{
+		{beforeMerged.VerificationArtifactID, "k1"}, {beforeMerged.VerificationArtifactID, "k2"}, {beforeLive.VerificationArtifactID, "live"},
+	} {
+		for _, database := range []*store.Store{rig.database, restoredStore} {
+			rule, err := docs.CICheckRuleIn(ctx, database.Pool, check.artifact, check.block,
+				docs.CheckAttributes{When: docs.CheckWhenBeforeMerge, NegativeControl: "Break it."})
+			if err != nil || rule == "" {
+				t.Errorf("check %s of %s reads as holding no result (%q, %v); want the result it had", check.block, check.artifact, rule, err)
+			}
+		}
+	}
+	for _, database := range []*store.Store{rig.database, restoredStore} {
+		if _, _, err := delivery.RecordDeploy(ctx, database.Pool, events.NewBroker(), model.Deploy{
+			Repo: retentionRepo, Program: "worker", Commit: c(3), DeployedAt: time.Now(), RecordedBy: model.Actor{Kind: "user", ID: "alice"},
+		}); err != nil {
+			t.Fatalf("record a deploy: %v", err)
+		}
+		var deployed int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and type = 'deploy.recorded'`, live).Scan(&deployed); err != nil || deployed != 1 {
+			t.Errorf("the open issue holding a production result took %d deploy events (%v); want one: the deploy finds its live check", deployed, err)
+		}
+	}
+
+	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/results/"+at70+"/retract",
+		map[string]any{"reason": "A second look."}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("retract a kept result: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/results/"+stray+"/retract",
+		map[string]any{"reason": "Too late."}, "alice"); response.Code != http.StatusNotFound {
+		t.Fatalf("retract a deleted result: status=%d body=%s; want 404", response.Code, response.Body.String())
+	}
+}
+
+// heldAt is the held_at of each held pair of issue, by commit.
+func (r *retentionRig) heldAt(issue string) map[string]time.Time {
+	r.t.Helper()
+	rows, err := r.database.Pool.Query(context.Background(),
+		`select commit_sha, held_at from check_results_retention_held where issue_key = $1`, issue)
+	if err != nil {
+		r.t.Fatalf("read the held pairs of %s: %v", issue, err)
+	}
+	defer rows.Close()
+	held := map[string]time.Time{}
+	for rows.Next() {
+		var commit string
+		var at time.Time
+		if err := rows.Scan(&commit, &at); err != nil {
+			r.t.Fatalf("read a held pair: %v", err)
+		}
+		held[commit] = at
+	}
+	return held
+}
+
+// cursor is the retention's cursor issue, "" at the start of the order.
+func (r *retentionRig) cursor() string {
+	r.t.Helper()
+	var key *string
+	if err := r.database.Pool.QueryRow(context.Background(), `select cursor_issue_key from check_results_retention`).Scan(&key); err != nil {
+		r.t.Fatalf("read the cursor: %v", err)
+	}
+	if key == nil {
+		return ""
+	}
+	return *key
+}
+
+// countStored is how many of ids are stored.
+func (r *retentionRig) countStored(ids ...string) int {
+	r.t.Helper()
+	stored := r.stored()
+	count := 0
+	for _, id := range ids {
+		if slices.Contains(stored, id) {
+			count++
+		}
+	}
+	return count
+}
+
+// The pass deletes one batch at a time and resumes from its cursor: an issue with more deletable
+// results than one batch keeps the cursor before it until they are all gone; two issues closed at
+// one moment are both judged; a pass that deletes nothing moves the cursor; a pass whose
+// transaction fails deletes and moves nothing; a pass after a restart starts at the cursor; an
+// issue that ages in later is judged. A result at an open pull request's head holds its issue
+// while the cursor moves on, and is deleted once the pull request closes unmerged, or kept for
+// good once it merges, the issue leaving the held table either way, once its last deletable
+// result is gone. With more held issues than one pass's held budget, a fresh issue's result is
+// still deleted, and every held issue is judged in turn.
+func TestTheResultRetentionPassDeletesOneBatchAndResumesFromItsCursor(t *testing.T) {
+	t.Parallel()
+	c := func(n int) string { return retentionCommit(500 + n) }
+	ctx := context.Background()
+	t.Run("batches and the cursor", func(t *testing.T) {
+		t.Parallel()
+		rig := newRetentionRig(t, "RETQ")
+		rig.served.retentionBatch, rig.served.retentionFreshIssues = 2, 1
+		big := rig.issue("More deletable results than a batch", "")
+		var bigOld []string
+		for i := range 5 {
+			bigOld = append(bigOld, rig.record(big, "k1", "implementer", c(i)))
+		}
+		rig.record(big, "k1", "implementer", c(5))
+		twinA := rig.issue("Closed at one moment, the first", "")
+		twinAOld, _ := rig.supersede(twinA, c(10), c(11))
+		twinB := rig.issue("Closed at one moment, the second", "")
+		twinBOld, _ := rig.supersede(twinB, c(12), c(13))
+		nothing := rig.issue("Nothing to delete", "")
+		rig.record(nothing, "k1", "implementer", c(14))
+		failed := rig.issue("A pass whose transaction fails", "")
+		failedOld, _ := rig.supersede(failed, c(15), c(16))
+		agesIn := rig.issue("An issue that ages in later", "")
+		agesInOld, _ := rig.supersede(agesIn, c(17), c(18))
+		for i, issue := range []string{big, twinA, twinB, nothing, failed} {
+			closed := []string{"10 days", "9 days", "9 days", "8 days 12 hours", "8 days"}[i]
+			rig.close(issue, closed)
+		}
+		if _, err := rig.database.Pool.Exec(ctx, `update issues set closed_at = (select closed_at from issues where key = $1) where key = $2`, twinA, twinB); err != nil {
+			t.Fatalf("close the twins at one moment: %v", err)
+		}
+		rig.close(agesIn, "6 days")
+
+		for pass, want := range []int{3, 1, 0} {
+			rig.mustPass()
+			if stored := rig.countStored(bigOld...); stored != want {
+				t.Fatalf("after pass %d, %d of the issue's 5 deletable results are stored; want %d, two a pass", pass+1, stored, want)
+			}
+			if pass < 2 && rig.cursor() == big {
+				t.Fatalf("after pass %d the cursor moved past %s, whose deletable results the batch left", pass+1, big)
+			}
+		}
+		// One fresh issue a pass: the cursor stands at the first twin after its pass, and the
+		// second, closed at the same moment, comes after it by its key.
+		rig.mustPass()
+		if rig.cursor() != twinA || rig.isStored(twinAOld) {
+			t.Fatalf("after the first twin's pass the cursor is %q and its result stored %t; want the cursor at %s and the result deleted",
+				rig.cursor(), rig.isStored(twinAOld), twinA)
+		}
+		rig.mustPass()
+		if rig.cursor() != twinB || rig.isStored(twinBOld) {
+			t.Fatalf("after the second twin's pass the cursor is %q and its result stored %t; want both issues closed at one moment judged",
+				rig.cursor(), rig.isStored(twinBOld))
+		}
+		rig.mustPass()
+		if cursor := rig.cursor(); cursor != nothing {
+			t.Fatalf("the cursor is %q after a pass over an issue with nothing to delete; want it moved to %s", cursor, nothing)
+		}
+		rig.served.retentionBeforeCommit = func(context.Context, pgx.Tx) error { return fmt.Errorf("the cursor write failed") }
+		if err := rig.pass(nil); err == nil {
+			t.Fatal("a pass whose transaction fails answered no error")
+		}
+		rig.served.retentionBeforeCommit = nil
+		if !rig.isStored(failedOld) || rig.cursor() != nothing {
+			t.Fatalf("a pass whose transaction failed left the result stored %t and the cursor at %q; want it stored and the cursor at %s",
+				rig.isStored(failedOld), rig.cursor(), nothing)
+		}
+		_, restarted := rig.serverOn(rig.database)
+		if err := restarted.retainCheckResults(ctx, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+			t.Fatalf("a pass after a restart: %v", err)
+		}
+		if rig.isStored(failedOld) || rig.cursor() != failed {
+			t.Fatalf("a pass after a restart left the result stored %t and the cursor at %q; want it deleted and the cursor at %s",
+				rig.isStored(failedOld), rig.cursor(), failed)
+		}
+		if !rig.isStored(agesInOld) {
+			t.Fatal("the result of an issue closed six days ago is gone; want it kept until its week is out")
+		}
+		rig.close(agesIn, "7 days 1 minute")
+		rig.mustPass()
+		if rig.isStored(agesInOld) {
+			t.Fatal("the result of an issue that aged in is stored after its pass; want it deleted")
+		}
+	})
+
+	t.Run("held issues", func(t *testing.T) {
+		t.Parallel()
+		rig := newRetentionRig(t, "RETO")
+		rig.served.retentionBatch = 2
+		closes := rig.issue("An open pull request that closes unmerged", "")
+		closesOld, _ := rig.supersede(closes, c(20), c(21))
+		merges := rig.issue("An open pull request that merges", "")
+		mergesOld, _ := rig.supersede(merges, c(22), c(23))
+		many := rig.issue("An open pull request over three re-runs", "")
+		manyOld := []string{rig.record(many, "k1", "implementer", c(24)), rig.record(many, "k1", "implementer", c(24)), rig.record(many, "k1", "implementer", c(24))}
+		rig.record(many, "k1", "implementer", c(25))
+		writeHead(t, rig.database, retentionRepo, 520, c(20), "open", closes)
+		writeHead(t, rig.database, retentionRepo, 522, c(22), "open", merges)
+		writeHead(t, rig.database, retentionRepo, 524, c(24), "open", many)
+		for _, issue := range []string{closes, merges, many} {
+			rig.close(issue, "8 days")
+		}
+		rig.mustPass()
+		for issue, commit := range map[string]string{closes: c(20), merges: c(22), many: c(24)} {
+			if reason := rig.heldReason(issue, retentionRepo, commit); reason != heldOpenPullRequest {
+				t.Fatalf("%s's pair at its open pull request's head is held for %q; want %s", issue, reason, heldOpenPullRequest)
+			}
+		}
+		if rig.cursor() != many {
+			t.Fatalf("the cursor is %q; want it past every held issue, at %s", rig.cursor(), many)
+		}
+		writeHead(t, rig.database, retentionRepo, 520, c(20), "closed", closes)
+		writeHead(t, rig.database, retentionRepo, 522, c(22), "merged", merges)
+		writeHead(t, rig.database, retentionRepo, 524, c(24), "closed", many)
+		rig.mustPass()
+		if rig.isStored(closesOld) || rig.heldReason(closes, retentionRepo, c(20)) != "" {
+			t.Fatalf("after its pull request closed unmerged, the result is stored %t and held for %q; want it deleted and not held",
+				rig.isStored(closesOld), rig.heldReason(closes, retentionRepo, c(20)))
+		}
+		if !rig.isStored(mergesOld) || rig.heldReason(merges, retentionRepo, c(22)) != "" {
+			t.Fatalf("after its pull request merged, the result is stored %t and held for %q; want it kept and not held",
+				rig.isStored(mergesOld), rig.heldReason(merges, retentionRepo, c(22)))
+		}
+		if stored := rig.countStored(manyOld...); stored == 0 || rig.heldReason(many, retentionRepo, c(24)) == "" {
+			t.Fatalf("after the pull request over three re-runs closed, a batch of 2 left %d of them and the pair held for %q; want one left and the pair held",
+				stored, rig.heldReason(many, retentionRepo, c(24)))
+		}
+		for range 2 {
+			rig.mustPass()
+		}
+		if stored := rig.countStored(manyOld...); stored != 0 || rig.heldReason(many, retentionRepo, c(24)) != "" {
+			t.Fatalf("after later passes, %d of the re-runs are stored and the pair held for %q; want none and not held",
+				stored, rig.heldReason(many, retentionRepo, c(24)))
+		}
+	})
+
+	t.Run("held issues past the held budget", func(t *testing.T) {
+		t.Parallel()
+		rig := newRetentionRig(t, "RETS")
+		rig.served.retentionHeldIssues = 2
+		var held []string
+		for i := range 3 {
+			issue := rig.issue(fmt.Sprintf("Held behind an open pull request %d", i), "")
+			rig.supersede(issue, c(30+2*i), c(31+2*i))
+			writeHead(t, rig.database, retentionRepo, 530+i, c(30+2*i), "open", issue)
+			rig.close(issue, "9 days")
+			held = append(held, issue)
+		}
+		rig.mustPass()
+		fresh := rig.issue("A fresh issue past the cursor", "")
+		freshOld, _ := rig.supersede(fresh, c(40), c(41))
+		rig.close(fresh, "8 days")
+		rig.mustPass()
+		if rig.isStored(freshOld) {
+			t.Fatal("with more held issues than the held budget, a fresh issue's deletable result is stored after its pass; want it deleted")
+		}
+		first := map[string]time.Time{}
+		for _, issue := range held {
+			first[issue] = rig.heldAt(issue)[retentionCommit(500+30+2*slices.Index(held, issue))]
+		}
+		for range 3 {
+			rig.mustPass()
+		}
+		for _, issue := range held {
+			if moved := rig.heldAt(issue)[retentionCommit(500+30+2*slices.Index(held, issue))]; !moved.After(first[issue]) {
+				t.Errorf("%s's held_at stayed at %v over three passes of a budget of 2; want every held issue judged in turn", issue, moved)
+			}
+		}
+	})
+}
+
+// retentionStatistics states relation's statistics as production's: rows of it, over the pages
+// the test's few rows take on disk, since the planner reads a relation's rows as its reltuples
+// over its relpages times the pages it holds (table_block_relation_estimate_size), as
+// textversions' rereadLogStatistics states the log's.
+func retentionStatistics(relation string, rows int) string {
+	return fmt.Sprintf(`select pg_restore_relation_stats('schemaname', 'public', 'relname', '%[1]s',
+	       'relpages', greatest(pg_relation_size('public.%[1]s') / current_setting('block_size')::bigint, 1)::integer,
+	       'reltuples', %[2]d::real, 'relallvisible', 0::integer)`, relation, rows)
+}
+
+// The pass's statements read check_results through check_results_check, events through their
+// (issue_key, seq) key, and the done issues through issues_done_closed, and scan neither table
+// whole, on statistics of production's size (a statement of no parameters is prepared with one
+// it does not read, as a generic plan needs one) (the 2026-12-01 read of INFRA-7170: 335,317 results,
+// 1,752,802 events; the 13,000 issues and 45,000 documents are this test's own figures, of the
+// same order as production's).
+func TestTheResultRetentionReadsByItsIndexes(t *testing.T) {
+	t.Parallel()
+	rig := newRetentionRig(t, "RETI")
+	issue := rig.issue("An issue", "")
+	rig.supersede(issue, retentionCommit(601), retentionCommit(602))
+	rig.close(issue, "8 days")
+	ctx := context.Background()
+	for _, statement := range []string{
+		retentionStatistics("check_results", 335317), retentionStatistics("events", 1752802),
+		retentionStatistics("issues", 13000), retentionStatistics("artifacts", 45000),
+	} {
+		if _, err := rig.database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("state production's statistics: %v", err)
+		}
+	}
+	connection, err := rig.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the plans: %v", err)
+	}
+	defer connection.Release()
+	for _, statement := range []struct {
+		name, sql           string
+		parameters, literal []string
+		indexes             []string
+	}{
+		{"candidates", retentionCandidates, []string{"text[]"}, []string{"array['RETI-2']"},
+			[]string{"check_results_check", "events_issue_key_seq_key"}},
+		{"fresh_issues", retentionFreshIssuesSQL, []string{"timestamptz", "text", "integer"}, []string{"now() - interval '30 days'", "'RETI-1'", "50"},
+			[]string{"issues_done_closed"}},
+		{"results_held", retentionResultsHeld, []string{"integer"}, []string{"0"}, []string{"check_results_check"}},
+		{"run_ends", retentionRunEndsSQL, []string{"integer"}, []string{"0"}, []string{"issues_done_closed"}},
+	} {
+		plan := explaintest.GenericPlan(t, ctx, connection, "retention_"+statement.name, statement.sql, statement.parameters, statement.literal)
+		for _, relation := range []string{"check_results", "events"} {
+			if explaintest.SeqScansRelation(t, plan, relation) {
+				t.Errorf("the retention's %s statement scans %s whole:\n%s", statement.name, relation, explaintest.Outline(t, plan))
+			}
+		}
+		used := map[string]bool{}
+		for _, scan := range explaintest.Scans(t, plan) {
+			used[scan.Index] = true
+		}
+		for _, scan := range explaintest.IndexScans(t, plan) {
+			used[scan.Index] = true
+		}
+		for _, index := range statement.indexes {
+			if !used[index] {
+				t.Errorf("the retention's %s statement reads no %s:\n%s", statement.name, index, explaintest.Outline(t, plan))
+			}
+		}
+	}
+}
+
+// A retention pass made to fail leaves the maintenance pass's other sweeps standing: the
+// Idempotency-Key sweep, the DPoP proof sweep and the answer-run sweep run before it, and the owed
+// deliveries' resume too, in the same pass.
+func TestTheMaintenancePassRunsItsOtherSweepsWhenTheRetentionFails(t *testing.T) {
+	t.Parallel()
+	rig := newRetentionRig(t, "RETW")
+	issue := rig.issue("A deletable result", "")
+	old, _ := rig.supersede(issue, retentionCommit(701), retentionCommit(702))
+	rig.close(issue, "8 days")
+	ctx := context.Background()
+	var goingRun string
+	for _, seed := range []struct {
+		what, sql string
+		into      *string
+	}{
+		{"an expired key", `insert into request_keys (login, idempotency_key, request_digest, method, path, created_at)
+			values ('alice', 'expired', 'digest', 'POST', '/api/v1/issues', now() - interval '25 hours')`, nil},
+		{"a spent proof", `insert into dpop_proofs (jti, htu, expires_at) values ('spent', 'https://example.com', now() - interval '1 minute')`, nil},
+		{"an abandoned run", `insert into going_requests (author, project, words, created_at, ends_at)
+			values ('{"kind":"user","id":"alice"}'::jsonb, '', 'nobody answers', now() - interval '2 minutes', now() - interval '90 seconds')
+			returning id::text`, &goingRun},
+	} {
+		var err error
+		if seed.into != nil {
+			err = rig.database.Pool.QueryRow(ctx, seed.sql).Scan(seed.into)
+		} else {
+			_, err = rig.database.Pool.Exec(ctx, seed.sql)
+		}
+		if err != nil {
+			t.Fatalf("seed %s: %v", seed.what, err)
+		}
+	}
+	rig.served.retentionBeforeCommit = func(context.Context, pgx.Tx) error { return fmt.Errorf("the statement timed out") }
+	var resumed bool
+	maintenancePass(ctx, rig.database.Pool, func(context.Context) error { resumed = true; return nil }, rig.served.retainCheckResults)
+	var keys, proofs, frames int
+	for _, read := range []struct {
+		sql  string
+		into *int
+	}{
+		{`select count(*) from request_keys where idempotency_key = 'expired'`, &keys},
+		{`select count(*) from dpop_proofs where jti = 'spent'`, &proofs},
+		{`select count(*) from going_events where request_id = '` + goingRun + `'`, &frames},
+	} {
+		if err := rig.database.Pool.QueryRow(ctx, read.sql).Scan(read.into); err != nil {
+			t.Fatalf("read what the pass left: %v", err)
+		}
+	}
+	if keys != 0 || proofs != 0 || frames == 0 || !resumed {
+		t.Fatalf("a pass whose retention failed left %d expired keys, %d spent proofs and %d frames of the abandoned run, and resumed deliveries %t; want every other sweep run",
+			keys, proofs, frames, resumed)
+	}
+	if !rig.isStored(old) {
+		t.Fatal("the failed retention deleted its result; want its transaction to have written nothing")
+	}
+}
+
+// The pass logs each pass that deletes, holds or reads GitHub, and the end of the first run once:
+// the first pass at which the cursor has no done issue left a week old and every pair a candidate
+// needs has been read in the run, whatever GitHub answered, across restarts of the pass. Ten of an
+// issue's eleven commits answering 422 leave the run open until the eleventh is read, and the ten
+// stay stored and held; one commit in two repositories, one answering 422 and the other a merged
+// pull request at it, is two pairs, and the result the merged head keeps answers after the end;
+// two linked repositories the App cannot read are two held pairs, each under its own name, and the
+// read of one leaves the other unread; an issue of no repository is read by resolving it again,
+// so it ends no run open, and its result stays stored and held. The end's line carries the run's
+// start, its totals and the results the pairs held for GitHub keep, and no idle pass, re-read or
+// issue that ages in later logs it again. A pass whose transaction fails logs no end and sets
+// nothing.
+func TestTheResultRetentionLogsTheEndOfItsFirstRunOnce(t *testing.T) {
+	t.Parallel()
+	rig := newRetentionRig(t, "RETE")
+	rig.served.retentionPairs, rig.served.retentionRepositories = retentionPairs, retentionRepositories
+	g, c := rig.github, func(n int) string { return retentionCommit(800 + n) }
+	ctx := context.Background()
+
+	eleven := rig.issue("Eleven commits, ten of them answering 422", "")
+	var elevenOld []string
+	for i := 1; i <= 11; i++ {
+		elevenOld = append(elevenOld, rig.record(eleven, "k1", "implementer", c(i)))
+	}
+	rig.record(eleven, "k1", "implementer", c(12))
+	two := rig.issue("One commit in two repositories", "")
+	ownOld, linkedOld := rig.record(two, "k1", "implementer", c(20)), rig.record(two, "k1", "implementer", c(20))
+	rig.record(two, "k1", "implementer", c(21))
+	hidden := rig.issue("One commit in two linked repositories the App cannot read", "")
+	hiddenOne, hiddenTwo := rig.record(hidden, "k1", "implementer", c(30)), rig.record(hidden, "k1", "implementer", c(30))
+	rig.record(hidden, "k1", "implementer", c(31))
+	for id, repo := range map[string]string{linkedOld: "acme/gadgets", hiddenOne: "acme/hidden-one", hiddenTwo: "acme/hidden-two"} {
+		if _, err := rig.database.Pool.Exec(ctx, `update check_results set commit_repo = $2 where id = $1`, id, repo); err != nil {
+			t.Fatalf("link a result's commit to %s: %v", repo, err)
+		}
+	}
+	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "RETN", "name": "No repository"}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create a project of no repository: status=%d body=%s", response.Code, response.Body.String())
+	}
+	saved := rig.project
+	rig.project = "RETN"
+	nowhere := rig.issue("An issue of no repository", "")
+	rig.project = saved
+	nowhereOld, _ := rig.supersede(nowhere, c(40), c(41))
+	for _, issue := range []string{eleven, two, hidden, nowhere} {
+		rig.close(issue, "8 days")
+	}
+	for i := 1; i <= 10; i++ {
+		g.answers(c(i), func(string, int) githubcaptures.Answer { return githubcaptures.Capture(t, "unknown-422.http") })
+	}
+	g.answers(c(20), func(repo string, _ int) githubcaptures.Answer {
+		if repo == "acme/gadgets" {
+			return githubcaptures.Capture(t, "none.http").WithBody(t, []any{g.pullRequest("acme/gadgets", 820, c(20), "merged", two+" the work", c(90))})
+		}
+		return githubcaptures.Capture(t, "unknown-422.http")
+	})
+
+	var logs logtest.Buffer
+	ended := func() []string { return logLinesHolding(&logs, retentionFirstRunEndedLine) }
+	if err := rig.pass(&logs); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	if lines := logLinesHolding(&logs, `msg="`+retentionPassLine+`"`); len(lines) != 1 || !strings.Contains(lines[0], "pairs_read=11") {
+		t.Fatalf("the first pass logged %q; want one pass line naming its reads, ten of GitHub and the issue of no repository's", lines)
+	}
+	if len(ended()) != 0 {
+		t.Fatalf("the run ended with the eleventh commit unread: %q", ended())
+	}
+	_, restarted := rig.serverOn(rig.database)
+	pass := func(served *server) error {
+		return served.retainCheckResults(ctx, slog.New(slog.NewTextHandler(&logs, nil)))
+	}
+	if err := pass(restarted); err != nil {
+		t.Fatalf("a pass after a restart: %v", err)
+	}
+	if len(ended()) != 0 {
+		t.Fatalf("the run ended with a linked repository's pair unread: %q", ended())
+	}
+	readAt := map[string]bool{}
+	rows, err := rig.database.Pool.Query(ctx, `select repository, read_at is not null from check_results_retention_held where issue_key = $1`, hidden)
+	if err != nil {
+		t.Fatalf("read the held pairs of %s: %v", hidden, err)
+	}
+	for rows.Next() {
+		var repo string
+		var read bool
+		if err := rows.Scan(&repo, &read); err != nil {
+			t.Fatalf("read a held pair: %v", err)
+		}
+		readAt[repo] = read
+	}
+	rows.Close()
+	if len(readAt) != 2 || readAt["acme/hidden-one"] == readAt["acme/hidden-two"] {
+		t.Fatalf("the two unreadable linked repositories' pairs read as %v; want two held pairs, one read and one not", readAt)
+	}
+
+	rig.served.retentionBeforeCommit = func(context.Context, pgx.Tx) error { return fmt.Errorf("the commit failed") }
+	if err := rig.pass(&logs); err == nil {
+		t.Fatal("a pass whose transaction fails answered no error")
+	}
+	rig.served.retentionBeforeCommit = nil
+	var firstEnded *time.Time
+	if err := rig.database.Pool.QueryRow(ctx, `select first_run_ended_at from check_results_retention`).Scan(&firstEnded); err != nil || firstEnded != nil || len(ended()) != 0 {
+		t.Fatalf("a failed pass left first_run_ended_at %v (%v) and logged %q; want nothing set and nothing logged", firstEnded, err, ended())
+	}
+	if err := rig.pass(&logs); err != nil {
+		t.Fatalf("the pass that ends the run: %v", err)
+	}
+	if lines := ended(); len(lines) != 1 || !strings.Contains(lines[0], "results_held=13") || !strings.Contains(lines[0], "started_at=") {
+		t.Fatalf("the end of the first run logged %q; want one line with its start and 13 results held for GitHub: ten 422 commits, two unreadable repositories and the issue of no repository", lines)
+	}
+	if err := rig.database.Pool.QueryRow(ctx, `select first_run_ended_at from check_results_retention`).Scan(&firstEnded); err != nil || firstEnded == nil {
+		t.Fatalf("the run ended and first_run_ended_at reads %v (%v); want it set", firstEnded, err)
+	}
+	if rig.countStored(elevenOld[:10]...) != 10 || rig.isStored(elevenOld[10]) {
+		t.Fatalf("after the end, %d of the ten 422 commits' results are stored and the eleventh's %t; want the ten kept and the eleventh deleted",
+			rig.countStored(elevenOld[:10]...), rig.isStored(elevenOld[10]))
+	}
+	if !rig.isStored(ownOld) || !rig.isStored(linkedOld) {
+		t.Fatal("a result at the commit the merged pull request heads is gone; want both of its repositories' results kept")
+	}
+	resultRead(t, readResults(t, rig.handler, two), "k1", linkedOld)
+	if !rig.isStored(nowhereOld) || rig.heldReason(nowhere, "", c(40)) != heldGitHubUnanswered {
+		t.Fatalf("the issue of no repository's result: stored %t, held for %q; want it kept and held", rig.isStored(nowhereOld), rig.heldReason(nowhere, "", c(40)))
+	}
+
+	agesIn := rig.issue("An issue that ages in after the end", "")
+	agesInOld, _ := rig.supersede(agesIn, c(50), c(51))
+	rig.close(agesIn, "6 days")
+	for range 2 {
+		if err := rig.pass(&logs); err != nil {
+			t.Fatalf("a pass after the end: %v", err)
+		}
+	}
+	rig.close(agesIn, "7 days 1 minute")
+	if err := rig.pass(&logs); err != nil {
+		t.Fatalf("the pass of the issue that aged in: %v", err)
+	}
+	if rig.isStored(agesInOld) {
+		t.Fatal("the issue that aged in after the end kept its deletable result; want it deleted")
+	}
+	if lines := ended(); len(lines) != 1 {
+		t.Fatalf("the end of the first run was logged %d times: %q; want once", len(lines), lines)
+	}
+}
+
+// logLinesHolding is the lines of logs holding substring.
+func logLinesHolding(logs *logtest.Buffer, substring string) []string {
+	var lines []string
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, substring) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// A result made deletable after its issue was judged is the next run's: a done issue's only
+// before_merge result of a check and role is kept as the newest, the run passes the issue, and a
+// newer result of that check and role is then inserted on the closed issue as an earlier build's
+// writer inserts it, with its result.recorded event and no other row. The run ends without it; a
+// pass 23 hours after the run's start starts no run and deletes nothing; the first pass 24 hours
+// after it starts the next run from the start of the order and deletes the older result, logging
+// no second end of a first run; and the newer result answers, on the database and on a restore.
+func TestTheResultRetentionNextRunDeletesAResultMadeEligibleLate(t *testing.T) {
+	t.Parallel()
+	rig := newRetentionRig(t, "RETL")
+	ctx := context.Background()
+	issue := rig.issue("A result made deletable late", "")
+	older := rig.record(issue, "k1", "implementer", retentionCommit(901))
+	rig.close(issue, "8 days")
+	var logs logtest.Buffer
+	for range 3 {
+		if err := rig.pass(&logs); err != nil {
+			t.Fatalf("a pass: %v", err)
+		}
+	}
+	if !rig.isStored(older) || len(logLinesHolding(&logs, retentionFirstRunEndedLine)) != 1 {
+		t.Fatalf("the newest result is stored %t and the first run's end logged %d times; want it kept and the end logged once",
+			rig.isStored(older), len(logLinesHolding(&logs, retentionFirstRunEndedLine)))
+	}
+	var newer string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		with event as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select r.check_issue_key, (select max(seq) + 1 from events where issue_key = r.check_issue_key), 'result.recorded', r.actor,
+			       jsonb_build_object('result_id', gen_random_uuid(), 'check_block_id', r.check_block_id, 'when', 'after_merge',
+			                          'role', r.role, 'commit_sha', $2::text), false
+			  from check_results r where r.id = $1
+			returning seq)
+		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role,
+		                           commit_sha, verdict, actor, created_at, event_seq)
+		select r.issue_key, r.check_issue_key, r.check_artifact_id, r.check_block_id, r.check_version, r.check_sha256, r.role,
+		       $2, 'pass', r.actor, now(), (select seq from event)
+		  from check_results r where r.id = $1
+		returning id::text`, older, retentionCommit(902)).Scan(&newer); err != nil {
+		t.Fatalf("insert a newer result as an earlier build writes it: %v", err)
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `update check_results_retention set run_started_at = now() - interval '23 hours'`); err != nil {
+		t.Fatalf("age the run: %v", err)
+	}
+	if err := rig.pass(&logs); err != nil {
+		t.Fatalf("a pass 23 hours after the run's start: %v", err)
+	}
+	if !rig.isStored(older) {
+		t.Fatal("a pass 23 hours after the run's start deleted the result made deletable late; want it left to the next run")
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `update check_results_retention set run_started_at = now() - interval '24 hours 1 minute'`); err != nil {
+		t.Fatalf("age the run: %v", err)
+	}
+	if err := rig.pass(&logs); err != nil {
+		t.Fatalf("a pass 24 hours after the run's start: %v", err)
+	}
+	if rig.isStored(older) {
+		t.Fatal("the next run left the result made deletable late stored; want it deleted")
+	}
+	if lines := logLinesHolding(&logs, retentionFirstRunEndedLine); len(lines) != 1 {
+		t.Fatalf("the first run's end was logged %d times; want once, the next run logs no such line", len(lines))
+	}
+	for _, handler := range []http.Handler{rig.handler, rig.restored()} {
+		resultRead(t, readResults(t, handler, issue), "k1", newer)
+	}
+}
+
+// A retraction and the pass that deletes its result never meet as a failure: a retraction that
+// read the result before the pass took the owner lock answers 404, as for a result that does not
+// exist, and one that took the lock first is retracted, and the pass then deletes the result and
+// its retraction together.
+func TestARetractionRacingTheRetentionAnswersEitherRetractedOrNotFound(t *testing.T) {
+	t.Parallel()
+	rig := newRetentionRig(t, "RETX")
+	first := rig.issue("A retraction that read before the pass", "")
+	firstOld, _ := rig.supersede(first, retentionCommit(951), retentionCommit(952))
+	second := rig.issue("A retraction that took the lock first", "")
+	secondOld, _ := rig.supersede(second, retentionCommit(953), retentionCommit(954))
+	rig.close(first, "8 days")
+	rig.close(second, "8 days")
+
+	reached, release := make(chan struct{}), make(chan struct{})
+	rig.served.retractionBeforeLock = func() {
+		close(reached)
+		<-release
+	}
+	answered := make(chan int, 1)
+	go func() {
+		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/results/"+firstOld+"/retract",
+			map[string]any{"reason": "Read before the pass."}, "alice")
+		answered <- response.Code
+	}()
+	testwait.Receive(t, "the retraction to read the result before its lock", reached)
+	rig.served.retractionBeforeLock = nil
+	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/results/"+secondOld+"/retract",
+		map[string]any{"reason": "Took the lock first."}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("the retraction that took the lock first: status=%d body=%s", response.Code, response.Body.String())
+	}
+	rig.mustPass()
+	close(release)
+	if code := testwait.Receive(t, "the retraction held before its lock to answer", answered); code != http.StatusNotFound {
+		t.Fatalf("a retraction that read its result before the pass deleted it answered %d; want 404", code)
+	}
+	var retractions int
+	if err := rig.database.Pool.QueryRow(context.Background(),
+		`select count(*) from check_result_retractions where result_id in ($1, $2)`, firstOld, secondOld).Scan(&retractions); err != nil || retractions != 0 {
+		t.Fatalf("%d retractions of the deleted results are left (%v); want none", retractions, err)
+	}
+	if rig.isStored(firstOld) || rig.isStored(secondOld) {
+		t.Fatal("a deletable result raced by a retraction is stored after the pass; want it deleted")
 	}
 }

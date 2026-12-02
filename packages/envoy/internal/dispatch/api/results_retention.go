@@ -57,7 +57,11 @@ import (
 // starves the other. A candidate kept for a reason that can change, an open pull request's head
 // (open_pull_request) or a pair no read has answered whole yet (github_unanswered), holds its pair
 // so a later pass judges it again; every pair a pass leaves unread, the ones past its bounds
-// among them, is held, so no pair is lost between passes or across a restart. A held pair goes
+// among them, is held, so no pair is lost between passes or across a restart. A pair whose
+// answer keeps its results for good is not held: a commit the default branch carries, and one
+// GitHub answered whole over more than one page, which proves no absence (GitHub numbers the
+// pages, so a pull request that closes between two page reads moves each one after it up a page)
+// and does not shrink back to one page; each later run reads it again within its bounds. A held pair goes
 // once its issue holds neither such a result nor one the rule deletes there. The cursor moves past
 // an issue once the pass has deleted all the rule deletes there, held or not.
 //
@@ -239,7 +243,7 @@ func (s *server) retainCheckResults(ctx context.Context, logger *slog.Logger) er
 	}
 
 	// Part one, holding no transaction: the candidates, their pairs, and GitHub's answers.
-	off, read := map[retentionPair]bool{}, map[retentionPair]bool{}
+	answers := retentionAnswers{read: map[retentionPair]bool{}, off: map[retentionPair]bool{}, settled: map[retentionPair]bool{}}
 	if len(judged) > 0 {
 		candidates, err := readRetentionCandidates(ctx, pool, judged)
 		if err != nil {
@@ -259,25 +263,25 @@ func (s *server) retainCheckResults(ctx context.Context, logger *slog.Logger) er
 		if err != nil {
 			return err
 		}
-		off, read = s.readRetentionPairs(ctx, pool, toRead)
+		answers = s.readRetentionPairs(ctx, pool, toRead)
 		for _, pair := range pairs {
 			// A pair whose repository resolves to no name was read by resolving it again, and so,
 			// on a server with no GitHub App, was every pair: nothing more can answer for it.
 			if pair.repo == "" || s.deps.GitHub == nil {
-				read[pair] = true
+				answers.read[pair] = true
 			}
 		}
 	}
 	var counts retentionCounts
-	counts.pairsRead = len(read)
-	for pair := range read {
-		if !off[pair] {
+	counts.pairsRead = len(answers.read)
+	for pair := range answers.read {
+		if !answers.off[pair] && !answers.settled[pair] {
 			counts.pairsIncomplete++
 		}
 	}
 
 	// Part two: one transaction.
-	end, err := s.judgeRetention(ctx, run, judged, fresh, off, read, bounds, &counts)
+	end, err := s.judgeRetention(ctx, run, judged, fresh, answers, bounds, &counts)
 	if err != nil {
 		return err
 	}
@@ -336,6 +340,30 @@ func heldRetentionIssues(ctx context.Context, pool *store.Pool, limit int) ([]st
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// retentionFreshIssuesSQL is the read of the done issues after the cursor ($1, $2, null at the
+// start of the order) that closed retentionPeriod ago, at most $3, through issues_done_closed.
+const retentionFreshIssuesSQL = `
+select key, closed_at from public.issues
+ where status = 'done' and closed_at <= now() - interval '` + retentionPeriod + `'
+   and (closed_at, key) > (coalesce($1::timestamptz, '-infinity'), coalesce($2::text, ''))
+ order by closed_at, key
+ limit $3`
+
+// retentionRunEndsSQL reads whether the run in progress ends at this pass, and whether it is the
+// first run: no done issue after the cursor closed retentionPeriod ago (issues_done_closed), and
+// every pair held for GitHub was read at or after the run's start.
+const retentionRunEndsSQL = `
+select c.run_ended_at is null
+   and not exists (
+         select 1 from public.issues i
+          where i.status = 'done' and i.closed_at <= now() - interval '` + retentionPeriod + `'
+            and (i.closed_at, i.key) > (coalesce(c.cursor_closed_at, '-infinity'), coalesce(c.cursor_issue_key, '')))
+   and not exists (
+         select 1 from public.check_results_retention_held h
+          where h.reason = '` + heldGitHubUnanswered + `' and (h.read_at is null or h.read_at < c.run_started_at)),
+       c.first_run_ended_at is null
+  from public.check_results_retention c`
+
 // freshRetentionIssues is the done issues after cursor that closed retentionPeriod ago, in
 // (closed_at, key) order, at most limit (issues_done_closed).
 func freshRetentionIssues(ctx context.Context, pool *store.Pool, cursor *retentionIssue, limit int) ([]retentionIssue, error) {
@@ -344,12 +372,7 @@ func freshRetentionIssues(ctx context.Context, pool *store.Pool, cursor *retenti
 	if cursor != nil {
 		closedAt, key = &cursor.closedAt, &cursor.key
 	}
-	rows, err := pool.Query(ctx, `
-		select key, closed_at from public.issues
-		 where status = 'done' and closed_at <= now() - interval '`+retentionPeriod+`'
-		   and ($1::timestamptz is null or (closed_at, key) > ($1::timestamptz, $2::text))
-		 order by closed_at, key
-		 limit $3`, closedAt, key, limit)
+	rows, err := pool.Query(ctx, retentionFreshIssuesSQL, closedAt, key, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read the done issues after the check result retention's cursor: %w", err)
 	}
@@ -398,10 +421,12 @@ func (s *server) retentionPairOf(ctx context.Context, q refs.Queryer, repos map[
 
 // retentionReadOrder is the pairs this pass reads GitHub for, in order, at most bounds.pairs of at
 // most bounds.repositories repositories: the pairs no stored head of an open or merged pull
-// request settles already, that no read of the last CommitPullReadStaleAfter holds off (the
-// shared commit_pull_reads row, and this process's own claims), a held pair never read first, then
-// the oldest held, then the pairs of the fresh issues in the walk's order. A pair whose repository
-// resolves to none is never asked of GitHub.
+// request settles already, and that no commit_pull_reads row whose moment has not passed holds
+// off. A held pair never read comes first, so a run's every pair is read; then the pairs held by
+// no row, in the walk's order; then the held pairs read before, the longest unread first. A pair
+// GitHub can never answer whole for (a commit it answers 422 for, a repository the App cannot
+// read) stays held, so it is read again in turn, and it never takes a fresh issue's read. A pair
+// whose repository resolves to none is never asked of GitHub.
 func (s *server) retentionReadOrder(
 	ctx context.Context, pool *store.Pool, judged []string, ordered []retentionPair, bounds retentionBounds,
 ) ([]retentionPair, error) {
@@ -425,8 +450,9 @@ func (s *server) retentionReadOrder(
 		   and not exists (select 1 from public.commit_pull_reads c
 		                    where lower(c.repo) = p.repo and c.sha = p.sha and c.not_before > now())
 		 group by p.repo, p.sha, p.place
-		 order by bool_or(h.issue_key is not null and h.read_at is null) desc,
-		          min(h.held_at) nulls last, p.place`, repos, commits, judged, s.retentionDeletesMergedHeads)
+		 order by case when bool_or(h.issue_key is not null and h.read_at is null) then 0
+		               when bool_and(h.issue_key is null) then 1 else 2 end,
+		          min(h.read_at) nulls first, min(h.held_at) nulls last, p.place`, repos, commits, judged, s.retentionDeletesMergedHeads)
 	if err != nil {
 		return nil, fmt.Errorf("order the pairs the check result retention reads: %w", err)
 	}
@@ -438,7 +464,6 @@ func (s *server) retentionReadOrder(
 	if err != nil {
 		return nil, fmt.Errorf("order the pairs the check result retention reads: %w", err)
 	}
-	now := s.resultsNow()
 	var chosen []retentionPair
 	var chosenRepos []string
 	for _, pair := range candidates {
@@ -450,9 +475,6 @@ func (s *server) retentionReadOrder(
 				continue
 			}
 		}
-		if s.commitPulls.Refuses(pair.repo, pair.commit, now) {
-			continue
-		}
 		if !slices.Contains(chosenRepos, pair.repo) {
 			chosenRepos = append(chosenRepos, pair.repo)
 		}
@@ -461,15 +483,24 @@ func (s *server) retentionReadOrder(
 	return chosen, nil
 }
 
+// retentionAnswers is what one pass's reads of GitHub answered: the pairs read, a repository the
+// App cannot read included (its bracket's first read is that pair's read); of them, the pairs
+// whose read answered whole on one page and whose commit was off the default branch (off), which
+// the rule deletes the results of; and the pairs whose answer keeps their results for good, which
+// no pair needs held for (settled): GitHub answered whole over more than one page, which proves
+// no absence and does not shrink back to one page, or the default branch carries the commit.
+type retentionAnswers struct {
+	read, off, settled map[retentionPair]bool
+}
+
 // readRetentionPairs reads GitHub for each pair, repository by repository: the default branch's
 // name and tip before the repository's first pull-request read and after its last
 // (delivery.DefaultBranchBracket), each pair's pull requests between them, stored as the results
 // read stores them (delivery.Attributor.ReadCommitPulls, StoreCommitPulls), and each pair's
-// compare read. It answers the pairs whose read answered whole on one page and whose commit was
-// off the default branch (off), and every pair it read (read), a repository the App cannot read
-// included: its bracket's first read is that pair's read.
-func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs []retentionPair) (off, read map[retentionPair]bool) {
-	off, read = map[retentionPair]bool{}, map[retentionPair]bool{}
+// compare read.
+func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs []retentionPair) retentionAnswers {
+	answers := retentionAnswers{read: map[retentionPair]bool{}, off: map[retentionPair]bool{}, settled: map[retentionPair]bool{}}
+	off, read := answers.off, answers.read
 	byRepo := map[string][]retentionPair{}
 	var repos []string
 	for _, pair := range pairs {
@@ -497,6 +528,10 @@ func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs
 					"repo", repo, "commit", pair.commit, "error", err)
 				continue
 			}
+			if pulls.Complete && pulls.Pages > 1 {
+				answers.settled[pair] = true
+				continue
+			}
 			complete[pair] = pulls.Complete && pulls.Pages == 1
 		}
 		if !opened {
@@ -515,9 +550,10 @@ func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs
 					"repo", repo, "commit", pair.commit, "error", err)
 			}
 			off[pair] = answer == delivery.OffDefaultBranch
+			answers.settled[pair] = answer == delivery.OnDefaultBranch
 		}
 	}
-	return off, read
+	return answers
 }
 
 // judgeRetention is the pass's transaction: under the owner locks of the judged issues and the
@@ -527,7 +563,7 @@ func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs
 // invariant holds. It fills counts in, and answers the first run's end where this pass ended it.
 func (s *server) judgeRetention(
 	ctx context.Context, run retentionRun, judged []string, fresh []retentionIssue,
-	off, read map[retentionPair]bool, bounds retentionBounds, counts *retentionCounts,
+	answers retentionAnswers, bounds retentionBounds, counts *retentionCounts,
 ) (*retentionRunEnd, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -538,7 +574,7 @@ func (s *server) judgeRetention(
 		return nil, fmt.Errorf("bound the check result retention's statements: %w", err)
 	}
 	if len(judged) > 0 {
-		if err := s.judgeRetentionIssues(ctx, tx, run, judged, fresh, off, read, bounds, counts); err != nil {
+		if err := s.judgeRetentionIssues(ctx, tx, run, judged, fresh, answers, bounds, counts); err != nil {
 			return nil, err
 		}
 	}
@@ -567,7 +603,7 @@ func (s *server) judgeRetention(
 // judgeRetentionIssues judges the issues in tx, as judgeRetention says.
 func (s *server) judgeRetentionIssues(
 	ctx context.Context, tx pgx.Tx, run retentionRun, judged []string, fresh []retentionIssue,
-	off, read map[retentionPair]bool, bounds retentionBounds, counts *retentionCounts,
+	answers retentionAnswers, bounds retentionBounds, counts *retentionCounts,
 ) error {
 	candidates, err := readRetentionCandidates(ctx, tx, judged)
 	if err != nil {
@@ -618,18 +654,20 @@ func (s *server) judgeRetentionIssues(
 			continue
 		case state == "open":
 			reason = heldOpenPullRequest
-		case off[pair] && len(deleted) < bounds.batch:
+		case answers.off[pair] && len(deleted) < bounds.batch:
 			deleted = append(deleted, candidate.id)
 			continue
-		case off[pair]:
+		case answers.off[pair]:
 			unfinished[candidate.checkIssue] = true
+		case answers.settled[pair]:
+			continue
 		}
 		key := retentionHeldKey{issue: candidate.checkIssue, pair: pair}
 		hold := holds[key]
 		if hold.reason != heldOpenPullRequest {
 			hold.reason = reason
 		}
-		hold.read = read[pair]
+		hold.read = answers.read[pair]
 		holds[key] = hold
 	}
 
@@ -691,17 +729,7 @@ type retentionHeldKey struct {
 // the run's start. It answers the first run's end where this is the first run, nil otherwise.
 func endRetentionRun(ctx context.Context, tx pgx.Tx) (*retentionRunEnd, error) {
 	var ends, first bool
-	if err := tx.QueryRow(ctx, `
-		select c.run_ended_at is null
-		   and not exists (
-		         select 1 from public.issues i
-		          where i.status = 'done' and i.closed_at <= now() - interval '`+retentionPeriod+`'
-		            and (c.cursor_closed_at is null or (i.closed_at, i.key) > (c.cursor_closed_at, c.cursor_issue_key)))
-		   and not exists (
-		         select 1 from public.check_results_retention_held h
-		          where h.reason = '`+heldGitHubUnanswered+`' and (h.read_at is null or h.read_at < c.run_started_at)),
-		       c.first_run_ended_at is null
-		  from public.check_results_retention c`).Scan(&ends, &first); err != nil {
+	if err := tx.QueryRow(ctx, retentionRunEndsSQL).Scan(&ends, &first); err != nil {
 		return nil, fmt.Errorf("read whether the check result retention's run ended: %w", err)
 	}
 	if !ends {
