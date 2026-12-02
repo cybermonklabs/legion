@@ -130,8 +130,8 @@ func TestV2DeclaredAuthority(t *testing.T) {
 		route := tour.requireMounted(t, http.MethodPut, "/credential-requests/{id}/state")
 		record := uuid.NewString()
 		// A decision needs approve and a dismissal the person scope alone, so the route's own
-		// scopes (its row's OAuthScopes) are person and the state's rule refuses the approval,
-		// naming that rule.
+		// scopes (the ones its row's caller rule implies) are person and the state's rule refuses
+		// the approval, naming that rule.
 		assertGateRefused(t, "a person's token without approve approving", tour.send(t, route, tourRequest{
 			Path: map[string]string{"id": record}, Body: map[string]any{"state": "approved", "code": "ABCD-1234"},
 			As: tourBearer(tour.personToken),

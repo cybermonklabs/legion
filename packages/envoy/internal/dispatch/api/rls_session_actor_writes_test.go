@@ -699,7 +699,7 @@ func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic(t *testing.T
 		switch {
 		case !named:
 			unwritten = append(unwritten, name)
-		case write.refused != 0 && len(routes[name].OAuthScopes) == 0:
+		case write.refused != 0 && len(routes[name].Caller.scopes()) == 0:
 			unexplained = append(unexplained, fmt.Sprintf("%s: %d, %s", name, write.refused, write.why))
 		}
 	}
@@ -813,7 +813,7 @@ func sessionActorWrites() map[string]sessionActorWrite {
 		v2(method, core, write)
 	}
 	// scoped is a route the shared token is refused before the route reads anything: it needs a
-	// scope (OAuthScopes) that a credential holding none does not hold (gateRouteScopes).
+	// scope (callerRule.scopes) that a credential holding none does not hold (gateRouteScopes).
 	scoped := func(setup func(t *testing.T, sweep *actorSweep, session string) actorRequest) sessionActorWrite {
 		return sessionActorWrite{setup: setup, refused: http.StatusForbidden,
 			why: "the route needs the person scope, which the shared token does not hold: gateRouteScopes refuses it 403 OAUTH_SCOPE_REQUIRED before the handler"}

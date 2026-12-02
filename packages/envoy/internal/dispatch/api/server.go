@@ -1270,6 +1270,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// decided (routeDecl.Read, routeRow.Read).
 		panic("api.Register: the route table's read class does not class every GET route exactly once with its as_of kind: " + strings.Join(refused, "; "))
 	}
+	if refused := callerRuleRefusals(routes, socketMounts); len(refused) > 0 {
+		// A route or a socket that states no caller rule is one nobody has said who may call, and a
+		// bearer or daemon rule with no Refusal names no answer for the caller it refuses, so the
+		// table is refused rather than mounted (routeDecl.Caller, routeRow.Caller, socketMounts).
+		panic("api.Register: the route table does not say who may call every route and socket: " + strings.Join(refused, "; "))
+	}
 	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
 	// refused a table it does not map onto; the refusal's wording is read from those rows.
 	s.approveRefusal = approveOnlyRefusalFor(routes)
@@ -1317,9 +1323,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
 		// re-checks that cookie and nothing the request carries beside it, and whether the person it
 		// names still reads the socket's room (signInStillResolves).
-		const pattern = "/ws/doc/{room}"
-		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
+		mux.Handle("GET "+docSocketPattern, accesslog.HandlerOn(docSocketPattern, s.whileCallerResolves(s.signInStillResolves,
+			trackTransactions(s.refuseUnstorableParameters(docSocketPattern, websocket.ServeHTTP))), s.clock()))
 	}
 	// The live socket resolves its caller's viewer at the upgrade, and again for as long as it is
 	// open, and each subscription reads under the viewer it holds then.
@@ -1407,15 +1412,15 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4).
 		handler = s.readV2Query(decoder, handler)
 	}
-	if len(route.OAuthScopes) > 0 {
-		// Ahead of the keyed layer and the project and session checks, so the row's own
-		// scopes are the first thing a request is held to once the limited-token gate outside it
-		// has let it through: a credential that holds none is told so rather than told its
-		// write belongs to another project or another session, and its refusal claims no
+	if scopes := route.Caller.scopes(); len(scopes) > 0 {
+		// Ahead of the keyed layer and the project and session checks, so the scopes the row's
+		// caller rule implies are the first thing a request is held to once the limited-token gate
+		// outside it has let it through: a credential that holds none is told so rather than told
+		// its write belongs to another project or another session, and its refusal claims no
 		// idempotency key, so the person who ticks the scope back is not answered the stored
 		// refusal under the same key. It is inside the drain, so a client that asked to be
 		// told to continue is handled as it is for every other early answer.
-		handler = s.gateRouteScopes(route.OAuthScopes, handler)
+		handler = s.gateRouteScopes(scopes, handler)
 	}
 	// Outside the scope gate and every layer inside it, so a request that sends as_of to a row
 	// that holds no history, or an as_of the row cannot read, is refused before anything the row
@@ -2182,12 +2187,12 @@ func missingScopeError(scope, message string) *apiError {
 }
 
 // gateRouteScopes is the one place a route's OAuth scopes are enforced: register wraps every row
-// that declares any (routeDecl.OAuthScopes) in it, ahead of the keyed, project and session
-// layers, so the declaration is what decides and a handler restates nothing. What each
-// credential holds is said once, on routeDecl.OAuthScopes. The first scope the credential lacks,
-// in the order the row declares them, is 403 OAUTH_SCOPE_REQUIRED (refuseMissingScope); a caller
-// that does not resolve at all answers through writeAuthenticationError, as every gate on this
-// server does.
+// whose caller rule implies any (callerRule.scopes: callerPerson and callerPersonApprove) in it,
+// ahead of the keyed, project and session layers, so the declaration is what decides and a
+// handler restates nothing. What each credential holds is said once, on callerRule.scopes. The
+// first scope the credential lacks, in the order the rule implies them, is 403
+// OAUTH_SCOPE_REQUIRED (refuseMissingScope); a caller that does not resolve at all answers through
+// writeAuthenticationError, as every gate on this server does.
 //
 // The caller it resolved rides along (resolvedCallerKey), so no layer behind it verifies the
 // same bearer twice or presents the same DPoP proof twice.

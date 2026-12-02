@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPatch, Pattern: "/artifacts/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPatch, Pattern: "/artifacts/{id}", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Description: "Correct a document's title name (the person scope). It writes the name alone - the slug, the " +
 			"reference key it gives and the role the document plays do not move - appends artifact.renamed, and answers " +
 			"the artifact as GET /api/v2/artifacts/{id} reads it. A name another of the owner's artifacts holds by name or " +
@@ -19,10 +19,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"document 409 ISSUE_CLOSED; 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.renameArtifactV2,
 		Resource: "artifacts", Kind: kindItem, Key: "{id}",
-		Body:        requestBody{Kind: bodyJSON, Type: renameArtifactInput{}},
-		Shape:       routeShape{Status: http.StatusOK, Response: artifactV2{}},
-		OAuthScopes: v2PersonScope,
-		Scope:       scopeProject, ProjectOf: projectPathArtifact,
+		Body:  requestBody{Kind: bodyJSON, Type: renameArtifactInput{}},
+		Shape: routeShape{Status: http.StatusOK, Response: artifactV2{}},
+		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs: v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, roleDocumentNameRefusal,

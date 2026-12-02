@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Description: "Import a project's architecture sources now: repos names the sources to import, each " +
 			"owner/name (400 SOURCE_INPUT for one that is not), and absent or [] imports the sources of the project. " +
 			"Each source is imported whatever another's import recorded on its row, and each failure - an access " +

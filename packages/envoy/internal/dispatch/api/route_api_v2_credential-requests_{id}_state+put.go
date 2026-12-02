@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Description: "Decide a machine login as the caller, or dismiss an expired credential " +
 			"request. state approved or denied decides a machine login, and code is the login's " +
 			"confirmation code as the person typed it, which the secrets broker checks on both. The broker is " +
@@ -59,7 +59,6 @@ var _ = declareRow(func(s *server) routeRow {
 			Also:     []routeAnswer{{Status: http.StatusOK, Body: wire.DismissResponse{}}},
 			Refusals: brokerRefusalAnswers(brokerDecisionCall, brokerDismissalCall, brokerLookupCall.without(apicode.NoSuchCode)),
 		},
-		OAuthScopes: v2PersonScope,
 		Authorities: []authorityRule{
 			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "approved", Scopes: v2SettlesScope},
 			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "denied", Scopes: v2SettlesScope},

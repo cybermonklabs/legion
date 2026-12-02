@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/architecture-sources", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/projects/{key}/architecture-sources", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/projects/{key}/architecture-sources"),
 		Description: "A project's architecture sources, one per repository, in the order they were added: " +
 			architectureSourceText + ". The project's component model is the sources' components together. limit 1 to " +

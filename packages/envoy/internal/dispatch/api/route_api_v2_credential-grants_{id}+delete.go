@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/credential-grants/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodDelete, Pattern: "/credential-grants/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
 		Description: "Revoke a credential grant as the caller, as the secrets broker decides: its approver, or the " +
 			"person its enrollment acts for, ends it whatever project it touches, and a revoke has no way back. 204. " +
 			"A grant revoked by someone it does not name is 404 CREDENTIAL_GRANT_NOT_FOUND when it belongs to a " +
@@ -36,10 +36,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"approve scopes; a credential scoped to one project is refused. " + brokerRelayText + ".",
 		Handler:  s.revokeCredentialGrantV2,
 		Resource: "credential-grants", Kind: kindItem, Key: "{id}",
-		Shape:       routeShape{Status: http.StatusNoContent, Refusals: brokerRefusalAnswers(brokerRevokeGrantCall)},
-		OAuthScopes: v2SettlesScope,
-		Scope:       scopeDeployment,
-		IDs:         &idRoute{Reason: "a credential grant id"},
-		Refusals:    brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeGrantCall),
+		Shape:    routeShape{Status: http.StatusNoContent, Refusals: brokerRefusalAnswers(brokerRevokeGrantCall)},
+		Scope:    scopeDeployment,
+		IDs:      &idRoute{Reason: "a credential grant id"},
+		Refusals: brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeGrantCall),
 	}
 })

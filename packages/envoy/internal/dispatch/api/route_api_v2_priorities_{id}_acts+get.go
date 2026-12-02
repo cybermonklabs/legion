@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/priorities/{id}/acts", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/priorities/{id}/acts", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/priorities/{id}/history"),
 		Description: "One priority's own acts. " +
 			"field is what was stated - title, description, owner and rank, state (live when " +

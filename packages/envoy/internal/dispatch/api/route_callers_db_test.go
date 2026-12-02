@@ -14,6 +14,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -596,13 +597,13 @@ func (mount callerMount) refusal(kind capturedCaller, reply callerReply, daemon 
 		}
 		return refusalEarly
 	case answers(apicode.OAuthScopeRequired):
-		if slices.ContainsFunc(route.OAuthScopes, func(scope string) bool { return reply.challenge == insufficientScopeChallenge(scope) }) {
+		if slices.ContainsFunc(route.Caller.scopes(), func(scope string) bool { return reply.challenge == insufficientScopeChallenge(scope) }) {
 			return refusalEarly
 		}
 		return refusalNone
 	case answers(apicode.SessionScope):
 		switch {
-		case addressesOneSession(route) && len(route.OAuthScopes) == 0:
+		case addressesOneSession(route) && len(route.Caller.scopes()) == 0:
 			return refusalEarly
 		case addressesSessions(route.Body):
 			return refusalLate
@@ -618,7 +619,7 @@ func (mount callerMount) refusal(kind capturedCaller, reply callerReply, daemon 
 			return refusalEarly
 		}
 		return refusalLate
-	case route.Auth == authBearer && !kind.bearer:
+	case route.Caller.Kind == callerBearer && !kind.bearer:
 		return refusalEarly
 	}
 	for code := range callerItemRefusals {
@@ -950,11 +951,25 @@ func (run *callerRun) lane(t *testing.T, mounts []callerMount, lane, lanes int) 
 }
 
 // captureRouteIndexes writes the body GET /api/v1 and GET /api/v2 each answer a caller with no
-// credential, on a server with the test hooks off and on, as the server wrote it.
+// credential, on a server with the test hooks off and on, as the server wrote it (routeIndexes).
 func (run *callerRun) captureRouteIndexes(t *testing.T) {
 	t.Helper()
+	indexes := run.rig.routeIndexes(t)
+	for _, path := range slices.Sorted(maps.Keys(indexes)) {
+		if err := os.WriteFile(path, indexes[path], 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+}
+
+// routeIndexes is the body GET /api/v1 and GET /api/v2 each answer a caller with no credential,
+// on a server of the sweep's world with the test hooks off and on, as the server wrote it, by the
+// file of testdata it is captured in (callerRouteIndexPath).
+func (rig *callerRig) routeIndexes(t *testing.T) map[string][]byte {
+	t.Helper()
+	indexes := map[string][]byte{}
 	for _, server := range []callerServer{{hooks: false}, {hooks: true}} {
-		world := run.rig.world(t, server)
+		world := rig.world(t, server)
 		for _, version := range []apiVersion{apiV1, apiV2} {
 			target := versionPrefix(version)
 			response := world.serve(t, sweepSend{method: http.MethodGet, target: target}.request(t, "", ""))
@@ -965,11 +980,37 @@ func (run *callerRun) captureRouteIndexes(t *testing.T) {
 			if server.hooks {
 				suffix = "_hooks"
 			}
-			path := fmt.Sprintf(callerRouteIndexPath, version, suffix)
-			if err := os.WriteFile(path, response.Body.Bytes(), 0o644); err != nil {
-				t.Fatalf("write %s: %v", path, err)
-			}
+			indexes[fmt.Sprintf(callerRouteIndexPath, version, suffix)] = response.Body.Bytes()
 		}
+	}
+	return indexes
+}
+
+// TestTheRouteIndexesAnswerAsAtTheBase holds GET /api/v1 and GET /api/v2, on a server with the
+// test hooks off and on, to the bodies the base answered, byte for byte (plan B9 of INFRA-7328):
+// the four captured beside the table of the base's answers (callerRouteIndexPath, routeIndexes).
+// A route's caller rule took the place of its Auth and OAuthScopes, and the indexes render the
+// rule as the auth and the scopes the base rendered (callerRule.auth, callerRule.scopes), so
+// nothing an index lists changes.
+func TestTheRouteIndexesAnswerAsAtTheBase(t *testing.T) {
+	t.Parallel()
+	indexes := newCallerRig(t).routeIndexes(t)
+	for _, path := range slices.Sorted(maps.Keys(indexes)) {
+		want, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		got := indexes[path]
+		if bytes.Equal(got, want) {
+			continue
+		}
+		at := 0
+		for at < min(len(got), len(want)) && got[at] == want[at] {
+			at++
+		}
+		from := max(0, at-200)
+		t.Errorf("the index %s holds differs from what the server answers now, from byte %d of %d (answered %d bytes):\n"+
+			"captured %s\nanswered %s", path, at, len(want), len(got), want[from:min(len(want), at+200)], got[from:min(len(got), at+200)])
 	}
 }
 

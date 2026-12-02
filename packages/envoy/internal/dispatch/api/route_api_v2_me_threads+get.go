@@ -2,13 +2,11 @@ package api
 
 import (
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/threads", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/me/threads", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's Inbox threads (the person scope), of the kinds kind=<kind>,<kind> names: reply (the " +
 			"default) lists the threads they wrote in - an ask, a comment thread, an issue message thread - that somebody " +
@@ -42,9 +40,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"mark when it has been dismissed, and, on an agent row, the session and the ids of its unread replies.",
 		Handler:  s.listMyThreadsV2,
 		Resource: "threads", Kind: kindLog, Position: dismissedPosition,
-		Query:       myThreadsV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: myThreadsV2{}},
-		OAuthScopes: routeScopeSet{model.ScopePerson},
-		Refusals:    listRefusals(positionRefusal),
+		Query:    myThreadsV2Query{},
+		Shape:    routeShape{Status: http.StatusOK, Response: myThreadsV2{}},
+		Refusals: listRefusals(positionRefusal),
 	}
 })

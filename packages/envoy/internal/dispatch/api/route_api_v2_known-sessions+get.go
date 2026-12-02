@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/known-sessions", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/known-sessions", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/agents/known"),
 		Description: fmt.Sprintf("Which of the sessions the repeated id parameter names (1 to %d session ids) "+
 			"Dispatch holds any record of, which needs the person scope, so a page links a dispatch://agent/<session "+
@@ -26,10 +26,9 @@ var _ = declareRow(func(s *server) routeRow {
 			contracts.KnownSessionsMax, contracts.KnownSessionsMax, knownSessionIDMax),
 		Handler:  s.listKnownSessionsV2,
 		Resource: "known-sessions", Kind: kindCollection,
-		Query:       knownSessionsV2Query{},
-		List:        listBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
-		Shape:       routeShape{Status: http.StatusOK, Response: page[knownSession]{}},
-		OAuthScopes: v2PersonScope,
-		Refusals:    listRefusals(),
+		Query:    knownSessionsV2Query{},
+		List:     listBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[knownSession]{}},
+		Refusals: listRefusals(),
 	}
 })

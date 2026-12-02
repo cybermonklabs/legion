@@ -85,10 +85,10 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 				t.Fatal(err)
 			}
 			type printedEntry struct {
-				Method      string    `json:"method"`
-				Path        string    `json:"path"`
-				Auth        routeAuth `json:"auth"`
-				Description string    `json:"description"`
+				Method      string `json:"method"`
+				Path        string `json:"path"`
+				Auth        string `json:"auth"`
+				Description string `json:"description"`
 			}
 			var printed struct {
 				Routes []printedEntry `json:"routes"`
@@ -122,8 +122,8 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 					t.Errorf("%s %s missing from the printed index", route.Method, route.Pattern)
 					continue
 				}
-				if entry.Auth != route.Auth || entry.Description != route.Description {
-					t.Errorf("%s %s printed as auth %q, description %q; the table says %q, %q", route.Method, route.Pattern, entry.Auth, entry.Description, route.Auth, route.Description)
+				if auth := route.Caller.auth(); entry.Auth != auth || entry.Description != route.Description {
+					t.Errorf("%s %s printed as auth %q, description %q; the table says %q, %q", route.Method, route.Pattern, entry.Auth, entry.Description, auth, route.Description)
 				}
 			}
 			for _, entry := range entries {
@@ -173,10 +173,10 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 		if route.Handler == nil {
 			t.Fatalf("route %q has no handler", key)
 		}
-		switch route.Auth {
-		case authPublic, authAny, authBearer:
+		switch route.Caller.Kind {
+		case callerNone, callerSignedIn, callerBearer, callerBrowser, callerPerson, callerPersonApprove, callerOwnSession, callerLegionDaemon:
 		default:
-			t.Fatalf("route %q has auth %q", key, route.Auth)
+			t.Fatalf("route %q has caller rule %s", key, route.Caller.Kind)
 		}
 	}
 	// The table with the test hooks is this one and the hooks, each by name at its /api/v1 path
@@ -560,7 +560,7 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 		t.Fatalf("%d route(s) whose id the prefix layer cannot decide:\n%s", len(undecided), strings.Join(undecided, "\n"))
 	}
 	withID := func(pattern string, entry *idRoute) apiRoute {
-		return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, IDs: entry}}
+		return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}, IDs: entry}}
 	}
 
 	t.Run("a route that states no ID fails this walk", func(t *testing.T) {
@@ -811,14 +811,14 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		t.Helper()
 		response := probe(t, route, credential)
 		if refused, why := authRefusal(response); refused {
-			t.Fatalf("%s %s is %q but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Auth, credential, why, response.Body.String())
+			t.Fatalf("%s %s is %s but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Caller.Kind, credential, why, response.Body.String())
 		}
 	}
 	expectRefused := func(t *testing.T, route apiRoute, credential string) {
 		t.Helper()
 		response := probe(t, route, credential)
 		if refused, _ := authRefusal(response); !refused {
-			t.Fatalf("%s %s is %q but admits a %s caller: %d %s", route.Method, route.Pattern, route.Auth, credential, response.Code, response.Body.String())
+			t.Fatalf("%s %s is %s but admits a %s caller: %d %s", route.Method, route.Pattern, route.Caller.Kind, credential, response.Code, response.Body.String())
 		}
 	}
 	expectScopeRefusal := func(t *testing.T, route apiRoute, credential string) {
@@ -826,20 +826,20 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		response := probe(t, route, credential)
 		refused, why := authRefusal(response)
 		if !refused || why != "403 "+apicode.OAuthScopeRequired.V1Name() {
-			t.Fatalf("%s %s needs %v but answers a %s caller %d %s", route.Method, route.Pattern, route.OAuthScopes, credential, response.Code, response.Body.String())
+			t.Fatalf("%s %s needs %v but answers a %s caller %d %s", route.Method, route.Pattern, route.Caller.scopes(), credential, response.Code, response.Body.String())
 		}
 	}
 	for _, route := range (&server{}).routes() {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
-			switch route.Auth {
-			case authPublic:
+			switch route.Caller.auth() {
+			case "public":
 				expectAdmitted(t, route, "anonymous")
-			case authAny:
+			case "any":
 				expectRefused(t, route, "anonymous")
 				expectAdmitted(t, route, "cookie")
-				if len(route.OAuthScopes) > 0 || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return rule.Absent }) {
+				if scopes := route.Caller.scopes(); len(scopes) > 0 || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return rule.Absent }) {
 					expectScopeRefusal(t, route, "bearer")
-					if slices.Contains(route.OAuthScopes, model.ScopeApprove) {
+					if slices.Contains(scopes, model.ScopeApprove) {
 						expectScopeRefusal(t, route, personOnly)
 					}
 					expectAdmitted(t, route, personal)
@@ -848,7 +848,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				}
 				expectAdmitted(t, route, "bearer")
 				expectAdmitted(t, route, withP0)
-			case authBearer:
+			case "bearer":
 				expectRefused(t, route, "anonymous")
 				expectRefused(t, route, "cookie")
 				expectAdmitted(t, route, "bearer")
@@ -965,13 +965,13 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	}
 	for _, name := range browserOnly {
 		route, declared := declaredRoute(name)
-		if !declared || !slices.Contains(route.OAuthScopes, model.ScopePerson) {
-			t.Errorf("%s names %v (declared=%t), want the %s scope among them", name, route.OAuthScopes, declared, model.ScopePerson)
+		if !declared || !slices.Contains(route.Caller.scopes(), model.ScopePerson) {
+			t.Errorf("%s names %v (declared=%t), want the %s scope among them", name, route.Caller.scopes(), declared, model.ScopePerson)
 		}
 	}
 	scoped := 0
 	for _, route := range routeRegistry {
-		if len(route.OAuthScopes) > 0 {
+		if len(route.Caller.scopes()) > 0 {
 			scoped++
 		}
 	}

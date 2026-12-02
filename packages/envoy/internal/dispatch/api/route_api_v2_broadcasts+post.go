@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/broadcasts", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/broadcasts", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Description: "Send one message to many sessions, which needs the person scope: one " +
 			"targeted message per recipient under a shared broadcast, answered 201 once it is committed while each " +
 			"recipient's delivery runs behind the answer. A selected session the Envoy listener knows and that is not " +
@@ -21,11 +21,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"ENVOY_UNAVAILABLE without a listener.",
 		Handler:  s.createBroadcastV2,
 		Resource: "broadcasts", Kind: kindCollection, Key: "{id}",
-		Body:        requestBody{Kind: bodyJSON, Type: createBroadcastV2Input{}},
-		Shape:       routeShape{Status: http.StatusCreated, Response: broadcastCreated{}},
-		OAuthScopes: v2PersonScope,
-		Scope:       scopeDeployment,
-		Replay:      replayRecovered(s, s.replayBroadcast),
+		Body:   requestBody{Kind: bodyJSON, Type: createBroadcastV2Input{}},
+		Shape:  routeShape{Status: http.StatusCreated, Response: broadcastCreated{}},
+		Scope:  scopeDeployment,
+		Replay: replayRecovered(s, s.replayBroadcast),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
 			envoyUnreachableRefusal,

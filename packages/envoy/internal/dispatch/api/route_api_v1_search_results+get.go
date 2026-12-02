@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/search/results",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Description: searchDescription(searchDeclaresTen),
 	Handler:     (*server).search,
 	Successor:   successorIs(http.MethodGet, "/search-results"),

@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/decisions/{block_id}/state", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/decisions/{block_id}/state", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
 		Description: "Record that the caller, a person, agrees with a decision as the text they read it at " +
 			"(the person and approve scopes): text_sha256 is the decision's own from GET " +
 			"/api/v2/issues/{key}/decisions, and a decision whose text changed since is 409 DECISION_CHANGED with " +
@@ -21,10 +21,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  s.putDecisionStateV2,
 		Resource: "state", Kind: kindState,
-		Body:        requestBody{Kind: bodyStateUnion, Arms: map[string]any{"kept": keepDecisionStateInput{}}},
-		Shape:       routeShape{Status: http.StatusOK, Response: model.DecisionKeep{}},
-		OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
-		Scope:       scopeProject, ProjectOf: projectPathIssue,
+		Body:  requestBody{Kind: bodyStateUnion, Arms: map[string]any{"kept": keepDecisionStateInput{}}},
+		Shape: routeShape{Status: http.StatusOK, Response: model.DecisionKeep{}},
+		Scope: scopeProject, ProjectOf: projectPathIssue,
 		IDs: &idRoute{Reason: "a decision's heading block id, which names a block of the issue's decisions document; " +
 			"the path names no document to resolve a prefix within"},
 		Refusals: documentRefusals(

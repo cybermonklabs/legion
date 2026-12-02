@@ -2,19 +2,16 @@ package api
 
 import (
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/agents/{session_id}/stream/_test/publish",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerPerson},
 	Description: "Test hook: publish one frame to a session's conversation viewers on every process.",
 	Handler:     (*server).publishAgentStreamFrame,
 	TestHook:    true,
 	WriteClass:  scopeSession,
-	OAuthScopes: routeScopeSet{model.ScopePerson},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: testHookOK{}, Params: publishFrameQuery{},
 		// The body is the frame's own bytes, read whole and published unparsed; only

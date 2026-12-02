@@ -987,12 +987,12 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	operation.WithID(openAPIOperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
 
-	extensions := map[string]any{"x-auth": string(route.Auth)}
+	extensions := map[string]any{"x-auth": route.Caller.auth()}
 	if route.Scope != "" {
 		extensions["x-write-scope"] = string(route.Scope)
 	}
-	if len(route.OAuthScopes) > 0 {
-		extensions["x-oauth-scopes"] = []string(route.OAuthScopes)
+	if scopes := route.Caller.scopes(); len(scopes) > 0 {
+		extensions["x-oauth-scopes"] = []string(scopes)
 	}
 	if hook {
 		extensions["x-test-hook"] = true
@@ -1116,9 +1116,9 @@ var callerCodes = []apicode.Code{
 //     ACTOR_SESSION_MISMATCH for an actor naming another session than the credential proved, and,
 //     where the route does not act as the person on every request, bearerSessionActor's ACTOR_KIND
 //     for a bearer that proves no session and names none;
-//   - a route that acts as the person on every request (its OAuthScopes hold person): the acting
-//     person's ACTOR_SESSION_MISMATCH for a `session` parameter naming another session than the
-//     credential proved (actingPerson).
+//   - a route that acts as the person on every request (the scopes its caller rule implies hold
+//     person): the acting person's ACTOR_SESSION_MISMATCH for a `session` parameter naming
+//     another session than the credential proved (actingPerson).
 //
 // Answers stand outside the list, since no layer of the mount writes them for a request a
 // deployment serves: the router's guards in front of the mount (ORIGIN_REFUSED of the cookie-origin
@@ -1145,8 +1145,8 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	} else if route.Read.AsOf == asOfNoHistory {
 		codes = append(codes, apicode.AsOfTokenNotServed)
 	}
-	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
-	if route.Auth != authPublic || gated {
+	gated := len(route.Caller.scopes()) > 0 || len(route.Authorities) > 0
+	if route.Caller.Kind != callerNone || gated {
 		codes = append(codes, callerCodes...)
 	}
 	if query, err := compileV2Query(route.Query); err == nil {
@@ -1213,7 +1213,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		codes = append(codes, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept,
 			apicode.RequestBodyUnreadable)
 	}
-	actsAsPerson, namesWriter := slices.Contains(route.OAuthScopes, model.ScopePerson), bodyNamesWriter(route.Body)
+	actsAsPerson, namesWriter := slices.Contains(route.Caller.scopes(), model.ScopePerson), bodyNamesWriter(route.Body)
 	if namesWriter || actsAsPerson {
 		codes = append(codes, apicode.ActorSessionMismatch)
 	}

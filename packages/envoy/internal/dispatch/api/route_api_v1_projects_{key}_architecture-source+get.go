@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/projects/{key}/architecture-source",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Description: "Kept for dispatch clients older than this release, logged at warn: the project's first architecture source, or null when it has none. GET /api/v1/projects/{key}/architecture-sources replaces it.",
 	Handler:     (*server).getArchitectureSource,
 	Successor:   deletedFor(http.MethodGet, "/projects/{key}/architecture-sources?limit=1"),

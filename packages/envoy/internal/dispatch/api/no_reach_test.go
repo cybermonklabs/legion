@@ -111,12 +111,12 @@ func onePersonRead(t *testing.T) {
 			t.Fatalf("%s %s shares its description with the person read", other.Method, other.Pattern)
 		}
 	}
-	if read.Auth != authAny {
-		t.Fatalf("the person read is %q, want %q: a person reaches it and nobody else", read.Auth, authAny)
+	if read.Caller.Kind != callerPerson {
+		t.Fatalf("the person read's caller rule is %s, want %s: a person reaches it and nobody else", read.Caller.Kind, callerPerson)
 	}
-	if want := []string{model.ScopePerson}; !slices.Equal([]string(read.OAuthScopes), want) {
+	if want := []string{model.ScopePerson}; !slices.Equal([]string(read.Caller.scopes()), want) {
 		t.Fatalf("the person read needs %v, want %v, which is how gateRouteScopes refuses the shared token",
-			read.OAuthScopes, want)
+			read.Caller.scopes(), want)
 	}
 	// What a caller may hand it: the login the path names, and the page. A node kind, a filter
 	// or an edge to walk is what this route exists not to take.
@@ -477,7 +477,7 @@ func threeBadRequests(t *testing.T) {
 	rows := routesBeforeThisChild(t, false)
 
 	for _, route := range rows {
-		if route.Auth == authPublic {
+		if route.Caller.Kind == callerNone {
 			continue
 		}
 		response := personPageRequest(t, handler, routeProbePath(route.Pattern), "")

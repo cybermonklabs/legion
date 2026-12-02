@@ -310,16 +310,16 @@ type authorityWhere struct {
 	Name string
 }
 
-// authorityRule is the authority one value of a request needs (R1.8), beside the route's own
-// OAuthScopes, which every request to it needs: a body member's value (`state` `accepted` needs
-// `person`), a body member's presence, where Value is empty (`default_assignee` needs `person`),
-// a query value (`waiting_on` `me` needs `person`; a value of a comma list such as `include`
-// is one of its members), or, where Absent, a query key's absence: the form of a read that names
-// no `slug` is the list of a conversation's files, which needs `person`, while the form naming one
-// reads one file. The wrapper that refuses a request lacking one, 403 OAUTH_SCOPE_REQUIRED naming
-// the scope, runs after the decoder and before the handler (gateV2Authorities). A check that
-// depends on the data, such as who wrote the object, stays in the handler, and the row's
-// description names it.
+// authorityRule is the authority one value of a request needs (R1.8), beside the scopes the
+// route's caller rule implies (callerRule.scopes), which every request to it needs: a body
+// member's value (`state` `accepted` needs `person`), a body member's presence, where Value is
+// empty (`default_assignee` needs `person`), a query value (`waiting_on` `me` needs `person`; a
+// value of a comma list such as `include` is one of its members), or, where Absent, a query key's
+// absence: the form of a read that names no `slug` is the list of a conversation's files, which
+// needs `person`, while the form naming one reads one file. The wrapper that refuses a request
+// lacking one, 403 OAUTH_SCOPE_REQUIRED naming the scope, runs after the decoder and before the
+// handler (gateV2Authorities). A check that depends on the data, such as who wrote the object,
+// stays in the handler, and the row's description names it.
 type authorityRule struct {
 	Where  authorityWhere
 	Value  string
@@ -371,8 +371,6 @@ type routeRow struct {
 	// is the row with an empty Pattern. On an apiRoute it is the whole pattern the route is
 	// mounted at.
 	Pattern string
-	// Auth is who may call the route, as its handler checks it.
-	Auth routeAuth
 	// Caller is who may call the route (callerRule, route_callers.go): the kind of caller it
 	// admits, and the code a refused caller gets where that code is the route's own. The apiRoute
 	// it mounts as carries it, at each version (mountRow).
@@ -441,9 +439,8 @@ type routeRow struct {
 	// and for a route that is no list: a route is a list when its Query takes a limit.
 	List listBounds
 
-	// OAuthScopes are the scopes every request to the route needs (gateRouteScopes).
-	OAuthScopes routeScopeSet
-	// Authorities are the scopes one value of a request needs beside OAuthScopes (R1.8).
+	// Authorities are the scopes one value of a request needs beside the scopes the route's
+	// caller rule implies (callerRule.scopes) (R1.8).
 	Authorities []authorityRule
 	// Scope is the write class of a mutating route (writeScope), which the project check decides
 	// a caller by; every route whose method is not GET names one.
@@ -578,10 +575,10 @@ func (route apiRoute) shape() routeShape {
 // /api/v1 route these are the facts register has always read.
 func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) apiRoute {
 	row := routeRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth,
+		Method: declaration.Method, Pattern: declaration.Pattern,
 		Caller: declaration.Caller, OwnerRules: declaration.OwnerRules,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
-		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
+		Scope: declaration.WriteClass, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read,
 	}
 	name := row.Method + " " + row.Pattern

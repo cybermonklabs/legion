@@ -4,18 +4,16 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/credential-requests/machine-lookup",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerPersonApprove},
 	Description: "Resolve a pending machine login by its typed confirmation code, returning its facts.",
 	Handler:     (*server).lookupMachineCredential,
 	Successor:   successorIs(http.MethodPost, "/machine-login-lookups"),
 	WriteClass:  scopeDeployment,
-	OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
 	ApproveOnly: true,
 	Shape: routeShape{
 		// POST /v1/machine-logins/lookup (cipher.Client.MachineLookup). Dispatch forwards

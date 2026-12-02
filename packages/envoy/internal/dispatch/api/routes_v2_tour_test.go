@@ -319,7 +319,7 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("unauthenticated", func(t *testing.T) {
 		for _, step := range steps {
-			if tour.stepRoute(t, step).Auth == authPublic {
+			if tour.stepRoute(t, step).Caller.Kind == callerNone {
 				continue
 			}
 			t.Run(step.name(), func(t *testing.T) {

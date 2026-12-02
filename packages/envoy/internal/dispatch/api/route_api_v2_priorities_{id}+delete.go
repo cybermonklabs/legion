@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/priorities/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodDelete, Pattern: "/priorities/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Description: "Delete a priority, a bearer naming its session in actor: its state is written gone and no row is " +
 			"removed, so the listing answers without it while its acts still name who ended it and when. A priority " +
 			"already gone is 404 PRIORITY_NOT_FOUND, as is an id no priority carries; 204 otherwise. A credential scoped " +

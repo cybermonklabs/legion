@@ -7,7 +7,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/priorities", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/priorities", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/priorities"),
 		Description: fmt.Sprintf("The live priorities, in rank order: id, title, description (markdown of any "+
 			"length), owner, rank (its place in the one order), state live, and when and by whom it was made, each "+

@@ -61,7 +61,7 @@ func approveTestTokens(jkt string) []approveTestToken {
 func approveRows(served *server) []apiRoute {
 	var rows []apiRoute
 	for _, route := range served.routes() {
-		if slices.Contains(route.OAuthScopes, model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool {
+		if slices.Contains(route.Caller.scopes(), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool {
 			return slices.Contains(rule.Scopes, model.ScopeApprove)
 		}) {
 			rows = append(rows, route)
@@ -77,7 +77,7 @@ func approveRows(served *server) []apiRoute {
 // of any other kind fails t rather than leave the row probed with a body that never meets it.
 func approveProbeBody(t *testing.T, route apiRoute) json.RawMessage {
 	t.Helper()
-	if slices.Contains(route.OAuthScopes, model.ScopeApprove) {
+	if slices.Contains(route.Caller.scopes(), model.ScopeApprove) {
 		return json.RawMessage(routeProbeBody(route))
 	}
 	for _, rule := range route.Authorities {
@@ -195,7 +195,7 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 }
 
 // TestNoJobTokenReachesARowThatNeedsAPerson: a job's token names its identity and no person, so it
-// holds no OAuth scope, and each route whose declaration's OAuthScopes name person refuses both of
+// holds no OAuth scope, and each route whose caller rule implies person refuses both of
 // a job's tokens 403 OAUTH_SCOPE_REQUIRED naming person before its handler runs; a route that needs
 // approve as well names person, the first scope of its set. The walk is over every route the
 // server mounts, on a server that mounts the test hooks, so every declaration is probed.
@@ -215,7 +215,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 	}
 	probed := 0
 	for _, route := range rig.served.routes() {
-		if !slices.Contains(route.OAuthScopes, model.ScopePerson) {
+		if !slices.Contains(route.Caller.scopes(), model.ScopePerson) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -241,7 +241,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 		})
 	}
 	if probed == 0 {
-		t.Fatal("no route's OAuthScopes name person: the walk held nothing to the rule")
+		t.Fatal("no route's caller rule implies person: the walk held nothing to the rule")
 	}
-	t.Logf("%d routes' OAuthScopes name person", probed)
+	t.Logf("%d routes' caller rules imply person", probed)
 }

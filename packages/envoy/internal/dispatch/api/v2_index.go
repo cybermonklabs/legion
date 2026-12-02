@@ -12,16 +12,15 @@ type routeIndexV2Query struct {
 	pageQuery
 }
 
-// routeIndexV2Entry is the public shape of a route in GET /api/v2: its routeIndexEntry,
-// and the declarations of R1 a client
-// reads to call it. A route that declares none of them
-// answers them empty.
+// routeIndexV2Entry is the public shape of a route in GET /api/v2: its routeIndexEntry, Auth and
+// Scopes its caller rule's (callerRule.auth, callerRule.scopes), and the declarations of R1 a
+// client reads to call it. A route that declares none of them answers them empty.
 type routeIndexV2Entry struct {
-	Method      string    `json:"method"`
-	Path        string    `json:"path"`
-	Auth        routeAuth `json:"auth"`
-	Scopes      []string  `json:"scopes"`
-	Description string    `json:"description"`
+	Method      string   `json:"method"`
+	Path        string   `json:"path"`
+	Auth        string   `json:"auth"`
+	Scopes      []string `json:"scopes"`
+	Description string   `json:"description"`
 	// Resource and Kind are what the route serves (routeRow.Resource, routeRow.Kind), and Key the
 	// path segments that name one of its items.
 	Resource string `json:"resource"`
@@ -70,8 +69,8 @@ func routeIndexV2Entries(routes []apiRoute) []routeIndexV2Entry {
 		entry := routeIndexV2Entry{
 			Method:       route.Method,
 			Path:         route.Pattern,
-			Auth:         route.Auth,
-			Scopes:       append([]string{}, route.OAuthScopes...),
+			Auth:         route.Caller.auth(),
+			Scopes:       append([]string{}, route.Caller.scopes()...),
 			Description:  route.Description,
 			Resource:     route.Resource,
 			Kind:         string(route.Kind),

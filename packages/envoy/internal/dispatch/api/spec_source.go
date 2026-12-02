@@ -24,7 +24,7 @@ import (
 // (project_proven_sessions.go). Naming a new source puts the issues of one more repository under
 // the person gate, so any credential that may write the project may add one. A removal, and a PUT
 // that moves a source to another branch, can take a repository's issues out of that gate, so each
-// needs the person scope: the DELETE's declaration states it (its OAuthScopes), and the PUT asks it
+// needs the person scope: the DELETE's declaration states it (its caller rule, callerPerson), and the PUT asks it
 // of its caller only when the row it would update names another branch (putSpecSource).
 
 // putSpecSourceInput is the body of PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}.

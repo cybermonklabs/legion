@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Caller: callerRule{Kind: callerLegionDaemon, Refusal: apicode.RoleHolderForbidden}, Versions: onlyV2,
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue, a "+
 			"bearer naming its session in actor: role one of architect, planner, "+
 			"implementer, tester, reviewer and merger or a role the deployment defines (a name of the role grammar, "+

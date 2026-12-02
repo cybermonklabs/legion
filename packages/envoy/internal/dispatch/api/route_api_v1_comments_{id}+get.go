@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/comments/{id}",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Description: "Read one comment with its thread.",
 	Handler:     (*server).getComment,
 	Successor:   successorIs(http.MethodGet, "/comments/{id}"),

@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     goingCataloguePath,
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Description: goingCatalogueDescription(),
 	Handler:     (*server).getGoingCatalogue,
 	Successor:   successorIs(http.MethodGet, "/going-actions"),

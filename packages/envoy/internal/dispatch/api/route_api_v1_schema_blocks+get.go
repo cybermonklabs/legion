@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/schema/blocks",
-	Auth:        authPublic,
+	Caller:      callerRule{Kind: callerNone},
 	Description: "The typed document block schema as JSON.",
 	Handler:     (*server).getBlockSchema,
 	Successor:   successorIs(http.MethodGet, "/block-schema"),

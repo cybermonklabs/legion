@@ -10,7 +10,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/artifacts/{id}/versions",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Description: "Name the current document version. On an issue Legion runs, a named version of its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
 	Handler:     (*server).createNamedVersion,
 	Successor:   successorIs(http.MethodPost, "/artifacts/{id}/versions"),

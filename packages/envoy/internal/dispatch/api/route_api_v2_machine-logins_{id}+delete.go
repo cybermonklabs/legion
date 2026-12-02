@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/machine-logins/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodDelete, Pattern: "/machine-logins/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
 		Description: "Revoke a machine login, expired or not, ending the sessions it enrolled, a service's pods " +
 			"and a person's pod included: anyone signed in revokes a service's login, only the person who approved " +
 			"a person's machine login revokes that one, and only the person a person's pod login names (its " +
@@ -25,10 +25,9 @@ var _ = declareRow(func(s *server) routeRow {
 			brokerRelayText + ".",
 		Handler:  s.revokeMachineLoginV2,
 		Resource: "machine-logins", Kind: kindItem, Key: "{id}",
-		Shape:       routeShape{Status: http.StatusNoContent, Refusals: brokerRefusalAnswers(brokerRevokeMachineLoginCall)},
-		OAuthScopes: v2SettlesScope,
-		Scope:       scopeDeployment,
-		IDs:         &idRoute{Reason: "a machine login id"},
-		Refusals:    brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeMachineLoginCall),
+		Shape:    routeShape{Status: http.StatusNoContent, Refusals: brokerRefusalAnswers(brokerRevokeMachineLoginCall)},
+		Scope:    scopeDeployment,
+		IDs:      &idRoute{Reason: "a machine login id"},
+		Refusals: brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeMachineLoginCall),
 	}
 })

@@ -434,7 +434,7 @@ func (s *server) requireArtifactV2(w http.ResponseWriter, r *http.Request, id st
 
 // agentArtifactListAuthority is the authority of GET /api/v2/agents/{session_id}/artifacts's list
 // form, the read that names no slug: the person scope GET /api/v1/agents/{session_id}/artifacts
-// needs (its declaration's OAuthScopes), since a conversation's files are part of the conversation. The form that
+// needs (its declaration's caller rule, callerPerson), since a conversation's files are part of the conversation. The form that
 // names a slug reads one file, which GET /api/v1/agents/{session_id}/artifacts/{slug} reads with
 // no scope of its own.
 var agentArtifactListAuthority = authorityRule{

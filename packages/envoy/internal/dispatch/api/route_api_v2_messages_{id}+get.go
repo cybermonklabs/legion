@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/messages/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/messages/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/messages/{id}"),
 		Description: "Read the conversation a message belongs to, by the id of any message in it, issue-less or not: " +
 			"the thread root's own fields at top level with its delivery attempts, and replies, the messages replying to " +

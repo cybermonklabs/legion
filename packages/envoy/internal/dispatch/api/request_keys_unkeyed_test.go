@@ -236,7 +236,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Run("control", func(t *testing.T) {
 					want := int32(1)
-					if len(route.OAuthScopes) > 0 {
+					if len(route.Caller.scopes()) > 0 {
 						want = 0
 					} else {
 						handedOn++

@@ -245,7 +245,7 @@ func TestSuppliedServiceIsIgnored(t *testing.T) {
 }
 
 // TestRejectionLogOmitsTheTokensUnverifiedClaims: optionalActor runs on every
-// authAny route before any authorization, so the `iss` and `aud` in a rejected
+// callerSignedIn route before any authorization, so the `iss` and `aud` in a rejected
 // token are strings an unauthenticated caller chose. The class is what an
 // operator acts on; writing the caller's own strings into the operator's log on
 // every request is a log-injection surface bounded only by the header limit.

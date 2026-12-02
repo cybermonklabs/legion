@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/artifacts/{id}",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Description: "Read a document's metadata and current version.",
 	Handler:     (*server).getArtifact,
 	Successor:   successorIs(http.MethodGet, "/artifacts/{id}"),

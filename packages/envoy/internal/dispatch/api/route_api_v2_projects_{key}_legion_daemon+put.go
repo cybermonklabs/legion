@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/legion/daemon", Auth: authAny,
+		Method: http.MethodPut, Pattern: "/projects/{key}/legion/daemon", Caller: callerRule{Kind: callerSignedIn},
 		Description: "Name the Legion daemon this project's state is read from {state_url}: an absolute http(s) URL with a host, no path and no user, password, query or fragment, else 400 LEGION_SETTING_INPUT. With NATS, a write can have Dispatch read that daemon whole. The daemon belongs to the deployment, so a project-scoped credential is refused it, the project this path names included. 400 INVALID_PROJECT for a key that is not a project key, 404 PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:     s.putLegionSetting,
 		Body:        requestBody{Kind: bodyJSON, Type: putLegionSettingInput{}},

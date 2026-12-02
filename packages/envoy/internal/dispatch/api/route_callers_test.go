@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -154,6 +155,144 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 			"%d operation sites reached in all; store.OwnerLookups holds %d lookups",
 			walked, len(mounts), len(socketMounts), reaching, edges, len(sites), len(sites)-len(unreached), len(routesAt), len(store.OwnerLookups))
 	})
+}
+
+// TestRegisterRefusesARouteWithNoCallerRule: a route or a socket that states no caller rule is one
+// nobody has said who may call, so register refuses a table that holds one, naming it
+// (callerRuleRefusals, plan B3 of INFRA-7328): a route file's declaration, a row file's row at
+// both of its versions, a test hook at both of its paths on a server that mounts the hooks, and a
+// socket, each planted with no rule, and a bearer rule and a Legion daemon's rule planted with no
+// Refusal. With every plant at once, the one refusal names each of them. The table as it stands
+// is refused nothing, with the test hooks off and on.
+func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
+	// Not parallel: it writes the package variables routeRegistry, rowRegistry and socketMounts,
+	// the declarations every server of the package reads at register (plantedRefusal,
+	// withRouteRegistry).
+	if refusal := registerRefusal(t); refusal != "" {
+		t.Fatalf("api.Register refused the table as it stands: %s", refusal)
+	}
+	if refusal := hookedRegisterRefusal(t); refusal != "" {
+		t.Fatalf("register refused the table as it stands with the test hooks on: %s", refusal)
+	}
+	const (
+		fileRow = "GET /api/v1/limits"
+		row     = "POST /search-records/{id}/opened-hits"
+		hook    = "POST /api/v1/writes/_test/slow"
+		bearer  = "POST /api/v1/comments/{id}/reply"
+		daemon  = "PUT /api/v1/issues/{key}/steps/{id}"
+	)
+	undeclared := func(route *routeDecl) { route.Caller = callerRule{} }
+	unrefused := func(route *routeDecl) { route.Caller.Refusal = apicode.Code{} }
+	plants := []callerRulePlant{
+		{why: "a route file's declaration with no rule", declarations: []routeChange{{fileRow, undeclared}}, named: []string{fileRow}},
+		{why: "a row file's row with no rule", row: row,
+			named: []string{"POST /api/v1/search-records/{id}/opened-hits", "POST /api/v2/search-records/{id}/opened-hits"}},
+		{why: "a test hook with no rule", declarations: []routeChange{{hook, undeclared}}, hooked: true,
+			named: []string{hook, http.MethodPost + " " + testHookV2Pattern(strings.TrimPrefix(hook, http.MethodPost+" "))}},
+		{why: "a socket with no rule", socket: true, named: []string{"the socket GET " + liveSocketPattern}},
+		{why: "a bearer rule with no refusal", declarations: []routeChange{{bearer, unrefused}}, named: []string{bearer}},
+		{why: "a Legion daemon's rule with no refusal", declarations: []routeChange{{daemon, unrefused}}, named: []string{daemon}},
+	}
+	for _, plant := range plants {
+		t.Run(plant.why, func(t *testing.T) { requireCallerRuleRefusals(t, plant) })
+	}
+	t.Run("every plant at once", func(t *testing.T) { requireCallerRuleRefusals(t, plants...) })
+}
+
+// callerRulePlant is one declaration TestRegisterRefusesARouteWithNoCallerRule plants: changes to
+// route files' declarations, a row file's row with no rule, by "<method> <pattern>" as the row
+// states it, or the live socket with no rule; named is each mount the refusal names, and hooked
+// that only a server with the test hooks on mounts them.
+type callerRulePlant struct {
+	why          string
+	declarations []routeChange
+	row          string
+	socket       bool
+	named        []string
+	hooked       bool
+}
+
+// requireCallerRuleRefusals plants each of plants for the length of t and fails t unless
+// register's refusal, with the test hooks off and on, is the caller rules' and names each mount a
+// plant names, the hooks' only with the hooks on.
+func requireCallerRuleRefusals(t *testing.T, plants ...callerRulePlant) {
+	t.Helper()
+	var changes []routeChange
+	for _, plant := range plants {
+		changes = append(changes, plant.declarations...)
+		if plant.row != "" {
+			plantRowWithNoCallerRule(t, plant.row)
+		}
+		if plant.socket {
+			sockets := slices.Clone(socketMounts)
+			live := slices.IndexFunc(sockets, func(socket routeDecl) bool { return socket.Pattern == liveSocketPattern })
+			if live < 0 {
+				t.Fatalf("socketMounts declares no %s", liveSocketPattern)
+			}
+			sockets[live].Caller = callerRule{}
+			kept := socketMounts
+			socketMounts = sockets
+			t.Cleanup(func() { socketMounts = kept })
+		}
+	}
+	refusal := plantedRefusal(t, changes...)
+	hooked := hookedRegisterRefusal(t)
+	for _, plant := range plants {
+		for _, name := range plant.named {
+			if !plant.hooked && !namesCallerRuleRefusal(refusal, name) {
+				t.Errorf("%s: api.Register refused %q, want the refusal of the caller rules naming %s", plant.why, refusal, name)
+			}
+			if !namesCallerRuleRefusal(hooked, name) {
+				t.Errorf("%s: with the test hooks on, register refused %q, want the refusal of the caller rules naming %s", plant.why, hooked, name)
+			}
+		}
+	}
+}
+
+// namesCallerRuleRefusal reports whether refusal is register's refusal of the caller rules and
+// names the mount.
+func namesCallerRuleRefusal(refusal, mount string) bool {
+	return strings.Contains(refusal, "does not say who may call every route and socket") && strings.Contains(refusal, mount+": ")
+}
+
+// plantRowWithNoCallerRule replaces the row file's row named "<method> <pattern>", as the row
+// states its pattern, with the same row stating no caller rule, for the length of t.
+func plantRowWithNoCallerRule(t *testing.T, name string) {
+	t.Helper()
+	planted := slices.Clone(rowRegistry)
+	index := slices.IndexFunc(planted, func(build func(*server) routeRow) bool {
+		row := build(&server{})
+		return row.Method+" "+row.Pattern == name
+	})
+	if index < 0 {
+		t.Fatalf("no row file declares %s", name)
+	}
+	build := planted[index]
+	planted[index] = func(s *server) routeRow {
+		row := build(s)
+		row.Caller = callerRule{}
+		return row
+	}
+	kept := rowRegistry
+	rowRegistry = planted
+	t.Cleanup(func() { rowRegistry = kept })
+}
+
+// hookedRegisterRefusal is the refusal register panics with on the table as it stands on a
+// server that mounts the test hooks, and empty when it mounts the table: registerRefusal's, with
+// the hooks on.
+func hookedRegisterRefusal(t *testing.T) (refusal string) {
+	t.Helper()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			refusal, _ = recovered.(string)
+			if refusal == "" {
+				t.Fatalf("register panicked with %v, want a refusal in words", recovered)
+			}
+		}
+	}()
+	register(http.NewServeMux(), t.Context(), Deps{TestHooksEnabled: true})
+	return ""
 }
 
 // routeCallerMount is one declaration TestEveryRouteDeclaresWhoMayCallIt reads: a row of the route

@@ -17,7 +17,7 @@ import (
 )
 
 // A project imports its component model from any number of sources, one per repository, and a
-// source is addressed by its project and repository. Every route here is authAny: agents save,
+// source is addressed by its project and repository. Every route here is callerSignedIn: agents save,
 // remove and refresh sources as people do, and a bearer save or removal names its session in
 // actor.
 

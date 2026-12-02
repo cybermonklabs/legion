@@ -497,24 +497,26 @@ func outsideProjectScopeError(covers string) *apiError {
 // names one in the body where a route needs it, so the check leaves it to the handler, which is
 // the rule those routes have always kept.
 //
-// A row that declares OAuth scopes passes whatever session the credential proved, because those
-// rows are the person's own writes into someone else's conversation:
+// A row whose caller rule implies OAuth scopes passes whatever session the credential proved,
+// because those rows are the person's own writes into someone else's conversation:
 // `POST /api/v1/agents/{session_id}/messages` and `PUT /api/v1/me/agents/{session_id}/state`
-// need the `person` scope (its route's OAuthScopes), and a person writing to a session is by design writing
-// into a session that is not theirs. Without this a person's own broker-issued credential could
-// only ever address the session it was issued for, which is nobody's conversation but its own.
-// The row decides it, not the request: gateRouteScopes stands ahead of this wrapper and has
-// already refused every credential that does not hold the row's whole set, so on a row that
-// declares any, the caller holds them. A row that declares none is open to every authenticated
-// caller, and this check refuses a session other than the one it proved as it always did.
+// need the `person` scope (their caller rule is callerPerson), and a person writing to a session
+// is by design writing into a session that is not theirs. Without this a person's own
+// broker-issued credential could only ever address the session it was issued for, which is
+// nobody's conversation but its own. The row decides it, not the request: gateRouteScopes stands
+// ahead of this wrapper and has already refused every credential that does not hold the row's
+// whole set, so on a row whose rule implies any, the caller holds them. A row whose rule implies
+// none is open to every authenticated caller, and this check refuses a session other than the
+// one it proved as it always did.
 //
 // Every other row returns the handler unchanged, so no route it does not cover pays for it. A
 // /api/v2 row whose path names a session for one kind of object alone, or whose body names
 // several, is held by gateV2Authorities (sessionAddressing) to the session the credential proved,
-// and there the row's OAuth scopes exempt nothing (refusesSessionOtherThanProved): the agent
-// marks of PATCH /api/v2/me/marks/{kind}/{id} and PATCH /api/v2/me/marks need the person scope,
-// and a broker token of one session that holds it is still refused 403 SESSION_SCOPE for another
-// session's agent mark (c-authority of dispatch://INFRA-4071).
+// and there the scopes the row's caller rule implies exempt nothing
+// (refusesSessionOtherThanProved): the agent marks of PATCH /api/v2/me/marks/{kind}/{id} and
+// PATCH /api/v2/me/marks need the person scope, and a broker token of one session that holds it
+// is still refused 403 SESSION_SCOPE for another session's agent mark (c-authority of
+// dispatch://INFRA-4071).
 func (s *server) withinSessionScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if !addressesOneSession(route) {
 		return handler
@@ -528,20 +530,20 @@ func (s *server) withinSessionScope(route apiRoute, handler http.HandlerFunc) ht
 }
 
 // refusesAnotherSession holds one session a route's write goes into, addressed, to the rule
-// withinSessionScope's comment gives: on a row that declares no OAuth scopes it refuses as
-// refusesSessionOtherThanProved does, and on a row that declares any it writes nothing and
-// reports false.
+// withinSessionScope's comment gives: on a row whose caller rule implies no OAuth scopes it
+// refuses as refusesSessionOtherThanProved does, and on a row whose rule implies any it writes
+// nothing and reports false.
 func (s *server) refusesAnotherSession(w http.ResponseWriter, r *http.Request, route apiRoute, addressed string) bool {
-	return len(route.OAuthScopes) == 0 && s.refusesSessionOtherThanProved(w, r, route, addressed)
+	return len(route.Caller.scopes()) == 0 && s.refusesSessionOtherThanProved(w, r, route, addressed)
 }
 
 // refusesSessionOtherThanProved holds one session a route's write goes into, addressed, to the
-// session the caller's credential proved, whatever OAuth scopes the row declares: it answers 403
-// SESSION_SCOPE and reports true when the credential proved a session other than addressed, and
-// otherwise writes nothing and reports false. A credential that proves no session (callerSession)
-// is held to none. gateV2Authorities holds each session a /api/v2 body names to it
-// (sessionAddressing), and refusesAnotherSession holds a path's session to it on a row that
-// declares no OAuth scopes.
+// session the caller's credential proved, whatever OAuth scopes the row's caller rule implies: it
+// answers 403 SESSION_SCOPE and reports true when the credential proved a session other than
+// addressed, and otherwise writes nothing and reports false. A credential that proves no session
+// (callerSession) is held to none. gateV2Authorities holds each session a /api/v2 body names to it
+// (sessionAddressing), and refusesAnotherSession holds a path's session to it on a row whose
+// caller rule implies no OAuth scopes.
 func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Request, route apiRoute, addressed string) bool {
 	proved, provedOne := s.callerSession(r)
 	if !provedOne || addressed == proved {

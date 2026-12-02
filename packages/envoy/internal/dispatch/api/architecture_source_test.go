@@ -614,7 +614,7 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 	}
 }
 
-// Every source route is authAny: an agent session lists, saves, refreshes and removes sources,
+// Every source route is callerSignedIn: an agent session lists, saves, refreshes and removes sources,
 // and a bearer save or removal is attributed to the session its body names.
 func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 	t.Parallel()
@@ -962,7 +962,7 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 		t.Fatalf("sync of a repository that is not a source: status=%d body=%s", other.Code, other.Body.String())
 	}
 
-	// authAny: an agent bearer may refresh, which is how the command reaches it.
+	// callerSignedIn: an agent bearer may refresh, which is how the command reaches it.
 	synced := agentRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "agent-token")
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync: status=%d body=%s", synced.Code, synced.Body.String())

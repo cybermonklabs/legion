@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/dashboard-builds", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/dashboard-builds", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/dashboard/builds"),
 		Description: "Which dashboard builds are served: entry the entry chunk " +
 			"(/assets/index-*.js) of a build some live server process serves, sorted, and serving whether it is the " +

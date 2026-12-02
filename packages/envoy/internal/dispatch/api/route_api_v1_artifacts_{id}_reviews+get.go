@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/artifacts/{id}/reviews",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Description: "List a document's approval reviews.",
 	Handler:     (*server).listArtifactReviews,
 	Successor:   successorIs(http.MethodGet, "/artifacts/{id}/reviews"),

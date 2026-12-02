@@ -979,7 +979,7 @@ func movedSinceTheCut(then, present asOfAnswer) bool {
 // caller without person on a route that needs it, and 404 for a read of what only the writes
 // after the cut made.
 func servedAtTheCut(route string, read asOfRead, caller asOfReader, answer asOfAnswer) string {
-	needsPerson := slices.Contains(declared(route).OAuthScopes, model.ScopePerson)
+	needsPerson := slices.Contains(declared(route).Caller.scopes(), model.ScopePerson)
 	if needsPerson && !caller.person {
 		var refusal refusalAnswer
 		_ = json.Unmarshal(answer.body, &refusal)

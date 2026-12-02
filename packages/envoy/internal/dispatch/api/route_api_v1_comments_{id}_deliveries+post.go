@@ -10,7 +10,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/comments/{id}/deliveries",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Description: "Retry a comment mention delivery; target is required when it has multiple mentions.",
 	Handler:     (*server).createCommentDelivery,
 	Successor:   successorIs(http.MethodPost, "/comments/{id}/deliveries"),

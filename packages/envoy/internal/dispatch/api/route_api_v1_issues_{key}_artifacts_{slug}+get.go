@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/issues/{key}/artifacts/{slug}",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Description: "Read an issue document by slug or unambiguous filename.",
 	Handler:     (*server).getArtifact,
 	Successor:   deletedFor(http.MethodGet, "/issues/{key}/artifacts?slug={slug}"),

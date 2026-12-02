@@ -13,9 +13,9 @@ import (
 // passes, while every broker token a machine holds, which holds no approve, is then answered on
 // it. This pins the rows themselves: a review, a decision's Keep, a credential's approve, deny and
 // machine lookup, the revoke of a credential grant, a machine login and a sign-in, and a personal
-// token's mint, change and revoke. Each is pinned at /api/v1 (its declaration's OAuthScopes) and
-// at the /api/v2 route that answers it, on that row's own scopes or, for the decision a credential
-// request's state sets, on the rule of that state (its Authorities).
+// token's mint, change and revoke. Each is pinned at /api/v1 (the scopes its declaration's caller
+// rule implies) and at the /api/v2 route that answers it, on that row's own scopes or, for the
+// decision a credential request's state sets, on the rule of that state (its Authorities).
 func TestEveryRowThatSettlesWhatAPersonSettlesNeedsApprove(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{
@@ -33,7 +33,7 @@ func TestEveryRowThatSettlesWhatAPersonSettlesNeedsApprove(t *testing.T) {
 		"DELETE /api/v1/me/agent-tokens/{id}",
 	} {
 		route, declared := declaredRoute(name)
-		scopes := route.OAuthScopes
+		scopes := route.Caller.scopes()
 		if !declared || !slices.Contains(scopes, model.ScopeApprove) {
 			t.Errorf("%s names the scopes %v, want %s among them: without it a broker token, which never holds %s, is answered there",
 				name, scopes, model.ScopeApprove, model.ScopeApprove)
@@ -65,9 +65,9 @@ func TestEveryRowThatSettlesWhatAPersonSettlesNeedsApprove(t *testing.T) {
 		switch {
 		case !mounted:
 			t.Errorf("%s is no route the table mounts", row.name)
-		case row.state == "" && !slices.Contains(route.OAuthScopes, model.ScopeApprove):
+		case row.state == "" && !slices.Contains(route.Caller.scopes(), model.ScopeApprove):
 			t.Errorf("%s names the scopes %v, want %s among them: without it a broker token, which never holds %s, is answered there",
-				row.name, route.OAuthScopes, model.ScopeApprove, model.ScopeApprove)
+				row.name, route.Caller.scopes(), model.ScopeApprove, model.ScopeApprove)
 		case row.state != "" && !slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool {
 			return rule.Where.In == partBody && rule.Where.Name == "state" && rule.Value == row.state &&
 				slices.Contains(rule.Scopes, model.ScopeApprove)

@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/artifacts/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodDelete, Pattern: "/artifacts/{id}", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Description: "Remove a document of an issue that is still untouched: made by typing a title and never written " +
 			"in (the person scope). It answers 204 and appends artifact.removed on the issue, and it leaves no row behind. " +
 			"A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, " +
@@ -18,9 +18,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"ISSUE_CLOSED; 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.removeArtifact,
 		Resource: "artifacts", Kind: kindItem, Key: "{id}",
-		Shape:       routeShape{Status: http.StatusNoContent},
-		OAuthScopes: v2PersonScope,
-		Scope:       scopeProject, ProjectOf: projectPathArtifact,
+		Shape: routeShape{Status: http.StatusNoContent},
+		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs: v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal,

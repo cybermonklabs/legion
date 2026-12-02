@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/machine-logins", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/machine-logins", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/machine-logins"),
 		Description: "The machine logins the caller may revoke that can still reach a secret, from the secrets " +
 			"broker, newest first: every service's login, whoever approved it, the caller's own machines' and the " +
@@ -22,9 +22,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"scope. " + brokerPageText + ". " + brokerRelayText + ".",
 		Handler:  s.listMachineLoginsV2,
 		Resource: "machine-logins", Kind: kindCollection, Key: "{id}",
-		Query:       brokerListV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: page[wire.LauncherCredentialResp]{}, Refusals: brokerRefusalAnswers(brokerMachineLoginsCall)},
-		OAuthScopes: v2PersonScope,
-		Refusals:    listRefusals(brokerRefusals(nil, brokerMachineLoginsCall)...),
+		Query:    brokerListV2Query{},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[wire.LauncherCredentialResp]{}, Refusals: brokerRefusalAnswers(brokerMachineLoginsCall)},
+		Refusals: listRefusals(brokerRefusals(nil, brokerMachineLoginsCall)...),
 	}
 })

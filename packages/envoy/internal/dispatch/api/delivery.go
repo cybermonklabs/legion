@@ -30,7 +30,7 @@ const defaultDeliveryWindow = 7 * 24 * time.Hour
 // population at roughly 3,500 pull requests, so three times that backfill window is generous
 // headroom for a real dashboard query while still refusing the unbounded "from the epoch" request
 // an authenticated-but-careless caller (any agent session; GET /api/v1/delivery/timeline and GET
-// /api/v2/delivery/timeline are authAny) could otherwise send against the shared pool.
+// /api/v2/delivery/timeline are callerSignedIn) could otherwise send against the shared pool.
 const maxDeliveryWindow = 3 * 28 * 24 * time.Hour
 
 // The timeline's facets, by the query parameter that selects each and the facet_counts key that
