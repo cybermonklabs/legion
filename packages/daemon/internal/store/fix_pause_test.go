@@ -92,6 +92,7 @@ func TestAPauseBackstopArmsForTheFix(t *testing.T) {
 // beside OpenRoles and the six-argument shape so callers above S1 compile and arm backstops as
 // main does.
 func TestCancelIssueReleaseWithOldPauseRules(t *testing.T) {
+	t.Parallel()
 	t.Run("old OpenPhaseRole and five-argument GetsBackstop arm backstop as main does", func(t *testing.T) {
 		ctx := context.Background()
 		st := migratedStore(t)
