@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
@@ -70,19 +69,15 @@ func ReadSchema(ctx context.Context, db DB) (Schema, error) {
 }
 
 func readBuiltins(ctx context.Context, db DB) ([]string, error) {
-	rows, err := db.Query(ctx, `
-		select distinct p.proname
-		from pg_catalog.pg_proc p
-		join pg_catalog.pg_namespace n on n.oid = p.pronamespace
-		where n.nspname = 'pg_catalog'`)
-	if err == nil {
-		var names []string
-		names, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		if err == nil {
-			return names, nil
-		}
+	functions, err := readBuiltinFunctions(ctx, db, false)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("read catalog built-in functions: %w", err)
+	names := make([]string, len(functions))
+	for i, fn := range functions {
+		names[i] = fn.Name
+	}
+	return names, nil
 }
 
 type parsedFunction struct {
@@ -159,7 +154,7 @@ func readEffects(root *parsedFunction, public map[string][]*parsedFunction, buil
 	return Effects{Calls: calls, Reachable: slices.Sorted(maps.Keys(reachable)), Writes: slices.Sorted(maps.Keys(writes)), Notifies: slices.Sorted(maps.Keys(notifies))}
 }
 
-// Derived builds the generated fields of a table record from its triggers.
+// Derived builds a table record's generated fields from the catalog.
 // A new record may precede its function-owner assignments; an update may not.
 func (s Schema) Derived(table string, owners map[string]string, allowUnowned bool) (tables.Derived, error) {
 	var derived tables.Derived
@@ -191,5 +186,22 @@ func (s Schema) Derived(table string, owners map[string]string, allowUnowned boo
 	}
 	slices.SortFunc(derived.Triggers, func(a, b tables.Trigger) int { return cmp.Compare(a.Name, b.Name) })
 	derived.Functions = slices.Sorted(maps.Keys(functions))
+	writers := map[string]struct{}{}
+	for _, fn := range s.Functions {
+		if !fn.HasSQLBody() {
+			continue
+		}
+		effects, ok := s.Effects[fn.OID]
+		if !ok {
+			return tables.Derived{}, fmt.Errorf("function %s has no recorded effects", fn.Name)
+		}
+		if effects.Err != nil {
+			return tables.Derived{}, effects.Err
+		}
+		if slices.Contains(effects.Writes, table) {
+			writers[fn.Name] = struct{}{}
+		}
+	}
+	derived.WrittenBy = slices.Sorted(maps.Keys(writers))
 	return derived, nil
 }

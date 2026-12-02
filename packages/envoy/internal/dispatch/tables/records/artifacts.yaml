@@ -35,3 +35,4 @@ readers:
     reason: >-
       Compare document nodes and their ownership with the source rows, match anchors and owners, and
       count document graph writes.
+written_by: []

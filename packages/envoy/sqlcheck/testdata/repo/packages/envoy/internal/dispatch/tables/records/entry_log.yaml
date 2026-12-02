@@ -1,0 +1,9 @@
+table: entry_log
+owner: beta
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+written_by: [record_log]
+readers:
+  - package: packages/envoy/audit
+    reason: Read log entries for the audit.

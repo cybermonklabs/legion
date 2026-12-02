@@ -11,3 +11,5 @@ triggers:
         - owner_lock_legacy_mark
 functions:
     - owner_lock_legacy_arrival
+written_by:
+    - dashboard_builds_last_live

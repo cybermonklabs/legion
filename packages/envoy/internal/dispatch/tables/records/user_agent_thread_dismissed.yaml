@@ -9,3 +9,5 @@ readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-
       Count agent thread dismissals for graph sizing.
+written_by:
+    - user_agent_thread_dismissed_clear

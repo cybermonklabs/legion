@@ -26,6 +26,7 @@ type Record struct {
 	AsOf            string    `yaml:"as_of"`
 	Triggers        []Trigger `yaml:"triggers,omitempty"`
 	Functions       []string  `yaml:"functions,omitempty"`
+	WrittenBy       []string  `yaml:"written_by,omitempty"`
 	Readers         []Reader  `yaml:"readers,omitempty"`
 	OverCensusLimit bool      `yaml:"over_census_limit,omitempty"`
 	Measured        *Measured `yaml:"measured,omitempty"`
@@ -93,6 +94,11 @@ func LoadFS(repo, records, owners fs.FS) (*Set, error) {
 		}
 		if err := record.validate(set.Owners); err != nil {
 			return err
+		}
+		for _, name := range record.WrittenBy {
+			if _, ok := set.FunctionOwners[name]; !ok {
+				return fmt.Errorf("written_by function %q has no owner", name)
+			}
 		}
 		set.Records[record.Table] = record
 		return nil

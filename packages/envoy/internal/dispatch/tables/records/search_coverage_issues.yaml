@@ -11,3 +11,10 @@ triggers:
         - search_coverage_deltas
 functions:
     - search_coverage_issue_classes
+written_by:
+    - search_coverage_artifact_versions_refresh
+    - search_coverage_artifacts_refresh
+    - search_coverage_count_embeddings
+    - search_coverage_issue_refresh
+    - search_coverage_issues_refresh
+    - search_coverage_truncated

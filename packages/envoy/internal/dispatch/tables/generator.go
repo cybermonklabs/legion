@@ -12,10 +12,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Derived contains the two table record fields computed from the catalog.
+// Derived contains the table record fields computed from the catalog.
 type Derived struct {
 	Triggers  []Trigger `yaml:"triggers"`
 	Functions []string  `yaml:"functions"`
+	WrittenBy []string  `yaml:"written_by"`
 }
 
 // WriteDerived creates an incomplete record for table, or replaces just the generated
@@ -91,8 +92,8 @@ func rewriteDerived(before []byte, table string, derived Derived) ([]byte, error
 			break
 		}
 	}
-	fields := []string{"triggers", "functions"}
-	values := []any{derived.Triggers, derived.Functions}
+	fields := []string{"triggers", "functions", "written_by"}
+	values := []any{derived.Triggers, derived.Functions, derived.WrittenBy}
 	seen := map[string]bool{}
 	var out bytes.Buffer
 	out.Grow(len(before))

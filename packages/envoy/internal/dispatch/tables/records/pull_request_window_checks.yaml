@@ -21,3 +21,4 @@ triggers:
         - dispatch_merge_window
 functions:
     - merge_window_notify
+written_by: []

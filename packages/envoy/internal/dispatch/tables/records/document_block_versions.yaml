@@ -9,3 +9,5 @@ readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-
       Date block index work that is still owed and measure the backlog table.
+written_by:
+    - document_block_versions_owe

@@ -14,3 +14,4 @@ triggers:
 functions:
     - delivery_change_log
     - delivery_pull_requests_changed
+written_by: []

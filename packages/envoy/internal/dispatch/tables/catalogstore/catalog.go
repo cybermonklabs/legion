@@ -4,6 +4,7 @@ package catalogstore
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -83,6 +84,49 @@ func ReadFunctions(ctx context.Context, db DB) ([]Function, error) {
 		where n.nspname = 'public' and p.prokind = 'f'
 		order by p.proname, l.lanname, p.oid`)
 	return collect[Function](rows, err, "functions")
+}
+
+// BuiltinFunction identifies a catalog or extension function, without its
+// signature. One entry represents all overloads in that schema.
+type BuiltinFunction struct {
+	Schema string
+	Name   string
+}
+
+// ReadBuiltinFunctions lists the functions owned by PostgreSQL or an installed
+// extension, in schema and name order.
+func ReadBuiltinFunctions(ctx context.Context, db DB) ([]BuiltinFunction, error) {
+	return readBuiltinFunctions(ctx, db, true)
+}
+
+func readBuiltinFunctions(ctx context.Context, db DB, extensions bool) ([]BuiltinFunction, error) {
+	rows, err := db.Query(ctx, `
+		select distinct n.nspname::text collate "C" as schema, p.proname::text collate "C" as name
+		from pg_catalog.pg_proc p
+		join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+		where n.nspname = 'pg_catalog'
+		   or ($1 and exists (
+		        select 1 from pg_catalog.pg_depend d
+		        where d.classid = 'pg_catalog.pg_proc'::regclass and d.objid = p.oid
+		          and d.objsubid = 0 and d.refclassid = 'pg_catalog.pg_extension'::regclass
+		          and d.deptype = 'e'
+		   ))
+		order by schema, name`, extensions)
+	return collect[BuiltinFunction](rows, err, "built-in and extension functions")
+}
+
+// FormatBuiltinFunctions writes sqlcheck's schema-and-name inventory.
+func FormatBuiltinFunctions(functions []BuiltinFunction) string {
+	const header = "# Generated from packages/envoy: go run ./internal/dispatch/tables/cmd/tables -builtins sqlcheck/builtins.txt -migrate -dsn <database-url>\n"
+	var out strings.Builder
+	out.WriteString(header)
+	for _, fn := range functions {
+		out.WriteString(fn.Schema)
+		out.WriteByte('\t')
+		out.WriteString(fn.Name)
+		out.WriteByte('\n')
+	}
+	return out.String()
 }
 
 // ReadFunctionDefinition returns a complete CREATE FUNCTION statement. Use the OID from

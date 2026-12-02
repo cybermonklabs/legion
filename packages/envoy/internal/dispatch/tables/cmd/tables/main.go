@@ -25,7 +25,8 @@ func run(ctx context.Context, args []string) error {
 	lintPackages := flags.Bool("lint-packages", false, "write lint-packages.txt from the module notes")
 	update := flags.Bool("update", false, "update generated fields in existing table records")
 	create := flags.Bool("new", false, "write missing table records with owner: TODO")
-	migrate := flags.Bool("migrate", false, "apply Dispatch migrations before -new or -update")
+	builtins := flags.String("builtins", "", "write the PostgreSQL and extension function inventory to this file")
+	migrate := flags.Bool("migrate", false, "apply Dispatch migrations before -new, -update, or -builtins")
 	dsn := flags.String("dsn", "", "connection string for the database")
 	records := flags.String("records-dir", "internal/dispatch/tables/records", "table records directory")
 	owners := flags.String("owners-dir", "internal/dispatch/tables/owners", "function owners directory")
@@ -35,25 +36,33 @@ func run(ctx context.Context, args []string) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	if *migrate && (*lintPackages || *update == *create) {
-		return errors.New("-migrate requires exactly one of -new or -update")
-	}
-	switch {
-	case *lintPackages && !*update && !*create:
-		return writeLintPackages(ctx)
-	case !*lintPackages && *update != *create:
-		if *dsn == "" {
-			return errors.New("-new and -update require -dsn")
+	modes := 0
+	for _, selected := range []bool{*lintPackages, *create, *update, *builtins != ""} {
+		if selected {
+			modes++
 		}
+	}
+	if modes != 1 {
+		return errors.New("specify exactly one of -lint-packages, -new, -update, or -builtins")
+	}
+	if *lintPackages {
 		if *migrate {
-			if err := migrateDatabase(ctx, *dsn); err != nil {
-				return err
-			}
+			return errors.New("-migrate requires -new, -update, or -builtins")
 		}
-		return writeRecords(ctx, *dsn, *records, *owners, *create)
-	default:
-		return errors.New("specify exactly one of -lint-packages, -new, or -update")
+		return writeLintPackages(ctx)
 	}
+	if *dsn == "" {
+		return errors.New("-new, -update, and -builtins require -dsn")
+	}
+	if *migrate {
+		if err := migrateDatabase(ctx, *dsn); err != nil {
+			return err
+		}
+	}
+	if *builtins != "" {
+		return writeBuiltins(ctx, *dsn, *builtins)
+	}
+	return writeRecords(ctx, *dsn, *records, *owners, *create)
 }
 
 func migrateDatabase(ctx context.Context, dsn string) error {
@@ -75,6 +84,17 @@ func writeLintPackages(ctx context.Context) error {
 	}
 	const output = "internal/dispatch/tables/lint-packages.txt"
 	return os.WriteFile(output, []byte(strings.Join(patterns, "\n")+"\n"), 0o644)
+}
+
+func writeBuiltins(ctx context.Context, dsn, path string) error {
+	functions, err := catalogstore.ReadBuiltinFunctionsFromDSN(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	if len(functions) == 0 {
+		return errors.New("the catalog returned no built-in functions")
+	}
+	return os.WriteFile(path, []byte(catalogstore.FormatBuiltinFunctions(functions)), 0o644)
 }
 
 func writeRecords(ctx context.Context, dsn, recordsDir, ownersDir string, create bool) error {

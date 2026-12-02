@@ -5,3 +5,10 @@ lifecycle: lasting
 as_of: refused-under-cut
 triggers: []
 functions: []
+written_by:
+    - delivery_change_log
+    - delivery_pull_requests_changed
+    - delivery_run_jobs_changed
+    - delivery_runs_changed
+    - delivery_session_groups_changed
+    - delivery_settings_changed

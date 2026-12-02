@@ -11,3 +11,4 @@ triggers:
         - dispatch_github_read_attempts
 functions:
     - github_read_attempts_notify
+written_by: []

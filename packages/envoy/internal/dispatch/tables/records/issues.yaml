@@ -63,3 +63,5 @@ readers:
     reason: >-
       Compare issue node scope with the issue rows, resolve route roles and owners, and count issue
       graph writes.
+written_by:
+    - artifact_versions_issues_search

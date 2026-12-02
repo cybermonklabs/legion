@@ -5,3 +5,7 @@ lifecycle: lasting
 as_of: refused-under-cut
 triggers: []
 functions: []
+written_by:
+    - comment_side_table_watermark
+    - comment_watermark_bump
+    - comments_watermark

@@ -1,0 +1,9 @@
+owner decl ChangedDeclaration sites=1 writes=entry_log
+owner func EditedInPlace sites=1 writes=entry_log
+owner func ExtraSite sites=1 writes=entry_log
+owner func NewTable sites=1 writes=entry_log
+place decl ChangedDeclaration sites=1 writes=entry_log
+place func EditedInPlace sites=1 writes=entry_log
+place func ExtraSite sites=1 writes=entry_log
+place func NewTable sites=1 writes=entry_log
+place func SameHolderNewRule sites=1 writes=

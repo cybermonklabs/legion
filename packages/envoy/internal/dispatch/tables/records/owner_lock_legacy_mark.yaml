@@ -9,3 +9,6 @@ lifecycle_reason: >-
 as_of: refused-under-cut
 triggers: []
 functions: []
+written_by:
+    - owner_lock_legacy_arrival
+    - owner_lock_legacy_registration

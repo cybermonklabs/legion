@@ -10,3 +10,8 @@ readers:
     reason: >-
       Count thread participants, deliveries to participants, read marks, and dismissals for graph
       sizing.
+written_by:
+    - user_threads_ask
+    - user_threads_comment
+    - user_threads_message
+    - user_threads_record

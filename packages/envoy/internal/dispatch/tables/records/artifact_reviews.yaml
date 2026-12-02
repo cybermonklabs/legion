@@ -21,3 +21,5 @@ functions:
     - artifact_reviews_event_seq
     - artifact_reviews_own_row
     - artifact_version_text_sha256
+written_by:
+    - artifact_reviews_event_seq

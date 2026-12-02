@@ -11,3 +11,4 @@ triggers:
         - dispatch_edit_notices
 functions:
     - document_edit_notices_notify
+written_by: []

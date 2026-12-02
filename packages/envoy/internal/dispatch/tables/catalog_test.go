@@ -2,6 +2,7 @@ package tables_test
 
 //ci:reads .dispatch/architecture/** The catalog checks load the table records and the architecture notes through tables.Load.
 //ci:reads packages/envoy/internal/dispatch/tables/baseline/functions.txt The function write check reads the function ownership baseline.
+//ci:reads packages/envoy/sqlcheck/builtins.txt The catalog function inventory test compares this file with PostgreSQL.
 
 import (
 	"errors"
@@ -131,9 +132,38 @@ func TestEveryTriggerAndNotifyIsRecorded(t *testing.T) {
 			continue
 		}
 		got := set.Records[table.Name]
-		if !slices.EqualFunc(got.Triggers, want.Triggers, sameTrigger) || !slices.Equal(got.Functions, want.Functions) {
-			t.Errorf("records/%s.yaml has stale generated fields; run tables -update\n got: triggers=%+v functions=%v\nwant: triggers=%+v functions=%v", table.Name, got.Triggers, got.Functions, want.Triggers, want.Functions)
+		if !slices.EqualFunc(got.Triggers, want.Triggers, sameTrigger) ||
+			!slices.Equal(got.Functions, want.Functions) || !slices.Equal(got.WrittenBy, want.WrittenBy) {
+			t.Errorf("records/%s.yaml has stale generated fields; run tables -update\n got: triggers=%+v functions=%v written_by=%v\nwant: triggers=%+v functions=%v written_by=%v",
+				table.Name, got.Triggers, got.Functions, got.WrittenBy, want.Triggers, want.Functions, want.WrittenBy)
 		}
+	}
+}
+
+func TestTheBuiltinFunctionsMatchTheMigratedSchema(t *testing.T) {
+	db := storetest.Open(t)
+	functions, err := catalogstore.ReadBuiltinFunctions(testwait.Context(t), db.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(functions) == 0 {
+		t.Fatal("the migrated catalog returned no built-in functions")
+	}
+	const file = "../../../sqlcheck/builtins.txt"
+	got, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := catalogstore.FormatBuiltinFunctions(functions)
+	if string(got) != want {
+		have, live := strings.Split(string(got), "\n"), strings.Split(want, "\n")
+		for i := range min(len(have), len(live)) {
+			if have[i] != live[i] {
+				t.Errorf("%s:%d: file has %q, catalog expects %q", file, i+1, have[i], live[i])
+				break
+			}
+		}
+		t.Fatalf("%s does not match the %d catalog functions; regenerate it with the command on line 1", file, len(functions))
 	}
 }
 

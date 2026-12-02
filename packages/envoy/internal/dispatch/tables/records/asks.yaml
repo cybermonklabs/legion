@@ -93,3 +93,4 @@ readers:
     reason: >-
       Compare ask nodes and scope with their rows, find authors and sessions, and count ask parts
       copied between documents.
+written_by: []

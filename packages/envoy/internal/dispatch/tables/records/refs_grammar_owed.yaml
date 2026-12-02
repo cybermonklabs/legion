@@ -7,3 +7,7 @@ lifecycle_reason: >-
 as_of: refused-under-cut
 triggers: []
 functions: []
+written_by:
+    - refs_grammar_owe
+    - refs_grammar_owe_ask_scope
+    - refs_grammar_owe_version
