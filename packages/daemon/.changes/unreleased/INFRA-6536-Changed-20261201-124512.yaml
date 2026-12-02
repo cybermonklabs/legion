@@ -11,7 +11,7 @@ body: |-
   If that notice recurs after the fresh session, the controller opens one finding ask for the operator because the provider key may be unreadable.
   It does not compact or start another fresh session in that case.
   For the session's cost cap, it asks the operator to raise the cap without compacting.
-  A compaction refused CLAIM_NOT_RUNNING for a suspended claim now names resume_agent (`legion claims resume`) as what starts it again, in place of the fresh session.
+  A compaction refused CLAIM_NOT_RUNNING for a suspended workflow claim now names what lifts its suspension, in place of the fresh session: resume_agent (`legion claims resume`) for the controller's own, the operator's `legion claims resume` for the operator's, the role's next wake for a pod release, and the daemon's rule for the rest.
 time: 2026-12-01T12:45:12Z
 custom:
   Issue: INFRA-6536

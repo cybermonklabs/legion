@@ -36,10 +36,12 @@ While the project is paused, `compact` and `fresh_session` answer `PROJECT_PAUSE
 
 ## `CLAIM_NOT_RUNNING` from any `compact`
 
-Outside a `provider-errors` wake, act on the claim's state in `read_state`:
+Outside a `provider-errors` wake, act on the claim's state in `read_state`, and on whether you suspended it:
 
 - `failed` or `retired`: take no `compact` and no `fresh_session`; it is its architect's, or yours as `worker-died` for a tree root's architect.
 
-- `suspended`: `resume_agent` it, unless `suspendedBy` is `operator` (only the operator lifts that) or `released` (its next wake brings the pod back): then take nothing.
+- `suspended` by your own `suspend`: lift it with `resume_agent` when you decide to.
+
+- `suspended` by anything else: take nothing; a pod release starts again at its next wake, only the operator lifts the operator's suspension, and a daemon rule's suspension starts again by that rule.
 
 - Any other state is a claim stored working with no process behind it: `fresh_session` it.

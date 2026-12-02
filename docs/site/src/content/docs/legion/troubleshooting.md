@@ -1055,8 +1055,10 @@ It does not use Oh My Pi's `compact` request, whose summary request Anthropic re
 The daemon sends the task the claim owes again.
 The session, workspace and issue knowledge stay, but the provider reads a shorter transcript.
 It reaches a claim whose agent is ready or idle, a root architect included, and refuses a
-suspended, failed or retired claim naming what starts it again: `legion claims resume` for a
-suspended workflow role, `--fresh-session` for a failed or retired one, and the daemon's controller keeper for the project's own controller claim, which only
+suspended, failed or retired claim naming what starts it again: for a suspended workflow role,
+what lifts its suspension (`resume_agent` for the controller's own, the operator's
+`legion claims resume` for the operator's, the role's next wake for a pod release, the daemon's
+rule for the rest), `--fresh-session` for a failed or retired one, and the daemon's controller keeper for the project's own controller claim, which only
 `--claim` can name and which `--fresh-session` refuses in every state but failed or retired under
 `cyber_policy`, a keeper whose resume an operator's own suspension holds. For a controller held for
 `cyber_policy`, which its keeper retries no more, it names `legion claims retry --claim <token>`.

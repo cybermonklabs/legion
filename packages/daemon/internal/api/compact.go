@@ -178,9 +178,9 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 //
 //   - a claim that is suspended, failed or retired runs no agent at all, so there is no session
 //     to ask (startsAgain). Such a claim is started again rather than compacted, and the refusal
-//     names what does start it, which the claim's role decides: fresh_session for every
-//     workflow role, and the daemon's controller keeper for the project's own controller, which
-//     fresh_session refuses (startsAgainName);
+//     names what does start it (startsAgainOf): for a suspended workflow claim, what lifts that
+//     suspension; fresh_session for a failed or retired workflow claim; and the daemon's
+//     controller keeper for the project's own controller, which fresh_session refuses;
 //   - a claim stored working whose process that read finds running is refused because Oh My Pi
 //     refuses a handoff in whatever turn that process is in, and that turn may be the one that
 //     ends the run of provider errors; the refusal says the claim is stored working, which is
@@ -434,9 +434,9 @@ const overADeadProcess = "stored working over a process that is no longer runnin
 // stored working that the read of its process found nothing behind (refuseState). doing is
 // what that claim is, in the words the sentence reads it as — the state for the first, and
 // what the read found for the second (overADeadProcess). There is no session to compact either
-// way, so both are named what starts the claim again, which the claim's role decides, and for the
-// project's own controller whether it is held for a cyber-policy refusal (claimNotRunning,
-// startsAgainOf). The one claim of the second window it is not given to is the project's own
+// way, so both are named what starts the claim again, which the claim's role, its state and who
+// suspended it decide, and for the project's own controller whether it is held for a cyber-policy
+// refusal (claimNotRunning, startsAgainOf). The one claim of the second window it is not given to is the project's own
 // controller, which has a sentence of its own (refuseDeadController).
 //
 // hold is the refusal the caller's resume meets (supervise.Claim.HeldAgainst), nil where there is
@@ -478,8 +478,17 @@ func (s *server) refuseDeadController(w http.ResponseWriter, r *http.Request, to
 // claim instead, spelled as both doors' callers know it.
 const freshSessionName = "fresh_session (`legion claims retry --fresh-session`)"
 
-// resumeAgentName names the resume operation as callers of both compaction doors know it.
+// resumeAgentName names the controller's resume operation as callers of both compaction doors know it.
 const resumeAgentName = "resume_agent (`legion claims resume`)"
+
+// What starts a suspended workflow claim again when the controller did not suspend it
+// (startsAgainOf): the operator's own resume for the operator's suspension, the wake that brings a
+// released claim's pod back, and the daemon's rule for every other source.
+const (
+	operatorResumeName = "the operator's `legion claims resume`"
+	roleWakeName       = "its role's next wake, which brings its pod back,"
+	daemonRuleName     = "the daemon's rule that suspended it"
+)
 
 // controllerKeeperName is what starts the project's own controller again, in the words the
 // fresh session's own refusal of the controller gives it (freshSession). It names the one state
@@ -512,14 +521,28 @@ func startsAgainName(role claim.Role) string {
 // which its keeper retries no more (supervise.Claim.KeeperRetries). That controller's way back is
 // the operator's retry, which starts its agent again in a new session (supervise.RetryCommand); the
 // controller's own fresh_session cannot name the controller's claim, so freshSessionName would
-// send the operator to a door that does not reach it. A suspended workflow claim is started again
-// by a resume, in the session it holds (resumeAgentName), not by a fresh session that leaves it.
+// send the operator to a door that does not reach it. For a suspended workflow claim, the refusal
+// names what lifts that suspension, by who suspended it (supervise.Claim.SuspendedBy): resume_agent
+// for the controller's own, the operator's resume for the operator's, the role's next wake for a
+// pod release, and the daemon's rule for the rest. Only the controller's own names resume_agent: a
+// released claim starts again at its next wake, and an early resume would only start its pod for
+// nothing; the operator's suspension only the operator lifts; and a daemon rule's starts again by
+// that rule.
 func startsAgainOf(c supervise.Claim) string {
 	if c.Role == claim.RoleController && !c.KeeperRetries() {
 		return "the operator's `" + supervise.RetryCommand(c.Token) + "`"
 	}
 	if c.State == supervise.StateSuspended && c.Role != claim.RoleController {
-		return resumeAgentName
+		switch c.SuspendedBy {
+		case supervise.SuspendedByController:
+			return resumeAgentName
+		case supervise.SuspendedByOperator:
+			return operatorResumeName
+		case supervise.SuspendedByReleased:
+			return roleWakeName
+		default:
+			return daemonRuleName
+		}
 	}
 	return startsAgainName(c.Role)
 }

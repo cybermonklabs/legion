@@ -554,9 +554,8 @@ func TestAStartDropsTheDaemonsHoldAndTheIdleClaimItLeavesIsCompacted(t *testing.
 	}
 }
 
-// A claim whose agent is not running has no session to compact, and the refusal names the
-// operation that does reach it: the resume for a suspended claim, and the fresh session for one an
-// operator stopped and for a failed one.
+// A claim whose agent is not running has no session to compact. The refusal points to resume_agent
+// for a claim the controller suspended, and to a fresh session for a stopped or failed claim.
 func TestACompactionIsRefusedForASuspendedAStoppedAndAFailedClaimNamingWhatStartsItAgain(t *testing.T) {
 	for _, tc := range freshSessionCases() {
 		if tc.name == "a phase worker idle on the provider-error ladder" || tc.name == "an idle root architect" {
@@ -578,6 +577,35 @@ func TestACompactionIsRefusedForASuspendedAStoppedAndAFailedClaimNamingWhatStart
 				refusedSaying(t, recorder, http.StatusConflict, claimNotRunning,
 					string(token)+" is "+string(state)+", so it runs no Oh My Pi session to compact; "+
 						wantRecovery+" starts it again instead")
+			})
+		}
+	}
+}
+
+func TestACompactionOfAClaimAnotherSourceSuspendedNamesWhatStartsItAgain(t *testing.T) {
+	for _, door := range compactDoors() {
+		for _, tc := range []struct {
+			by   supervise.SuspendSource
+			want string
+		}{
+			{supervise.SuspendedByReleased, "its role's next wake, which brings its pod back,"},
+			{supervise.SuspendedByDaemon, "the daemon's rule that suspended it"},
+			{supervise.SuspendedByOperator, "the operator's `legion claims resume`"},
+		} {
+			// The controller's door answers an operator suspension with the separate hold sentence.
+			if tc.by == supervise.SuspendedByOperator && door.by == supervise.SuspendedByController {
+				continue
+			}
+			t.Run(door.name+": suspended by "+string(tc.by), func(t *testing.T) {
+				h := compactHarness(t, nil)
+				token := suspendedImplementer(t, h, tc.by)
+				connected(h, token)
+
+				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer)
+
+				refusedSaying(t, recorder, http.StatusConflict, claimNotRunning,
+					string(token)+" is suspended, so it runs no Oh My Pi session to compact; "+
+						tc.want+" starts it again instead")
 			})
 		}
 	}
