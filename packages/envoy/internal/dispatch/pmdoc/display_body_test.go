@@ -271,13 +271,14 @@ func displayBodyCommentShapes() []countedShape {
 	leaf.sizes = [2]int{small, small * growthStep}
 	// Measured in the issue pod on 2026-12-02 with Go 1.27.3.
 	leaf.reading = countedReading{past: 4.714285714285714, most: 5.527777777777778, scanMost: 0.9444444444444444}
-	leaf.prepare = func(t *testing.T, size int) (int, int, func() string) {
+	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
 		body := commentsAgainstEachOther(size)
-		return size, len(body), func() string {
-			if shown := withoutHTMLComments(body); shown != "" {
+		return size, len(body), func() countedResult {
+			shown := withoutHTMLComments(body)
+			if shown != "" {
 				t.Fatalf("%d characters of comments draw as %.40q, want nothing", len(body), shown)
 			}
-			return ""
+			return countedResult{text: shown}
 		}
 	}
 	return []countedShape{leaf}

@@ -198,7 +198,7 @@ func heavyBodyLeaf(shape heavybodies.Shape, operation string, reading countedRea
 		leaf.sizes = [2]int{whole / growthStep, whole}
 	}
 	name, pastCap, small := leaf.name, leaf.perCharacterGrowth, leaf.sizes[0]
-	leaf.prepare = func(t *testing.T, size int) (int, int, func() string) {
+	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
 		body := shape.Body(size)
 		bounded := !pastCap || (operation == "read" && size == small)
 		if bounded && len(body) > heavybodies.BlockCap {
@@ -206,14 +206,14 @@ func heavyBodyLeaf(shape heavybodies.Shape, operation string, reading countedRea
 		}
 		switch operation {
 		case "read":
-			return size, len(body), func() string {
+			return size, len(body), func() countedResult {
 				_, err := ParseRendering(body)
-				return expectVerdict(t, name, shape.Refusal, len(body), err)
+				return countedResult{text: expectVerdict(t, name, shape.Refusal, len(body), err)}
 			}
 		case "parse at the cap", "parse growth", "parse":
-			return size, len(body), func() string {
+			return size, len(body), func() countedResult {
 				_, err := ParseForWrite(body, nil)
-				return expectVerdict(t, name, shape.Refusal, len(body), err)
+				return countedResult{text: expectVerdict(t, name, shape.Refusal, len(body), err)}
 			}
 		case "write", "whole write":
 			return size, len(body), prepareHeavyWrite(t, name, body, operation == "whole write")
@@ -253,11 +253,11 @@ func wholeWriteBudget() *WriteBudget {
 
 // prepareHeavyWrite builds a fresh document before the operation-only count starts. The
 // operation checks that the parse, update and encode succeed and reports the encoded length.
-func prepareHeavyWrite(t *testing.T, what, body string, whole bool) func() string {
+func prepareHeavyWrite(t *testing.T, what, body string, whole bool) func() countedResult {
 	// The document service writes to the same fragment (internal/dispatch/docs/tree.go).
 	doc := crdt.New(crdt.WithClientID(heavyClientID))
 	fragment := doc.GetXmlFragment("prosemirror")
-	return func() string {
+	return func() countedResult {
 		var tree *Node
 		var err error
 		if whole {
@@ -278,7 +278,7 @@ func prepareHeavyWrite(t *testing.T, what, body string, whole bool) func() strin
 		if encoded == 0 {
 			t.Fatalf("%s at %d characters encoded no update", what, len(body))
 		}
-		return fmt.Sprintf("stored; %d bytes encoded", encoded)
+		return countedResult{text: fmt.Sprintf("stored; %d bytes encoded", encoded)}
 	}
 }
 

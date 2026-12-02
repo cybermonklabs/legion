@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -69,31 +70,38 @@ func linearShape(shape, operation, unit string) countedShape {
 // parseGrowthShape counts a markdown operation but not the building of its input.
 func parseGrowthShape(shape, operation, unit string, body func(int) string, allowMarksRefusal bool) countedShape {
 	leaf := linearShape(shape, operation, unit)
-	leaf.prepare = func(t *testing.T, size int) (int, int, func() string) {
+	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
 		markdown := body(size)
-		return size, len(markdown), func() string {
+		return size, len(markdown), func() countedResult {
+			var doc *Node
 			var err error
 			switch operation {
 			case "Parse":
-				_, err = Parse(markdown)
+				doc, err = Parse(markdown)
 			case "ParseForWrite":
-				_, err = ParseForWrite(markdown, nil)
+				doc, err = ParseForWrite(markdown, nil)
 			case "ParseRendering":
-				_, err = ParseRendering(markdown)
+				doc, err = ParseRendering(markdown)
 			case "ParseRendering+Render":
-				var doc *Node
 				doc, err = ParseRendering(markdown)
 				if err != nil {
 					t.Fatalf("ParseRendering at %d bytes: %v", len(markdown), err)
 				}
-				_, err = Render(doc)
+				rendered, err := Render(doc)
+				if err != nil {
+					t.Fatalf("%s at %d bytes: %v", operation, len(markdown), err)
+				}
+				return countedResult{text: rendered, rendered: true}
 			default:
 				t.Fatalf("unknown markdown operation %q", operation)
 			}
-			if err != nil && !(allowMarksRefusal && refusedForItsMarks(err)) {
-				t.Fatalf("%s at %d bytes: %v", operation, len(markdown), err)
+			if err != nil {
+				if !(allowMarksRefusal && refusedForItsMarks(err)) {
+					t.Fatalf("%s at %d bytes: %v", operation, len(markdown), err)
+				}
+				return countedResult{text: err.Error()}
 			}
-			return ""
+			return countedResult{tree: doc}
 		}
 	}
 	return leaf
@@ -102,7 +110,7 @@ func parseGrowthShape(shape, operation, unit string, body func(int) string, allo
 // renderGrowthShape builds the render tree outside the operation it counts.
 func renderGrowthShape(shape, unit string, body func(int) string, label string) countedShape {
 	leaf := linearShape(shape, "Render", unit)
-	leaf.prepare = func(t *testing.T, size int) (int, int, func() string) {
+	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
 		text := body(size)
 		doc := &Node{Type: "doc", Children: []*Node{paragraph(text)}}
 		characters := len(text)
@@ -110,11 +118,12 @@ func renderGrowthShape(shape, unit string, body func(int) string, label string) 
 			doc.Children = append(doc.Children, footnoteDefinition(label, paragraph("x")))
 			characters++
 		}
-		return size, characters, func() string {
-			if _, err := Render(doc); err != nil {
+		return size, characters, func() countedResult {
+			rendered, err := Render(doc)
+			if err != nil {
 				t.Fatalf("Render at %d bytes: %v", len(text), err)
 			}
-			return ""
+			return countedResult{text: rendered, rendered: true}
 		}
 	}
 	return leaf
@@ -562,7 +571,7 @@ func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 	runLinearRow(t)
 }
 
-// updateShapes builds a fresh document outside each measured Update and checks its read-back.
+// updateShapes builds a fresh document outside each measured Update.
 func updateShapes() []countedShape {
 	var shapes []countedShape
 	for _, test := range []struct{ name, from, to string }{
@@ -572,17 +581,15 @@ func updateShapes() []countedShape {
 		{"replacing a quote of headings with a quote of rules", "> #\n", "> ***\n"},
 	} {
 		leaf := linearShape(test.name, "Update", "block")
-		leaf.prepare = func(t *testing.T, blocks int) (int, int, func() string) {
+		leaf.prepare = func(t *testing.T, blocks int) (int, int, func() countedResult) {
 			doc := crdt.New(crdt.WithClientID(1))
 			fragment := doc.GetXmlFragment("prosemirror")
 			if test.from != "" {
 				writeUpdate(t, doc, fragment, repeatedBlocks(t, test.from, blocks))
 			}
 			want := repeatedBlocks(t, test.to, blocks)
-			return blocks, len(test.to) * blocks, func() string {
-				writeUpdate(t, doc, fragment, want)
-				requireUpdateReadBack(t, fragment, want)
-				return ""
+			return blocks, len(test.to) * blocks, func() countedResult {
+				return countedUpdate(t, doc, fragment, want, blocks)
 			}
 		}
 		shapes = append(shapes, leaf)
@@ -603,7 +610,7 @@ var updateReadings = map[string]linearReading{
 var alternatingBlocks = [2]int{512, 2048}
 
 // alternatingAllowance permits that many items reached per block beside ygo's own walks, and
-// that many times ygo's counted statements for Update with its read-back.
+// that many times ygo's counted statements for Update.
 const alternatingAllowance = 4
 
 // alternatingFloor and alternatingCeiling bound the counted statements per reached item allowed.
@@ -622,24 +629,22 @@ func alternatingShape() countedShape {
 		doc, fragment := writeTree(t, repeatedBlocks(t, "#\n\na\n\n", blocks/2), crdt.WithClientID(1))
 		return doc, fragment, repeatedBlocks(t, "a\n\n", blocks)
 	}
-	leaf.prepare = func(t *testing.T, blocks int) (int, int, func() string) {
+	leaf.prepare = func(t *testing.T, blocks int) (int, int, func() countedResult) {
 		doc, fragment, want := seed(t, blocks)
-		return 2 * (blocks / 2), len("a\n\n") * blocks, func() string {
-			writeUpdate(t, doc, fragment, want)
-			requireUpdateReadBack(t, fragment, want)
-			return ""
+		return 2 * (blocks / 2), len("a\n\n") * blocks, func() countedResult {
+			return countedUpdate(t, doc, fragment, want, blocks)
 		}
 	}
-	leaf.prepareWalks = func(t *testing.T, blocks int) (int, int, func() string) {
+	leaf.prepareWalks = func(t *testing.T, blocks int) (int, int, func() countedResult) {
 		doc, fragment, _ := seed(t, blocks)
-		return 2 * (blocks / 2), len("a\n\n") * blocks, func() string {
+		return 2 * (blocks / 2), len("a\n\n") * blocks, func() countedResult {
 			doc.Transact(func(txn *crdt.Transaction) {
 				for index := 0; index < blocks; index += 2 {
 					fragment.Delete(txn, index, 1)
 					fragment.InsertElement(txn, index, crdt.NewYXmlElement("paragraph"))
 				}
 			})
-			return ""
+			return countedResult{blocks: blocks / 2}
 		}
 	}
 	return leaf
@@ -652,6 +657,16 @@ func ygoWalks(blocks int) uint64 {
 		walked += 2 * (uint64(index) + 1)
 	}
 	return walked
+}
+
+// countedUpdate reads back only in the invoking build so the count covers the write alone.
+func countedUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, want *Node, blocks int) countedResult {
+	t.Helper()
+	writeUpdate(t, doc, fragment, want)
+	if os.Getenv(countedModeEnv) == "" {
+		requireUpdateReadBack(t, fragment, want)
+	}
+	return countedResult{blocks: blocks}
 }
 
 // requireUpdateReadBack requires the measured Update to write exactly the requested tree.

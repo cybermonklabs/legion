@@ -2,9 +2,11 @@ package pmdoc
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/bits"
 	"os"
@@ -40,9 +42,70 @@ type countedShape struct {
 	countedLeaf
 	shape, operation string
 	sizes            [2]int
-	prepare          func(t *testing.T, size int) (units, characters int, run func() string)
+	prepare          func(t *testing.T, size int) (units, characters int, run func() countedResult)
 	// prepareWalks prepares the ygo comparison using the same input as prepare.
-	prepareWalks func(t *testing.T, size int) (units, characters int, run func() string)
+	prepareWalks func(t *testing.T, size int) (units, characters int, run func() countedResult)
+}
+
+// countedResult holds the answer until the allocation measurement ends.
+type countedResult struct {
+	tree     *Node
+	text     string
+	rendered bool
+	blocks   int
+}
+
+func (r countedResult) outcome(t *testing.T) string {
+	switch {
+	case r.tree != nil:
+		return countedTreeDigest(t, r.tree)
+	case r.rendered:
+		return fmt.Sprintf("%d bytes rendered; sha256 %x", len(r.text), sha256.Sum256([]byte(r.text)))
+	case r.blocks != 0:
+		return fmt.Sprintf("wrote %d blocks", r.blocks)
+	default:
+		return r.text
+	}
+}
+
+var countedMintedBlockID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// countedTreeDigest walks the tree in test code so its digest calls no covered code.
+// The fixtures supply no UUIDs, so it numbers UUIDs by first appearance to compare
+// the tree without comparing the random bytes the parser assigns to block IDs.
+func countedTreeDigest(t *testing.T, tree *Node) string {
+	t.Helper()
+	digest := sha256.New()
+	encode := json.NewEncoder(digest)
+	ids := make(map[string]int)
+	var walk func(*Node)
+	walk = func(node *Node) {
+		if node == nil {
+			if err := encode.Encode(nil); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		attrs := node.Attrs
+		if id, ok := attrs[BlockIDAttr].(string); ok && countedMintedBlockID.MatchString(id) {
+			number, seen := ids[id]
+			if !seen {
+				number = len(ids) + 1
+				ids[id] = number
+			}
+			attrs = maps.Clone(attrs)
+			attrs[BlockIDAttr] = number
+		}
+		// JSON puts attribute keys in sorted order. The child count makes the walk unambiguous.
+		if err := encode.Encode([5]any{node.Type, node.Text, attrs, node.Marks, len(node.Children)}); err != nil {
+			t.Fatal(err)
+		}
+		for _, child := range node.Children {
+			walk(child)
+		}
+	}
+	walk(tree)
+	return fmt.Sprintf("tree; sha256 %x", digest.Sum(nil))
 }
 
 // countedRows lets the child find the same shape and operation that the parent selected.
@@ -332,23 +395,62 @@ func readCountedSample(t *testing.T, row string, leaf countedShape, size int, no
 	if op.total != operation {
 		t.Fatalf("%s: the blocks count %d operation-only statements, but the profile totals differ by %d", what, op.total, operation)
 	}
-	var invokingBytes uint64
+	var plain countedMeasurement
 	if none != nil {
-		plain, err := runCountedChild(t, os.Args[0], "the invoking build's run of "+what, "", env("plain")...)
+		plain, err = runCountedChild(t, os.Args[0], "the invoking build's run of "+what, "", env("plain")...)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if plain.Outcome != measured.Outcome || plain.Units != measured.Units || plain.Characters != measured.Characters {
-			t.Fatalf("%s: counted build answered %q (%d units, %d characters), invoking build answered %q (%d units, %d characters): a counter changed what it reads",
-				what, measured.Outcome, measured.Units, measured.Characters, plain.Outcome, plain.Units, plain.Characters)
+	} else {
+		prepare := leaf.prepare
+		if walks {
+			prepare = leaf.prepareWalks
 		}
-		invokingBytes = plain.Bytes
+		units, characters, run := prepare(t, size)
+		plain = countedMeasurement{Units: units, Characters: characters, Outcome: run().outcome(t)}
+	}
+	if err := compareCountedAnswers(what, measured, plain); err != nil {
+		t.Fatalf("%v", err)
 	}
 	return countedSample{
 		units: measured.Units, characters: measured.Characters, operation: operation, withPreparation: withPreparation,
-		operationByModule: op.byModule, countedBytes: measured.Bytes, invokingBytes: invokingBytes,
+		operationByModule: op.byModule, countedBytes: measured.Bytes, invokingBytes: plain.Bytes,
 		searchedBytes: measured.Stages.Parse + measured.Stages.Render, scanBytes: measured.Stages.Scan,
 		updateItems: measured.Stages.Update, busiest: op.busiest, busiestBlock: op.busiestBlock,
+	}
+}
+
+func compareCountedAnswers(what string, measured, plain countedMeasurement) error {
+	if measured.Outcome == plain.Outcome && measured.Units == plain.Units && measured.Characters == plain.Characters {
+		return nil
+	}
+	return fmt.Errorf("%s: the counted build answered %q (%d units, %d characters), the invoking build answered %q (%d units, %d characters): a counter changed what it reads, so its count is of another path",
+		what, measured.Outcome, measured.Units, measured.Characters, plain.Outcome, plain.Units, plain.Characters)
+}
+
+func TestCountedAnswersRefuseDifferentResults(t *testing.T) {
+	t.Parallel()
+	plain := countedMeasurement{Units: 3, Characters: 12, Outcome: "invoking answer"}
+	if err := compareCountedAnswers("synthetic leaf at 3", plain, plain); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name     string
+		measured countedMeasurement
+		want     string
+	}{
+		{"outcome", countedMeasurement{Units: 3, Characters: 12, Outcome: "counted answer"}, `"counted answer" (3 units, 12 characters)`},
+		{"units", countedMeasurement{Units: 4, Characters: 12, Outcome: "invoking answer"}, `"invoking answer" (4 units, 12 characters)`},
+		{"characters", countedMeasurement{Units: 3, Characters: 13, Outcome: "invoking answer"}, `"invoking answer" (3 units, 13 characters)`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := compareCountedAnswers("synthetic leaf at 3", test.measured, plain)
+			want := "synthetic leaf at 3: the counted build answered " + test.want +
+				`, the invoking build answered "invoking answer" (3 units, 12 characters): a counter changed what it reads, so its count is of another path`
+			if err == nil || err.Error() != want {
+				t.Fatalf("compareCountedAnswers = %v, want %q", err, want)
+			}
+		})
 	}
 }
 
@@ -398,7 +500,7 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 		units, characters, run := prepare(t, size)
 		measured := countedMeasurement{Size: size, Units: units, Characters: characters}
 		if mode != "prepare" && mode != "prepare-walks" {
-			measured = measureCountedOperation(measured, run)
+			measured = measureCountedOperation(t, measured, run)
 		}
 		printCountedMeasurement(t, measured)
 		return
@@ -407,16 +509,17 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 }
 
 // measureCountedOperation measures allocation and stage counters only around the operation.
-func measureCountedOperation(measured countedMeasurement, run func() string) countedMeasurement {
+func measureCountedOperation(t *testing.T, measured countedMeasurement, run func() countedResult) countedMeasurement {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	start := readCountedStages()
-	measured.Outcome = run()
+	result := run()
 	end := readCountedStages()
 	runtime.ReadMemStats(&after)
 	measured.Bytes = after.TotalAlloc - before.TotalAlloc
 	measured.Stages = countedStages{Parse: end.Parse - start.Parse, Render: end.Render - start.Render,
 		Update: end.Update - start.Update, Scan: end.Scan - start.Scan}
+	measured.Outcome = result.outcome(t)
 	return measured
 }
 

@@ -33,11 +33,11 @@ func nestedDirectiveShapes() []countedShape {
 		leaf.ceilingAtFullBody = true
 		leaf.reading = nestedDirectiveReadings[directive.ID]
 		name := leaf.name
-		leaf.prepare = func(t *testing.T, openers int) (int, int, func() string) {
+		leaf.prepare = func(t *testing.T, openers int) (int, int, func() countedResult) {
 			body := directive.Body(openers)
-			return openers, len(body), func() string {
+			return openers, len(body), func() countedResult {
 				_, err := ParseForWrite(body, nil)
-				return expectVerdict(t, name, malformedDirectiveReason, len(body), err)
+				return countedResult{text: expectVerdict(t, name, malformedDirectiveReason, len(body), err)}
 			}
 		}
 		leaves = append(leaves, leaf)
