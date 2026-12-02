@@ -27,6 +27,7 @@ import {
   createProject,
   getIssue,
   listIssues,
+  markInsertSuggestion,
   patchIssue,
   requestApproval,
   userHeaders,
@@ -1265,16 +1266,33 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       }),
   },
 
-  // The same suggestion, rejected (`margin.e2e.ts`'s "Reject suggestion", `FocusedNodeFacts.tsx`'s
-  // Reject). The page writes only a quote's suggestion, a replace, whose reject leaves the
-  // document as it was (`docs/marks.go`'s `RejectDeletedCommentSuggestion`): only an insert's
-  // reject takes text, and its link, out of the document.
+  // An insert suggestion on an issue of the run's own whose words cite the large issue, rejected:
+  // today's from its Conversation card (`margin.e2e.ts`'s "Reject suggestion", `ThreadCard.tsx`),
+  // the new page's from Details' facts of its row (`issue-page-m.ts`'s `focusedRowFacts`,
+  // `FocusedNodeFacts.tsx`'s Reject). Only an insert's reject takes its words, and their link,
+  // out of the document (`docs/marks.go`'s `applySuggestion`, `docs/reject.go`'s
+  // `rejectedInsert`); a replace's leaves the document as it was. The page writes no insert, which
+  // only an editor in suggestion mode writes around the words it typed, so the spec holds the
+  // words and the test hook marks them as one (`api.ts`'s `markInsertSuggestion`). Making the
+  // issue cites the large issue from its spec, and the reject's settlement moves the rows the
+  // spec's blocks carry, so neither step names an arm.
   "reject-suggestion": {
-    prepare: async ({ page, pageKind, tag }) =>
-      decideSuggestion(page, pageKind, tag, {
+    prepare: async ({ page, pageKind, tag }) => {
+      const words = `these words cite ${CITATION}`;
+      const host = await awaitedIssue(tag, { spec: `Awaited save ${tag}: ${words}.\n` });
+      const markId = `insert-${tag}`;
+      await markInsertSuggestion(primaryDocument(host), markId, words);
+      const suggestion = await createComment(host.key, {
+        anchor: { artifact: "spec", mark_id: markId },
+        body: `Awaited save ${tag} suggests a citation.`,
+        suggestion: { replace_with: words },
+      });
+      const prepared = await suggestionDecision(page, pageKind, host.key, suggestion.id, {
         today: "Reject suggestion",
         new: CONTROL_LABELS.reject,
-      }),
+      });
+      return { ...prepared, setup: { alone: false, arms: {} } };
+    },
   },
 
   // A decision of an issue of the run's own, which shapes its spec's one statement and waits on
@@ -1361,10 +1379,8 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
 };
 
 /** Makes an issue of the run's own whose spec holds words a suggestion replaces with words that
- *  cite the large issue (`threads.e2e.ts`'s anchored suggestions), loads its Conversation, and
- *  sets the run to decide it with the control `names` gives for the page: on today's page the
- *  suggestion's Conversation card's, on the new page Details' facts of its row. The saved result
- *  is the suggestion drawn decided, with neither decision offered any more. */
+ *  cite the large issue (`threads.e2e.ts`'s anchored suggestions), and sets the run to decide it
+ *  with the control `names` gives for the page (`suggestionDecision`). */
 async function decideSuggestion(
   page: Page,
   pageKind: IssuePageKind,
@@ -1379,14 +1395,28 @@ async function decideSuggestion(
     body: `Awaited save ${tag} suggests a citation.`,
     suggestion: { replace_with: `these words cite ${CITATION}` },
   });
-  await loadIssue(page, pageKind, host.key);
+  return suggestionDecision(page, pageKind, host.key, suggestion.id, names);
+}
+
+/** Loads the Conversation of `key`, which holds the suggestion `suggestionId`, and sets the run to
+ *  decide it with the control `names` gives for the page: on today's page the suggestion's
+ *  Conversation card's, on the new page Details' facts of its row. The saved result is the
+ *  suggestion drawn decided, with neither decision offered any more. */
+async function suggestionDecision(
+  page: Page,
+  pageKind: IssuePageKind,
+  key: string,
+  suggestionId: string,
+  names: { readonly new: string; readonly today: string }
+): Promise<PreparedAct> {
+  await loadIssue(page, pageKind, key);
   const control =
     pageKind === "today"
       ? page
-          .locator(`[data-turn="comment:${suggestion.id}"]`)
-          .getByTestId(`margin-comment-${suggestion.id}`)
+          .locator(`[data-turn="comment:${suggestionId}"]`)
+          .getByTestId(`margin-comment-${suggestionId}`)
           .getByRole("button", { name: names.today })
-      : (await focusedRowFacts(page, suggestion.id)).getByRole("button", {
+      : (await focusedRowFacts(page, suggestionId)).getByRole("button", {
           exact: true,
           name: names.new,
         });

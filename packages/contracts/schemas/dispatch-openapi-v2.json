@@ -645,6 +645,58 @@
         "x-test-hook": true
       }
     },
+    "/api/v2/_test/artifacts/{id}/suggestion-mark": {
+      "post": {
+        "description": "Test hook: {mark_id, quote} writes an insert suggestion mark of the caller's over the one match of quote in the document, as a browser's editor in suggestion mode writes one, so a test can anchor an insert suggestion on it and reject it; 204, 400 INVALID_JSON for a quote the document does not hold once.",
+        "operationId": "postApiV2TestArtifactsByIdSuggestionMark",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestionMarkInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "project"
+      }
+    },
     "/api/v2/_test/backlink-claim-hold": {
       "post": {
         "description": "Test hook: {issue} marks the issue and holds this process's next count of its backlinks once that count has stored its parts, deleted its marks and notified, before its commit, holding the issue's claim and count rows; 204 once the count stands there, 409 PAUSE_ARMED while a hold is armed already. DELETE of the same path lets it go.",
@@ -43184,6 +43236,21 @@
         "required": [
           "replace_with",
           "accepted"
+        ],
+        "type": "object"
+      },
+      "SuggestionMarkInput": {
+        "properties": {
+          "mark_id": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mark_id",
+          "quote"
         ],
         "type": "object"
       },

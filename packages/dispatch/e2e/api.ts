@@ -1410,6 +1410,27 @@ export function slowWrites(
 }
 
 /**
+ * Marks the one match of `quote` in document `artifactID` as an insert suggestion `markId` of the
+ * caller's, as a browser's editor in suggestion mode marks the words it typed; a comment then
+ * anchors on it with `anchor: { artifact, mark_id }`. Dispatch's web turns no suggestion mode on,
+ * and only an insert's reject takes its words out of the document. Test-only endpoint (mounted
+ * when DISPATCH_TEST_HOOKS=1, see run-server.sh), called as a person: the mark's `by` is the
+ * signed-in login.
+ */
+export function markInsertSuggestion(
+  artifactID: string,
+  markId: string,
+  quote: string,
+  options: ApiOptions = {}
+) {
+  return post(
+    "/api/v1/artifacts/{id}/_test/suggestion-mark",
+    { body: { mark_id: markId, quote }, params: { id: artifactID } },
+    options
+  );
+}
+
+/**
  * `GET /api/v1/messages/_test/queued`: every targeted message the server queued itself for a
  * session that neither the listener's registry nor its known-session store held, oldest first,
  * each as the envelope that session's agent subject would hold. Test-only endpoint (mounted when
