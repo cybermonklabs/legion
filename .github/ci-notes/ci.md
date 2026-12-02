@@ -771,8 +771,8 @@ must start this job too (check-ci-filters.sh's rule 15).
 
 ## envoy_go: No job of envoy-go installs Bun
 
-No job of envoy-go installs Bun. pmdoc's Go tests, the only ones of its packages that ran the
-browser editor, read its answers from testdata/engine-answers.json, which envoy-go-build checks.
+No job of envoy-go installs Bun. pmdoc's Go tests read its answers from
+testdata/engine-answers.json, which envoy-go-build checks.
 
 ## envoy_go_build: envoy's Go build, vet, format, generated-code and migration checks (envoy-go-build)
 
@@ -793,9 +793,14 @@ The job installs Bun and the workspace for the generated Go contracts check, "Ch
 fixtures are up to date" (including `testdata/engine-answers.json`), and "Compare pmdoc's
 reading with the browser editor's". The differential reads pmdoc's Markdown corpus at the base
 and head with Go and the editor, and compares the head's display reads with the editor's
-read-only engine. It takes the edited-migrations step's base output and fails the job if any
-`GATE` count is above zero. The filter includes the differential script, generator, Go test
-closure, corpus, editor and contracts sources, and Bun install inputs.
+read-only engine. It takes the edited-migrations step's base output. Nine nonzero counts fail the
+job: regressions, misreads, engine-tree regressions, head panics, head panics in the gate's
+re-read, documents newly refused by the writer, engine readings Go's schema refuses, display
+readings unlike the read-only engine's, and version readings unlike the editing engine's.
+Churn, engine-tree churn, and lost fixed points are reported without failing the job. A rendering
+change rewrites the bytes the base stored and raises `RendererVersion`, as
+`TestRendererVersionGoldenHoldsTheCorpus` requires. The filter includes the differential script,
+generator, Go test closure, corpus, editor and contracts sources, and Bun install inputs.
 The job also typechecks every script under `packages/envoy/internal/dispatch/pmdoc/gen`
 against the proof editor's committed upstream declarations, which its filter includes.
 
@@ -1122,8 +1127,11 @@ packages/envoy). The hand-held `packages/envoy/**` read leaves out Markdown and 
 files. The job still selects Markdown its other reads name: tests' `//ci:reads` lines
 (such as the store's search corpus and `packages/envoy/cmd/dispatch/README.md`, read by
 the store's and delivery's `counts_in_documents_test.go`), its steps' scripts, and the
-files `check-ci-filters.sh`'s rule 15 holds the job to. A change to only another
-Markdown file under `packages/envoy` does not start the shared race job.
+files `check-ci-filters.sh`'s rule 15 holds the job to.
+`.github/scripts/ci_filter_coverage.py#directory_reads` also selects files beside the sources of
+every package the job compiles, including non-Go files such as `internal/dispatch/store/README.md` and
+`internal/dispatch/outbox/THROUGHPUT.md`. A change to only a Markdown file that none of these
+reads names does not start the shared race job.
 
 The computed filter includes the Go test files the job compiles and the tagged
 `listener_server_change` soak test that rule 15 holds it to. No bun_install anchor:

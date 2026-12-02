@@ -557,8 +557,6 @@ try {
   });
 }
 
-// The splice and fence oracles are done with their shared counter. Engine answers use a
-// separate counter reset for each markdown, as differential.ts does.
 const { schema, readMarkdown } = await createMarkdownReader();
 const names = await entityNames();
 const answerers = {
