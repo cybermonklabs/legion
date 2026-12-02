@@ -1084,9 +1084,7 @@ func (i Issue) StepIsOf(role claim.Role) bool {
 // TakesWork says whether step, a running step of the issue, takes work: no step does while the
 // issue is held, whose hold holds each step it runs, and of the others each one whose role is not
 // the architect does, since the architect's steps (the owner's acceptance) are its own turn rather
-// than a worker's. It is the one statement of "the steps that take work": internal/workflow's
-// OpenStepsOf, which each path that brings a worker back to its work reads, and the holder of a
-// member's news (PhaseHolder, through FirstOpenStep) read it.
+// than a worker's.
 func (i Issue) TakesWork(step RunningStep) bool {
 	return i.Hold == nil && step.Role != claim.RoleArchitect
 }
