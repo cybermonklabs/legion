@@ -857,7 +857,11 @@ func (p ReleaseCancelPause) openRolesOf(at phase.Phase, fixRunning bool) []claim
 	if p.OpenPhaseRole == nil {
 		return nil
 	}
-	return []claim.Role{p.OpenPhaseRole(at)}
+	role := p.OpenPhaseRole(at)
+	if role == "" {
+		return nil
+	}
+	return []claim.Role{role}
 }
 
 // getsBackstopOf asks whether the released worker gets a backstop: the shape this release
@@ -865,10 +869,13 @@ func (p ReleaseCancelPause) openRolesOf(at phase.Phase, fixRunning bool) []claim
 // D1 takes it out with the last caller of the old shape.
 func (p ReleaseCancelPause) getsBackstopOf(ctx context.Context, tx pgx.Tx, at phase.Phase, fixRunning bool, generation uint64, c supervise.Claim) (bool, error) {
 	switch answer := p.GetsBackstop.(type) {
+	case nil:
+		return false, nil
 	case func(ctx context.Context, tx pgx.Tx, at phase.Phase, fixRunning bool, generation uint64, c supervise.Claim) (bool, error):
 		return answer(ctx, tx, at, fixRunning, generation, c)
 	case func(ctx context.Context, tx pgx.Tx, at phase.Phase, generation uint64, c supervise.Claim) (bool, error):
 		return answer(ctx, tx, at, generation, c)
+	default:
+		panic(fmt.Sprintf("store.ReleaseCancelPause.GetsBackstop: want func(context.Context, pgx.Tx, phase.Phase, bool, uint64, supervise.Claim) (bool, error) or func(context.Context, pgx.Tx, phase.Phase, uint64, supervise.Claim) (bool, error), got %T", p.GetsBackstop))
 	}
-	return false, nil
 }
