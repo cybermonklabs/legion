@@ -94,9 +94,8 @@ function AskReply({
       <p
         className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
       >
-        {/* The byline is one run of text, as the thread body's turn heads draw it
-            (`ThreadBody.tsx`), so ` on <KEY>` never stands apart from its key; the copy control
-            stands beside it. */}
+        {/* The byline is one run of text, spaced and wrapped as text rather than as the row's flex
+            items, as `ThreadBody.tsx`'s turn heads draw it. */}
         <span>
           <AgentName actor={comment.author} inline />
           <ThreadOn owner={threadOn} /> · <Timestamp at={comment.created_at} />
