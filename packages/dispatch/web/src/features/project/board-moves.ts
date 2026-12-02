@@ -27,12 +27,6 @@ function movedOnTheBoard(key: string): string {
   return `${key} moved on the board`;
 }
 
-/** The line every write of the issue `key` takes its turn on, in press order: the header's
- *  status, its fields, a components save, and a board move. */
-function issuesLine(key: string): string {
-  return `issue:${key}`;
-}
-
 const everyIssue = () => true;
 
 /** One turn of the board's scope (`inScope`): what it runs, and the login of the person who
@@ -209,7 +203,7 @@ export function useBoardMoves(
     label: ({ key }: BoardMoveVariables) => movedOnTheBoard(key),
     // Its method, so a render that names the method of a stopped press builds no request.
     method: "PATCH" as const,
-    target: ({ key }: BoardMoveVariables) => issuesLine(key),
+    target: ({ key }: BoardMoveVariables) => `issue:${key}`,
     request: ({ input, key, login }: ScopedMoveVariables) => {
       if (signedInLogin(queryClient) !== login) throw new PressedByAnother();
       return issuePatchRequest(key, input);
@@ -341,8 +335,9 @@ export function useBoardMoves(
     [place, placedBy, refetch]
   );
   /** Where the question of a move closed while its chosen change was out (`writing`): the change
-   *  goes on, and the drop's place is given up. Once the change lands (`landing`), the lists are
-   *  read again, so the card is drawn where Dispatch holds it, and no place is written: one write
+   *  goes on, and the drop's place is given up. Once the change lands (`landing`), whose landing
+   *  has read the lists again (`landStatusChange`), the card is drawn where Dispatch holds it, and
+   *  no place is written: one write
    *  says the place was not kept (`notKept`), refused before anything goes out, which the board
    *  says while it is drawn and the shell's Pending changes once it has gone, with Discard and no
    *  Retry, so the reader can move the card again. A change that did not land is said in its own
@@ -357,7 +352,6 @@ export function useBoardMoves(
           setError(landed.reason);
           return;
         }
-        void refetch(true);
         try {
           await sayNotKept({ key });
         } catch (cause) {
@@ -365,7 +359,7 @@ export function useBoardMoves(
         }
       });
     },
-    [queryClient, refetch, sayNotKept]
+    [queryClient, sayNotKept]
   );
   /** The question for a move Dispatch refused under the rule, and the card's place once a
    *  choice landed, or the place given up where the question closed while that choice was out
@@ -397,6 +391,9 @@ export function useBoardMoves(
       const end = await move({
         key,
         patch: async () => {
+          // The dry run answered after another person signed in: nothing of the move is drawn
+          // or written under their login, as its PATCH would refuse too (`PressedByAnother`).
+          if (signedInLogin(queryClient) !== login) return;
           const { landed, refusal } = await place(key, plan, placedBy(login), onPlaced);
           void refetch(landed);
           if (isParentStatusConflict(refusal)) {
@@ -410,7 +407,7 @@ export function useBoardMoves(
       if (end.kind === "changed") await placeAfterChange(key, plan, end.answer, login, onPlaced);
       if (end.kind === "writing") givePlaceUp(key, end.landing, login);
     },
-    [asked, givePlaceUp, move, place, placeAfterChange, placedBy, refetch]
+    [asked, givePlaceUp, move, place, placeAfterChange, placedBy, queryClient, refetch]
   );
   /** Commits a move `plan` makes of the list: through the question where the rule could refuse
    *  it, else optimistic write, PATCH, rollback-and-refetch on failure, refetch on success - the

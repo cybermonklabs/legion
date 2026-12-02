@@ -2496,13 +2496,13 @@ test("board: checking - a dry run that answers after another person signed in se
     expect(patchIssue, "alice's move went out under bob's login").not.toHaveBeenCalled();
     expect(writesOf(queryClient).rows(), "alice's move entered the write store").toEqual([]);
     expect(hook.result.current.error).toBeUndefined();
-    // The dry run answered and the move came to its PATCH: the drop was drawn, and its refusal
-    // leaves the list to the read that follows rather than put back what alice read.
+    // Nothing of alice's move was drawn under bob's login: the card stands as it was seeded.
     expect(
       queryClient
         .getQueryData<IssueSummary[]>(["issues", "project", "CORE"])
-        ?.find((entry) => entry.key === "CORE-1")?.status
-    ).toBe("in_progress");
+        ?.find((entry) => entry.key === "CORE-1")?.status,
+      "alice's drop was drawn under bob's login"
+    ).toBe(parentIssues.find((entry) => entry.key === "CORE-1")?.status);
   } finally {
     hook.unmount();
     patchIssue.mockRestore();

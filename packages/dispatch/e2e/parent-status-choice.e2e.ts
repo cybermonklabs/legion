@@ -376,15 +376,16 @@ test("parent-status-choice: a choice that keeps trying offline lets the question
 });
 
 // When the reader closes the parent-status question while its chosen change is out, the change
-// goes on and the board makes no late place (`givePlaceUp`, board-moves.ts): once the change
+// goes on and the drop's place is given up (`givePlaceUp`, board-moves.ts): once the change
 // lands, the lists are read again, no place PATCH goes out, the card keeps the priority Dispatch
 // holds for it and is drawn in that priority's lane, and the board's error line says the place
 // was not kept (`placeNotKeptMessage`). Here the reader drags a parent's card from the No
 // priority lane into the P0 lane's Backlog, chooses Move them with it, and presses Escape while
 // that change is held at the route; then the change lands. The error-line assertion, the empty
 // `placeBodies(patches)` assertion, the priority assertion and the No priority lane card
-// assertion fail where the board still sends a late place PATCH carrying the dropped lane's
-// priority; and the error-line assertion fails where the board drops the place without saying so.
+// assertion fail where the board sends a place PATCH carrying the dropped lane's priority once
+// the change lands; and the error-line assertion fails where the board drops the place without
+// saying so.
 // SLOW(>=2s): seeds a tree and a P0 anchor, loads the board with its lanes, drags a card between
 // them, and waits for the held change to land.
 test("parent-status-choice: a lane drop whose question closed while its chosen change was out keeps its own priority once the change lands, writes no place, and the board says the place was not kept", async ({
@@ -835,8 +836,8 @@ test("parent-status-choice: a plain move queued in the board's scope when anothe
 // leaves the board for the Inbox; and lets the change land. The Pending changes line assertion
 // fails where `givePlaceUp` records nothing or keeps the refusal inline once the board has gone;
 // the Retry assertion fails where `boardPlaceWrite` offers a Retry that cannot succeed; and the
-// `placeBodies(patches)` assertion fails where a late place PATCH goes out after the question
-// closed.
+// `placeBodies(patches)` assertion fails where a place PATCH is sent once the change lands after
+// the question closed.
 // SLOW(>=2s): a seeded tree of four issues, a load of the board, a whole-card drag, the
 // question's dry runs, a page change and the held change's landing.
 test("parent-status-choice: a drop whose question closed while its chosen change was out is said in the shell's Pending changes as not kept once the change lands, with Discard and no Retry, and writes no place", async ({
