@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -33,9 +33,9 @@ import (
 // to the shared give-up (answeredRequests); its own timers, its start's hang guard
 // (startGuardAtGiveUp) among them, its bound on an acknowledgement and the rig's routes are held
 // to the give-up (heldToTheGiveUp), so no answer a row reads ends at a bound on the machine's
-// clock: each 503 a row reads is the bus's refusal before it sends. The 504 a row reads is the end
-// of the send's window (publishDeliveryWindow), on the routes' clock, which that row gives a fake
-// of its own and moves past the window.
+// clock but one: each 503 a row reads is the bus's refusal before it sends, and the 504 the send's
+// window's end (publishDeliveryWindow), on the wall clock. The window is armed on the routes'
+// clock, which the 504's row sets back to the real clock, where it measures the window.
 type notDeployedRig struct {
 	*senderLimitRig
 	js       natsgo.JetStreamContext
@@ -585,11 +585,6 @@ func TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing
 // which sent nothing, costs nothing. The stream stores nothing on the holder's agent subject, while
 // it is narrowed or after the restore.
 //
-// The window is armed on the routes' clock, a fake of the row's own that the row moves past the
-// window once the window is armed and the send has forwarded, so the 504 is the window's end, read
-// on the clock the window runs on, and no send answers before it
-// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88).
-//
 // It pins what the listener already does, which the hub move accepts: a change that refused the
 // forward before it was sent, and answered the not-sent 503 that costs nothing, fails it at the
 // status.
@@ -603,32 +598,26 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 	)
 	agent := contracts.LegacyAgentSubject(holder)
 	rig := newNotDeployedRig(t)
-	routes := clocktest.New(time.Now())
-	rig.deps.clock = routes
+	// The routes run on the real clock in this row, since the row measures the send's window
+	// (publishDeliveryWindow, armed on the routes' clock) there: INFRA-3149's lane map keeps that
+	// verdict on the wall clock (dispatch://INFRA-3149/artifact/lane-rows-md, row 50).
+	rig.deps.clock = clock.Real()
 	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
-	forwarded := make(chan struct{}, 1)
 	forwards := rig.interceptForwards(func(_ int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
-		wait, err := forward()
-		select {
-		case forwarded <- struct{}{}:
-		default:
-		}
-		return wait, err
+		return forward()
 	})
 	original := rig.narrow(t, agent)
 	baseline := rig.lastSeq(t)
 
 	// Step 1: the 504 once the window has ended, after at least one forward, and its one line,
-	// which names the sender because the send cost it one. The send has not answered when the row
-	// moves the routes' clock past the window: the window ended first.
-	windowEnds := routes.Now().Add(publishDeliveryWindow)
-	pending := rig.start(rig.publishRequestFrom(t, sender, contracts.RoleTopicPrefix+role, nil))
-	routes.AwaitArmedAt(t, "the send's window", windowEnds)
-	testwait.Receive(t, "the send's first forward to "+agent, forwarded)
-	pending.requireUnanswered(t, "the send's window to end")
-	routes.Set(windowEnds)
-	answer := pending.answer(t)
+	// which names the sender because the send cost it one.
+	started := time.Now()
+	answer := rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, nil)
+	elapsed := time.Since(started)
 	answer.requireStatus(t, what, http.StatusGatewayTimeout)
+	if elapsed < publishDeliveryWindow {
+		t.Fatalf("%s: answered after %s, want the %s window to have ended first", what, elapsed, publishDeliveryWindow)
+	}
 	if answer.Reason != string(sendDeliveryFailed) || answer.Holder != holder {
 		t.Fatalf("%s: body %s, want reason %s naming holder %s", what, answer.raw, sendDeliveryFailed, holder)
 	}
