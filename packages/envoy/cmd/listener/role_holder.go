@@ -81,21 +81,15 @@ func (s cachedThenLeaderHolderSessions) Holder(ctx context.Context, sessionID st
 
 // holderRecord is a resolution's read of the record of its claim's holder (roles.SessionLookup's
 // Holder): the cached record while it reads live, and otherwise read's answer from the session
-// bucket, bounded by roleHolderReadTimeout within ctx, timed on clk (withRoleHolderReadBound).
+// bucket, bounded by roleHolderReadTimeout within ctx (sendRequestBound's share of it in a test
+// build's shorter budget), timed on clk.
 func holderRecord(ctx context.Context, clk clock.Timeouts, sessions *session.SessionRegistry, sessionID string, read func(context.Context, string) (session.SessionEntry, error)) (session.SessionEntry, error) {
 	if entry, state := sessions.Lookup(sessionID); state == session.Live {
 		return entry, nil
 	}
-	readCtx, cancel := withRoleHolderReadBound(ctx, clk)
+	readCtx, cancel := clock.WithShownTimeout(clk, ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
 	return read(readCtx, sessionID)
-}
-
-// withRoleHolderReadBound is the context each role path's read under roleHolderReadTimeout is
-// made under: ctx bounded by roleHolderReadTimeout, timed on clk, the clock of the code that makes
-// the read (clock.WithShownTimeout, so nats.go reads a deadline on it whichever clock it is).
-func withRoleHolderReadBound(ctx context.Context, clk clock.Timeouts) (context.Context, context.CancelFunc) {
-	return clock.WithShownTimeout(clk, ctx, roleHolderReadTimeout)
 }
 
 // leaderHolderSessions is roleHolderSessions for the resolutions that read their holder from the
@@ -114,7 +108,7 @@ type leaderHolderSessions struct {
 }
 
 func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (session.SessionEntry, error) {
-	return bucketSessionEntry(ctx, s.clock, s.SessionRegistry, sessionID, roleHolderReadTimeout)
+	return bucketSessionEntry(ctx, s.clock, s.SessionRegistry, sessionID, sendRequestBound(roleHolderReadTimeout))
 }
 
 // resolveRoleHolderFromLeaders resolves role's holder within ctx (roles.ResolveHolder) from the
@@ -436,7 +430,7 @@ func roleOwnSessionVerdict(registry *store.Registry, role string, claim store.Ro
 // the budget its own caller holds.
 func roleSupersessionVerdict(ctx context.Context, clk clock.Timeouts, sessions *session.SessionRegistry, holder, previous, claimantInstanceID string) (roleSupersession, error) {
 	if previous == "" || holder != previous {
-		_, _, err := liveSessionEntry(ctx, clk, sessions, holder, roleHolderReadTimeout, sessionIsLive, sessions.RefreshFromLeader)
+		_, _, err := liveSessionEntry(ctx, clk, sessions, holder, sendRequestBound(roleHolderReadTimeout), sessionIsLive, sessions.RefreshFromLeader)
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
 			return roleTakenFromHolder, nil
@@ -446,7 +440,7 @@ func roleSupersessionVerdict(ctx context.Context, clk clock.Timeouts, sessions *
 			return roleStaysWithHolder, nil
 		}
 	}
-	predecessor, err := bucketSessionEntry(ctx, clk, sessions, holder, roleHolderReadTimeout)
+	predecessor, err := bucketSessionEntry(ctx, clk, sessions, holder, sendRequestBound(roleHolderReadTimeout))
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return roleTakenFromHolder, nil
@@ -509,8 +503,8 @@ func sessionIsLive(state session.State) bool { return state == session.Live }
 // whole of this bound.
 //
 // A role path's read times this bound on the clock of the code that makes it
-// (withRoleHolderReadBound, liveSessionEntry, bucketSessionEntry), so a test that asserts the bound
-// moves a clocktest.Fake past it rather than waiting it out:
+// (clock.WithShownTimeout, in liveSessionEntry, bucketSessionEntry and each read of its own), so a
+// test that asserts the bound moves a clocktest.Fake past it rather than waiting it out:
 //   - a route's on listenerDeps.clock: the session routes' reads (sessionEntryHandler,
 //     writeSessionRegistration), the claim route's (roleSetHandler, claimRefreshProjects,
 //     roleSupersessionVerdict), the role lookup's (roleGetHandler) and a role send's resolutions

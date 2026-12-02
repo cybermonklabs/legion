@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1061,6 +1062,118 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "42501" || pgErr.Message != controllersRefusal {
 			t.Errorf("bob's direct insert of VEIL's controller under dispatch_app answered %v, want 42501 %q", err, controllersRefusal)
+		}
+	})
+	t.Run("a_hidden_projects_legion_facts_and_filings_read_as_missing_and_their_rows_are_hidden", func(t *testing.T) {
+		// HUSH and OPEN each have a Legion daemon, an open issue_facts row and an issue_filings
+		// row, written on the system pool as legionfacts.Run writes them. Bob, who sees OPEN and
+		// not HUSH, reads OPEN's board with OPEN-1's facts and reads HUSH's board as the 404 a
+		// missing project answers; alice reads HUSH's board with HUSH-1's facts. Under
+		// dispatch_app, issue_facts' and issue_filings' own policies hide HUSH's rows from bob and
+		// refuse his inserts for VEIL, while a write to OPEN under dispatch_app fires the outbox
+		// triggers into delivery_changes_pending (class N) without error.
+		ctx := context.Background()
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		for _, project := range []string{rlsHush, rlsOpen} {
+			w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+project+"/legion/daemon",
+				map[string]any{"state_url": "http://legion-" + strings.ToLower(project) + ".internal:13370"}, http.StatusOK)
+		}
+		if _, err := w.database.Pool.Exec(ctx, `
+			insert into issue_facts (project_key, issue_key, opened_at, root_key, tree_depth, updated_at) values
+				($1, $2, $5, $2, 0, $5),
+				($3, $4, $5, $4, 0, $5)`,
+			rlsHush, hush.issue, rlsOpen, open.issue, now); err != nil {
+			t.Fatalf("seed issue_facts for HUSH and OPEN: %v", err)
+		}
+		if _, err := w.database.Pool.Exec(ctx, `
+			insert into issue_filings (project_key, issue_key, filed_at, filer_role, class) values
+				($1, $2, $5, 'architect', 'in_tree_at_design'),
+				($3, $4, $5, 'architect', 'in_tree_at_design')`,
+			rlsHush, hush.issue, rlsOpen, open.issue, now); err != nil {
+			t.Fatalf("seed issue_filings for HUSH and OPEN: %v", err)
+		}
+		readBoard := func(login, project string) legionBoardResponse {
+			t.Helper()
+			return decodeBody[legionBoardResponse](t, w.asOK(t, login, http.MethodGet, "/api/v2/projects/"+project+"/legion/board", nil, http.StatusOK))
+		}
+		if got := readBoard(rlsMember, rlsOpen); got.Issues[open.issue].RootKey != open.issue {
+			t.Errorf("bob's read of OPEN's board answered issues[%s]=%+v, want root %s", open.issue, got.Issues[open.issue], open.issue)
+		}
+		if got := readBoard(rlsOwner, rlsHush); got.Issues[hush.issue].RootKey != hush.issue {
+			t.Errorf("alice's read of HUSH's board answered issues[%s]=%+v, want root %s", hush.issue, got.Issues[hush.issue], hush.issue)
+		}
+		answeredAsMissing(t, "bob's read of a hidden project's Legion board",
+			w.as(t, rlsMember, http.MethodGet, "/api/v2/projects/"+rlsHush+"/legion/board", nil),
+			w.as(t, rlsMember, http.MethodGet, "/api/v2/projects/"+rlsMissingProject+"/legion/board", nil), rlsHush, rlsMissingProject)
+		asBob := store.WithViewer(ctx, personViewer(t, w.database, rlsMember))
+		asAlice := store.WithViewer(ctx, personViewer(t, w.database, rlsOwner))
+		if rows, _, err := legionfacts.ReadOpen(asBob, w.deps.Store.Pool, rlsHush, now); err != nil {
+			t.Fatalf("bob's legionfacts.ReadOpen of HUSH under dispatch_app: %v", err)
+		} else if len(rows) != 0 {
+			t.Errorf("bob reads %d open issue_facts rows of HUSH through legionfacts.ReadOpen under dispatch_app, want 0", len(rows))
+		}
+		if rows, _, err := legionfacts.ReadOpen(asAlice, w.deps.Store.Pool, rlsHush, now); err != nil {
+			t.Fatalf("alice's legionfacts.ReadOpen of HUSH under dispatch_app: %v", err)
+		} else if len(rows) != 1 {
+			t.Errorf("alice reads %d open issue_facts rows of HUSH through legionfacts.ReadOpen under dispatch_app, want 1", len(rows))
+		}
+		for _, table := range []string{"issue_facts", "issue_filings"} {
+			for _, row := range []struct {
+				who    string
+				viewer context.Context
+				want   int
+			}{{"bob", asBob, 0}, {"alice", asAlice, 1}} {
+				var count int
+				if err := w.deps.Store.Pool.QueryRow(row.viewer,
+					`select count(*) from `+table+` where project_key = $1`, rlsHush).Scan(&count); err != nil {
+					t.Fatalf("%s's direct count of HUSH's %s: %v", row.who, table, err)
+				}
+				if count != row.want {
+					t.Errorf("%s reads %d rows of HUSH in %s under dispatch_app, want %d", row.who, count, table, row.want)
+				}
+			}
+		}
+		for _, refusal := range []struct {
+			table, sql string
+			args       []any
+		}{
+			{"issue_facts", `insert into issue_facts (project_key, issue_key, opened_at, root_key, tree_depth, updated_at) values ($1, $2, $3, $2, 0, $3)`,
+				[]any{rlsVeil, rlsVeil + "-999", now}},
+			{"issue_filings", `insert into issue_filings (project_key, issue_key, filed_at, filer_role, class) values ($1, $2, $3, 'architect', 'out_of_tree')`,
+				[]any{rlsVeil, rlsVeil + "-999", now}},
+		} {
+			_, err := w.deps.Store.Pool.Exec(asBob, refusal.sql, refusal.args...)
+			wantMsg := fmt.Sprintf(`new row violates row-level security policy for table %q`, refusal.table)
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "42501" || pgErr.Message != wantMsg {
+				t.Errorf("bob's direct insert into %s for VEIL under dispatch_app answered %v, want 42501 %q", refusal.table, err, wantMsg)
+			}
+		}
+		// Writing a visible project's issue_facts and issue_filings under dispatch_app fires the
+		// row triggers (issue_facts_changed, issue_filings_changed -> delivery_change_log_pending)
+		// into delivery_changes_pending (class N).
+		tx, err := w.deps.Store.Pool.Begin(asBob)
+		if err != nil {
+			t.Fatalf("begin bob's trigger check transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(asBob, `
+			insert into issue_facts (project_key, issue_key, opened_at, root_key, tree_depth, updated_at)
+			values ($1, $2, $3, $2, 0, $3)`, rlsOpen, rlsOpen+"-999", now); err != nil {
+			t.Fatalf("bob's insert into OPEN's issue_facts under dispatch_app: %v", err)
+		}
+		if _, err := tx.Exec(asBob, `
+			insert into issue_filings (project_key, issue_key, filed_at, filer_role, class)
+			values ($1, $2, $3, 'architect', 'out_of_tree')`, rlsOpen, rlsOpen+"-999", now); err != nil {
+			t.Fatalf("bob's insert into OPEN's issue_filings under dispatch_app: %v", err)
+		}
+		var pending int
+		if err := tx.QueryRow(asBob, `
+			select count(*) from delivery_changes_pending where repo = $1 and ref = $2`, rlsOpen, rlsOpen+"-999").Scan(&pending); err != nil {
+			t.Fatalf("count bob's pending changes under dispatch_app: %v", err)
+		}
+		if pending != 2 {
+			t.Errorf("bob's writes to OPEN's issue_facts and issue_filings queued %d rows in delivery_changes_pending under dispatch_app, want 2", pending)
 		}
 	})
 	t.Run("a_search_record_and_its_opened_hits_pass_only_their_maker_within_the_projects_it_sees", func(t *testing.T) {

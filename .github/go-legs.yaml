@@ -375,6 +375,7 @@ packages/envoy:
     5:
       - internal/testnats                       # 142 s
       - internal/pgmigrate                      # 84 s
+      - internal/dispatch/legionfacts           # ~70 s
       - loadtest                                # 41 s
       - internal/cistore                        # 25 s
       - internal/dispatch/mergewindow/conflicts # 21 s (run 46279011553)
@@ -488,6 +489,9 @@ packages/envoy:
       - pgdsn
       - internal/dispatch/answerswindow
       - internal/dpopproof/dpopprooftest
+      - internal/dispatch/legionfacts/independent/cmd
+      - internal/dispatch/legion/legionbench
+      - internal/dispatch/legion/legionbench/cmd
       - modelreplay
       - modelreplay/fixturelock
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the

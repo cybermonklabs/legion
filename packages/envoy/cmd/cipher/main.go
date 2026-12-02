@@ -91,6 +91,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -114,6 +115,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/tlstimeout"
 )
 
 // Exit codes beyond 0 and 1 use BSD sysexits.h values where applicable. Every value returned by
@@ -253,7 +255,18 @@ or termination (SIGTERM) at the value prompt: a shell reports 129, 130, 131 or 1
 `
 
 func main() {
+	recordTLSTimeouts()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// recordTLSTimeouts puts every client internal/cipherclient makes for agent-secrets
+// (cipherclient.HTTPClient: each trade, sign-in and machine identity exchange, login's and the
+// machine cache's among them), and the gcp store's userinfo read, which sends over that client's
+// transport, on http.DefaultTransport with a record of each TLS handshake timeout it meets
+// (tlsTimeouts), as the broker client's own transport is (newClient). main calls it once, before
+// any client is made; run, which the in-process tests call at once, does not.
+func recordTLSTimeouts() {
+	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, tlsTimeouts))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {

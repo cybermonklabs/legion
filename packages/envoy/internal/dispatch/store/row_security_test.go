@@ -474,6 +474,23 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// the system pool) delete server_processes rows, so dispatch_app never fires it. Both
 	// server_processes and dashboard_builds are RowSecurityNone machinery.
 	"dashboard_builds_last_live": invoker,
+
+	// The Legion facts consumer and change-log outbox (#5814, migrations 20261117100001,
+	// 20261117100002, 20261117100019, 20261127133240), each run as its invoker:
+	// - delivery_change_log_pending inserts into delivery_changes_pending (class N, no policy) and
+	//   notifies delivery_changes, so it passes under any role, including a trigger fired by a
+	//   request write.
+	// - delivery_changes_drain moves pending rows from delivery_changes_pending into
+	//   delivery_changes under the change log's lock; only the system pool calls it (cmd/dispatch
+	//   boot, legionfacts.Run, and deliveryHub.catchUpChanges under store.WithSystemWork).
+	// - issue_facts_changed and issue_filings_changed are the row triggers of issue_facts and
+	//   issue_filings (both class P); only legionfacts.Run writes those tables on the system pool,
+	//   and under dispatch_app their writes to delivery_changes_pending (class N) and
+	//   issue_facts_changed's read of issue_filings stay within the writer's visible project.
+	"delivery_change_log_pending": invoker,
+	"delivery_changes_drain":      invoker,
+	"issue_facts_changed":         invoker,
+	"issue_filings_changed":       invoker,
 }
 
 // heldFunction is one function of schema public as the catalog holds it.
