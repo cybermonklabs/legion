@@ -975,7 +975,8 @@ func pullRequestFact(repository ghrepo.Repository, branch string, raw map[string
 		merged, _ := rawString(raw, "merged")
 		if merged == "true" {
 			mergeSHA, _ := rawString(raw, "merge_commit_sha")
-			return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha}, nil
+			mergedAt, _ := rawTimestamp(raw, "merged_at")
+			return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha, Base: base, MergedAt: mergedAt}, nil
 		}
 		return PullRequestClosed{Repo: repo, Number: number, HeadSHA: sha, UpdatedAt: updatedAt}, nil
 	case "dequeued":

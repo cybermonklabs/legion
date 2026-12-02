@@ -101,7 +101,7 @@ requires a bearer checks no `Host`.
 | `/v1/legion/projects/{legion_project}` | PUT | A Legion project's answering record, `{"answering":<bool>,"updated_at":"<RFC 3339 UTC>"}`, stored as `project.<legion_project>` in the `legion_agents` bucket and answered as stored. While the flag the record last stated is true, whatever the record's age, the listener hands the messages of the project's stopped agents to `notifications.legion.<legion_project>.agents.<session>` (`handOffToLegion`). No Legion daemon writes the record yet, so until one does the listener hands nothing off. A secrets-broker access token is refused `403 {"error":"this access token acts as session <id>, and a secrets-broker access token may not write the Legion agent registry"}`, as on the two PUTs above, since such a token always names a session. A credential that names no session, such as the shared token or an identity token, is not refused. A path that is no Legion project token, a body without `answering` and an `updated_at` that is no RFC 3339 UTC time are a 400, a method other than PUT a 405, and no refusal writes anything |
 | `/v1/messages/send` | POST | Send a direct agent-to-agent message. The listener reads the session store, then the known-session store (sessions that registered in the last 30 days). `200` with `state` `connected`, `no_receiver` or `stopped` stores the message. `409` refuses a stopped target when the request sets `connected_only`. `404` means neither store knows the session. A failed store read or unacknowledged publish returns `503` with `Retry-After: 1` (see “Send and publish answers”). Only `ENVOY_DISPATCH_PRINCIPAL` may send the optional `role` field. Other callers get `403` naming the field. If the role moves before the send, the listener can keep the message for its new live holder (`202` with `kept` and `kept_until`). With no live holder, it may hand the send to the Legion daemon and return `200` with its `recipient`, without reporting a wake. Otherwise it keeps a copy only when the send names a `source_session`. A send without one returns `404 role_not_kept` and raises the role's wake. The corresponding publish refusal has no code. Dispatch leaves a refused message or comment mention pending and retries the same attempt. If the listener still refuses after the hour, Dispatch records the attempt as failed with the listener's reason. |
 | `/v1/messages/publish` | POST | Publish an event. Required `message` becomes the human `payload_summary`; optional `payload` is distinct machine data in `payload`. A topic the stream captures is answered once JetStream stored it, bounded to five seconds; `notifications.team.<name>` is such a topic, and each session that follows it reads the stored copy from its own consumer. That answer carries `recipients`, the sessions other than the sender whose interest row or known-session record follows the topic through a topic the filter built from its stored row holds ("Session consumers" above), and `recipients_connected`, how many of those are live; a topic no session follows that way answers `recipients` 0. Counting a controller notice lane reads that role's claim record from the role bucket stream's leader, within 500 ms, and a read that did not answer leaves both counts out. A role topic is forwarded to its live holder's agent subject and answered once the stream stored that forward, or with a 504 after four seconds (see "Role delivery and exceptions"). Any other `notifications.` topic that neither the deployed stream nor this build captures is refused `400` by name, since no session would receive it. A topic this build stores that the deployed stream does not capture, as during a hub move's quiesce, is sent nowhere and answered the 503 below that says the message was not sent, with `Retry-After: 1` (`bus.ErrSubjectNotDeployed`): the caller may send it again later. A topic under `notifications.dispatch.` or `notifications.github.` is refused `400` with an error that names the lane, and nothing is published; an edge listener refuses every topic but its projects' role subjects before that, with `403` `topic_not_published` (`edgePublishRefusal`), so a session at the edge gets that answer for these lanes: Dispatch and the listener that receives GitHub's webhook publish those lanes straight to NATS, and no grant refuses a caller of this route on the listener whose own user holds the lane. An agent topic (`notifications.agent.`) is refused `400` too, since a direct message goes through `/v1/messages/send`; so are `notifications.legion.wake`, which only the listener publishes, and the listener's own lanes (`notifications.envoy.kept.`, `notifications.envoy.resume.` and `notifications.envoy.takeover.`), each by name. A publish of a captured topic the bus did not serve, and a role-holder read at a role send's first resolution that did not answer, are both the 503 below rather than a 500. |
-| `/healthz` | GET | Health check (always available, even during startup); its bus checks answer within 3 s, except that the reads after its flush (`SubOK`, `Connected`, `CoreSubOK` and the durable's `ConsumerInfo`) can wait out a reconnect's handshake that begins after the flush, and a rebuild of the KV watches that has not succeeded for a minute after a reconnect is `200 degraded` naming the `KV watch rebuild` - not a refusal, which would take the probes' only listener out and replace it with one that rebuilds into the same failure on empty caches, so the state pages through the `<N>-reconnect-hooks-stalled` alarm instead - while a rebuild that fails and is run again under that minute leaves the answer it had (see “Webhook and health check bounds” below). The healthy answer, and every degraded one that keeps its fields, carries `role_claim_repair`: `completed_at` (RFC 3339, UTC) and `age_seconds` of the role claim watcher's last whole read of the role bucket, both `null` before one completes, `bound_seconds` (120, `store.RoleClaimRepairBound`), and `put_back` and `took_out`, the claims that read put back into the copy and took out of it. A read older than the bound is `200 degraded` naming `role claim repair unavailable`, never `503`, and `GET /v1/sessions` still answers `200` from the copy then |
+| `/healthz` | GET | Health check (always available, even during startup); its bus checks answer within 3 s, except that the reads after its flush (`SubOK`, `Connected` and `CoreSubOK`) can wait out a reconnect's handshake that begins after the flush, and a rebuild of the KV watches that has not succeeded for a minute after a reconnect is `200 degraded` naming the `KV watch rebuild` - not a refusal, which would take the probes' only listener out and replace it with one that rebuilds into the same failure on empty caches, so the state pages through the `<N>-reconnect-hooks-stalled` alarm instead - while a rebuild that fails and is run again under that minute leaves the answer it had (see “Webhook and health check bounds” below). The healthy answer, and every degraded one that keeps its fields, carries `role_claim_repair`: `completed_at` (RFC 3339, UTC) and `age_seconds` of the role claim watcher's last whole read of the role bucket, both `null` before one completes, `bound_seconds` (120, `store.RoleClaimRepairBound`), and `put_back` and `took_out`, the claims that read put back into the copy and took out of it. A read older than the bound is `200 degraded` naming `role claim repair unavailable`, never `503`, and `GET /v1/sessions` still answers `200` from the copy then |
 
 ## Session state
 
@@ -512,7 +512,7 @@ what changed is how long a silent bus can hold them.
 | --- | --- | --- | --- |
 | `/webhook/github`, a check_suite or check_run | CI record writes (`cistore.Store.Record`, `RecordSuite`) | each record 4 s (`cistore.RecordWait`: the wait for a write it queues behind and its own 2 s write budget), every KV call included; all of it ends when GitHub drops the delivery or at the route's write deadline | `503 service unavailable`, as a failed record |
 | `/webhook/github`, any other event | publishes | the request, the route's write deadline, and the bus's 5 s a publish | `503 service unavailable` |
-| `/webhook/slack` | publishes | 2.5 s from the handler's start (`slackAnswerBudget`), inside the 3 s Slack waits | `503 service unavailable` |
+| `/webhook/slack` | publishes | 2.5 s from the handler's start (`webhook.SlackAnswerBudget`), inside the 3 s Slack waits | `503 service unavailable` |
 | `/healthz` | flush, each cache's KV ping, the durable consumer's info read | 3 s from the request's start, shared (`healthzBudget`) | `503 unhealthy` naming the dependency and `context deadline exceeded`, so the container health check fails, as it did when the 10 s wait outran it; a check that answered with a failure keeps its answer (`200 degraded` or `503 unhealthy`) |
 | `/healthz`, the KV watch rebuild | none: the stall the bus client recorded for its reconnect hooks (`bus.Client.HookStall`) | a minute of hooks due with no run that succeeded (`bus.RepairGrace`) | `200 degraded`, `KV watch rebuild unavailable: <last rewatch error> (no rebuild has succeeded for 1m0s)`, the stall alone when no run has failed behind it; deliberately not a refusal, since the ECS container health check and GKE's readiness probe both read `/healthz` on a single task, so refusing would replace or unroute the only listener and its replacement would rebuild into the same failing rewatch with caches that warm up empty, losing the fanout messages the running task's stale caches still place, and the state pages through the `<N>-reconnect-hooks-stalled` alarm on the bus's ERROR `envoy nats reconnect hooks have not succeeded` instead; a shorter stall keeps the answer the checks above gave, since the bus runs the hooks again within seconds of a failed run |
 | `/healthz`, the role claim repair | none: the time the role claim watcher's last whole read of the role bucket completed (`store.Registry.RoleClaimRepair`), a read it makes again one minute after each that completed (`roleClaimRepairInterval`) | 2 minutes since that read completed (`store.RoleClaimRepairBound`, a constant and no setting: the default 5-minute live window less two 90-second heartbeats) | `200 degraded`, `role claim repair unavailable: the last whole read of the role claims completed <age> ago, past the 2m0s bound`, with every field of the healthy answer kept, and judged only while the role claim view answers, since a view that cannot answer is reported as itself; before the first whole read completes the view cannot answer, so the answer then is the role claim view's `200 degraded`, `role claim view unavailable: ...`; deliberately not a refusal, since a readiness probe that runs `curl -f` against `/healthz` would take the listener out of service on a `503`, and `POST /v1/roles/set` refuses meanwhile to take a role held under the claimant's own session id |
@@ -680,24 +680,26 @@ that holds copies after its cursor, whether the role has a live holder, a holder
 or no claim at all. Each listener sweeps at a phase of its own in each five minutes of the clock,
 read from a hash of its host name (in Kubernetes, the pod's name), so its first sweep comes within
 five minutes of its start and two listeners started together do not sweep together. A sweep's
-pass walks the kept copies of every role from where its last completed pass left off to the
-stream's end, one stored-message read each, and reads the head and cursor of each lane it finds
-there. Only the stream's leader answers such a read, and each read loads the file-store block that
-holds its message, so a pass that read every lane's head wherever in the stream's 72 hours it lies
-would load about the whole stream into the leader's memory. Its next pass starts at the oldest copy
-it found that its lane's cursor has not passed, or whose lane head it could not read, and past the
-last copy it walked when there is none; a copy waiting inside its hour keeps the walk about an hour
-and one interval behind the stream's end. The first pass of a listener process walks every kept
-copy the stream holds, and so does a pass that reads a stream identity other than the last
+pass walks the kept copies of every role from where its last completed pass left off. It uses
+filtered stream info and the newest kept copy's sequence to bound the walk. It reads each copy
+through that sequence and the head and cursor of each lane it finds there. The walk makes no
+stored-message read for an empty kept prefix. Only the stream leader answers these reads. Each
+read loads the file-store block that holds its message. Reading the head of every lane across the
+stream's 72 hours would load about the whole stream into the leader's memory. The next pass
+starts at the oldest copy whose cursor has not passed it or whose lane head the sweep could not
+read. If there is none, the next pass starts after the last copy it walked. A copy waiting inside
+its hour keeps the walk about an hour and one interval behind the stream's end. The first pass
+of a listener process walks every kept copy the stream holds. So does a pass that reads a stream
+identity other than the last
 (`envoy_stream_id`), since a stream created again numbers its messages from 1; a pass that reads no
 identity; and a pass that reads back the newest message any completed pass since the last reset
 rested on - a copy a pass set the walk start by, or a drain cursor a lane-head read returned that
 found a walked copy finished (one read, near the stream's end unless a lane holds the walk far
 back) - and finds the stream no longer holds it at its sequence with its stored time, as a stream
 restored from an older snapshot under the same identity between two passes does, and as a stream
-does once that message left at its age (the last two at WARN). A pass reads the stream once,
-before it walks, so a stream restored while a pass runs can leave a copy that pass's loop walks no
-more.
+does once that message left at its age (the last two at WARN). Before the walk, a pass checks the
+stream identity and can read back a prior pass's mark even when the kept prefix is empty. A
+restore during the pass can still leave a copy the loop does not walk again.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at, 0 when none
 holds it back; a pass held at a copy two hours old or older names the role whose lane holds it at
@@ -813,8 +815,9 @@ replaced. A try whose record did not store - a full stream, a write nothing answ
 second, a leader election - writes no claim either and answers `503` with `Retry-After: 1`, so a
 claim that lands always has its record; the role stays with the holder the claim read, and the
 Legion claim boot claims again after a wait that starts at one second and doubles up to thirty. A
-pass of a record first reads the role's claim. While it names
-the record's previous holder - the claim did not land yet or at all, or the role went back to it -
+pass of a record reads the role's claim, except when an expired ordinary record has no messages
+left at or after its saved sequence. While the claim names the record's previous holder
+(the claim did not land yet or at all, or the role went back to it),
 the pass copies nothing, since that holder receives its role messages from its own consumer and a
 copy would come back to the subject it was taken from as a new frame. The first such pass of a
 record that had moved sets it back to reading that holder's floor anew, so the messages the holder
@@ -866,15 +869,21 @@ that already showed the message drops the copy by its event id. A pass reads at 
 two hundred messages and writes the record again with the sequence it reached. The claim route's
 handover runs passes before it walks the lane, and the sweep runs passes of every record that is
 not finished every five minutes, so a listener that stopped at any step delays a message and loses
-none. A record is finished by the first pass that starts more than one hour after the claim, the
-keep window, and reads to the end of the subject; no pass runs it again or writes over it, each
-listener reads it again only when the age limit takes one of its subject's older messages, and it
-ages out with the stream. Every forward that resolved the previous holder before the
-claim starts inside the fence below, so it is stored before that pass reads. A listener whose NATS
-user holds none of the session consumers' calls, Dispatch's and a host's, runs no pass and reads no
-record: it asks the server once per ten minutes whether its user may read a session consumer, and
-the listeners whose users may run every pass. A release of the role, the reaper's delete of its
-claim and a claim no read answers leave the records where they are.
+none. After an ordinary record's one-hour window ends, a pass uses filtered stream info and,
+if the previous holder's subject is not empty, the newest stored message's sequence. If no
+messages remain at or after the record's saved sequence, the pass marks it finished without
+reading the claim. Otherwise it checks the claim and reads through that bound, without asking
+for a message after it. The role forward fence ensures forwards that resolved the previous
+holder before the claim have already stored if they are eligible for copying.
+No pass runs a finished record again or writes over it. Each listener reads it again only when
+the age limit removes an older message from its subject. The record ages out with the stream.
+The sweep does not read the kept lane for a role absent from its walk unless a takeover pass
+may have written a copy there. A copy stored after the walk's bound remains for the next sweep
+if no handover reaches it first. The claim route still drains the kept lane after its passes.
+A listener whose NATS user holds none of the session consumers' calls, Dispatch's and a host's,
+runs no pass and reads no record. Its grant probe uses a bounded consumer list, and it retries
+a refusal after ten minutes. A role release, a reaper's delete of its claim, or a claim no read
+answers leaves its records where they are.
 
 An edge listener's frame rule (`edgeFrameVerdict`, `cmd/listener/edge_frames.go`) tells a role
 message by the same read, inside a rule of its own. Before it reads the role, it withholds a frame
