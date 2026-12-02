@@ -697,7 +697,8 @@ func ResolveGitHubApps(apps GitHubApps) (GitHubApps, error) {
 	if err != nil {
 		return GitHubApps{}, err
 	}
-	return GitHubApps{Implement: implement, Review: review, OneAppForBothRoles: apps.OneAppForBothRoles}, nil
+	apps.Implement, apps.Review = implement, review
+	return apps, nil
 }
 
 func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {

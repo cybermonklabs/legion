@@ -191,7 +191,7 @@ Each item below names a script, then what it proves.
   With no `docker` on `PATH` it runs Postgres on the host's `legion-testpg` and NATS with `go run` of the nats-server `packages/envoy/go.mod` pins, and with no `claude` it installs the Claude Code `/opt/legion/claude-code` pins with `npm ci` and runs that.
   Run inside a Legion role's process, as in an issue pod, it first drops the role's own environment, and `LEGION_E2E_PROOF_HUMAN_SECRET` names a broker proxy profile of the proof human's App, which the driver's own `gh` alone runs through.
   With no `LEGION_E2E_REVIEW_APP_KEY_COMMAND` it takes the proxy route, where both roles act as the implement App and every GitHub call made with a role's credential goes through the secrets broker's airlock proxy.
-  Before its teardown it reads its own Claude Code step's record with `step-models-check.sh`, whose `--lower-one` control must fail.
+  Before its teardown it reads its own Claude Code step's record with `step-models-check.sh`, whose `--lower-one` control must fail that step.
   Devbox, from the operator's own session, or Legion issue pod
 
 - `verifiers-staging-token.sh`
@@ -666,7 +666,7 @@ Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, a
 A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.github/actions/install-omp` and named to the script as `LEGION_OMP_PATH`:
 `role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh` and `refusal-fallback-omp.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
 None of them needs a secret, and none there may:
-Sami answered that no API key goes into this repository, and that a smoke test which calls a model runs in the deployment repository on workload identity federation (sjawhar/legion#2512).
+No API key goes into this repository, and a smoke test which calls a model runs in the deployment repository on workload identity federation.
 The workflow refuses every other script by name with that row's `needs` text.
 `.github/e2e-scripts.json` holds both lists, and a script in neither fails the run.
 
@@ -909,7 +909,7 @@ The checks:
   It writes the agents file `step-models/agents.json` in the evidence directory from `legion claims list`: each claim with a session file, by claim token, with its transcript copied beside the file and named by that copy, its harness `claude` for the implementer and `omp` for every other role, and its `setModel` read from the run's own settings, never from a record.
   The Claude Code claim's is `anthropic/` and the `model` of its claim directory's `settings.json`, and an Oh My Pi claim's is the `modelRoles` default of the run's Oh My Pi profile's `config.yml`; a copy of each settings file is kept beside the agents file.
   It then runs `step-models-check.sh --issue <issue> --daemon-log <evidence>/logs/daemon.log --agents <that file>` against the run's own Dispatch, as the daemon's Go live proofs run it: a `dispatch` first on its `PATH` runs this checkout's CLI under `bun`, `DISPATCH_URL` is the scratch Dispatch and `DISPATCH_TOKEN_FILE` the run's agent token, and nothing else of the caller's environment reaches it but `PATH` and the run's mark, so no Dispatch, token or session of an operator's shell is read.
-  The first output must hold the comparator's line `PASS: c-real: harness claude: …`, and the same reading with `--lower-one`, its negative control, must have `c-real: FAIL` as its last line but one.
+  The first output must hold the comparator's line `PASS: c-real: harness claude: …`, and the same reading with `--lower-one`, its negative control, its line `FAIL: c-real: harness claude: …`: that reading's `c-real: FAIL`, its last line but one, is the verdict over every harness, which an Oh My Pi step's fault alone would make.
   Both outputs are in the run's notes and in the evidence's `step-models-check.txt` and `step-models-check-lower-one.txt`.
   The first reading's own `c-real` verdict covers every harness of the agents file: it is noted whatever it is and fails nothing, since `c-real`'s Oh My Pi half passed in production on 2026-11-30 and this run exists for the Claude Code half.
 
@@ -945,7 +945,7 @@ So no pane's environment carries `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `A
 
 The rig is scratch Postgres, NATS, Envoy listener and native Dispatch from [`lib/rig.sh`](#librigsh), the workflow's vocabulary from [`lib/workflow.sh`](#libworkflowsh), the transcript checks from [`lib/claude-transcript.sh`](#libclaude-transcriptsh) over the transcript's file on the devbox, `admission_cap: 1`, and the design gate off, so the architect's gate registration starts planning with no approval.
 Postgres and NATS are docker containers where `docker` is on `PATH`.
-Where it is not, as in a Legion issue pod, Postgres is a private cluster of the host's `legion-testpg` (with `psql`, which creates its `dispatch` database), its data directory in the run's work directory (`LEGION_TESTPG_DIR`) and its log the evidence's `logs/postgres.log`, on a loopback port the kernel picked for user `legion_e2ecc` with no password;
+Where it is not, as in a Legion issue pod, Postgres is a private cluster of the host's `legion-testpg` (with `psql`, which creates its `dispatch` database and reads the daemon's database there, where with `docker` the run reads it with `docker exec … psql`), its data directory in the run's work directory (`LEGION_TESTPG_DIR`) and its log the evidence's `logs/postgres.log`, on a loopback port the kernel picked for user `legion_e2ecc` with no password;
 and NATS is `go run github.com/nats-io/nats-server/v2@<version>`, the version `go list -m` reads from `packages/envoy/go.mod`, waited for up to 300 s, since `go run` builds it first.
 `prerequisites` refuses a host with neither `docker` nor `legion-testpg`, naming both.
 Both DSNs the run writes (`legion.yaml`'s `postgres_dsn` and Dispatch's `DATABASE_URL`) name whichever server started, and the run's notes say which it was.
@@ -957,8 +957,8 @@ that binary outranks the invocation, so the run installs nothing, both plugin in
 That build refuses any Bun but the release the repository's `.bun-version` pins, so the `bun` first on the run's `PATH` must be that release:
 `prerequisites` compares `bun --version` with the pin and refuses another by name.
 On a devbox whose version manager defaults to another release, put the pinned release's own `bin` directory first on `PATH` for the run.
-With no `claude` on `PATH` (and `npm` there instead), `prerequisites` installs the Claude Code `/opt/legion/claude-code` pins as an issue pod's own Claude launch does (`claudeCodeBlock`, `packages/daemon/internal/runtime/sandbox/plugins.go`):
-it copies that directory's `package.json` and `package-lock.json` into `$work/claude-code`, runs `npm ci --ignore-scripts --omit=dev` there with its cache in the work directory and its output in the evidence's `logs/claude-code-install.log`, refuses a binary whose `--version` does not name the release `package.json` pins, naming both, and runs the platform package's own `claude` (`linux-x64` on x86_64, `linux-arm64` on aarch64), which `LEGION_CLAUDE_PATH` then names.
+With no `claude` on `PATH` (and `npm` there instead), `prerequisites`, once the proof human and the smoke repository have passed it, installs the Claude Code `/opt/legion/claude-code` pins as an issue pod's own Claude launch does (`claudeCodeBlock`, `packages/daemon/internal/runtime/sandbox/plugins.go`):
+it copies that directory's `package.json` and `package-lock.json` into `$work/claude-code`, runs `npm ci --ignore-scripts --omit=dev` there with a cache in the work directory, which it deletes once `npm ci` has succeeded, and its output in the evidence's `logs/claude-code-install.log`, refuses a binary whose `--version` does not name the release `package.json` pins, naming both, and runs the platform package's own `claude` (`linux-x64` on x86_64, `linux-arm64` on aarch64), which `LEGION_CLAUDE_PATH` then names.
 Legion's role Apps reach GitHub by one of two routes (`read_role_apps`, `write_role_apps`).
 On the key route, where `LEGION_E2E_REVIEW_APP_KEY_COMMAND` is given:
 the daemon runs the implement App's `token_command`, `agent-secrets <implement App secret> … -- …` (`agent-secrets`, which `prerequisites` requires on `PATH`;
@@ -983,7 +983,7 @@ The daemon, the listener and Dispatch are given the `PATH` from before, so none 
 A value that is not letters, digits and underscores, at most 64 and not beginning with a digit, is refused without being printed.
 Run inside a Legion role's process (`LEGION_ROLE` set), as in an issue pod, the script first drops that role's own environment, which every process the run starts would otherwise inherit:
 its Oh My Pi session and profile (`PI_*`, `OMP_*`, `OMPCODE`), among them the deployment's live session store, which holds every agent's conversation, and the role's own agent directory;
-its GitHub routing (`GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST`, `GIT_CONFIG_*`), whose credential helper hands out the role's own App tokens;
+its GitHub routing (`GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST`, and `GIT_CONFIG_COUNT` with its `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`), whose credential helper hands out the role's own App tokens;
 its production Envoy and Dispatch (`ENVOY_*`, `DISPATCH_*`);
 and its Legion role (`LEGION_*`), all but the run's own `LEGION_E2E_*` inputs and `LEGION_OMP_PATH`.
 Everything else stays, `HOME`, `PATH`, `TMPDIR` and the broker's own `AGENT_SECRETS_*` among it, and the run's notes name each variable it dropped, never a value.
@@ -4698,7 +4698,7 @@ A port a person sets explicitly is used as given, and an occupied one fails with
 
 ## lib/port-file.sh
 
-The wait for the port file [`lib/held-port.py`](#libheld-portpy) writes, which `lib/rig.sh`'s `start_held` and `keep_port`, `envoy-session-delivery.sh`, and `packages/envoy/scripts/search-smoke.sh` and `searchbench.sh` share.
+The wait for the port file [`lib/held-port.py`](#libheld-portpy) writes, which `lib/rig.sh`'s `start_held` and `keep_port`, `envoy-session-delivery.sh`, and `packages/envoy/scripts/search-smoke.sh` share.
 Sourced, never run; it needs nothing of its caller's.
 
 ```sh
@@ -5317,8 +5317,8 @@ Each item below names a function, then what it does.
   under the daemon's tmux environment, which moves the XDG directories under the state directory (a relocated `HOME` has the same effect), a shimmed tmux run from a directory under the operator's real `HOME` finds that `HOME`'s mise config as a parent directory's config with no trust record, and exits 1, which the daemon's boot reads as a failed scrub of its private server's environment, not as no server, so boot refuses.
   Where `mise which NAME` fails, as on a host whose mise pins none of these tools, such as a Legion issue pod, `DEST/NAME` links to the first `NAME` on `PATH` that is the program itself ([`first_native`](#libprocess-treesh)), past the wrapper scripts such a host puts first (a pod's `/opt/legion/bin/gh` and `jj`), since the daemon's boot refuses a first `gh` that is a script;
   it refuses, naming both reasons, when neither names one.
-  Stage 1 prepends `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise;
-  the Claude Code backend proof puts a link to `mise which tmux` on its daemon's PATH the same way
+  Stage 1 prepends `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise.
+  The Claude Code backend proof prepends the directory returned by `real_bin_path "$work/realbin" gh jj tmux bun` to its daemon's PATH.
 
 `lib/run-processes.test.ts` (`bun test scripts/e2e/lib`) runs `marked_processes` over a `/proc` root of its own processes, under an `ERR` trap that prints, with a `readlink` on `PATH` that records every call and answers nothing and a `grep` that counts its calls:
 it names a process that carries the run's mark and a pane-shaped one whose `XDG_CONFIG_HOME` is under the run's state, leaves a process working in the run's directory, a `tail -f` of its transcript and an unrelated one alone, runs a handful of greps and no `readlink`, and trips no trap.
@@ -5692,7 +5692,7 @@ The Claude Code backend proof sources it after [`lib/rig.sh`](#librigsh).
 . "$root/scripts/e2e/lib/workflow.sh"     # sourced, never run
 ```
 
-The caller sets `work` (holding `legion`, `legion.yaml`, `dispatch-auth-header` and `dispatch-human-header`, the last two written by the caller), `project`, `repo`, `dispatch_base`, `dispatch_actor` (the session every proof-human write names as its actor, or empty), and `pg_container` (the daemon's Postgres).
+The caller sets `work` (holding `legion`, `legion.yaml`, `operator-token`, `dispatch-auth-header` and `dispatch-human-header`, the last two written by the caller), `project`, `repo`, `dispatch_base`, `dispatch_actor` (the session every proof-human write names as its actor, or empty), and `pg_container` (the daemon's Postgres).
 It defines `note` and `fail`, and the runtime seam, the only reads that depend on where an agent runs:
 
 | seam | the caller's definition |
@@ -5706,6 +5706,8 @@ A root carries the Dispatch label `legion`, which hands it to the Go daemon (the
 A child carries neither, since it runs under its root's tree.
 
 `dispatch_human METHOD PATH [BODY]` is every proof-human write, over `dispatch-human-header`.
+
+`claims_list` reads `legion claims list --json` with the daemon's configuration and the operator bearer from `$work/operator-token`.
 
 `require_proof_human` is the proof human's precondition, which every stage proof that writes to GitHub as the proof human runs in `prerequisites` before its first `gh` call.
 It asks the devbox `gh` which account it acts as, through GraphQL's `viewer` with `GH_REPO` naming `repo` (the owner the dotfiles shim routes by):

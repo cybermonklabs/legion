@@ -461,7 +461,7 @@
     },
     {
       "script": "dispatch-session-settings.sh",
-      "needs": "a model provider key of its own for each of its two models, ANTHROPIC_API_KEY and OPENAI_API_KEY, which this repository holds as no secret and will not: Sami answered that no API key goes into cybermonklabs/legion, and that a smoke test which calls a model runs in the deployment repository on workload identity federation (sjawhar/legion#2512)"
+      "needs": "a model provider key of its own for each of its two models, ANTHROPIC_API_KEY and OPENAI_API_KEY, which this repository holds as no secret and will not: no API key goes into cybermonklabs/legion, and a smoke test which calls a model runs in the deployment repository on workload identity federation"
     },
     {
       "script": "envoy-session-delivery.sh",

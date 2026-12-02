@@ -59,10 +59,9 @@ func TestGhKeepsTheAirlocksProxyForTheCallersTokenAlone(t *testing.T) {
 }
 
 // airlockPlaceholder is an invented placeholder of the secrets broker's airlock: the broker's own
-// prefix (packages/envoy/internal/cipher/placeholder's Prefix, which leakguard's
-// TestTheAirlocksPlaceholderPrefixIsTheBrokersOwn holds leakguard's copy to) and words that say it
-// is no secret.
-const airlockPlaceholder = "agent-secrets-placeholder-invented-not-a-secret"
+// prefix (cipheraddr.PlaceholderPrefix, which packages/envoy/internal/cipher/placeholder's Prefix
+// is) and words that say it is no secret.
+const airlockPlaceholder = cipheraddr.PlaceholderPrefix + "invented-not-a-secret"
 
 // R5 of dispatch://INFRA-7236: a daemon run inside `agent-secrets NAME -- command` hands its roles
 // gh directories whose token is the airlock's placeholder, which only the airlock swaps for the
@@ -120,7 +119,7 @@ func TestGhKeepsTheAirlocksProxyAndBundleForAPlaceholderDirectoryToken(t *testin
 		{name: "a gh directory's placeholder under a proxy that is not the airlock", proxy: other, dir: placeholderDir, want: proxies(other, "unset")},
 		{
 			name: "the caller's GH_TOKEN, a placeholder too", proxy: airlock, dir: placeholderDir,
-			extra: []string{"GH_TOKEN=agent-secrets-placeholder-callers-not-a-secret"}, want: proxies(airlock, "unset"),
+			extra: []string{"GH_TOKEN=" + cipheraddr.PlaceholderPrefix + "callers-not-a-secret"}, want: proxies(airlock, "unset"),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

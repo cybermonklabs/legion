@@ -1886,6 +1886,14 @@ type IssueWorkspaceCheck struct {
 	Launcher       bool         `json:"launcher,omitempty"`
 	Close          bool         `json:"close,omitempty"`
 	PodUID         string       `json:"podUid,omitempty"`
+	// AllHeads, on a launcher's row of the release of a pod a pause holds (pods.IdleView.PauseHeld,
+	// internal/daemon's unownedReleaseRows), asks the launcher for its all-heads read
+	// (workspace.ReadAllWork) rather than the ordinary one, and takes the read as made only where
+	// the launcher's reply affirms that scope (shimwire.WorkspaceWorkResult.AllHeads): a launcher
+	// that cannot make it keeps the pod and its hold. A release before this field refuses a row
+	// that carries it (DisallowUnknownFields), so a rollback waits for such rows to run
+	// (docs/kubernetes.md, "Rolling back the release that reads every head of a held pod").
+	AllHeads bool `json:"allHeads,omitempty"`
 }
 
 // LeftPodClose is whether the check is the first act of a left pod's close (CloseRoles, or Close
@@ -4167,7 +4175,7 @@ func validSuperviseOp(op SuperviseOp) bool {
 // vocabulary a start's WakeKind is held to.
 func validWakeKind(kind string) bool {
 	switch kind {
-	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeBackstop, pods.WakePause:
+	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, pods.WakePause:
 		return true
 	default:
 		return false

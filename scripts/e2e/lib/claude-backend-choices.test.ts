@@ -24,9 +24,10 @@ import {
 
 // The choices claude-backend-tmux.sh makes for the host it runs on. Its rig's Postgres and NATS are
 // docker containers where docker is on PATH, and with none a private cluster of legion-testpg and a
-// `go run` of the nats-server packages/envoy/go.mod pins, which its teardown stops; its Claude Code
-// is the claude on PATH, and with none the release a pin directory's lockfile names, installed with
-// `npm ci`; the real gh, jj, tmux and bun its daemon's PATH starts with are the ones mise names, and
+// `go run` of the nats-server packages/envoy/go.mod pins, which its teardown stops, and it reads the
+// daemon's database in that container or on that cluster (db_value); its Claude Code is the claude
+// on PATH, and with none the release a pin directory's lockfile names, installed with `npm ci`; the
+// real gh, jj, tmux and bun its daemon's PATH starts with are the ones mise names, and
 // where mise names none, as in a Legion issue pod, the first of each on PATH that is the program
 // itself (lib/rig.sh's real_bin_path); and its Oh My Pi panes run LEGION_OMP_PATH where it is set,
 // with nothing installed, and the build mise installs for the pin otherwise. In a Legion role's
@@ -38,13 +39,15 @@ import {
 // role's token_command prints a nested agent-secrets run's placeholder narrowed to the smoke
 // repository, the App proof and the daemon each run inside an agent-secrets run narrowed to it, and
 // each pane's git trusts a copy of the daemon's run's bundle that legion.yaml's pane_env names; with
-// one it takes the key route, as on main; and the notes name each role's App and profile
+// one it takes the key route; and the notes name each role's App and profile
 // (note_github_route). Before its teardown it writes the agents file its own reading of its step
-// records reads (write_step_models_agents). Each row runs the script's own functions, taken by name
-// (start_postgres, start_nats, stop_rig_services, resolve_claude_code, resolve_omp,
-// drop_role_environment and route_proof_human_gh, with write_legion_config and start_dispatch, which
-// write the run's two DSNs, start_daemon, start_listener and start_dispatch, which give their
-// service its PATH, the route's functions and write_step_models_agents), or lib/rig.sh's
+// records reads (write_step_models_agents), and holds that reading's negative control to a FAIL
+// line of the harness claude (read_step_models). Each row runs the script's own functions, taken
+// by name (start_postgres, start_nats, stop_rig_services, db_value, resolve_claude_code,
+// resolve_omp, drop_role_environment and route_proof_human_gh, with write_legion_config and
+// start_dispatch, which write the run's two DSNs, start_daemon, start_listener and start_dispatch,
+// which give their service its PATH, the route's functions, write_step_models_agents with
+// lib/workflow.sh's claims_list, which it calls, and read_step_models), or lib/rig.sh's
 // real_bin_path, under its `set -Eeuo pipefail` with lib/rig.sh sourced first, as the script sources
 // it; a route's row sources lib/github-apps.sh, or lib/workflow.sh, which sources it, as the script
 // does. The PATH holds the host's real programs and this file's stand-ins for docker, legion-testpg,
@@ -52,29 +55,33 @@ import {
 // leaves a stand-in off PATH to take the script down the way a host without that program takes it.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
 const rig = join(import.meta.dir, "rig.sh");
+const workflow = join(import.meta.dir, "workflow.sh");
 const root = join(import.meta.dir, "..", "..", "..");
 const fn = scriptFunctions(script);
 const assignment = scriptAssignments(script);
 const functions = [
-  "start_postgres",
-  "start_nats",
-  "stop_rig_services",
-  "resolve_claude_code",
-  "resolve_omp",
-  "drop_role_environment",
-  "single_quoted",
-  "route_proof_human_gh",
-  "write_legion_config",
-  "start_listener",
-  "start_dispatch",
-  "start_daemon",
-  "read_role_apps",
-  "write_role_apps",
-  "note_github_route",
-  "write_step_models_agents",
-]
-  .map(fn)
-  .join("\n");
+  ...[
+    "start_postgres",
+    "start_nats",
+    "stop_rig_services",
+    "db_value",
+    "resolve_claude_code",
+    "resolve_omp",
+    "drop_role_environment",
+    "single_quoted",
+    "route_proof_human_gh",
+    "write_legion_config",
+    "start_listener",
+    "start_dispatch",
+    "start_daemon",
+    "read_role_apps",
+    "write_role_apps",
+    "note_github_route",
+    "write_step_models_agents",
+    "read_step_models",
+  ].map(fn),
+  scriptFunctions(workflow)("claims_list"),
+].join("\n");
 // The globals those functions read and set, as the script assigns them before any of them runs:
 // repo among them, which a comment of legion.yaml names, and role_issue, read from LEGION_ISSUE
 // before drop_role_environment runs; and lib/workflow.sh's proof_human_login, which the proof
@@ -86,7 +93,6 @@ const globals = [
     "pg_url",
     "testpg_dir",
     "nats_pid",
-    "nats_version",
     "rig_postgres",
     "rig_nats",
     "claude_code_pin",
@@ -97,13 +103,13 @@ const globals = [
     "github_route",
     "airlock_bundle",
   ].map(assignment),
-  scriptAssignments(join(import.meta.dir, "workflow.sh"))("proof_human_login"),
+  scriptAssignments(workflow)("proof_human_login"),
 ].join("\n");
 
-// What main's docker branch runs: the pgvector image, and the NATS image lib/nats-image.sh reads
+// What the docker branch runs: the pgvector image, and the NATS image lib/nats-image.sh reads
 // from testnats.HubImage. The pgvector image is read from the script's own docker run, so no
 // registry name is written here (.github/scripts/check-ci-images.sh refuses one outside CI's
-// images), and the docker row holds it to main's digest, the one .github/ci-images.yaml copies.
+// images), and the docker row holds it to this digest, the one .github/ci-images.yaml copies.
 const pgvectorDigest = "sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11";
 function pgvectorImage(): string {
   const image = /-p "127\.0\.0\.1::5432" (\S+)/.exec(fn("start_postgres"))?.[1];
@@ -160,6 +166,7 @@ const tools = [
   "timeout",
   "awk",
   "head",
+  "tail",
   "tr",
   "wc",
   "mv",
@@ -198,6 +205,9 @@ const proofBunBin = join(dir, "proof-bun-bin");
 // and the legion whose `claims list` the agents file's row reads, which prints STAND_IN_CLAIMS.
 const standInDaemon = join(dir, "stand-in-daemon");
 const claimsLegion = join(dir, "claims-legion");
+// The checkout root a reading's row names as root, whose scripts/e2e/step-models-check.sh prints
+// what the row wrote to the run's plain.txt, and with --lower-one its lowered.txt.
+const stepModelsRoot = join(dir, "step-models-root");
 // The proxy address the airlock's agent-secrets gives the command it runs. Nothing listens there.
 const airlockProxy = "http://airlock.internal.example:3128";
 /** The placeholder the airlock's agent-secrets puts in the variable of PROFILE. */
@@ -268,6 +278,7 @@ beforeAll(() => {
   copyFileSync(tool("sleep"), join(realBin, "gh"));
   copyFileSync(tool("sleep"), miseGh);
   for (const [name, text] of Object.entries(pinFiles)) writeFileSync(join(pin, name), text);
+  mkdirSync(join(stepModelsRoot, "scripts", "e2e"), { recursive: true });
   // Its pid is its first record, as docs/testing.md asks of a stand-in the code under test starts.
   standIn(
     natsServer,
@@ -296,7 +307,13 @@ stop)
 *) exit 2 ;;
 esac`
   );
-  standIn(join(standIns, "psql"), `printf '%s\\n' "$*" >>"$RECORDS/psql"`);
+  // psql records its arguments and prints STAND_IN_PSQL_VALUE where a row sets it, the one bare
+  // value a `-tA` query of one row and one column prints.
+  standIn(
+    join(standIns, "psql"),
+    `printf '%s\\n' "$*" >>"$RECORDS/psql"
+[ -z "\${STAND_IN_PSQL_VALUE-}" ] || printf '%s\\n' "$STAND_IN_PSQL_VALUE"`
+  );
   // go list answers the stand-in release, and go run runs the stand-in nats-server as its child and
   // waits on it, as go run waits on the program it built.
   standIn(
@@ -324,7 +341,8 @@ printf '#!/bin/sh\\necho "the placeholder claude: its postinstall never ran" >&2
 chmod 0755 "$package/claude" node_modules/.bin/claude`
   );
   // docker answers as far as the script asks: a container id for each run, the host port of each
-  // container, a ready NATS log, and success for the rest.
+  // container, a ready NATS log, STAND_IN_PSQL_VALUE for a psql it execs where a row sets it, and
+  // success for the rest.
   standIn(
     join(dockerBin, "docker"),
     `printf '%s\\n' "$*" >>"$RECORDS/docker"
@@ -337,6 +355,7 @@ port)
   esac
   ;;
 logs) echo "[1] [INF] Server is ready" ;;
+exec) [ "$3" != psql ] || [ -z "\${STAND_IN_PSQL_VALUE-}" ] || printf '%s\\n' "$STAND_IN_PSQL_VALUE" ;;
 esac
 exit 0`
   );
@@ -424,6 +443,13 @@ jq -cn '{GITHUB_WRITE: env.GITHUB_WRITE, HTTPS_PROXY: env.HTTPS_PROXY, GIT_SSL_C
     claimsLegion,
     `printf '%s\\n' "$*" >>"$RECORDS/legion"
 exec cat -- "$STAND_IN_CLAIMS"`
+  );
+  standIn(
+    join(stepModelsRoot, "scripts", "e2e", "step-models-check.sh"),
+    `case " $* " in
+*" --lower-one "*) cat -- "$LEGION_E2E_RUN/lowered.txt"; exit 1 ;;
+esac
+cat -- "$LEGION_E2E_RUN/plain.txt"`
   );
 });
 
@@ -657,7 +683,7 @@ await_gone "$nats_server" "the nats-server go run ran"`,
   );
 
   test(
-    "with docker: the containers main runs, and no legion-testpg or go run",
+    "with docker: the docker branch's containers, and no legion-testpg or go run",
     () => {
       const r = run(
         `printf 'stand-in-%s' "$$" >"$work/postgres-password"
@@ -675,13 +701,13 @@ stop_rig_services`,
       expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
       expect(r.code).toBe(0);
       const pg = r.facts.get("pg_container") ?? "";
-      // The secret the row wrote as the run's, which main's container and DSNs carry.
+      // The secret the row wrote as the run's, which the container and the DSNs carry.
       const secret = r.facts.get("pg_secret") ?? "";
       expect(secret).toMatch(/^stand-in-\d+$/);
       const nats = r.facts.get("nats_container") ?? "";
       expect(pg).toMatch(/^legion-e2ecc-pg-\d+$/);
       expect(nats).toMatch(/^legion-e2ecc-nats-\d+$/);
-      // main's pgvector image, by its digest.
+      // The docker branch's pgvector image, by its digest.
       const pgImage = pgvectorImage();
       expect(pgImage.endsWith(`/pgvector/pgvector@${pgvectorDigest}`)).toBe(true);
       expect(records(r, "docker")).toEqual([
@@ -698,13 +724,59 @@ stop_rig_services`,
       ]);
       expect(r.facts.get("port_pg")).toBe(reportedPgPort);
       expect(r.facts.get("port_nats")).toBe(reportedNatsPort);
-      // main's user and the run's secret, on the port docker reported.
+      // The container's user and the run's secret, on the port docker reported.
       const dsn = `postgres://legion:${secret}@127.0.0.1:${reportedPgPort}`;
       expect(r.facts.get("legion_dsn")).toBe(`${dsn}/legion?sslmode=disable`);
       expect(r.facts.get("dispatch_dsn")).toBe(`${dsn}/dispatch?sslmode=disable`);
       expect(records(r, "legion-testpg")).toEqual([]);
       expect(records(r, "psql")).toEqual([]);
       expect(records(r, "go")).toEqual([]);
+    },
+    slow
+  );
+
+  // db_value's query, as lib/workflow.sh's review_round writes one: one row of one column.
+  const query = "select rounds from phases where issue = 'CC1-1'";
+  test(
+    "with no docker: db_value reads the daemon's database with psql through legion-testpg's DSN, and prints the value it read",
+    () => {
+      const r = run(
+        `start_postgres
+fact port_pg "$port_pg"
+value=$(db_value ${JSON.stringify(query)})
+fact value "$value"`,
+        [standIns, hostBin],
+        { STAND_IN_PSQL_VALUE: "3" }
+      );
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      const dsn = `postgres://legion_e2ecc@127.0.0.1:${r.facts.get("port_pg")}/legion?sslmode=disable`;
+      expect(records(r, "psql")).toEqual([
+        `-X -w -tAq ${dsn} -c create database dispatch`,
+        `-X -w -tAq ${dsn} -c ${query}`,
+      ]);
+      expect(r.facts.get("value")).toBe("3");
+    },
+    slow
+  );
+
+  test(
+    "with docker: db_value runs psql in the Postgres container, as lib/workflow.sh's does, and prints the value it read",
+    () => {
+      const r = run(
+        `value=$(db_value ${JSON.stringify(query)})
+fact value "$value"
+fact pg_container "$pg_container"`,
+        [dockerBin, standIns, hostBin],
+        { STAND_IN_PSQL_VALUE: "3" }
+      );
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      const pg = r.facts.get("pg_container") ?? "";
+      expect(pg).toMatch(/^legion-e2ecc-pg-\d+$/);
+      expect(records(r, "docker")).toEqual([`exec ${pg} psql -U legion -d legion -tAc ${query}`]);
+      expect(records(r, "psql")).toEqual([]);
+      expect(r.facts.get("value")).toBe("3");
     },
     slow
   );
@@ -716,7 +788,7 @@ resolve_claude_code
 fact claude_bin "$claude_bin"`;
 
   test(
-    "with no claude: the pinned release, installed by npm ci from the pin's lockfile into the work directory, and its binary run",
+    "with no claude: the pinned release, installed by npm ci from the pin's lockfile into the work directory, with a cache there that goes once it succeeds, and its binary run",
     () => {
       const r = run(resolve, [standIns, hostBin], { PIN: pin });
       expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
@@ -725,6 +797,8 @@ fact claude_bin "$claude_bin"`;
       expect(records(r, "npm")).toEqual([
         `${install}\tci --ignore-scripts --omit=dev --no-audit --no-fund --cache ${join(r.run, "work", "npm-cache")}`,
       ]);
+      // Nothing reads npm's cache once npm ci has succeeded, so it is gone.
+      expect(existsSync(join(r.run, "work", "npm-cache"))).toBe(false);
       for (const [name, text] of Object.entries(pinFiles)) {
         expect(readFileSync(join(install, name), "utf8")).toBe(text);
       }
@@ -759,7 +833,7 @@ fact claude_bin "$claude_bin"`;
   );
 
   test(
-    "with claude on PATH: that claude, as main runs it, and no install",
+    "with claude on PATH: the claude on PATH, and no install",
     () => {
       const r = run(resolve, [claudeBin, standIns, hostBin], { PIN: pin });
       expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
@@ -792,7 +866,7 @@ fact gh "$(readlink "$realbin/gh")"`;
   );
 
   test(
-    "with a mise that pins gh: the gh mise names, as before, ahead of every gh on PATH",
+    "with a mise that pins gh: the gh mise names, ahead of every gh on PATH",
     () => {
       const r = run(link, [wrapperBin, realBin, standIns, hostBin], {
         STAND_IN_MISE_WHICH: miseGh,
@@ -1437,7 +1511,7 @@ note_github_route`;
     );
 
     test(
-      "with a review App key command, the key route as on main: two Apps, the implement App's token_command and the review App's private_key_command, no one_app_for_both_roles, and no agent-secrets run around the daemon or the App proof",
+      "with a review App key command, the key route: two Apps, the implement App's token_command and the review App's private_key_command, no one_app_for_both_roles, and no agent-secrets run around the daemon or the App proof",
       () => {
         const r = run(
           `${withWorkflow}
@@ -1582,6 +1656,66 @@ write_step_models_agents "$evidence/step-models"`;
       expect(records(r, "legion")).toEqual([
         `claims list --json --config ${work}/legion.yaml --operator-token-file ${work}/operator-token`,
       ]);
+    },
+    slow
+  );
+});
+
+host.describe("the run's own reading of its step records (read_step_models)", () => {
+  // What the stand-in step-models-check.sh prints, in the comparator's words (judge in
+  // lib/step-models-check.ts): the reading as it is, and the lowered steps' FAIL lines with
+  // --lower-one. Its c-real verdict, its last line but one, is FAIL where any harness's step
+  // failed, so it says nothing of the Claude Code step alone.
+  const claudeStep = "CC1-1 default 3 step attempt 1";
+  const ompStep = "CC1-1 default 2 step attempt 1";
+  const claudePass = `PASS: c-real: harness claude: ${claudeStep}: anthropic/stand-in-claude-model=2`;
+  const ompFail = `FAIL: c-real: harness omp: ${ompStep}: its counts are anthropic/stand-in-omp-model=2, and its transcript holds anthropic/stand-in-omp-model=3 between the two reads`;
+  const claudeFail = `FAIL: c-real: harness claude: ${claudeStep}: its counts are anthropic/stand-in-claude-model=1, and its transcript holds anthropic/stand-in-claude-model=2 between the two reads`;
+  const plain = [
+    `PASS: c-real: harness omp: ${ompStep}: anthropic/stand-in-omp-model=3`,
+    claudePass,
+    "c-real: PASS",
+    "live-at-both-reads: UNKNOWN",
+  ].join("\n");
+  // The verdicts a --lower-one reading ends in: c-real's FAIL, its last line but one.
+  const loweredVerdicts = ["c-real: FAIL", "live-at-both-reads: UNKNOWN"];
+  // The run's inputs to the reading, and the stand-in's two outputs written where it reads them.
+  const reading = `ptoken=cc1 issue=CC1-1 dispatch_base=http://127.0.0.1:1 realbin=$work/realbin root=$STAND_IN_STEP_MODELS_ROOT
+export LEGION_E2E_RUN=$work
+printf 'stand-in\\n' >"$work/dispatch-token"
+printf '%s\\n' "$STAND_IN_PLAIN" >"$work/plain.txt"
+printf '%s\\n' "$STAND_IN_LOWERED" >"$work/lowered.txt"
+read_step_models "$evidence/step-models"`;
+  const inputs = { STAND_IN_STEP_MODELS_ROOT: stepModelsRoot, STAND_IN_PLAIN: plain };
+
+  test(
+    "accepts a reading with the harness claude's PASS line whose --lower-one reading prints that harness's FAIL line, and keeps both outputs",
+    () => {
+      const lower = [ompFail, claudeFail, ...loweredVerdicts].join("\n");
+      const r = run(reading, [standIns, hostBin], { ...inputs, STAND_IN_LOWERED: lower });
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      const evidence = join(r.run, "evidence");
+      expect(readFileSync(join(evidence, "step-models-check.txt"), "utf8")).toBe(`${plain}\n`);
+      expect(readFileSync(join(evidence, "step-models-check-lower-one.txt"), "utf8")).toBe(
+        `${lower}\n`
+      );
+      expect(r.out).toContain(`note: step-models-check-lower-one.txt: ${claudeFail}`);
+    },
+    slow
+  );
+
+  test(
+    "refuses a --lower-one reading whose c-real verdict is FAIL from the harness omp's step alone, naming the missing FAIL line of the harness claude",
+    () => {
+      const r = run(reading, [standIns, hostBin], {
+        ...inputs,
+        STAND_IN_LOWERED: [claudePass, ompFail, ...loweredVerdicts].join("\n"),
+      });
+      expect(r.code).toBe(1);
+      expect(r.err.split("\n").find((line) => line.startsWith("fail: "))).toContain(
+        "step-models-check.sh --lower-one, its negative control, printed no 'FAIL: c-real: harness claude: …' line (exit 1; "
+      );
     },
     slow
   );

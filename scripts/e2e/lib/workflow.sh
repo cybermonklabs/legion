@@ -3,7 +3,8 @@
 # uses the helpers here to read the daemon's phases and handoff records.
 #
 # Sourced, never run. The caller sets
-#   work           the run's scratch directory, holding legion, legion.yaml, dispatch-auth-header
+#   work           the run's scratch directory, holding legion, legion.yaml, operator-token for
+#                  claims_list, and dispatch-auth-header
 #                  for Dispatch reads and dispatch-human-header for proof-human writes. The caller
 #                  writes both headers. Headers go by file, so no bearer is in a process's argv.
 #   project        the Dispatch project the run's issue lives in
@@ -73,6 +74,9 @@ set_status() { dispatch_human PATCH "issues/$1" "$(jq -cn --arg status "$2" '{st
 # ---- the daemon's state ---------------------------------------------------------------------------
 
 daemon_state() { "$work/legion" state --json --config "$work/legion.yaml"; }
+# claims_list prints `legion claims list --json` as the operator shell reads it: every claim of the
+# daemon, authenticated by the operator bearer (the daemon's `operator_tokens`; not the agents').
+claims_list() { "$work/legion" claims list --json --config "$work/legion.yaml" --operator-token-file "$work/operator-token"; }
 issue_phase() { daemon_state | jq -e --arg issue "$1" --arg phase "$2" '.issues[$issue].phase == $phase'; }
 issue_worker_state() {
   daemon_state | jq -e --arg issue "$1" --arg role "$2" --arg state "$3" \

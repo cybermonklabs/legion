@@ -79,8 +79,8 @@ func (r *releaseRuntime) IssuePodImage(string) runtime.PodImage {
 
 // PodWorkspaceWork is the embedded fake's read through the pod's launcher, with afterPodRead run
 // between the read and its answer.
-func (r *releaseRuntime) PodWorkspaceWork(ctx context.Context, issue string) (runtime.WorkspaceWork, error) {
-	work, err := r.Runtime.PodWorkspaceWork(ctx, issue)
+func (r *releaseRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (runtime.WorkspaceWork, error) {
+	work, err := r.Runtime.PodWorkspaceWork(ctx, issue, allHeads)
 	r.mu.Lock()
 	hook := r.afterPodRead
 	r.mu.Unlock()

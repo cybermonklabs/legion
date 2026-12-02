@@ -60,8 +60,8 @@
 # `agent-secrets GITHUB_WRITE` (GITHUB_READ for a read-only request) run narrowed to OWNER/REPO.
 # Only the broker's airlock proxy replaces the placeholder with the App's token, so no process of
 # the run holds a GitHub token or an App key. check_github_apps proves the App inside a proxy run
-# of its own, as the caller's daemon must run inside one. On this route require_app_inputs reads
-# the implement role alone.
+# of its own, as the caller's daemon must run inside one. The proxy route's caller runs
+# `require_app_inputs implement` alone, since both roles act as that App.
 # Each caller that writes a legion.yaml includes $work/github-apps.yaml as it is
 # (`$(<"$work/github-apps.yaml")` in its heredoc), never a copy or an edit, so the block the check
 # proved is the block the daemon loads. app_key_unsets is the `env` argument list that keeps

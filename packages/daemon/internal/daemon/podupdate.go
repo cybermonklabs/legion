@@ -145,12 +145,12 @@ import (
 // Neither ends a round, pauses one, or holds back the ask of one: the gate stands only where
 // a new round would open, so a change reaches a few pods first and the rest as those finish.
 //
-// A pod a project's pause holds (store's project_pause_pod_holds, decision 12 of
-// dispatch://INFRA-3759) is neither replaced nor given a round: the pause kept the pod and the
-// work on its disk for its stopped roles. A round over it waits as it waits for a suspension that
-// holds, tells nobody, and its bound moves by the time the pod was held, counted on to the
-// let-out of the last launch the pause held for a role of the pod (roundBound). A role it stopped
-// is a claim the round asks once its agent is ready and waits for, although the pause suspended
+// A pause holds its pod while the store does not read it as unused (podHolds.held; the store's
+// unusedPausePod says what still needs a held pod). Its round waits and its bound excludes the held
+// span. After the resume, an unused held pod can enter or finish a round, but its disk needs the
+// all-heads read's clean answer before the replacement. The clock excludes the pause up to the
+// resume or the last owed launch (roundBound).
+// A role still owed a launch is a claim the round asks once its agent is ready and waits for, although the pause suspended
 // it, by the one exception (podHolds.owes, roundClock.passesOver). The sweep reads the claims from
 // memory, so it reads the project's holds once, here, rather than once per issue (podPauseHolds),
 // and hands each issue its holds with the sweep's now as one value (roundClock).
@@ -197,7 +197,11 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	turn <- struct{}{}
 	defer func() { <-turn }()
 	now := s.plan.clock.Now()
-	holds, err := s.podPauseHolds(ctx, claims, now)
+	grouped := make([]supervise.Claim, 0, len(claims))
+	for _, issue := range issues {
+		grouped = append(grouped, byIssue[issue]...)
+	}
+	holds, err := s.podPauseHolds(ctx, grouped, now)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read the pods a project's pause holds; no update round is decided this sweep",
@@ -298,15 +302,82 @@ func (s *supervision) podUpdateGroups(claims []supervise.Claim) ([]string, map[s
 // (store.PausePodHold.Owed, decision 12 of dispatch://INFRA-3759).
 type podHolds []store.PausePodHold
 
-// held is whether a hold stands on the pod now: a round over it waits, and no round opens over
-// it.
+// held is whether a hold that stands on the pod still keeps it now: the pod is not read as unused
+// (store.PausePodHold.UnusedSince zero; the store's unusedPausePod says what still needs a held pod,
+// and awaited reads more holds as unused). A round over such a pod waits, and no round opens over
+// it. A hold that stands over an unused pod (unused) is not held.
 func (h podHolds) held() bool {
 	for _, hold := range h {
-		if hold.EndedAt.IsZero() {
+		if hold.EndedAt.IsZero() && hold.UnusedSince.IsZero() {
 			return true
 		}
 	}
 	return false
+}
+
+// unused is whether a hold stands on the pod while the pod is read as unused
+// (store.PausePodHold.UnusedSince, from the store's unusedPausePod or from awaited). Such a hold
+// keeps no round from opening or going on. The round's read before its replacement is then the
+// read of every head of the disk (readPodWorkspace's allHeads), which keeps the pod where it finds
+// work or fails (roundKeeps), and a last word replaces the pod only over that read's clean answer
+// (unusedDiskRefusal).
+func (h podHolds) unused() bool {
+	return slices.ContainsFunc(h, func(hold store.PausePodHold) bool { return !hold.UnusedSince.IsZero() })
+}
+
+// awaited is h as a round over the issue's pod reads it: a hold that stands only for claims of the
+// issue (store.PausePodHold.ClaimsOnly), each of which records no process and has a launch that
+// waits on the round over this very pod (awaitsRoundPod), reads as unused from the end of the
+// hold's latest pause (ClaimsOnlySince). Such a launch is refused until that round replaces the pod
+// (runtime.AwaitingPodRound), and the claim stays launching, which the store reads as a claim that
+// may run (claimMayRun): were the hold held for it, no round would open, and the launch would wait
+// for ever. Read as unused, the round opens, and its replacement still needs the launcher's read of
+// every head of the disk to find it clean (unusedDiskRefusal). A launch that a pause owes such a
+// claim's role keeps the pod until the round's bound (owes). group is the issue's claims, each
+// with the pod its launch waits on (supervise.Claim.AwaitsPod); a group that records no pod, or
+// two, leaves h as it is. podPauseHolds reads every hold through it.
+func (h podHolds) awaited(group []supervise.Claim) podHolds {
+	pod, split := groupPod(group)
+	if pod == "" || split {
+		return h
+	}
+	round := supervise.PodRound(pod)
+	waits := func(token claim.Token) bool {
+		return slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.Token == token && awaitsRoundPod(c, round) })
+	}
+	read := slices.Clone(h)
+	for i, hold := range read {
+		if hold.EndedAt.IsZero() && hold.UnusedSince.IsZero() && !hold.ClaimsOnlySince.IsZero() &&
+			len(hold.ClaimsOnly) > 0 && !slices.ContainsFunc(hold.ClaimsOnly, func(token claim.Token) bool { return !waits(token) }) {
+			read[i].UnusedSince = hold.ClaimsOnlySince
+		}
+	}
+	return read
+}
+
+// keptForWaitingLaunch is whether a hold awaited reads as unused stands on pod, and a read of the
+// pod's disk since that hold's pause ended keeps it, of which the controller was told: the issue's
+// decline on record (store.PausePodHold.Decline) was read in this pod, or in a pod the runtime
+// could not name, at or after the pause's end, and found work that origin lacks or failed; for a
+// read that failed, pods.DeclineUnreadRetry has not passed since (pods.IdleDecline.RetryDue); and
+// the row is the controller's, whose update-stalled notice of the pod was queued in the
+// transaction that wrote it (store.PausePodHold.ControllerTold, recordPodKept). A round over such a
+// pod keeps it again (roundKeeps), and the launch still waits, so the sweep opens no round over it
+// while this holds (reconcileIssuePodUpdate): a round reopened at each sweep would spend the
+// project's round limits and a launcher's read for nothing. A silent keep, which told nobody, holds
+// nothing back: the next round's keep tells the controller. The controller's request still opens
+// a round (requestPodUpdate), and a round open over the pod goes on.
+func (h podHolds) keptForWaitingLaunch(pod string, now time.Time) bool {
+	return slices.ContainsFunc(h, func(hold store.PausePodHold) bool {
+		decline := hold.Decline
+		checked := decline.CheckedAt
+		if checked.Before(decline.At) {
+			checked = decline.At
+		}
+		return hold.EndedAt.IsZero() && !hold.ClaimsOnlySince.IsZero() && hold.UnusedSince.Equal(hold.ClaimsOnlySince) &&
+			hold.ControllerTold && !decline.At.IsZero() && (decline.PodUID == "" || decline.PodUID == pod) &&
+			!checked.Before(hold.ClaimsOnlySince) && !decline.RetryDue(now)
+	})
 }
 
 // since is how long the holds kept the pod from opened on, read at now: each hold's span after
@@ -328,15 +399,18 @@ func (h podHolds) since(opened, now time.Time) time.Duration {
 
 // heldUntil is the moment hold counts as keeping its pod to, read at now, for the round's bound
 // alone (roundClock.roundBound), which is the one reader of the latest let-out of all the roles.
-// A hold that stands counts to now. A hold that ended at the resume or at a role's ready counts to
-// the later of that end and the latest let-out of a launch its pause held for a role of the pod
-// (store.PausePodHold.LetOut), which is the sweep's own now while such a launch still waits in
-// the wake pacing's queue: a role whose launch waits its turn in the wake pacing can answer no
-// round, and the pause, not the role, kept it from taking a turn, as the stuck clock of its
+// A hold that stands over an unused pod (store.PausePodHold.UnusedSince) counts to the latest
+// pause's end, and any other standing hold counts to now. A hold that ended at the resume or at a role's
+// ready counts to the later of that end and the latest let-out of a launch its pause held for a
+// role of the pod (store.PausePodHold.LetOut), which is the sweep's own now while such a launch
+// still waits in the wake pacing's queue: a role whose launch waits its turn in the wake pacing
+// can answer no round, and the pause, not the role, kept it from taking a turn, as the stuck clock of its
 // resume counts nothing before that let-out either (decision 14 of dispatch://INFRA-3759). A hold
 // a deletion ended counts to that end: the pod is gone.
 func heldUntil(hold store.PausePodHold, now time.Time) time.Time {
 	switch {
+	case !hold.UnusedSince.IsZero():
+		return hold.UnusedSince
 	case hold.EndedAt.IsZero():
 		return now
 	case hold.End == store.PausePodHoldDeleted || !hold.LetOut.After(hold.EndedAt):
@@ -373,8 +447,11 @@ func heldUntil(hold store.PausePodHold, now time.Time) time.Time {
 // is owed nothing. A claim suspended by any other source than a release (the daemon's own rule, a
 // root's exit, an unknown source, the operator or the controller) is gone and not released, and
 // so is a failed or a retired claim. None of them is the pause's, whatever another role of the
-// pod still waits for. A hold that stands needs no case here: a round waits over a
-// pod a hold stands on, and no round opens over it (held).
+// pod still waits for. A hold that keeps the pod needs no case here: a round waits over such a pod,
+// and no round opens over it (held). A hold the store reads as unused owes no role a launch: the
+// store reads a pod as unused only where no pause owes a role of the issue one. A hold read as
+// unused because only launches that wait on the round's own pod keep it (awaited) can owe one, and
+// this keeps the pod for it until the round's bound.
 func (h podHolds) owes(c supervise.Claim, round string) bool {
 	return h.owedLaunch(c.Role) && !answered(c, round) && (c.Released() || c.Locator == nil && !c.Gone())
 }
@@ -397,21 +474,33 @@ func (h podHolds) owedLaunch(role claim.Role) bool {
 // stands, every hold that ended, or whose pause let out a launch of its pod, since the oldest
 // round any of claims records opened, and every hold whose pause still owes a role of its pod a
 // launch, with each role it owes one. These are the holds a round's bound can move by
-// (podHolds.since) and the holds that can still keep a pod for a role (podHolds.owes).
+// (podHolds.since) and the holds that can still keep a pod for a role (podHolds.owes). Each
+// issue's holds are read through its claims (podHolds.awaited). For a reviewer awaiting the
+// contract-floor round, only held merge-forward rows and role messages to its claim stop
+// counting as held work for that round.
 func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Claim, now time.Time) (map[string]podHolds, error) {
 	since := now
+	groups := map[string][]supervise.Claim{}
+	var floorWaits []string
 	for _, c := range claims {
 		if c.UpdateOpenedAt != nil && c.UpdateOpenedAt.Before(since) {
 			since = *c.UpdateOpenedAt
 		}
+		groups[c.Issue] = append(groups[c.Issue], c)
+		if s.reviewerPods.awaitsFloorRound(c) {
+			floorWaits = append(floorWaits, c.Issue)
+		}
 	}
-	read, err := s.supervisor.store.PausePodHoldsSince(ctx, s.cfg.Project, since, now)
+	read, err := s.supervisor.store.PausePodHoldsSince(ctx, s.cfg.Project, since, now, floorWaits)
 	if err != nil {
 		return nil, err
 	}
 	holds := map[string]podHolds{}
 	for _, hold := range read {
 		holds[hold.Issue] = append(holds[hold.Issue], hold)
+	}
+	for issue, of := range holds {
+		holds[issue] = of.awaited(groups[issue])
 	}
 	return holds, nil
 }
@@ -530,10 +619,10 @@ func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Clai
 //
 // clock is the sweep's now and what a project's pause did to the issue's pod (roundClock), built
 // once for the issue: each round bound and each pause hold read below comes from it, and an
-// opening is recorded at its now. No round opens over a pod a hold stands on (roundClock.held,
-// the first branch of the opening step, openPodUpdateUnderLimits): the pause kept that pod for
-// its stopped roles, and a round would ask them to push work for a replacement while nothing of
-// theirs runs.
+// opening is recorded at its now. A hold that still protects paused or owed work
+// refuses an opening (roundClock.held, openPodUpdateUnderLimits). An otherwise
+// unused post-pause hold advances that clock but protects its disk with the
+// complete all-head read before replacement.
 func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string, group []supervise.Claim, sweep *podUpdateSweep, clock roundClock) *podReplacement {
 	if sweep.ended[issue] != "" {
 		// A claim of the issue still records the round the sweep has ended (podUpdateSweep.ended
@@ -631,7 +720,9 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	// mark where one of its reasons does.
 	// No earlier round's keep of the pod for work on its disk (keepPodForRound) holds back a round
 	// over drift that breaks it (R7 of #5285), and only such drift opens one here; the keep's row is
-	// the idle release's to read, as its own decline.
+	// the idle release's to read, as its own decline. The one exception is a held pod that only a
+	// launch waiting for its round needs, whose keep the controller was told of: while that keep
+	// stands, the sweep opens no round over the pod (podHolds.keptForWaitingLaunch, below).
 	terms := drift.reasons.String()
 	// The drift this tick read opens a round and decides nothing of a round already open past the
 	// first reading after a boot: a round's terms are fixed at its open (dispatch://INFRA-2981
@@ -679,6 +770,12 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	// the project's limits may hold back, or this daemon's own opening still in flight, posted
 	// again (openPodUpdateUnderLimits). Its post carries the repository this tick read the pod
 	// built from (podDrift.repository). A new opening's line names each of its reasons by kind.
+	// The sweep opens none over a held pod whose waiting launch a read since the pause kept
+	// (podHolds.keptForWaitingLaunch).
+	if clock.holds.keptForWaitingLaunch(pod, clock.now) {
+		s.log.Info(keptForWaitingLaunchLine, "issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
+		return nil
+	}
 	// A reviewer that waits on a pod below the contract floor opens it outside both limits
 	// (reviewerWaitsOnFloor): its start waits on this replacement, which the floor's drift opens
 	// anyway.
@@ -696,6 +793,11 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 // roundOpensLine is the line the sweep writes where it opens a round, naming each of the round's
 // reasons by kind (runtime.DriftKind) beside the reasons themselves.
 const roundOpensLine = "supervise: an update round opens over this issue's pod for drift that breaks it"
+
+// keptForWaitingLaunchLine is the line the sweep writes at each sweep in which it opens no round
+// over a held pod that a read since the pause kept for a launch that waits on that round
+// (podHolds.keptForWaitingLaunch).
+const keptForWaitingLaunchLine = "supervise: a read of this held pod's disk since its project's pause found work that origin lacks, or failed, and only a launch that waits for the pod's round keeps it; the sweep opens no round over the pod, and the controller was told when the round kept it"
 
 // roundEndsOverDrainingDriftLine is the line the sweep writes where a round open at the boot ends
 // with no replacement (endRoundOverDrainingDrift).
@@ -1134,8 +1236,8 @@ func (s *supervision) roundClockAt(now time.Time, holds podHolds) roundClock {
 	return roundClock{now: now, grace: s.cfg.PodUpdateGrace, holds: holds}
 }
 
-// held is whether a project's pause holds the pod at this reading (podHolds.held): a round over
-// it waits, and no round opens over it.
+// held is whether a hold of a project's pause keeps the pod at this reading (podHolds.held, which a
+// hold over an unused pod does not): a round over the pod waits, and no round opens over it.
 func (c roundClock) held() bool {
 	return c.holds.held()
 }
@@ -1543,8 +1645,10 @@ type roundCall struct {
 	// word that refused, and failed the line of a call that failed otherwise.
 	name, notDue, failed string
 	// due is the last word the runtime asks under the pod's launch turn (replacementDue,
-	// issueReplacementDue), built over the round, the moment the read began and the end it reads.
-	due func(issue, round string, readAt time.Time, ended *roundEnd) func(context.Context) error
+	// issueReplacementDue), built over the round, the read of the workspace made before the call
+	// (workspaceRead: the moment it began, whether it read every head of the disk, and what it
+	// found) and the end it reads.
+	due func(issue, round string, read workspaceRead, ended *roundEnd) func(context.Context) error
 	// named is the claims the round's lines name: the claims the round did not wait for
 	// (notWaitedFor), or the members that had not answered it (lostClaims). lost is the claims the
 	// architect's notice names: the claims no role was asked to push for (notAskedToPush), or the
@@ -1603,7 +1707,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 			"issue", issue, "round", round, "pod", pod, "deciding", namesOf(waiting))
 		return
 	}
-	read := s.readPodWorkspace(ctx, issue, round, rc.process, replace.by, at)
+	read := s.readPodWorkspace(ctx, issue, round, rc.process, replace.by, at, clock.holds.unused())
 	read.origin = roundRepository(told, round)
 	if roundKeeps(reasons, read) {
 		s.keepPodForRound(ctx, issue, round, pod, reasons, read, told)
@@ -1629,7 +1733,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		ended roundEnd
 		asked bool
 	)
-	if err := rc.call(limited, s.recordedDue(recorded, &asked, rc.due(issue, round, read.at, &ended))); err != nil {
+	if err := rc.call(limited, s.recordedDue(recorded, &asked, rc.due(issue, round, read, &ended))); err != nil {
 		if errors.Is(err, errReplacementNotDue) {
 			s.log.Info(rc.notDue, "issue", issue, "round", round, "pod", pod, "reason", err)
 			return
@@ -1802,7 +1906,10 @@ func (s *supervision) roundReplaced(ctx context.Context, issue, round, pod, reas
 // workspaceRead is what the read of an issue's workspace before one of a round's replacements
 // answered (readPodWorkspace): the round it was made for, who makes the replacement (by,
 // roundReplacer), the role whose process made it ("" for the pod's launcher), the moment it began
-// (at), which the last word weighs a later turn against (replacementDue), and what it found or
+// (at), which the last word weighs a later turn against (turnsSince, in replacementDue and
+// issueReplacementDue), whether the pod's launcher read every head of the disk (allHeads, the read
+// of a pod a pause's hold stands on while the pod is unused, podHolds.unused), which the last word
+// requires clean for such a pod (unusedDiskRefusal), and what it found or
 // the error it failed with. origin is the repository the round's pod was built from, as the round
 // recorded it at its open (roundRepository; the zero Repository where the pod named none): origin
 // in the pod the read ran in, whose branches and tags the read weighs the work against. The caller
@@ -1810,17 +1917,20 @@ func (s *supervision) roundReplaced(ctx context.Context, issue, round, pod, reas
 // finish of the replacement, after a restart too, names the work by that repository where the
 // issue's record has left it (roundMove, workspaceTakenMessage).
 type workspaceRead struct {
-	round  string
-	by     roundReplacer
-	role   claim.Role
-	at     time.Time
-	work   runtime.WorkspaceWork
-	err    error
-	origin ghrepo.Repository
+	round    string
+	by       roundReplacer
+	role     claim.Role
+	at       time.Time
+	work     runtime.WorkspaceWork
+	err      error
+	origin   ghrepo.Repository
+	allHeads bool
 }
 
 // clean is whether the read was made and found nothing that origin does not hold: the one read a
-// replacement over a drift the pod's roles can keep working under goes on over (roundKeeps).
+// replacement goes on over where the round is over a drift the pod's roles can keep working under,
+// or where the read covered every head of an unused post-pause pod's disk (roundKeeps). The last
+// words refuse to replace such a pod over any other read (unusedDiskRefusal).
 func (r workspaceRead) clean() bool {
 	return r.err == nil && !r.work.HoldsWork()
 }
@@ -1840,7 +1950,10 @@ var (
 // launch waits on the pod (podProcess). by is who makes the replacement (roundReplacer), which the
 // read carries to the replacement's line and record and which chooses no reader: the sweep's
 // replacement through a claim whose launch waits on the pod is viaProcess and reads through the
-// launcher. Its moment is at,
+// launcher. Where allHeads, the read is the pod's launcher's read of every head of the disk
+// (runtime.PodWorkspaceReader's allHeads) whatever process is, since no role's shim makes that
+// read: the read of a pod a pause's hold stands on while the pod is unused (podHolds.unused). Its
+// moment is at,
 // which the caller takes before it reads the claims the read is decided on, so a turn that starts
 // after that reading, or while the read runs, is a turn after it (the Legion reviewer's point 1).
 // A runtime that cannot make the read, a claim that names no role, and a launcher's read of
@@ -1852,11 +1965,11 @@ var (
 // (reconcilePodUpdates), so the sweep's later passes (reconcileOrphans) wait up to N times this
 // bound for N reads. A launch into the round's pod makes the read under that pod's launch turn
 // (roundPodEndsAtLaunch).
-func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string, process runtime.Known, by roundReplacer, at time.Time) workspaceRead {
-	read := workspaceRead{round: round, by: by, at: at}
+func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string, process runtime.Known, by roundReplacer, at time.Time, allHeads bool) workspaceRead {
+	read := workspaceRead{round: round, by: by, at: at, allHeads: allHeads}
 	limited, done := context.WithTimeout(ctx, s.cfg.SlowCommandTimeout+s.plan.orphanSweep)
 	defer done()
-	if process != (runtime.Known{}) {
+	if process != (runtime.Known{}) && !allHeads {
 		reader, ok := s.runtime.(runtime.WorkspaceWorkReader)
 		slot, named := process.Claim.Slot()
 		role := claim.Role(slot)
@@ -1876,7 +1989,7 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 		read.err = errNoLauncherReader
 		return read
 	}
-	read.work, read.err = reader.PodWorkspaceWork(limited, issue)
+	read.work, read.err = reader.PodWorkspaceWork(limited, issue, allHeads)
 	if pod := strings.TrimPrefix(round, supervise.PodRoundPrefix); read.err == nil && read.work.PodUID != "" && read.work.PodUID != pod {
 		read.err = fmt.Errorf("the pod's launcher read pod %s, not the round's pod %s", read.work.PodUID, pod)
 	}
@@ -2128,22 +2241,22 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 // replacementDue is the daemon's last word on a replacement, which the runtime asks under the
 // pod's launch turn and one statement before the write that ends every process in that pod. It
 // reads the issue's claims as they are at that instant, at the clock as it stands then, and
-// refuses the replacement when one of six readings holds it: a suspension that holds over an
-// agent the round asks (heldClaims), a hold of a project's pause that stands on the pod
-// (roundClock.held, read under the turn, below), and a claim of the issue that started a turn
-// after the read of the workspace began (turnsSince, readAt; R7 of #5285),
-// whatever the clock says; and, only before the round's bound, a claim that has not answered
-// (unansweredClaims, which names a claim that a project's pause still keeps whether or not it has
-// a session), a claim of the issue that runs a turn, or a claim with a process in the round's pod
-// whose report names background work that runs or that has no report since its last turn
-// (roundEnd.holding). It does not call readReplacement: it takes the five of that predicate's
-// readings that are about the claims and the hold, through the same helpers, because the runtime
-// asks it only of a pod it found there. Those readings take the claims masked (masked), since what
-// they let through deletes the pod's disk. What it read of the round's end is left in ended, which
-// the replacement's log lines name, and that is read as the claims hold it, unmasked: the lines
-// say what each claim answered (noticeGroup). The Sandbox runtime asks this only of a pod that is
-// there (replacePodForRound), so the suspension it reads first is a hold over a pod there is to
-// replace.
+// refuses the replacement when one of seven readings holds it. Whatever the clock says: a
+// suspension that holds over an agent the round asks (heldClaims), a hold of a project's pause that
+// keeps the pod (roundClock.held, read under the turn, below), a hold over an unused pod whose read
+// did not cover every head of its disk or did not find it clean (unusedDiskRefusal), and a claim of
+// the issue that started a turn after the read of the workspace began (turnsSince, read.at; R7 of
+// #5285). Only before the round's bound: a claim that has not answered (unansweredClaims, which
+// names a claim that a project's pause still keeps whether or not it has a session), a claim of the
+// issue that runs a turn, or a claim with a process in the round's pod whose report names
+// background work that runs or that has no report since its last turn (roundEnd.holding). It does
+// not call readReplacement: it takes the five of that predicate's readings that are about the
+// claims and the hold, through the same helpers, because the runtime asks it only of a pod it found
+// there. Those readings take the claims masked (masked), since what they let through deletes the
+// pod's disk. What it read of the round's end is left in ended, which the replacement's log lines
+// name, and that is read as the claims hold it, unmasked: the lines say what each claim answered
+// (noticeGroup). The Sandbox runtime asks this only of a pod that is there (replacePodForRound), so
+// the suspension it reads first is a hold over a pod there is to replace.
 //
 // A turn that started after the read can have made work the read did not see, so the read is no
 // word of the disk the replacement would take: the replacement is refused, and the next sweep
@@ -2153,7 +2266,8 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 //
 // It reads the project pause's holds of the pod again too (clockUnderTurn), as the launch hook
 // reads them under the same turn (roundPodEndsAtLaunch). Whether a hold stands on the pod is read
-// from those holds (roundClock.held). That read is the store's as it stands under the turn, so
+// from those holds (roundClock.held), and so is whether a hold stands over an unused pod
+// (podHolds.unused, unusedDiskRefusal). That read is the store's as it stands under the turn, so
 // it is the read that decision 12 of dispatch://INFRA-3759 asks for: a hold that a pause put on
 // the pod after the sweep's read refuses the replacement. The round's bound moves by the holds,
 // and the holds say which claims the pause still keeps (podHolds.owes): the round does not pass
@@ -2180,7 +2294,7 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 // store's row stands for a claim no machine of this daemon holds. The activity report alone is
 // read from the store's row this call reads (roundGroup), so a report a session sent while the
 // runtime waited for the pod's launch turn is weighed here.
-func (s *supervision) replacementDue(issue, round string, readAt time.Time, ended *roundEnd) func(context.Context) error {
+func (s *supervision) replacementDue(issue, round string, read workspaceRead, ended *roundEnd) func(context.Context) error {
 	return func(ctx context.Context) error {
 		claims, err := s.supervisor.Claims(ctx)
 		if err != nil {
@@ -2197,7 +2311,10 @@ func (s *supervision) replacementDue(issue, round string, readAt time.Time, ende
 		if clock.held() {
 			return fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
 		}
-		if turned := turnsSince(live, readAt); len(turned) > 0 {
+		if err := unusedDiskRefusal(issue, clock, read); err != nil {
+			return err
+		}
+		if turned := turnsSince(live, read.at); len(turned) > 0 {
 			return fmt.Errorf("%w: %s started a turn after the read of the workspace", errReplacementNotDue, strings.Join(turned, ", "))
 		}
 		*ended = readRoundEnd(told, round, clock)
@@ -2213,6 +2330,20 @@ func (s *supervision) replacementDue(issue, round string, readAt time.Time, ende
 		}
 		return nil
 	}
+}
+
+// unusedDiskRefusal is the refusal of a replacement over a pod a pause's hold stands on while the
+// pod is unused (podHolds.unused), unless read is the read of every head of the disk and found it
+// clean, and nil otherwise: the check both last words make under the pod's launch turn
+// (replacementDue, issueReplacementDue), over the holds read again under that turn
+// (clockUnderTurn). A read of the ordinary scope, which a round makes where the holds the sweep
+// read showed no unused pod, counts only the commits a working copy or a bookmark reaches, so it
+// is refused here as a read that found work is.
+func unusedDiskRefusal(issue string, clock roundClock, read workspaceRead) error {
+	if clock.holds.unused() && (!read.allHeads || !read.clean()) {
+		return fmt.Errorf("%w: the unused post-pause disk of %s needs an all-head clean read", errReplacementNotDue, issue)
+	}
+	return nil
 }
 
 // clockUnderTurn is the round clock of issue as it stands now, over the project pause's holds of
@@ -2436,12 +2567,13 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 // claims there are from the store, and what each holds from its machine's view (Machine.View),
 // never from Machine.Claim, which waits out a decision that may wait on this very launch turn —
 // at the clock as it stands then, over the project pause's holds of the pod read again under that
-// turn (clockUnderTurn; replacementDue says why). It refuses the replacement where that read keeps
-// the pod (issuePodKept), and where a claim of the issue started a turn after the read of the
-// workspace began (turnsSince, readAt; R7 of #5285). A hold of a project's pause
-// that stands on the pod is one such reading (roundPodEnds). It leaves what it read of the round's
+// turn (clockUnderTurn; replacementDue says why). It refuses the replacement where the pod is
+// unused and read is not the clean read of every head of its disk (unusedDiskRefusal), where that
+// read of the holds keeps the pod (issuePodKept, which reads a hold of a project's pause that keeps
+// the pod through roundPodEnds), and where a claim of the issue started a turn after the read of
+// the workspace began (turnsSince, read.at; R7 of #5285). It leaves what it read of the round's
 // end in ended, which the replacement's lines name, read unmasked as replacementDue leaves it.
-func (s *supervision) issueReplacementDue(issue, round string, readAt time.Time, ended *roundEnd) func(context.Context) error {
+func (s *supervision) issueReplacementDue(issue, round string, read workspaceRead, ended *roundEnd) func(context.Context) error {
 	return func(ctx context.Context) error {
 		claims, err := s.supervisor.Claims(ctx)
 		if err != nil {
@@ -2452,10 +2584,13 @@ func (s *supervision) issueReplacementDue(issue, round string, readAt time.Time,
 		if err != nil {
 			return fmt.Errorf("%w: the holds of a project's pause on the pod of %s cannot be read: %w", errReplacementNotDue, issue, err)
 		}
+		if err := unusedDiskRefusal(issue, clock, read); err != nil {
+			return err
+		}
 		if err := s.issuePodKept(live, round, clock); err != nil {
 			return err
 		}
-		if turned := turnsSince(live, readAt); len(turned) > 0 {
+		if turned := turnsSince(live, read.at); len(turned) > 0 {
 			return fmt.Errorf("%w: %s started a turn after the read of the workspace", errReplacementNotDue, strings.Join(turned, ", "))
 		}
 		*ended = readRoundEnd(told, round, clock)
@@ -2617,7 +2752,7 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 		return s.keepAtLaunch(issue, round, token, held)
 	}
 	reasons := s.roundTerms(group, round)
-	read := s.readPodWorkspace(ctx, issue, round, runtime.Known{}, viaLaunch, at)
+	read := s.readPodWorkspace(ctx, issue, round, runtime.Known{}, viaLaunch, at, clock.holds.unused())
 	read.origin = roundRepository(group, round)
 	if roundKeeps(reasons, read) {
 		s.keepPodForRound(ctx, issue, round, podUID, reasons, read, group)
@@ -3504,11 +3639,11 @@ type podOpeningStep struct {
 // (podDrift.repository, podBuiltFrom; the zero Repository where the pod named none), which the
 // post carries for the round to record (openPodUpdate).
 //
-// Its first branch is the pause: no round opens over a pod a project's pause holds
-// (roundClock.held), whoever asks for it, so the step posts nothing and answers pauseHeld, which
-// each caller words — the sweep in its log line, the controller's request as
-// api.PodUpdatePauseHeld. Then, in this order, come a repost in flight, the limits and the
-// opening.
+// Its first branch is the pause: no round opens over a pod a hold of a project's pause keeps
+// (roundClock.held; a hold over an unused pod keeps none), whoever asks for it, so the step posts
+// nothing and answers pauseHeld, which each caller words — the sweep in its log line, the
+// controller's request as api.PodUpdatePauseHeld. Then, in this order, come a repost in flight,
+// the limits and the opening.
 //
 // An opening of this daemon's own whose post no claim has recorded yet is posted again with the
 // reasons it opened with, so every claim records one set of them whichever post reaches it

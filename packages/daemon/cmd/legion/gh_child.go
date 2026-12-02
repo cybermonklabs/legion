@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -75,12 +76,13 @@ var ghChildTestEnviron []string
 // ghChildKeeps is which entries of environ gh keeps, each read as its name and its value, where gh
 // runs with the gh directory dir, "" for none: what a program carrying the GitHub token gh will
 // send keeps (leakguard.TokenChildKeeps for leakguard.TokenOf(environ) and, where that is the
-// directory's, dir's own token (ghDirToken): PATH, HOME, TMPDIR, TERM, TZ, LANG, the LC_ names and
-// the proxy variables, less the secrets broker's airlock proxy and ALL_PROXY where gh sends its
-// directory's token inside an `agent-secrets` command, unless that token is the airlock's
-// placeholder, which keeps them and the airlock's bundle, SSL_CERT_FILE), and these names, each
-// with what reads it (cli/cli v2.104.0 and v2.98.0, go-gh v2.17.0 and v2.13.0; the measure is
-// every os.Getenv and os.LookupEnv of their non-test code):
+// directory's and a proxy variable names the airlock (leakguard.NamesAirlock), dir's own token
+// (ghconfig.DirToken): PATH, HOME, TMPDIR, TERM, TZ, LANG, the LC_ names and the proxy variables, less
+// the secrets broker's airlock proxy and ALL_PROXY where gh sends its directory's token inside an
+// `agent-secrets` command, unless that token is the airlock's placeholder, which keeps them and
+// the airlock's bundle, SSL_CERT_FILE), and these names, each with what reads it (cli/cli v2.104.0
+// and v2.98.0, go-gh v2.17.0 and v2.13.0; the measure is every os.Getenv and os.LookupEnv of their
+// non-test code):
 //
 //   - XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_STATE_HOME and XDG_CACHE_HOME, where gh keeps its state
 //     and cache (go-gh pkg/config/config.go:276-327);
@@ -116,12 +118,15 @@ var ghChildTestEnviron []string
 // gh's standard error, and takes the lines it adds out of it.
 //
 // dir is the directory gh is handed (ghChildEnviron's GH_CONFIG_DIR), never the caller's
-// GH_CONFIG_DIR, so the token read is the one gh sends. A dir whose hosts.yml cannot be read, or
-// names no token, gives gh no token to send, and keeps what a token that is no placeholder keeps.
+// GH_CONFIG_DIR, so the token read is the one gh sends. It is read only where TokenChildKeeps reads
+// a token at all, a directory's token under a proxy variable that names the airlock; anywhere else
+// gh is handed no token, which is no placeholder, and keeps what it would keep with the token. A
+// dir whose hosts.yml cannot be read, or names no token, gives gh no token to send, and keeps what
+// a token that is no placeholder keeps.
 func ghChildKeeps(environ []string, dir string) func(name, value string) bool {
 	source, token := leakguard.TokenOf(environ), ""
-	if source == leakguard.DirectoryToken && dir != "" {
-		token, _ = ghDirToken(dir)
+	if source == leakguard.DirectoryToken && dir != "" && leakguard.NamesAirlock(environ) {
+		token, _ = ghconfig.DirToken(dir)
 	}
 	tokenChild := leakguard.TokenChildKeeps(environ, source, token)
 	return func(name, value string) bool { return tokenChild(name, value) || ghChildNames[name] }
