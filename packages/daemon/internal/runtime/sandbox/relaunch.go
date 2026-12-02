@@ -109,6 +109,17 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // template says nothing this daemon can read is replaced at the launch instead, as every drifted
 // pod was before the round.
 //
+// A live pod built before this role, a role the deployment defined since, is kept too, and this
+// role is not started in it: the launch writes nothing and waits for that pod's update round or
+// its release (runtime.AwaitsPodUpdate). Such drift drains (runtime.DriftRoles): every role the pod
+// was built with keeps working in it. A start waits on it all the same. A start with a row waits
+// on its row (internal/daemon's roleWaitsForItsPod) and never reaches this launch; a launch with
+// no row — a resume, a retry, the boot's launch of an unfinished claim — is refused here with a
+// wait that names the pod (runtime.AwaitingPodRound), which the supervisor keeps on the claim and
+// charges nothing for. Either way the wait ends with the daemon's update
+// round over the pod, which replaces it: the round asks each role to push first, and its read of
+// the workspace keeps a pod that holds work that origin lacks until that work is pushed.
+//
 // Such a pod is kept unless the update round over it is over by the daemon's rule for a round with
 // no process in its pod (Options.RoundPodEnds, dispatch://INFRA-4109 R7): no role process runs in
 // it, and nothing holds it — no suspension that holds (the operator's or the controller's), no
@@ -349,7 +360,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// (launcherBound), so the bindings are read before the update round is asked of the pod: a
 	// round's reading that keeps the pod, and tells the issue it stays, would be followed at once
 	// by this launch's replacement of it (the Legion reviewer's point 10).
-	if !replace {
+	//
+	// A pod this launch would keep that was built before the deployment defined the launching role
+	// (lacksRole, read off the pod's own spec: a pod this launch would keep is live) has no
+	// launcher, Secret or volume of that role, so its bindings are not read for a replacement:
+	// replacing it would end every role in it and delete the issue's disk with whatever they did
+	// not push. An update round that is over still replaces it below, and otherwise the launch
+	// waits for the pod's round or its release (runtime.AwaitsPodUpdate).
+	lacksRole := !replace && len(lackedRoles(builtRoles(pod.Spec), []claim.Role{spec.Role})) > 0
+	if !replace && !lacksRole {
 		unbound, err := r.launcherBound(bounded, s, pod, &l)
 		if err != nil {
 			return fail("read its pod's launcher bindings", err)
@@ -390,6 +409,18 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	if !replace {
+		// A pod it would keep that was built before the deployment defined this role has no
+		// launcher, Secret or volume of the role (lacksRole, above), so the launch writes nothing and
+		// waits for the pod's update round or its release (PodLacksRole, rolesDrift). The refusal
+		// names the pod as dispatchCredential's does, by the locator this launch's process in it
+		// would have had (runtime.AwaitsPodUpdate, an AwaitingPodRound too): the supervisor charges
+		// nothing and keeps that pod on the claim, and the daemon's update round reads the pod's
+		// drift through it for this role and opens over it. A launch of a role the pod was built
+		// with goes on as before.
+		if lacksRole {
+			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim,
+				runtime.AwaitsPodUpdate(r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation), spec.Issue, spec.Role))
+		}
 		// The pod is kept, so this role is started as that pod was built rather than as the
 		// configuration now reads (keptBy): a drifted pod carries neither an enrollment nor an
 		// overlay mount the configuration gained after it was created, and a start naming either
@@ -634,6 +665,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	r.launchedDispatchToken(loc, carried)
 	r.join(loc)
 	return loc, nil
+}
+
+// livePod is whether pod is the live pod of the Sandbox read as s, by the one reading a launch
+// keeps a pod by (podLiveness): live, and not stuck past its start bound. A launch keeps no other
+// pod, and replaces only a live one by ending the roles in it (suspendOver, displacing).
+// PodLacksRole answers only for a live pod.
+func (r *Runtime) livePod(s *sandbox, pod *corev1.Pod) bool {
+	l := r.podLiveness(pod, s.UID, s.mode() == modeSuspended, ownsKeptVolume(s))
+	return l.live && !l.stuck
 }
 
 // launchTaken is what a launch's own replacement of an issue pod a round covers takes (R7 of
