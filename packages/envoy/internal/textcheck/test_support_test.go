@@ -138,7 +138,7 @@ var envoySupportList = []supportListEntry{
 		kind:   entryKeptImport,
 		entry:  "internal/dispatch/docs/testhooks.go",
 		target: "internal/dispatch/pmdoc/pmdoctest/crafted",
-		reason: "That file stays in the untagged build until the test-hook split puts it behind the testhooks build tag.",
+		reason: "That file stays in the untagged build until the test-hook split, cybermonklabs/legion#6852, puts it behind the testhooks build tag.",
 	},
 }
 
