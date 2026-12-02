@@ -306,8 +306,8 @@ test("a duplicate BTW still reads as waiting on an answer", () => {
   }
 });
 
-// A role-routed message to a role's first holder - a role no live session holds and the Legion
-// agent registry holds no entry for while its project answers (publishForRole) - is kept by the
+// A role-routed message to a role's first holder - a Legion role no live session holds that the
+// agent registry names no answering session for (unheldRoleTarget, publishForRole) - is kept by the
 // listener for the role's next session, for one hour. The card says so, rather than calling the
 // role a stopped session that gets it within 72 hours, and offers no Retry: the listener took the
 // message, and a repeat would keep a second copy for the same role.

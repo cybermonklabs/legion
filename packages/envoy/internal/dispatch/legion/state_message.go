@@ -188,8 +188,8 @@ type stateEvent struct {
 }
 
 // stateChange is one field of a change event: the field and its new value, the value the state
-// route serves at that issue. A claim names its role. The old value is not read: legion_current
-// holds what Dispatch observed last.
+// route serves at that issue. A claim and a claim's hold name their role. The old value is not
+// read: legion_current holds what Dispatch observed last.
 type stateChange struct {
 	Field string          `json:"field"`
 	Role  string          `json:"role"`
@@ -203,6 +203,7 @@ const (
 	changeSlot      = "slot"
 	changeWaitingOn = "waitingOn"
 	changeClaim     = "claim"
+	changeHold      = "hold"
 	changeStepRole  = "stepRole"
 )
 
@@ -300,8 +301,9 @@ func (e *stateEvent) observe() error {
 // changeObservation is one change as the observation of its field, its new value decoded into the
 // type the state document carries that field in and converted by the field's one conversion, so
 // it is the value a whole read of the same state records. A `null` is the field the issue carries
-// none of, which a whole read records as `null` too. known is false for a field this build does not
-// observe.
+// none of, which a whole read records as `null` too. A claim and a claim's hold are observed under
+// their role, so a change of either that names none is refused. known is false for a field this
+// build does not observe.
 func changeObservation(issue string, change stateChange) (observation Observation, known bool, err error) {
 	observation.IssueKey = issue
 	switch change.Field {
@@ -345,6 +347,19 @@ func changeObservation(issue string, change stateChange) (observation Observatio
 			claim = *state
 		}
 		observation.Field, observation.Value = ClaimFieldPrefix+change.Role, claimValue(claim)
+	case changeHold:
+		if change.Role == "" {
+			return Observation{}, false, errors.New("a hold names no role")
+		}
+		var holder *string
+		if err := decodeNew(change.New, &holder); err != nil {
+			return Observation{}, false, err
+		}
+		hold := ""
+		if holder != nil {
+			hold = *holder
+		}
+		observation.Field, observation.Value = HoldFieldPrefix+change.Role, holdValue(hold)
 	case changeStepRole:
 		var role *string
 		if err := decodeNew(change.New, &role); err != nil {

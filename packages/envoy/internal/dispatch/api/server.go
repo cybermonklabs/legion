@@ -360,11 +360,11 @@ type DepsInput struct {
 	// With neither it nor EnvoyAccountTokenFile, Dispatch presents no identity and refuses every
 	// send marked with a role, and every publish for a role's first holder
 	// (envoy.ErrNoListenerIdentity): a send for a role route to a session it resolved for the role,
-	// the role's holder or the session the attempt recorded, and a publish for a role the Legion
-	// agent registry holds no entry for while its project answers, which names the post it delivers
-	// so the listener keeps it and tells Dispatch the end of its copy's hour (publishForRole). A send
-	// to a role's stopped newest agent the registry named carries no mark and needs no identity
-	// (sendResolvedDelivery).
+	// the role's holder or the session the attempt recorded, and a publish for a Legion role no
+	// live session holds that the registry names no answering session for, or a project
+	// controller's role (unheldRoleTarget), which names the post it delivers so the listener keeps
+	// it and tells Dispatch the end of its copy's hour (publishForRole). A send to a role's stopped
+	// newest agent the registry named carries no mark and needs no identity (sendResolvedDelivery).
 	EnvoyGoogleAudience string
 	// EnvoyTimeout replaces the listener client's window. Zero keeps the client's own default;
 	// a test exercising a receipt timeout sets a short one rather than waiting that out.

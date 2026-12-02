@@ -20,8 +20,9 @@ import (
 // attempt is sent there, the listener hands it to the agent's daemon on
 // notifications.legion.<project>.agents.<session> and raises no wake, and nothing is published on
 // the role's topic, whose keep would raise the role's wake. The control is the same agent of a
-// project that does not answer, whose loop is off: the listener's own answer stands, as with no
-// registry.
+// project that does not answer, whose loop is off: a message to the session gets the listener's
+// own answer, as with no registry, and a message to the role is kept for the role's next holder
+// and raises its wake, as for any Legion role no daemon answers for (unheldRoleTarget).
 //
 // The stand-in listener answers each entry with `released: true` (stoppedAgentListener.released),
 // a member the registry's entry does not declare. Dispatch reads nothing of it: one that read it -
@@ -85,7 +86,7 @@ func TestReleasedAgentsMessageAndMentionAreSentToItsSession(t *testing.T) {
 
 // A message and a picker mention of a role (`role:<token>`) whose newest entry is a released
 // session are sent to that session, pinned to it, and the listener hands each to its daemon; that
-// session's reply answers each. Nothing is kept for the role.
+// session's reply answers each. Nothing is kept for the role while its project answers.
 func TestReleasedRolesMessageAndPickerMentionAreSentToItsNewestSession(t *testing.T) {
 	t.Parallel()
 	listener := newStoppedAgentListener(t)
@@ -118,30 +119,33 @@ func TestReleasedRolesMessageAndPickerMentionAreSentToItsNewestSession(t *testin
 		t.Fatalf("%s's reply to the picker mention: status=%d body=%s, want 201", stoppedNewest, answered.Code, answered.Body.String())
 	}
 
-	// Control: the project does not answer, so the listener's answer stands - no holder - and
-	// nothing is kept or sent.
+	// Control: the project does not answer, so no daemon takes a send to the released session, and
+	// the message is kept for the role's next holder: published on the role's topic, which keeps it
+	// and wakes the role, and sent to no session.
 	control := newStoppedAgentListener(t)
 	control.released.Store(true)
 	control.notAnswering.Store(true)
 	controlHandler, _ := newTargetedMessageHandler(t, control.URL)
 	controlIssue := createInteractionIssue(t, controlHandler, "TEST", "Released role, loop off", "before")
-	failed := createIssueMessage(t, controlHandler, controlIssue.Key, map[string]any{
+	kept := createIssueMessage(t, controlHandler, controlIssue.Key, map[string]any{
 		"body": "Who planned this?", "target": roleTarget, "delivery": "aside",
 	}, "alice")
-	if got := failed.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateFailed || deref(got[0].Error) != "no holder for role "+registeredRole {
-		t.Fatalf("control: deliveries = %#v, want failed with the listener's no-holder answer", got)
+	if got := kept.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != "" ||
+		got[0].Error != nil || got[0].EnvelopeID == nil || !strings.HasPrefix(*got[0].EnvelopeID, "kept-") {
+		t.Fatalf("control: deliveries = %#v, want queued for the role's next holder, naming no session and the kept copy's envelope", got)
 	}
-	if sent, published := control.sent(), control.published(); len(sent) != 0 || len(published) != 0 {
-		t.Fatalf("control: listener sends %v and publishes %#v, want none", sent, published)
+	if sent, published := control.sent(), control.published(); len(sent) != 0 || len(published) != 1 ||
+		published[0]["topic"] != "notifications.role."+registeredRole || published[0]["keep"] != true {
+		t.Fatalf("control: listener sends %v and publishes %#v, want no send and the message kept on the role's topic", sent, published)
 	}
 }
 
-// A role the registry holds no entry for, while the role read says its project answers, has a
-// first holder coming: a person's message and mention of it are kept for that holder rather than
-// failed. Dispatch publishes each on the role's topic through the listener's publish route, which
-// keeps it on the role's kept lane and wakes the role, and records the attempt taken. A role with
-// an entry goes to its newest session instead, and a role with no entry whose project does not
-// answer keeps the listener's no-holder answer.
+// A role the registry holds no entry for has no session to send to: a person's message and
+// mention of it are kept for the role's first holder rather than failed, whether or not the role
+// read says its project answers. Dispatch publishes each on the role's topic through the
+// listener's publish route, which keeps it on the role's kept lane and wakes the role, and records
+// the attempt taken. A role with an entry whose project answers goes to its newest session
+// instead.
 func TestRoleMessageToARoleWithNoEntryIsKeptForItsFirstHolder(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -171,7 +175,7 @@ func TestRoleMessageToARoleWithNoEntryIsKeptForItsFirstHolder(t *testing.T) {
 		},
 		{
 			name: "no entry, its project not answering", role: unregisteredRole, notAnswering: true,
-			wantState: model.DeliveryStateFailed, wantFailure: "no holder for role " + unregisteredRole,
+			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
 		},
 		{
 			name: "an entry, so its newest session", role: registeredRole,

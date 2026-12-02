@@ -124,10 +124,15 @@ type Slot struct {
 	Index int `json:"index"`
 }
 
-// Claim is one role's claim, in the one field Dispatch observes: where it is in its life
-// (supervise.ClaimState).
+// Claim is one role's claim, in the fields Dispatch observes: where it is in its life
+// (supervise.ClaimState), and who holds its suspension.
 type Claim struct {
 	State string `json:"state"`
+	// Hold is who holds the claim's suspension, HoldOperator or HoldController, while its state is
+	// `suspended` and that holder's suspension holds against the daemon's own rules
+	// (supervise.StandingHold); absent otherwise, and from every daemon before its claim view
+	// carried it (packages/daemon/internal/api/state.go's ClaimView.Hold).
+	Hold string `json:"hold,omitempty"`
 }
 
 // Worker is one phase worker of an issue, keyed by its role in Issue.Workers.
@@ -159,6 +164,20 @@ const (
 	// ClaimFieldPrefix starts the field of one role's claim state: `claim.architect`,
 	// `claim.implementer`.
 	ClaimFieldPrefix = "claim."
+	// HoldFieldPrefix starts the field of who holds the suspension of one role's claim:
+	// `hold.architect`, `hold.implementer`. Its value is HoldOperator or HoldController while one of
+	// them holds it, and `null` otherwise. It is observed for each claim the read names, as the
+	// claim's state is, so a hold lifted is a change like any other; a daemon that names no hold
+	// gives it only `null`, of which a first write records nothing.
+	HoldFieldPrefix = "hold."
+)
+
+// The holders of a claim's suspension a HoldFieldPrefix observation names: the two suspension
+// sources of the daemon's that hold against its own rules (supervise.SuspendSource.Holds). Only the
+// holder's resume starts such a claim's agent again; no wake of its role does.
+const (
+	HoldOperator   = "operator"
+	HoldController = "controller"
 )
 
 // The phases the daemon reports, which is what a FieldPhase observation holds
@@ -218,21 +237,22 @@ type Observation struct {
 //
 // Phase, the step role, slot and the wait are observed on every issue, `null` where the issue
 // carries none, so a slot released, a wait answered or a step's role left is a change like any
-// other; a first `null` writes no row (store.go's insert). A claim is observed for each role the read names — the architect and each
-// worker — and a tree only for an issue the daemon named one for. A field this list does not
-// carry is one the read no longer holds — an issue gone from the daemon's state, a role's claim
-// gone from an issue, a tree the daemon stopped naming — and the store writes it `null` where its
-// newest row holds a value (recordObservations), so the newest rows are this read's and nothing
-// older. The issue's status and its pull request are not observed, since neither the board nor
-// the metrics reads either: the metrics read an issue's status from Dispatch's own events
-// (metrics' readStatusMarks).
+// other; a first `null` writes no row (store.go's insert). A claim's state and who holds its
+// suspension are observed for each role the read names — the architect and each worker — the hold
+// `null` where the claim carries none, and a tree only for an issue the daemon named one for. A
+// field this list does not carry is one the read no longer holds — an issue gone from the daemon's
+// state, a role's claim gone from an issue, a tree the daemon stopped naming — and the store writes
+// it `null` where its newest row holds a value (recordObservations), so the newest rows are this
+// read's and nothing older. The issue's status and its pull request are not observed, since neither
+// the board nor the metrics reads either: the metrics read an issue's status from Dispatch's own
+// events (metrics' readStatusMarks).
 //
 // Each value is its field's one conversion (phaseValue and the rest below), which a state event
 // passes through too (state_message.go), so a read and an event never encode one value differently.
 func (s State) Observations() []Observation {
 	keys := slices.Sorted(maps.Keys(s.Issues))
-	// The four fields every issue carries and one claim each, and the project's two.
-	observations := make([]Observation, 0, len(keys)*5+2)
+	// The four fields every issue carries and a claim and its hold each, and the project's two.
+	observations := make([]Observation, 0, len(keys)*6+2)
 	observations = append(observations,
 		Observation{IssueKey: AdmissionKey, Field: FieldAdmission, Value: admissionValue(s.Admission)},
 		Observation{IssueKey: AdmissionKey, Field: FieldSettings, Value: settingsValue(s.Settings)},
@@ -251,9 +271,12 @@ func (s State) Observations() []Observation {
 		add(FieldWaitingOn, waitingOnValue(issue.WaitingOn))
 		if issue.Architect != nil {
 			add(ClaimFieldPrefix+"architect", claimValue(issue.Architect.State))
+			add(HoldFieldPrefix+"architect", holdValue(issue.Architect.Hold))
 		}
 		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
-			add(ClaimFieldPrefix+role, claimValue(issue.Workers[role].Claim.State))
+			claim := issue.Workers[role].Claim
+			add(ClaimFieldPrefix+role, claimValue(claim.State))
+			add(HoldFieldPrefix+role, holdValue(claim.Hold))
 		}
 	}
 	return observations
@@ -295,6 +318,10 @@ func waitingOnValue(waitingOn json.RawMessage) json.RawMessage {
 
 // claimValue is one role's claim state, `null` for a claim that names none.
 func claimValue(state string) json.RawMessage { return encodeValue(optional(state)) }
+
+// holdValue is who holds one role's claim's suspension (HoldOperator, HoldController), `null` for
+// a claim no holder holds.
+func holdValue(hold string) json.RawMessage { return encodeValue(optional(hold)) }
 
 // admissionValue is the admission block in the members Dispatch records (Admission), `null` for
 // none.

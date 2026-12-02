@@ -14,9 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -148,16 +150,15 @@ func resolveThenLock[R, T any](
 // registry (registeredAgent for a session, unheldRoleTarget for a role, by the role token's newest
 // entry), and a session it names is the target. That target skips the capability check, because
 // its daemon answers every mode by reply, and the attempt records that session, so the reply its
-// daemon posts as it is the attempt's own. A route the registry does not name, or a registry read
-// that did not answer, keeps the answer the listener gave.
+// daemon posts as it is the attempt's own. A session route the registry does not name, or whose
+// registry read did not answer, keeps the answer the listener gave.
 //
 // The registry names such a session only while its project last said it answers
 // (listenerwire.LegionAgentAnswer.Answering), the condition the listener's hand-off reads too. A
 // project whose daemon runs without `answers`, or that never stated anything, has no daemon the
-// listener hands the send to, so a redirect gains nothing over the listener's own answer: the
-// route keeps it - a role's no-holder failure, a session's "no live session", which a targeted
-// message then takes to Dispatch's own queueing (mayQueueForUnknownSession) - exactly as with no
-// registry.
+// listener hands the send to, so a redirect gains nothing over the listener's own answer: a session
+// route keeps it - "no live session", which a targeted message then takes to Dispatch's own
+// queueing (mayQueueForUnknownSession) - exactly as with no registry.
 //
 // A role's newest entry names its session whether the role's issue has left the workflow or not:
 // a worker that failed, or that the workflow, an operator or an idle release suspended, has
@@ -166,11 +167,14 @@ func resolveThenLock[R, T any](
 // session whose idle issue pod the daemon released is named as any other stopped agent is: its
 // daemon decides what wakes it.
 //
-// One role is a target that names no session: a role the registry holds no entry for while the
-// role read says its project answers, whose first holder is coming. Its target is the role
-// itself, kept for that first holder (registryRedirect.keepForRole, unheldRoleTarget): the
-// delivery publishes on the role's topic and the listener keeps the message on the role's kept
-// lane and raises the role's wake, which no send to a session does for it.
+// Every other Legion role is a target that names no session: a workflow role the registry names
+// no answering session for - no entry, a newest entry whose project does not answer, a registry
+// read that did not answer - and a project controller's role. Its target is the role itself, kept
+// for its next holder (registryRedirect.keepForRole, unheldRoleTarget): the delivery publishes on
+// the role's topic and the listener keeps the message on the role's kept lane and hands it to
+// Legion as the role's wake, which no send to a session does for it. Before that keep the role's
+// claim is read for an operator's or a controller's hold, which fails the route with that reason
+// instead (keptForRole). A role that is no Legion role keeps the listener's no-holder answer.
 //
 // The registry is read before the send and the listener decides at the send, so it may still hand
 // the send to no daemon: it refuses it, or, for a project that said it stopped answering in
@@ -215,19 +219,19 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 
 // deliveryTarget is what resolveDeliveryTarget found for a route: the session a delivery goes to,
 // what the listener calls it, and why it cannot receive this mode. redirect is set only on a
-// target the Legion agent registry named in place of the listener's own answer - a stopped
-// agent's session, or a role kept for its next holder, which then names no session.
+// target named in place of the listener's own answer - a stopped agent's session the Legion agent
+// registry named, or a Legion role kept for its next holder, which then names no session.
 type deliveryTarget struct {
 	sessionID, title, resolveError string
 	redirect                       *registryRedirect[deliveryTarget]
 }
 
-// registryRedirect is a route's target as the Legion agent registry named it in place of the
-// listener's own answer for that route (registeredTarget, unheldRoleTarget). listenerAnswer is
-// that answer, which an attempt records when the listener refuses the send or only stores it.
-// keepForRole names the role token of a role no live session holds whose first holder is coming -
-// no entry while its project answers (unheldRoleTarget): the delivery is published on that role's
-// topic and kept for its first holder. It is empty for a stopped agent's session, which the target
+// registryRedirect is a route's target as Dispatch named it in place of the listener's own answer
+// for that route (registeredTarget, unheldRoleTarget). listenerAnswer is that answer, which an
+// attempt records when the listener refuses the send or only stores it. keepForRole names the role
+// token of a Legion role no live session holds that the registry names no answering session for,
+// or a project controller's role (unheldRoleTarget): the delivery is published on that role's topic
+// and kept for its next holder. It is empty for a stopped agent's session, which the target
 // carrying the redirect names. The two are one value so that no target names a role to keep for
 // without the answer a refusal records: redirect != nil is the one check a reader of either makes.
 // A is the answer's own shape: deliveryTarget where the registry is read, ResolvedMention once a
@@ -248,41 +252,114 @@ func (s *server) registeredTarget(ctx context.Context, sessionID string, answer 
 }
 
 // unheldRoleTarget is the target of a role route no live session holds - the listener answered it
-// with no live holder, or named a holder its registry calls gone (answer) - by what the Legion
-// agent registry holds for the role token, read once (roleAgents):
+// with no live holder, or named a holder its registry calls gone (answer) - by the role token, and
+// for a Legion workflow role token by what the Legion agent registry holds for it, read once
+// (roleAgents):
 //
-//   - its newest entry's project answers (answersForAgent): that entry's session, whether its
-//     issue has left the workflow or not and whether or not the daemon released its idle issue
-//     pod. The listener hands the send to the agent's daemon, which answers it from the agent's
-//     own conversation or wakes the agent for it - a worker that failed, or one the workflow, an
-//     operator or an idle release suspended, as much as a finished role's last worker;
-//   - it holds no entry, and the role read says the role token's project answers: no session of
-//     the role has run yet and its first holder is coming, so the target is the role itself, kept
-//     for it (keepForRole);
-//   - anything else - a project that does not answer, a registry read that did not answer, a role
-//     that is no Legion workflow role - keeps the listener's own answer, exactly as with no
+//   - a workflow role token whose newest entry's project answers (answersForAgent): that entry's
+//     session, whether its issue has left the workflow or not and whether or not the daemon
+//     released its idle issue pod. The listener hands the send to the agent's daemon, which
+//     answers it from the agent's own conversation or wakes the agent for it - a worker that
+//     failed, or one the workflow, an operator or an idle release suspended, as much as a finished
+//     role's last worker - and no pod starts for it;
+//   - every other workflow role token - no entry, whether or not the role read says its project
+//     answers; a newest entry whose project does not answer; a registry read that did not answer,
+//     where the listener decides the hand-off at the publish - and a project controller's token
+//     (legionclaim.IsControllerToken), which the registry holds no entry for and is not asked
+//     about: the role itself, kept for its next holder (keptForRole), unless an operator or a
+//     controller holds its claim;
+//   - a role that is no Legion role token keeps the listener's own answer, exactly as with no
 //     registry.
 //
-// A role kept for its first holder pins no session, since none holds the role now: the delivery
+// A role kept for its next holder pins no session, since none holds the role now: the delivery
 // publishes on the role's topic, which keeps the message on the role's kept lane for the role's
 // next live holder and wakes the role (sendResolvedDelivery). The listener's answer stays beside
 // the registry's target either way, for the send to record should the listener refuse it or only
 // store it, or should the delivery be one no keep may take (sendResolvedDelivery).
 func (s *server) unheldRoleTarget(ctx context.Context, route model.Route, answer deliveryTarget) deliveryTarget {
-	role, ok := s.roleAgents(ctx, route.ID)
-	if !ok {
+	if legionclaim.IsControllerToken(route.ID) {
+		return s.keptForRole(ctx, route.ID, answer)
+	}
+	if legionagents.ValidateRoleToken(route.ID) != nil {
 		return answer
 	}
-	if len(role.Entries) == 0 {
-		if role.Answering {
-			return deliveryTarget{redirect: &registryRedirect[deliveryTarget]{keepForRole: route.ID, listenerAnswer: answer}}
-		}
-		return answer
-	}
-	if newest := role.Entries[0]; answersForAgent(newest) {
+	if role, read := s.roleAgents(ctx, route.ID); read && len(role.Entries) > 0 && answersForAgent(role.Entries[0]) {
+		newest := role.Entries[0]
 		return deliveryTarget{sessionID: newest.SessionID, title: newest.Title, redirect: &registryRedirect[deliveryTarget]{listenerAnswer: answer}}
 	}
-	return answer
+	return s.keptForRole(ctx, route.ID, answer)
+}
+
+// keptForRole is the target of a role route kept for the role's next holder (keepForRole), with
+// answer, the listener's own, beside it - unless an operator or a controller holds the suspension
+// of the role's claim (roleClaimHold), whose agent only that holder's resume starts again, so a
+// keep would wake nothing and the copy would end unread with its hour: then the target is the
+// failure that names who holds it, and nothing is published.
+func (s *server) keptForRole(ctx context.Context, roleToken string, answer deliveryTarget) deliveryTarget {
+	switch s.roleClaimHold(ctx, roleToken) {
+	case legion.HoldOperator:
+		return deliveryTarget{resolveError: "An operator holds role " + roleToken +
+			": its agent is suspended until the operator resumes it, so Dispatch kept nothing."}
+	case legion.HoldController:
+		return deliveryTarget{resolveError: "The project's controller holds role " + roleToken +
+			": its agent is suspended until the controller resumes it, so Dispatch kept nothing."}
+	}
+	return deliveryTarget{redirect: &registryRedirect[deliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
+}
+
+// roleClaimHold is who holds the suspension of the claim a Legion workflow role token names, as
+// the Legion intake recorded it from the state of the daemon the issue's project names
+// (readClaimHold): legion.HoldOperator, legion.HoldController, or "" for none. A token that names
+// no claim of an issue (legionclaim.CutClaimToken) - a project controller's among them - is read
+// for no hold. A read that fails is logged and reads as no hold, so the send is kept: its worst
+// case is the keep's own end, the failure the listener's notice settles when no session took the
+// copy within its hour.
+//
+// It is part of the resolve half and runs after the listener calls, with nothing held: the read's
+// own read-only transaction opens and ends here.
+func (s *server) roleClaimHold(ctx context.Context, roleToken string) string {
+	_, issue, role, ok := legionclaim.CutClaimToken(roleToken)
+	if !ok {
+		return ""
+	}
+	hold, err := s.readClaimHold(ctx, issue, role)
+	if err != nil {
+		slog.Warn("dispatch: read the hold of a role with no live holder", "role", roleToken, "error", err)
+		return ""
+	}
+	return hold
+}
+
+// readClaimHold reads, in one read-only, repeatable-read transaction, the Dispatch project of issue
+// (issues.project_key) and, only where that project names a Legion daemon (legion.GetSettings),
+// the hold the intake recorded for role's claim on issue (legion.ReadClaimHold). An issue Dispatch
+// holds no row of, and a project that names no daemon, read as no hold: the rows an earlier daemon
+// left in legion_current are no daemon's state now, as one issue's own Legion read takes them
+// (readLegionIssue).
+func (s *server) readClaimHold(ctx context.Context, issue, role string) (string, error) {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	var project string
+	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read the project of %s: %w", issue, err)
+	}
+	if _, err := legion.GetSettings(ctx, tx, project); err != nil {
+		if errors.Is(err, legion.ErrNoSettings) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read the Legion setting of %s: %w", project, err)
+	}
+	hold, err := legion.ReadClaimHold(ctx, tx, project, issue, role)
+	if err != nil {
+		return "", err
+	}
+	return hold, tx.Commit(ctx)
 }
 
 // registeredAgent is the Legion agent registry's entry for a session the listener holds no live
@@ -309,16 +386,13 @@ func (s *server) registeredAgent(ctx context.Context, sessionID string) (listene
 	return agent, true
 }
 
-// roleAgents is what the Legion agent registry holds for a role token: its entries, newest first,
-// and whether its project answers (dispatchenvoy.Client.RoleAgents), an empty list for a role no
-// session of has run. It tells apart the three answers a role with no entry to name can get: an
-// empty list, which is that answer; a token that is no Legion workflow role's
-// (legionagents.ValidateRoleToken), under which the registry records no entry and which it is not
-// asked about, false; and a read that did not answer, false and logged.
-func (s *server) roleAgents(ctx context.Context, roleToken string) (listenerwire.LegionRoleAgentList, bool) {
-	if legionagents.ValidateRoleToken(roleToken) != nil {
-		return listenerwire.LegionRoleAgentList{}, false
-	}
+// roleAgents is what the Legion agent registry holds for a Legion workflow role token
+// (legionagents.ValidateRoleToken, which its caller checks): its entries, newest first
+// (dispatchenvoy.Client.RoleAgents), an empty list for a role no session of has run. read is
+// false, and the read logged, for a read that did not answer, which its caller tells apart from an
+// empty list: either keeps the send for the role, and the listener decides the hand-off at the
+// publish.
+func (s *server) roleAgents(ctx context.Context, roleToken string) (role listenerwire.LegionRoleAgentList, read bool) {
 	role, err := s.deps.Envoy.RoleAgents(ctx, roleToken)
 	if err != nil {
 		slog.Warn("dispatch: read the Legion agent registry for a role with no live holder",

@@ -46,7 +46,9 @@ const (
 // While storeSends is set it takes each send as the listener takes a send to a session Envoy still
 // knows that no daemon answers for: 200, stored for that session, state stopped. Its role lookup
 // names roleHolder as the role's holder while that is set - live, or unresponsive while
-// holderUnresponsive is set too - and does not answer while rolesDown is set.
+// holderUnresponsive is set too - and does not answer while rolesDown is set. It records the role
+// token of every read of its registry by role (roleRegistryReads), a read it does not answer
+// included.
 //
 // It records what the listener's own routes make of each send it took as handed off (handedOff):
 // the send is published on the hand-off subject of its session under the project test
@@ -67,6 +69,7 @@ type stoppedAgentListener struct {
 	sends     []string
 	publishes []map[string]any
 	handoffs  []string
+	roleReads []string
 }
 
 func newStoppedAgentListener(t *testing.T) *stoppedAgentListener {
@@ -88,6 +91,11 @@ func newStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 	}
 	listener.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		registry := strings.HasPrefix(r.URL.Path, "/v1/legion/agents")
+		if token, byRole := strings.CutPrefix(r.URL.Path, "/v1/legion/agents/roles/"); byRole && r.Method == http.MethodGet {
+			listener.mu.Lock()
+			listener.roleReads = append(listener.roleReads, token)
+			listener.mu.Unlock()
+		}
 		switch {
 		case registry && listener.registryDown.Load():
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -214,6 +222,14 @@ func (l *stoppedAgentListener) handedOff() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return append([]string{}, l.handoffs...)
+}
+
+// roleRegistryReads is the role token of every read of the registry by role the listener took, in
+// order.
+func (l *stoppedAgentListener) roleRegistryReads() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string{}, l.roleReads...)
 }
 
 // assertHandedOff checks a message's one attempt was recorded for sessionID and sent.
@@ -405,22 +421,24 @@ func TestMentionOfAStoppedRegisteredAgentIsSentToItsSessionAndTakesItsReply(t *t
 	}
 }
 
-// A target the registry does not name, every target while the registry does not answer, a
-// target the registry names whose daemon does not answer - the listener refuses the send, having
-// handed it to no daemon - and a target whose project does not answer - the listener hands it to
+// A session the registry does not name, every session while the registry does not answer, a
+// session the registry names whose daemon does not answer - the listener refuses the send, having
+// handed it to no daemon - and a session whose project does not answer - the listener hands it to
 // no daemon and only stores a send for a session that will not run again, so no send is made -
-// are answered exactly as with no registry, with the session they recorded then: a message to
-// the session, whose listener answer is no live session, is queued by Dispatch itself on the
-// session's own subject (queueForUnknownSession), and a mention of the session keeps the
-// listener's failure, as do a role message and a role mention.
+// are answered exactly as with no registry, with the session they recorded then: a message to the
+// session, whose listener answer is no live session, is queued by Dispatch itself on the session's
+// own subject (queueForUnknownSession), and a mention of the session keeps the listener's failure.
 //
-// One role is kept for its first holder instead (roleKept): a role the registry holds no entry
-// for while the role read says its project answers, whose first worker is coming. Each role
-// message and role mention is published on the role's topic, which the listener keeps on the
-// role's kept lane, and recorded queued with the kept copy's envelope and no session. Its control
-// is the role with no entry whose read says its project does not answer, which keeps the
-// listener's answer as with no registry.
-func TestTargetTheRegistryDoesNotNameKeepsTheListenersAnswer(t *testing.T) {
+// A Legion role in the same rows is kept for its next holder instead (roleKept): a role the
+// registry holds no entry for, whether or not the role read says its project answers, a role
+// whose newest entry's project does not answer, and every role while the registry does not answer,
+// where the listener decides the hand-off at the publish (unheldRoleTarget). Each role message and
+// role mention is published on the role's topic, which the listener keeps on the role's kept lane
+// and hands to Legion as the role's wake, and recorded queued with the kept copy's envelope and no
+// session. The registry names no target for any of them. The one role it names, the newest
+// session of a role whose project answers, is sent there, and where that session's daemon does not
+// answer (no daemon answers) the role keeps the listener's no-holder answer, as with no registry.
+func TestASessionTheRegistryDoesNotNameKeepsTheListenersAnswerAndARoleIsKept(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name         string
@@ -440,18 +458,18 @@ func TestTargetTheRegistryDoesNotNameKeepsTheListenersAnswer(t *testing.T) {
 		wantSends map[string]int
 	}{
 		{name: "unregistered", session: unregisteredSession, role: unregisteredRole, roleKept: true},
-		// The role read's empty list says the project does not answer: its loop is off, so the
-		// role keeps the listener's answer, as with no registry.
-		{name: "unregistered, project not answering", notAnswering: true, session: unregisteredSession, role: unregisteredRole},
-		{name: "registry unavailable", registryDown: true, session: stoppedAgent, role: registeredRole},
+		// The role read's empty list says the project does not answer: its loop is off, so no
+		// daemon answers for a session, and the role is kept and woken all the same.
+		{name: "unregistered, project not answering", notAnswering: true, session: unregisteredSession, role: unregisteredRole, roleKept: true},
+		{name: "registry unavailable", registryDown: true, session: stoppedAgent, role: registeredRole, roleKept: true},
 		{
 			name: "no daemon answers", refuseSends: true, session: stoppedAgent, role: registeredRole,
 			wantSends: map[string]int{stoppedAgent: 3, stoppedNewest: 2},
 		},
 		// The project's answering flag is the one check that names no session. Its listener
 		// takes a send as main's does for a project that does not answer, stored for the stopped
-		// session; the redirect makes none.
-		{name: "project not answering", notAnswering: true, session: stoppedAgent, role: registeredRole},
+		// session; the redirect makes none, and the role is kept.
+		{name: "project not answering", notAnswering: true, session: stoppedAgent, role: registeredRole, roleKept: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener := newStoppedAgentListener(t)

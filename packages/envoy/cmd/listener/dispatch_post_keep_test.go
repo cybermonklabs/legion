@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -27,12 +29,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Dispatch's message or mention for a role no session holds, whose Legion agent registry holds no
-// entry for the role while its project answers, is published on the role's topic for the role's
-// first holder (publishForRole in cybermonklabs/legion#2230). It names no source session, and
-// names the Dispatch post it delivers (listenerwire.PublishRequest.DispatchPost), which the
-// listener takes from Dispatch's own principal alone: such a copy is kept, wakes the role, reaches
-// the role's first holder, and ends with an expiry notice to Dispatch rather than a dead letter.
+// Dispatch's message or mention for a Legion role no session holds, which no daemon of a project
+// that answers takes for the role's newest session, is published on the role's topic for the
+// role's next holder (publishForRole and unheldRoleTarget in internal/dispatch/api). It names no
+// source session, and names the Dispatch post it delivers (listenerwire.PublishRequest.DispatchPost),
+// which the listener takes from Dispatch's own principal alone: such a copy is kept, wakes the role,
+// reaches the role's first holder, and ends with an expiry notice to Dispatch rather than a dead
+// letter.
 
 // deliveredPost is the Dispatch post these tests' publishes deliver.
 var deliveredPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c"}
@@ -80,17 +83,18 @@ func refusedForDispatchPost(t *testing.T, what string, response *httptest.Respon
 	}
 }
 
-// Dispatch's delivery to a Legion role no session holds and the registry holds no entry for,
-// while its project answers, is published over HTTP on Dispatch's projected token to the real
-// publish route behind its real API auth, in the body Dispatch's listener client writes for it
-// (dispatchRolePublish): answered 202 kept, the kept copy naming no source session and naming the
-// post as its source_event_id, the role's wake reported, and the session that claims the role
-// first handed the copy once. The same body from any other caller cannot name the post: the shared
-// token, a session's broker token, another service's identity token, and Dispatch's own token at a
-// listener that names no Dispatch principal are each answered 403 naming dispatch_post, and
-// nothing is kept for any of them. The control is #5412's rule for everyone else: the same publish
-// from Dispatch's principal with no post, naming no source session, is answered 404 and nothing is
-// kept.
+// Dispatch's delivery to a Legion role no session holds and no daemon of a project that answers
+// takes is published over HTTP on Dispatch's projected token to the real publish route behind its
+// real API auth, in the body Dispatch's listener client writes for it (dispatchRolePublish):
+// answered 202 kept, the kept copy naming no source session and naming the post as its
+// source_event_id, the role's wake reported - the stream stores one role_message wake report for
+// the role on notifications.legion.wake, which hands the role to Legion - and the session that
+// claims the role first handed the copy once. The same body from any other caller cannot name the
+// post: the shared token, a session's broker token, another service's identity token, and
+// Dispatch's own token at a listener that names no Dispatch principal are each answered 403 naming
+// dispatch_post, and nothing is kept for any of them. The control is #5412's rule for everyone
+// else: the same publish from Dispatch's principal with no post, naming no source session, is
+// answered 404 and nothing is kept.
 func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
@@ -191,6 +195,11 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 		t.Fatalf("read role %s's kept copy: %v", role, err)
 	}
 	awaitWake(t, wakes, wakeKindRole, role)
+	// The keep hands the role to Legion: the stream stores one role_message wake report for the
+	// role on notifications.legion.wake, which the daemon's intake reads.
+	if reports := storedRoleWakes(t, client, role); reports != 1 {
+		t.Fatalf("the stream holds %d role_message wake reports for %s on %s, want the keep's one", reports, role, bus.LegionWakeTopic)
+	}
 
 	const holder = "ses_post_first_holder"
 	frames := startStandIn(t, testnats.URL(t), holder)
@@ -229,6 +238,24 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 		t.Fatalf("the stream holds %d messages on %s's agent subject after two claims of %s, want the one forward of the kept copy", count, holder, role)
 	}
 	noFurtherFrame(t, client.Conn, holder, frames)
+}
+
+// storedRoleWakes counts the role_message wake reports for role the stream holds on
+// bus.LegionWakeTopic. A test's stream is its own (testnats.URL), so it holds that test's reports
+// alone.
+func storedRoleWakes(t *testing.T, client *bus.Client, role string) int {
+	t.Helper()
+	reports, err := readStored(testwait.Context(t), client, bus.LegionWakeTopic)
+	if err != nil {
+		t.Fatalf("read the wake reports: %v", err)
+	}
+	count := 0
+	for _, stored := range reports {
+		if wakeNamed(wakeReportIn(t, &natsgo.Msg{Data: stored.Data}), wakeKindRole, role) {
+			count++
+		}
+	}
+	return count
 }
 
 // Dispatch's own principal publishing a post that is no delivery Dispatch makes for a role's first

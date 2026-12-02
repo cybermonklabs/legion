@@ -14,10 +14,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -263,4 +266,25 @@ func ReadIssue(ctx context.Context, db Queryer, project, key string) (IssueCurre
 		return IssueCurrent{}, fmt.Errorf("read the Legion state of %s: %w", key, err)
 	}
 	return current, nil
+}
+
+// ReadClaimHold reads who holds the suspension of role's claim on issue key of project, as the
+// intake recorded it from the daemon's state (HoldFieldPrefix): HoldOperator, HoldController, or
+// "" where no holder holds it - its newest row is `null`, or not a string, or the intake recorded
+// none. It is one statement over the one legion_current row of that field. It reads no setting: a
+// caller that wants the hold of a project that names a daemon now reads the setting (GetSettings)
+// in the same transaction, so the two answer one moment, as one issue's own read does
+// (api/legion_issue.go's readLegionIssue).
+func ReadClaimHold(ctx context.Context, db RowQueryer, project, key, role string) (string, error) {
+	var value []byte
+	err := db.QueryRow(ctx, `
+		select value from legion_current where project = $1 and issue_key = $2 and field = $3
+	`, project, key, HoldFieldPrefix+role).Scan(&value)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the hold of the %s claim of %s: %w", role, key, err)
+	}
+	return JSONString(value), nil
 }

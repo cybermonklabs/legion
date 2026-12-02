@@ -238,11 +238,11 @@ test("a mention receipt says whether the mention reached its target", () => {
   ]);
 });
 
-// A mention of a role's first holder - a role no live session holds and the Legion agent registry
-// holds no entry for while its project answers (publishForRole) - is kept by the listener for the
-// role's next session, so the line says it was kept for the role and who gets it within the keep
-// window rather than calling the role a stopped session. A role's holder whose session stopped is
-// still a session the message was stored for.
+// A mention of a role's first holder - a Legion role no live session holds that the agent
+// registry names no answering session for (unheldRoleTarget, publishForRole) - is kept by the
+// listener for the role's next session, so the line says it was kept for the role and who gets it
+// within the keep window rather than calling the role a stopped session. A role's holder whose
+// session stopped is still a session the message was stored for.
 test("a mention receipt kept for a role says the role's next session gets it", () => {
   const role = "role:legion-infra-infra-204-planner";
   expect(activityDescription(commentDelivery({ state: "queued", target: role }))).toEqual([

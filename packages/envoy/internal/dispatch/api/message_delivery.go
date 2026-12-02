@@ -327,7 +327,8 @@ type pendingMessageDelivery struct {
 	// earlier release stored has rows with no flag, which a resume claims as they stand, and the
 	// rule's verdict for a Send must not pass to a Use BTW instead, which changes no model. Every
 	// other message - an issue message, a broadcast copy, a BTW, a session's message - is queued
-	// for a stopped session, and a role-routed one for the first holder of a role with no entry.
+	// for a stopped session, and a role-routed one kept for the next holder of a Legion role no
+	// live session holds that no answering session of the registry takes (unheldRoleTarget).
 	connectedOnly bool
 	frame         []byte
 	// message is the message this attempt is sent with, carrying the text its row held under the

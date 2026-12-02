@@ -53,3 +53,28 @@ func TestCutClaimTokenSplitsATokenAsTheDaemonDoes(t *testing.T) {
 		}
 	}
 }
+
+// A project controller's role token is legion-<project>-controller for a Legion project token, as
+// the daemon's claim.ControllerToken builds it, and is no claim of an issue. A claim of an issue, a
+// controller's name past an issue number, a project outside the token grammar, a token with no
+// project and a token of another shape are no controller's token.
+func TestIsControllerTokenTakesTheDaemonsControllerTokenAlone(t *testing.T) {
+	t.Parallel()
+	for _, token := range []string{"legion-infra-controller", "legion-sjawharlegion-controller", "legion-acme2-controller"} {
+		if !legionclaim.IsControllerToken(token) {
+			t.Fatalf("IsControllerToken(%q) = false, want a project controller's token", token)
+		}
+		if _, _, _, ok := legionclaim.CutClaimToken(token); ok {
+			t.Fatalf("CutClaimToken(%q) takes it, want a controller's token to be no claim of an issue", token)
+		}
+	}
+	for _, token := range []string{
+		"legion-infra-infra-448-tester", "legion-infra-infra-448-controller", "legion-INFRA-controller",
+		"legion-in-fra-controller", "legion--controller", "legion-controller", "legion-controller-x",
+		"legion-infra-controller.*", "infra-controller", "",
+	} {
+		if legionclaim.IsControllerToken(token) {
+			t.Fatalf("IsControllerToken(%q) = true, want no project controller's token", token)
+		}
+	}
+}

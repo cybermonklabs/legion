@@ -1,6 +1,7 @@
 import { type LegionRole, roleToken } from "@legion/contracts";
 
 import {
+  getPublishedMessages,
   legionAgentEntry,
   setLegionAgents,
   setLegionRegistryState,
@@ -287,12 +288,15 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
   }
 });
 
-// What a stopped role's mention does once it is sent, as main does it. The
-// reader links the role, because the issue's collaborators record it (`role-holders.ts`).
-// Delivery reads the holder alone (the Go API's `resolveDeliveryTarget`, through the Envoy
-// client's `Role`), and a stopped session holds no role, so the mention fails at once and is
-// kept for no later holder. The comment's card says so and offers Retry.
-test("a stopped role's mention is stored as a link to the role and fails at once, with Retry", async ({
+// What a stopped role's mention does once it is sent. The reader links the role, because the
+// issue's collaborators record it (`role-holders.ts`). No live session holds the implementer, and
+// its newest registry entry is of a project whose daemon does not answer (the fake's answering
+// flag is false), so the Go API keeps the mention for the role (`unheldRoleTarget`): it publishes
+// it on the role's topic, which the listener keeps for the role's next session and hands to Legion
+// as the role's wake, and records the attempt queued, naming no session. The comment's card says
+// it was kept, with no Retry: the listener took it, and a second copy is what the keep makes
+// unnecessary.
+test("a stopped role's mention is stored as a link to the role and kept for the role, with no Retry", async ({
   browser,
 }) => {
   const { issueKey, tokens } = await seed();
@@ -326,17 +330,29 @@ test("a stopped role's mention is stored as a link to the role and fails at once
     await expect(role).toHaveText(`@${tokens.implementer}`);
     await expect(card.locator("[data-dispatch-missing]")).toHaveCount(0);
 
-    // The mention reached nobody: the role has no holder, and its card says so beside Retry.
+    // The mention was kept for the role: its card says who gets it, offers no Retry, and does not
+    // read as failed.
     const deliveries = card.getByRole("list", { name: "Mention deliveries" });
-    await expect(deliveries).toContainText(`role:${tokens.implementer} · failed`);
-    await expect(deliveries).toContainText(`no holder for role ${tokens.implementer}`);
-    await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    await expect(deliveries).toContainText(
+      `Kept for role:${tokens.implementer}: the role's next session gets it if one takes the role within one hour`
+    );
+    await expect(deliveries).not.toContainText("failed");
+    await expect(deliveries).not.toContainText("no holder");
+    await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
     const stored = (await listComments(issueKey)).find((comment) =>
       comment.body.endsWith("please take the fix")
     );
     expect(stored?.deliveries).toMatchObject([
-      { error: `no holder for role ${tokens.implementer}`, state: "failed" },
+      { error: null, session_id: null, state: "queued", target: `role:${tokens.implementer}` },
     ]);
+    const published = await getPublishedMessages();
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({
+      dispatch_post: { id: stored?.id, kind: "comment" },
+      keep: true,
+      source: "dispatch",
+      topic: `notifications.role.${tokens.implementer}`,
+    });
   } finally {
     await alice.close();
   }

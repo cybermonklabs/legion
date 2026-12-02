@@ -31,10 +31,11 @@ import (
 // created: its live holder, or the stopped Legion agent the listener's agent registry names for
 // it (resolveDeliveryTarget). SessionID is nil when neither was found; attemptSessionID remains
 // internal so legacy message attempts retain their existing session-id representation.
-// redirect is set only on a registry's session or on a role no live session holds whose first
-// holder is coming (registryRedirect): it carries the resolution the listener's own answer gave,
-// which the attempt records when the listener refuses the send, and for such a role the role token
-// the delivery is published on and kept for its first holder, which pins no session.
+// redirect is set only on a registry's session or on a Legion role no live session holds that is
+// kept for its next holder (registryRedirect, unheldRoleTarget): it carries the resolution the
+// listener's own answer gave, which the attempt records when the listener refuses the send, and
+// for such a role the role token the delivery is published on and kept for its first holder,
+// which pins no session.
 // unanswered says the lookup was cut short by its bound while the request was still live
 // (resolveMentionTarget), so the listener has not said who holds the target.
 type ResolvedMention struct {
@@ -80,10 +81,11 @@ const mentionLookupTimeout = 250 * time.Millisecond
 //
 // A target the listener holds no live session for that the Legion agent registry names resolves
 // to that stopped agent's session, an agent whose idle issue pod the daemon released among them,
-// and a role the registry holds no entry for while its project answers resolves to the role
-// itself, kept for its first holder; either carries the listener's own answer beside it
-// (redirect), which the attempt records when the listener refuses the send
-// (sendResolvedDelivery).
+// and every other Legion role no live session holds - a workflow role the registry names no
+// answering session for, or a project controller's role - resolves to the role itself, kept for
+// its next holder unless an operator or a controller holds its claim (unheldRoleTarget); either
+// carries the listener's own answer beside it (redirect), which the attempt records when the
+// listener refuses the send (sendResolvedDelivery).
 func (s *server) resolveMentionTarget(
 	ctx context.Context, target, delivery string, timeout time.Duration,
 ) ResolvedMention {
@@ -354,7 +356,7 @@ func deliveryExpectsReply(delivery string, wanted contracts.ExpectsReply) contra
 }
 
 // publishForRole delivers d, in the delivery mode its target names, to the role the target's
-// redirect keeps for (kept.keepForRole), a role no live session holds whose first holder is coming:
+// redirect keeps for (kept.keepForRole), a Legion role no live session holds (unheldRoleTarget):
 // it publishes the frame on the role's topic through the listener's publish route
 // (dispatchenvoy.Client.PublishToRole) with the body, key, urgency and expects_reply a send
 // carries, and d.post, the comment or message it delivers. The
