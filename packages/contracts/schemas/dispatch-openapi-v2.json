@@ -8247,7 +8247,7 @@
     },
     "/api/v2/delivery/measures": {
       "get": {
-        "description": "The four delivery measures and Sami's KPI targets for [from, to) (default the last 7 days) and the same facets the timeline takes: deploys a day, lead time (merge, first commit and open to production; open to merge), change failure rate per PR and per deploy (flags_source says whether stored flags fed it), time to restore, rework share, deploy-run success, a per-UTC-day series, the open P0 issues with no owner, and whether each target is met; 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
+        "description": "The four delivery measures and the default KPI targets for [from, to) (default the last 7 days) and the same facets the timeline takes: deploys a day, lead time (merge, first commit and open to production; open to merge), change failure rate per PR and per deploy (flags_source says whether stored flags fed it), time to restore, rework share, deploy-run success, a per-UTC-day series, the open P0 issues with no owner, and whether each target is met; 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
         "operationId": "getApiV2DeliveryMeasures",
         "parameters": [
           {
@@ -9669,7 +9669,7 @@
         ]
       },
       "post": {
-        "description": "Create an issue, a bearer naming its session in actor: a native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every create names its project, an import included: external with no project, or an empty one, is 400 INVALID_ISSUE, and an external ref already linked to an issue of another project is 400 EXTERNAL_PROJECT_MISMATCH. A credential that names one project creates in another project as a credential that names none may, but a project that does not exist and a private project the credential does not name are alike 404 NOT_FOUND, with nothing created. assignee defaults to the creating person, the personal token's owner, the parent's assignee when the parent is of the issue's own project, or the project's default assignee. A title over 1000 characters is 400 CAP_EXCEEDED. An unforced create, not an import, that is a near copy of an issue of the same project that is not done and is not its ancestor is 409 POSSIBLE_DUPLICATE with the candidates; a near-copy read that does not answer in time lets the create in. Answers 201 the issue with advice beside it, and 200 the issue an external ref already imported. After the write commits, a related-item check searches the project by meaning and by its rarest words and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome found, none or not_made with the reason in missing), how it searched, the three items most like the new issue with each ask item's answer state, words to search with by hand (search_query), and under force the near copies forced past (title_matches). A blocked_by that would make the new issue wait on itself through its parent is 409 ISSUE_CYCLE. When Legion runs the new issue, because it or an issue of its own project above it carries the label legion, and once a role-holder publication has marked the project, a create under a parent by a session that is no person and no architect of the parent or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT, and so, while the project's proven_sessions is on, is one by such an architect on a credential that does not prove its session. A create under a parent of another project is judged as a root of the new issue's own project, which this check does not judge. A priority of 0 needs the p0 scope: a create that names priority 0 makes the new issue's own priority P0, and from a credential that does not hold p0 it is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, and writes nothing. A person at a browser holds p0, a personal token holds it only where its maker gave it, a Dispatch sign-in's token only where its person ticked it, and a create that names a priority of 1 to 3 needs no scope; a priority that an issue above the new issue has is none of its own. A new issue with no priority of its own takes the priority its parent reads (resolved_priority: the parent's own, else that of the nearest issue above it that has one, in any project), so a create with no priority under a parent that reads P0 needs p0 unless the writer's session is the parent's architect: the session of the parent's own architect row of issue_role_holders (PUT /api/v2/issues/{key}/role-holder-set), in whatever project the parent is, and, while the parent's project's proven-sessions setting is on, only on a credential that proves that session. The architect of an issue further above, a session that holds another role of the parent and the holder of the parent's claim do not count: from them, and from every other credential that does not hold p0, such a create is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, before the near-copy check, and writes nothing, while a parent that does not exist, or one of a private project that the credential does not name, gets the answer it got before. A create with no priority under no parent, or under a parent that does not read P0, needs no scope. A create from a ref that Dispatch already imported answers that issue and sets no priority.",
+        "description": "Create an issue, a bearer naming its session in actor: a native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every create names its project, an import included: external with no project, or an empty one, is 400 INVALID_ISSUE, and an external ref already linked to an issue of another project is 400 EXTERNAL_PROJECT_MISMATCH. A credential that names one project creates in another project as a credential that names none may, but a project that does not exist and a private project the credential does not name are alike 404 NOT_FOUND, with nothing created. assignee defaults to the creating person, the personal token's owner, the parent's assignee when the parent is of the issue's own project, or the project's default assignee. A title over 1000 characters is 400 CAP_EXCEEDED. An unforced create, not an import, that is a near copy of an issue of the same project that is not done and is not its ancestor is 409 POSSIBLE_DUPLICATE with the candidates; a near-copy read that does not answer in time lets the create in. Answers 201 the issue with advice beside it, and 200 the issue an external ref already imported. After the write commits, a related-item check searches the project by meaning and by its rarest words and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome found, none or not_made with the reason in missing), how it searched, the three items most like the new issue with each ask item's answer state, words to search with by hand (search_query), and under force the near copies forced past (title_matches). A blocked_by that would make the new issue wait on itself through its parent is 409 ISSUE_CYCLE. When Legion runs the new issue, because it or an issue of its own project above it carries the label legion, and once a role-holder publication has marked the project, a create under a parent by a session that is no person and no architect of the parent or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT, and so, while the project's proven_sessions is on, is one by such an architect on a credential that does not prove its session. A create under a parent of another project is judged as a root of the new issue's own project, which this check does not judge. A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential. A create that names priority 0 without either authority is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, and writes nothing. A person at a browser holds p0, a personal token holds it only where its maker gave it, a Dispatch sign-in's token only where its person ticked it, and a create that names a priority of 1 to 3 needs no scope; a priority that an issue above the new issue has is none of its own. A new issue with no priority of its own takes its parent's resolved_priority: the parent's own priority if set, or the nearest priority above it in any project otherwise. A new issue with no priority under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered for the new issue's project uses its own broker credential. The controller's credential must prove the registered session. The parent's architect must be the session in the parent's own architect row of issue_role_holders (PUT /api/v2/issues/{key}/role-holder-set), in whatever project the parent is. If that project requires proven sessions, the architect's credential must prove that session. An architect further above, a holder of another role of the parent and the parent's claim holder do not qualify as the parent's architect. Without the p0 scope or either exception, Dispatch returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 before the near-copy check and writes nothing. A parent that does not exist, or one of a private project that the credential does not name, gets the normal parent refusal. A create with no priority needs no p0 scope if it has no parent or its parent does not resolve to P0. A create from a ref that Dispatch already imported answers that issue and sets no priority.",
         "operationId": "postApiV2Issues",
         "parameters": [
           {
@@ -9946,7 +9946,7 @@
         }
       },
       "patch": {
-        "description": "Change an issue, a bearer naming its session in actor: title (over 1000 characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the issue holds when the write commits rather than replacing them; not with labels), route, parent, blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo or components; design_gates, the whole set of documents its design-gate steps record, step one of decisions, criteria and spec, artifact_id the document that step's gate recorded and holds whether the deployment's gate holds the issue's tree on that step (left out or null, stored as null, which the superseded_approval advice answers by the project's gated_steps), or [] for none; a design_gates write of any set appends no event and notifies nobody; and refuse_open_foreign_children, true beside a status of retro or done, which the Legion daemon's acceptance writes send: while a child of another project is open (any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in issues, in key order, each such child but one of a private project that the request's credential, naming one project, does not name, so issues can be empty. A design_gates step named twice, or an empty artifact_id, and refuse_open_foreign_children beside any other status, are 400 INVALID_ISSUE. Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer that sequence. A parent that would make the issue its own ancestor, and a parent or blocked_by that would make it wait on itself, are 409 ISSUE_CYCLE. With the parent-status rule on, a change that breaks it is 409 PARENT_STATUS_CONFLICT. Without status-change options, answers the issue with advice; a patch that changes nothing appends no event. With include_children, unlink_children, include_parent or dry_run true, send status and optionally expected_sequence and actor; an option sent as false asks for nothing and is taken as absent. The server checks the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and the progress of a keyed attempt. A dry run returns the plan without writing. A refusal of the status change carries the changes that committed before it, but one answered before the options are read carries no changed. Closing with include_children requires a browser sign-in. On an issue Legion runs, a close, a reopen and a labels or parent write that takes the issue out of Legion (unlink_children among them) are 403 DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person, no architect of the issue or of an issue above it, and not the session of the project's Legion daemon. A move under a parent, after which Legion runs the issue, is 403 DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person and no architect of the new parent or of an issue above it; a move under a parent of another project is judged as a root of the issue's own project, which this check does not judge. When Legion runs the issue, or an issue under it, before the move, the move is 403 DOCUMENT_WRITER_NOT_ARCHITECT too, wherever the new parent is, from a session that is no person and no architect of each such issue or of an issue above it where it stands. Neither check of a move passes the session of the project's Legion daemon. These checks hold only once a role-holder publication has marked the issue's project, and while the project's proven_sessions is on it also refuses an architect's or the daemon's session on a credential that does not prove it. With DISPATCH_LEGION_STATUS_SCOPE on, writes of a Legion issue (one that carries the legion label in any case, or is under an issue of its own project that does) need a credential that holds the person scope or legion-status: a status write (the status the issue holds included) where the issue is a Legion issue before the call or after it, the removal of its legion label, and a move after which it is no longer a Legion issue. A credential that holds neither is 403 LEGION_STATUS_SCOPE_REQUIRED, with an insufficient_scope challenge naming legion-status, decided before PARENT_STATUS_CONFLICT and before the write's first field or event (in the status-change form, before its first step), though in the plain form a refused close can still have settled the issue's documents. The exception is the owning architect's status write: a broker-issued token whose session the Legion daemon's own token published as the architect of an issue above, of the issue's own project, before the call and after it, writes done, backlog, icebox or triage, with neither unlink_children nor include_parent and not done with include_children. When the request's credential names one project, the status-change form leaves out each issue of a private project that the credential does not name, and each issue that it reaches only through such an issue (a descendant below it, or an ancestor above it): it does not move or unlink those issues, and neither its answer nor its dry run names them, and the issues of a 409 PARENT_STATUS_CONFLICT leave out such an issue, so they can be empty. A priority of 0 needs the p0 scope when the write makes the issue's own priority 0, from none or from another value: from a credential that does not hold p0 it is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, before the refusals that read the issue (409 ISSUE_CHANGED and 409 ISSUE_CLOSED among them), and writes no field of the issue and no event of it. An issue with no priority of its own takes the priority of the nearest issue above it that has one (resolved_priority), and so does each issue under it that has none, so a move under a parent needs p0 where it makes the issue, or an issue under it that takes its priority from it, go from a resolved priority of 1 to 3, or none, to P0. A clear of the issue's own priority (priority null) needs p0 in the same way, where the issue would then take P0 from an issue above it. From a credential that does not hold p0, such a move or clear is 403 OAUTH_SCOPE_REQUIRED naming p0 at the same step as a priority of 0, and writes nothing; the check reads the whole chain above the issue as the write leaves it, its issues of projects the credential cannot see included. A move that leaves each resolved priority as it was needs no scope, as a move of an issue that keeps a priority of its own does, and a move that sets no parent (parent null) needs no p0 either, since a detach only turns a priority that the issue took from above into none; nor does unlink_children, since a child it makes a root keeps its own priority and a child with none then takes none. For a close that names priority 0, clears the issue's own priority or names a parent, from a credential without p0, the write reads the issue's priorities first, and where the write would make work P0 it refuses the close before it settles the issue's documents; a close whose priorities move between that read and the owner's lock can settle the documents and is then refused. A write that keeps priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue above the issue has is none of its own. 404 ISSUE_NOT_FOUND.",
+        "description": "Change an issue, a bearer naming its session in actor: title (over 1000 characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the issue holds when the write commits rather than replacing them; not with labels), route, parent, blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo or components; design_gates, the whole set of documents its design-gate steps record, step one of decisions, criteria and spec, artifact_id the document that step's gate recorded and holds whether the deployment's gate holds the issue's tree on that step (left out or null, stored as null, which the superseded_approval advice answers by the project's gated_steps), or [] for none; a design_gates write of any set appends no event and notifies nobody; and refuse_open_foreign_children, true beside a status of retro or done, which the Legion daemon's acceptance writes send: while a child of another project is open (any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in issues, in key order, each such child but one of a private project that the request's credential, naming one project, does not name, so issues can be empty. A design_gates step named twice, or an empty artifact_id, and refuse_open_foreign_children beside any other status, are 400 INVALID_ISSUE. Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer that sequence. A parent that would make the issue its own ancestor, and a parent or blocked_by that would make it wait on itself, are 409 ISSUE_CYCLE. With the parent-status rule on, a change that breaks it is 409 PARENT_STATUS_CONFLICT. Without status-change options, answers the issue with advice; a patch that changes nothing appends no event. With include_children, unlink_children, include_parent or dry_run true, send status and optionally expected_sequence and actor; an option sent as false asks for nothing and is taken as absent. The server checks the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and the progress of a keyed attempt. A dry run returns the plan without writing. A refusal of the status change carries the changes that committed before it, but one answered before the options are read carries no changed. Closing with include_children requires a browser sign-in. On an issue Legion runs, a close, a reopen and a labels or parent write that takes the issue out of Legion (unlink_children among them) are 403 DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person, no architect of the issue or of an issue above it, and not the session of the project's Legion daemon. A move under a parent, after which Legion runs the issue, is 403 DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person and no architect of the new parent or of an issue above it; a move under a parent of another project is judged as a root of the issue's own project, which this check does not judge. When Legion runs the issue, or an issue under it, before the move, the move is 403 DOCUMENT_WRITER_NOT_ARCHITECT too, wherever the new parent is, from a session that is no person and no architect of each such issue or of an issue above it where it stands. Neither check of a move passes the session of the project's Legion daemon. These checks hold only once a role-holder publication has marked the issue's project, and while the project's proven_sessions is on it also refuses an architect's or the daemon's session on a credential that does not prove it. With DISPATCH_LEGION_STATUS_SCOPE on, writes of a Legion issue (one that carries the legion label in any case, or is under an issue of its own project that does) need a credential that holds the person scope or legion-status: a status write (the status the issue holds included) where the issue is a Legion issue before the call or after it, the removal of its legion label, and a move after which it is no longer a Legion issue. A credential that holds neither is 403 LEGION_STATUS_SCOPE_REQUIRED, with an insufficient_scope challenge naming legion-status, decided before PARENT_STATUS_CONFLICT and before the write's first field or event (in the status-change form, before its first step), though in the plain form a refused close can still have settled the issue's documents. The exception is the owning architect's status write: a broker-issued token whose session the Legion daemon's own token published as the architect of an issue above, of the issue's own project, before the call and after it, writes done, backlog, icebox or triage, with neither unlink_children nor include_parent and not done with include_children. When the request's credential names one project, the status-change form leaves out each issue of a private project that the credential does not name, and each issue that it reaches only through such an issue (a descendant below it, or an ancestor above it): it does not move or unlink those issues, and neither its answer nor its dry run names them, and the issues of a 409 PARENT_STATUS_CONFLICT leave out such an issue, so they can be empty. A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential when the write makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, before the refusals that read the issue (409 ISSUE_CHANGED and 409 ISSUE_CLOSED among them), and writes no field of the issue and no event of it. An issue with no priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the written project's registered controller uses its own broker credential. A clear of the issue's own priority (priority null) needs the p0 scope when the issue goes from non-P0 to inherited P0, unless the written project's registered controller uses its own broker credential. Non-P0 means a resolved priority of 1 to 3 or none. Each descendant that takes its priority through the issue also becomes P0. The controller's credential must prove the registered session. Without either authority, Dispatch refuses such a move or clear at the same step as setting priority 0. It returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 and writes no issue field or event. The check reads the whole chain above the issue as the write leaves it, its issues of projects the credential cannot see included. A move that leaves each resolved priority as it was needs no scope, as a move of an issue that keeps a priority of its own does, and a move that sets no parent (parent null) needs no p0 either, since a detach only turns a priority that the issue took from above into none; nor does unlink_children, since a child it makes a root keeps its own priority and a child with none then takes none. For a close that names priority 0, clears the issue's own priority or names a parent, from a credential without p0, the write checks the issue's priorities and controller authority before it settles the issue's documents. If the priority or controller changes after that read, a close can settle the documents and then be refused. A write that keeps priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue above the issue has is none of its own. 404 ISSUE_NOT_FOUND.",
         "operationId": "patchApiV2IssuesByKey",
         "parameters": [
           {
@@ -10860,7 +10860,7 @@
     },
     "/api/v2/issues/{key}/checks": {
       "get": {
-        "description": "The checks of the issue's Verification document in document order, each with its attributes, serves (the references of the statements its block's serves attribute names, each as the block writes it, in the block's order; absent where the block names none), its text - a link's text, never its target, and each dispatch:// address as written - the version its words last changed in and their digest, and results, the results recorded against it from any issue, newest first by when the recording transaction began. Each check carries compared_with, the commits and branches its results are compared with: for a before_merge check the pull request heads Dispatch holds for the check's issue, merged true on a merged pull request's final head: the open and merged pull requests attributed to the issue, and those its external links name (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) in a repository it does not resolve to, a linked one's head carrying that repository as repo (owner/name); for an after_merge check, merge_commit where Dispatch holds the work's merge on that branch, for the branch the issue's newest merged pull request merged into and the repository's default branch unless Dispatch knows the work has not reached it (with no merged pull request in that repository, its default branch alone; where Dispatch cannot tell which merged last, the merged ones' branches and the default branch); for a default_branch check the repository's default branch; a repository in which the issue links a merged pull request adds its own such branches after them, each carrying repo. Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), read_failed (a read Dispatch makes did not answer) or not_merged (an after_merge check whose issue Dispatch holds no merge of, in its own repository or through a linked pull request). Each check carries pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A before_merge check compared with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull request of the issue, or with none open the final head of the newest merged one, the one that merged last; its state from the results at its own commit alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check stands only where one stands at each subject; where Dispatch cannot tell which merged pull request merged last, it names no subject and answers unknown for read_failed. Each result carries commit_stands (at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked repository is decided by that repository: a before_merge one by the pull request heads compared with, and an after_merge or default_branch one by that repository's branches (for after_merge the branch its merged linked pull request merged into, then its default branch unless Dispatch knows the work has not reached it). A basis in a linked repository carries it as repo, and an other_commit or unknown answer that repository decided names it as repo, so a reader can tell it from the issue's own repository, which carries none. Each result also carries check_words_moved, and retracted where a retraction stands against it, which makes it no evidence. A check CI proves carries ci, read from that check run at the head of each open pull request of the issue, each in that pull request's own repository, or with none open at the final head of the newest merged one: ci is the read of the open pull request of the highest number, each subject carries the read at its own head, and a result is derived from the run at each head on every read, standing at the head it was read at. at=\u003ccommit\u003e compares the checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY otherwise), and a check CI proves then carries as ci the read at the head that commit is, or where it is none of them no_result for the case not_derived_at, whose commit is that commit and whose detail names each head the check is derived at. limit 1 to 200 (default 50) and offset; an issue with no Verification document answers no checks. A caller that sent Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, links and references kept, and each result's observed_tree, the tree its observed text is shown as. 404 ISSUE_NOT_FOUND.",
+        "description": "The checks of the issue's Verification document in document order, each with its attributes, serves (the references of the statements its block's serves attribute names, each as the block writes it, in the block's order; absent where the block names none), its text - a link's text, never its target, and each dispatch:// address as written - the version its words last changed in and their digest, and results, the results recorded against it from any issue, newest first by when the recording transaction began. Each check carries compared_with, the commits and branches its results are compared with: for a before_merge check the pull request heads Dispatch holds for the check's issue, merged true on a merged pull request's final head: the open and merged pull requests attributed to the issue, and those its external links name (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) in a repository it does not resolve to, a linked one's head carrying that repository as repo (owner/name); for an after_merge check, merge_commit where Dispatch holds the work's merge on that branch, for the branch the issue's newest merged pull request merged into and the repository's default branch unless Dispatch knows the work has not reached it (with no merged pull request in that repository, its default branch alone; where Dispatch cannot tell which merged last, the merged ones' branches and the default branch); for a default_branch check the repository's default branch; a repository in which the issue links a merged pull request adds its own such branches after them, each carrying repo. Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), read_failed (a read Dispatch makes did not answer) or not_merged (an after_merge check whose issue Dispatch holds no merge of, in its own repository or through a linked pull request). Each check carries pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A before_merge check compared with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull request of the issue, or with none open the final head of the newest merged one, the one that merged last; its state from the results at its own commit alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check stands only where one stands at each subject; where Dispatch cannot tell which merged pull request merged last, it names no subject and answers unknown for read_failed. Each result carries commit_stands (at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked repository is decided by that repository: a before_merge one by the pull request heads compared with, and an after_merge or default_branch one by that repository's branches (for after_merge the branch its merged linked pull request merged into, then its default branch unless Dispatch knows the work has not reached it). A basis in a linked repository carries it as repo, and an other_commit or unknown answer that repository decided names it as repo, so a reader can tell it from the issue's own repository, which carries none. Each result also carries check_words_moved, and retracted where a retraction stands against it, which makes it no evidence. A check CI proves carries ci, read from that check run at the head of each open pull request of the issue, each in that pull request's own repository, or with none open at the final head of the newest merged one: ci is the read of the open pull request of the highest number, each subject carries the read at its own head, and a result is derived from the run at each head on every read, standing at the head it was read at. at=\u003ccommit\u003e compares the checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY otherwise), and a check CI proves is then read at that commit too, in each repository where it heads an open or a merged pull request of the issue, and carries as ci the read at the first head that commit is (pass_stands, not ci, is the verdict at that commit), or where the commit heads no open or merged pull request of the issue no_result for the case not_derived_at, whose commit is that commit and whose detail names each head the check is derived at, and where the issue holds no open or merged pull request head at all no_result for the case no_head: either way Dispatch reads no check run at that commit. limit 1 to 200 (default 50) and offset; an issue with no Verification document answers no checks. A caller that sent Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, links and references kept, and each result's observed_tree, the tree its observed text is shown as. 404 ISSUE_NOT_FOUND.",
         "operationId": "getApiV2IssuesByKeyChecks",
         "parameters": [
           {
@@ -19818,6 +19818,207 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v2/projects/{key}/controller": {
+      "get": {
+        "description": "Read the current Legion controller record for this project. Session is null if there is no controller. Written_at is the time of the last session change, or null if the session has never changed. Revision is the highest accepted daemon revision, or null before the first publication. A manual clear does not change it. A missing or invisible project is 404 PROJECT_NOT_FOUND.",
+        "operationId": "getApiV2ProjectsByKeyController",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectControllerRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_NOT_FOUND": 404,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      },
+      "put": {
+        "description": "Publish a Legion controller by sending its ID in session, or publish null to revoke it. Only this project's daemon can publish a non-null session. It must use its own broker credential with legion-status (403 ROLE_HOLDER_FORBIDDEN otherwise). The daemon must send revision, an integer of at least 0. Revision 0 is valid only with a null session. A missing or invalid daemon revision, or a missing or invalid session, is 400 INVALID_PROJECT. Other credentials that may write this project may clear the session with null. Dispatch ignores any revision they send. The response gives the current session (or null) and written_at (the time it last changed, or null if it never changed). Revision is the highest accepted daemon revision, or null before the first publication. A lower revision or a different session at the same revision deliberately returns 200 with the current record and changes nothing. At the same revision, only the same daemon intent can restore a session after a manual clear. A session change records its time and appends a quiet project.controller_changed event.",
+        "operationId": "putApiV2ProjectsByKeyController",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectControllerInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectControllerRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ACTOR_KIND": 400,
+          "ACTOR_SESSION_MISMATCH": 403,
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_JSON": 400,
+          "INVALID_PROJECT": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_NOT_FOUND": 404,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "ROLE_HOLDER_FORBIDDEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
     "/api/v2/projects/{key}/issues": {
       "get": {
         "description": "List one project's issues, filtered: the rows GET /api/v2/issues?project={key} answers for the same filters. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e an issue's children; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every issue the filters match. 404 PROJECT_NOT_FOUND for a project that does not exist.",
@@ -21399,6 +21600,340 @@
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
+      }
+    },
+    "/api/v2/search-records": {
+      "get": {
+        "description": "The record of each search Dispatch answered whose searched_at is within from and to, RFC3339, from inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET /api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, or answerer); a record is kept 90 days after its search. from and to are required and at most 24 hours apart: a request without both, or with a wider window, is 400 SEARCH_RECORDS_WINDOW_OVER_24_HOURS. Each item names the search's id (the search_id its answer carried), searched_at, source, the caller as the request's access-log line names it (caller_kind and caller_id), its client (the User-Agent, and for an answerer search the asking request's), the words (their first 1000 UTF-16 units) and words_cut (true where the search's words were longer), the filters it narrowed by, keywords_only, page_limit and page_offset, total (null where it failed), broadened, the shape of its statement, fallback_reason (no_embedder, embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, whether that read found hits or none; null where its meaning half did not fall back), the vector set its meaning statement read (embedder and text_version, both null where it read none or fell back), each step that ran in order {name, us, outcome}, total_us, embed_us (its query embedding's step, null where none ran), less_embed_us (total_us less embed_us), status (ok, failed, timed_out or canceled), http_status (the status the route answered, 499 where the request's access-log line names 499, a failure that was its client's own close, null for an answerer search), pipeline_version, real_caller, its results by rank (each result's 1-based place in the answer's results plus its offset), and the hits a person opened from it, oldest first, each with its rank and opened_at. A result or an opened hit the caller may see - its node resolves for the caller and the caller sees its project - names its kind, id, ref (its dispatch:// address), owner {project, issue_key} and title; any other, and one gone since the search, a post its author deleted among them, names its rank alone. A record is listed, and counted in total, only where the caller may see it as it may see every other record: a record whose filters name projects only to a caller who sees each of them, and one whose search named more projects than the record keeps only to a caller who sees every project; a record that names none only to a caller that is not a restricted member; and a record of a person (a browser, a personal token, or a broker token acting for a person) or of a session only to a caller who may see that person or session; a listed record shows its words, filters, caller and client. real_caller is true for a search of the answerer, of a person (caller_kind user) or of a client that starts with dispatch/, pi-envoy/, claude-envoy/, codex-envoy/, Bun/, and real_callers=true keeps those alone. caller_kind, client_prefix (the start of the client, compared as written), source, keywords_only, fallback_reason (none keeps the searches that did not fall back) and status each keep the records they name. Position: searched_at,id, each bound \u003cRFC3339 time\u003e,\u003cid\u003e, the searched_at and id of an item a page answered: after keeps the records searched after that item, oldest first, and before those searched before it, newest first where no after is given; with neither, the records come oldest first. An after or a before that is no time and id, and an after above the newest record the caller may see, are 400 POSITION_INVALID naming the parameter and searched_at,id (400 INVALID_QUERY at /api/v1). limit 1 to 500 (default 100) and offset; total the exact count of the records the window and the filters keep, whatever the position. searched_at is when the search began, and its record is stored once it has answered, up to 30s after that answer, so a read that pages to the end of a window should end that window at least the search's own time plus that long before now.",
+        "operationId": "getApiV2SearchRecords",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "caller_kind",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "user",
+                "session",
+                "token",
+                "service",
+                "broker-token",
+                "shared-token",
+                "anonymous"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "client_prefix",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "/api/v1/search",
+                "/api/v1/search/results",
+                "/api/v2/search-results",
+                "answerer"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "keywords_only",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "fallback_reason",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "no_embedder",
+                "embed_timeout",
+                "embed_cancelled",
+                "embed_failed",
+                "meaning_timeout",
+                "none"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "ok",
+                "failed",
+                "timed_out",
+                "canceled"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "real_callers",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageOfSearchRecordRead"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-list": {
+          "default_limit": 100,
+          "max_limit": 500,
+          "min_limit": 1
+        },
+        "x-position": {
+          "field": "searched_at,id",
+          "type": "time,id"
+        },
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_LIMIT": 400,
+          "INVALID_OFFSET": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "POSITION_INVALID": 400,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SEARCH_RECORDS_WINDOW_OVER_24_HOURS": 400,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-time-fields": [
+          "searched_at"
+        ]
+      }
+    },
+    "/api/v2/search-records/{id}/opened-hits": {
+      "post": {
+        "description": "Record a hit the caller opened from one of its own searches, the search whose answer carried search_id {id}: kind and id name the hit as the answer named it, and rank is its 1-based place in the answer's results plus the answer's offset, not its place on screen. Answers 201 the stored hit, one row for each request it takes; the command bar sends one for each result a person opens. 404 SEARCH_RECORD_NOT_FOUND for an id no search record has, which the id of a search whose record is not stored yet gets too: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later, under a new Idempotency-Key. 403 SEARCH_RECORD_NOT_YOURS for a search another caller made, and 409 OPENED_HIT_NOT_AT_RANK for a hit the search's record does not hold at that rank; each refusal stores nothing.",
+        "operationId": "postApiV2SearchRecordsByIdOpenedHits",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchOpenedHitInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchOpenedHit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "OPENED_HIT_NOT_AT_RANK": 409,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SEARCH_RECORD_NOT_FOUND": 404,
+          "SEARCH_RECORD_NOT_YOURS": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "session"
       }
     },
     "/api/v2/search-results": {
@@ -38092,6 +38627,36 @@
         ],
         "type": "object"
       },
+      "PageOfSearchRecordRead": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SearchRecordRead"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
       "PageOfShapedComment": {
         "additionalProperties": false,
         "properties": {
@@ -39420,6 +39985,70 @@
         "required": [
           "done",
           "total"
+        ],
+        "type": "object"
+      },
+      "ProjectControllerInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "type": "object"
+      },
+      "ProjectControllerRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "minimum": 0,
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "session": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "written_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "session",
+          "written_at",
+          "revision"
         ],
         "type": "object"
       },
@@ -40909,6 +41538,54 @@
         ],
         "type": "object"
       },
+      "SearchOpenedHit": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "opened_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "search_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "search_id",
+          "rank",
+          "kind",
+          "id",
+          "opened_at"
+        ],
+        "type": "object"
+      },
+      "SearchOpenedHitInput": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "rank": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "rank"
+        ],
+        "type": "object"
+      },
       "SearchOwner": {
         "additionalProperties": false,
         "properties": {
@@ -40965,6 +41642,282 @@
         "required": [
           "operators",
           "broadened"
+        ],
+        "type": "object"
+      },
+      "SearchRecordFilters": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "type": "string"
+          },
+          "author": {
+            "type": "string"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "number_project": {
+            "type": "string"
+          },
+          "project_count": {
+            "type": "integer"
+          },
+          "projects": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "since": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SearchRecordOpening": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "opened_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/SearchRecordOwner"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rank",
+          "opened_at"
+        ],
+        "type": "object"
+      },
+      "SearchRecordOwner": {
+        "additionalProperties": false,
+        "properties": {
+          "issue_key": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "issue_key"
+        ],
+        "type": "object"
+      },
+      "SearchRecordRead": {
+        "additionalProperties": false,
+        "properties": {
+          "broadened": {
+            "type": "boolean"
+          },
+          "caller_id": {
+            "type": "string"
+          },
+          "caller_kind": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string"
+          },
+          "embed_us": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "embedder": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "fallback_reason": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "filters": {
+            "$ref": "#/components/schemas/SearchRecordFilters"
+          },
+          "http_status": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "keywords_only": {
+            "type": "boolean"
+          },
+          "less_embed_us": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "opened_hits": {
+            "items": {
+              "$ref": "#/components/schemas/SearchRecordOpening"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "page_limit": {
+            "type": "integer"
+          },
+          "page_offset": {
+            "type": "integer"
+          },
+          "pipeline_version": {
+            "type": "string"
+          },
+          "real_caller": {
+            "type": "boolean"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SearchRecordResult"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "searched_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "shape": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/SearchStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "text_version": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "total": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "total_us": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "words": {
+            "type": "string"
+          },
+          "words_cut": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "searched_at",
+          "source",
+          "caller_kind",
+          "caller_id",
+          "client",
+          "words",
+          "words_cut",
+          "filters",
+          "keywords_only",
+          "page_limit",
+          "page_offset",
+          "total",
+          "broadened",
+          "shape",
+          "fallback_reason",
+          "embedder",
+          "text_version",
+          "steps",
+          "total_us",
+          "embed_us",
+          "less_embed_us",
+          "status",
+          "http_status",
+          "pipeline_version",
+          "real_caller",
+          "results",
+          "opened_hits"
+        ],
+        "type": "object"
+      },
+      "SearchRecordResult": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/SearchRecordOwner"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rank"
         ],
         "type": "object"
       },
@@ -41070,6 +42023,9 @@
           "reachable": {
             "type": "integer"
           },
+          "search_id": {
+            "type": "string"
+          },
           "took_ms": {
             "format": "int64",
             "type": "integer"
@@ -41087,6 +42043,27 @@
           "took_ms",
           "query",
           "filters"
+        ],
+        "type": "object"
+      },
+      "SearchStep": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "us": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "us",
+          "outcome"
         ],
         "type": "object"
       },
@@ -43072,6 +44049,7 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "OPENED_HIT_NOT_AT_RANK": 409,
       "ORIGIN_REFUSED": 403,
       "OWNER_INVALID": 400,
       "PARENT_CONTENDED": 409,
@@ -43136,6 +44114,9 @@
       "SEARCH_COVERAGE_FOLD_BEHIND": 503,
       "SEARCH_COVERAGE_NOT_FILLED": 503,
       "SEARCH_COVERAGE_TIMEOUT": 503,
+      "SEARCH_RECORDS_WINDOW_OVER_24_HOURS": 400,
+      "SEARCH_RECORD_NOT_FOUND": 404,
+      "SEARCH_RECORD_NOT_YOURS": 403,
       "SEARCH_TIMEOUT": 503,
       "SERVICE_LOGS_IN_WITH_TOKEN": 400,
       "SESSION_GROUP_ID_INPUT": 400,

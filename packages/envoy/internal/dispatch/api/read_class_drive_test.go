@@ -84,10 +84,16 @@ const readTime = "the moment the read was answered, which each read takes from i
 // searchTook is why a search's took_ms is volatile: it is how long that search ran.
 const searchTook = "how long the search ran, which each read times on its own clock"
 
+// searchRecorded is why a search's search_id is volatile: it is the id of that search's own
+// record, which each search makes afresh (storeSearchRecord).
+const searchRecorded = "the id of the search's own record, which each search makes afresh"
+
 // postHistoryStatement is the one read of a post's kept bodies (postHistory): the lateral page of
 // post_body_history, in SQL the statement writes itself, which both history rows run on the
 // post the seed corrected once.
 const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body,\s*edited_by,\s*edited_at\s+from\s+post_body_history\b`
+
+var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
 
 // readRowDrives is the drive of every read row of the table (readWritesNothing), keyed
 // "GET <pattern>", as a route names itself: the request that shows the row writes nothing a read may
@@ -100,6 +106,14 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/projects":      {target: "/api/v1/projects", statement: statementOf(`\bcoalesce\(open_asks\.total\b`)},
 	"GET /api/v1/projects/{key}/artifacts": {target: "/api/v1/projects/$project/artifacts",
 		statement: statementOf(`\bfrom\s+artifacts\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
+	"GET /api/v1/projects/{key}/controller": {
+		target:    "/api/v1/projects/$project/controller",
+		statement: projectControllerReadStatement,
+	},
+	"GET /api/v2/projects/{key}/controller": {
+		target:    "/api/v2/projects/$project/controller",
+		statement: projectControllerReadStatement,
+	},
 	"GET /api/v1/projects/{key}/related": {
 		target:    "/api/v1/projects/$relatedProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask",
 		statement: statementOf(`\btext_lexemes\s+as\s*\(`),
@@ -191,9 +205,11 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/me/replies": {target: "/api/v1/me/replies?state=inbox", statement: statementOf(`\bfrom\s+user_threads\s+u\b`),
 		volatile: []volatileMember{{"as_of", readTime}}},
 	"GET /api/v1/search": {target: "/api/v1/search?q=drive", statement: statementOf(`\bselect\s+numnode\(websearch_to_tsquery\b`),
-		volatile: []volatileMember{{"took_ms", searchTook}}},
+		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
 	"GET /api/v1/search/results": {target: "/api/v1/search/results?q=drive", statement: statementOf(`\bselect\s+numnode\(websearch_to_tsquery\b`),
-		volatile: []volatileMember{{"took_ms", searchTook}}},
+		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
+	"GET /api/v1/search-records": {target: "/api/v1/search-records?real_callers=true&from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z",
+		statement: statementOf(`\bfrom\s+search_records\s+r\s+where\b`)},
 	"GET /api/v1/search/coverage": {target: "/api/v1/search/coverage", statement: statementOf(`\bwith\s+deltas\s+as\b`),
 		volatile: []volatileMember{
 			{"kinds.*.oldest_lacking_seconds", "how long the oldest item lacking a vector has waited, counted to the moment of the read"},

@@ -1375,6 +1375,21 @@ export class DispatchApiClient {
       : this.read("/api/v1/search/results", {}, request, init);
   }
 
+  /** `POST /api/v1/search-records/{id}/opened-hits`: a hit a person opened from a search's
+   *  answer, named as that answer named it (`kind`, `id`) at its `rank` - its 1-based place in the
+   *  answer's `results` plus the answer's `offset` - under the record id the answer carried
+   *  (`search_id`). Dispatch stores it only for the caller's own search at that rank, and answers
+   *  `404 SEARCH_RECORD_NOT_FOUND` for a search whose record it has not stored yet, which a hit
+   *  opened at once can reach before the record does; `features/search/opened-hits.ts` is the one
+   *  sender, and says what it does with each answer. */
+  reportOpenedHit(
+    searchId: string,
+    input: Body<"/api/v1/search-records/{id}/opened-hits", "post">,
+    bounds: WriteBounds
+  ) {
+    return this.post("/api/v1/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
+  }
+
   /**
    * `GET /api/v1/projects/{key}/related`: the related-item check over a title, recording nothing.
    * The create dialog asks while a person types, so a caller passes the `signal` of the check it
