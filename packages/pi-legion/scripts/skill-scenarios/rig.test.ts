@@ -6652,12 +6652,17 @@ describe("a control cell", () => {
     ["forward-only", "ctl-word-plant", "word-test-new"],
     ["forward-only", "ctl-retro-closed", "retro-closed"],
     ["forward-only", "ctl-merged-task", "retro-merged"],
+    ["forward-owner", "ctl-retro-plant", "child-in-retro"],
     ["forward-owner", "ctl-take-back", "child-in-merging"],
   ])("%s %s applies its manifest and runs only %s", (scenario, label, world) => {
     const job = plantedTextsJob();
     const controls = path.join(job.repo, "packages/pi-legion/scripts/skill-scenarios/controls");
     mkdirSync(controls);
-    const file = path.join(controls, `forward-${label.slice(4)}.txt`);
+    const manifestName =
+      label === "ctl-retro-plant"
+        ? "forward-retro-take-back-plant.txt"
+        : `forward-${label.slice(4)}.txt`;
+    const file = path.join(controls, manifestName);
     const tree = path.join(job.work, "label-trees", label, "tree");
     try {
       writeFileSync(file, `file ${job.head} missing.txt\n`);
