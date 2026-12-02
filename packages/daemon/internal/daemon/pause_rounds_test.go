@@ -786,7 +786,7 @@ func TestAReplacementReadsThePauseHoldsAgainAfterItsReadOfTheClaims(t *testing.T
 		if reads := rig.workspaceReads(); reads != 0 {
 			t.Errorf("the pod's workspace was read %d times, want none: a project's pause holds the pod", reads)
 		}
-		if asked := append(rig.replacements(), rig.rt.CallsOf("ReplacePodNotDue")...); len(asked) != 0 {
+		if asked := append(rig.replacements(), rig.notDue()...); len(asked) != 0 {
 			t.Errorf("the runtime was asked to replace the pod %+v, want no ask: a project's pause holds the pod", asked)
 		}
 		const heldLine = "supervise: a project's pause holds this update round's pod now the sweep has reached its replacement; nothing was replaced and the round stays open"

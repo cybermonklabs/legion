@@ -542,9 +542,7 @@ func TestAPodReleasedBetweenThePassReadsIsNotReleasedAgain(t *testing.T) {
 
 	rig.w.idleRuntime = &releasedBetweenReads{issuePods: rig.rt, finish: func() {
 		rig.drain(t)
-		rig.rt.mu.Lock()
-		rig.rt.sandboxGone = true
-		rig.rt.mu.Unlock()
+		leftPodGone(rig)
 		if rig.marked(t) {
 			t.Fatal("the first release's mark stands after its lane ran, want that release finished between the pass's reads")
 		}
