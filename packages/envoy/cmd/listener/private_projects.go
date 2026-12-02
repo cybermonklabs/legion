@@ -92,7 +92,7 @@ func (s privateProjectsState) String() string {
 // answers while the view answers unknown for the message's project (refuseUnknown), or, on the
 // Slack route, for any project, and the claim route for a claim it cannot decide yet, and the one
 // apiAuth answers a broker token that names a person whose limitation the view cannot tell.
-const privateProjectsUnconfirmedCode = "private_projects_unconfirmed"
+const privateProjectsUnconfirmedCode = listenerwire.CodePrivateProjectsUnconfirmed
 
 // privateProjectsUnconfirmedError is the error sentence of that 503.
 const privateProjectsUnconfirmedError = "the listener cannot yet tell from its copy of " + privatebucket.Bucket +

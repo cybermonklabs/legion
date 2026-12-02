@@ -111,7 +111,7 @@ func SlackHandler(secret string, publisher SlackPublisher, bodies *BodyBudget, c
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Retry-After", strconv.Itoa(int(privatebucket.ProbeEvery/time.Second)))
 				w.WriteHeader(http.StatusServiceUnavailable)
-				_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: "private_projects_unconfirmed", Error: err.Error()})
+				_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: listenerwire.CodePrivateProjectsUnconfirmed, Error: err.Error()})
 				return
 			}
 			if err != nil {

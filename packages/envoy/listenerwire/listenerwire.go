@@ -152,6 +152,11 @@ const CodeRoleNotKept = "role_not_kept"
 // mirror. Every other 500 of those routes leaves the code out.
 const CodeMalformedRecord = "malformed_record"
 
+// CodePrivateProjectsUnconfirmed is the code of the listener's 503, with Retry-After, for a request
+// or a Slack event whose project its view of envoy_private_projects cannot yet tell public or
+// private: the caller tries again once the view can tell.
+const CodePrivateProjectsUnconfirmed = "private_projects_unconfirmed"
+
 // ReadsHeader is the request header in which a client of the send and the publish routes names
 // the answers it reads beyond the whole envelope every client release reads, as a comma-separated
 // list of tokens; the listener reads it on those two routes alone. ReadsKeyTaken is the one token
