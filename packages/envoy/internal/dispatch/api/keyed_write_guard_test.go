@@ -31,9 +31,13 @@ var sqlFunctionDefinition = regexp.MustCompile(
 // context carries (store.WithBeforeCommit), and its bare statements do not.
 const sharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
 
-// backgroundTracker is the type of the server's background tracker (server.detached), whose Go
-// runs a function on a goroutine of its own after the handler's commit step has ended.
-const backgroundTracker = "github.com/sjawhar/envoy/internal/dispatch/duty.Work"
+// backgroundTracker is the type of the server's background tracker, whose Go runs a function on a
+// goroutine of its own; detachedField is that tracker, the one field of that type whose Go runs its
+// function after the handler's commit step has ended.
+const (
+	backgroundTracker = "github.com/sjawhar/envoy/internal/dispatch/duty.Work"
+	detachedField     = "github.com/sjawhar/envoy/internal/dispatch/api.server.detached"
+)
 
 // poolStatementReceivers are the types whose statement methods run SQL outside any transaction of
 // the shared pool, so outside the commit step: the shared pool's own bare statements, and every
@@ -522,10 +526,15 @@ func ownCalls(fn *lockFunction) []*ast.CallExpr {
 // through backgroundTracker's Go), which runs it on a goroutine of its own after the handler's
 // commit step has ended: the one way a keyed handler starts work that is not the request's. The
 // method is known by its receiver's type and package, not by its name alone, so the Go of an
-// errgroup.Group a handler waits for, which runs inside its request, is still followed.
+// errgroup.Group a handler waits for, which runs inside its request, is still followed; and the Go
+// must be that of the server's detached field, since every other duty.Work (the mention sender's
+// lanes among them) runs work the guard follows as it follows a go statement.
 func (g *keyedWriteGuard) detached(call *ast.CallExpr) bool {
 	fn, receiver := g.method(call)
-	return fn != nil && receiver == backgroundTracker && fn.Name() == "Go"
+	if fn == nil || receiver != backgroundTracker || fn.Name() != "Go" {
+		return false
+	}
+	return g.field(ast.Unparen(call.Fun).(*ast.SelectorExpr).X) == detachedField
 }
 
 func (g *keyedWriteGuard) reaches(name string) bool {
@@ -664,4 +673,26 @@ func (g *keyedWriteGuard) method(call *ast.CallExpr) (*types.Func, string) {
 		return nil, ""
 	}
 	return fn, named.Obj().Pkg().Path() + "." + named.Obj().Name()
+}
+
+// field is the struct field expr selects, named by its struct's package path and type name and the
+// field's name (detachedField's form), or "" when expr selects no field of a named struct.
+func (g *keyedWriteGuard) field(expr ast.Expr) string {
+	selector, ok := ast.Unparen(expr).(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	selection, ok := g.graph.info.Selections[selector]
+	if !ok || selection.Kind() != types.FieldVal {
+		return ""
+	}
+	recv := selection.Recv()
+	if pointer, isPointer := recv.(*types.Pointer); isPointer {
+		recv = pointer.Elem()
+	}
+	named, ok := recv.(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return ""
+	}
+	return named.Obj().Pkg().Path() + "." + named.Obj().Name() + "." + selection.Obj().Name()
 }
