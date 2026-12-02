@@ -189,6 +189,8 @@ const (
 	TimerBoot TimerKind = "boot"
 	// TimerRegistration is the registration deadline, which runs until the agent is ready: a live
 	// process whose agent never registered, or registered and never said it was ready, is retired.
+	// After ready, a numbered task (or a take-capable claim awaiting its first hello after
+	// restoration) can use the same timer for its reconnect deadline.
 	TimerRegistration TimerKind = "registration"
 	// TimerTurn is the wait for the turn an outstanding prompt, acknowledged or held, should start.
 	TimerTurn      TimerKind = "turn"
@@ -1471,7 +1473,8 @@ func fillTable(t *builder) {
 
 	t.row(onDeadline, "the registration deadline: the agent never registered, or never said it was ready", registrationDeadline,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateLaunching, StateShimConnected, StateRegistered)
-	t.ignore(onDeadline, "the agent is ready, so the boot watch is over", StateReady, StateWorking, StateIdle)
+	t.row(onDeadline, "the take's reconnect deadline: retire a silent shim or replace an unanswered hello", reconnectDeadline,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateRetired}, StateReady, StateWorking, StateIdle)
 	t.ignore(onDeadline, "no boot is being watched", processless...)
 
 	t.row(onTurnTimer, "an outstanding prompt started no turn", noTurn, []ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, prompted...)
@@ -1843,7 +1846,11 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 		}
 		if pendingNumber(m.claim.Pending) != 0 {
 			if m.claim.State == StateWorking && !m.helloAsked && m.askFirst {
-				return m.askTakeTurn(ctx)
+				m.askTakeTurn(ctx)
+				return nil
+			}
+			if m.askTurn && !m.askedAt.IsZero() && !m.helloAsked {
+				m.askRestoredTurn(ctx)
 			}
 			return m.offerOrSend(ctx)
 		}
@@ -1863,6 +1870,7 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 // deadline alone, counted from the hello rather than from the launch.
 func helloed(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.State = StateShimConnected
+	m.setView(viewWhole)
 	m.armRegistration()
 	if err := m.persist(ctx); err != nil {
 		return err
@@ -1873,12 +1881,16 @@ func helloed(m *Machine, ctx context.Context, _ Event) error {
 // enrolledOnly is a hello in a state the reconnect changes nothing about — the shim connected or
 // the agent registered, not yet ready — except that the reconnected shim may need the enrollment
 // it never received, or the resumed claim its first one.
-func enrolledOnly(m *Machine, ctx context.Context, _ Event) error { return m.ensureEnrolled(ctx) }
+func enrolledOnly(m *Machine, ctx context.Context, _ Event) error {
+	m.setView(viewWhole)
+	return m.ensureEnrolled(ctx)
+}
 
 func reconnected(m *Machine, ctx context.Context, ev Event) error {
 	if pendingNumber(m.claim.Pending) != 0 {
 		return m.reconnectTake(ctx, ev.(StreamHello))
 	}
+	m.helloWithoutTask(ev.(StreamHello))
 	if m.send != nil {
 		m.helloDuringSend = true
 	}
@@ -1899,6 +1911,7 @@ func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
 	if pendingNumber(m.claim.Pending) != 0 {
 		return m.reconnectTake(ctx, ev.(StreamHello))
 	}
+	m.helloWithoutTask(ev.(StreamHello))
 	if err := m.ensureEnrolled(ctx); err != nil {
 		return err
 	}
@@ -1909,8 +1922,7 @@ func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func (m *Machine) reconnectTake(ctx context.Context, hello StreamHello) error {
-	m.setView(viewAsked)
-	m.helloAsked = true
+	served := m.helloView()
 	if err := m.bindRestoredAnchor(ctx, hello); err != nil {
 		return err
 	}
@@ -1918,15 +1930,33 @@ func (m *Machine) reconnectTake(ctx context.Context, hello StreamHello) error {
 	if err := m.ensureEnrolled(ctx); err != nil {
 		return err
 	}
-	m.askView(ctx, false)
+	if !m.askView(ctx, served) && pendingNumber(m.claim.Pending) != 0 {
+		if m.askTurn {
+			m.askRestoredTurn(ctx)
+		} else {
+			m.askTakeTurn(ctx)
+			return nil
+		}
+	}
 	return m.offerOrSend(ctx)
 }
 
-func (m *Machine) askTakeTurn(ctx context.Context) error {
+func (m *Machine) askTakeTurn(ctx context.Context) {
 	if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
 		m.streamingTake(ctx, conn)
 	}
-	return nil
+}
+
+// askRestoredTurn asks for the ordered turn state after a stale plugin reconnects.
+// The hello already armed its deadline, even if enrollment failed before the ask.
+func (m *Machine) askRestoredTurn(ctx context.Context) {
+	if pendingNumber(m.claim.Pending) == 0 {
+		return
+	}
+	if _, armed := m.timers[TimerRegistration]; !armed {
+		m.armAt(TimerRegistration, m.laterOfHandoff(m.askedAt.Add(m.reconnectBound())), "")
+	}
+	m.askTakeTurn(ctx)
 }
 
 // unansweredAsksWarn is the count of unanswered asks in a row from which askTurnOver logs each one
@@ -2002,11 +2032,8 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 }
 
 func closed(m *Machine, ctx context.Context, _ Event) error {
-	if pendingNumber(m.claim.Pending) != 0 {
-		m.setView(viewClosed)
-		m.closedAt = m.deps.Clock.Now()
-		m.helloAsked = false
-		m.cancelProtectedAsk()
+	if pendingNumber(m.claim.Pending) != 0 || (m.claim.Pending == nil && m.deps.TaskTakeContract != 0) {
+		m.closeView()
 	}
 	return m.probe(ctx, nothing, TimerProbe, m.deps.Timeouts.Probe)
 }
@@ -3562,7 +3589,11 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	// The start failure's time goes with it (Claim.LastStartFailureAt).
 	m.claim.Budgets.LaunchFailures, m.claim.PendingCause = 0, ""
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
-	m.disarm(TimerRegistration)
+	if m.reconnectEligible() {
+		m.readyView()
+	} else {
+		m.disarm(TimerRegistration)
+	}
 	if m.held != nil {
 		return m.suspendHeld(ctx)
 	}

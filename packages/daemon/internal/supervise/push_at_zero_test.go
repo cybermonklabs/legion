@@ -61,4 +61,38 @@ func TestAPushClaimAtZeroWritesNoValueAndArmsNoTakeTimerOnAnyEvent(t *testing.T)
 			})
 		}
 	}
+	for _, state := range []ClaimState{StateReady, StateIdle, StateWorking} {
+		for _, arrival := range []string{"no event", "hello", "close", "ready"} {
+			t.Run("restored/"+string(state)+"/"+arrival, func(t *testing.T) {
+				h := newBareHarness(t)
+				values := newMemTaskValues()
+				h.deps.TaskValues = values
+				withWaits(&h.deps)
+				c := fixture(state)
+				c.PluginContract = testTakeContract // The zero switch wins even for a new plugin.
+				if err := h.store.PutClaimAndDelivery(h.ctx, c, *c.Pending); err != nil {
+					t.Fatal(err)
+				}
+				h.start(c)
+				if h.armed(TimerRegistration) {
+					t.Fatal("restoring a ready push claim armed a reconnect deadline")
+				}
+				switch arrival {
+				case "hello":
+					h.conn.SetStreaming(state == StateWorking)
+					h.must(StreamHello{Claim: h.token, Generation: h.generation(), BacklogWhole: true})
+				case "close":
+					h.must(StreamClosed{Claim: h.token})
+				case "ready":
+					h.must(RequestReady{Claim: h.token, Generation: h.generation(), Session: h.claim().Session})
+				}
+				if h.armed(TimerRegistration) {
+					t.Fatalf("%s armed a reconnect deadline for a restored push claim", arrival)
+				}
+				if writes := values.written(); len(writes) != 0 {
+					t.Errorf("%s wrote task values at zero: %+v", arrival, writes)
+				}
+			})
+		}
+	}
 }

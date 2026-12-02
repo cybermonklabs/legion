@@ -2557,6 +2557,9 @@ func (m *Machine) build(c Claim) {
 	if m.deps.TaskTakeContract != 0 && c.Locator != nil {
 		// A future take in this process cannot count the turns an earlier daemon saw.
 		m.turns = turnCount{generation: c.Generation}
+		if c.Pending == nil {
+			m.setView(viewNoHello)
+		}
 	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:
@@ -2581,11 +2584,13 @@ func (m *Machine) build(c Claim) {
 		m.askFirst = true
 	}
 	m.restoreTake()
+	if c.Locator != nil && SaidReady(c.State) {
+		m.armReconnectUnlessArmed()
+	}
 	m.publish()
 }
 
 // restoreTake restores only state derived from a numbered pending delivery.
-// The reconnect deadline is armed by the connection handlers.
 func (m *Machine) restoreTake() {
 	p := m.claim.Pending
 	if p == nil || p.Number == 0 {
@@ -2821,10 +2826,11 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if pass, err := m.fence(ctx, ev); !pass {
 		return err
 	}
-	if pendingNumber(m.claim.Pending) != 0 {
-		if actOf(ev) {
-			m.awaitsAct = false
-		}
+	takeRow := pendingNumber(m.claim.Pending) != 0
+	if takeRow && actOf(ev) {
+		m.awaitsAct = false
+	}
+	if takeRow || (m.helloAsked && m.claim.Pending == nil) {
 		switch ev.(type) {
 		case StreamTurnStart, StreamTurnEnd:
 			m.seeView()
@@ -5847,6 +5853,16 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 		if err := m.retirePending(ctx); err != nil {
 			return err
 		}
+	} else if pendingNumber(m.claim.Pending) != 0 {
+		// letGo kept any mark of a turn the connection could not show.
+		// Write the take-back with the retirement so a retry can take it afresh.
+		tookBack, err := m.takeBackUnstarted(ctx, takenBackRetired)
+		if tookBack {
+			return m.putTakeAndClaim(ctx)
+		}
+		if err := errors.Join(err, m.persist(ctx)); err != nil {
+			return err
+		}
 	} else if err := m.persist(ctx); err != nil {
 		return err
 	}
@@ -5957,9 +5973,8 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.restoredHandoff, m.admittedByAnswer, m.helloAsked = false, false, false
 	m.cancelProtectedAsk()
 	m.handoff = nil
-	if pendingNumber(m.claim.Pending) != 0 {
-		m.setView(viewWhole)
-	}
+	m.setView(viewWhole)
+	m.closedAt = time.Time{}
 	m.busyTurn = false
 	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
 	m.compacting, m.lostCompaction = nil, nil

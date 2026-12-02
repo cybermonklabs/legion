@@ -830,6 +830,7 @@ func (m *Machine) queueTake(ctx context.Context, request RequestDeliver, d Deliv
 	revision, put := m.putValue(ctx, d, TaskValueQueued)
 	m.claim, m.unsaved = stored, false
 	m.claim.Pending = &d
+	m.armReconnectForTask()
 	if put {
 		m.claim.TaskWrittenRevision = revision
 		return m.persist(ctx)

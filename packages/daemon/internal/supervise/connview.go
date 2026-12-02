@@ -94,9 +94,8 @@ import (
 // else bounds a shim that never comes back once its agent is ready, so a take it holds would wait
 // for ever.
 //
-// Every change of the view goes through one helper (setView), which logs each one that crosses
-// whole: one line where the view stops being whole (viewCutLine) and one where it becomes whole
-// (viewWholeLine), each naming the claim and the task number, if one is pending.
+// setView logs transitions into and out of a whole view when a numbered task
+// is pending. The log identifies the task whose bounds stop or start.
 //
 // One case is stated, not closed: a connection that closes again before each bound passes
 // postpones the bounds, each time to a whole bound after its next hello. The reconnect deadline
@@ -152,26 +151,20 @@ const viewCutLine = "supervise: the daemon no longer sees every frame of the wor
 // as each one's other conditions allow.
 const viewWholeLine = "supervise: the daemon sees every frame of the worker's turns again; the bounds on the worker run again, whole, from here"
 
-// setView is the claim's view of the worker's turns becoming v (connSeen). Every change of it goes
-// through here, and one that crosses whole is logged: viewCutLine where the view stops being
-// whole, viewWholeLine where it becomes whole. A change between two views that are not whole — a
-// hello over a closed view or a daemon start's, which asks — logs nothing, since the bounds stood
-// still and still do; nor does a view set to what it was.
+// setView keeps the connection view even when there is no task, so a task
+// queued later knows whether it can arm its waits. Only a numbered task logs
+// a change into or out of a whole view.
 func (m *Machine) setView(v connView) {
 	was := m.connSeen
 	m.connSeen = v
-	if (was == viewWhole) == (v == viewWhole) {
+	if (was == viewWhole) == (v == viewWhole) || pendingNumber(m.claim.Pending) == 0 {
 		return
 	}
 	line := viewCutLine
 	if v == viewWhole {
 		line = viewWholeLine
 	}
-	var task []any
-	if p := m.claim.Pending; p != nil {
-		task = []any{"task", p.Number}
-	}
-	m.log.Info(line, task...)
+	m.log.Info(line, "task", m.claim.Pending.Number)
 }
 
 // reconnectBound is the reconnect deadline's bound: the registration deadline's base,
@@ -239,7 +232,7 @@ func (m *Machine) armReconnectUnlessArmed() {
 		return
 	}
 	if _, armed := m.timers[TimerRegistration]; !armed {
-		m.arm(TimerRegistration, m.reconnectBound(), "")
+		m.armNoEarlierThanHandoff(TimerRegistration, m.reconnectBound(), "")
 	}
 }
 
@@ -273,10 +266,6 @@ func (m *Machine) dropReconnectWithTask() {
 //     keeps the deadline standing, or is given one whole from now where none stands, as a claim the
 //     start restored ready is.
 func (m *Machine) readyView() {
-	if !m.reconnectEligible() {
-		m.disarm(TimerRegistration)
-		return
-	}
 	switch m.connSeen {
 	case viewWhole:
 		m.disarm(TimerRegistration)
@@ -334,6 +323,19 @@ func (m *Machine) helloView() (served bool) {
 	m.helloAsked = true
 	m.armNoEarlierThanHandoff(TimerRegistration, m.reconnectBound(), "")
 	return served
+}
+
+// A hello with no task ends a restore deadline and leaves the next task with a
+// connected view. There is no take ask; the push handlers still own their asks.
+func (m *Machine) helloWithoutTask(hello StreamHello) {
+	if m.claim.Pending != nil || m.deps.TaskTakeContract == 0 {
+		return
+	}
+	readBacklog := m.reconnectEligible() || m.claim.TaskWritten != 0
+	m.helloView()
+	if readBacklog {
+		m.readBacklog(hello)
+	}
 }
 
 // askView makes the ask of a reconnect hello over a pending task (reconnected,
@@ -574,7 +576,7 @@ func reconnectDeadline(m *Machine, ctx context.Context, _ Event) error {
 		m.log.Warn("supervise: the agent of a claim the daemon's start restored did not say whether it is in a turn within the reconnect deadline of its hello; the stale-plugin lane relaunches it, uncharged",
 			"askedAt", m.askedAt)
 		m.markRestoredTurnUnseen()
-		return m.refreshPlugin(ctx, m.askTrigger, nil)
+		return m.refreshPluginAt(ctx, m.askTrigger, nil, true)
 	}
 	m.markTurnUnseen()
 	if m.heldReplacement != nil {
@@ -596,6 +598,11 @@ func reconnectDeadline(m *Machine, ctx context.Context, _ Event) error {
 func (m *Machine) reconnectEligible() bool {
 	if p := m.claim.Pending; p != nil {
 		return p.Number != 0
+	}
+	// A task can finish over HTTP after its hello armed a deadline. The
+	// unanswered ask is still bounded, even though its task is gone.
+	if m.helloAsked && (m.connSeen == viewAsked || m.askTurn && !m.askedAt.IsZero()) {
+		return true
 	}
 	return m.connSeen == viewNoHello && takesTasks(m.claim.PluginContract, m.deps.TaskTakeContract)
 }
@@ -650,6 +657,11 @@ func (m *Machine) retireNeverReconnected(ctx context.Context) error {
 			m.retryReconnect()
 			return fmt.Errorf("take the task back: %w", err)
 		}
+		// A closed view's deadline belongs to its task, not to a worker
+		// whose owed finish just cleared that task.
+		if m.connSeen == viewClosed && m.claim.Pending == nil {
+			return nil
+		}
 		incarnation := m.claim.Locator.Incarnation
 		o := runtime.OutcomeNeverReconnected
 		fails := m.relaunchSpends(o)
@@ -661,7 +673,7 @@ func (m *Machine) retireNeverReconnected(ctx context.Context) error {
 		}
 		m.log.Warn("supervise: "+why+"; retired its process", "incarnation", incarnation,
 			"launchFailure", m.claim.Budgets.LaunchFailures+1, "limit", m.deps.Limits.LaunchFailures)
-		m.sessionEnded(never)
+		m.sessionEnded("its shim never reconnected")
 		if fails {
 			m.recordEnd(ctx, endNeverReady(never))
 			_, err := m.chargeRelaunch(ctx, o)
