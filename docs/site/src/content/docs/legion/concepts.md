@@ -232,9 +232,10 @@ some of `planner implementer tester reviewer acceptance:owner`, in the order the
 with `implementer` among them and before each `tester`, `reviewer` and `acceptance:owner` step,
 since each of those reads the pull request the implementer opens,
 where `acceptance:owner` is the architect's own acceptance in `accepting`.
-Any other step may carry a key of at most 32 bytes after its role, as in
-`planner:a implementer:a tester reviewer`, which records that one agent works the steps of that
-key. To a `tester` or `reviewer` step that reads the work of a task, the owner gives a key that
+Any other step may carry a key after its role, as in `planner:a implementer:a tester reviewer`,
+which records that one agent works the steps of that key.
+A key holds lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes.
+To a `tester` or `reviewer` step that reads the work of a task, the owner gives a key that
 no step of the type implementation in that task holds, since an agent passes no work that it
 wrote: that rule is the owner's to keep, and Legion does not check it. This release stores each
 key and the name of its agent, but still runs each step in the

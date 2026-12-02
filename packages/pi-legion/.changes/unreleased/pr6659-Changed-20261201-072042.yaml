@@ -1,7 +1,8 @@
 kind: Changed
 body: |-
-  `register_plan`'s description says which key a step may carry after its role, at most 32 bytes,
-  as in `planner:a implementer:a tester reviewer`: `acceptance` carries `owner` and no other, any
+  `register_plan`'s description says which key a step may carry after its role, of lowercase
+  letters, digits and hyphens, starting with a letter, at most 32 bytes, as in
+  `planner:a implementer:a tester reviewer`: `acceptance` carries `owner` and no other, any
   other role any key but `owner` or none, and a `tester` or `reviewer` step that reads the work of
   a task gets a key that no step of the type implementation in that task holds. It says that this
   release stores each key and the name of its agent but still runs each step in the agent of its

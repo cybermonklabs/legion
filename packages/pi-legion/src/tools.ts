@@ -930,8 +930,9 @@ export function createLegionTool(deps: {
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Its one `plan_task` block names in `steps` the " +
         "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, with `implementer` " +
-        "in it and before each `tester`, `reviewer` or `acceptance:owner` step; a step may carry a key of at most 32 bytes after its role, " +
-        "as in `planner:a implementer:a tester reviewer`: acceptance carries `owner` and no other, any other role any key but `owner` or none, " +
+        "in it and before each `tester`, `reviewer` or `acceptance:owner` step; a step may carry a key after its role, as in " +
+        "`planner:a implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes: " +
+        "acceptance carries `owner` and no other, any other role any key but `owner` or none, " +
         "and a `tester` or `reviewer` step that reads the work of a task gets a key that no step of the type implementation in that task " +
         "holds, since an agent passes no work that it wrote: that rule is yours to keep, and Legion does not check it. This release stores " +
         "each key and the name of its agent, a key keeping the name " +

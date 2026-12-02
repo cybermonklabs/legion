@@ -28,7 +28,8 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
 - To record that one agent works several steps, give each the same key after its role: `steps="planner:a implementer:a tester reviewer"`.
   A tester or reviewer step that reads the work of a task gets a key that no implementation step of its task holds: an agent passes no work it wrote.
   That rule is yours to keep: Legion does not check it.
-  Any key but `owner`, of at most 32 bytes, may stand on any role but `acceptance`, and `owner` on `acceptance` alone.
+  A key holds lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes.
+  Any key but `owner` may stand on any role but `acceptance`, and `owner` on `acceptance` alone.
   A key keeps the name it held in an earlier version, and any other agent takes the name of its first step's role (`skill://legion-architect/references/plan-changes.md` says what that refuses).
 
 - This release stores each step's key and the name of its agent, but still runs each step in the agent of its role: one agent of each role for each issue, the session that role keeps after the issue leaves the workflow too.
