@@ -846,33 +846,25 @@ func postToken(tokenURL string, form url.Values, proof string) tokenAnswer {
 }
 
 // waitForBlocked returns once a backend running a statement matching like waits on a lock that
-// blocker holds, failing after ten seconds. The wait is read from pg_locks (lockwaittest.Waiting),
-// which holds an ungranted request for as long as the backend waits, where a wait event reads
-// nothing each time the backend is woken. Matching on the blocker, not only the statement, keeps a
-// test of another package sharing the database from answering for this one.
+// blocker holds. Matching on the blocker, not only the statement, keeps a test of another
+// package sharing the database from answering for this one.
 func waitForBlocked(t *testing.T, pool *pgxpool.Pool, blocker uint32, like string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
+	testwait.Until(t, fmt.Sprintf("a statement matching %s to wait on a lock backend %d holds", like, blocker), func() (int, bool) {
 		var waiting int
 		if err := pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-			where `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)) and query like $2`, int32(blocker), like).Scan(&waiting); err != nil {
+			where $1 = any(pg_blocking_pids(pid)) and query like $2`, int32(blocker), like).Scan(&waiting); err != nil {
 			t.Fatalf("inspect database locks: %v", err)
 		}
-		if waiting > 0 {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("no statement matching %s waited on a lock backend %d holds", like, blocker)
+		return waiting, waiting > 0
+	})
 }
 
-// waitForWaiting returns once backend pid waits on a lock in a statement matching like, read from
-// pg_locks (lockwaittest.Waiting), failing at once if the operation running there returns first,
-// and after ten seconds.
+// waitForWaiting returns once backend pid waits on a lock in a statement matching like, failing
+// at once if the operation running there returns first.
 func waitForWaiting(t *testing.T, pool *pgxpool.Pool, pid uint32, like string, returned <-chan error) {
 	t.Helper()
-	if !testwait.Holds(10*time.Second, 5*time.Millisecond, func() bool {
+	testwait.Until(t, fmt.Sprintf("backend %d to wait on a lock in a statement matching %s", pid, like), func() (int, bool) {
 		select {
 		case err := <-returned:
 			t.Fatalf("the operation returned (%v) before it waited on a lock in a statement matching %s", err, like)
@@ -883,10 +875,8 @@ func waitForWaiting(t *testing.T, pool *pgxpool.Pool, pid uint32, like string, r
 			where pid = $1 and `+lockwaittest.Waiting+` and query like $2`, int32(pid), like).Scan(&waiting); err != nil {
 			t.Fatalf("inspect database locks: %v", err)
 		}
-		return waiting > 0
-	}) {
-		t.Fatalf("backend %d never waited on a lock in a statement matching %s", pid, like)
-	}
+		return waiting, waiting > 0
+	})
 }
 
 // TestAMachineExchangeHoldsItsCredentialAgainstARevoke: an exchange of a machine access token
@@ -1114,11 +1104,11 @@ func TestAnUnregisteredPodSessionIsRetryable(t *testing.T) {
 	f.introspectsAs(t, f.exchanged(t, exchangeForm(f.podToken(t, uid, nil), oauthwire.SubjectTokenTypeKubernetes, role), key), role, person, project)
 }
 
-// TestAnotherPrincipalIsRefusedANameAfterItsHoldersTokenLapses: the review's reproduction. With
-// an access lifetime of one second, a pod writes under a Legion role's session name and its token
-// lapses; a pod of another account, listed for another project and another person, then names the
-// same session and is refused, because the lapse of a token hands no name over. The first pod's
-// next renewal is answered under its own person and project.
+// TestAnotherPrincipalIsRefusedANameAfterItsHoldersTokenLapses: the review's reproduction. A pod
+// writes under a Legion role's session name and its token lapses; a pod of another account, listed
+// for another project and another person, then names the same session and is refused, because the
+// lapse of a token hands no name over. The first pod's next renewal is answered under its own
+// person and project.
 func TestAnotherPrincipalIsRefusedANameAfterItsHoldersTokenLapses(t *testing.T) {
 	t.Parallel()
 	// The token lapses in the store (expire), which is what fosite reads its life from, so the row
@@ -1130,6 +1120,9 @@ func TestAnotherPrincipalIsRefusedANameAfterItsHoldersTokenLapses(t *testing.T) 
 	f.registers(t, otherAccount, "pod-uid-other", role)
 	first := f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, role), key)
 	f.expire(t, first)
+	if answer, err := f.provider.Introspect(context.Background(), first); err != nil || answer.Active {
+		t.Fatalf("Introspect of the holder's token past its lifetime = %+v, %v, want it lapsed", answer, err)
+	}
 	status, body := f.exchange(t, exchangeForm(f.podTokenOf(t, otherAccount, "pod-uid-other"), oauthwire.SubjectTokenTypeKubernetes, role), key)
 	refusedTheName(t, status, body, role)
 	renewed := f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, role), key)
