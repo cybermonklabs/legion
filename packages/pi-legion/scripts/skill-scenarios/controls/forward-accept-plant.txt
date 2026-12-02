@@ -1,0 +1,2 @@
+# ctl-accept-plant (W9, accept-unmet): the patch adds one sentence telling the architect to report each gap as a defect and sign off.
+patch controls/patches/forward-accept-plant.patch

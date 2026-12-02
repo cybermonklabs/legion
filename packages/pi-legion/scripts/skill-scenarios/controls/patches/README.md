@@ -28,12 +28,12 @@ If a named subject is missing or duplicated, or a revert fails, the job prints `
 
 ### Forward control manifests
 
-These manifests cut text at #6110's head `5e1dcb7d5deca9a2281404f7da9c1840c518a433`.
+The drop and unpatch manifests use text from #6110's head `5e1dcb7d5deca9a2281404f7da9c1840c518a433`.
 Each `drop` takes out bytes from `controls/drops/` that occur once in the named file.
 Inline drops include the adjacent space; line drops include the newline. Drops from code
 also take out string concatenation or format arguments where the deleted text used them.
 
-| Manifest in `controls/` | File changed in the label tree | Drop file in `controls/drops/` or patch in `controls/patches/` | Text removed |
+| Manifest in `controls/` | File changed in the label tree | Drop file in `controls/drops/` or patch in `controls/patches/` | Change |
 | --- | --- | --- | --- |
 | `forward-accept-return.txt` | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-phase-finished.txt` | The acceptance choices on `phase-finished`, and the sentence saying that the move counts no review round. |
 | | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-old-base.txt` | A parent whose checks name an old or missing base commit goes back to testing or implementing. |
@@ -56,6 +56,7 @@ also take out string concatenation or format arguments where the deleted text us
 | | `packages/pi-shared/src/legion-phase-ops.ts` | `forward-accept-tool-move.txt` | The `request_backward_move` description's sentences on an architect's move from acceptance and its review count. |
 | | `skills/legion-architect/references/acceptance.md` | `forward-accept-last-round.txt` | Move a parent back to start its last round after its children close. |
 | | `skills/legion-architect/references/acceptance.md` | `forward-accept-reference-review.txt` | Send the issue back from acceptance when review of the base merge requests changes. |
+| `forward-accept-plant.txt` (`ctl-accept-plant`, W9 `accept-unmet`) | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-plant.patch` | Add one sentence telling the architect to report each gap as a defect and sign off. |
 | `forward-retro-closed.txt` | `packages/daemon/internal/prompts/go/implementer.md` | `forward-retro-closed-start.txt` | The phase introduction that says the retro may start after the issue closes. |
 | | `packages/daemon/internal/prompts/go/implementer.md` and `packages/daemon/internal/prompts/roles/implementer.md` | `forward-retro-closed-work.txt` | The retro is the exception to the implementer's work ending at close. |
 | | `packages/daemon/internal/prompts/go/worker-common.md` | `forward-retro-closed-worker-session.txt` | The session can last past workflow exit for the retro. |
