@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    The daemon's wire shapes carry a claim's hold: `hold` (`operator` or `controller`) on
+    each claim view of the state route and of its observed view, and a `hold` field change, which
+    names its role, on the state lane (`LEGION_CLAIM_HOLDS`, contract entry `20261202030104`
+    claim-hold).
+time: 2026-12-02T07:50:03Z
+custom:
+    Issue: INFRA-6630

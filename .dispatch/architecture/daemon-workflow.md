@@ -175,3 +175,7 @@ Each other holder that it addresses is sent the opened role message.
 Where its told row shows it, that message adds that nothing its issue holds changed, or, for the root architect, that nothing the tree holds changed.
 A child's own architect is sent no role message of the root's gate: it gets the opening only through the news that it is owed for a member in accepting that it holds.
 The closed message goes, as before, to the root architect and to each member whose phase names a role other than the architect.
+A tree root's architect that its own exit suspended (`supervise.SuspendedByExit`) is woken by a listener's report as a released claim is (`listenerWake`, `internal/workflow/wake.go`).
+`listenerWakeExited` takes a role message, an agent message or a followed-topic report that names such a claim: while the issue is in the workflow and its tree does not linger, it queues one start of the architect whose task says that its own exit stopped its session (`WakeTask` with `StoppedByExit`), with the pause of the wake where a pause stands, unless a start of the role is already queued.
+A role message for such an architect of a tree that left the workflow goes to `retroWake`, which takes an exit-suspended root architect as it takes one that the close suspended.
+The stranded report leaves such an architect out (`Stranded`, `stranded.go`), since its next notice, role message or task starts it.

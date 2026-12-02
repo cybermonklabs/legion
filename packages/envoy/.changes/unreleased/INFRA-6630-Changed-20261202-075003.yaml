@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+    Dispatch keeps a comment mention or a message for a Legion role that no live session holds on
+    the role's topic, through the listener's role publish that keeps it for an hour and wakes the
+    role, where the role's project does not answer, where its newest registry entry's project does
+    not answer, where the registry read fails, and for a project controller's role. A role whose
+    project answers still goes to its newest session. Before the keep, Dispatch reads the hold of
+    the role's claim from the daemon's state: a role an operator or a controller holds fails at
+    once with a reason that names who holds it, and nothing is published. When a listener forwards
+    a kept copy of Dispatch's delivery to the role's session, or finds that session took it
+    already, it stores a notice on `notifications.envoy.kept.forwarded.<role>`, and Dispatch's
+    outbox settles each attempt the copy carried as sent to that session (store migration
+    `20261202061008_kept_delivery_forwards`). Before this, such a delivery failed at the role
+    lookup with no holder, and a kept attempt that asked for no reply stayed queued after the
+    session had it.
+time: 2026-12-02T07:50:03Z
+custom:
+    Issue: INFRA-6630

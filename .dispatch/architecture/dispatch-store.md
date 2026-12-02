@@ -94,3 +94,4 @@ A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EX
 `events_repo_project` (`20261120140005`) serves no read in this release.
 The index stays because this release adds no migration.
 `internal/dispatch/store/README.md` lists the indexes and the reads they serve.
+Migration `20261202061008_kept_delivery_forwards` adds `kept_delivery_forwards`, one row for each copy of a kept delivery that a listener forwarded, keyed as `kept_delivery_expiries` is (`store.KeptDeliveryCopy`: envelope id, role, post kind and post id) and naming the session it reached, and `outbox_kept_forward_cursor`, the outbox's cursor of the forward notices. It adds two tables and changes no row (`.census.sql`). `RecordKeptDeliveryForward` keeps the session of the first record of a copy, `ReadKeptDeliveryForward` reads it, and `PruneKeptDeliveryForwards` deletes the rows past `KeptDeliveryExpiryRetention`, fenced on the publisher hold.
