@@ -16,7 +16,7 @@ import { control, controlRow, openFilterPanel } from "./filters";
 import { harnessPorts } from "./harness-ports";
 import { type KeyedWrite, keyedWrite, watchWrites } from "./keyed-writes";
 import { sessionIds } from "./session-ids";
-import { expandedState } from "./settled";
+import { clickExpandedControl, expandedState, setExpanded } from "./settled";
 
 export interface FakeSession {
   session_id: string;
@@ -578,7 +578,11 @@ export function agentGroupToggle(page: Page, group: AgentGroup): Locator {
 export async function toggleAgentGroup(page: Page, group: AgentGroup): Promise<void> {
   const toggle = agentGroupToggle(page, group);
   const fold = await expandedState(`the ${group} group's heading`, toggle);
-  await toggle.click();
+  await clickExpandedControl(
+    `the ${group} group's heading`,
+    toggle,
+    fold === "open" ? "shut" : "open"
+  );
   await expect(toggle).toHaveAttribute("aria-expanded", fold === "open" ? "false" : "true");
 }
 
@@ -604,7 +608,7 @@ export async function openAgentFilter(
 ): Promise<void> {
   await openAgentFilters(page);
   const trigger = agentFilter(page, filter);
-  if ((await expandedState(`the ${filter} filter`, trigger)) === "shut") await trigger.click();
+  await setExpanded(`the ${filter} filter`, trigger, "open");
 }
 
 /** Ticks or unticks one option of a filter and closes its popover, and the panel the three

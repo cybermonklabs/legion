@@ -15,7 +15,7 @@ import { control, controlRow, openFilterPanel, rowControls } from "./filters";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import { isPhone } from "./reading-pane";
-import { expandedState, settledState } from "./settled";
+import { clickExpandedControl, setExpanded, settledState } from "./settled";
 
 /** The eight pages R2 names, spelled as a failure spells them. */
 export type SurfaceName =
@@ -298,7 +298,7 @@ export async function gapBoxes(root: Locator, top: number, bottom: number): Prom
  *  drawer's. */
 export async function openDisplay(page: Page, within: Locator | Page): Promise<Locator> {
   const trigger = control(rowControls(within), CONTROL.displayMenu);
-  if ((await expandedState("the surface's View menu", trigger)) === "shut") await trigger.click();
+  await setExpanded("the surface's View menu", trigger, "open");
   const menu = page.getByRole("dialog", { name: "View" });
   await expect(menu).toHaveCount(1);
   return menu;
@@ -313,7 +313,7 @@ export async function openDisplay(page: Page, within: Locator | Page): Promise<L
  */
 export async function closeControlPanel(within: Locator | Page): Promise<void> {
   const trigger = control(rowControls(within), CONTROL.panelTrigger).first();
-  if ((await expandedState("the row's filter trigger", trigger)) === "open") await trigger.click();
+  await setExpanded("the row's filter trigger", trigger, "shut");
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
 }
 
@@ -328,10 +328,10 @@ export async function pickInboxField(
 ): Promise<void> {
   await openFilterPanel(page, within);
   const trigger = page.getByRole("button", { name: `Filter by ${field}` });
-  if ((await expandedState(`the ${field} filter`, trigger)) === "shut") await trigger.click();
+  await setExpanded(`the ${field} filter`, trigger, "open");
   await page.getByRole("option", { name: option }).first().click();
   // The popover stays open on a pick, as a multi-select does; its own trigger shuts it.
-  await trigger.click();
+  await clickExpandedControl(`the ${field} filter`, trigger, "shut");
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
   await closeControlPanel(within);
 }
@@ -522,11 +522,11 @@ async function openAgentsPage(page: Page): Promise<Surface> {
     narrow: async () => {
       await openFilterPanel(page, root);
       const trigger = page.getByRole("button", { name: "Filter by machine" });
-      if ((await expandedState("the machine filter", trigger)) === "shut") await trigger.click();
+      await setExpanded("the machine filter", trigger, "open");
       // The popover's own options: the page's window control is a `select`, whose options
       // carry the same role and are never visible.
       await page.getByRole("listbox").getByRole("option").first().click();
-      await trigger.click();
+      await clickExpandedControl("the machine filter", trigger, "shut");
       await closeControlPanel(root);
     },
     panel: async () => {
@@ -555,9 +555,9 @@ async function openDeliveryPage(page: Page, scene: SurfaceScene): Promise<Surfac
       const trigger = page.getByRole("dialog", { name: "Filter" }).getByRole("button", {
         name: "Repository",
       });
-      if ((await expandedState("the Repository filter", trigger)) === "shut") await trigger.click();
+      await setExpanded("the Repository filter", trigger, "open");
       await page.getByRole("listbox").getByRole("option").first().click();
-      await trigger.click();
+      await clickExpandedControl("the Repository filter", trigger, "shut");
       await closeControlPanel(root);
     },
     panel: async () => {

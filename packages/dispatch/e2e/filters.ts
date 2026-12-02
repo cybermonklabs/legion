@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { CONTROL, type ControlName } from "../web/src/components/control-names";
-import { expandedState } from "./settled";
+import { clickWithRendererDiagnosis, setExpanded } from "./settled";
 
 /**
  * One of the shared controls, found by the `data-control` value it writes
@@ -36,7 +36,7 @@ export function rowControls(within: Locator | Page): Locator {
  */
 export async function openFilterPanel(page: Page, within: Locator | Page = page): Promise<Locator> {
   const trigger = control(rowControls(within), CONTROL.panelTrigger);
-  if ((await expandedState("the row's filter trigger", trigger)) === "shut") await trigger.click();
+  await setExpanded("the row's filter trigger", trigger, "open");
   // `Filter` on the Inbox, the Agents page, the Delivery page and the search bar; `Filters` on
   // the project List and Board, where the trigger also counts what is on.
   const panel = page.getByRole("dialog", { name: /^Filters?$/ });
@@ -52,7 +52,7 @@ export async function openFilterPanel(page: Page, within: Locator | Page = page)
 export async function openDisplayMenu(page: Page, label = "View"): Promise<Locator> {
   const menu = page.getByRole("dialog", { name: label });
   const trigger = page.getByRole("button", { exact: true, name: label });
-  if ((await expandedState(`the ${label} menu`, trigger)) === "shut") await trigger.click();
+  await setExpanded(`the ${label} menu`, trigger, "open");
   await expect(menu).toHaveCount(1);
   return menu;
 }
@@ -94,7 +94,7 @@ export async function pickFilterOption(
   option: string
 ): Promise<void> {
   const trigger = filterPicker(page, picker);
-  if ((await expandedState(`the ${picker} picker`, trigger)) === "shut") await trigger.click();
+  await setExpanded(`the ${picker} picker`, trigger, "open");
   await page
     .getByRole("option", {
       // "Done, not loaded" while closed issues are still out: its count would be a lie.
@@ -130,6 +130,6 @@ export function listOf(trigger: Locator): Locator {
 /** Picks the option named `option` from the list `trigger` opens, as a reader does: a press of
  *  the trigger, then of the option in the list's own panel (`listOf`). */
 export async function pickFromList(trigger: Locator, option: string | RegExp): Promise<void> {
-  await trigger.click();
+  await clickWithRendererDiagnosis("the list trigger", trigger);
   await listOf(trigger).getByRole("option", { exact: true, name: option }).click();
 }

@@ -7,7 +7,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { LiveViewState } from "../web/src/features/agent-view/live-views";
-import { settledState } from "./settled";
+import { clickWithRendererDiagnosis, settledState } from "./settled";
 
 /** What the Agents heading's chevron folds (`PINNED_AGENTS_ID`, `features/sidebar/Sidebar.tsx`):
  *  the list of pinned agents, or the one line that stands in for it while the person has pinned
@@ -99,7 +99,7 @@ export async function expectRailViewState(
  *  the sheet behind it, so a row that uses the rail twice at a phone width opens it again. */
 export async function openRail(page: Page): Promise<void> {
   if ((await railLayout(page)) !== "closed sheet") return;
-  await railMenu(page).click();
+  await clickWithRendererDiagnosis("the rail's Menu control", railMenu(page));
   await expect(railSheet(page)).toBeVisible();
 }
 
