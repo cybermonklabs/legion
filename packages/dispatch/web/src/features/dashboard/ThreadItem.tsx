@@ -107,7 +107,7 @@ function EntryView({ entry, source }: { entry: Entry; source: TextSource | undef
         {" · "}
         <Timestamp at={entry.created_at} />
       </p>
-      <div className={`text-sm ${pageInkText}`} data-node-words="">
+      <div className={`text-sm ${pageInkText}`}>
         <RowText markdown={entry.body} source={source} tabStops tree={entry.tree} />
       </div>
     </li>
