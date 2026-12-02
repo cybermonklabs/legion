@@ -333,8 +333,9 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 // the notice the move replaces carried — a worker's own move back, with the phase it asked for, the
 // role and its words (noticeFor) — and otherwise the completion or the review that raised the
 // start, with the review's own words where it asked for changes. A completion is named by ended,
-// the role whose step it ended, so the fail of a step of a role the deployment defines, which runs
-// as step, names that role, where the role of the phase alone would name none.
+// the role whose step it ended, read by the one rule of the role at a task's place
+// (record.Issue.RoleAt). No parent standing at step reaches this hold in this release: the guard
+// holds no start from step (record.OpenChildHolds).
 func heldCause(trigger TriggerKind, from phase.Phase, ended claim.Role, replaced record.Notice, reason string) string {
 	switch {
 	case replaced.Reason != "":
