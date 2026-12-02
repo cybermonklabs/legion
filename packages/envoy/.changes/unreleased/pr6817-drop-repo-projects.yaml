@@ -20,4 +20,4 @@ body: |-
   The listener's `ENVOY_GITHUB_REPOSITORY_RENAMES` does not change. For each pair, the listener publishes each GitHub event of the current repository a second time, under the former name. This copy goes to the sessions that subscribed under the former name. Dispatch does not read these pairs. Its GitHub intake ignores the copy, because the copy's subject names a repository other than the one its payload names. Dispatch stores each event under the repository that its payload names, which is the name GitHub uses now. A stored row or a write that names the former name keeps it, so Dispatch reads the former name and the current name as two repositories.
 time: 2026-12-02T10:16:32.000000000Z
 custom:
-  Issue: pr0000
+  Issue: pr6817

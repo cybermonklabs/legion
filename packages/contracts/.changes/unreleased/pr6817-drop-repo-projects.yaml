@@ -3,4 +3,4 @@ body: |-
   The description of `PATCH /api/v2/projects/{key}` in `schemas/dispatch-openapi-v2.json` no longer says that Dispatch stores the `default_repository` of a renamed repository under its new name. Dispatch no longer maps an old repository name to its new one. The description now says that `"owner/name"` sets `default_repository`, read lowercase with one trailing `.git` trimmed, and that null clears it.
 time: 2026-12-02T10:16:33.000000000Z
 custom:
-  Issue: pr0000
+  Issue: pr6817
