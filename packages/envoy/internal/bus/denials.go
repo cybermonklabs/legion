@@ -45,17 +45,17 @@ func unloggedPublishRefusals(record func(*nats.Conn, error)) nats.Option {
 	}
 }
 
-// refusedPublishSubject is the subject of the publish violation, the server's refusal of a
-// publish, says it refused (publishRefusal), unquoted; false when its text names no such subject.
-// The record of refusals (recordPublishDenial) and the keeper's record of a refused bucket
-// request (keepBuckets) both read a refusal's subject through it.
-func refusedPublishSubject(violation error) (string, bool) {
-	match := publishRefusal.FindStringSubmatch(violation.Error())
+// RefusedPublishSubject is the subject err names the server's refusal of a publish to, unquoted
+// (publishRefusal), and whether err is such a refusal: the violation a connection reports, or an
+// error that carries its text, as ErrPublishDenied does (deniedPublishError). A refusal whose
+// subject does not unquote is none.
+func RefusedPublishSubject(err error) (string, bool) {
+	match := publishRefusal.FindStringSubmatch(err.Error())
 	if match == nil {
 		return "", false
 	}
-	subject, err := strconv.Unquote(match[1])
-	if err != nil {
+	subject, unquoteErr := strconv.Unquote(match[1])
+	if unquoteErr != nil {
 		return "", false
 	}
 	return subject, true
@@ -103,7 +103,7 @@ type publishViolation struct {
 // oldest of the subject's own, so a connection refused publishes to ever new subjects, or ever
 // more of one subject, cannot grow the record without bound.
 func (c *Client) recordPublishDenial(nc *nats.Conn, violation error) bool {
-	subject, ok := refusedPublishSubject(violation)
+	subject, ok := RefusedPublishSubject(violation)
 	if !ok {
 		return false
 	}

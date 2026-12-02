@@ -23,7 +23,6 @@ type anchoredMark struct {
 	pending *PendingAnchor
 }
 
-// markRef is the mark identity the row anchors to.
 func (m anchoredMark) markRef() pmdoc.MarkRef {
 	return pmdoc.MarkRef{Type: m.markType, ID: m.anchor.MarkID}
 }
@@ -95,7 +94,6 @@ func (s *Service) openAnchoredMarks(ctx context.Context, source Queryer, artifac
 	return marks, nil
 }
 
-// pendingAnchor is the registration of row id among pending, nil when it has none.
 func pendingAnchor(pending []*PendingAnchor, id string) *PendingAnchor {
 	for _, row := range pending {
 		if row.ID == id {
@@ -105,7 +103,6 @@ func pendingAnchor(pending []*PendingAnchor, id string) *PendingAnchor {
 	return nil
 }
 
-// anchorTable is the table whose rows carry a mark of markType.
 func anchorTable(markType string) string {
 	if markType == string(MarkComment) || markType == string(MarkSuggestion) {
 		return "comments"
@@ -120,9 +117,6 @@ func commentMarkType(table string) string {
 	return `'dispatchAsk'`
 }
 
-// changedAnchor is an open anchor whose quote or orphaned flag its current tree mark changes.
-// comment is whether its row is a comment's (a comment or a suggestion) rather than an ask's, and
-// event builds the row's refresh event once the write phase reaches it.
 type changedAnchor struct {
 	mark      anchoredMark
 	refreshed model.Anchor
@@ -130,8 +124,6 @@ type changedAnchor struct {
 	event     func() (model.Event, error)
 }
 
-// refreshedAnchors is the changed anchors of one table as the columns its update writes, one
-// entry per anchor, in the order found.
 type refreshedAnchors struct {
 	table    string
 	ids      []string
@@ -381,10 +373,6 @@ func loadAnchorRefreshedAsks(ctx context.Context, tx pgx.Tx, ids []string) (map[
 	return asks, nil
 }
 
-// loadAnchorRefreshedCommentPayloads reads each comment of ids as its refresh event carries it,
-// with the name and place of the artifact its anchor is on, by id: one read each of the rows with
-// their anchors' artifacts, their mentions and their deliveries. Every id must name an anchored
-// comment.
 func loadAnchorRefreshedCommentPayloads(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.CommentEventPayload, error) {
 	payloads := make(map[string]model.CommentEventPayload, len(ids))
 	if len(ids) == 0 {
@@ -415,7 +403,6 @@ func loadAnchorRefreshedCommentPayloads(ctx context.Context, tx pgx.Tx, ids []st
 	return payloads, nil
 }
 
-// anchorArtifactPlace is the name and place of the artifact a comment's anchor is on.
 type anchorArtifactPlace struct{ name, projectKey, slug string }
 
 // loadAnchorRefreshedComments reads each comment of ids with its mentions and deliveries, by id,
@@ -507,8 +494,6 @@ func loadAnchorRefreshedComments(ctx context.Context, tx pgx.Tx, ids []string) (
 	return comments, places, nil
 }
 
-// loadAnchorRefreshedCommentMentions appends each mention of the comments of ids to its comment
-// in comments, in target order.
 func loadAnchorRefreshedCommentMentions(ctx context.Context, tx pgx.Tx, ids []string, comments map[string]model.Comment) error {
 	rows, err := tx.Query(ctx, `
 		select comment_id::text, target, delivery, resolved_session_id
@@ -536,8 +521,6 @@ func loadAnchorRefreshedCommentMentions(ctx context.Context, tx pgx.Tx, ids []st
 	return nil
 }
 
-// loadAnchorRefreshedCommentDeliveries appends each delivery of the comments of ids to its
-// comment in comments, in target and attempt order.
 func loadAnchorRefreshedCommentDeliveries(ctx context.Context, tx pgx.Tx, ids []string, comments map[string]model.Comment) error {
 	rows, err := tx.Query(ctx, `
 		select comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, resolve_error, reply_id::text, created_at
