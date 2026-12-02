@@ -313,11 +313,14 @@ func TestASharedSubjectCarriesAHiddenSessionsDeliveryAsAMissingOne(t *testing.T)
 			`update people set member_kind = 'full'`)
 		created, receipt := w.mentionEvents(t, subjectHidden, subjectHidden, "sent", "")
 		message, accepted := w.messageEvents(t, subjectHidden, "sent", subjectTitle, true)
+		// A session that acted nowhere is one only a private project's readers may be hidden.
+		_, nowhere := w.mentionEvents(t, subjectNew, subjectNew, "sent", "")
 		publisher := w.scan(t)
 		requireCarriedTrue(t, "comment.created", publisher, created, onTheTopic)
 		requireCarriedTrue(t, "comment.delivery", publisher, receipt, onTheTopic)
 		requireCarriedTrue(t, "message.delivery", publisher, message, onTheTopic)
 		requireCarriedTrue(t, "message.accepted", publisher, *accepted, onTheTopic)
+		requireCarriedTrue(t, "the receipt of "+subjectNew, publisher, nowhere, onTheTopic)
 		// With no private project but a limited member TT's list does not name, the topic's one
 		// reader is an open viewer, who sees every session while no project is private: a session
 		// that acted nowhere is carried as stored too.
