@@ -819,8 +819,8 @@ func releaseHold(cause store.ReleaseCause) (workflow.IdleHold, string) {
 //     that volume: its pod and its Secrets go (runtime.IssueReleaser).
 //
 // The role the check reads through, which the mark names, is the role told when the check
-// declines (declineRelease): the worker of the issue's open phase where it is live
-// (workflow.OpenPhaseRole), since that is the role whose work the phase is, and otherwise the
+// declines (declineRelease): the worker of one of the issue's steps that take work where it is
+// live (openRoleIn), since that is a role whose work the issue stands at, and otherwise the
 // first live role. Every role of the issue shares the one workspace, so any of them reads the
 // same answer.
 //
@@ -829,7 +829,7 @@ func releaseHold(cause store.ReleaseCause) (workflow.IdleHold, string) {
 // release rather than acting (the outbox's outlived and podStands, then cancelRelease).
 func idleReleaseRows(ctx context.Context, tx pgx.Tx, records record.Store, view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
 	told := decision.Roles[0]
-	if open := workflow.OpenPhaseRole(view.Phase); slices.Contains(decision.Roles, open) {
+	if open := openRoleIn(view, decision.Roles); open != "" {
 		told = open
 	}
 	mark := store.IdleReleaseMark{Generation: view.Generation, Role: told}
@@ -851,6 +851,17 @@ func idleReleaseRows(ctx context.Context, tx pgx.Tx, records record.Store, view 
 	}
 	mark.Rows = rows.rows
 	return mark, nil
+}
+
+// openRoleIn is the role of the first of the steps that take work of view's issue whose role is
+// among roles, in task id order, and "" where none is (workflow.IdleOpenSteps).
+func openRoleIn(view pods.IdleView, roles []claim.Role) claim.Role {
+	for _, step := range workflow.IdleOpenSteps(view) {
+		if slices.Contains(roles, step.Role) {
+			return step.Role
+		}
+	}
+	return ""
 }
 
 // markRows is the outbox rows of one release's or close's mark as the store writes them
@@ -897,7 +908,7 @@ func leftPodCloseRows(ctx context.Context, tx pgx.Tx, records record.Store, view
 	} else {
 		check = record.IssueWorkspaceCheck{Tree: view.Tree, Generation: view.Generation,
 			TreeGeneration: view.TreeGeneration, Role: decision.Roles[0], CloseRoles: decision.Roles}
-		if open := workflow.OpenPhaseRole(view.Phase); slices.Contains(decision.Roles, open) {
+		if open := openRoleIn(view, decision.Roles); open != "" {
 			check.Role = open
 		}
 	}

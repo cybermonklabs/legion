@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // largeTree is the issue count of the large tree the owed route is asked about here: twice the 514
@@ -88,12 +87,11 @@ func (c *chainReads) reset() {
 	c.records.Store(0)
 }
 
-// serveOwedOver has h's server read the records through records over pool, with the workflow's
-// table of which role works each phase (workflow.RoleFor), as the daemon wires the owed route.
+// serveOwedOver has h's server read the records through records over pool.
 func serveOwedOver(h *harness, pool *store.Pool, records record.Store) {
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Pool: pool, Record: records, RoleFor: workflow.RoleFor,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Pool: pool, Record: records,
 	}).Handler
 }
 

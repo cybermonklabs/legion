@@ -693,27 +693,34 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 	return told, nil
 }
 
-// PodKeep is what an update round's keep of an issue's pod reads (R7 of #5285, internal/daemon's
-// keepPodForRound): the issue's phase, whose open phase's worker is the role the keep tells where
-// it runs in the pod ("" where the store holds no such issue).
-type PodKeep struct {
-	Phase phase.Phase
-}
+// podKeepSQL is PodKeepOf's read of where the issue stands.
+var podKeepSQL = `select i.phase, coalesce(i.held_from, ''), ` + pods.RunningColumn("i.key", "i.generation") + `
+		from issues i where i.key = $1 and lower(i.project) = $2`
 
-// PodKeepOf reads issue's PodKeep.
-func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (PodKeep, error) {
-	var issuePhase string
+// PodKeepOf reads what an update round's keep of issue's pod reads (internal/daemon's
+// keepPodForRound): where the issue stands (pods.StepStanding), whose steps that take work
+// (workflow.OpenStepsOf, of record.IssueStanding) name the role the keep tells where it runs in
+// the pod, and no phase where the store holds no such issue.
+func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (pods.StepStanding, error) {
+	var keep pods.StepStanding
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `select phase from issues where key = $1 and lower(project) = $2`, issue, project).Scan(&issuePhase)
+		var issuePhase, heldFrom string
+		var running []byte
+		err := tx.QueryRow(ctx, podKeepSQL, issue, project).Scan(&issuePhase, &heldFrom, &running)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
+		if err != nil {
+			return err
+		}
+		keep.Phase, keep.HeldFrom = phase.Phase(issuePhase), phase.Phase(heldFrom)
+		keep.Running, keep.Planned, err = pods.DecodeRunning(running)
 		return err
 	})
 	if err != nil {
-		return PodKeep{}, fmt.Errorf("read the kept pod of %s: %w", issue, err)
+		return pods.StepStanding{}, fmt.Errorf("read the kept pod of %s: %w", issue, err)
 	}
-	return PodKeep{Phase: phase.Phase(issuePhase)}, nil
+	return keep, nil
 }
 
 // readIdleDecline is the release the daemon last declined for issue (idle_release_declines), read
@@ -977,10 +984,9 @@ func (s *Store) idleRecordsOf() IdleRecords {
 	return nil
 }
 
-// idleIssueSQL is readIdleView's read of the issue.
-var idleIssueSQL = `select i.tree, i.phase, i.status, i.generation,
+var idleIssueSQL = `select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation,
 		coalesce((select root.generation from issues root where root.key = i.tree), i.generation),
-		i.phase = 'awaiting_person', i.awaiting_answered_at is not null, ` + retroOpenOnIssue + `, ` + pods.StepRoleSQL("i.key", "i.generation") + `
+		i.phase = 'awaiting_person', i.awaiting_answered_at is not null, ` + retroOpenOnIssue + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i where i.key = $1 and lower(i.project) = $2`
 
 // readIdleView is issue's pod as the idle rules read it (pods.IdleView), through tx; project is
@@ -996,21 +1002,18 @@ var idleIssueSQL = `select i.tree, i.phase, i.status, i.generation,
 // under this project's token, so its pod can find the record that project's daemon keeps of the
 // issue. A release decided on that record would queue rows keyed by the other project's issue,
 // which this project's outbox never runs (record's DueRows), under a mark that would never
-// clear. Every standing the rules read is the issue's own (R20 of dispatch://INFRA-3320): the
-// stored tree and its root's generation are read only for the rows the release before requires
-// (pods.IdleView.TreeGeneration), the issue's own generation where that root is not recorded.
-// Whether a retro after a close holds the pod (pods.IdleView.RetroHolds, retroHoldsPod) is read
-// with the issue's row (retroOpenOnIssue, idleIssueSQL) and, where no retro of the issue's own is
-// open, over the retros whose chain can name the issue (takesRetroWake), so an issue with no
-// record reads no retro's; and the role of the step the issue's task stands at is read in the same
-// statement (pods.IdleView.StepRole, over the issue's own key and generation).
+// clear. Only rollback readers need the stored tree and its generation. A retro that holds the
+// pod is read with the issue, or through Dispatch's links (takesRetroWake). The query reads the
+// held-from phase with the running steps so record.IssueStanding can interpret them as a full
+// issue read would.
 func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords, gateRoots GateRoots) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue}
 	var issueGeneration, treeGeneration int64
-	var issuePhase, stepRole string
+	var issuePhase, heldFrom string
+	var running []byte
 	err := tx.QueryRow(ctx, idleIssueSQL, issue, project).Scan(
-		&view.Tree, &issuePhase, &view.Status, &issueGeneration, &treeGeneration,
-		&view.AwaitingPerson, &view.Answered, &view.RetroHolds, &stepRole)
+		&view.Tree, &issuePhase, &heldFrom, &view.Status, &issueGeneration, &treeGeneration,
+		&view.AwaitingPerson, &view.Answered, &view.RetroHolds, &running)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return view, nil
@@ -1023,8 +1026,10 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		}
 	}
 	view.Found = true
-	view.Phase = phase.Phase(issuePhase)
-	view.StepRole = claim.Role(stepRole)
+	view.Phase, view.HeldFrom = phase.Phase(issuePhase), phase.Phase(heldFrom)
+	if view.Running, view.Planned, err = pods.DecodeRunning(running); err != nil {
+		return pods.IdleView{}, fmt.Errorf("read %s for its idle view: %w", issue, err)
+	}
 	view.Generation, view.TreeGeneration = uint64(issueGeneration), uint64(treeGeneration)
 
 	claims, err := tx.Query(ctx, `select c.role, c.state, c.plugin_contract,

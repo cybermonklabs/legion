@@ -44,7 +44,7 @@ func newWorkflowHarness(t *testing.T, cfg workflow.Config, configure ...func(*Op
 		Steps:      cfg.Steps,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, facts}, Dispatch: h.handoffs, RoleFor: workflow.RoleFor,
+		Handlers: []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, facts}, Dispatch: h.handoffs,
 		Tokens: handoffTokens{}, GitHubAPI: github.url,
 	}
 	for _, set := range configure {

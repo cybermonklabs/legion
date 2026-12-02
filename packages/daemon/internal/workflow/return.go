@@ -170,8 +170,16 @@ func (e *Engine) returnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue
 		// The role of the phase the hold is from starts only when the hold ends: its claim
 		// failed, its task was stopped, or the parent waits for the issues beneath it before its
 		// retro. Every other claim comes back, and a todo releases the hold.
-		held := RoleFor(back.Hold.From)
-		if err := e.reviveClaims(ctx, tx, back, held); err != nil {
+		held, err := record.WorkingRoles(ctx, e.store, tx, back, back.Hold.From)
+		if err != nil {
+			return err
+		}
+		if len(held) == 0 {
+			if role := back.WorkerAt(back.Hold.From); role != "" {
+				held = append(held, role)
+			}
+		}
+		if err := e.reviveClaims(ctx, tx, back, held...); err != nil {
 			return err
 		}
 		if fact.Status == "todo" {
@@ -181,10 +189,12 @@ func (e *Engine) returnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue
 		// raised, so it does nothing now (record.LateAt), and nothing of the return starts the
 		// role: it is suspended again at the count raised, so it stays stopped while the hold
 		// stands, as the stop left it.
-		if held == "" {
-			return nil
+		for _, role := range held {
+			if err := e.suspend(ctx, tx, back, role, fmt.Sprintf("%s came back into Legion's work held; its %s stays stopped until the hold ends", back.Key, role)); err != nil {
+				return err
+			}
 		}
-		return e.suspend(ctx, tx, back, held, fmt.Sprintf("%s came back into Legion's work held; its %s stays stopped until the hold ends", back.Key, held))
+		return nil
 	}
 	queued, err := e.queuedRoot(ctx, tx, back)
 	if err != nil || queued {
@@ -284,7 +294,19 @@ func (e *Engine) takeBack(ctx context.Context, tx pgx.Tx, issue record.Issue, fa
 	if err != nil {
 		return record.Issue{}, err
 	}
-	return back, e.tellAbove(ctx, tx, chains, back.Key, false, told)
+	if err := e.tellAbove(ctx, tx, chains, back.Key, false, told); err != nil {
+		return record.Issue{}, err
+	}
+	// The leave stopped the task, so the input record had no running step for it. Read
+	// its steps again after resumeStoppedTask instead of deciding the return on that snapshot.
+	saved, err := e.store.Issue(ctx, tx, back.Key)
+	if err != nil {
+		return record.Issue{}, err
+	}
+	if saved == nil {
+		return record.Issue{}, fmt.Errorf("read %s back after its return: no record", back.Key)
+	}
+	return *saved, nil
 }
 
 // resumeStoppedTask sets running again, at the place it stood, the task its leave stopped
@@ -332,14 +354,14 @@ func (e *Engine) leaveTaskOfRun(ctx context.Context, tx pgx.Tx, issue record.Iss
 // returns its return raised first (raiseReturns) is what refuses each effect of the entry before
 // the stop.
 func (e *Engine) resumeRun(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	owner, err := e.runOwner(ctx, tx, issue)
+	steps, err := e.runOwners(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	if err := e.reviveClaims(ctx, tx, issue, owner); err != nil {
+	if err := e.reviveClaims(ctx, tx, issue, stepRoles(steps)...); err != nil {
 		return err
 	}
-	if owner == "" {
+	if len(steps) == 0 {
 		if err := e.raiseReturnEntry(ctx, tx, issue); err != nil {
 			return err
 		}
@@ -352,28 +374,39 @@ func (e *Engine) resumeRun(ctx context.Context, tx pgx.Tx, issue record.Issue) e
 	if err != nil {
 		return err
 	}
-	return e.start(ctx, tx, issue, w, owner, func(at Standing) string { return returnToWorkTask(issue, at) }, nil, issue.Phase, true)
+	for _, step := range steps {
+		standing := IssueAtStep(issue, step)
+		if err := e.start(ctx, tx, standing, w, step.Role, func(at Standing) string { return returnToWorkTask(standing, at) }, nil, step.Phase, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// runOwner is the role whose worker carries on the phase issue stands in, "" where none does: a
-// phase no worker owns — admitted, awaiting_children, awaiting_person and accepting — and a phase
-// whose terminating fact is already met (PhaseFinished): a merged issue stands in merging only for
-// its close. The return of an issue in awaiting_children, which starts no worker, raises the entry
-// all the same (raiseReturnEntry).
-func (e *Engine) runOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Role, error) {
-	switch issue.Phase {
-	case phase.Admitted, phase.AwaitingChildren, phase.AwaitingPerson, phase.Accepting:
-		return "", nil
+// runOwners selects the first open step of each role, except a step whose terminating fact
+// has arrived. A merged issue may still stand in merging while its children finish.
+func (e *Engine) runOwners(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.RunningStep, error) {
+	steps := OpenRoleSteps(issue)
+	i := 0
+	for _, step := range steps {
+		finished, err := e.phaseFinished(ctx, tx, IssueAtStep(issue, step))
+		if err != nil {
+			return nil, err
+		}
+		if !finished {
+			steps[i] = step
+			i++
+		}
 	}
-	owner := RoleFor(issue.Phase)
-	if owner == "" {
-		return "", nil
+	return steps[:i], nil
+}
+
+func stepRoles(steps []record.RunningStep) []claim.Role {
+	roles := make([]claim.Role, len(steps))
+	for i, step := range steps {
+		roles[i] = step.Role
 	}
-	finished, err := e.phaseFinished(ctx, tx, issue)
-	if err != nil || finished {
-		return "", err
-	}
-	return owner, nil
+	return roles
 }
 
 // raiseReturnEntry raises the phase entry of issue, a parent that comes back into Legion's work in
@@ -389,7 +422,7 @@ func (e *Engine) runOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (c
 // It raises the number alone and hands the entry to no role: the row holds no task for it
 // (record.PhaseRow.EntryTask), and no step starts and nothing is sent. No rule sends a role the
 // work of its entry while the issue stands there: each sends only the worker of the phase the
-// issue stands in (OpenPhaseRole, phase.RoleFor: admit's owedEntryRoles, readyWorkerTask, the
+// issue runs (OpenRoleSteps: admit's owedEntryRoles, readyWorkerTask, the
 // silence repair and the boot's resume by rule), and awaiting_children has none. A parent in
 // awaiting_children keeps the start and the task its wait holds (record.Issue.ChildrenWait, R13),
 // and no role of it works (R11): the return from its children starts that start at an entry of its
@@ -435,7 +468,7 @@ func returnEntryRole(issue record.Issue) claim.Role {
 	if at == phase.Accepting {
 		return claim.RoleImplementer
 	}
-	return OpenPhaseRole(at)
+	return issue.WorkerAt(at)
 }
 
 // StartCarriedRun starts, at its promotion, the run a root a hand-over of the release before
@@ -450,29 +483,33 @@ func returnEntryRole(issue record.Issue) claim.Role {
 // its run starts (carriedStartHeld).
 func (e *Engine) StartCarriedRun(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	if root.Phase == phase.Held && root.Hold != nil {
-		if err := e.enqueue(ctx, tx, root.Key, HeldNotice(root)); err != nil {
+		notice, err := HeldNotice(ctx, e.store, tx, root)
+		if err != nil {
 			return err
 		}
-		if err := e.reviveClaims(ctx, tx, root, claim.RoleArchitect, RoleFor(root.Hold.From)); err != nil {
+		if err := e.enqueue(ctx, tx, root.Key, notice); err != nil {
+			return err
+		}
+		if err := e.reviveClaims(ctx, tx, root, claim.RoleArchitect, notice.Role); err != nil {
 			return err
 		}
 		return e.StartStepRecord(ctx, tx, root)
 	}
-	owner, err := e.runOwner(ctx, tx, root)
+	steps, err := e.runOwners(ctx, tx, root)
 	if err != nil {
 		return err
 	}
-	if owner != "" {
+	if len(steps) > 0 {
 		held, err := e.carriedStartHeld(ctx, tx, root)
 		if err != nil || held {
 			return err
 		}
 	}
-	if err := e.reviveClaims(ctx, tx, root, claim.RoleArchitect, owner); err != nil {
+	if err := e.reviveClaims(ctx, tx, root, append(stepRoles(steps), claim.RoleArchitect)...); err != nil {
 		return err
 	}
-	if owner != "" {
-		if err := e.StartPromotedWorker(ctx, tx, root, owner); err != nil {
+	for _, step := range steps {
+		if err := e.StartPromotedWorker(ctx, tx, IssueAtStep(root, step), step.Role); err != nil {
 			return err
 		}
 	}

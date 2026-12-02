@@ -132,14 +132,10 @@ type phaseOwners struct {
 // the boot reads its phase workers by a read of its own (admit's phaseWorkers) and sends only the
 // work of an entry a claim stands behind (owedEntryRoles). It writes nothing.
 //
-// The phase's owner is the worker of the issue's open phase (OpenRoleOf) on an issue in the
-// workflow whose gate root has started — this generation of it (record.StartedRoots,
-// record.TreeStarted): its root is in Legion's work and does not wait in the line for its first
-// start. This is not whether the gate root runs (record.TreeRuns, R4 of dispatch://INFRA-3320):
-// a root waiting in the line for the slot of its own returned work, or one whose phase worker a
-// stop or a crash left suspended while it holds no row, runs nothing by R4. The resume puts its
-// worker's start back, marked for the issue's slot where it holds none (StartOrOwe), so it waits
-// in the line for that slot rather than standing in no part of it with no start owed.
+// Each role with an open step (OpenRoleSteps) is an owner once the issue's gate root has started
+// (record.StartedRoots). The root need not hold a slot now: a resumed worker that needs a slot
+// queues its start for admission rather than losing it.
+//
 // A phase its own terminating fact has already met is given no owner either (PhaseFinished): a
 // merged issue stands in merging until each of its Dispatch children is done, and resuming its
 // merger there would hand it the same phase again at every boot, for days.
@@ -172,8 +168,8 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 	owners := phaseOwners{issues: issues, chains: facts.Chains, running: record.RunningRoots(issues, slots, facts)}
 	started := record.StartedRoots(issues, facts)
 	for _, issue := range issues {
-		role := OpenRoleOf(issue)
-		if role == "" || record.OutOfWorkflow(issue.Status) {
+		steps := OpenRoleSteps(issue)
+		if len(steps) == 0 || record.OutOfWorkflow(issue.Status) {
 			continue
 		}
 		// The tree is the issue's gate root on the pass's Dispatch chains (record.Chains.StateTree).
@@ -194,22 +190,25 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		if finished {
 			continue
 		}
+		// Each running step's worker is an owner of its own, read at the phase its step runs as
+		// (IssueAtStep), and one role that works two of them is answered once (OpenRoleSteps).
 		project, err := claim.ProjectToken(issue.Project)
 		if err != nil {
 			return phaseOwners{}, err
 		}
-		token, err := claim.NewToken(project, issue.Key, role)
-		if err != nil {
-			return phaseOwners{}, err
+		for _, step := range steps {
+			token, err := claim.NewToken(project, issue.Key, step.Role)
+			if err != nil {
+				return phaseOwners{}, err
+			}
+			run, err := e.store.RoleRun(ctx, tx, token, issue.Key, step.Role, issue.Generation)
+			if err != nil {
+				return phaseOwners{}, err
+			}
+			if held := run.Claim; held != nil && held.State == supervise.StateSuspended {
+				owners.suspended = append(owners.suspended, suspendedOwner{issue: IssueAtStep(issue, step), role: step.Role, token: token, run: run})
+			}
 		}
-		run, err := e.store.RoleRun(ctx, tx, token, issue.Key, role, issue.Generation)
-		if err != nil {
-			return phaseOwners{}, err
-		}
-		if held := run.Claim; held == nil || held.State != supervise.StateSuspended {
-			continue
-		}
-		owners.suspended = append(owners.suspended, suspendedOwner{issue: issue, role: role, token: token, run: run})
 	}
 	return owners, nil
 }

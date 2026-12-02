@@ -159,9 +159,8 @@ func (r *ownerStepsRig) waitBoots(count int) {
 // (step_stop), and a parent held before its retro for the child beneath it, the hold written while
 // the daemon is down (holdForChildren). The daemon stops and a second one boots on the same store:
 // once its boot has applied its resume by rule, neither issue has a start queued or a launch, the
-// tester is still suspended by the daemon, and each hold stands. The control clears the stopped
-// task's hold with SQL before the second boot, and the boot's resume by rule then starts the tester
-// again.
+// tester is still suspended and each hold stands. The control clears both the hold and the
+// stopped task state before boot: a stopped task contributes no running step.
 func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
@@ -194,6 +193,8 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 		stopped := r.stopAtTesting()
 		r.restartWith(func() {
 			r.exec("update issues set phase = 'testing', held_from = null where key = $1", stopped)
+			r.exec(`update plan_tasks set state = 'running', stopped_reason = '' where issue = $1 and task = 'a'
+				and generation = (select generation from issues where key = $1)`, stopped)
 		})
 		r.waitBoots(2)
 		r.awaitLaunch(r.tokenOf(stopped, claim.RoleTester))

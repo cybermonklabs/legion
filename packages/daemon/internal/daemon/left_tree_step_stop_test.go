@@ -147,12 +147,16 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesWork(t *testing.T) {
 	apply("in-progress:"+childKey, intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 		Status: "in_progress", Title: child.Title, Parent: rootKey, Rank: child.Rank, HandedOver: true})
 	var returned *record.Issue
+	var stopped claim.Role
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		returned, err = records.Issue(ctx, tx, childKey)
+		if returned, err = records.Issue(ctx, tx, childKey); err != nil || returned == nil {
+			return err
+		}
+		stopped, err = workflow.StoppedStepRole(ctx, records, tx, *returned)
 		return err
-	}); err != nil || returned == nil || returned.Generation != 1 || !record.InLegionsWork(*returned) || workflow.StoppedStepRole(*returned) != claim.RoleImplementer {
-		t.Fatalf("the returned child = %+v, %v; want it back in work at generation 1, held for its stopped task", returned, err)
+	}); err != nil || returned == nil || returned.Generation != 1 || !record.InLegionsWork(*returned) || stopped != claim.RoleImplementer {
+		t.Fatalf("the returned child = %+v, stopped role %q, %v; want it back in work at generation 1, held for its stopped task", returned, stopped, err)
 	}
 	var restarts int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'

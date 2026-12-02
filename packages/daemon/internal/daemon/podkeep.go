@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -54,7 +53,7 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 	keep, err := s.supervisor.store.PodKeepOf(ctx, s.plan.project, issue)
 	if err == nil {
 		var told bool
-		if told, err = s.recordPodKept(ctx, issue, round, pod, reasons, read, group, keep.Phase); err == nil {
+		if told, err = s.recordPodKept(ctx, issue, round, pod, reasons, read, group, keep); err == nil {
 			line, why := "supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made; the round ends with no replacement, and the pod and its roles keep working on the old image and settings",
 				[]any{"told", told}
 			if read.allHeads {
@@ -94,14 +93,11 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 // (waitingLaunchKept). The store queues that notice in the decline's own transaction unless the
 // controller was told of the same pod and the same result already, whatever any role was told
 // (store's recordDecline); and the sweep opens no other round over the pod while that read stands
-// (podHolds.keptForWaitingLaunch), so a person decides what becomes of the work. Otherwise a live
-// open-phase worker is told by a role message when the read succeeds; the architect receives a
-// workspace-kept notice in every other case. The store deduplicates each message by the work or pod
-// it names. Each message is fenced by the issue's run and phase entry as the record's own
-// transaction holds them (record.NewFencedRow), which the store's write joins; the claim states
-// the architect's notice names are read before it, in a read of their own that the transaction
-// could not join.
-func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, issuePhase phase.Phase) (bool, error) {
+// (podHolds.keptForWaitingLaunch), so a person decides what becomes of the work. Otherwise a
+// live worker of an open step is told on a successful read; the architect is told in the other
+// cases. Each message is deduplicated and fenced by the issue's run, entry and returns as read
+// in the decline's transaction. Claim states named in an architect notice are read separately.
+func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, keep pods.StepStanding) (bool, error) {
 	after, err := s.supervisor.Claims(ctx)
 	if err != nil {
 		return false, fmt.Errorf("read the claims of %s once the read of its pod is made: %w", issue, err)
@@ -119,7 +115,7 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 		}
 	} else {
 		var live bool
-		worker, live = openPhaseWorker(group, round, issuePhase)
+		worker, live = openPhaseWorker(issue, group, round, keep)
 		if tellsWorker = live && read.err == nil; !tellsWorker {
 			if claims, err = s.supervisor.store.ClaimStatesIn(ctx, s.plan.project, issue); err != nil {
 				return false, err
@@ -219,17 +215,20 @@ func keptMoment(readAt time.Time, group []supervise.Claim) time.Time {
 	return at
 }
 
-// openPhaseWorker is the claim of the open phase's worker of an issue in issuePhase
-// (workflow.OpenPhaseRole), where that claim records a process in round's pod and is not gone: the
-// one role a round's keep tells by a message of its own (recordPodKept).
-func openPhaseWorker(group []supervise.Claim, round string, issuePhase phase.Phase) (supervise.Claim, bool) {
-	role := workflow.OpenPhaseRole(issuePhase)
-	if role == "" {
+// openPhaseWorker is the claim of the worker of one of the steps that take work of an issue
+// standing where keep says (workflow.OpenWorkers of the issue the keep reads,
+// record.IssueStanding), the first in task id order whose claim records a process in round's pod
+// and is not gone: the one role a round's keep tells by a message of its own (recordPodKept).
+func openPhaseWorker(issue string, group []supervise.Claim, round string, keep pods.StepStanding) (supervise.Claim, bool) {
+	workers := workflow.OpenWorkers(record.IssueStanding(issue, keep))
+	if len(workers) == 0 {
 		return supervise.Claim{}, false
 	}
-	for _, c := range group {
-		if c.Role == role && inRoundPod(c, round) && !c.Gone() {
-			return c, true
+	for _, role := range workers {
+		for _, c := range group {
+			if c.Role == role && inRoundPod(c, round) && !c.Gone() {
+				return c, true
+			}
 		}
 	}
 	return supervise.Claim{}, false

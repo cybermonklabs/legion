@@ -3037,7 +3037,8 @@ func (r *outbox) retryRefused(ctx context.Context, row record.OutboxRow, issue r
 // (supervise.Claim.CyberPolicyRefusal).
 //
 // A start of the issue's phase by the phase worker that works it — the row's phase is the issue's,
-// which the fence above holds it to, its role is the one that phase's RoleFor answers, and it is
+// which the fence above holds it to, its role works a running step of the issue at that phase
+// (record.Issue.RunsAt, at step the role the plan names), and it is
 // no production check's look — is the one start that meets the held claim with the phase waiting
 // on it, and nothing would tell anyone: a start of that phase that came by any road but the held
 // phase's retry (a todo that brings back a held issue a stop took out of Legion's work, whose
@@ -3049,17 +3050,15 @@ func (r *outbox) retryRefused(ctx context.Context, row record.OutboxRow, issue r
 // claimFailed), whose retry then starts the agent again in a new session. The fact's event is this
 // row's, so a run of the row again applies it once, and admission's repair passes over a held
 // claim (admit's owedOf), so no second row of the daemon's own reaches it. Every other start of a
-// held claim tells nothing: an architect's, which works no phase, at admitted, where RoleFor
-// answers the architect, as at every other, since the worker-died notice of its own failure told
-// the architect above it already; a production check's look, which ends at its bound as a look
-// whose role never reported; and the start of the agent of a retro after a close (RetroRun),
-// which names no phase either, so that retro ends at its bound as one nobody reported.
+// held claim tells nothing: an architect's, including at admitted, where no step runs; a
+// production check's look, which ends at its bound without a report; or the retro after a
+// close (RetroRun), which names no phase and also ends at its bound without a report.
 func (r *outbox) heldStartRefused(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	held supervise.Claim, err error) error {
 	r.log.Error("outbox start finishes without acting: its claim is held for OpenAI's cyber_policy refusal of its session's content, and no start of the daemon's own launches its agent again",
 		"row", row.ID, "issue", row.Issue, "role", payload.Role, "phase", payload.Phase, "claim", held.Token, "error", err)
 	if payload.CheckLook > 0 || payload.Phase == "" || payload.Phase != issue.Phase || payload.Role == claim.RoleArchitect ||
-		workflow.RoleFor(issue.Phase) != payload.Role {
+		!issue.RunsAt(issue.Phase, payload.Role) {
 		return nil
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-held:%s:%d", held.Token, row.ID),
@@ -3198,32 +3197,31 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// deletes an owed start of the same shape on the same predicate, so a row that never reaches
 		// a lane and one that does are declined alike.
 		//
-		// The read is the issue's own record (record.InLegionsWork, R20 of dispatch://INFRA-3320):
-		// its recorded Status and not its DispatchStatus, since a close the daemon authored writes
-		// Status with the rows that carry it out and leaves DispatchStatus at what the board last
-		// showed until Dispatch's echo arrives, while Engine.keepStatus writes DispatchStatus and
-		// keeps Status for a status the daemon sets back, which leaves the issue in work and its
-		// start a start. No other issue's record is read: an issue's work is its own. A production
-		// check's look is exempt — it is a start an issue out of work still runs — which the
-		// enclosing payload.CheckLook == 0 gives it, and so are the starts of the retro after a
-		// close (retroStart), which run after the close too: the retro's record, which fenced the
-		// row above, holds each to an issue out of work.
-		if payload.CheckLook == 0 && !retroStart && !record.InLegionsWork(issue) {
-			r.log.Info("outbox start of an issue out of Legion's work; finished without acting", "row", row.ID,
-				"issue", issue.Key, "status", issue.Status, "phase", issue.Phase, "role", payload.Role)
-			return nil
-		}
-		// The role of a stopped task's step starts again only when its task does
-		// (workflow.StoppedStepRole): the start that a later version of the plan, or a person's
-		// todo on a stopped root, queues for it comes with the hold cleared. Every other start of
-		// that role while the hold stands, a wake's among them, finishes here, the one place every
-		// start row of a role runs, above StartedBy, so it records no start and the claim stays
-		// where the stop left it. A start of the retro after a close is no work of that task: the
-		// retro's record fenced it above.
-		if payload.CheckLook == 0 && !retroStart && workflow.StoppedStepRole(issue) == payload.Role {
-			r.log.Info("outbox start of the role of a stopped task's step; finished without acting", "row", row.ID,
-				"issue", issue.Key, "role", payload.Role, "from", issue.Hold.From)
-			return nil
+		// The issue's recorded status, not the last Dispatch status, governs ordinary starts.
+		// Production checks and retros after a close can start after the issue leaves work.
+		if payload.CheckLook == 0 && !retroStart {
+			if !record.InLegionsWork(issue) {
+				r.log.Info("outbox start of an issue out of Legion's work; finished without acting", "row", row.ID,
+					"issue", issue.Key, "status", issue.Status, "phase", issue.Phase, "role", payload.Role)
+				return nil
+			}
+			// A stopped task isn't a running step. Read its role from the plan, and don't
+			// record the start: only a restart of the task itself brings this worker back.
+			if record.HeldFor(issue, record.HoldTaskStopped) {
+				var stopped claim.Role
+				if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					stopped, err = workflow.StoppedStepRole(ctx, r.records, tx, issue)
+					return err
+				}); err != nil {
+					return fmt.Errorf("read the stopped step of %s for outbox row %d: %w", issue.Key, row.ID, err)
+				}
+				if stopped == payload.Role {
+					r.log.Info("outbox start of the role of a stopped task's step; finished without acting", "row", row.ID,
+						"issue", issue.Key, "role", payload.Role, "from", issue.Hold.From)
+					return nil
+				}
+			}
 		}
 		news, finished, err := r.startNewsOf(ctx, row, issue, payload, roleRow, machine, found, token)
 		if err != nil || finished {
@@ -4454,10 +4452,11 @@ func (r *outbox) issueSandboxName(issue string) string {
 // issue running in a Sandbox nothing deletes.
 //
 // A cancel while the project is paused queues no resume: the store records each role the release
-// had stopped as stopped by the pause, holds the pod, and arms the open phase's worker's backstop
-// as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The backstop is the
-// idle release's own (outbox.backstop), the open phase's worker is the workflow's rule
-// (workflow.OpenPhaseRole), and whether that worker gets a backstop is the rule a release's
+// had stopped as stopped by the pause, holds the pod, and arms the backstop of the worker of each
+// open step as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The backstop
+// is the idle release's own (outbox.backstop), the workers of the open steps are the workflow's
+// rule (workflow.OpenWorkers, pausedCancel), read in the cancel's transaction, and whether such a
+// worker gets a backstop is the rule a release's
 // backstop reads (outbox.getsBackstop, getsBackstop, its one statement): a worker that owes its
 // phase nothing gets none, but for the two kinds of claim that rule keeps. A wake that a role took
 // after the release recorded it is then left as the launch the pause owes that role, and the
@@ -4529,12 +4528,25 @@ func (r *outbox) cancelOvertakenRelease(ctx context.Context, row record.OutboxRo
 
 // pausedCancel is what a cancel of a release and a decline of one need for the case where the
 // project is paused (store.ReleaseCancelPause, cancelRelease says what each part is): the moment
-// by the outbox's clock, the idle release's backstop, the workflow's open phase's worker, the
+// by the outbox's clock, the idle release's backstop, the workers of the workflow's open steps
+// (workflow.OpenWorkers), the
 // rule of who gets a backstop, and the workflow's words for the task of a wake the cancel keeps.
 // Both build it here alone, so neither can leave a rule out.
 func (r *outbox) pausedCancel() store.ReleaseCancelPause {
-	return store.ReleaseCancelPause{At: r.now(), Backstop: r.backstop, OpenPhaseRole: workflow.OpenPhaseRole, GetsBackstop: r.getsBackstop,
-		WakeTask: workflow.PausedWakeTask, TakenOverWakeTask: workflow.TakenOverWakeTask}
+	return store.ReleaseCancelPause{
+		At:       r.now(),
+		Backstop: r.backstop,
+		OpenWorkers: func(ctx context.Context, tx pgx.Tx, key string) ([]claim.Role, error) {
+			issue, err := r.records.Issue(ctx, tx, key)
+			if err != nil || issue == nil {
+				return nil, err
+			}
+			return workflow.OpenWorkers(*issue), nil
+		},
+		GetsBackstop:      r.getsBackstop,
+		WakeTask:          workflow.PausedWakeTask,
+		TakenOverWakeTask: workflow.TakenOverWakeTask,
+	}
 }
 
 // releaseResume is the outbox row that brings one claim a cancelled release suspended back: the

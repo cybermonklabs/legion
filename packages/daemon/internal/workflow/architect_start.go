@@ -345,14 +345,10 @@ func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 // stands where the carry put it (ArchitectAtWork says what was read) — so every clause here holds
 // of either. What its closing sentence says turns on that phase. A phase its own terminating fact
 // has already ended (PhaseFinished: merging, its pull request merged) starts no worker: the
-// promotion that opens the root's tree passes it over (admit's promotion) and the merge
-// ended the work, and the root stands in it until each of its Dispatch children is done, when the
-// daemon closes it (closeMerged, closeAwaitingMerge). Otherwise it turns on the role
-// that works the phase (phase.RoleFor): the worker of a phase a worker works is started by the
-// daemon — by that promotion where the carry put the root there, by the transition that moved it
-// where it moved on — accepting is the architect's own phase, and a phase no role works, which is
-// held or a wait on a person, starts no worker until the architect retries it or the person
-// answers.
+// promotion passes it over. A merged issue waits there until its Dispatch children are done
+// (closeAwaitingMerge). Otherwise WorkerAt reads the role of the phase from the record, including
+// the role the plan gives a running step at step. Admitted and accepting are the architect's
+// own phases; a hold or a wait starts no worker.
 func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 	gate := ", and that hand-over brought no design gate"
 	if start.GateCarried {
@@ -367,11 +363,11 @@ func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 			"there until each of its Dispatch children is done, when the daemon closes it.")
 		return
 	}
-	switch phase.RoleFor(start.Root.Phase) {
-	case "":
-		task.WriteString(" No worker works that phase, so the daemon starts none for it.")
+	switch start.Root.WorkerAt(start.Root.Phase) {
 	case claim.RoleArchitect:
 		task.WriteString(" That phase is your own, so the daemon starts no worker for it.")
+	case "":
+		task.WriteString(" No worker works that phase, so the daemon starts none for it.")
 	default:
 		task.WriteString(" The daemon starts that phase's own worker itself.")
 	}
