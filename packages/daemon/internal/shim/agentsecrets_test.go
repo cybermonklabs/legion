@@ -91,7 +91,7 @@ func TestTheHelloCarriesTheKeyThumbprintAndTheProjectedToken(t *testing.T) {
 		t.Fatal("OMP was spawned before the hello was acked")
 	}
 	peer.send(t, shimwire.HelloAck{})
-	readyPID(t, peer.expectRaw(t, "fake_ready")) // the child, spawned on the ack
+	readyPID(t, peer.expectRaw(t, "fake_ready"))
 	r.stop(t)
 }
 
@@ -122,7 +122,7 @@ func TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer(t *testing.T
 	clock := newClock()
 	r := run(t, cfg, clock)
 	peer := stub.accept(t)
-	peer.open(t) // hello2 read, acked, the child's first frame read back
+	peer.open(t)
 
 	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-1", EnrollmentID: "enr-1"})
 	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-1", OK: true})
@@ -133,7 +133,7 @@ func TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer(t *testing.T
 	if info, _ := os.Stat(filepath.Join(keyDir, "enrollment")); info.Mode().Perm() != 0o600 {
 		t.Fatalf("enrollment file mode %v, want 0600", info.Mode().Perm())
 	}
-	clock.next(t, fakeRenewRestartDelay) // fake renewer wrote renew.log, exited, and asked for its retry
+	clock.next(t, fakeRenewRestartDelay)
 	raw, err := os.ReadFile(filepath.Join(keyDir, "renew.log"))
 	if err != nil {
 		t.Fatal(err)
@@ -185,7 +185,7 @@ func TestTransientRenewerExitRestarts(t *testing.T) {
 	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-1", EnrollmentID: "enr-1"})
 	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-1", OK: true})
 	clock.next(t, fakeRenewRestartDelay).elapse()
-	clock.next(t, fakeRenewRestartDelay) // second child exited and scheduled the next retry
+	clock.next(t, fakeRenewRestartDelay)
 	if r.log.count("renewer started") != 2 || r.log.count("restarting") != 2 {
 		t.Fatalf("transient renewer log:\n%s", r.log)
 	}

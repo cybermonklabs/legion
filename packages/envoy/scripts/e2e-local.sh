@@ -380,14 +380,17 @@ nats_url="nats://127.0.0.1:${nats_port}"
 readonly nats_url
 printf 'NATS: %s\n' "$nats_url"
 
-# start_listener LOG starts the listener, its log in LOG, and sets listener_pid to it.
+# start_listener LOG starts the listener, its log in LOG, and sets listener_pid to it. The verdict
+# App is 2, an App no fixture names, so the listener still records the check suites of App 1
+# (check-suite-first.json, check-suite-second.json) rather than leaving them out as the verdict
+# App's own.
 start_listener() {
   PORT="${E2E_PORT:-0}" \
     ENVOY_MACHINE_ID=e2e-local \
     NATS_URLS="$nats_url" \
     ENVOY_WEBHOOKS=github \
     ENVOY_GITHUB_WEBHOOK_SECRET="$webhook_secret" \
-    ENVOY_REVIEWER_APP_ID=1 \
+    ENVOY_VERDICT_APP_ID=2 \
     ENVOY_CI_DEBOUNCE=250ms \
     ENVOY_CONSUMER_NAMES="$consumer_names" \
     "$listener_binary" >"$1" 2>&1 &
