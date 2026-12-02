@@ -48,8 +48,8 @@ func nestedDirectiveShapes() []countedShape {
 
 // Refusal growth readings and full-body ceilings (Go 1.27.3).
 var nestedDirectiveReadings = map[string]countedReading{
-	"directive-openers-then-long-line": {past: 917.5890410958904, most: 60.07148387096774, scanMost: 1, pastMost: 2877.8527397260277, bytesPastMost: 1683.1415525114155},
-	"directive-openers-then-closers":   {past: 1644, most: 182.9711111111111, scanMost: 1, pastMost: 6200.25, bytesPastMost: 5811.517714285714},
+	"directive-openers-then-long-line": {past: 917.5890410958904, most: 60.07148387096774, scanMost: 1, pastMost: 2877.8527397260277, bytesPastMost: 1683.579908675799},
+	"directive-openers-then-closers":   {past: 1644, most: 182.9711111111111, scanMost: 1, pastMost: 6200.25, bytesPastMost: 5806.022857142857},
 }
 
 // A document write reads 32 typed blocks nested inside one another. The blocks are closed with
