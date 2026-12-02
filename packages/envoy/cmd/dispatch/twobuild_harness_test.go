@@ -19,12 +19,14 @@
 // that lacks a part fails the suite, naming the parts it lacks. One row of the transition file
 // runs another earlier build instead, the first-rollout build named by
 // DISPATCH_FIRST_ROLLOUT_BUILD, on the same terms, and fails when that build is of another commit
-// than firstRolloutRelease. The current side is this tree: its server from cmdtest.Build, its CLI
-// run as `bun packages/envoy-client/bin/dispatch.ts`, its corpus read from the working tree.
+// than firstRolloutRelease. The dependency lock rows also run beside the earlier dependency
+// build named by DISPATCH_EARLIER_DEPENDENCY_BUILD, pinned to earlierDependencyRelease.
+// The current side is this tree: its server from cmdtest.Build, its CLI run as
+// `bun packages/envoy-client/bin/dispatch.ts`, its corpus read from the working tree.
 //
 // Its own build tag and its own CI job, dispatch-two-builds in .github/workflows/ci.yaml, for the
 // reason the multiprocess suite has its own: a row waits for durable hand-overs and settings
-// polls, tens of seconds each. That job builds the previous release and the first-rollout release
+// polls, tens of seconds each. That job builds the previous release and the two pinned releases
 // with build-dispatch-build.sh, caches each build by its commit, and runs this suite against them.
 
 package main
@@ -67,6 +69,14 @@ const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 // which that job gives the browser run against the first-rollout build.
 const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
+const earlierDependencyBuildVariable = "DISPATCH_EARLIER_DEPENDENCY_BUILD"
+
+// earlierDependencyRelease pins legion-envoy-v35.83.0, which takes the earlier dependency locks
+// but registers owner-lock protocol 1. It keeps the earlier dependency protocol in the suite
+// after the latest release starts taking tree locks. Remove the pin when the server stops
+// taking the earlier dependency locks.
+const earlierDependencyRelease = "a304f0d2cfb3d7dc86955283c1de62c4102db891"
+
 // previousBuildParts is every part of a previous build's directory a row reads, as
 // build-dispatch-build.sh lays it out.
 var previousBuildParts = []struct {
@@ -105,6 +115,17 @@ func openFirstRolloutBuild(t *testing.T) previousBuild {
 	if build.commit != firstRolloutRelease {
 		t.Fatalf("%s=%s is a build of commit %s, but the first-rollout build is commit %s (firstRolloutRelease). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
 			firstRolloutBuildVariable, build.dir, build.commit, firstRolloutRelease, buildArguments)
+	}
+	return build
+}
+
+func openEarlierDependencyBuild(t *testing.T) previousBuild {
+	t.Helper()
+	buildArguments := "--commit " + earlierDependencyRelease
+	build := openBuild(t, earlierDependencyBuildVariable, buildArguments)
+	if build.commit != earlierDependencyRelease {
+		t.Fatalf("%s=%s is a build of commit %s, but the earlier dependency build is commit %s (earlierDependencyRelease). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
+			earlierDependencyBuildVariable, build.dir, build.commit, earlierDependencyRelease, buildArguments)
 	}
 	return build
 }
@@ -174,6 +195,15 @@ func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
 	return newTwoBuildsOf(t, openFirstRolloutBuild(t))
 }
 
+func newEarlierDependencyBuilds(t *testing.T) *twoBuilds {
+	t.Helper()
+	build := openEarlierDependencyBuild(t)
+	if protocol := previousBuildDependencyLockProtocol(t, build); protocol != 0 {
+		t.Fatalf("the pinned dependency build registered protocol %d, want 0", protocol)
+	}
+	return newTwoBuildsOf(t, build)
+}
+
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
 // test unless build booted on it first (requireEarlierBuildFirst).
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
@@ -200,8 +230,8 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current string) *store
 // text refuses wherever the later one edits a migration it holds: the lane would be red for every
 // pull request that edits a shipped migration, its replaces line in place
 // (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
-// this function with such a pair). The arrival mark a boot of a build before the owner lock stamps
-// (owner_lock_legacy_mark) is cleared after the boots, as every test database starts without one.
+// this function with such a pair). The owner and dependency lock arrival marks stamped or seeded
+// at boot are cleared so each test database starts without an earlier process in the fleet.
 func laneDatabase(t *testing.T, key, earlier, later string) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
@@ -216,7 +246,7 @@ func laneDatabase(t *testing.T, key, earlier, later string) *store.Store {
 			return err
 		}
 		defer conn.Close(ctx)
-		_, err = conn.Exec(ctx, "delete from owner_lock_legacy_mark")
+		_, err = conn.Exec(ctx, "delete from owner_lock_legacy_mark; delete from dependency_lock_earlier_mark")
 		return err
 	})
 }
@@ -445,6 +475,76 @@ func previousBuildOwnerLockProtocol(t *testing.T, build previousBuild) int {
 	case <-time.After(30 * time.Second):
 		t.Fatalf("the %s was still running 30s after it was killed:\n%s", name, probe.Output.String())
 	}
+	probed.byDir[build.dir] = protocol
+	return protocol
+}
+
+// registeredDependencyLockProtocol reads the named build's registration. The previous build
+// carries its stamped commit, while cmdtest.Build does not stamp this tree's binary.
+func registeredDependencyLockProtocol(t *testing.T, database *store.Store, process *dispatchProcess, name, commit string) int {
+	t.Helper()
+	deadline := time.NewTimer(60 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		rows, err := database.Pool.Query(context.Background(), `
+			select dependency_lock_protocol, owner_lock_protocol from server_processes where commit = $1`, commit)
+		if err != nil {
+			t.Fatalf("read the %s's registration: %v", name, err)
+		}
+		type protocols struct{ dependency, owner int }
+		registered, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (protocols, error) {
+			var p protocols
+			err := row.Scan(&p.dependency, &p.owner)
+			return p, err
+		})
+		if err != nil {
+			t.Fatalf("read the %s's protocols: %v", name, err)
+		}
+		switch len(registered) {
+		case 0:
+		case 1:
+			p := registered[0]
+			if p.dependency == 0 && p.owner != 1 {
+				t.Fatalf("the %s registers owner-lock protocol %d, want 1 for an earlier dependency build", name, p.owner)
+			}
+			return p.dependency
+		default:
+			t.Fatalf("the registry holds %d rows for the %s, want one", len(registered), name)
+		}
+		select {
+		case <-process.Exited:
+			t.Fatalf("the %s exited before it registered:\n%s", name, process.Output.String())
+		case <-deadline.C:
+			t.Fatalf("the %s registered no server process within 60s:\n%s", name, process.Output.String())
+		case <-tick.C:
+		}
+	}
+}
+
+var probedDependencyLockProtocols = struct {
+	sync.Mutex
+	byDir map[string]int
+}{byDir: map[string]int{}}
+
+// previousBuildDependencyLockProtocol probes on a separate database, so it does not stamp
+// the arrival mark of a row that needs the fleet to start with no earlier build.
+func previousBuildDependencyLockProtocol(t *testing.T, build previousBuild) int {
+	t.Helper()
+	probed := &probedDependencyLockProtocols
+	probed.Lock()
+	defer probed.Unlock()
+	if protocol, known := probed.byDir[build.dir]; known {
+		return protocol
+	}
+	database := laneDatabaseAfter(t, build, cmdtest.Build(t, "envoy-dispatch"))
+	_, nats := multiprocessNATS(t)
+	probe := startDispatchProcessWith(t, databaseURLOf(t, database),
+		dispatchOptions{NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: build.path("envoy-dispatch")})
+	probe.waitHealthy(t)
+	protocol := registeredDependencyLockProtocol(t, database, probe, "probe of the previous build ("+shortCommit(build.commit)+")", build.commit)
+	stop(t, probe)
 	probed.byDir[build.dir] = protocol
 	return protocol
 }

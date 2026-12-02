@@ -2058,6 +2058,9 @@ ENV_ALLOWED = frozenset({
     "DATABASE_URL",
     "DISPATCH_E2E_FILE_STORE_BUCKET", "DISPATCH_E2E_FILE_STORE_ENDPOINT", "DISPATCH_FIRST_ROLLOUT_BUILD",
     "DISPATCH_PREVIOUS_BUILD", "DISPATCH_TEST_DATABASE_URL",
+    # The pin chooses a binary built before Go runs, and the directory is read by the test
+    # harness at runtime. Neither changes the Go files compiled or the tagged test names selected.
+    "EARLIER_DEPENDENCY_COMMIT", "DISPATCH_EARLIER_DEPENDENCY_BUILD",
     # Read at run time by storetest's xid window rig (XidRequireGapsEnv): it turns a run that
     # cannot judge gaps from shape alone into a failure, and go compiles the same files and runs
     # the same tests with it set as without.

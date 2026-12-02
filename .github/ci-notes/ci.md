@@ -1332,9 +1332,9 @@ docs/solutions/github/join-a-job-to-the-ci-router.md walks through it.
 
 Caches: no step of the jobs this workflow calls saves an Actions cache entry itself; three
 actions its jobs call can save one, and only in a dispatched or a scheduled run (setup-bun, and
-architecture-check and spec-check at this paragraph's end). dispatch-two-builds restores the two
-earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
-ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
+architecture-check and spec-check at this paragraph's end). dispatch-two-builds restores the three
+earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds each on a miss;
+ci-caches.yaml's dispatch-builds job fills all three on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
@@ -3806,14 +3806,19 @@ The first-rollout row runs the first-rollout build instead, the newest release b
 that registers its schema numbers: the job pins it by its commit (FIRST_ROLLOUT_COMMIT), the
 resolve step fails when its tag, legion-envoy-v30.20.2, names another commit, and the job builds
 it the same way.
+The Go dependency lock rows also use the pinned earlier dependency build (`EARLIER_DEPENDENCY_COMMIT`,
+tagged `legion-envoy-v35.83.0`), so they keep testing dependency-lock protocol 0 once the newest
+release uses tree locks. Each dependency lock row picks its case from the previous process's
+registration, including when the previous and pinned builds are the same release. The browser
+suite does not use the earlier dependency build.
 Each build is cached by its commit and the hash of the script that built it. The script removes
 the archive it built in (src/) once it has copied the parts out, since the test reads only those
 parts, so the entry holds the build alone. The `!<dir>/src` line the cache steps' path lists
 carried before left nothing out: actions/cache resolves its list with @actions/glob and
 `implicitDescendants: false`, so `<dir>` yields that one directory and tar archives it whole (a
 round trip of a `!` line under a listed directory kept every file it named: run 45722872215, job
-139585272669). The job restores each and
-saves neither: .github/workflows/ci-caches.yaml's dispatch-builds job builds both on a push to
+139585272669). The job restores each build it needs and saves none:
+.github/workflows/ci-caches.yaml's dispatch-builds job fills all three on a push to
 main, and again when release-envoy-listener.yaml has tagged a release (it dispatches
 ci-caches.yaml with `only: dispatch-builds`), and saves them in main's scope, which every pull
 request and merge group reads; its dispatch-builds-superseded job then deletes main's older
@@ -3838,7 +3843,7 @@ not after it, on the runs its own `if:` admits (that job's comment says why).
 Both jobs of ci-job-dispatch-two-builds.yaml restore go-envoy-test and save nothing, as
 envoy-go-claim-model and dispatch-browser.yaml's multiprocess job do. setup-go's own cache is off,
 so without a restore their Go steps start on an empty module cache and an empty build cache.
-When the two earlier builds come out of their own cache entries, the ceiling step's
+When the earlier builds come out of their own cache entries, the ceiling step's
 `go run ./internal/dispatch/store/cmd/connections` and the twobuild test step are the first
 go commands of the job, and they download and compile the set from nothing. In the 10 green
 merge groups after 2026-11-24T08:40Z, the ceiling step (then called the sizing step, which

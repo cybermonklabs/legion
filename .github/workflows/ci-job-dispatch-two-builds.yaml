@@ -89,6 +89,8 @@ jobs:
       # firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same
       # commit.
       FIRST_ROLLOUT_COMMIT: edb69e0d7588ec037847182e74a04a343a0664c9
+      # The dependency-lock protocol 0 release, pinned in earlierDependencyRelease too.
+      EARLIER_DEPENDENCY_COMMIT: a304f0d2cfb3d7dc86955283c1de62c4102db891
     steps:
       # THIS COMMIT ALONE, THEN THE HISTORY THE BUILD SCRIPT READS, here and in
       # dispatch-two-builds-same below. With fetch-depth 0, actions/checkout fetched every branch
@@ -256,6 +258,31 @@ jobs:
         env:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         run: packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD"
+      # why: .github/ci-notes/ci-caches.md#the-three-dispatch-builds
+      - name: Resolve the earlier dependency build's commit
+        id: earlier-dependency
+        if: inputs.dispatch_two_builds_go == 'true'
+        run: |
+          resolved=$(packages/envoy/scripts/build-dispatch-build.sh --commit legion-envoy-v35.83.0 --resolve)
+          if [[ "$resolved" != "$EARLIER_DEPENDENCY_COMMIT" ]]; then
+            echo "::error::The tag legion-envoy-v35.83.0 names commit $resolved; EARLIER_DEPENDENCY_COMMIT and earlierDependencyRelease pin it to $EARLIER_DEPENDENCY_COMMIT."
+            exit 1
+          fi
+          echo "commit=$resolved" >> "$GITHUB_OUTPUT"
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - name: Restore the earlier dependency build
+        id: dispatch-earlier-dependency
+        if: inputs.dispatch_two_builds_go == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-earlier-dependency
+          key: dispatch-earlier-dependency-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.earlier-dependency.outputs.commit }}
+      - name: Build the earlier dependency build
+        if: inputs.dispatch_two_builds_go == 'true' && steps.dispatch-earlier-dependency.outputs.cache-hit != 'true'
+        env:
+          DISPATCH_EARLIER_DEPENDENCY_BUILD: ${{ runner.temp }}/dispatch-earlier-dependency
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$EARLIER_DEPENDENCY_COMMIT" --out "$DISPATCH_EARLIER_DEPENDENCY_BUILD"
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -273,6 +300,7 @@ jobs:
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
+          DISPATCH_EARLIER_DEPENDENCY_BUILD: ${{ runner.temp }}/dispatch-earlier-dependency
         run: |
           pattern=$(../../.github/scripts/go-tagged-tests.sh twobuild ./cmd/dispatch)
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-two-builds.jsonl" --format standard-quiet --raw-command -- go test -json -tags twobuild -count=1 -timeout 30m -run "$pattern" ./cmd/dispatch
