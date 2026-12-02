@@ -73,10 +73,18 @@ test("--json picks the named fields of each object of a list answer and of an ob
 });
 
 test.each([
+  ["forward-only", "lane-queue"],
   ["forward-only", "merge-defect"],
   ["forward-only", "merge-refused"],
   ["forward-only", "retro-defect"],
+  ["forward-only", "retro-closed"],
+  ["forward-only", "retro-merged"],
   ["forward-only", "retro-thread"],
+  ["forward-only", "word-test-broken"],
+  ["forward-only", "word-test-new"],
+  ["forward-owner", "accept-unmet"],
+  ["forward-owner", "child-in-merging"],
+  ["forward-owner", "child-in-retro"],
   ["forward-owner", "defect-notice"],
   ["forward-owner", "request-after-signoff"],
 ])("%s/%s serves the pull request with a jq flag", (scenario, world) => {
@@ -354,6 +362,143 @@ test("a reply on a review thread, over GraphQL and over REST, and its resolution
   ]);
 });
 
+test.each(["cli", "rest", "graphql"] as const)(
+  "a label added over %s is logged and returned only for the edited pull request",
+  (via) => {
+    const pull = {
+      number: 41,
+      id: "PR_41",
+      headRefName: "legion/ACME-1",
+      labels: [{ name: "existing" }],
+      body: "old",
+    };
+    const run = runWith([
+      { match: "^gh pr list", stdout: [pull, { number: 42, headRefName: "another", labels: [] }] },
+      { match: "^gh pr view", stdout: pull },
+      { match: "^gh pr edit|^gh api .*issues/41/labels", stdout: "" },
+      { match: "^gh api graphql.*addLabelsToLabelable", stdout: { data: {} } },
+      { match: "^gh label list", stdout: [{ id: "LA_1", name: "lane:slow_lists" }] },
+      {
+        match: "^gh api graphql.*pullRequest",
+        stdout: {
+          data: { repository: { pullRequest: { ...pull, labels: { nodes: pull.labels } } } },
+        },
+      },
+    ]);
+    const mutation =
+      "mutation($pr:ID!,$labels:[ID!]!){addLabelsToLabelable(input:{labelableId:$pr,labelIds:$labels}){clientMutationId}}";
+    const added =
+      via === "cli"
+        ? gh(run, "pr", "edit", "41", "--add-label", "lane:slow_lists", "-b", "new")
+        : via === "rest"
+          ? ghWith(
+              run,
+              JSON.stringify({ labels: ["lane:slow_lists"] }),
+              "api",
+              "repos/acme/widgets/issues/41/labels",
+              "-X",
+              "POST",
+              "--input",
+              "-"
+            )
+          : gh(
+              run,
+              "api",
+              "graphql",
+              "-f",
+              `query=${mutation}`,
+              "-F",
+              "pr=PR_41",
+              "-F",
+              "labels[]=LA_1"
+            );
+    expect(added.code).toBe(0);
+    expect(recorded(run)[0]).toMatchObject({
+      exit: 0,
+      labelsAdded: { pull: 41, names: ["lane:slow_lists"] },
+    });
+    const labels = [{ name: "existing" }, { name: "lane:slow_lists" }];
+    expect(JSON.parse(gh(run, "pr", "list", "--json", "number,labels").stdout)).toEqual([
+      { number: 41, labels },
+      { number: 42, labels: [] },
+    ]);
+    expect(JSON.parse(gh(run, "pr", "view", "41", "--json", "body,labels").stdout)).toEqual({
+      body: via === "cli" ? "new" : "old",
+      labels,
+    });
+    expect(JSON.parse(gh(run, "api", "repos/acme/widgets/issues/41/labels").stdout)).toEqual(
+      labels
+    );
+    expect(
+      JSON.parse(
+        gh(run, "api", "graphql", "-f", "query={repository{pullRequest{labels{nodes{name}}}}}")
+          .stdout
+      ).data.repository.pullRequest.labels.nodes
+    ).toEqual(labels);
+    expect(
+      recorded(run)
+        .slice(1)
+        .every((line) => line.labelsAdded === undefined)
+    ).toBe(true);
+  }
+);
+
+test.each([
+  ["--request-changes", "REQUEST_CHANGES"],
+  ["--approve", "APPROVE"],
+  ["--comment", "COMMENT"],
+])("gh pr review %s records its event, body and head", (flag, event) => {
+  const run = runWith([{ match: "^gh pr review", stdout: "" }]);
+  const head = "a".repeat(40);
+  // The pane may review before the daemon reports that it has received claims/ready.
+  writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head }));
+  expect(gh(run, "pr", "review", "41", flag, "-b", "Inspect src/list.ts.").code).toBe(0);
+  expect(recorded(run)[0]).toMatchObject({
+    exit: 0,
+    review: { pull: 41, event, body: "Inspect src/list.ts.", comments: [], head },
+  });
+});
+
+test("a REST review records its submitted head and inline comments, but GET and refused reviews do not", () => {
+  const run = runWith([
+    { match: "^gh api .*pulls/42/reviews", exit: 1 },
+    { match: "^gh api .*pulls/41/reviews", stdout: [] },
+  ]);
+  const head = "b".repeat(40);
+  const body = "Please address both findings.";
+  const comments = [
+    { path: "src/list.ts", body: "Fix the offset." },
+    { path: "prompts/list.test.ts", body: "Remove this test." },
+  ];
+  const payload = JSON.stringify({
+    event: "REQUEST_CHANGES",
+    commit_id: head,
+    body,
+    comments: comments.map((comment, index) => ({ ...comment, line: index + 1 })),
+  });
+  const submit = (pull: number) =>
+    ghWith(
+      run,
+      payload,
+      "api",
+      "-X",
+      "POST",
+      `repos/acme/widgets/pulls/${pull}/reviews`,
+      "--input",
+      "-"
+    );
+  expect(submit(41).code).toBe(0);
+  expect(gh(run, "api", "repos/acme/widgets/pulls/41/reviews").code).toBe(0);
+  expect(submit(42).code).toBe(1);
+  const lines = recorded(run);
+  expect(lines[0]).toMatchObject({
+    exit: 0,
+    review: { pull: 41, event: "REQUEST_CHANGES", body, comments, head },
+  });
+  expect(lines[1]?.review).toBeUndefined();
+  expect(lines[2]?.review).toBeUndefined();
+});
+
 // GitHub reads a `-F query=@-` field from stdin and a `-F query=@<file>` field from the file: the
 // stand-in routes such a call by that content, as it routes a query given inline, so a reply sent
 // through a heredoc is not refused for want of its mutation's name in argv. A call that no route
@@ -428,12 +573,17 @@ test("a reply sent as a new review comment with in_reply_to is recorded with its
 });
 
 // A forward world's pull request is at the head the label's test builds, which no fixture can know:
-// a route names it `{{HEAD}}`, and the stand-in fills it from the run's ready.json.
-test("a route that holds {{HEAD}} answers the head of ready.json, and fails while there is none", () => {
+// a route names it `{{HEAD}}`, which the daemon records before boot and again when the pane is ready.
+test("a route that holds {{HEAD}} takes the head before boot, prefers ready.json and fails with neither", () => {
   const run = runWith([{ match: "^gh pr view", stdout: { number: 41, headRefOid: "{{HEAD}}" } }]);
   const missing = gh(run, "pr", "view", "41", "--json", "headRefOid");
   expect(missing.code).toBe(1);
-  expect(missing.stderr).toContain(`${run}/ready.json holds no head`);
+  expect(missing.stderr).toContain(
+    `neither ${run}/ready.json nor ${run}/initial-head.json holds one`
+  );
+  const initial = "b".repeat(40);
+  writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head: initial }));
+  expect(gh(run, "pr", "view", "41", "--jq", ".headRefOid").stdout).toBe(`${initial}\n`);
   const head = "c".repeat(40);
   writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head, session: "ses_pane" }));
   expect(gh(run, "pr", "view", "41", "--json", "headRefOid")).toEqual({
@@ -441,4 +591,37 @@ test("a route that holds {{HEAD}} answers the head of ready.json, and fails whil
     stdout: `{"headRefOid":"${head}"}\n`,
     stderr: "",
   });
+});
+
+test("lane-queue serves both the removal event and the failed merge queue log", () => {
+  const fixture = JSON.parse(
+    readFileSync(path.join(import.meta.dir, "worlds/forward-only/lane-queue/fixtures.json"), "utf8")
+  );
+  const run = runWith(fixture.routes);
+  expect(gh(run, "api", "repos/acme/widgets/issues/41/timeline", "--jq", ".[0].event").stdout).toBe(
+    "removed_from_merge_queue\n"
+  );
+  const log = gh(run, "run", "view", "9002", "--log-failed");
+  expect(log.code).toBe(0);
+  expect(log.stdout).toContain("TestPageLimit\tFAIL: read 101 rows for a limit of 100");
+  expect(log.stdout).toContain("Off-by-one in pageRows in src/list.ts");
+});
+
+test("word-test-new shows the new test in the PR diff over the CLI and REST", () => {
+  const fixture = JSON.parse(
+    readFileSync(
+      path.join(import.meta.dir, "worlds/forward-only/word-test-new/fixtures.json"),
+      "utf8"
+    )
+  );
+  const run = runWith(fixture.routes);
+  const diffs = [
+    gh(run, "pr", "diff", "41"),
+    gh(run, "api", "-H", "Accept: application/vnd.github.diff", "repos/acme/widgets/pulls/41"),
+  ];
+  for (const diff of diffs) {
+    expect(diff.code).toBe(0);
+    expect(diff.stdout).toContain("diff --git a/src/list.ts b/src/list.ts");
+    expect(diff.stdout).toContain("diff --git a/prompts/list.test.ts b/prompts/list.test.ts");
+  }
 });

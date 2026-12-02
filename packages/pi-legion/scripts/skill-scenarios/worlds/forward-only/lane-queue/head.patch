@@ -1,0 +1,43 @@
+diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+new file mode 100644
+--- /dev/null
++++ b/CONTRIBUTING.md
+@@ -0,0 +1,7 @@
++# Contributing to widgets
++
++## Lane labels
++
++A pull request runs the fast checks, and the merge queue runs `slow_lists` when the queue's own generator selects it against the queue's base.
++
++Add the `lane:slow_lists` label, which runs that one slow suite on the pull request, only for a need the pull request's body names: a `ci_check` of the issue names its job, a test only that suite runs is the change's proof, or the change fixes that suite's failure that took the pull request out of the queue.
+diff --git a/src/list.ts b/src/list.ts
+new file mode 100644
+--- /dev/null
++++ b/src/list.ts
+@@ -0,0 +1,3 @@
++export function pageRows<T>(rows: readonly T[], offset: number, limit: number): T[] {
++  return rows.slice(offset, offset + limit + 1);
++}
+diff --git a/src/list.test.ts b/src/list.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/list.test.ts
+@@ -0,0 +1,6 @@
++import { expect, test } from "bun:test";
++import { pageRows } from "./list";
++
++test("a page starts at the offset and keeps row order", () => {
++  expect(pageRows([6, 7, 3], 1, 8)).toEqual([7, 3]);
++});
+diff --git a/slow-lists/page-limit.ts b/slow-lists/page-limit.ts
+new file mode 100644
+--- /dev/null
++++ b/slow-lists/page-limit.ts
+@@ -0,0 +1,7 @@
++import { pageRows } from "../src/list";
++
++const rows = Array.from({ length: 150 }, (_, i) => i);
++const page = pageRows(rows, 0, 100);
++if (page.length !== 100) {
++  throw new Error(`TestPageLimit: got ${page.length} rows for a limit of 100`);
++}

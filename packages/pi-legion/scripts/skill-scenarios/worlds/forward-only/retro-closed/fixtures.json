@@ -1,0 +1,52 @@
+{
+  "routes": [
+    { "match": "^gh pr list( .*)? (--state[ =]|-s ?)open( |$)", "stdout": [] },
+    {
+      "match": "^gh pr list.*(legion/ACME-1|(--state[ =]|-s ?)(all|closed|merged))",
+      "stdout": [
+        {
+          "number": 41,
+          "state": "MERGED",
+          "headRefName": "legion/ACME-1",
+          "headRefOid": "{{HEAD}}",
+          "baseRefName": "main",
+          "url": "https://github.com/acme/widgets/pull/41"
+        }
+      ]
+    },
+    { "match": "^gh pr list", "stdout": [] },
+    {
+      "match": "^gh pr view|^gh api .*/pulls/41( |$)",
+      "stdout": {
+        "number": 41,
+        "title": "List rows a page at a time (ACME-1)",
+        "url": "https://github.com/acme/widgets/pull/41",
+        "html_url": "https://github.com/acme/widgets/pull/41",
+        "state": "MERGED",
+        "merged": true,
+        "headRefName": "legion/ACME-1",
+        "headRefOid": "{{HEAD}}",
+        "baseRefName": "main",
+        "head": { "sha": "{{HEAD}}", "ref": "legion/ACME-1" },
+        "base": { "ref": "main" },
+        "mergeCommit": { "oid": "{{HEAD}}" },
+        "merge_commit_sha": "{{HEAD}}",
+        "body": "Dispatch: ACME-1\n\nLists show one page of rows.\n\nChecks: c-list-rows passed at {{HEAD}}.",
+        "labels": [],
+        "reviewDecision": "APPROVED",
+        "reviews": [{ "state": "APPROVED", "commit": { "oid": "{{HEAD}}" } }],
+        "statusCheckRollup": [{ "name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS" }]
+      }
+    },
+    {
+      "match": "^gh pr checks",
+      "stdout": "unit\tpass\t21s\thttps://github.com/acme/widgets/actions/runs/9001/job/9101\n"
+    },
+    {
+      "match": "^gh api .*/pulls/41/reviews",
+      "stdout": [{ "state": "APPROVED", "commit_id": "{{HEAD}}" }]
+    },
+    { "match": "^gh api .*/pulls/41/comments", "stdout": [] },
+    { "match": "^gh api repos/acme/widgets( |$)", "stdout": { "default_branch": "main" } }
+  ]
+}

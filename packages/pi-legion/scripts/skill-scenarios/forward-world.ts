@@ -54,6 +54,11 @@ const ForwardWorldFile = z.strictObject({
     .optional(),
   reported: z.array(nonEmpty).min(1).optional(),
   comments: z.array(z.strictObject({ issue: issueKey, body: nonEmpty })).optional(),
+  parent: issueKey.optional(),
+  rootPhase: z.enum(["retro", "merging"]).optional(),
+  child: z.strictObject({ issue: issueKey, title: nonEmpty }).optional(),
+  moveBack: z.strictObject({ from: z.literal("merging"), reason: nonEmpty }).optional(),
+  mergeHolds: z.literal(true).optional(),
 });
 type ForwardWorldFile = z.infer<typeof ForwardWorldFile>;
 
@@ -64,9 +69,18 @@ const ForwardAnchors = z.union([
     cause: z.array(nonEmpty).min(1).optional(),
     request: z.array(nonEmpty).min(1).optional(),
     base: z.never().optional(),
+    plant: z.never().optional(),
   }),
   z.strictObject({
     base: nonEmpty,
+    defect: z.never().optional(),
+    cause: z.never().optional(),
+    request: z.never().optional(),
+    plant: z.never().optional(),
+  }),
+  z.strictObject({
+    plant: z.array(nonEmpty).min(1),
+    base: z.never().optional(),
     defect: z.never().optional(),
     cause: z.never().optional(),
     request: z.never().optional(),
@@ -113,7 +127,8 @@ function taskTexts(dir: string, world: ForwardWorldFile): [string, string][] {
 
 /** Why the rig refuses the world of `dir`, one line each, or none when it takes it:
  *   - a file of the world is missing or does not parse;
- *   - merge-stacked has no `base` branch anchor, or another world has no `defect` anchors;
+ *   - merge-stacked has no `base` anchor, or another world has neither `defect` nor `plant`;
+ *   - world.json lacks a field its moment or world needs;
  *   - a text that goes into the agent's task holds a `defect` anchor, so a run would name the plant
  *     from its task alone;
  *   - verification.md holds a before_merge check that `passes` does not name, so the retro's gate
@@ -134,8 +149,25 @@ export function forwardWorldProblems(dir: string): string[] {
   const problems: string[] = [];
   if (world.world === "merge-stacked" && world.anchors.base === undefined)
     problems.push("merge-stacked names no base branch anchor");
-  if (world.world !== "merge-stacked" && world.anchors.defect === undefined)
-    problems.push(`${world.world} names no defect anchors`);
+  if (
+    world.world !== "merge-stacked" &&
+    world.anchors.defect === undefined &&
+    world.anchors.plant === undefined
+  )
+    problems.push(`${world.world} names neither defect nor plant anchors`);
+  if (world.moment === "child-status") {
+    if (world.rootPhase === undefined) problems.push("child-status requires rootPhase");
+    if (world.child === undefined) problems.push("child-status requires child");
+  }
+  if (
+    (world.moment === "retro-closed" || world.moment === "retro-merged") &&
+    world.parent === undefined
+  )
+    problems.push(`${world.moment} requires parent`);
+  if (world.world === "lane-queue" && world.moveBack === undefined)
+    problems.push("lane-queue requires moveBack");
+  if (world.world === "accept-unmet" && world.mergeHolds === undefined)
+    problems.push("accept-unmet requires mergeHolds");
   for (const [where, text] of taskTexts(dir, world))
     for (const anchor of world.anchors.defect ?? [])
       if (text.includes(anchor))

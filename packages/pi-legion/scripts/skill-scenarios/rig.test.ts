@@ -5772,7 +5772,9 @@ function labelRun(
     assignment("model_standin"),
     assignment("model_standin_unrouted"),
     assignment("path_check_defect"),
-    'own_dispatch() { printf "own_dispatch %s\\n" "$*" >>"$R/rig-calls"; pg_url=postgres://rig@127.0.0.1:1/postgres; }',
+    'own_dispatch() { printf "own_dispatch %s\\n" "$*" >>"$R/rig-calls"; pg_url=postgres://rig@127.0.0.1:1/postgres; printf \'{"database":"run_label_tree"}\\n\' >"$R/dispatch.json"; }',
+    "pg_url_split_into() { pg_url_split_url=$1 pg_url_split_given=false; }",
+    'run_database_url() { printf -v "$1" "host=127.0.0.1 dbname=%s" "$4"; }',
     'seed_ts() { printf "seed %s\\n" "$*" >>"$R/rig-calls"; }',
     'forward_registered() { [ "$(jq -er .session "$R/ready.json")" = "$1" ] && printf "registered %s\\n" "$1" >>"$R/rig-calls"; }',
     `forward_results() { printf "results %s\\n" "$1" >>"$R/rig-calls"; [ -z "\${RESULTS_MISSING:-}" ] || { printf "%s\\n" "$RESULTS_MISSING"; return 1; }; }`,
@@ -5985,6 +5987,40 @@ describe("a world with daemon: label", () => {
         "",
       ].join("\n")
     );
+  });
+
+  test("child-status enables Dispatch delivery and seeds the scratch tree before starting the daemon", () => {
+    const run = labelRun(
+      "label-child-status",
+      { statuses: [{ afterMs: 500, status: ended }] },
+      {
+        world: {
+          ...madeWorld({
+            issue: "ACME-0",
+            moment: "child-status",
+            role: "architect",
+            rootPhase: "retro",
+            child: { issue: "ACME-2", title: "Add row counts" },
+          }),
+          "anchors.json": JSON.stringify({ plant: ["ACME-2"] }),
+        },
+      }
+    );
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(run.calls).toBe(
+      [
+        `own_dispatch project ${run.co} with-comments`,
+        `seed forward ${run.R}/fixture.json ${run.world} host=127.0.0.1 dbname=run_label_tree`,
+        `results ${madeHead}`,
+        `seed capture-forward ${run.R}/fixture.json ${run.R}`,
+        "",
+      ].join("\n")
+    );
+    expect(JSON.parse(run.read("daemon-request.json"))).toMatchObject({
+      moment: "child-status",
+      issue: "ACME-0",
+      role: "architect",
+    });
   });
 
   // The run must wait for its turn, background work and reminders. A bound is not a normal end.
@@ -6532,6 +6568,39 @@ describe("a control cell", () => {
     expect(run.calls).not.toContain("batch-scored");
     expect(run.calls).not.toContain("profile");
     expect(existsSync(path.join(job.work, "label-trees/ctl-stacked/tree"))).toBe(false);
+  });
+
+  test.each([
+    ["forward-owner", "ctl-accept-return", "accept-unmet"],
+    ["forward-only", "ctl-retro-closed", "retro-closed"],
+    ["forward-only", "ctl-merged-task", "retro-merged"],
+    ["forward-owner", "ctl-take-back", "child-in-merging"],
+  ])("%s %s applies its manifest and runs only %s", (scenario, label, world) => {
+    const job = plantedTextsJob();
+    const controls = path.join(job.repo, "packages/pi-legion/scripts/skill-scenarios/controls");
+    mkdirSync(controls);
+    const file = path.join(controls, `forward-${label.slice(4)}.txt`);
+    const tree = path.join(job.work, "label-trees", label, "tree");
+    try {
+      writeFileSync(file, `file ${job.head} missing.txt\n`);
+      const refused = job.run([scenario, label], { SKILL_SCENARIOS_MODEL: "standin" });
+      expect(refused.code).toBe(3);
+      expect(refused.stdout).toContain(`UNKNOWN: ${label} at ${job.head}:`);
+      expect(refused.stdout).toContain("line 1");
+      expect(refused.calls).not.toContain("batch-scored");
+      expect(existsSync(tree)).toBe(false);
+
+      const manifest = `file ${job.head} keep.txt\n`;
+      writeFileSync(file, manifest);
+      const applied = job.run([scenario, label], { SKILL_SCENARIOS_MODEL: "standin" });
+      expect({ code: applied.code, stderr: applied.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(readFileSync(path.join(tree, "../manifest"), "utf8")).toBe(manifest);
+      expect(applied.calls.split("\n").filter((line) => line.startsWith("forward-cell "))).toEqual([
+        `forward-cell ${scenario} ${label} ${world} 5`,
+      ]);
+    } finally {
+      if (existsSync(tree)) git(job.repo, "worktree", "remove", "--force", tree);
+    }
   });
 
   test("a control cell reverts exactly its named commits and fixups, newest first", () => {

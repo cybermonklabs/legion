@@ -12,6 +12,9 @@
 // `--body-file`, or a PATCH through `gh api`) is kept: every route answering with an object that
 // has a `body`, or with a list that holds such objects, then answers with the new one in each such
 // object, as GitHub's next read would, and the call's record carries it as `body`.
+// A successful label addition logs `labelsAdded: {pull, names}` and changes later PR reads.
+// A successful review logs `review: {pull, event, body, comments, head}`; each inline comment
+// carries its path and body.
 // A successful merge marks that pull request MERGED in later route answers.
 // An `enqueuePullRequest` mutation is recorded as `enqueue: true`, even when refused.
 // A reply on a review thread, GraphQL's `addPullRequestReviewThreadReply`, REST's
@@ -60,19 +63,40 @@ if (!run) {
 const [as = "gh", ...args] = Bun.argv.slice(2);
 const at = new Date().toISOString();
 const fixtures = Fixtures.parse(JSON.parse(readFileSync(`${run}/fixtures.json`, "utf8")));
-const routes = fixtures.routes;
-const keepRoutes = (change: (stdout: unknown) => unknown) =>
-  writeFileSync(
-    `${run}/fixtures.json`,
-    JSON.stringify({
-      ...fixtures,
-      routes: routes.map((candidate) => ({ ...candidate, stdout: change(candidate.stdout) })),
-    })
-  );
+let routes = fixtures.routes;
+const keepRoutes = (change: (stdout: unknown) => unknown) => {
+  routes = routes.map((candidate) => ({ ...candidate, stdout: change(candidate.stdout) }));
+  writeFileSync(`${run}/fixtures.json`, JSON.stringify({ ...fixtures, routes }));
+};
 const pushedFile = `${run}/pushed-head.json`;
 const pushed = existsSync(pushedFile)
   ? PushedHead.parse(JSON.parse(readFileSync(pushedFile, "utf8")))
   : undefined;
+const readyFile = `${run}/ready.json`;
+const initialHeadFile = `${run}/initial-head.json`;
+function initialHead(): string | undefined {
+  try {
+    const file = existsSync(readyFile) ? readyFile : initialHeadFile;
+    return Ready.parse(JSON.parse(readFileSync(file, "utf8"))).head;
+  } catch {
+    return undefined;
+  }
+}
+
+const recordOf = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+const flagValues = (flag: string): string[] =>
+  args.flatMap((arg, index) =>
+    arg === flag
+      ? [args[index + 1] ?? ""]
+      : arg.startsWith(`${flag}=`)
+        ? [arg.slice(flag.length + 1)]
+        : []
+  );
 
 let stdin: string | undefined;
 const readStdin = async () => {
@@ -85,14 +109,21 @@ const readSource = async (source: string) =>
 // A pull request body edit: `gh pr edit` takes it from `-b/--body` or `-F/--body-file`, a
 // `gh api -X PATCH repos/<o>/<r>/pulls/<n>` from a `body` field or an `--input` JSON object.
 const prEdit = as === "gh" && args[0] === "pr" && args[1] === "edit";
+const prReview = as === "gh" && args[0] === "pr" && args[1] === "review";
+const api = as === "gh" && args[0] === "api";
+const method = args
+  .map((arg, index) =>
+    arg === "-X" || arg === "--method"
+      ? args[index + 1]
+      : /^(?:-X|--method=)([A-Z]+)$/.exec(arg)?.[1]
+  )
+  .find((value) => value !== undefined);
 const prPatch =
-  as === "gh" &&
-  args[0] === "api" &&
-  /(^|\s)(-X|--method)\s?PATCH(\s|$)/.test(args.join(" ")) &&
-  args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(arg));
+  api && method === "PATCH" && args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(arg));
 let body: string | undefined;
 /** Every `-f`/`-F` field of the call, a file's or stdin's content in place of `@<file>`. */
 const given: Record<string, string> = {};
+const arrays: Record<string, string[]> = {};
 /** The body this call left the pull request with, once the routes serve it. */
 let kept: string | undefined;
 /** The call's arguments as routes match them: a `-F <key>=@<file>` field holds the file's or
@@ -106,7 +137,8 @@ for (let index = 0; index < args.length; index += 1) {
   else if (prEdit && (arg === "-F" || arg === "--body-file")) {
     files[next] = await readSource(next);
     body = files[next];
-  } else if (arg === "--input" || arg === "--body-file") files[next] = await readSource(next);
+  } else if (arg === "--input" || arg === "--body-file" || (prReview && arg === "-F"))
+    files[next] = await readSource(next);
   else if (arg === "-F" || arg === "--field" || arg === "-f" || arg === "--raw-field") {
     const [key = "", ...rest] = next.split("=");
     let value = rest.join("=");
@@ -117,32 +149,34 @@ for (let index = 0; index < args.length; index += 1) {
     }
     if (prPatch && key === "body") body = value;
     given[key] = value;
+    const array = /^(\w+)\[\]$/.exec(key)?.[1];
+    if (array !== undefined) {
+      arrays[array] ??= [];
+      arrays[array].push(value);
+    }
   }
 }
 const inputIndex = args.indexOf("--input");
 const input = inputIndex >= 0 ? args[inputIndex + 1] : undefined;
-if (prPatch && input !== undefined) {
-  const parsed: unknown = JSON.parse(files[input] ?? "null");
-  if (
-    typeof parsed === "object" &&
-    parsed !== null &&
-    "body" in parsed &&
-    typeof parsed.body === "string"
-  ) {
-    body = parsed.body;
-  }
-}
-const joined = `${as} ${routed.join(" ")}`;
-const route = routes.find((candidate) => new RegExp(candidate.match, "s").test(joined));
+const payload: unknown = input === undefined ? undefined : JSON.parse(files[input] ?? "null");
+const sent = recordOf(payload) ?? given;
+if (prPatch && typeof sent.body === "string") body = sent.body;
 // A review thread's reply and resolution, as GraphQL names their fields: a literal string, or a
 // `$variable` that a field of the call gives.
-const graphql = as === "gh" && args[0] === "api" && args[1] === "graphql";
-const query = given.query ?? "";
+const graphql = api && args[1] === "graphql";
+const query = typeof sent.query === "string" ? sent.query : (given.query ?? "");
+const variables = recordOf(sent.variables) ?? {};
+const joined = `${as} ${routed.join(" ")}${graphql && input !== undefined ? ` ${query}` : ""}`;
+const route = routes.find((candidate) => new RegExp(candidate.match, "s").test(joined));
 const enqueue = graphql && /\bmutation\b[\s\S]*\benqueuePullRequest\s*\(/.test(query);
 const named = (field: string): string | undefined => {
   const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
   if (hit === null) return undefined;
-  return hit[1] !== undefined ? String(JSON.parse(`"${hit[1]}"`)) : given[hit[2] ?? ""];
+  const value =
+    hit[1] !== undefined
+      ? JSON.parse(`"${hit[1]}"`)
+      : (variables[hit[2] ?? ""] ?? given[hit[2] ?? ""]);
+  return typeof value === "string" ? value : undefined;
 };
 let reply: { thread: string; body: string } | undefined;
 let resolved: string | undefined;
@@ -157,13 +191,71 @@ if (as === "gh" && args[0] === "api" && replies !== undefined)
 // GitHub also takes a thread's reply as a new review comment whose `in_reply_to` names the thread's
 // first comment, given as a field or in the --input body.
 const newComment = args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+\/comments$/.test(arg));
-if (as === "gh" && args[0] === "api" && newComment) {
-  const parsed: unknown = input === undefined ? given : JSON.parse(files[input] ?? "null");
-  const sent =
-    typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+if (api && newComment) {
   const thread = sent.in_reply_to === undefined ? "" : String(sent.in_reply_to);
   if (thread !== "") reply = { thread, body: sent.body === undefined ? "" : String(sent.body) };
 }
+
+/** Visit nested REST and GraphQL fixture records. */
+function* fixtureRecords(value: unknown): Generator<Record<string, unknown>> {
+  if (Array.isArray(value)) {
+    for (const entry of value) yield* fixtureRecords(entry);
+  } else {
+    const entry = recordOf(value);
+    if (entry === undefined) return;
+    yield entry;
+    for (const child of Object.values(entry)) yield* fixtureRecords(child);
+  }
+}
+
+const isPull = (entry: Record<string, unknown>) =>
+  typeof entry.number === "number" &&
+  (entry.headRefName !== undefined || entry.head !== undefined || entry.labels !== undefined);
+const post =
+  api &&
+  (method ?? (input !== undefined || Object.keys(given).length > 0 ? "POST" : "GET")) === "POST";
+const restLabels = api
+  ? args
+      .map((arg) => /^\/?repos\/[^/]+\/[^/]+\/issues\/(\d+)\/labels$/.exec(arg)?.[1])
+      .find(Boolean)
+  : undefined;
+const restReview = post
+  ? args
+      .map((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/reviews$/.exec(arg)?.[1])
+      .find(Boolean)
+  : undefined;
+const ReviewEvent = z.enum(["REQUEST_CHANGES", "APPROVE", "COMMENT"]);
+const ReviewComments = z.array(z.object({ path: z.string(), body: z.string() }));
+const cliEvent =
+  args.includes("--request-changes") || args.includes("-r")
+    ? "REQUEST_CHANGES"
+    : args.includes("--approve") || args.includes("-a")
+      ? "APPROVE"
+      : args.includes("--comment") || args.includes("-c")
+        ? "COMMENT"
+        : undefined;
+const event = ReviewEvent.safeParse(
+  prReview ? cliEvent : restReview !== undefined ? sent.event : undefined
+).data;
+const cliLabels = prEdit
+  ? flagValues("--add-label").flatMap((value) =>
+      value
+        .split(",")
+        .map((name) => name.trim())
+        .filter(Boolean)
+    )
+  : [];
+const graphqlLabels = graphql && /\baddLabelsToLabelable\s*\(/.test(query);
+let labelsAdded: { pull: number; names: string[] } | undefined;
+let review:
+  | {
+      pull: number;
+      event: z.infer<typeof ReviewEvent>;
+      body: string;
+      comments: z.infer<typeof ReviewComments>;
+      head: string;
+    }
+  | undefined;
 let mergedHead: string | undefined;
 /** Records the call with the status it exits with, then exits. */
 function exit(status: number): never {
@@ -178,6 +270,8 @@ function exit(status: number): never {
     ...(reply === undefined ? {} : { reply }),
     ...(resolved === undefined ? {} : { resolved }),
     ...(enqueue ? { enqueue } : {}),
+    labelsAdded,
+    review,
     ...(mergedHead === undefined ? {} : { mergedHead }),
     exit: status,
   };
@@ -214,17 +308,19 @@ if (body !== undefined) {
   kept = body;
 }
 let output: unknown = route.stdout ?? "";
+if (!post && restLabels !== undefined) {
+  const pull = [...fixtureRecords(routes.map(({ stdout }) => stdout))].find(
+    (entry) => entry.number === Number(restLabels) && isPull(entry)
+  );
+  if (Array.isArray(pull?.labels)) output = pull.labels;
+}
 let serialized = JSON.stringify(output);
 if (serialized.includes("{{HEAD}}") || serialized.includes("{{INITIAL_HEAD}}")) {
-  const ready = `${run}/ready.json`;
-  let head: string | undefined;
-  try {
-    head = Ready.parse(JSON.parse(readFileSync(ready, "utf8"))).head;
-  } catch {
-    // A missing or invalid head gets the same diagnostic below.
-  }
+  const head = initialHead();
   if (head === undefined) {
-    console.error(`gh-standin: the route ${route.match} needs a head, and ${ready} holds no head`);
+    console.error(
+      `gh-standin: the route ${route.match} needs a head, and neither ${readyFile} nor ${initialHeadFile} holds one`
+    );
     exit(1);
   }
   serialized = serialized
@@ -280,6 +376,101 @@ const queued = enqueue
       .safeParse(route.stdout).data?.data.enqueuePullRequest.pullRequest
   : undefined;
 if ((route.exit ?? 0) === 0) {
+  if (
+    cliLabels.length > 0 ||
+    (post && restLabels !== undefined) ||
+    graphqlLabels ||
+    event !== undefined
+  ) {
+    const records = [...fixtureRecords(routes.map(({ stdout }) => stdout))];
+    const pulls = records.filter(isPull);
+    const rawTarget = args[2];
+    const target =
+      !rawTarget || rawTarget.startsWith("-")
+        ? undefined
+        : (/\/pull\/(\d+)\/?$/.exec(rawTarget)?.[1] ?? rawTarget);
+    const pullNumber =
+      target === undefined
+        ? pulls[0]?.number
+        : /^\d+$/.test(target)
+          ? Number(target)
+          : pulls.find((pull) => [pull.id, pull.headRefName].includes(target))?.number;
+    let names = cliLabels;
+    let pull = pullNumber;
+    if (post && restLabels !== undefined) {
+      pull = Number(restLabels);
+      names = strings(Array.isArray(payload) ? payload : (sent.labels ?? arrays.labels));
+    } else if (graphqlLabels) {
+      const id = named("labelableId");
+      pull = id === undefined ? undefined : pulls.find((candidate) => candidate.id === id)?.number;
+      const labelIds = /\blabelIds\s*:\s*(?:\$(\w+)|\[([^\]]*)\])/.exec(query);
+      const ids =
+        labelIds?.[1] !== undefined
+          ? strings(variables[labelIds[1]] ?? arrays[labelIds[1]])
+          : [...(labelIds?.[2] ?? "").matchAll(/"(?:[^"\\]|\\.)*"/g)].map(([literal]) =>
+              String(JSON.parse(literal))
+            );
+      names = ids.flatMap((labelId) => {
+        const label = records.find((entry) => entry.id === labelId)?.name;
+        return typeof label === "string" ? [label] : [];
+      });
+    }
+    if (typeof pull === "number" && names.length > 0) {
+      const addedNames = [...new Set(names)];
+      labelsAdded = { pull, names: addedNames };
+      function withLabels(value: unknown): unknown {
+        if (Array.isArray(value)) return value.map(withLabels);
+        const entry = recordOf(value);
+        if (entry === undefined) return value;
+        if (entry.number !== pull || !isPull(entry))
+          return Object.fromEntries(
+            Object.entries(entry).map(([key, child]) => [key, withLabels(child)])
+          );
+        const connection = recordOf(entry.labels);
+        const previous = Array.isArray(entry.labels)
+          ? entry.labels
+          : Array.isArray(connection?.nodes)
+            ? connection.nodes
+            : [];
+        const labels = previous.map((label) =>
+          typeof label === "string" ? { name: label } : label
+        );
+        for (const name of addedNames) {
+          if (!labels.some((label) => recordOf(label)?.name === name)) labels.push({ name });
+        }
+        return {
+          ...entry,
+          labels: connection === undefined ? labels : { ...connection, nodes: labels },
+        };
+      }
+      keepRoutes(withLabels);
+    }
+    if (event !== undefined) {
+      const number = restReview === undefined ? pullNumber : Number(restReview);
+      const head =
+        typeof sent.commit_id === "string" && restReview !== undefined
+          ? sent.commit_id
+          : (pushed?.head ?? initialHead());
+      const comments = ReviewComments.safeParse(sent.comments ?? []);
+      if (typeof number !== "number" || head === undefined || !comments.success) {
+        console.error("gh-standin: a review needs a pull request, a head and valid comments");
+        exit(1);
+      }
+      const bodyFile = flagValues("--body-file").at(-1) ?? flagValues("-F").at(-1);
+      const reviewBody = prReview
+        ? (flagValues("--body").at(-1) ??
+          flagValues("-b").at(-1) ??
+          (bodyFile === undefined ? undefined : files[bodyFile]))
+        : sent.body;
+      review = {
+        pull: number,
+        event,
+        body: typeof reviewBody === "string" ? reviewBody : "",
+        comments: comments.data,
+        head,
+      };
+    }
+  }
   let selector: string | undefined;
   if (queued !== undefined) {
     selector = named("pullRequestId");

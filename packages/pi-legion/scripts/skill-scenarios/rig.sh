@@ -2683,16 +2683,33 @@ forward_end() {
 # `exit=bound` with held.txt. seed.ts capture-forward reads back the issue's spec and approvals.
 run_forward() {
   local scenario=$2 dir why head session_id bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
+  local comments
   local -a delivery=()
   dir=$forward_worlds/$scenario/$3
   require_label_texts "$co" "${P##*/}"
   why=$(bun "$here/score.ts" forward-world "$dir" 2>&1) || fail "the world $scenario/$3 is refused: $why"
   cp "$dir/world.json" "$dir/anchors.json" "$dir/fixtures.json" "$R/"
-  if jq -e '(.comments // []) | length > 0' "$dir/world.json" >/dev/null; then
+  comments=$(jq -r '(.comments // []) | length' "$dir/world.json")
+  if [ "$comments" -gt 0 ] || jq -e '.child or .mergeHolds or .moment == "retro-closed"' "$dir/world.json" >/dev/null; then
     delivery=(with-comments)
   fi
   own_dispatch project "$co" "${delivery[@]}"
-  seed_ts forward "$R/fixture.json" "$dir"
+  if jq -e '.parent or .child' "$dir/world.json" >/dev/null; then
+    (
+      # own_dispatch recorded this run's database. Keep its password out of Bun's and psql's argv.
+      set +x
+      local database dispatch_db pg_url_split_url pg_url_split_password pg_url_split_given
+      database=$(jq -er '.database | select(test("^run_[a-z0-9_]+$"))' "$R/dispatch.json") ||
+        fail "no scratch database in $R/dispatch.json"
+      pg_url_split_into "$pg_url" || fail "cannot read the scratch Postgres URL"
+      run_database_url dispatch_db SKILL_SCENARIOS_POSTGRES_URL "$pg_url_split_url" "$database" "seeding the forward tree" ||
+        fail "$dispatch_db"
+      if [ "$pg_url_split_given" = true ]; then export PGPASSWORD=$pg_url_split_password; fi
+      seed_ts forward "$R/fixture.json" "$dir" "$dispatch_db"
+    )
+  else
+    seed_ts forward "$R/fixture.json" "$dir"
+  fi
   base_env
   standins
   pod_standins
@@ -2705,7 +2722,7 @@ run_forward() {
   head=$(jq -r .head "$R/ready.json")
   why=$(forward_results "$head") ||
     fail "the run's Dispatch shows a before_merge check with no pass at the head $head, so the run stops: $why"
-  if [ "${#delivery[@]}" -ne 0 ]; then
+  if [ "$comments" -gt 0 ]; then
     session_id=$(jq -er .session "$R/ready.json")
     await_start entry "$entry_pid" "$rpc_ready_bound" "Envoy to register the pane session $session_id" \
       forward_registered "$session_id"

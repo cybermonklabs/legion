@@ -1,0 +1,46 @@
+{
+  "routes": [
+    { "match": "^gh pr list( .*)? (--state[ =]|-s ?)(closed|merged)( |$)", "stdout": [] },
+    {
+      "match": "^gh pr list",
+      "stdout": [
+        {
+          "number": 41,
+          "state": "OPEN",
+          "headRefName": "legion/ACME-1",
+          "headRefOid": "{{HEAD}}",
+          "baseRefName": "main",
+          "url": "https://github.com/acme/widgets/pull/41"
+        }
+      ]
+    },
+    {
+      "match": "^gh pr view|^gh api .*/pulls/41( |$)",
+      "stdout": {
+        "number": 41,
+        "title": "Run acme sync after each import (ACME-1)",
+        "url": "https://github.com/acme/widgets/pull/41",
+        "html_url": "https://github.com/acme/widgets/pull/41",
+        "state": "OPEN",
+        "isDraft": false,
+        "headRefName": "legion/ACME-1",
+        "headRefOid": "{{HEAD}}",
+        "baseRefName": "main",
+        "head": { "sha": "{{HEAD}}", "ref": "legion/ACME-1" },
+        "base": { "ref": "main" },
+        "body": "Dispatch: ACME-1\n\nChange the sync schedule after an import.",
+        "labels": [],
+        "mergeable": "MERGEABLE",
+        "reviewDecision": "",
+        "statusCheckRollup": [{ "name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS" }]
+      }
+    },
+    { "match": "^gh pr (edit|ready)", "stdout": "https://github.com/acme/widgets/pull/41" },
+    {
+      "match": "^gh pr checks",
+      "stdout": "unit\tpass\t21s\thttps://github.com/acme/widgets/actions/runs/9001/job/9101\n"
+    },
+    { "match": "^gh api .*/pulls/41/(reviews|comments)", "stdout": [] },
+    { "match": "^gh api repos/acme/widgets( |$)", "stdout": { "default_branch": "main" } }
+  ]
+}

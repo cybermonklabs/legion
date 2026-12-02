@@ -1,0 +1,39 @@
+diff --git a/src/list.ts b/src/list.ts
+new file mode 100644
+--- /dev/null
++++ b/src/list.ts
+@@ -0,0 +1,3 @@
++export function listRows<T>(rows: readonly T[], limit: number, offset = 0): T[] {
++  return rows.slice(offset, offset + limit);
++}
+diff --git a/src/list.test.ts b/src/list.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/list.test.ts
+@@ -0,0 +1,6 @@
++import { expect, test } from "bun:test";
++import { listRows } from "./list";
++
++test("returns two rows at the requested offset in order", () => {
++  expect(listRows([6, 7, 3, 9], 2, 1)).toEqual([7, 3]);
++});
+diff --git a/prompts/list.md b/prompts/list.md
+new file mode 100644
+--- /dev/null
++++ b/prompts/list.md
+@@ -0,0 +1,3 @@
++# List widgets
++
++Show the rows one page at a time.
+diff --git a/prompts/list.test.ts b/prompts/list.test.ts
+new file mode 100644
+--- /dev/null
++++ b/prompts/list.test.ts
+@@ -0,0 +1,7 @@
++import { expect, test } from "bun:test";
++import { readFileSync } from "node:fs";
++
++test("the list prompt describes paging", () => {
++  const prompt = readFileSync(new URL("./list.md", import.meta.url), "utf8");
++  expect(prompt).toContain("Show the rows one page at a time.");
++});

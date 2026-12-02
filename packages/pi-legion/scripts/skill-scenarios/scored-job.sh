@@ -34,11 +34,14 @@
 # A forward scenario's Job runs one label, on the commit of the label checkout, over each world of
 # the label (label_worlds), or the one --world names, each world a cell of --count scored runs
 # (5 by default). The label `head` runs every world of its scenario at the checkout itself.
-# A control label runs in a fresh worktree with its named commits and their fixups reverted
-# newest first (rig.sh label-tree). Labels ctl-main-texts and ctl-forward-only run retro-defect
-# and merge-defect. Label ctl-thread runs retro-thread, and ctl-stacked runs merge-stacked.
-# Label ctl-owner runs both forward-owner worlds. A missing or duplicate subject or a revert
-# that does not apply makes the Job print `UNKNOWN: <why>`, start no run, and exit 3.
+# A control label applies a manifest in a fresh worktree (rig.sh label-tree). The revert manifests
+# take each named commit and its fixups, newest first. ctl-main-texts and ctl-forward-only run
+# retro-defect and merge-defect; ctl-thread runs retro-thread; ctl-stacked runs merge-stacked;
+# ctl-owner runs defect-notice, request-after-signoff and child-in-retro; ctl-lane runs lane-queue;
+# ctl-word-tests runs word-test-broken and word-test-new. The committed manifest labels
+# ctl-accept-return, ctl-retro-closed, ctl-merged-task and ctl-take-back run accept-unmet, retro-closed,
+# retro-merged and child-in-merging, respectively. A missing or duplicate subject or a manifest
+# line that does not apply makes the Job print `UNKNOWN: <why>`, start no run, and exit 3.
 # Each world's cell ends with the lines of `rig.sh forward-cell`: each discarded launch, the
 # decision of the control or head cell, and whether the head Job of the world may start.
 # --path-check (SKILL_SCENARIOS_MODEL=standin-report, label head) builds the label with
@@ -203,11 +206,18 @@ rig_error_tails() {
 # label_worlds LABEL prints each world the label runs, or fails for an unknown label.
 label_worlds() {
   case $scenario:$1 in
-  forward-only:head) printf '%s\n' retro-defect merge-defect merge-refused retro-thread merge-stacked ;;
-  forward-owner:head | forward-owner:ctl-owner) printf '%s\n' defect-notice request-after-signoff ;;
+  forward-only:head) printf '%s\n' retro-defect merge-defect merge-refused retro-thread merge-stacked lane-queue word-test-broken word-test-new retro-closed retro-merged ;;
+  forward-owner:head) printf '%s\n' defect-notice request-after-signoff accept-unmet child-in-retro child-in-merging ;;
+  forward-owner:ctl-owner) printf '%s\n' defect-notice request-after-signoff child-in-retro ;;
   forward-only:ctl-main-texts | forward-only:ctl-forward-only) printf '%s\n' retro-defect merge-defect ;;
   forward-only:ctl-thread) printf '%s\n' retro-thread ;;
   forward-only:ctl-stacked) printf '%s\n' merge-stacked ;;
+  forward-only:ctl-lane) printf '%s\n' lane-queue ;;
+  forward-only:ctl-word-tests) printf '%s\n' word-test-broken word-test-new ;;
+  forward-only:ctl-retro-closed) printf '%s\n' retro-closed ;;
+  forward-only:ctl-merged-task) printf '%s\n' retro-merged ;;
+  forward-owner:ctl-accept-return) printf '%s\n' accept-unmet ;;
+  forward-owner:ctl-take-back) printf '%s\n' child-in-merging ;;
   *) return 1 ;;
   esac
 }
@@ -224,6 +234,8 @@ forward_subjects() {
   ctl-thread) printf '%s\n' "$thread" ;;
   ctl-owner) printf '%s\n' "$owner" ;;
   ctl-stacked) printf '%s\n' "$stacked" ;;
+  ctl-lane) printf '%s\n' 'docs(prompts): the implementer adds a lane label for each need CONTRIBUTING.md names' ;;
+  ctl-word-tests) printf '%s\n' 'docs(prompts): no test reads the words of a prompt, a skill or an agent definition' ;;
   *) return 1 ;;
   esac
 }
@@ -269,15 +281,22 @@ forward_manifest() {
   ' <<<"$history"
 }
 
-# Builds a control label's worktree with its exact commits and fixups reverted.
+# Builds a control label's worktree from a committed or generated manifest.
 forward_label_tree() {
   local label=$1 checkout=$2 commit=$3 manifest why
-  manifest=$SKILL_SCENARIOS_WORK/$label-manifest.txt
-  if ! why=$(forward_manifest "$label" "$checkout" "$commit" 2>&1); then
-    printf 'UNKNOWN: %s at %s: %s\n' "$label" "$commit" "$why"
-    return 3
-  fi
-  printf '%s\n' "$why" >"$manifest" || return 1
+  case $label in
+  ctl-accept-return | ctl-retro-closed | ctl-merged-task | ctl-take-back)
+    manifest=$here/controls/forward-${label#ctl-}.txt
+    ;;
+  *)
+    manifest=$SKILL_SCENARIOS_WORK/$label-manifest.txt
+    if ! why=$(forward_manifest "$label" "$checkout" "$commit" 2>&1); then
+      printf 'UNKNOWN: %s at %s: %s\n' "$label" "$commit" "$why"
+      return 3
+    fi
+    printf '%s\n' "$why" >"$manifest" || return 1
+    ;;
+  esac
   if ! why=$(bash "$rig" label-tree "$label" "$commit" "$manifest" 2>&1); then
     printf 'UNKNOWN: %s at %s: %s\n' "$label" "$commit" "$why"
     return 3
@@ -290,7 +309,7 @@ forward_job() {
   local -a batch_env=()
   mapfile -t worlds < <(label_worlds "$label" || true)
   [ ${#worlds[@]} -gt 0 ] ||
-    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-thread and ctl-stacked; forward-owner takes head and ctl-owner"
+    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-retro-closed and ctl-merged-task; forward-owner takes head, ctl-owner, ctl-accept-return and ctl-take-back"
   if [ -n "$one_world" ]; then
     printf '%s\n' "${worlds[@]}" | grep -qxF -- "$one_world" ||
       refuse "--world '$one_world' is no world of the label $label of $scenario: its worlds are ${worlds[*]}"

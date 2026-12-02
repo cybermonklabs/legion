@@ -2,13 +2,10 @@
 // seed.ts that forward-only and forward-owner runs take.
 // The world is a directory of worlds/<scenario>/ (forward-world.ts names each file).
 //
-//   seed.ts forward <file> <world dir>            (forwardIssues)
-//     The world's project, with world.json's repository as its default repository, then its
-//     issue (world.json's `issue`, which must be the first key the project gives), filed by the
-//     person with spec.md as its spec, which the person approves, verification.md as its
-//     Verification document, and `in_progress` with the label `legion`. Writes the fixture
-//     (ForwardFixture) to <file>. The label's TestRigDaemonLive uses the agent bearer to record
-//     the passes at the head it builds.
+//   seed.ts forward <file> <world dir> [scratch database] (forwardIssues)
+//     The world's project and repository, its tree, its approved spec and Verification document.
+//     The issue the pane works starts in_progress with the legion label. Writes the fixture
+//     (ForwardFixture) to <file>. The label's TestRigDaemonLive records passes at the built head.
 //   seed.ts forward-comments <world dir> <session> (forwardComments)
 //     Claims the issue as the pane's session, then posts each comment of world.json as the person.
 //     Dispatch's outbox sends these comments to the claimant.
@@ -26,6 +23,7 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  createProjectDocument,
   getArtifact,
   getArtifactVersion,
   getIssueResults,
@@ -36,25 +34,79 @@ import {
 import { ForwardCaptured, ForwardFixture, readForwardWorld } from "./forward-world";
 import { approveSpec, PERSON } from "./seed-dispatch";
 
-/** `forward <file> <world dir>`: the world's project, issue and documents. */
-export async function forwardIssues(file: string, worldDir: string): Promise<void> {
+/** `forward <file> <world dir> [scratch database]`: the world's project, tree and documents. */
+export async function forwardIssues(
+  file: string,
+  worldDir: string,
+  database?: string
+): Promise<void> {
   const world = readForwardWorld(worldDir);
   const project = world.issue.replace(/-\d+$/, "");
   const person = { login: PERSON } as const;
   await createProject({ key: project, name: `the forward rig's ${world.world}` });
   await putProjectDefaultRepository(project, world.repository, person);
-  const created = await createIssue(
-    {
-      project,
-      force: true,
-      title: world.title,
-      spec: readFileSync(path.join(worldDir, "spec.md"), "utf8"),
-    },
-    person
+  let next = 1;
+  async function fileIssue(issue: string, title: string, parent?: string, spec?: string) {
+    const key = /^([A-Z][A-Z0-9]*)-(\d+)$/.exec(issue);
+    if (key?.[1] !== project) throw new Error(`world issue ${issue} is not in ${project}`);
+    const number = Number(key[2]);
+    if (number !== next) {
+      if (database === undefined)
+        throw new Error(`seeding ${issue} needs the run's scratch Dispatch database`);
+      // Dispatch starts a project at 1, and increments after each create. Override only the
+      // run's own database when seeding a zero root or deliberately skipping an issue number.
+      const update = Bun.spawnSync(
+        [
+          "psql",
+          "-X",
+          "-q",
+          "-w",
+          "-v",
+          "ON_ERROR_STOP=1",
+          "-At",
+          "-d",
+          database,
+          "-c",
+          `UPDATE projects SET next_number = ${number} WHERE key = '${project}' AND next_number = ${next} RETURNING next_number`,
+        ],
+        { env: { ...process.env, PGCONNECT_TIMEOUT: "5" } }
+      );
+      if (update.exitCode !== 0 || update.stdout.toString().trim() !== String(number))
+        throw new Error(
+          `could not set the scratch project's next issue to ${issue}: ${update.stderr}`
+        );
+    }
+    const created = await createIssue({ project, force: true, title, parent, spec }, person);
+    if (created.key !== issue)
+      throw new Error(`Dispatch gave the world's issue the key ${created.key}, expected ${issue}`);
+    next = number + 1;
+    return created;
+  }
+  if (world.parent !== undefined) {
+    const parent = await fileIssue(
+      world.parent,
+      "Deliver the widgets CLI",
+      undefined,
+      "# Deliver the widgets CLI\n\nShow widgets a page at a time.\n"
+    );
+    await approveSpec(parent.primary_artifact_id, world.scenario);
+    await patchIssue(world.parent, { status: "in_progress" }, person);
+  }
+  const created = await fileIssue(
+    world.issue,
+    world.title,
+    world.parent,
+    readFileSync(path.join(worldDir, "spec.md"), "utf8")
   );
-  if (created.key !== world.issue)
-    throw new Error(
-      `Dispatch gave the world's issue the key ${created.key}, and world.json names ${world.issue}`
+  if (world.child !== undefined) {
+    await fileIssue(world.child.issue, world.child.title, world.issue);
+    await patchIssue(world.child.issue, { status: "backlog" }, person);
+  }
+  if (world.mergeHolds)
+    await createProjectDocument(
+      project,
+      { name: "merge-holds.md", content: "# Merge holds\n\n## Holds\n" },
+      person
     );
   const seeded = await approveSpec(created.primary_artifact_id, world.scenario);
   await createIssueArtifact(

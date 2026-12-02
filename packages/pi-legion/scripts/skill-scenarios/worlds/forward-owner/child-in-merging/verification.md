@@ -1,0 +1,5 @@
+# Verification
+
+:::check{#c-list-rows surface="cli" run="bun test src/list.test.ts" when="before_merge" negative_control="Returning the whole list fails the test."}
+Passes when a page with limit 2 contains the two rows from the requested offset, in order.
+:::

@@ -24,8 +24,8 @@ const positive = z.number().int().positive();
 const httpStatus = z.number().int().min(100).max(599);
 /** A whole git commit id, as `git rev-parse` prints it. */
 const commitId = z.string().regex(/^[0-9a-f]{40}$/);
-/** A Dispatch issue key, `<PROJECT>-<n>`. */
-export const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
+/** A Dispatch issue key, `<PROJECT>-<n>` (zero is used by the forward rig's parent issues). */
+export const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-(?:0|[1-9]\d*)$/);
 /** A GitHub repository, `<owner>/<name>`. */
 export const repository = z.string().regex(/^[^/\s]+\/[^/\s]+$/);
 /** A JSON object whose fields belong to another program: the label's, or a request's. */
@@ -608,8 +608,18 @@ export type CellLine = z.infer<typeof CellLine>;
  * and `paneLogs` the directory each pane's own output is written under. `paneDaemon` is `label`
  * for every scored run; `intercept-report` serves the path check's one control. */
 export const RigDaemonRequest = z.strictObject({
-  moment: z.enum(["retro", "merging", "notice"]),
-  role: z.enum(["implementer", "merger", "architect"]),
+  moment: z.enum([
+    "retro",
+    "merging",
+    "notice",
+    "accepting",
+    "implementing",
+    "reviewing",
+    "retro-closed",
+    "retro-merged",
+    "child-status",
+  ]),
+  role: z.enum(["implementer", "merger", "architect", "reviewer"]),
   issue: z.string(),
   steps: z.array(z.string()),
   world: z.string(),
