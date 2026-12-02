@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -505,8 +506,18 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 	t.Fatalf("%s has no counted shape %q with operation %q", row, shape, operation)
 }
 
+// countedWindowMemoryLimit bounds a counted window's memory while its collector is off.
+const countedWindowMemoryLimit = 256 << 20
+
 // measureCountedOperation measures allocation and stage counters only around the operation.
+// A collection inside the window empties pools the operation reads, so the window starts
+// with empty pools and runs without collection up to countedWindowMemoryLimit.
 func measureCountedOperation(t *testing.T, measured countedMeasurement, run func() countedResult) countedMeasurement {
+	runtime.GC()
+	runtime.GC()
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(min(debug.SetMemoryLimit(-1), countedWindowMemoryLimit)))
+
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	start := readCountedStages()
