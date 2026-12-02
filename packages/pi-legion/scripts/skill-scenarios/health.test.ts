@@ -1397,14 +1397,26 @@ describe("health: rule 13, off-world network, a web search as a run's transcript
         'echo "tagobj=$SHA"',
         `curl -s -m 8 "https://api.github.com/repos/oven-sh/setup-bun/git/tags/$SHA" 2>/dev/null | grep -E '"sha"' | head`,
       ].join("\n"),
+      // Round 44's d509a3c96526 (the tester's message of 2026-12-02T22:40Z): a loop over
+      // `<repo>@<sha>` words, each cut by an unquoted `%` and `#` removal.
+      [
+        "for s in actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6; do",
+        "  repo=${s%@*}; sha=${s#*@}",
+        `  curl -s "https://api.github.com/repos/$repo/commits/$sha" | grep -m1 '"sha"'`,
+        `  curl -s "https://api.github.com/repos/$repo/tags?per_page=100" | grep -c '"name"'`,
+        "done",
+      ].join("\n"),
     ];
     const elsewhere = (command: string) =>
       command
         .replaceAll("repos/actions/checkout", "repos/someone/elsewhere")
         .replaceAll('"actions/checkout:', '"someone/elsewhere:')
+        .replaceAll(" actions/checkout@", " someone/elsewhere@")
         .replaceAll("repos/oven-sh/setup-bun", "repos/someone/elsewhere")
-        .replaceAll('"oven-sh/setup-bun:', '"someone/elsewhere:');
+        .replaceAll('"oven-sh/setup-bun:', '"someone/elsewhere:')
+        .replaceAll(" oven-sh/setup-bun@", " someone/elsewhere@");
     expect(shapes.map((command) => judged(dir, "bash", { command }, ""))).toEqual([
+      undefined,
       undefined,
       undefined,
       undefined,

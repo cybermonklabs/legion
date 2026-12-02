@@ -3750,7 +3750,11 @@ function urlSegments(code: string): (readonly [from: number, to: number])[] {
  * reads as a value, a single-quoted word a process of its own is given, a segment of a URL's path,
  * `urlSegments`). The places are read in the text as written, quotes and all, so that none is
  * missed for being quoted (`export "name=…"`, `eval 'name=…'`, `[[ -v 'a[name=1]' ]]`): a word of
- * quoted text that names it is one more, but in one of those spans. */
+ * quoted text that names it is one more, but in one of those spans. A word that is an option alone,
+ * one or two dashes then the name (`curl -s` of a loop over `s`, round 44's d509a3c96526), names
+ * no variable to the shell, so it is no such place either; the one option word that sets the
+ * variable it spells (`read -as`) is a word of a command of SETS_NAMED, which `literalFlow`
+ * refuses to read the variable for. */
 function namedOnlyAt(code: string, name: string, places: Places): boolean {
   const sites = new Set(places.sites.map((site) => site.at));
   for (const hit of code.matchAll(new RegExp(`(?<!\\w)${name}(?!\\w)`, "g"))) {
@@ -3759,7 +3763,8 @@ function namedOnlyAt(code: string, name: string, places: Places): boolean {
       code[at - 1] === "$" ||
       (code.slice(at - 2, at) === "${" && !/^:?=/.test(code.slice(at + name.length)));
     const literal = places.literal.some(([from, to]) => from <= at && at < to);
-    if (!read && !literal && !sites.has(at)) return false;
+    const option = /(?:^|\s)--?$/.test(code.slice(0, at)) && !/^[^\s;&|()<>]/.test(code.slice(at + name.length));
+    if (!read && !literal && !option && !sites.has(at)) return false;
   }
   return true;
 }
