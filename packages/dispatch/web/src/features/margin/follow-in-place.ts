@@ -55,10 +55,13 @@ function anchorInBox(event: MouseEvent, container: Element): HTMLAnchorElement |
  * (`dispatchOrigins`) is followed on the page's own, where the reader holds a session. A click
  * with a key held or with another button, a link inside an editable text, a link to a download,
  * to another window, to an origin Dispatch does not name or to a path the server answers itself
- * (`SERVER_ROOT`), a link inside an inner modal dialog, and a click already prevented by a router
- * `Link`, a picture (`DispatchPicture`), or any earlier handler are left untouched. A link to the
- * address the reader is at replaces it, as the router's `Link` does, so Back leaves the page as it
- * does from a tie's chip to that address.
+ * (`SERVER_ROOT`), a link whose href the URL parser refuses, whose URL is neither `http:` nor
+ * `https:` (a `blob:` URL names a Dispatch origin but no path of the page) or whose path starts
+ * with `//` (which the history API reads as another host's address, so `appHref` refuses it too),
+ * a link inside an inner modal dialog, and a click already prevented by a router `Link`, a
+ * picture (`DispatchPicture`), or any earlier handler are left untouched. A link to the address
+ * the reader is at replaces it, as the router's `Link` does, so Back leaves the page as it does
+ * from a tie's chip to that address.
  *
  * Returns `true` when it followed the press and called `event.preventDefault()`.
  */
@@ -72,8 +75,15 @@ export function followInPlace(
   const anchor = anchorInBox(event, container);
   if (anchor === null || anchor.isContentEditable) return false;
   if (anchor.hasAttribute("download") || anchor.getAttribute("target") !== null) return false;
-  const url = new URL(anchor.href, window.location.href);
-  if (!dispatchOrigins().includes(url.origin) || SERVER_ROOT.test(url.pathname)) return false;
+  let url: URL;
+  try {
+    url = new URL(anchor.href, window.location.href);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  if (url.pathname.startsWith("//") || SERVER_ROOT.test(url.pathname)) return false;
+  if (!dispatchOrigins().includes(url.origin)) return false;
   event.preventDefault();
   const path = `${url.pathname}${url.search}${url.hash}`;
   navigate(path, { replace: path === current });

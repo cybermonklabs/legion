@@ -233,6 +233,45 @@ test("a link outside every row to a document of the issue records the address it
   }
 });
 
+/** The page at the address the router holds with a link whose href the URL parser refuses. */
+function UnparsedLinkPage(): ReactNode {
+  const { hash, pathname, search } = useLocation();
+  return (
+    <FollowRecordProvider issueKey="CORE-1">
+      <Recorded />
+      <div data-issue-page="">
+        <output data-testid="where">{`${pathname}${search}${hash}`}</output>
+        <a href="http://[x">An unparsed link</a>
+      </div>
+    </FollowRecordProvider>
+  );
+}
+
+test("a press on a link whose href the URL parser refuses throws nothing and records nothing", async () => {
+  const user = userEvent.setup();
+  const thrown: unknown[] = [];
+  const heard = (event: ErrorEvent) => thrown.push(event.error);
+  // The browser's own follow of the link is no part of the case.
+  const stop = (event: Event) => event.preventDefault();
+  window.addEventListener("error", heard);
+  document.addEventListener("click", stop);
+  const view = render(
+    <MemoryRouter initialEntries={[PRESSED_AT]}>
+      <UnparsedLinkPage />
+    </MemoryRouter>
+  );
+  try {
+    await user.click(screen.getByRole("link", { name: "An unparsed link" }));
+    expect(thrown, "the page's press listener threw on the unparsed href").toEqual([]);
+    expect(where().textContent).toBe(PRESSED_AT);
+    expect(recorded()).toBeUndefined();
+  } finally {
+    view.unmount();
+    document.removeEventListener("click", stop);
+    window.removeEventListener("error", heard);
+  }
+});
+
 /** Another document of the issue, which a link in an opened document opens. */
 const PLAN = "/issues/CORE-1/artifacts/plan-md";
 

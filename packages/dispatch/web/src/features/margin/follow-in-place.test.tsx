@@ -316,6 +316,11 @@ const LEFT_TO_BROWSER: readonly {
   { href: "/ws/live", what: "a SERVER_ROOT /ws path" },
   { href: "/healthz", what: "a SERVER_ROOT /healthz path" },
   { href: "/assets/app.js", what: "a SERVER_ROOT /assets path" },
+  { href: `blob:${SERVED_ORIGIN}/7d1c0e2a-blob`, what: "a blob: URL of the page's origin" },
+  {
+    href: `${SERVED_ORIGIN}//external.example.test/issues`,
+    what: "a link whose path starts with //",
+  },
 ];
 
 for (const { click, href = TARGET, link, what } of LEFT_TO_BROWSER) {
@@ -343,6 +348,28 @@ for (const { click, href = TARGET, link, what } of LEFT_TO_BROWSER) {
     }
   });
 }
+
+test("a link whose href the URL parser refuses throws nothing and is left to the browser", async () => {
+  const restore = stubViewport(PHONE_WIDTH);
+  const { details, moves, view } = await mountDetails({
+    content: <a href="http://[x">Unparsed link</a>,
+  });
+  const thrown: unknown[] = [];
+  const heard = (event: ErrorEvent) => thrown.push(event.error);
+  window.addEventListener("error", heard);
+  try {
+    const link = details.querySelector("a[href]");
+    if (link === null) throw new Error("unparsed link was not rendered");
+    expect(dispatchClick(link), "the unparsed link was intercepted").toBe(true);
+    expect(thrown, "a listener threw on the unparsed href").toEqual([]);
+    expect(address()).toBe(START);
+    expect(moves).toEqual([]);
+  } finally {
+    window.removeEventListener("error", heard);
+    view.unmount();
+    restore();
+  }
+});
 
 test("a router Link inside Details is followed once with its own state", async () => {
   const restore = stubViewport(PHONE_WIDTH);

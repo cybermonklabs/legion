@@ -110,9 +110,14 @@ const FollowRecordsContext = createContext<FollowRecords>(NO_RECORDS);
 
 /** The path of the document of the issue `issueKey` that `link` opens on this page - its own
  *  address, `/issues/<key>/artifacts/<slug>` - or undefined where it opens anything else: an
- *  address of another issue, of another origin, or no document. */
+ *  address of another issue, of another origin, no document, or an href the URL parser refuses. */
 function documentPath(link: HTMLAnchorElement, issueKey: string): string | undefined {
-  const url = new URL(link.href, window.location.href);
+  let url: URL;
+  try {
+    url = new URL(link.href, window.location.href);
+  } catch {
+    return undefined;
+  }
   if (url.origin !== window.location.origin) return undefined;
   const route = parseIssuePath(url.pathname, url.search);
   return route?.kind === "artifact" && route.key === issueKey ? url.pathname : undefined;
