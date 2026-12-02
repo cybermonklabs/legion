@@ -44,7 +44,7 @@ func TestCopyRefusesProductionAndAForeignDatabase(t *testing.T) {
 
 	var apiResp cloudSQLInstanceResponse
 	adminSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer test-token" {
+		if got := r.Header.Get("Authorization"); got != "Bearer "+cloudsqlTestToken {
 			http.Error(w, "missing bearer", http.StatusUnauthorized)
 			return
 		}
