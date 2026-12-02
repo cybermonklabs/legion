@@ -346,13 +346,16 @@ The person makes those calls from their browser session, with a personal token t
 A decision's Keep (`POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` with `kept`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
 
 The OAuth scope `p0` opens no route: it lets a write make work P0, and the write checks it itself.
-A priority of `0` on `POST /api/v1/issues` and `PATCH /api/v1/issues/{key}` needs `p0` when the write makes the issue's own priority `0`, from none or from another value.
+A priority of `0` on `POST /api/v1/issues` and `PATCH /api/v1/issues/{key}` needs `p0` or the project's registered Legion controller when it changes the issue's own priority to `0`.
 An issue with no priority of its own takes the priority of the nearest issue above it that has one (`resolved_priority`, `GET /api/v1/issues`, below).
-So a move under another parent, and a clear of the issue's own priority, need `p0` where they make the issue, or an issue under it that takes its priority from it, go from `1` to `3`, or none, to `0`.
-A new issue with no priority of its own under a parent that reads P0 needs `p0` too, unless the writer's session is that parent's architect.
+A move under another parent or a clear of the issue's own priority needs the same authority when it changes work's resolved priority to P0.
+A new child with no priority of its own under a P0 parent needs the same authority, unless the writer qualifies as the parent's architect.
+The controller must use its own broker credential, and the project's daemon must publish its session.
+The shared agent token never qualifies for the controller exception, even if the project does not require proven sessions for other writes.
 A move that sets no parent, and the `unlink_children` of a status change, need no scope: a detach makes no issue P0.
 Keeping P0, lowering it, priorities `1` to `3` and a move that leaves each resolved priority as it was need no scope.
-A credential without `p0` is refused `403 OAUTH_SCOPE_REQUIRED` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"`, before every refusal that reads the stored issue, such as `409 ISSUE_CLOSED`, and the write writes no field and no event.
+If no exception applies, Dispatch refuses a credential without `p0` with `403 OAUTH_SCOPE_REQUIRED` and `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"`.
+This refusal precedes the refusals that read the stored issue, such as `409 ISSUE_CLOSED`, and changes no issue field or event.
 A close whose priorities move between the `PATCH`'s first read and its owner's lock can settle the issue's documents and is then refused (`PATCH /api/v1/issues/{key}`, below).
 A person's browser sign-in holds `person`, `approve` and `p0`.
 A personal token holds `p0` only where its maker gave it, at the mint or at a later change of its scopes, and may hold it alone.
@@ -382,7 +385,7 @@ So every read at the present time asks GitHub what a writer's read at that momen
 For each result commit that no stored head and no writer's claim or settle covers, it makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`), and for each pull request that read names whose title, body, branch and links name no issue Dispatch holds, it reads the commit messages, one to five pages of 100 (`GET /repos/{owner}/{repo}/pulls/{number}/commits`, `delivery.fetchCommitMessagesWithToken`).
 It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers, the check-runs read of a check CI proves at the issue's newest pull request head (one page of 100, and the next while a page comes full) on every read, and the repository's default-branch read wherever the process's cache entry is older than five minutes.
 A read at a cut, by `as_of` or by a token that carries one, asks GitHub nothing: it answers the results as they stood at the cut and refuses `?at=` with `400 AS_OF_NOT_SERVED` (Reads at a past time, below).
-A read at the present time that names a commit with `?at=` asks GitHub only for the check runs of a check CI proves.
+A read at the present time that names a commit with `?at=` makes only the reads of GitHub for a check CI proves: its check runs, and, where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for (`fillMergeTimes`), which orders the merged heads.
 Those reads spend the GitHub App installation's rate limit, the one the writers' reads and both reconciles spend; GitHub gives an installation at least 5,000 REST requests an hour (its `X-RateLimit-Limit`, which Dispatch does not read).
 A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour: an issue with one uncovered result commit whose pull request's title names it (`TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`, rows 2 and 3) makes two, the pulls read and the default-branch read, so a poll every 10 seconds spends 720 an hour, and a read whose issue has 300 uncovered result commits makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
 When GitHub answers a request as rate-limited, the client records the limit until `Retry-After`, else `X-RateLimit-Reset` where no request is left, else a minute, and at most an hour (`githubapp.Client.request`), and until then it sends no request on that installation's token for any caller in any process (`githubapp.Client.send`; the App's own installation lookups and token mints are not held).
@@ -6334,6 +6337,18 @@ Each item below names a path with its method and identity, then its purpose.
   `dispatch project-update --project <KEY> --proven-sessions on|off` sends the `PUT` or the `DELETE`.
   Only the project's roll-out issue turns it on, once the project's daemon and pods write with tokens of their own: turned on before that, it stops every architect write and every role-holder publication on the shared token until a person turns it off, which costs time and loses no data.
 
+- `/api/v1/projects/{key}/controller` (GET, PUT; cookie, trusted header, or bearer)
+
+  Publish the project's controller with a broker token that proves `legion-daemon:<KEY>` and holds `legion-status`.
+  The JSON body contains `session` (a session ID, or `null` for revocation) and `revision` (a non-negative integer).
+  Revision zero needs a null session.
+  Dispatch refuses a daemon publication with a missing or invalid revision as `400 INVALID_PROJECT`.
+  Dispatch refuses any other credential that tries to publish a session as `403 ROLE_HOLDER_FORBIDDEN`.
+  A credential that can write the project's issues can clear the binding with `{"session":null}`, without changing the highest accepted revision.
+  A lower revision returns the current record without a change.
+  The answer to each method contains `session`, `written_at` and the highest accepted `revision`.
+  The revision is `null` before Dispatch accepts its first publication.
+
 - `/api/v1/projects/{key}/default-repository` (PUT; cookie, trusted header, or bearer)
 
   Set or clear a project's default repository: `{"repo": "owner/name"}` sets it, and `{"repo": null}` clears it.
@@ -6719,12 +6734,13 @@ Each item below names a path with its method and identity, then its purpose.
   When Legion runs the new issue, because it or an issue of its own project above it carries the label `legion`, a create under a parent from a writer that is no person and no architect of the parent or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
   A create under a parent of another project is judged as a root of the new issue's own project, which the check does not judge.
 
-  - A priority of `0` needs the `p0` scope: without it the create is `403 OAUTH_SCOPE_REQUIRED` naming `p0`, before the duplicate check, and it writes nothing.
-    A new issue with no priority of its own takes the priority its parent reads (`resolved_priority`), so a create with no priority under a parent that reads P0 needs `p0` too, unless the writer's session is the parent's architect (`refuseNewChildP0WithoutScope` in `internal/dispatch/api/p0_scope.go`).
+  - A priority of `0` needs the `p0` scope or the project's registered controller on its own broker credential.
+    A new issue with no priority of its own takes the priority its parent reads (`resolved_priority`).
+    Under a P0 parent, the same requirement applies unless the writer is the parent's architect (`refuseNewChildP0WithoutScope` in `internal/dispatch/api/p0_scope.go`).
     That session is the one that the parent's own `architect` row of `issue_role_holders` names (`PUT /api/v1/issues/{key}/role-holders`, below), in whatever project the parent is.
     While the parent's project's proven-sessions setting is on, that session counts only on a credential that proves it (`model.Actor.Proven`).
     The architect of an issue further above, a session that holds another role of the parent, and the holder of the parent's claim do not count.
-    From them, and from every other credential without `p0`, such a create is `403 OAUTH_SCOPE_REQUIRED` naming `p0`, before the duplicate check, and it writes nothing.
+    If no exception applies and the credential lacks `p0`, Dispatch returns `403 OAUTH_SCOPE_REQUIRED` naming `p0` before the duplicate check and writes nothing.
     A parent that does not exist, or one of a private project that the credential does not name, gets the answer it got before.
     A priority of `1` to `3` needs no scope, and a create with no priority needs none where it names no parent, or a parent that does not read P0.
     A create from a reference that Dispatch already imported answers that issue and sets no priority.
@@ -6738,15 +6754,16 @@ Each item below names a path with its method and identity, then its purpose.
   A title is trimmed, and one over 1,000 characters is `400 CAP_EXCEEDED`, as on creation.
   `expected_sequence` makes the write conditional: `409 ISSUE_CHANGED` when the issue's last event is no longer that sequence.
 
-  - A priority of `0` needs the `p0` scope when the write makes the issue's own priority `0`, from none or from another value.
-    A move under another parent, and a clear of the issue's own priority (`priority: null`), need `p0` where they make the issue, or an issue under it that takes its priority from it, go from a resolved priority of `1` to `3`, or none, to `0` (`refuseResolvedP0WithoutScope` in `internal/dispatch/api/p0_scope.go`).
+  - A write that changes the issue's own priority to `0` needs the `p0` scope or the project's registered controller on its own broker credential.
+    The same rule applies to a move or clear (`priority: null`) that changes resolved priority to P0 on the issue or a descendant (`decidePatchP0` in `internal/dispatch/api/p0_scope.go`).
     Each such issue under it resolves to what the issue passes down, so the check reads the issue alone: what it resolves to before the write, and after the write its own priority, else what its parent after the write resolves to.
-    The check reads the whole chain above the issue, its issues of projects the credential cannot see included, so a writer who cannot see a P0 issue's project still needs `p0` to move work under it.
+    The check reads the whole chain above the issue, including projects the credential cannot see.
     A move that sets no parent (`parent: null`) needs no `p0`, since a detach only turns a priority that the issue took from above into none.
-    A credential without `p0` is refused `403 OAUTH_SCOPE_REQUIRED` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"`, before every refusal that reads the issue (`409 ISSUE_CHANGED` and `409 ISSUE_CLOSED` among them), and the write writes no field of the issue and no event of it.
+    If no exception applies, Dispatch refuses a credential without `p0` with `403 OAUTH_SCOPE_REQUIRED` and `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"`.
+    This precedes refusals such as `409 ISSUE_CHANGED` and `409 ISSUE_CLOSED`, and changes no issue field or event.
     A write that keeps priority `0` on an issue that holds it, lowers it or sets `1` to `3` needs no scope, and neither does a move that leaves each resolved priority as it was, such as a move of an issue that keeps a priority of its own.
-    For a close (`status: done`) from a credential without `p0` that names priority `0`, clears the issue's own priority or names a parent, the `PATCH` reads the issue's priorities before it settles the documents (`refuseP0BeforeSettlement`).
-    Where the write would make work P0, it refuses the close there, with no document version and no ask.
+    Before it settles documents on a close (`status: done`), Dispatch checks whether a request without `p0` would make work P0 (`refuseP0BeforeSettlement`).
+    If so, Dispatch refuses the close unless the verified controller exception applies.
     A close whose priorities move between that read and the owner's lock can settle the documents and is then refused, as a close the spec-writer check refuses can be.
     Every `PATCH` that names a priority or a parent takes the deployment's dependency lock before any owner lock (`lockIssueDependencyWrite` in `internal/dispatch/api/issue_parent.go`), as a create under a parent and each step of a status change that unlinks a child do.
     So no other write of a priority or a parent changes what this check reads, or what the `issue.updated` events that the write appends on the issues under it (below) say, before the write commits.
@@ -7229,10 +7246,16 @@ Each item below names a path with its method and identity, then its purpose.
     Two results recorded in transactions that overlapped can come back in either order.
 
   - `?at=<40-hex commit>` compares every check of the issue with that one commit and nothing else.
-    CI checks still read the issue-wide heads.
+    CI checks read the issue-wide heads: every open head, or if none is open, the final head of the pull request that merged last.
+    They also read the named commit in each repository where it heads an open or merged pull request of the issue.
     A derived result counts at the named commit only where its head matches that commit.
+    If Dispatch reads other heads but none at the named commit, the CI check reads `not_derived_at`.
+    If Dispatch selects no head at all, the CI check reads `no_head` instead.
+    In either case, Dispatch reads no check run at the named commit.
     A named read has no required heads.
-    A `before_merge` check there still needs a standing pass at the named commit, with no fail there.
+    A `before_merge` check answers as a subject at the named commit would.
+    It needs a standing pass there with no fail there.
+    It answers `no` for `fail` or `no_result`, or `unknown` for `pass_and_fail` or `read_failed`.
     A named read is a read of that one commit's history: it applies no check's `branches` and no state not yet due, so a role decides from the read with no `?at=`.
 
   Each check carries `compared_with`, every commit and branch its results are compared with in the order they are asked about, `compared_nothing` where it has none, and `pass_stands`.
@@ -7374,21 +7397,25 @@ Each item below names a path with its method and identity, then its purpose.
     — Dispatch already holds an open or merged pull request whose head is that commit, whatever issue it is attributed to, since its own passes keep reading that row;
     or a read has already been told of a pull request whose head is another commit, which answers about this commit for now and holds the pair off for `delivery.CommitPullSettledFor` (one hour, `delivery.CommitPullReads`), after which it is read through again, since a pull request opened later can have its head at that commit.
 
-  A check CI proves is one whose `ci_check` names a GitHub check run, with `when` `before_merge`, no `run`, a `negative_control`, and no result recorded against it (`validCICheck`, `docs.CICheckRuleIn`).
-  No role records its result (POST below refuses one), and Dispatch stores nothing for it.
-  Without a named commit, Dispatch reads CI at the check's subjects: the open heads in scope, or the final head of the last merge in scope if none are open.
-  On that read, a not-yet-due check reads no CI, derives no result, and has no pull-request line.
-  A merged set without an order reads unknown.
-  The read asks every distinct head's check runs, on every page, within one shared ten-second deadline (`api/results_ci.go`, `deriveCIResults`).
-  Of the runs named exactly as `ci_check` says, the one of the highest id decides.
-  An issue holding no such check makes no read of check runs at all.
+  - A check CI proves is one whose `ci_check` names a GitHub check run, with `when` `before_merge`, no `run`, a `negative_control`, and no result recorded against it (`validCICheck`, `docs.CICheckRuleIn`).
+    No role records its result (POST below refuses one), and Dispatch stores nothing for it.
+    Without a named commit, Dispatch reads CI at the check's subjects: the open heads in scope, or the final head of the last merge in scope if none are open.
+    On that read, a not-yet-due check reads no CI, derives no result, and has no pull-request line.
+    A named read uses issue-wide heads and adds the named commit wherever it heads an open or merged pull request of the issue.
+    An unmatched commit reads `not_derived_at` (below), and a check with no head to read at all reads `no_head`.
+    A merged set without an order reads unknown.
+    The read asks every distinct head's check runs, on every page, within one shared ten-second deadline (`api/results_ci.go`, `deriveCIResults`).
+    Of the runs named exactly as `ci_check` says, the one of the highest id decides.
+    An issue holding no such check makes no read of check runs at all.
 
   - Such a check carries `ci`, `{run, state, case, detail, line}`.
     With several required heads, the top-level `ci` describes the first selected head, not all head verdicts.
     Each required head keeps its own CI reading among the check's subjects.
-    With `?at=<commit>`, the top-level `ci` describes the head at that commit.
+    With `?at=<commit>`, the top-level `ci` describes the first head at that commit.
+    When pull requests in several repositories head that commit, Dispatch reads it in each repository.
+    The verdict comes from the check's `pass_stands`, not its `ci`: a fail or a failed read in any of those repositories keeps it from `yes`.
     If Dispatch reads other heads but none match, `ci` answers `no_result` for `not_derived_at`, with the named `commit`, no `repo`, and a `detail` that lists the heads read.
-    Dispatch reads no check run at that commit and never answers with another head's run.
+    Dispatch reads no check run at the named commit in that case and never answers with another head's run.
     `state` is `pass`, `fail`, `no_result` or `unread`.
     `case` is the conclusion that decided it — `success` passes, and `failure`, `timed_out`, `action_required`, `startup_failure`, `stale` and a conclusion this list does not name, as GitHub wrote it, fail — or one of the cases of no result:
     `neutral`, `skipped`, `cancelled`, `not_completed`, `absent` (no run of that name at the head), `no_head` (no open or merged head in scope) and `not_derived_at` (above), each `no_result`, and `github_unreadable` (`unread`: no App key, a token GitHub would not mint, an HTTP error, a rate limit or the deadline).
