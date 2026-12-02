@@ -47,6 +47,7 @@ import type {
 } from "../../api/types";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
+import * as readersPlace from "../doc/readers-place";
 import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -2798,10 +2799,14 @@ test("the address of a short reply under a long root turn keeps the reply where 
   const { restore: restoreReads } = stubHistoryReads(log, {
     messages: [{ ...root, replies: [reply] }],
   });
-  // Details' own box, which the history scrolls in, at the top of the window.
+  // Details' own box, which the history scrolls in, at the top of the window: it shows
+  // `VIEW_HEIGHT` of what it holds, and holds far more.
   const box = document.body.appendChild(document.createElement("div"));
   box.style.overflowY = "auto";
-  Object.defineProperty(box, "clientHeight", { configurable: true, value: VIEW_HEIGHT });
+  Object.defineProperties(box, {
+    clientHeight: { configurable: true, value: VIEW_HEIGHT },
+    scrollHeight: { configurable: true, value: 100_000 },
+  });
   // The root turn is 2,000 px tall until the case changes its height; the reply is 100 px.
   const turnHeights = new Map([
     ["m-root", 2000],
@@ -2815,15 +2820,13 @@ test("the address of a short reply under a long root turn keeps the reply where 
   };
   // A thread's turns stack inside its entry.
   const restoreLayout = installDetailsLayout(box, heightOf, turnHeight);
-  // The landing scrolls Details as the browser does.
-  const intoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
-    this: Element,
-    how?: boolean | ScrollIntoViewOptions
-  ) {
-    const at = this.getBoundingClientRect();
-    const block = typeof how === "object" ? how.block : "start";
-    box.scrollTop += block === "center" ? at.top + at.height / 2 - VIEW_HEIGHT / 2 : at.top;
-  });
+  // The landing scrolls Details as the browser does. It goes through readers-place.ts's
+  // placeInView, which measures the browser's own `scrollIntoView` in each box that scrolls the
+  // turn - Details', then the page - and the page's placing port is a window as tall as Details'
+  // view (`document.documentElement.clientHeight`, which happy-dom lays out as 0).
+  const page = document.documentElement;
+  const port = Object.getOwnPropertyDescriptor(page, "clientHeight");
+  Object.defineProperty(page, "clientHeight", { configurable: true, get: () => VIEW_HEIGHT });
   // The anchor hears a change of height outside its commits from resize observers, which
   // happy-dom never calls back: the case calls them back as the frame after the change does.
   const sizes = installResizeObserver();
@@ -2863,7 +2866,8 @@ test("the address of a short reply under a long root turn keeps the reply where 
     unmount?.();
     sizes.restore();
     restoreLayout();
-    intoView.mockRestore();
+    if (port === undefined) Reflect.deleteProperty(page, "clientHeight");
+    else Object.defineProperty(page, "clientHeight", port);
     box.remove();
     restoreReads();
   }
@@ -2879,15 +2883,29 @@ test("a turn past the first 20 entries is drawn by its address, also when the ad
     Array.from({ length: 25 }, (_, index) => claimAgo(25 - index, index + 1)),
     { messages: [agentMessage("m-past", 60)] }
   );
-  // Each element the history brings into view.
-  const landed: Element[] = [];
-  const intoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+  // Each landing on the turn. The landing goes through readers-place.ts's placeInView, which
+  // measures the browser's own `scrollIntoView({ block: "center" })` and scrolls the page by
+  // (0, dy). happy-dom lays nothing out, so the turn is laid out 2,000 px down the page and
+  // 100 px tall, the page's placing port is the window (`document.documentElement.clientHeight`,
+  // which happy-dom lays out as 0), and the page's scroll is only noted: each landing scrolls it
+  // by the same distance, which takes the turn's middle to the window's.
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    landed.push(this);
+    return this.getAttribute("data-history-item") === "m-past"
+      ? new DOMRect(0, 2000, 100, 100)
+      : real.call(this);
   });
+  const root = document.documentElement;
+  const port = Object.getOwnPropertyDescriptor(root, "clientHeight");
+  Object.defineProperty(root, "clientHeight", {
+    configurable: true,
+    get: () => window.innerHeight,
+  });
+  const scrolls = spyOn(window, "scrollBy").mockImplementation(() => {});
   const landings = () =>
-    landed.filter((element) => element.getAttribute("data-history-item") === "m-past").length;
+    scrolls.mock.calls.filter(([x, y]) => x === 0 && y === 2050 - window.innerHeight / 2).length;
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -2929,7 +2947,10 @@ test("a turn past the first 20 entries is drawn by its address, also when the ad
     expect(drawnEntries()).toHaveLength(26);
   } finally {
     view?.unmount();
-    intoView.mockRestore();
+    scrolls.mockRestore();
+    rect.mockRestore();
+    if (port === undefined) Reflect.deleteProperty(root, "clientHeight");
+    else Object.defineProperty(root, "clientHeight", port);
     restoreReads();
   }
 });
@@ -5467,10 +5488,16 @@ function drawAtAddress(path: string, events: readonly DispatchEvent[] = [claim(1
     headings += 1;
   });
   const landed: Element[] = [];
+  // A landing is the page placing an entry in view through the call that records it as the page's
+  // own move (`placeInView`, `readers-place.ts`), or a box of its own scrolling a row in; happy-dom
+  // lays nothing out, so each is only noted.
   const intoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
     this: Element
   ) {
     landed.push(this);
+  });
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation((element) => {
+    landed.push(element);
   });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -5498,6 +5525,7 @@ function drawAtAddress(path: string, events: readonly DispatchEvent[] = [claim(1
       sockets.restore();
       near.restore();
       intoView.mockRestore();
+      placed.mockRestore();
       bodies.mockRestore();
       box.remove();
       restoreReads();

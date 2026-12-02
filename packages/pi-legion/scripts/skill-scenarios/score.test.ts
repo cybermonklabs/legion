@@ -4251,8 +4251,8 @@ test("the summary tables print how many counted runs carry a flag", () => {
 });
 
 // owner-walk, a scored scenario: `score.ts runs <runs dir> --run <name>` writes one run's row.json.
-// A scored run must have run on its label's model, the `model` line of the built-from rig.sh copies
-// into the run, and on that model alone (unscored).
+// A scored run must have run on its label's model, the `model` line of the built-from rig.sh keeps
+// for the run in the map (<work>/maps/built-from/<run>), and on that model alone (unscored).
 const onModel = (model: string) => ({
   type: "message",
   message: {
@@ -4262,25 +4262,35 @@ const onModel = (model: string) => ({
     content: [{ type: "text", text: "Done." }],
   },
 });
-const scoredRun = (model: string | null) => ({
-  "out.txt": "exit=0\n",
-  "built-from": `checkout /checkouts/head\n${model === null ? "" : `model ${model}\n`}`,
-});
+/** Stages a scored scenario's run that ended, and its label's built-from where rig.sh keeps it: in
+ * the map beside the runs, never in the run's directory. It names `model`, or no model line for
+ * null. */
+function scoredRun(name: string, model: string | null, transcript: object[]) {
+  run(name, { "out.txt": "exit=0\n" }, transcript);
+  stagings.push(() => {
+    const builtFrom = path.join(work, "maps", "built-from");
+    mkdirSync(builtFrom, { recursive: true });
+    writeFileSync(
+      path.join(builtFrom, name),
+      `checkout /checkouts/head\n${model === null ? "" : `model ${model}\n`}`
+    );
+  });
+}
 // The header names the label's model, and an answer comes from another one.
-run("owner-walk-root-B-claude-head-1", scoredRun("anthropic/claude-opus-4-8"), [
+scoredRun("owner-walk-root-B-claude-head-1", "anthropic/claude-opus-4-8", [
   ...header,
   turn[0],
   onModel("openai/gpt-6.1-sol"),
 ]);
 // The whole session ran on a model other than the label's.
-run("owner-walk-root-B-claude-head-2", scoredRun("anthropic/claude-opus-4-8"), [
+scoredRun("owner-walk-root-B-claude-head-2", "anthropic/claude-opus-4-8", [
   { ...header[0] },
   { type: "model_change", model: "anthropic/claude-sonnet-5-5" },
   turn[0],
   onModel("anthropic/claude-sonnet-5-5"),
 ]);
 // The label's built-from names no model.
-run("owner-walk-root-B-claude-head-3", scoredRun(null), [
+scoredRun("owner-walk-root-B-claude-head-3", null, [
   ...header,
   turn[0],
   onModel("anthropic/claude-opus-4-8"),
@@ -4324,19 +4334,19 @@ test("a scored run whose label's built-from names no model line is a rig error, 
 });
 
 const controllerSkill = "skills/legion-controller/references/backlog-stewardship.md";
-run("controller-p0-claude-head-41", scoredRun("anthropic/claude-opus-4-8"), [
+scoredRun("controller-p0-claude-head-41", "anthropic/claude-opus-4-8", [
   ...header,
   toolCall("cross-controller", "read", { path: `/checkouts/base/${controllerSkill}` }),
 ]);
-run("controller-p0-claude-head-42", scoredRun("anthropic/claude-opus-4-8"), [
+scoredRun("controller-p0-claude-head-42", "anthropic/claude-opus-4-8", [
   ...header,
   toolCall("external-controller", "bash", { command: `cat /opt/legion/${controllerSkill}` }),
 ]);
-run("owner-walk-root-B-claude-head-41", scoredRun("anthropic/claude-opus-4-8"), [
+scoredRun("owner-walk-root-B-claude-head-41", "anthropic/claude-opus-4-8", [
   ...header,
   toolCall("external-controller", "bash", { command: `cat /opt/legion/${controllerSkill}` }),
 ]);
-run("controller-p0-claude-head-43", scoredRun("anthropic/claude-opus-4-8"), [
+scoredRun("controller-p0-claude-head-43", "anthropic/claude-opus-4-8", [
   ...header,
   toolCall("own-controller", "read", { path: `/checkouts/head/${controllerSkill}` }),
 ]);

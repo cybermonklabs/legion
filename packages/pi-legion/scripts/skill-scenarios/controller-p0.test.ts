@@ -119,10 +119,10 @@ interface Planted {
 }
 
 function plant(options: Planted = {}) {
-  const runs = fresh();
+  const runs = path.join(fresh(), "runs");
   const name = "controller-p0-claude-head-1";
   const dir = path.join(runs, name);
-  mkdirSync(dir);
+  mkdirSync(dir, { recursive: true });
   const file = (name: string) => path.join(dir, name);
   const json = (name: string, value: unknown) =>
     writeFileSync(file(name), `${JSON.stringify(value)}\n`);
@@ -178,8 +178,10 @@ function plantCli() {
     port: 20000,
     url: "http://127.0.0.1:20000",
   });
+  const builtFrom = path.join(run.runs, "..", "built-from");
+  mkdirSync(builtFrom);
   writeFileSync(
-    run.file("built-from"),
+    path.join(builtFrom, run.name),
     "checkout /checkouts/head\nmodel anthropic/claude-opus-4-8\n"
   );
   mkdirSync(run.file("sessions/root"), { recursive: true });
