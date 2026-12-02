@@ -843,7 +843,7 @@ func main() {
 	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
 	met := metrics.New()
 	built.Metrics = met
-	// The load test's four series (README, "/metrics"): every pool's waits for a connection, and
+	// The load test's five series (README, "/metrics"): every pool's waits for a connection, and
 	// every live delivery timed from its commit, which the broker stamps once each write commits
 	// and this process sends to every other on dispatch_event_commits, in one statement after each
 	// committing write. The stamp listener and the sender run on a context of their own, past the

@@ -16,12 +16,49 @@ import (
 // production's reads of the server's latency read.
 const RequestDurationMetric = "envoy_dispatch_http_request_duration_seconds"
 
+// PrioritiesRequestDurationMetric is the same request time for priorities reads, by API version,
+// read form and status class.
+const PrioritiesRequestDurationMetric = "envoy_dispatch_priorities_request_duration_seconds"
+
 // OtherMethod is the method label of a request whose method no mount of the router takes, so a
 // caller that sends made-up methods cannot grow the series without bound.
 const OtherMethod = "other"
 
-// Observer times each request a route's line is written for into RequestDurationMetric. The
-// time runs from the moment the line's handler took the request (serveLogged) to the end of the
+// prioritiesAPI names the two versions that serve a priorities read. Zero means no form was noted.
+type prioritiesAPI uint8
+
+const (
+	// PrioritiesV1 labels a priorities read served by /api/v1.
+	PrioritiesV1 prioritiesAPI = iota + 1
+	// PrioritiesV2 labels a priorities read served by /api/v2.
+	PrioritiesV2
+)
+
+// PrioritiesForm reports whether the handler asked for a summary rather than a full read.
+type PrioritiesForm bool
+
+const (
+	// PrioritiesFull labels a read of the full priorities answer.
+	PrioritiesFull PrioritiesForm = false
+	// PrioritiesSummary labels a read of the fault counts alone.
+	PrioritiesSummary PrioritiesForm = true
+)
+
+// prioritiesLabels holds the version and form a handler chose for its priorities read.
+type prioritiesLabels struct {
+	api  prioritiesAPI
+	form PrioritiesForm
+}
+
+// prioritiesSeriesKey selects the prebound series for a form and its response's status class.
+type prioritiesSeriesKey struct {
+	prioritiesLabels
+	code string
+}
+
+// Observer times each request a route's line is written for into RequestDurationMetric and
+// observes a noted priorities form at the same boundary. The time runs from the moment the
+// line's handler took the request (serveLogged) to the end of the
 // reply's last write - the last Write, ReadFrom or Flush, or the WriteHeader of a reply with no
 // body - observed once the handler returns, so work a handler does after its answer is written
 // is not counted. A response that streams is observed at its first byte instead (the 101 of an
@@ -34,22 +71,39 @@ const OtherMethod = "other"
 // included), method is one the router mounts or OtherMethod, and code is the status class the
 // line's status falls in (a client's close, the line's 499, is 4xx; a panic is 5xx).
 type Observer struct {
-	histogram *metrics.Histogram
-	methods   map[string]bool
+	histogram  *metrics.Histogram
+	priorities map[prioritiesSeriesKey]*metrics.HistogramSeries
+	methods    map[string]bool
 }
 
-// NewObserver registers RequestDurationMetric on registry, with metrics.LimitBuckets, and
-// answers its observer. methods are the methods the router mounts: every other is OtherMethod.
+// NewObserver registers both request histograms on registry with metrics.LimitBuckets.
+// methods are the methods the router mounts: every other is OtherMethod.
 func NewObserver(registry *metrics.Registry, methods []string) *Observer {
 	mounted := make(map[string]bool, len(methods))
 	for _, method := range methods {
 		mounted[method] = true
 	}
+	priorities := registry.NewHistogram(PrioritiesRequestDurationMetric,
+		"The server's time for each priorities read whose form the handler chose, measured at the same boundary as the request duration, by API version, read form and status class.",
+		metrics.LimitBuckets)
+	series := make(map[prioritiesSeriesKey]*metrics.HistogramSeries, 2*2*9)
+	for api, apiLabel := range map[prioritiesAPI]string{PrioritiesV1: "v1", PrioritiesV2: "v2"} {
+		for form, formLabel := range map[PrioritiesForm]string{PrioritiesFull: "full", PrioritiesSummary: "summary"} {
+			// net/http accepts three-digit status codes. Bind the labels once; the series
+			// appears on a scrape only after the first observation.
+			for status := 100; status < 1000; status += 100 {
+				code := statusClass(status)
+				series[prioritiesSeriesKey{prioritiesLabels{api, form}, code}] =
+					priorities.Series([2]string{"api", apiLabel}, [2]string{"form", formLabel}, [2]string{"code", code})
+			}
+		}
+	}
 	return &Observer{
 		histogram: registry.NewHistogram(RequestDurationMetric,
 			"The server's time for each answered request, from the route taking it to the end of its last write, or to its first byte for a response that streams (an upgrade's 101, an event stream, an attachment), by method, route pattern and status class.",
 			metrics.LimitBuckets),
-		methods: mounted,
+		priorities: series,
+		methods:    mounted,
 	}
 }
 
@@ -71,12 +125,19 @@ func observerOf(ctx context.Context) *Observer {
 	return observer
 }
 
-// observe records one request of method, under route, answered status, that took took.
-func (o *Observer) observe(method, route string, status int, took time.Duration) {
+// observe records one request and its noted priorities form, if any, with the same time and
+// status class in both histograms.
+func (o *Observer) observe(method, route string, status int, took time.Duration, priorities prioritiesLabels) {
 	if !o.methods[method] {
 		method = OtherMethod
 	}
-	o.histogram.Observe(took.Seconds(), [2]string{"method", method}, [2]string{"route", route}, [2]string{"code", statusClass(status)})
+	code, seconds := statusClass(status), took.Seconds()
+	o.histogram.Observe(seconds, [2]string{"method", method}, [2]string{"route", route}, [2]string{"code", code})
+	if priorities.api != 0 {
+		if series := o.priorities[prioritiesSeriesKey{priorities, code}]; series != nil {
+			series.Observe(seconds)
+		}
+	}
 }
 
 // statusClass is status's class as the series labels it: "2xx" for 204.

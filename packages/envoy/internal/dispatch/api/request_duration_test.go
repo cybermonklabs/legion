@@ -2,6 +2,7 @@ package api
 
 import (
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -68,20 +69,30 @@ func newDurationRig(t *testing.T) durationRig {
 
 // series is the count and sum of route's series of the request histogram under code.
 func (rig durationRig) series(t *testing.T, route, code string) (int64, float64) {
+	return durationSample(t, string(rig.registry.Text(accesslog.RequestDurationMetric)), accesslog.RequestDurationMetric,
+		`{method="GET",route="`+route+`",code="`+code+`"}`)
+}
+
+// durationSample reads one histogram's count and sum from the registry's text. An unobserved
+// label set has no lines and reads as zero for both.
+func durationSample(t *testing.T, text, name, labels string) (int64, float64) {
 	t.Helper()
-	labels := `{method="GET",route="` + route + `",code="` + code + `"}`
 	var count int64
 	var sum float64
-	for line := range strings.SplitSeq(string(rig.registry.Text(accesslog.RequestDurationMetric)), "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		cut := strings.LastIndexByte(line, ' ')
 		if cut < 0 {
 			continue
 		}
+		var err error
 		switch line[:cut] {
-		case accesslog.RequestDurationMetric + "_count" + labels:
-			count, _ = strconv.ParseInt(line[cut+1:], 10, 64)
-		case accesslog.RequestDurationMetric + "_sum" + labels:
-			sum, _ = strconv.ParseFloat(line[cut+1:], 64)
+		case name + "_count" + labels:
+			count, err = strconv.ParseInt(line[cut+1:], 10, 64)
+		case name + "_sum" + labels:
+			sum, err = strconv.ParseFloat(line[cut+1:], 64)
+		}
+		if err != nil {
+			t.Fatalf("invalid histogram sample %q: %v", line, err)
 		}
 	}
 	return count, sum
@@ -134,6 +145,52 @@ func TestAVersionRouteTimesItsJSONAtTheLastWriteAndItsFileAtTheFirstByte(t *test
 	rig.requireTimedAtItsLastWrite(t, route, "2xx", "/api/v1/artifacts/"+document.ID+"/versions/1", "alice")
 	rig.requireTimedAtItsFirstByte(t, route, "2xx", "/api/v1/artifacts/"+file.ID+"/versions/1", "alice")
 	rig.requireTimedAtItsFirstByte(t, route, "2xx", "/api/v1/artifacts/"+jsonFile.ID+"/versions/1", "alice")
+}
+
+// TestThePrioritiesRoutesRecordEachForm holds that each priorities read adds one observation
+// to only its own form, with the same duration as its route's request series.
+func TestThePrioritiesRoutesRecordEachForm(t *testing.T) {
+	t.Parallel()
+	rig := newDurationRig(t)
+	const metric = accesslog.PrioritiesRequestDurationMetric
+	forms := []struct {
+		api, form, query string
+	}{
+		{"v1", "full", ""},
+		{"v1", "summary", "?summary=true"},
+		{"v2", "full", "?limit=200&include=fault_issues"},
+		{"v2", "summary", "?limit=0"},
+	}
+	for i, request := range forms {
+		t.Run(request.api+"/"+request.form, func(t *testing.T) {
+			before := string(rig.registry.Text(metric))
+			route := "/api/" + request.api + "/priorities"
+			took := rig.timed(t, route, "2xx", route+request.query, "alice")
+			after := string(rig.registry.Text(metric))
+			for j, series := range forms {
+				labels := `{api="` + series.api + `",form="` + series.form + `",code="2xx"}`
+				beforeCount, beforeSum := durationSample(t, before, metric, labels)
+				afterCount, afterSum := durationSample(t, after, metric, labels)
+				var wantCount int64
+				var wantSum float64
+				if i == j {
+					wantCount, wantSum = 1, took
+				}
+				// Subtracting the accumulated route sum can round by a fraction of a nanosecond.
+				if count, sum := afterCount-beforeCount, afterSum-beforeSum; count != wantCount || math.Abs(sum-wantSum) > 1e-9 {
+					t.Errorf("%s: added %d observations with sum %g s, want %d with sum %g s", labels, count, sum, wantCount, wantSum)
+				}
+			}
+		})
+	}
+	t.Run("another route", func(t *testing.T) {
+		before := string(rig.registry.Text(metric))
+		const route = "/api/v1/whoami"
+		rig.timed(t, route, "2xx", route, "alice")
+		if after := string(rig.registry.Text(metric)); after != before {
+			t.Fatalf("GET %s changed the priorities series:\nbefore:\n%s\nafter:\n%s", route, before, after)
+		}
+	})
 }
 
 // streamingCase drives one route that can stream through both kinds of its answers.

@@ -10,6 +10,8 @@ body: |-
   exclude membership inherited through a hidden project.
   After a restore or copy with triggers off, run `select public.priority_members_rebuild();`
   with no writers active. Re-enable the triggers before resuming writes.
+  The `envoy_dispatch_priorities_request_duration_seconds` histogram times each read by API
+  version, full or summary form, and response status class.
 time: 2026-12-02T04:57:37Z
 custom:
     Issue: INFRA-7285

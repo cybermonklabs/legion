@@ -180,7 +180,7 @@ func TestThePlantHookIsRefusedWithoutTestHooks(t *testing.T) {
 	}
 }
 
-// DISPATCH_FINAL_METRICS_LOG=1 turns the shutdown's final step on, which writes the four series
+// DISPATCH_FINAL_METRICS_LOG=1 turns the shutdown's final step on, which writes the five series
 // line by line and the end line; unset it is off, and any other value refuses the start.
 func TestTheFinalMetricsLogSettingTurnsOnTheFinalLines(t *testing.T) {
 	t.Parallel()
@@ -198,8 +198,9 @@ func TestTheFinalMetricsLogSettingTurnsOnTheFinalLines(t *testing.T) {
 	accesslog.NewObserver(registry, nil)
 	step(true)
 	lines, end := finalLines(t, logged)
-	if len(lines) != 2 || end["lines"] != float64(2) || end["complete"] != true {
-		t.Fatalf("the final lines are %q and the end line %v, want the request series' HELP and TYPE and lines=2 complete=true", lines, end)
+	// The observer's two histograms, with no observation yet: each one's HELP and TYPE.
+	if len(lines) != 4 || end["lines"] != float64(4) || end["complete"] != true {
+		t.Fatalf("the final lines are %q and the end line %v, want the request series' and the priorities series' HELP and TYPE and lines=4 complete=true", lines, end)
 	}
 }
 
