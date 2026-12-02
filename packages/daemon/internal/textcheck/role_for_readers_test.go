@@ -104,7 +104,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}:                        {calls: 1, tests: []string{"TestALaterVersionChangesTheTextOfARunningTaskAlone", "TestRunningNamesTheRoleOfEachRunningActAndRefusesAPlaceNoRoleWorks"}},
 	{file: "internal/record/record.go", fn: "Issue.RoleAt"}:                            {calls: 1, tests: []string{"TestAnIssueReadsTheRoleOfItsRunningStep"}},
 	{file: "internal/record/record.go", fn: "roleAt"}:                                  {calls: 1, tests: []string{"TestAnIssueReadsTheRoleOfItsRunningStep"}},
-	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}:                      {calls: 1, tests: []string{"TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames"}},
+	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}:                      {calls: 1, tests: []string{"TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames", "TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole", "TestAMergeForwardTellsNoRoleTheDeploymentLost"}},
 	{file: "internal/record/outbox.go", fn: "MergeForwardMessage.tells"}:               {calls: 1, tests: []string{"TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase"}},
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}:            {calls: 1, tests: []string{"TestTheArchitectTaskOfEachShape"}},
 	{file: "internal/workflow/awaiting_children.go", fn: "heldCause"}:                  {calls: 1, tests: []string{"TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting"}},

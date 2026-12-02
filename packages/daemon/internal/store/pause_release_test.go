@@ -44,7 +44,7 @@ func implementingWorker(p phase.Phase) claim.Role {
 // getsBackstop stands in for the daemon's rule of whether the open phase's worker gets a backstop
 // (ReleaseCancelPause.GetsBackstop): every claim these tests stop gets one, as a claim of a role
 // with no phases row and no pull request owes its phase.
-func getsBackstop(context.Context, pgx.Tx, phase.Phase, uint64, supervise.Claim) (bool, error) {
+func getsBackstop(context.Context, pgx.Tx, phase.Phase, claim.Role, uint64, supervise.Claim) (bool, error) {
 	return true, nil
 }
 

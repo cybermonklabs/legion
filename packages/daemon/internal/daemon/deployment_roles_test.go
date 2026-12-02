@@ -38,6 +38,14 @@ import (
 )
 
 const (
+	// deploymentChecker is the role of the type testing the settings define, with a prompt file
+	// and a model, and deploymentProber the one of the same type that names no model.
+	deploymentChecker claim.Role = "checker"
+	deploymentProber  claim.Role = "prober"
+	// deploymentCheckerModel is the model the settings give checker.
+	deploymentCheckerModel = "checker-model"
+	// deploymentCheckerPrompt is the text of checker's prompt file.
+	deploymentCheckerPrompt = "You are the checker of this deployment: run the issue's acceptance checks against the pull request's head and report pass or fail."
 	// deploymentTaskText is the text of the one task of the plan seeded here.
 	deploymentTaskText = "Make the change the issue asks for, and leave it ready for its checks."
 	// deploymentRating and deploymentReason are the rating the retro gives the plan, and its
@@ -45,6 +53,24 @@ const (
 	deploymentRating = 4
 	deploymentReason = "The plan fit the work."
 )
+
+// deploymentRoles writes prompt files for deploymentChecker and deploymentProber under a temporary
+// directory of t and returns their config.Role entries.
+func deploymentRoles(t *testing.T) []config.Role {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(text+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	return []config.Role{
+		{Name: deploymentChecker, Type: "testing", PromptFile: write("checker.md", deploymentCheckerPrompt), Model: deploymentCheckerModel, GitHubApp: config.RoleAppReview},
+		{Name: deploymentProber, Type: "testing", PromptFile: write("prober.md", "You are the prober of this deployment: probe the change and report pass or fail."), GitHubApp: config.RoleAppReview},
+	}
+}
 
 // An issue the release before this one left at testing goes on under this release. The store holds
 // every migration of the release before, every one below this release's deployment_roles, applied
