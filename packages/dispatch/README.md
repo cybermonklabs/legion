@@ -60,6 +60,12 @@ plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's
 servers write to the run's own stderr.
+
+To time search on a deployment, run `bun scripts/search-speed.ts --base <origin>` from this package.
+Set `DISPATCH_SEARCH_QUERIES` to a local JSON file with 20 queries per class: `keys`, `rare`, `common`, `prefix`, and `multiword`.
+Set `DISPATCH_EXPECTED_COMMIT` to the build to measure and use `DISPATCH_TOKEN_FILE` or the session's Dispatch token.
+The command checks `/healthz` before it sends queries and reports separate keyword and whole-search timings.
+
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
 The hook does not build it and cannot. Playwright loads
@@ -693,8 +699,8 @@ issue still holds that one answered ask and the settlement writes the answer ont
 again. An upload naming a token the live document has moved past is refused `409 PRECONDITION_FAILED`,
 whose answer carries the live token, the live version and `dispatch doc-read`; the command exits
 non-zero, nothing is written, and the same upload naming the token `dispatch doc-read` prints is
-taken. A replacement that names no token at all is taken unchecked, as it was before #3000, since
-no deployed `dispatch` command could name one (INFRA-4980), so that check runs against the one
+taken. A replacement that names no token at all is taken unchecked, since no deployed `dispatch`
+command could name one, so that check runs against the one
 server the rest of the script drives. Its inputs are `DISPATCH_URL`, the bearer, `PROJECT` and
 `DEV_SIGNIN_LOGIN`, which is required here because the review and the answer are a person's
 writes. It writes three issues in
@@ -1009,9 +1015,8 @@ DATABASE_URL=<a PostgreSQL this run may truncate> bash e2e/acceptance/with-harne
 The `curl` is the harness's dev sign-in (`/auth/_dev/signin`), which records `alice` as a person
 who has signed in, so the project may name her.
 
-`e2e-token` is the agent bearer the harness pins. Until cybermonklabs/legion#3435 the same thing
-was written `bun e2e/run.ts -- <command>`; that program is gone, and the browser suite starts its
-stacks through Playwright's own global setup now, which no shell driver can reach.
+`e2e-token` is the agent bearer the harness pins. The browser suite starts its stacks through
+Playwright's own global setup, which no shell driver can reach.
 
 Twelve drivers source `e2e/acceptance/lib.sh`: the eleven above, and
 `e2e/acceptance/node-projects.sh`, the driver of the check `c-a-node-projects`.
@@ -1239,7 +1244,7 @@ J, L, M, N, S, T, U, W, X, Y and Z. Dashboard keeps its words the same way in
 `page-words-dashboard.ts`, which also takes in the ask body's list
 (`web/src/features/ask-body/ask-body-words.ts`) and the decision card's
 (`web/src/features/decision-card/decision-card-words.ts`).
-Threads (dispatch://INFRA-5704) keeps its words the same way in `page-words-threads.ts`.
+Threads keeps its words the same way in `page-words-threads.ts`.
 
 A new key for a table that a part's file declares goes in that part's `page-words-<letter>.ts`,
 from any pull request. TypeScript reads the keys of a table where the table is declared. The tables
@@ -1313,10 +1318,12 @@ for a download address it holds. WebKit writes each space of the name it reads f
 as `_`, which that file's row of a name with spaces expects.
 `firefox-download-navigation` runs the one row of
 `e2e/shell.e2e.ts` that follows a Download link before a chunk fails. `webkit-iphone` runs the
-phone-layout rows of `e2e/agent-view.e2e.ts`, `e2e/agent-view-settings.e2e.ts` and
-`e2e/delivery-live.e2e.ts`, and the rows of `e2e/phone-conversation.e2e.ts` that check what the
-Conversation's floating pills cover, selected by title, in WebKit with the iPhone 13 profile, since
-iOS Safari is the engine those layouts exist for.
+phone-layout rows of `e2e/agent-view.e2e.ts`, `e2e/agent-view-settings.e2e.ts`,
+`e2e/delivery-live.e2e.ts` and `e2e/decision-card-first-line.e2e.ts`, the rows of
+`e2e/phone-conversation.e2e.ts` that check what the Conversation's floating pills cover, and the
+row of `e2e/live-socket.e2e.ts` that checks a tab holds one live socket for every live view,
+selected by title, in WebKit with the iPhone 13 profile, since iOS Safari is the engine a phone
+opens those pages in.
 `chromium-plain-http` runs `e2e/plain-http-origin.e2e.ts` and `e2e/plain-http-proxy.e2e.ts`, with
 the page opened at `http://dispatch-e2e.test:<PLAIN_HTTP_PORT>` (Chromium maps that name to the
 local proxy), a plain-HTTP origin that is not loopback and so not a secure context. The proxy
@@ -1384,7 +1391,10 @@ the project page and its Architecture tab, which a project with an architecture 
 over the review corpus and a stress layer that writes
 production's lengths (`e2e/layout-seed.ts`), at 360, 900, 1280, 1440 and 1920 px, and again in
 each state a route names (the Peek drawer open, rows or agents selected, the issues table searched
-for the stress issue, whose row the plain load's window does not draw, Dashboard's tiles opened).
+for the stress issue, whose row the plain load's window does not draw, Dashboard's tiles opened,
+the Inbox's first item opened and left, and the stress layer's approval of a spec and its
+Verification document opened by its own row, whatever item the Inbox lists first). A state is
+read once what it opened is drawn.
 At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
 `measureLayout` (`e2e/layout-measure.ts`) in the page: a page that scrolls sideways, a box that
 does for anything but a code block, one picture wider than the box, a data table or a board's
@@ -1408,19 +1418,24 @@ in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
 case, and holds the instrument to reporting the one and not the other.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
-360 and 1280 px, and each issue tab whole inside its list and the viewport. A row fails on every
-breach a reading finds, each named by the locator the row prints (for a page that scrolls
-sideways, that of the deepest element past the viewport), on a group the route must mark and the
-page does not, and on a page whose own region drew fewer than 100 elements (or the route's own
-`minElements`). Nothing lets a breach through: a page that breaks the rule is fixed in the change
-that finds it. `e2e/__tests__/layout-routes.test.ts` holds the routes to every reviewed page.
+360 and 1280 px, and each issue tab whole inside its list and the viewport.
+`e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360
+and 1440 px, from its loading skeleton to its document's text, and fails on a frame whose content
+is shorter than one before it: a reader's place in it never moves (point 6). It then resizes the
+window and the reading column, fails where either step changed no height of the box, and fails on
+any `error` event the window takes, as a `ResizeObserver` that resizes what it watches can raise.
+A row fails on every breach a reading finds, each named by the locator the row prints (for a page
+that scrolls sideways, that of the deepest element past the viewport), on a group the route must
+mark and the page does not, and on a page whose own region drew fewer than 100 elements (or the
+route's own `minElements`). Nothing lets a breach through: a page that breaks the rule is fixed in
+the change that finds it. `e2e/__tests__/layout-routes.test.ts` holds the routes to every reviewed
+page.
 
 Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a
 property that seems to serve no reader in place until that page's owner decides otherwise and the
 decision is recorded. A list row, a card, a table cell, a settings row and a status bar keep the
-marks they show, because a reader chooses an item by them
-(dispatch://INFRA-5200/artifact/decisions-md).
+marks they show, because a reader chooses an item by them.
 
 ## Phone check
 

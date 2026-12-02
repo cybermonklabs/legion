@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -21,7 +22,7 @@ import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import {
   COMPOSING,
   KEY_CODE_229,
@@ -32,6 +33,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type { IssueReferenceSummary, Project, SearchResponse, SearchResult } from "../../api/types";
 import { CONTROL } from "../../components/control-names";
@@ -2441,6 +2443,245 @@ test("the page's project is the search's context, not a chip narrowing it", asyn
   } finally {
     search.mockRestore();
     getIssue.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// The bar reports each hit a person opens from it, so the record of the search names the hit the
+// person went on to read: the record id of the answer the list shows, the hit, and its rank in
+// that answer - its 1-based place in the answer's results plus the answer's offset, never its
+// place on screen, which the groups by owner reorder.
+// Each answer below is read at offset 3, so a hit's rank is its place in the answer plus 3.
+
+/** The three hits of `results` as the answer lists them: the document, the issue and then the
+ *  comment, which its owner's group lists second on screen, under that issue's document. */
+const [specHit, researchHit, discussionHit] = results;
+
+/** The bar's two searches of one query, as `bothTiers` answers them, each answer read at offset 3
+ *  and carrying a record id of its own: `keystroke-search` for the keystroke's, `full-search` for
+ *  the pause's. */
+function recordedTiers(
+  words: SearchResult[],
+  fused: SearchResult[]
+): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResponse> {
+  return (_query, options = {}) => {
+    const keystroke = options.keywords_only === true;
+    return Promise.resolve({
+      ...searchAnswer(keystroke ? words : fused),
+      offset: 3,
+      search_id: keystroke ? "keystroke-search" : "full-search",
+    });
+  };
+}
+
+/** Dispatch's answer to an opened hit it stored: the hit, under the record id it was sent for. */
+function storedHit(searchId: string, input: SearchOpenedHitInput): Promise<SearchOpenedHit> {
+  return Promise.resolve({ ...input, opened_at: "2026-11-30T12:00:00Z", search_id: searchId });
+}
+
+/** A client signed in as alice, as the shell's whoami read leaves it, so the bar's report carries
+ *  her login (`Dispatch-Login`) as every write of the page does. That read is held fresh, so the
+ *  palette's own read of it sends nothing. */
+function signedInClient(): QueryClient {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  return queryClient;
+}
+
+/** The option the bar lists under `id`, which a row clicks to open it. */
+function listedOption(id: string): HTMLElement {
+  const option = document.getElementById(id);
+  if (option === null) throw new Error(`the bar lists no option ${id}`);
+  return option;
+}
+
+test("opening a hit of the keystroke answer reports its record id and the hit's place in it", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockImplementation(
+    recordedTiers(results, [researchHit, discussionHit, specHit])
+  );
+  const opened = spyOn(api, "reportOpenedHit").mockImplementation(storedHit);
+  const view = renderPalette({ queryClient: signedInClient() });
+
+  try {
+    // Only the keystroke's tier has answered: the pause is left standing.
+    await searchFor(user, "astrolabe");
+    expect(search.mock.calls).toHaveLength(1);
+    expect(optionIds()).toEqual([
+      optionId(specHit),
+      optionId(discussionHit),
+      optionId(researchHit),
+    ]);
+
+    // The comment is second on screen and third in the answer.
+    await user.click(listedOption(optionId(discussionHit)));
+
+    expect(screen.getByTestId("current-route").textContent).toBe(discussionHit.href);
+    expect(opened.mock.calls).toEqual([
+      [
+        "keystroke-search",
+        { id: "comment-2", kind: "comment", rank: 6 },
+        expect.objectContaining({ key: expect.any(String), login: "alice" }),
+      ],
+    ]);
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("opening a hit of the full answer reports its record id and the hit's place in it", async () => {
+  const user = userOnFakeClock();
+  const later = issueHit("LEGION-4");
+  const search = spyOn(api, "search").mockImplementation(
+    recordedTiers(results, [researchHit, discussionHit, later, specHit])
+  );
+  const opened = spyOn(api, "reportOpenedHit").mockImplementation(storedHit);
+  const view = renderPalette({ queryClient: signedInClient() });
+
+  try {
+    await searchFor(user, "astrolabe");
+    // The pause searches by meaning too, and its answer replaces the list. The wait's 3 s is of
+    // the held clock, as in the pause's rows above.
+    await tick(MEANING_PAUSE_MS);
+    await waitFor(
+      () =>
+        expect(optionIds()).toEqual([
+          optionId(researchHit),
+          optionId(discussionHit),
+          optionId(specHit),
+          optionId(later),
+        ]),
+      { timeout: 3000 }
+    );
+
+    // The document is third on screen, under the comment of its own issue, and fourth in the
+    // answer.
+    await user.click(listedOption(optionId(specHit)));
+
+    expect(screen.getByTestId("current-route").textContent).toBe(specHit.href);
+    expect(opened.mock.calls).toEqual([
+      [
+        "full-search",
+        { id: "document-2", kind: "document", rank: 7 },
+        expect.objectContaining({ key: expect.any(String), login: "alice" }),
+      ],
+    ]);
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("closing the bar with no hit opened reports nothing", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockImplementation(recordedTiers(results, results));
+  const opened = spyOn(api, "reportOpenedHit").mockImplementation(storedHit);
+  const view = renderPaletteHost();
+
+  try {
+    await searchFor(user, "astrolabe");
+    await tick(MEANING_PAUSE_MS);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeInTheDocument();
+
+    // Past the retry's wait, in case a report had gone out and been refused.
+    await tick(5000);
+    expect(opened).not.toHaveBeenCalled();
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an opened hit refused as an unknown search is sent once more a second later, after the bar has closed", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockImplementation(recordedTiers(results, results));
+  // The first report's answer is held until the press is out, and given inside `act` (the act
+  // rule's held clock): the refusal of a search whose record is not stored yet. Every report
+  // after it is refused the same way.
+  const unknownSearch = new ApiError(404, {
+    code: "SEARCH_RECORD_NOT_FOUND",
+    error: "no search record has this id",
+  });
+  const refused = Promise.withResolvers<SearchOpenedHit>();
+  const opened = spyOn(api, "reportOpenedHit")
+    .mockImplementationOnce(() => refused.promise)
+    .mockImplementation(() => Promise.reject(unknownSearch));
+  const view = renderPaletteHost();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(specHit));
+    await user.keyboard("{Enter}");
+
+    // Opening the hit closed the bar, and the report went as it did.
+    expect(screen.getByTestId("current-route").textContent).toBe(specHit.href);
+    expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeInTheDocument();
+    expect(opened).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      refused.reject(unknownSearch);
+      await settle();
+    });
+
+    // A second after the refusal, and not before, the same report goes once more under a key of
+    // its own.
+    act(() => {
+      jest.advanceTimersByTime(999);
+    });
+    expect(opened).toHaveBeenCalledTimes(1);
+    await jump(1);
+    expect(opened).toHaveBeenCalledTimes(2);
+    const [first, second] = opened.mock.calls;
+    expect(first?.slice(0, 2)).toEqual([
+      "keystroke-search",
+      { id: "document-2", kind: "document", rank: 4 },
+    ]);
+    expect(second?.slice(0, 2)).toEqual(first?.slice(0, 2));
+    expect(second?.[2].key).toEqual(expect.any(String));
+    expect(second?.[2].key).not.toBe(first?.[2].key);
+
+    // Refused again, it is dropped: no third report follows.
+    await tick(10_000);
+    expect(opened).toHaveBeenCalledTimes(2);
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an answer with no search id reports no opened hit", async () => {
+  const user = userOnFakeClock();
+  // An answer of a build before the record, which names no record id.
+  const search = spyOn(api, "search").mockResolvedValue({ ...searchAnswer(results), offset: 3 });
+  const opened = spyOn(api, "reportOpenedHit").mockImplementation(storedHit);
+  const view = renderPaletteHost();
+
+  try {
+    await searchFor(user, "astrolabe");
+    await user.click(listedOption(optionId(discussionHit)));
+    expect(screen.getByTestId("current-route").textContent).toBe(discussionHit.href);
+    expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeInTheDocument();
+
+    await tick(5000);
+    expect(opened).not.toHaveBeenCalled();
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
     view.unmount();
     view.queryClient.clear();
   }
