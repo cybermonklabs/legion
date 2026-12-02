@@ -1076,7 +1076,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `PI_CONFIG_FILES` | sets | The Oh My Pi overlays the pane loads, in order: `pi_config_files`, the pane's own role's, then each arm its unit was drawn into. |
 | `PI_SHELL_PREFIX` | sets | What the agent's bash tool runs each command through, which the deployment's `omp_launch_prefix` sets. |
 | `PERSON_SIGNIN_TRADE` | sets | `off`: a pane inherits the operator's `HOME` and `XDG_STATE_HOME`, where a person's sign-in record lives, and would otherwise act in Dispatch as that person. |
-| `PUBLIC_LEAK_CHECK` | sets | Where the machine's shared public leak check is, resolved by the daemon once per launch in its own environment, since a pane can find it no other way. |
+| `PUBLIC_LEAK_CHECK` | sets | Where the machine's shared public leak check is, resolved by the daemon once per launch in its own environment, so every pane runs the check the daemon's machine holds and not whatever the operator's shell names. |
 | `OTEL_RESOURCE_ATTRIBUTES` | sets | The operator's own attributes, which the runtime finishes with this launch's `legion.issue`, `legion.role` and `legion.arms`. |
 | `CLAUDE_CONFIG_DIR` | sets | A Claude Code pane's own configuration directory under the state directory: its transcripts, its MCP configuration and its bridge state. |
 | `CLAUDE_CODE_DISABLE_CRON` | sets | `1` on a Claude Code pane: a scheduled prompt would start a turn no task of the daemon's asked for. |

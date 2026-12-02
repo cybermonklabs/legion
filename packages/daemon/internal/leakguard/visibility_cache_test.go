@@ -1157,7 +1157,6 @@ func TestTheVisibilityCacheFallsBackToHomeLocalState(t *testing.T) {
 // absolute path, else `.local/state` under HOME, and "" with neither. The specification takes a
 // relative XDG_STATE_HOME as invalid, so it is read as unset.
 func TestStateHomeIsTheXDGRule(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name, state, home, want string
 	}{
