@@ -18,9 +18,10 @@
 # the reporting job saw, and runs the real scripts with a stand-in `gh` first on PATH: it answers
 # the jobs read and the read of the queue branch's tip (one tip, or a sequence of them, one per
 # read), records each check run posted, and logs every call it gets, so a case can count the
-# GitHub calls a run makes. A stand-in `git` answers the hold's ref reads the same way. The map is
-# ci-ok.test.sh's four jobs and the always-run list ci.yaml's own two, in a ci.yaml of the case's
-# own (CI_OK_WORKFLOW); one case reads the real ci.yaml, and one reads the hold step out of it.
+# GitHub calls a run makes. A stand-in `git` answers the hold's ref reads the same way. The jobs
+# are ci-ok.test.sh's four and two of ci.yaml's always-run ones, changes and lint, in a ci.yaml of
+# the case's own (CI_OK_WORKFLOW), whose `if:`s ci-ok-classes.sh reads each job's class off; one
+# case reads the real ci.yaml, and one reads the hold step out of it.
 #
 # Run from anywhere: .github/scripts/ci-ok-report.test.sh
 # CI runs it in ci.yaml's test job.
@@ -122,12 +123,27 @@ exit 0
 SH
 chmod +x "$work/bin/sleep"
 
+# The jobs' `if:`s say each job's class, as ci.yaml's do (ci-ok-classes.jq): typecheck,
+# envoy-client and docs by an output of changes each, worker-image by its output on a pull
+# request only, changes and lint on every run, and ci-ok outside the accounting.
 cat > "$work/ci.yaml" <<'YAML'
 env:
-  CI_OK_SELECTED_BY: |
-    {"typecheck": "typecheck", "envoy-client": "envoy_client", "worker-image": "worker_image", "docs": "docs"}
-  CI_OK_PULL_REQUEST_ONLY: '["worker-image"]'
-  CI_OK_ALWAYS_RUN: '["changes", "lint"]'
+  CI_OK_EXEMPT: '["ci-ok"]'
+jobs:
+  changes:
+    if: ${{ !github.event.pull_request.draft }}
+  lint:
+    if: (github.event_name != 'merge_group' || github.run_attempt == '1')
+  typecheck:
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
+  envoy-client:
+    if: needs.changes.outputs.envoy_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+  worker-image:
+    if: github.event_name == 'pull_request' && needs.changes.outputs.worker_image == 'true'
+  docs:
+    if: needs.changes.outputs.docs == 'true'
+  ci-ok:
+    if: ${{ always() }}
 YAML
 
 # What `changes` gave the reporting job on a merge group: typecheck and envoy-client selected,
@@ -195,18 +211,20 @@ run_report() {
 
 # verdict <typecheck result>: sets verdict_status to the exit status of ci-ok.sh, the ci-ok job's
 # verdict at the end of a run, over this case's results: `changes` as $selects, lint and
-# envoy-client succeeded, and typecheck at the result given.
+# envoy-client succeeded, and typecheck at the result given. The classes are the ones the ci-ok
+# job reads, off the case's ci.yaml.
 verdict() {
-  local needs
+  local needs classes
   needs=$(jq -nc --argjson changes "$selects" --arg typecheck "$1" \
     '{changes: $changes, lint: {result: "success"}, typecheck: {result: $typecheck},
       "envoy-client": {result: "success"}, "worker-image": {result: "skipped"}, docs: {result: "skipped"}}')
+  classes=$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml")
   set +e
   PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
     HEAD_SHA=abc123 EVENT=merge_group NEEDS=$needs \
-    SELECTED_BY="$(yq -r '.env.CI_OK_SELECTED_BY' "$work/ci.yaml")" \
-    PULL_REQUEST_ONLY="$(yq -r '.env.CI_OK_PULL_REQUEST_ONLY' "$work/ci.yaml")" \
-    ALWAYS_RUN="$(yq -r '.env.CI_OK_ALWAYS_RUN' "$work/ci.yaml")" \
+    SELECTED_BY="$(jq -c .selected_by <<<"$classes")" \
+    PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$classes")" \
+    ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
     "$script_dir/ci-ok.sh" > "$work/verdict.out" 2>&1
   verdict_status=$?
   set -e
@@ -499,6 +517,58 @@ run_report '{"result": "success", "outputs": {}}' merge_group failure "$script_d
 check "reads it and posts" "$(is "$(posted)" 1)"
 check "failing on the job that decided the run" "$(is "$(field .conclusion)" failure)"
 
+echo "case: a workflow ci-ok-classes.sh cannot read fails the report, naming the file"
+jobs typecheck=in_progress
+printf 'jobs: [\n' > "$work/broken.yaml"
+run_report "$selects" merge_group failure "$work/broken.yaml"
+check "fails" "$(is "$status" 1)"
+check "posts nothing" "$(is "$(posted)" 0)"
+check "names the file" "$(contains "$out" "could not read ci-ok's classes off $work/broken.yaml")"
+
+echo "case: ci-ok-classes.sh reads each job's class off its if:"
+classes=$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml")
+check "maps each job one output of changes selects to that output" \
+  "$(is "$(jq -c .selected_by <<<"$classes")" '{"typecheck":"typecheck","envoy-client":"envoy_client","worker-image":"worker_image","docs":"docs"}')"
+check "names the one whose if: admits only pull_request" "$(is "$(jq -c .pull_request_only <<<"$classes")" '["worker-image"]')"
+check "names the ones no output gates, changes among them" "$(is "$(jq -c .always_run <<<"$classes")" '["changes","lint"]')"
+check "leaves the exempt job out of every class" \
+  "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[], .pull_request_only[]] | index("ci-ok")' <<<"$classes")" null)"
+check "and names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
+
+echo "case: a test that an output is not 'true' counts, and the list of matched filters selects no job"
+# dispatch-references' shape: its own output selects it, and the browser suite's output, tested for
+# not 'true', skips it on a run that selects that output, where ci-ok would fail that skip; so the
+# job is in no class, as it is in CI_OK_EXEMPT in ci.yaml. A job whose if: tests one output for not
+# 'true' alone is skipped on exactly the runs that output selects, so it is in no class either. The
+# list gates steps, and no job is selected by it.
+cat > "$work/classes.yaml" <<'YAML'
+jobs:
+  beside:
+    if: needs.changes.outputs.preview == 'true' && needs.changes.outputs.full != 'TRUE'
+  alone:
+    if: needs.changes.outputs.preview != 'true'
+  steps-only:
+    if: contains(needs.changes.outputs.matched_filters, 'x')
+  two:
+    if: needs.changes.outputs.a == 'true' || needs.changes.outputs.b == 'true'
+YAML
+classes=$("$script_dir/ci-ok-classes.sh" "$work/classes.yaml")
+check "no output selects a job whose if: tests a second one, or tests its one for not 'true'" \
+  "$(is "$(jq -c .selected_by <<<"$classes")" '{}')"
+check "the list selects nothing, so the job runs on every change" "$(is "$(jq -c .always_run <<<"$classes")" '["steps-only"]')"
+check "a job two outputs gate, or one tested for not 'true', is in no class, its outputs named" \
+  "$(is "$(jq -c .unclassified <<<"$classes")" '{"beside":["full","preview"],"alone":["preview"],"two":["a","b"]}')"
+
+echo "case: the real ci.yaml's jobs, each in exactly one class"
+real_workflow="$script_dir/../workflows/ci.yaml"
+classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
+check "names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
+check "runs changes and lint on every change" \
+  "$(is "$(jq -c '[.always_run[] | select(. == "changes" or . == "lint")]' <<<"$classes")" '["changes","lint"]')"
+check "puts every job but the exempt ones in one class, and none in two" \
+  "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[]] | sort' <<<"$classes")" \
+    "$(yq -o=json '.' "$real_workflow" | jq -c '(.env.CI_OK_EXEMPT | fromjson) as $exempt | [.jobs | keys[] | select(. as $j | $exempt | index($j) | not)] | sort')")"
+
 echo "case: post-check-run.sh called with no marker"
 # The marker's prefix is what tells a posted check run from a job's own check run of the same
 # name, whose own external_id is a UUID, and ci-ok-reconcile.sh PATCHes only the check runs
@@ -788,6 +858,17 @@ check "with the group's base, head and branches" \
     "\${{ github.event.merge_group.base_sha }} \${{ github.event.merge_group.base_ref }} \${{ github.event.merge_group.head_sha }} \${{ github.event.merge_group.head_ref }}")"
 check "and a job that may read its run's creation" \
   "$(is "$(jq -r '.permissions.actions' <<<"$ci_ok_job")" read)"
+classes_at=$(step_index "Read ci-ok's classes off each job's condition")
+check "the step before the verdict reads ci-ok's classes off ci.yaml's jobs" \
+  "$(is "$classes_at $(jq -r --argjson i "${classes_at:-0}" '.steps[$i] | "\(.id) \(.run)"' <<<"$ci_ok_job")" \
+    "$((verdict_at - 1)) classes .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> \"\$GITHUB_OUTPUT\"")"
+check "and the verdict takes each class from it" \
+  "$(is "$(jq -r --argjson i "$verdict_at" '.steps[$i].env | "\(.SELECTED_BY) \(.PULL_REQUEST_ONLY) \(.ALWAYS_RUN)"' <<<"$ci_ok_job")" \
+    "\${{ steps.classes.outputs.selected_by }} \${{ steps.classes.outputs.pull_request_only }} \${{ steps.classes.outputs.always_run }}")"
+check "and ci.yaml's env writes no list of them" \
+  "$(is "$(yq -o=json '.env | keys' "$script_dir/../workflows/ci.yaml" | jq -c 'map(select(. == "CI_OK_SELECTED_BY" or . == "CI_OK_PULL_REQUEST_ONLY" or . == "CI_OK_ALWAYS_RUN"))')" '[]')"
+check "and --outputs writes the three classes as step outputs, one line each" \
+  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | tr '\n' ' ')" 'selected_by pull_request_only always_run unclassified ')"
 age=$(jq -r .env.CI_OK_HOLD_AGE_SECONDS <<<"$hold")
 # The last pause (30 s), the last read's ladder, five 30-second attempts and retry_fetch's sleeps
 # of 10, 20, 40 and 80 s between them (5 x 30 + 150 = 300 s), and a minute for the job to end,

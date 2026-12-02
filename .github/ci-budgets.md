@@ -232,7 +232,7 @@ the wrapper passes no-cache for every job whose id starts with `tool-fallback`, 
 The npm half takes ~/.bun/bin away before its install all the same, so no Bun the healthy half left behind satisfies it.
 The `tool_fallback` filter selects this job, as it selects that one:
 both drive the same actions over the same manifest through the same helper, so one filter decides both and neither can drift from the other.
-CI_OK_SELECTED_BY maps this job to that filter, and .github/scripts/ci_job_reads.py holds a gate of its own on it for what this job reads.
+This job's `if:` tests that filter's output and no other, which is where ci-ok reads that the filter selects it (.github/scripts/ci-ok-classes.jq), and .github/ci-gates/tool-fallback-arm.py holds a gate of its own on it for what this job reads.
 After the Bun halves it proves the other arm64 rows the same way (main's #4313, and main's #5988 for gotestsum-aarch64): crane-aarch64, changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its release asset and once under the fault, where each must read its ghcr copy and each install's own 504 is read after a probe of its own (the called file's comments say how).
 Those faulted installs read the copies the ci-images job fills, so this job needs that job for order and carries `!cancelled()`, as tool-fallback does and for the reason that job's comment gives.
 
@@ -336,7 +336,7 @@ a download that reads a warm cache never reaches the network, and a fault no dow
 The stall half's reports hold that cleaning to account — a site that fetched nothing ends in seconds, under the floor its attempts' sleeps alone cost.
 
 No matrix, though two lanes would halve the wall time:
-ci-ok's report is one artifact per job id (`ci-ok-<job>-<run attempt>-<status>`, .github/actions/ci-ok-report), so two lanes would upload one name twice, and ci-ok.sh refuses a reported job CI_OK_SELECTED_BY does not map, which a lane's name can never be (check-ci-filters.sh holds that map to ci.yaml's jobs).
+ci-ok's report is one artifact per job id (`ci-ok-<job>-<run attempt>-<status>`, .github/actions/ci-ok-report), so two lanes would upload one name twice, and ci-ok.sh fails a reported job that is in none of ci-ok's classes, which a lane's name can never be: the classes are read off the `if:` of each job of ci.yaml (.github/scripts/ci-ok-classes.jq), and a lane is a job of the file that job calls.
 
 The recover half of the job's derivation moved from 3640 s to 6740 s in round 30, when its arms were priced at the ladder their retry guarantees rather than at two bounds, to 7020 s in round 63, when three of them took 70 s for each host they first reach late, a figure that bounds only a host met on a call's first attempt, to 5962 s in round 64, when those three became seven runs of one outage each, and to 5652 s in round 65, when the Go download's sum.golang.org run was dropped, since that download never asks sum.golang.org while proxy.golang.org answers.
 THE JOB'S KEY READ 221 UNTIL ROUND 28 OF dispatch://INFRA-1545, where that 221 came from 11310 + 1932 = 13242 s

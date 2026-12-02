@@ -5,9 +5,8 @@
 #
 # Every input of ci-ok.sh but the one GitHub read below comes from its environment, so each case
 # hands it the NEEDS ci.yaml's ci-ok job builds with `toJSON(needs)`, which ci-ok-report.sh builds
-# for its early post too,
-# and the SELECTED_BY, PULL_REQUEST_ONLY and ALWAYS_RUN of ci.yaml's env, shrunk to four selected
-# jobs: typecheck,
+# for its early post too, and the SELECTED_BY, PULL_REQUEST_ONLY and ALWAYS_RUN ci-ok-classes.sh
+# reads off ci.yaml's jobs, shrunk to four selected jobs: typecheck,
 # envoy-client and docs, each selected by its own output, and worker-image, which also runs only
 # on a pull request. The always-run list is ci.yaml's own `changes` and lint, and a third job,
 # smoke-gate, for the cases that prove the list is read rather than hard-coded. Some cases pass
@@ -403,7 +402,7 @@ run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=ski
 check "fails" "$(is "$status" 1)"
 check "names it, its result and why" "$(contains "$out" '^::error::contracts ended skipped, and ci-ok does not know what selects it')"
 check "names the three classes it could join" \
-  "$(contains "$out" "map it in CI_OK_SELECTED_BY in ci.yaml's env when a changes output gates it, name it in CI_OK_ALWAYS_RUN when it runs on every change, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting\$")"
+  "$(contains "$out" "gate its if: on exactly one output of changes, leave every output of changes out of its if: when it runs on every change, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting\$")"
 
 echo "case: a job SELECTED_BY maps is absent from NEEDS"
 run_ci_ok "$(needs success "$selects" success typecheck=success worker-image=success docs=skipped)"
@@ -421,7 +420,7 @@ check "says the job failed" \
   "$(contains "$out" 'a selected job must succeed, and this one failed: its log says what broke$')"
 
 echo "case: a job the always-run list names succeeded"
-# The class is ci.yaml's CI_OK_ALWAYS_RUN, not two names in the script: a third job of the list
+# The class is the ALWAYS_RUN ci-ok is handed, not two names in the script: a third job of the list
 # is judged as lint is, and the pass line names it with the other two.
 run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped \
   smoke-gate=success)" pull_request "$three_always"
@@ -452,7 +451,7 @@ run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=ski
   smoke-gate=success)"
 check "fails" "$(is "$status" 1)"
 check "names it and the three classes it could join" \
-  "$(contains "$out" '^::error::smoke-gate ended success, and ci-ok does not know what selects it; map it in CI_OK_SELECTED_BY')"
+  "$(contains "$out" '^::error::smoke-gate ended success, and ci-ok does not know what selects it; gate its if: on exactly one output of changes')"
 
 echo "case: a selected job whose runner was shut down under it"
 # GitHub reports such a job `failure`, and the runner's two ##[error] lines are the annotations

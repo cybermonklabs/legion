@@ -46,69 +46,6 @@ permissions:
   checks: write
 
 env:
-  # why: .github/ci-notes/ci.md#what-ci_ok_selected_by-holds-and-which-programs-read-it
-  CI_OK_SELECTED_BY: |
-    {
-      "typecheck": "typecheck",
-      "test": "test",
-      "tooling-checks": "tooling_checks",
-      "daemon-go": "daemon_go_tests",
-      "plugin-pack": "plugin_pack",
-      "step-models-chain": "step_models_chain",
-      "private-names-port": "private_names_port",
-      "docs": "docs",
-      "contracts": "contracts",
-      "test-fixtures": "test_fixtures",
-      "conflicts-script": "conflicts_script",
-      "sessions-script": "sessions_script",
-      "broker-client": "broker_client",
-      "envoy-client": "envoy_client",
-      "pi-shared": "pi_shared",
-      "pi-envoy": "pi_envoy",
-      "pi-legion": "pi_legion",
-      "pi-legion-build": "pi_legion_build",
-      "dispatch-ui": "dispatch_ui",
-      "dispatch-browser": "dispatch_browser",
-      "dispatch-browser-pr": "dispatch_browser_pr",
-      "claude-envoy": "claude_envoy",
-      "envoy-go": "envoy_go",
-      "envoy-go-build": "envoy_go_build",
-      "envoy-go-checks": "envoy_go_checks",
-      "envoy-infra-go": "envoy_infra_go",
-      "envoy-infra-build": "envoy_infra_build",
-      "text-checks": "text_checks",
-      "envoy-go-claim-model": "envoy_go_claim_model",
-      "envoy-go-race": "envoy_go_race",
-      "envoy-go-race-api": "envoy_go_race_api",
-      "envoy-go-race-docs": "envoy_go_race_docs",
-      "dispatch-memory": "dispatch_memory",
-      "dispatch-multiprocess": "dispatch_multiprocess",
-      "dispatch-two-builds": "dispatch_two_builds",
-      "listener-server-change": "listener_server_change",
-      "broker-multiprocess": "broker_multiprocess",
-      "airlock-lean": "airlock_lean",
-      "envoy-smoke": "envoy_smoke",
-      "envoy-e2e-local": "envoy_e2e_local",
-      "envoy-session-stall": "envoy_session_stall",
-      "envoy-refill": "envoy_refill",
-      "ci-filters": "ci_filters",
-      "ci-images": "ci_images",
-      "download-retry": "download_retry",
-      "tool-fallback": "tool_fallback",
-      "tool-fallback-arm": "tool_fallback",
-      "proof-sdk-offline": "proof_sdk_offline",
-      "worker-image": "worker_image",
-      "browser-image": "browser_image",
-      "merge-window-image": "merge_window_image"
-    }
-  CI_OK_PULL_REQUEST_ONLY: '["dispatch-browser-pr", "worker-image"]'
-  # why: .github/ci-notes/ci.md#the-jobs-that-run-on-every-change
-  CI_OK_ALWAYS_RUN: |
-    [
-      "changes",
-      "lint",
-      "priority-conflicts"
-    ]
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   CI_OK_EXEMPT: |
     [
@@ -1219,14 +1156,14 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-ci-ok-jobs-budget
-    timeout-minutes: 186
+    timeout-minutes: 187
     env:
-      JOB_TIMEOUT_MINUTES: 186 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 187 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       actions: read
       checks: write
     steps:
-      # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-reconcilesh-and
+      # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-classessh-and
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -1248,6 +1185,12 @@ jobs:
           echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the jobs of it did: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt judges a tree the queue is no longer waiting on."
           exit 1
 
+      # why: .github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if
+      - name: Read ci-ok's classes off each job's condition
+        id: classes
+        timeout-minutes: 1
+        run: .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> "$GITHUB_OUTPUT"
+
       - name: Judge every job of this run
         id: verdict
         # why: .github/ci-notes/ci.md#needs-is-tojsonneeds-changes-result-and-outputs-with-every-other-jobs-result
@@ -1256,9 +1199,9 @@ jobs:
           STEP_TIMEOUT_MINUTES: 14 # this step's timeout-minutes, for gh-read.sh's wait
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
-          SELECTED_BY: ${{ env.CI_OK_SELECTED_BY }}
-          PULL_REQUEST_ONLY: ${{ env.CI_OK_PULL_REQUEST_ONLY }}
-          ALWAYS_RUN: ${{ env.CI_OK_ALWAYS_RUN }}
+          SELECTED_BY: ${{ steps.classes.outputs.selected_by }}
+          PULL_REQUEST_ONLY: ${{ steps.classes.outputs.pull_request_only }}
+          ALWAYS_RUN: ${{ steps.classes.outputs.always_run }}
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: .github/scripts/ci-ok.sh

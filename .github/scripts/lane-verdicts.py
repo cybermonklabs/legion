@@ -45,7 +45,7 @@ wrote, and holds each line to the output it is about.
 Its inputs, from the step's env: GITHUB_EVENT_NAME, as Actions sets it; EVERY_JOB, the scope step's
 every_job; FILTERS_FILE, the filters file the paths-filter step read; LABELS,
 `toJSON(github.event.pull_request.labels.*.name)`; FILTER, `toJSON(steps.filter.outputs)`. The job
-each output selects is read from ci.yaml's own CI_OK_SELECTED_BY.
+each output selects is read off ci.yaml's own jobs (ci_ok_classes.py, the reading ci-ok makes).
 
 Given `--queue-off`, it prints instead, as one JSON array, the held-back outputs whose own term
 turns them off on a merge group with the paths verdicts FILTER gives (queue_off), and reads no
@@ -64,6 +64,7 @@ import yaml
 # their .py, in engine_inputs (`.github/scripts/check-ci-filters.sh#PYTHONDONTWRITEBYTECODE`).
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ci_ok_classes import Unreadable, classes  # noqa: E402
 from ci_router_outputs import Evaluator, Refused, expression_of, held_back, text_of, tokens, truthy  # noqa: E402
 
 WORKFLOW = Path(__file__).resolve().parent.parent / "workflows" / "ci.yaml"
@@ -197,14 +198,15 @@ def context_of(event, labels, every_job, filter_outputs):
     }
 
 
-def queue_off(document, filter_outputs):
-    """The held-back outputs (ci_router_outputs.held_back) whose own term turns them off on a merge
-    group with these paths verdicts (held_by_event), a merge group carrying no pull request and so
-    no label: the suites no merge group runs. The line of each that a pull request held back says
-    so, here and in ci-ok.sh, rather than that the merge queue runs it."""
+def queue_off(document, read, filter_outputs):
+    """The held-back outputs (ci_router_outputs.held_back, over `read`, ci-ok's classes) whose own
+    term turns them off on a merge group with these paths verdicts (held_by_event), a merge group
+    carrying no pull request and so no label: the suites no merge group runs. The line of each
+    that a pull request held back says so, here and in ci-ok.sh, rather than that the merge queue
+    runs it."""
     outputs = document["jobs"]["changes"]["outputs"]
     queued = context_of("merge_group", [], False, filter_outputs)
-    return [name for name in held_back(document) if held_by_event(expression_of(outputs[name]), queued)]
+    return [name for name in held_back(document, read) if held_by_event(expression_of(outputs[name]), queued)]
 
 
 def main():
@@ -213,7 +215,10 @@ def main():
     filter_outputs = read_json("FILTER", {})
     if sys.argv[1:] == ["--queue-off"]:
         try:
-            print(json.dumps(queue_off(document, filter_outputs)))
+            print(json.dumps(queue_off(document, classes(document), filter_outputs)))
+        except Unreadable as refusal:
+            print(f"lane-verdicts.py --queue-off cannot read ci-ok's classes off {WORKFLOW}: {refusal}", file=sys.stderr)
+            return 2
         except Refused as refusal:
             print(f"lane-verdicts.py --queue-off cannot read the outputs: {refusal}", file=sys.stderr)
             return 2
@@ -227,12 +232,20 @@ def main():
     widened_names, unknown = widened(os.environ.get("FILTERS_FILE", ""))
     if unknown:
         print(f"::error::lane-verdicts.py: {unknown}")
+    # One reading of ci-ok's classes, for both the suites held back (a pull-request-only job's
+    # output holds nothing back) and the job each line names. Without it neither is known.
+    try:
+        read = classes(document)
+    except Unreadable as refusal:
+        print(f"::error::lane-verdicts.py cannot read ci-ok's classes off {WORKFLOW}, so it cannot say which "
+              f"outputs hold a suite back or which job each selects: {refusal}")
+        return 1
     jobs_of = {}
-    for job, output in json.loads(document["env"]["CI_OK_SELECTED_BY"]).items():
+    for job, output in read["selected_by"].items():
         jobs_of.setdefault(output, []).append(job)
     context = context_of(event, labels, every_job, filter_outputs)
     decided, by_event = {}, {}
-    for name in held_back(document):
+    for name in held_back(document, read):
         try:
             expression = expression_of(outputs[name])
             decided[name] = text_of(Evaluator(context).evaluate(expression)) == "true"
@@ -241,7 +254,7 @@ def main():
             print(f"::error::lane-verdicts.py cannot read the output {name}: {refusal}")
             return 1
     try:
-        no_queue = set(queue_off(document, filter_outputs))
+        no_queue = set(queue_off(document, read, filter_outputs))
     except Refused as refusal:
         print(f"::error::lane-verdicts.py cannot read the outputs over a merge group: {refusal}")
         return 1

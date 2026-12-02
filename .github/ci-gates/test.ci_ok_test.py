@@ -12,6 +12,9 @@ GATE = harness("ci_ok_test", "Test ci-ok's verdict", f"{SCRIPTS}/ci-ok.test.sh",
                                     "held-back suites no merge group runs, which its held-back cases' not-run lines name"),
     (f"{SCRIPTS}/ci_router_outputs.py", "lane-verdicts.py imports it for the evaluator its --queue-off reading of ci.yaml's "
                                         "outputs runs through"),
+    (f"{SCRIPTS}/ci_ok_classes.py", "lane-verdicts.py and ci_router_outputs.py import it for the classes the held-back "
+                                    "outputs are read with"),
+    (f"{SCRIPTS}/ci-ok-classes.jq", "ci_ok_classes.py runs it over ci.yaml's jobs"),
     (".github/workflows/*.yaml",
      "its restating-steps case reads every workflow for a step named `Pass only when every leg passed`, "
      "which must write the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED` holds, and "

@@ -175,8 +175,8 @@ jobs:
       # prints each one's log. A
       # harness that needs an earlier step is queued after it: release-push.test.sh after
       # install-changie, disk_watch.test.sh after the user-namespace sysctl, check-ci-filters.test.sh,
-      # go-cache-working-set.test.sh, testcontainers_links.test.sh, go-legs.test.sh,
-      # check-go-work-sum.test.sh and red-at-base.test.sh after setup-go.
+      # ci-router-carry.test.sh, go-cache-working-set.test.sh, testcontainers_links.test.sh,
+      # go-legs.test.sh, check-go-work-sum.test.sh and red-at-base.test.sh after setup-go.
       - name: Test release scripts
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"release_push_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/release-push.test.sh .github/scripts/release-push.test.sh
@@ -533,15 +533,7 @@ jobs:
           token: ''
           cache: false
 
-      # The modules this job's Go steps build, downloaded once and retried before the first of
-      # them (ci-budgets.md's Retries note; the retried unit is the download, never the build and
-      # never the test). One call: the root go.work binds packages/daemon and packages/envoy,
-      # and a download in either reads both modules' requirements, so this call also fetches what
-      # scripts/e2e/lib/held-port.test.ts builds packages/envoy's listener from (measured: the
-      # second call takes a second).
-      #
-      # 180 s per attempt, as ci-budgets.md's Retries note derives. No cache is restored in this
-      # job (the comment on setup-go above), so every run makes this download.
+      # why: .github/ci-notes/ci-job-test.md#the-test-jobs-go-module-download
       - name: Download the Go modules this job builds
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
         # being cut part way by the job: 5 x 180 + 150 = 1050 s -> 18 min.
@@ -573,6 +565,14 @@ jobs:
         env:
           CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
         run: .github/scripts/harness-pool.sh start .github/scripts/check-ci-filters.test.sh .github/scripts/check-ci-filters.test.sh
+
+      # After setup-go: two jobs added to a copy of the router beside two different jobs merge with
+      # no conflict, and ci-router-carry carries a branch made over the old layout (its header says
+      # how); its last case runs check-ci-filters.sh over a copy of the whole tree, which runs go
+      # list.
+      - name: Test that two jobs added to the router merge cleanly, and the carry
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_router_carry_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-carry.test.sh .github/scripts/ci-router-carry.test.sh
 
       # After setup-go: its first cases build a scratch module with the real go, the one that
       # marks the cache entries a build uses, which the script under test reads. A pooled harness

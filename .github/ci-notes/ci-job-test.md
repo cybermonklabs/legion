@@ -21,3 +21,15 @@ To it the budget adds its slowest retried step alone: setup-bun's two `ci_tools_
 install's, the Go module download's and the root workspace checksum check's 1050 s each. The
 changelog render, whose run of release-push.sh carries that script's retried calls, runs in
 tooling-checks. 2338 + 3416 = 5754 s -> 96 min.
+
+## The test job's Go module download
+
+The modules this job's Go steps build are downloaded once and retried before the first of them
+(ci-budgets.md's Retries note; the retried unit is the download, never the build and never the
+test). One call: the root go.work binds packages/daemon and packages/envoy, and a download in
+either reads both modules' requirements, so this call also fetches what
+scripts/e2e/lib/held-port.test.ts builds packages/envoy's listener from (measured: the second
+call takes a second).
+
+180 s per attempt, as ci-budgets.md's Retries note derives. No cache is restored in this job (the
+comment on its setup-go step says why), so every run makes this download.

@@ -117,16 +117,15 @@
 #   6. a go command that fails or a first-party package go list cannot load, since its closure
 #      is then unknown, and a `!` pattern of a computed filter under `some`, or a brace in a
 #      pattern written by hand,
-#   7. a CI_OK_SELECTED_BY in ci.yaml's env that is not exactly {job: the output its if: tests}
-#      for every job whose if: tests an output of changes, or a CI_OK_PULL_REQUEST_ONLY that is
-#      not exactly the jobs whose if: restricts to github.event_name == 'pull_request': ci-ok.sh
-#      fails a job that map says changes selected unless it succeeded, so a wrong entry fails a
-#      job that was rightly skipped or passes one a failed-only re-run left skipped; a job but
+#   7. a job of ci.yaml that ci-ok-classes.jq leaves in none of ci-ok's classes (its header says
+#      how it reads each job's if:): one whose if: tests two outputs of changes, or tests one for
+#      not 'true', since ci-ok.sh judges a job by the one output that selects it and fails a job in
+#      no class on every run; or an env that still binds CI_OK_SELECTED_BY,
+#      CI_OK_PULL_REQUEST_ONLY or CI_OK_ALWAYS_RUN, the lists the classes replaced; a job but
 #      changes and those CI_OK_EXEMPT names whose last step is not the ci-ok-report step, or that
 #      calls a workflow with no such step reporting for it, since a merge-group run that job's
 #      own result decides then gets no failing ci-ok until the ci-ok job has waited for every
-#      other job of the run; a job CI_OK_EXEMPT names that does report to ci-ok, or that
-#      CI_OK_SELECTED_BY also maps, or
+#      other job of the run; a job CI_OK_EXEMPT names that does report to ci-ok, or
 #      that is no job of the file at all; a job named for a check main's ruleset requires (ci-ok,
 #      pr-title and private-names), or named by an expression that can evaluate to one, that is not the job of
 #      that name; ci-ok carrying any `name:` but `${{ github.event_name == 'workflow_dispatch' &&
@@ -161,14 +160,7 @@
 #      check run is another check that ruleset requires — that is missing, that CI_OK_EXEMPT
 #      does not name, or whose
 #      needs: is not every job of the file but itself and the exempt ones, since a job outside
-#      that list ends after a verdict that says nothing about it; and a job of the file that is
-#      in none of ci-ok's three classes, or in two of them: CI_OK_SELECTED_BY maps it to the
-#      changes output its if: tests, CI_OK_ALWAYS_RUN names it (it runs on every change, no
-#      changes output gates it, and ci-ok passes only when it succeeded), or CI_OK_EXEMPT names
-#      it (outside ci-ok's accounting), and a job in none is one ci-ok.sh fails on every run
-#      whatever it did while a job in two is read by the wrong class; a CI_OK_ALWAYS_RUN name
-#      that is no job of the file, or whose if: does test an output of changes, since ci-ok.sh
-#      would then hold to success a job changes rightly skipped,
+#      that list ends after a verdict that says nothing about it,
 #   8. a workflow ci_job_reads.py's PUSH_WORKFLOWS pairs with a filter whose on.push.paths do not
 #      name exactly that computed filter's patterns, naming each missing and extra one, or that
 #      is missing or has no on.push.paths: it runs on main the work the filter's job runs on pull
@@ -301,7 +293,9 @@
 #      "ci-ok" is expected` while a green ci-ok sat in PR Title's suite. Work that must run on a
 #      merge group belongs in ci.yaml.
 #  15. a tag step of ci.yaml, or of a workflow ci.yaml calls, that passes `-run` and whose
-#      pairing in ci_job_reads.py's TAG_RUNS is missing or no longer holds. A step that runs a
+#      pairing, a TagRun in the TAG_RUNS of the gate file of its filter, is missing or no longer
+#      holds: a stale entry is refused on the gate file that binds it, and a step no entry names
+#      on the gate file to bind one in. A step that runs a
 #      package under a build tag and passes `-run` runs only the tests the tag adds, so the
 #      package's untagged tests must run elsewhere in every run that step runs. The job that runs
 #      them is declared, and the generation puts into its filter every file the tag step reads:
@@ -419,7 +413,7 @@
 #      name holding the filter's (`ci_tools_test` inside `mirror_ci_tools_test`); a condition
 #      without the `all` term is skipped on every run that selects every job, and one without the
 #      result term on every run whose changes failed; and a job-level read selects a job by an
-#      output that is never 'true', which ci-ok's CI_OK_SELECTED_BY cannot map. Also a condition, a
+#      output that is never 'true', by which ci-ok could never read it selected. Also a condition, a
 #      `with:` value of ci.yaml, or any other `${{ }}` of a job of ci.yaml or of a workflow it
 #      calls (but ci.yaml's ci-ok job), that names the changes job other than as
 #      needs.changes.result, needs.changes.outputs.<name> or needs.changes, or an input other than
