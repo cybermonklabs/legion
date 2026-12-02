@@ -6,18 +6,12 @@ import { routeAnswer } from "../../test/route-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
-// The real `dispatch` CLI run against one fake Dispatch that records what it was sent, for the
-// rows that check how `dispatch issue-update` writes a nullable field (`--clear-assignee` in
-// `dispatch-asked-of.test.ts`, `--clear-parent` in `dispatch-clear-parent.test.ts`).
-
 interface Recorded {
   readonly method: string;
   readonly path: string;
   readonly body: unknown;
 }
 
-/** DSP-1 as `GET /api/v1/issues/DSP-1` reads it, before a caller's overrides: open, with nobody
- *  holding it and no parent. */
 const ISSUE = {
   key: "DSP-1",
   title: "Native workspace",
@@ -39,20 +33,15 @@ const ISSUE = {
 /** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
-/** What one CLI run printed and the code it exited with. */
 export interface CliRun {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
 }
 
-/** The CLI and the fake Dispatch it talks to, as {@link useIssueUpdateCli} returns them. */
 export interface IssueUpdateCli {
-  /** Runs `dispatch` with `argv` against the fake Dispatch. */
   run(argv: readonly string[]): Promise<CliRun>;
-  /** What the fake Dispatch saw since the test began or {@link forget} ran, as `METHOD path`. */
   calls(): string[];
-  /** The body of the one PATCH sent since the test began or {@link forget} ran. */
   patchBody(): Record<string, unknown>;
   /** Forgets every request recorded so far, so a second run in one test reads alone. */
   forget(): void;
@@ -87,9 +76,6 @@ export function useIssueUpdateCli(
         return Response.json(issue);
       }
       if (pathname === "/api/v1/issues/DSP-1" && request.method === "PATCH") {
-        // The issue as the server stores it: each field the body names takes the body's value,
-        // null included, and every other field keeps its old one. Then each field `answered`
-        // names takes the value `answered` gives it instead.
         const sent = Object.entries((body ?? {}) as Record<string, unknown>).filter(
           ([field]) => field in issue
         );

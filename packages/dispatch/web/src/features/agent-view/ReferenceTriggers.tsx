@@ -5,13 +5,14 @@ import {
   type Unstable_TriggerMatcher,
   unstable_useTriggerPopoverScopeContext,
 } from "@assistant-ui/react";
-import { dispatchWritingBox } from "@legion/contracts";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import {
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -20,22 +21,19 @@ import {
 import { TruncatedText } from "../../components/TruncatedText";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
-  card,
   cardHoverBorder,
   selectedCardBg,
   selectedCardBorder,
-  textMutedOnSurface,
   textOptionDescription,
 } from "../../theme/classes";
+import { card, textMutedOnSurface } from "../../theme/shell-classes";
 import { RefKindIcon } from "../refs/kind-icons";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
   insertionText,
-  orderedRows,
-  REF_PICKER_HEADINGS,
+  REF_PICKER_DEFAULT_WORDS,
   REF_PICKER_TRIGGERS,
   type RefPickerDoor,
-  type RefPickerKind,
   type RefPickerRow,
   readTrigger,
 } from "../refs/ref-picker";
@@ -45,12 +43,13 @@ import { type RefPicker, useRefPicker } from "../refs/useRefPicker";
  * The three reference doors in an agent's live composer: `[[`, `@` and `#`, drawing the one
  * picker every other box draws (`features/refs/useRefPicker.ts`) over every kind it reaches,
  * beside the `/` that lists the session's own commands. The four are triggers of one input:
- * assistant-ui owns the detection, the highlight and the keyboard, so Enter takes the highlighted
- * row while a list is open and sends the message while none is, and a pick replaces the trigger
- * the reader typed with the row's text. A row that holds parts - a node's blocks, an agent's
- * documents - carries the control every other box draws for them (`RefPartsControl`);
- * ArrowRight opens the highlighted row's and ArrowLeft closes them again, two keys assistant-ui
- * leaves to the input: the composer hands them here first (`ReferenceKeys`).
+ * assistant-ui detects the trigger and navigates its rows. Enter picks a current row.
+ * While a new search is pending with no selectable row, Enter sends the draft and Tab
+ * keeps focus in the input. A pick replaces the trigger and the query typed after it with the
+ * row's text. Rows that hold blocks or agent documents use the same parts control as other boxes
+ * (`RefPartsControl`). ArrowRight opens the highlighted row's parts and ArrowLeft closes them
+ * again, two keys assistant-ui leaves to the input: the composer hands them here first
+ * (`ReferenceKeys`).
  *
  * The `/` list stays its own (`AgentThread.tsx`'s `SlashCommands`): a slash command is the
  * characters a terminal reads, not a reference, and it is serialized as the person would type
@@ -72,29 +71,58 @@ function doorChars(door: RefPickerDoor): string {
   return trigger.chars;
 }
 
-/** Whether each door's trigger stands in a written link's address, as that door's matcher last
- *  read it (`RefPickerTrigger.inAddress`). */
-type DoorsInAddress = Record<RefPickerDoor, boolean>;
+/** A trigger in the composer's own text: the characters that opened it, and where the first of
+ *  them sits in the whole message. */
+interface StandingTrigger {
+  readonly chars: string;
+  readonly start: number;
+}
+
+/** What the three doors' matchers keep between their readings. */
+interface Doors {
+  /** Whether each door's trigger stands in a written link's address, as that door's matcher
+   *  last read it (`RefPickerTrigger.inAddress`). */
+  readonly inAddress: Record<RefPickerDoor, boolean>;
+  /** The trigger each door last opened on. */
+  readonly standing: Partial<Record<RefPickerDoor, StandingTrigger>>;
+  /** The trigger the reader shut, by Escape or by an empty answer, which opens no door again
+   *  until the caret leaves it or another trigger is typed. It is read in the whole message's
+   *  offsets, as the matchers read it. The picker's own dismissal (`useRefPicker`) reads only the
+   *  door's characters and the query after them, where every trigger starts at 0, and decides the
+   *  picker's rows, never whether assistant-ui's matcher opens the list again. */
+  dismissed: StandingTrigger | undefined;
+}
 
 /**
  * Where this door stands open, by the picker's own rule (`readTrigger`), so the three doors
  * cannot be open at once and a door opens here exactly where it opens in every other box: at a
- * word boundary, with no space typed since, never in a written link's words, and in its address
- * only on a trigger typed there, with the caret at the address's end. The rule reads the text on
- * both sides of the caret, so the whole message goes to it. The replaced stretch runs from the
- * trigger's first character to the caret, which is what a pick writes over. The matcher is the
- * one reader that sees the whole message and the caret, and assistant-ui hands the formatter the
- * picked item alone, so the matcher leaves in `inAddress` whether its door stands in a link's
- * address, which decides what a pick there writes (`insertionText`).
+ * word boundary, never in a written link's words, and in its address only on a trigger typed
+ * there, with the caret at the address's end. The rule reads the text on both sides of the
+ * caret, so the whole message goes to it. The replaced stretch runs from the trigger's first
+ * character to the caret, which is what a pick writes over. The matcher is the one reader that
+ * sees the whole message and the caret, and assistant-ui hands the formatter the picked item
+ * alone, so the matcher leaves in `doors` whether its door stands in a link's address, which
+ * decides what a pick there writes (`insertionText`), and the trigger it opened on.
+ *
+ * A trigger the reader shut stays shut while they write on after it. assistant-ui shuts a list
+ * by moving the caret it tracks for that list to the trigger's start, and the next keystroke
+ * puts the caret back after the trigger, where the trigger would open the list again: so the
+ * shut trigger opens nothing, read at that start or past it, until the caret is read anywhere
+ * else or the trigger's characters are gone.
  */
-function doorMatcher(
-  door: RefPickerDoor,
-  inAddress: RefObject<DoorsInAddress>
-): Unstable_TriggerMatcher {
+function doorMatcher(door: RefPickerDoor, doors: RefObject<Doors>): Unstable_TriggerMatcher {
   return (text, _trigger, cursor) => {
     const found = readTrigger(text, cursor);
+    const shut = doors.current.dismissed;
+    if (shut !== undefined) {
+      const same = found?.start === shut.start && found.chars === shut.chars;
+      const parked = cursor === shut.start && text.startsWith(shut.chars, shut.start);
+      if (same || parked) return null;
+      doors.current.dismissed = undefined;
+    }
     if (found === undefined || found.door !== door) return null;
-    inAddress.current[door] = found.inAddress;
+    doors.current.inAddress[door] = found.inAddress;
+    doors.current.standing[door] = { chars: found.chars, start: found.start };
     return { endOffset: cursor, offset: found.start, query: found.query };
   };
 }
@@ -116,7 +144,7 @@ function RefRow({
   const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
   const element = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (highlighted) element.current?.scrollIntoView({ block: "nearest" });
+    if (highlighted) element.current?.scrollIntoView?.({ block: "nearest" });
   }, [highlighted]);
   return (
     // The item draws as a `div` rather than assistant-ui's own button, for the reason
@@ -131,6 +159,7 @@ function RefRow({
         className={`flex min-h-11 w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
           highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
         }`}
+        data-ref-kind={row.kind}
         // Keeps the caret in the message, so the person types on after picking a row or opening
         // its parts.
         onMouseDown={(event) => event.preventDefault()}
@@ -152,37 +181,23 @@ function RefRow({
           )}
         </span>
         <RefPartsControl picker={picker} row={row} />
+        <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
       </div>
     </ComposerPrimitive.Unstable_TriggerPopoverItem>
   );
 }
 
-/** The rows under their kinds' headings, in the order the picker ranked them for this door. */
 function refRows(
   items: readonly Unstable_TriggerItem[],
   rows: ReadonlyMap<string, RefPickerRow>,
   picker: RefPicker
 ): ReactNode[] {
-  const drawn: ReactNode[] = [];
-  let kind: RefPickerKind | undefined;
-  items.forEach((item, index) => {
-    // Every item is built from one of these rows, so each has one.
+  return items.map((item, index) => {
     const row = rows.get(item.id);
-    if (row === undefined) return;
-    if (row.kind !== kind) {
-      kind = row.kind;
-      drawn.push(
-        <div
-          className={`px-3 pt-2 pb-1 text-xs font-semibold ${textMutedOnSurface}`}
-          key={`heading-${row.kind}`}
-        >
-          {REF_PICKER_HEADINGS[row.kind]}
-        </div>
-      );
-    }
-    drawn.push(<RefRow index={index} item={item} key={item.id} picker={picker} row={row} />);
+    return row === undefined ? null : (
+      <RefRow index={index} item={item} key={item.id} picker={picker} row={row} />
+    );
   });
-  return drawn;
 }
 
 /**
@@ -190,33 +205,68 @@ function refRows(
  * after it and which row assistant-ui has highlighted, so the picker reads its rows for that door
  * and ArrowRight knows whose parts to open, and it draws what the list is while it holds no rows.
  * Rendered whether the door is open or not, as every child of a trigger popover is, so everything
- * it draws is behind that check.
+ * it draws is behind that check. A query with a space that nothing answers shuts the list, and
+ * `onDismiss` keeps its trigger shut while the reader writes on.
  */
 function DoorBody({
   door,
   highlighted,
+  onDismiss,
   onQuery,
   picker,
+  pickerQuery,
 }: {
   door: RefPickerDoor;
   /** The open door's highlighted row, which only that door's own scope can read. */
   highlighted: RefObject<string | undefined>;
+  onDismiss: (door: RefPickerDoor) => void;
   onQuery: (door: RefPickerDoor, query: string | undefined) => void;
   picker: RefPicker;
+  pickerQuery: string | undefined;
 }): ReactNode {
-  const { highlightedIndex, items, open, query } = unstable_useTriggerPopoverScopeContext();
+  const { close, highlightIndex, highlightedIndex, items, open, query } =
+    unstable_useTriggerPopoverScopeContext();
+  const previousItems = useRef(items);
   useEffect(() => {
     onQuery(door, open ? query : undefined);
   }, [door, onQuery, open, query]);
   // The door closing takes its rows with it.
   useEffect(() => () => onQuery(door, undefined), [door, onQuery]);
-  useEffect(() => {
-    if (!open) return;
-    highlighted.current = items[highlightedIndex]?.id;
-    return () => {
+  // Keep the highlighted ID across list replacements before the browser can accept a pick.
+  useLayoutEffect(() => {
+    if (!open) {
+      previousItems.current = items;
+      return;
+    }
+    if (pickerQuery === query && !picker.open) {
+      previousItems.current = items;
       highlighted.current = undefined;
-    };
-  }, [highlighted, highlightedIndex, items, open]);
+      onDismiss(door);
+      close();
+      return;
+    }
+    if (previousItems.current !== items) {
+      const retained = items.findIndex((item) => item.id === highlighted.current);
+      previousItems.current = items;
+      if (retained >= 0 && retained !== highlightedIndex) {
+        highlightIndex(retained);
+        return;
+      }
+    }
+    highlighted.current = items[highlightedIndex]?.id;
+  }, [
+    close,
+    door,
+    highlighted,
+    highlightedIndex,
+    highlightIndex,
+    items,
+    onDismiss,
+    open,
+    picker.open,
+    pickerQuery,
+    query,
+  ]);
   if (!open) return null;
   return <RefPickerNotes picker={picker} />;
 }
@@ -241,8 +291,8 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
   }, []);
   // What the picker reads its own trigger from: the door's characters and the query typed after
   // them, which is the draft as far as a reference is concerned. The composer holds the rest of
-  // the message, and a pick replaces the trigger alone, which assistant-ui does by the offsets
-  // the matcher gave it.
+  // the message, and a pick replaces the trigger and its query alone, which assistant-ui does by
+  // the offsets the matcher gave it.
   const text = opened === undefined ? "" : `${doorChars(opened.door)}${opened.query}`;
   const picker = useRefPicker({
     caret: text.length,
@@ -254,8 +304,8 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
   // Each row by its id: assistant-ui's items carry an item's words alone, and what a row writes
   // and whether it holds parts are the picker's row's.
   const rows = useMemo(
-    () => new Map(orderedRows(picker.groups).map((row) => [row.id, row])),
-    [picker.groups]
+    () => new Map(picker.rows.filter((row) => !row.held).map((row) => [row.id, row])),
+    [picker.rows]
   );
   const items = useMemo<Unstable_TriggerItem[]>(
     () =>
@@ -272,16 +322,25 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
     [items]
   );
   // One matcher per door, built once: a fresh one on every render would be a fresh detection on
-  // every render. Each leaves here whether its door stands in a link's address.
-  const inAddress = useRef<DoorsInAddress>({ all: false, issues: false, parties: false });
+  // every render. Each leaves here whether its door stands in a link's address and the trigger
+  // it opened on, and all three keep the trigger the reader shut shut.
+  const doors = useRef<Doors>({
+    dismissed: undefined,
+    inAddress: { all: false, issues: false, parties: false },
+    standing: {},
+  });
   const matchers = useMemo<Record<RefPickerDoor, Unstable_TriggerMatcher>>(
     () => ({
-      all: doorMatcher("all", inAddress),
-      issues: doorMatcher("issues", inAddress),
-      parties: doorMatcher("parties", inAddress),
+      all: doorMatcher("all", doors),
+      issues: doorMatcher("issues", doors),
+      parties: doorMatcher("parties", doors),
     }),
     []
   );
+  // The trigger an empty answer shut is the one its door opened on.
+  const onDismiss = useCallback((door: RefPickerDoor) => {
+    doors.current.dismissed = doors.current.standing[door];
+  }, []);
   // What each row writes, by the one rule every box writes a pick by: a party as a link naming
   // it, every other kind as its bare address, and any kind as its bare address where its door
   // stands in a link's address.
@@ -292,7 +351,7 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
         const row = rows.get(item.id);
         return row === undefined
           ? item.label
-          : insertionText(row, { inAddress: inAddress.current[door] });
+          : insertionText(row, { inAddress: doors.current.inAddress[door] });
       },
     });
     return { all: formatter("all"), issues: formatter("issues"), parties: formatter("parties") };
@@ -321,6 +380,29 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
         // the library reads Escape on a capture listener of the document, which runs first.
         const { isComposing, keyCode } = event.nativeEvent;
         if (event.key === "Enter" && !isComposing && keyCode === 229) event.preventDefault();
+        return;
+      }
+      if (
+        pickerNow.current.selectionPending &&
+        !event.shiftKey &&
+        (event.key === "Enter" || event.key === "Tab")
+      ) {
+        event.stopPropagation();
+        event.preventDefault();
+        if (event.key === "Enter") {
+          event.currentTarget.form?.requestSubmit();
+        }
+        return;
+      }
+      // Escape shuts the open list, which assistant-ui has already done by the time this handler
+      // runs, and leaves the trigger the reader typed: the trigger at the input's own caret,
+      // which assistant-ui's close does not move, is the one to keep shut.
+      if (event.key === "Escape") {
+        const { selectionStart, value } = event.currentTarget;
+        const found = readTrigger(value, selectionStart);
+        if (found !== undefined) {
+          doors.current.dismissed = { chars: found.chars, start: found.start };
+        }
         return;
       }
       if (event.key === "ArrowLeft") {
@@ -354,7 +436,14 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
           <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents">
             {(shown) => refRows(shown, rows, picker)}
           </ComposerPrimitive.Unstable_TriggerPopoverItems>
-          <DoorBody door={door} highlighted={highlighted} onQuery={onQuery} picker={picker} />
+          <DoorBody
+            door={door}
+            highlighted={highlighted}
+            onDismiss={onDismiss}
+            onQuery={onQuery}
+            picker={picker}
+            pickerQuery={opened?.door === door ? opened.query : undefined}
+          />
         </ComposerPrimitive.Unstable_TriggerPopover>
       ))}
     </>

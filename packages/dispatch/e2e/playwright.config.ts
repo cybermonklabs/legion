@@ -411,6 +411,9 @@ const parallelProjects = [
   // HTML drag and drop, which the engine dispatches to the element under the pointer by its own
   // rule and which the target must take with `preventDefault` for a drop to land: `priorities`'
   // one drag row, which drags a row of the priorities table by its grip and reads the order back.
+  // The events the engine fires for a socket the server closes right after the handshake, where
+  // an `error` before the `close` would hide the close code the page stops on: `live-socket`'s
+  // retired-build row, whose socket Dispatch closes with 4002 as it opens.
   // Without a `testMatch` the project would see every spec in this directory, so it names the
   // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
   // clock-read or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore

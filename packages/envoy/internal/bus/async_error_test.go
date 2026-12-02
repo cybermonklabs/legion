@@ -165,6 +165,7 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 // the peer's close, the peer's reset and a read past its deadline. An error the handshake builds
 // itself, as a credentials callback's, is none of them.
 func TestAHandshakeReadFailsTheWaysARealReadFails(t *testing.T) {
+	t.Parallel()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)

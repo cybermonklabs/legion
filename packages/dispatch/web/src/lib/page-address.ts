@@ -1,4 +1,4 @@
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import type {
   ColumnFiltersState,
   GroupingState,
@@ -104,7 +104,8 @@ export interface HistoryEntry {
    *  row as the reader's own way back, and takes its first row by itself. */
   readonly navigationType: NavigationType;
   /** What the entry holds besides its address, as `useNavigationState` reads it: the Inbox's
-   *  marks on its open row (`features/inbox/pane-selection.ts`, `inboxEntryState`). */
+   *  marks on its open row (`inboxEntryState`, `features/inbox/entry-state.ts`), which
+   *  `features/inbox/pane-selection.ts` writes. */
   readonly state: unknown;
 }
 

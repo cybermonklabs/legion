@@ -145,12 +145,12 @@ type Config struct {
 	ReadMergeState func(issue string)
 	// ReadBaseMergeStates is asked, on the commit of a push to base of repo (basePush), to read
 	// GitHub's merge state for the open pull requests of active issues on that base, by issue.
-	// The issues are named
-	// all at once, so that one push makes one batch of reads of its base rather than one read of
-	// each pull request (workflowRuntime.queueBaseMergeStates, GraphQL queries of a few pull
-	// requests each, asked for by number). issues is
-	// never empty. Nil asks for none, as ReadMergeState's nil does.
-	ReadBaseMergeStates func(repo, base string, issues []string)
+	// The issues are named all at once, so that one push makes one batch of reads of its base
+	// rather than one read of each pull request (workflowRuntime.queueBaseMergeStates, GraphQL
+	// queries of a few pull requests each, asked for by number). The reads are never empty and
+	// follow the order of the push's walk. Each entry says whether its issue is owed one read
+	// rather than a ladder of reads (BaseRead.Once). Nil asks for none, as ReadMergeState's nil does.
+	ReadBaseMergeStates func(repo, base string, reads []BaseRead)
 	// HoldCatchUp is told the outbox row of a catch-up the engine wrote held, once the fact that
 	// wrote it has committed (claimReady, for an intake.ClaimReady the outbox's start row marked
 	// paced): the daemon joins that row to its wake pacing's queue, where it waits its turn with
@@ -3526,11 +3526,17 @@ func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return nil
 }
 
-// phaseRow is role's phases row of issue (record.PhaseRowOf), and the zero row stamped with the
-// issue and the role where the record holds none: every caller that writes the row back writes
-// the row of that role, and a caller that only reads it reads the zero value of each field.
+// phaseRow is phaseRowIn over the engine's store.
 func (e *Engine) phaseRow(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (record.PhaseRow, error) {
-	rows, err := e.store.Phases(ctx, tx, issue)
+	return phaseRowIn(ctx, e.store, tx, issue, role)
+}
+
+// phaseRowIn is role's phases row of issue as store reads it through tx (record.PhaseRowOf), and
+// the zero row stamped with the issue and the role where the record holds none: every caller that
+// writes the row back writes the row of that role, and a caller that only reads it reads the zero
+// value of each field.
+func phaseRowIn(ctx context.Context, store record.Store, tx pgx.Tx, issue string, role claim.Role) (record.PhaseRow, error) {
+	rows, err := store.Phases(ctx, tx, issue)
 	if err != nil {
 		return record.PhaseRow{}, err
 	}

@@ -830,7 +830,7 @@ func TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen(t *test
 	client.send(t, LiveUnsubscribe{Type: "unsubscribe", Sub: "feed"})
 	waitUntil(t, "the unsubscribed subscription leaves the relay", func() bool { return relaySubscribers(relay) == 0 })
 	renameIssue(t, rig.handler, issue.Key, "Renamed after the unsubscribe")
-	client.quiet(t, 500*time.Millisecond, "after the page unsubscribed")
+	client.quiet(t, 500*time.Millisecond, quietWhy, "after the page unsubscribed")
 	if !client.open() {
 		t.Fatalf("the socket ended: %v", client.err)
 	}
@@ -858,7 +858,7 @@ func TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID(t *testing.T) {
 		client.send(t, test.frame)
 		client.refusal(t, test.frame.Sub, "INVALID_FRAME")
 	}
-	client.quiet(t, 300*time.Millisecond, "after every refused events view")
+	client.quiet(t, 300*time.Millisecond, quietWhy, "after every refused events view")
 	if subscribers := relaySubscribers(rig.served.eventRelay); subscribers != 0 {
 		t.Fatalf("the relay holds %d subscriptions after every events view was refused", subscribers)
 	}

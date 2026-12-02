@@ -27,6 +27,7 @@ When the daemon publishes the whole set, at boot or again after a refused update
 When a new record or a correction names a repository after boot, the daemon adds that name to the set alone, without the other name of its pair (`hearRecorded`).
 Intake's `settleObserved` compares two Dispatch resolutions of one issue by `strings.EqualFold` alone.
 The engine's `basePush` lists the open pull requests on a base under the push's own name alone, with an exact match (`record.Store.OpenPullRequestsOnBase`).
+The engine's `merged` lists, through the same lookup, the open pull requests on the merged pull request's head branch under the record's name of the repository, and writes a `base-merged` notice on the issue of each whose issue is the daemon's own on that repository and project (`tellBaseMerged`, through `ownPullRequest`), after its guard for a merge that is already recorded, so a redelivered merge writes none, and before the close and the `pr-merged` notice; the notice changes no phase, slot or hold.
 `ApplyRepositoryChange` makes a recorded issue's repository follow the one Dispatch resolves the issue to, in these passes, which read that resolution: a live Dispatch event (`Engine.dispatchIssue`), the boot listing (admission's reconcile), admission's hand-over of a recorded child as a root of its own, and `internal/daemon`'s `followRecorded`.
 It writes nothing on a record that holds no repository (`record.Issue.Unfilled`), which a backfill fills: the boot's, or the refresher's while such a record is left (`backfillLater`).
 Once a boot is over, `followRecorded` runs over every recorded issue if that boot's listing found a recorded issue that Dispatch resolves to another repository, because that listing reads GitHub for none.
@@ -123,7 +124,11 @@ Where the project's newest earlier `daemon_boot` row has no row of `design_gate_
 It then queues the gate seed of each registered step that the deployment takes (`record.TakesStep`) in each tree in the workflow (`record.EnqueueGateSeeds`), whose verdict tells each change from the standing that version mode reads, as any gate seed's does.
 
 The Go Dispatch client (`internal/dispatch`, `New` with its `Release` option) takes the daemon's release from the workflow runtime (`openWorkflow`), and at boot from `dispatchCredential` for the whoami of a credential traded under `dispatch_token_broker`, and names it in every request's `User-Agent`, `legion-daemon/<release>`, or `legion-daemon/(devel)` when none is named.
-It still calls `/api/v1`, which Dispatch deprecates from the first `legion-envoy` release that carries pull request #4274 and serves until a deployment ends it.
+It calls `/api/v1` for every read and write but the read of one issue, and Dispatch deprecates `/api/v1` from the first `legion-envoy` release that carries pull request #4274 and serves it until a deployment ends it.
+Every daemon read of one issue goes through `IssueRow`, which reads the issue's row alone, `GET /api/v2/issues/{key}?exclude=artifacts`, so its time does not grow with the issue's documents.
+On a 4xx that says the read is not served (each 4xx but a 404 `ISSUE_NOT_FOUND`, a 408 and a 429: a 400 `QUERY_KEY_UNKNOWN` from a Dispatch older than the `exclude` key, a router's 404, a proxy's codeless 4xx, a 401 or a 403), it reads the `/api/v2` detail, then the `/api/v1` detail, and the answer of the last read decides; a 404 `ISSUE_NOT_FOUND`, a 5xx, a 408, a 429, a transport failure or a deadline is returned as it is.
+Before each of those detail reads it logs one Warn line, `Dispatch does not serve the issue row read; reading the issue's whole detail`, with the issue, the refusal and the next read, to the logger its `Logs` option names (the daemon's own, through `daemonDispatchClient`), else `slog.Default()`.
+It keeps no memory of a refusal, so the first read after a Dispatch deploy that serves the row read is the row read.
 
 News that a holder is owed of an approved new version (`record.OwedNews`) reaches that holder from the record at send.
 The opened role message is composed when the gate opens, and only a holder that is owed no news gets it (`openingDelivery`).

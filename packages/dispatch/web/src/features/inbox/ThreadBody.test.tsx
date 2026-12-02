@@ -16,7 +16,11 @@ import type {
   MyReplyThreadRow,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { OrderPicker } from "../threads/order-picker-fixture";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
+import { AskCard } from "./AskCard";
+import { answeredAsk, thread as askRead } from "./ask-card-fixture";
+import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -314,6 +318,167 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
   expect(turns[1]?.hasAttribute("data-inbox-thread-unread")).toBe(true);
 });
 
+/** What each turn of `body`'s thread reads in its head: the author, what the thread is on, and
+ *  the time, on one line. */
+function turnHeads(body: HTMLElement): string[] {
+  return [...body.querySelectorAll("[data-inbox-thread-turn]")].map(
+    (turn) => turn.querySelector("p > span")?.textContent ?? ""
+  );
+}
+
+// A session's title can start with another issue's key, so each turn names the issue its thread
+// is on, as a link named by the issue's key and then its title, which shows its title on hover.
+test("a comment thread on an issue heads each turn with the author, on, the issue's key and the time", async () => {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("listComments", [
+    comment("comment-1", "The retry budget is too small."),
+    comment("comment-2", "Agreed.", {
+      author: { id: "bob", kind: "user" },
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  renderCard(commentRow());
+
+  const body = await screen.findByTestId("inbox-thread-comment");
+  await waitFor(() => expect(turnHeads(body)).toHaveLength(2));
+  expect(turnHeads(body)).toEqual([
+    expect.stringMatching(/^alice on CORE-1 · \S/),
+    expect.stringMatching(/^bob on CORE-1 · \S/),
+  ]);
+  for (const turn of body.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]")) {
+    const key = within(turn).getByRole("link", { name: "CORE-1 Fix the thing" });
+    expect([key.textContent, key.getAttribute("href"), key.getAttribute("title")]).toEqual([
+      "CORE-1",
+      "/issues/CORE-1",
+      "Fix the thing",
+    ]);
+  }
+});
+
+test("a comment thread on a project document heads each turn with the document's name", async () => {
+  spy("listArtifactComments", [
+    comment("comment-1", "The replay window is too short.", {
+      artifact_id: "artifact-1",
+      issue_key: null,
+    }),
+    comment("comment-2", "Agreed.", {
+      artifact_id: "artifact-1",
+      author: { id: "bob", kind: "user" },
+      created_at: "2026-10-12T01:00:00Z",
+      issue_key: null,
+      reply_to: "comment-1",
+    }),
+  ]);
+  renderCard(
+    commentRow({
+      anchor: {
+        artifact_id: "artifact-1",
+        block_id: "b-1",
+        mark_id: "mark-1",
+        orphaned: false,
+        quote: "replay window",
+        version: 1,
+      },
+      document: { name: "Mirror runbook", project: "CORE", slug: "mirror-runbook" },
+      issue: undefined,
+      ref: "/projects/CORE/documents/mirror-runbook?comment=comment-1",
+    })
+  );
+
+  const body = await screen.findByTestId("inbox-thread-comment");
+  await waitFor(() => expect(turnHeads(body)).toHaveLength(2));
+  expect(turnHeads(body)).toEqual([
+    expect.stringMatching(/^alice on Mirror runbook · \S/),
+    expect.stringMatching(/^bob on Mirror runbook · \S/),
+  ]);
+  for (const turn of body.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]")) {
+    expect(within(turn).getByRole("link", { name: "Mirror runbook" }).getAttribute("href")).toBe(
+      "/projects/CORE/documents/mirror-runbook"
+    );
+  }
+});
+
+test("an Agent thread heads each turn with the author and the time, and names nothing it is on", async () => {
+  spy("listAgents", [session]);
+  spy("listAgentMessages", [
+    {
+      message: message("message-1", "Have a look at the build"),
+      replies: [
+        message("reply-1", "Looked at it.", {
+          author: { id: "planner", kind: "session" },
+          created_at: "2026-10-12T01:00:00Z",
+          in_reply_to: "message-1",
+        }),
+      ],
+    } satisfies MessageRead,
+  ]);
+  renderCard(plannerAgentRow());
+
+  const body = await screen.findByTestId("inbox-thread-agent");
+  await waitFor(() => expect(turnHeads(body)).toHaveLength(2));
+  expect(turnHeads(body)).toEqual([
+    expect.stringMatching(/^alice · \S/),
+    expect.stringMatching(/^Planner · \S/),
+  ]);
+});
+
+/** The answered ask on CORE-1 an Inbox thread is on, with bob's reply in its thread. */
+function askWithReply() {
+  const ask = answeredAsk({ issue_key: "CORE-1" });
+  const reply = comment("reply-1", "Shipping it tonight.", {
+    ask_id: ask.id,
+    author: { id: "bob", kind: "user" },
+    created_at: "2026-10-12T01:00:00Z",
+  });
+  return { ask, read: { ...askRead(ask), replies: [reply] } };
+}
+
+/** The head of the one reply `container`'s ask thread draws: its last line, under the body. */
+async function replyHead(container: HTMLElement): Promise<HTMLElement> {
+  return await waitFor(() => {
+    const head = container.querySelector<HTMLElement>("[data-reply] > p:last-child");
+    if (head === null) throw new Error("the thread drew no reply");
+    return head;
+  });
+}
+
+test("an ask's reply in an Inbox thread heads its line with the author, on, the issue's key and the time", async () => {
+  const { ask, read } = askWithReply();
+  spy("getAsk", read);
+  spy("getIssueSubscribers", []);
+  renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
+
+  const head = await replyHead(await screen.findByTestId("inbox-thread-ask"));
+  expect(head.textContent).toMatch(/^bob on CORE-1 · \S/);
+  const key = within(head).getByRole("link", { name: "CORE-1 Fix the thing" });
+  expect([key.textContent, key.getAttribute("href"), key.getAttribute("title")]).toEqual([
+    "CORE-1",
+    "/issues/CORE-1",
+    "Fix the thing",
+  ]);
+});
+
+// Only the Inbox's thread body says what the thread is on: the issue page, the margin and every
+// other surface draw the same card with the reply's head as it was.
+test("the same ask card drawn without what its thread is on names no issue in its reply's head", async () => {
+  const { ask, read } = askWithReply();
+  spy("getIssueSubscribers", []);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AskCard ask={ask} initialThread={read} thread="inline" variant="full" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  const head = await replyHead(view.container);
+  expect(head.textContent).toMatch(/^bob · \S/);
+  expect(within(head).queryAllByRole("link", { name: "CORE-1 Fix the thing" })).toHaveLength(0);
+});
+
 // Only a message on an issue takes an edit or a delete (409 NOT_AN_ISSUE_MESSAGE), so the thread
 // is an issue's message conversation: an Agent thread's messages are on no issue.
 test("an inbox thread marks an edited message and reads a deleted one as deleted", async () => {
@@ -552,4 +717,74 @@ test("an Agent card whose thread moves on under a refused reply says what its bo
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   expect(screen.getByRole("button", { name: "Discard draft" })).toBeTruthy();
   expect(createAgentMessage).toHaveBeenCalledTimes(1);
+});
+
+// The reading pane's thread opens at its first unread reply under Oldest first. An order picked
+// while it is open reorders it where it stands: the pick back to Oldest first does not scroll to
+// that reply again.
+test("ThreadBody keeps its place for an order given after it opened", async () => {
+  const user = userEvent.setup();
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const reply = (id: string, body: string, hour: number) =>
+    comment(id, body, {
+      author: { id: "bob", kind: "user" },
+      created_at: `2026-10-12T0${hour}:00:00Z`,
+      reply_to: "comment-1",
+    });
+  spy("listComments", [
+    comment("comment-1", "The retry budget is too small."),
+    reply("comment-2", "First reply.", 1),
+    reply("comment-3", "Second reply.", 2),
+    reply("comment-4", "Third reply.", 3),
+    reply("comment-5", "Fourth reply.", 4),
+  ]);
+  // The turn each scroll into view brought to the top of the column.
+  const scrolledTo: string[] = [];
+  restores.push(
+    spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+      const turn = this.querySelector("[data-inbox-thread-turn]");
+      if (turn !== null) scrolledTo.push(turn.getAttribute("data-inbox-thread-turn") ?? "");
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <OrderPicker />
+        <ThreadBody
+          openAtFirstUnread
+          thread={commentRow({
+            // Read through the second reply, so the third and the fourth are unread.
+            read_through: "2026-10-12T02:30:00Z",
+            reply: {
+              author: { id: "bob", kind: "user" },
+              created_at: "2026-10-12T04:00:00Z",
+              first_line: "Fourth reply.",
+              id: "comment-5",
+              kind: "reply",
+            },
+            unread_count: 2,
+          })}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const body = await screen.findByTestId("inbox-thread-comment");
+  const turns = () =>
+    [...body.querySelectorAll("[data-inbox-thread-turn]")].map((turn) =>
+      turn.getAttribute("data-inbox-thread-turn")
+    );
+
+  // Oldest first when it opened: the two read replies folded, and the first unread one brought
+  // into view, once.
+  await waitFor(() => expect(turns()).toEqual(["comment-1", "comment-4", "comment-5"]));
+  await waitFor(() => expect(scrolledTo).toEqual(["comment-4"]));
+
+  await user.click(screen.getByRole("button", { name: "Newest first" }));
+  expect(turns()).toEqual(["comment-1", "comment-5", "comment-4"]);
+  await user.click(screen.getByRole("button", { name: "Oldest first" }));
+  expect(turns()).toEqual(["comment-1", "comment-4", "comment-5"]);
+  // Both orders came after the thread opened, and neither scrolled it.
+  expect(scrolledTo).toEqual(["comment-4"]);
 });
