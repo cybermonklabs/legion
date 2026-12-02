@@ -14,6 +14,7 @@ filegroup(
     srcs = [
         ":all_files",
         "//.github/actions/architecture-check:all_files",
+        "//.github/actions/bazel-test:all_files",
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/ci-ok-report:all_files",
         "//.github/actions/dispatch-results:all_files",
@@ -34,6 +35,7 @@ filegroup(
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/actions/private-names-release-notes:all_files",
         "//.github/actions/pull-test-images:all_files",
+        "//.github/actions/setup-bazel:all_files",
         "//.github/actions/setup-bun:all_files",
         "//.github/actions/spec-check:all_files",
     ],

@@ -1,0 +1,105 @@
+name: Set up Bazel
+description: >-
+  Installs bazelisk as `bazel` on PATH, with the Bazel that .bazelversion names already in
+  bazelisk's cache, so bazelisk downloads nothing; and, where a job asks for it,
+  target-determinator. Each binary is the row of .github/ci-tools.yaml for the runner's machine
+  (`bazelisk`, `bazel` and `target-determinator`, or their `-aarch64` rows on an arm64 runner),
+  fetched with .github/scripts/ci-tools.sh and held to the row's one digest, from the release asset
+  or, where that does not serve the bytes, from the copy in ghcr.io/cybermonklabs/legion/ci.
+
+  It then writes ~/.bazelrc, which every Bazel command of the job reads (target-determinator's
+  among them), with a repository cache and a disk cache under the runner's temporary directory,
+  and restores both from the Actions cache. It restores and never saves: the caches are saved on a
+  push to main only, by the workflow that builds each job's targets there, per architecture and
+  job (dispatch://INFRA-6699's plan, D12), so no pull request or merge group writes what another
+  run reads. `.bazelrc`'s ci configuration runs every reached test again (--nocache_test_results),
+  so a restored disk cache holds builds and no test result a run would replay.
+inputs:
+  job:
+    description: >-
+      The id of the job of .github/workflows/ci.yaml this step runs in: the caches are kept per
+      job and per architecture, so the restore asks for this job's.
+    required: true
+  target-determinator:
+    description: >-
+      'true' to install target-determinator on PATH as well, for bazel/affected.sh.
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Install bazelisk and the Bazel .bazelversion names
+      shell: bash
+      env:
+        WITH_TARGET_DETERMINATOR: ${{ inputs.target-determinator }}
+      run: |
+        set -euo pipefail
+        # shellcheck source=.github/scripts/ci-tools.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        machine=$(uname -m)
+        case "$machine" in
+          x86_64) suffix='' bazel_machine=x86_64 ;;
+          aarch64 | arm64) suffix=-aarch64 bazel_machine=arm64 ;;
+          *)
+            echo "::error::setup-bazel: .github/ci-tools.yaml holds no bazelisk or bazel row for a $machine runner" >&2
+            exit 1
+            ;;
+        esac
+        # The Bazel this job runs is the one .bazelversion names, read where bazelisk reads it:
+        # the checkout's root. The row must be that version, or bazelisk would pass the binary
+        # below over and download the pinned one with no digest held to it
+        # (.github/scripts/check-ci-tools.sh refuses that tree too).
+        version=$(ci_tools_field "bazel$suffix" version)
+        pinned=$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/.bazelversion")
+        if [ "$pinned" != "$version" ]; then
+          echo "::error::setup-bazel: .bazelversion pins $pinned and the bazel$suffix row of .github/ci-tools.yaml is $version; move the two together" >&2
+          exit 1
+        fi
+        bin="$RUNNER_TEMP/bazel-bin"
+        mkdir -p "$bin"
+        ci_tools_fetch "bazelisk$suffix" "$bin/bazel"
+        chmod +x "$bin/bazel"
+        # bazelisk's own cache, laid out as bazelisk v1.31.0 reads it (core/core.go,
+        # downloadBazelIfNecessary): downloads/metadata/bazelbuild/bazel-<version>-linux-<machine>
+        # holds the sha256 of that release, and downloads/sha256/<sha256>/bin/bazel is the binary.
+        # bazelisk finds both and runs the binary, so no Bazel byte comes from anywhere but the row.
+        digest=$(ci_tools_digest "bazel$suffix")
+        home="$RUNNER_TEMP/bazelisk"
+        mkdir -p "$home/downloads/sha256/$digest/bin" "$home/downloads/metadata/bazelbuild"
+        ci_tools_fetch "bazel$suffix" "$home/downloads/sha256/$digest/bin/bazel"
+        chmod +x "$home/downloads/sha256/$digest/bin/bazel"
+        printf '%s' "$digest" > "$home/downloads/metadata/bazelbuild/bazel-$version-linux-$bazel_machine"
+        # BAZELISK_VERIFY_SHA256 holds a download bazelisk would make after all, for a version
+        # this cache does not hold, to the row's digest, so that download fails rather than runs.
+        {
+          echo "BAZELISK_HOME=$home"
+          echo "BAZELISK_VERIFY_SHA256=$digest"
+        } >> "$GITHUB_ENV"
+        if [ "$WITH_TARGET_DETERMINATOR" = true ]; then
+          ci_tools_fetch "target-determinator$suffix" "$bin/target-determinator"
+          chmod +x "$bin/target-determinator"
+        fi
+        echo "$bin" >> "$GITHUB_PATH"
+        # The caches every Bazel command of this job reads: `common` applies an option to each
+        # command that takes it (Bazel 8), so a query uses the repository cache and a test the disk
+        # cache as well.
+        {
+          echo "common --repository_cache=$RUNNER_TEMP/bazel-repository-cache"
+          echo "common --disk_cache=$RUNNER_TEMP/bazel-disk-cache"
+        } > "$HOME/.bazelrc"
+        echo "setup-bazel: bazelisk $(ci_tools_field "bazelisk$suffix" version) as bazel, Bazel $version from its row, caches under $RUNNER_TEMP"
+
+    # The two caches as the push to main saved them for this job and this architecture. The key
+    # names this commit, which no save writes, so the restore takes the newest entry of the
+    # prefix: main's latest save of this job's caches.
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/bazel-repository-cache
+        key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-${{ github.sha }}
+        restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-
+
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/bazel-disk-cache
+        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-${{ github.sha }}
+        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-

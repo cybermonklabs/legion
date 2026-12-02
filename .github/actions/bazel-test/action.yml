@@ -1,0 +1,120 @@
+name: Run one leg of a unit with Bazel
+description: >-
+  Runs one leg of one unit of a job of .github/workflows/ci.yaml (CUTOVER.md of
+  dispatch://INFRA-6699: a unit is one runner shape of the job, named by its sub-job's
+  BAZEL_UNIT and BAZEL_TARGETS). It reads the targets ci.yaml's first job wrote for this leg,
+  bazel-reached/<job>/<unit>.<leg>.txt of the artifact bazel-reached, and runs
+  `bazel <startup-flags> <command> --config=ci <flags>` on them, with the Build Event Protocol
+  file kept. A file that reads `whole` and then the unit's patterns is a unit the first job runs
+  whole (D2): this leg expands the patterns with bazel query (`tests(...)` for a test unit, the
+  patterns themselves for a build) and takes its share, the same contiguous run of the sorted
+  labels the first job gives a leg (bazel/bazel-select.sh's `leg` verb is that one split). Then,
+  pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
+  testlogs directory, test.xml, test.log and the test's own outputs, unzipped
+  (--nozip_undeclared_test_outputs).
+
+  Bazel must be on PATH (.github/actions/setup-bazel), and the job's own steps start the
+  services and install the tools the unit's tests use; this action decides nothing about which
+  tests a change reaches.
+inputs:
+  job:
+    description: The id of the job of .github/workflows/ci.yaml this unit belongs to.
+    required: true
+  unit:
+    description: The unit's name, as its BAZEL_UNIT writes it after the job and before any [legs].
+    required: true
+  leg:
+    description: Which leg of the unit this runner takes, from 1.
+    required: false
+    default: "1"
+  flags:
+    description: >-
+      The unit's own Bazel flags after --config=ci (a configuration, --test_timeout, --test_env,
+      --test_filter, ...), as words split on whitespace: no quoting, so a value is one word.
+    required: false
+    default: ""
+  startup-flags:
+    description: >-
+      Bazel startup options, placed before the command (the race units' --host_jvm_args=-Xmx1g),
+      as words split on whitespace.
+    required: false
+    default: ""
+  command:
+    description: "`test`, or `build` for a unit whose targets are built and not run."
+    required: false
+    default: test
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: bazel-reached
+        path: ${{ runner.temp }}/bazel-reached
+
+    - name: Run the leg's targets with Bazel
+      shell: bash
+      env:
+        JOB: ${{ inputs.job }}
+        UNIT: ${{ inputs.unit }}
+        LEG: ${{ inputs.leg }}
+        FLAGS: ${{ inputs.flags }}
+        STARTUP_FLAGS: ${{ inputs.startup-flags }}
+        COMMAND: ${{ inputs.command }}
+      run: |
+        set -euo pipefail
+        case "$COMMAND" in
+          test | build) ;;
+          *) echo "::error::bazel-test: command is $COMMAND, and a unit is run with test or build" >&2; exit 1 ;;
+        esac
+        select="$GITHUB_ACTION_PATH/../../../bazel/bazel-select.sh"
+        reached="$RUNNER_TEMP/bazel-reached/$JOB"
+        file="$reached/$UNIT.$LEG.txt"
+        if [ ! -f "$file" ]; then
+          echo "::error::bazel-test: the artifact bazel-reached holds no $JOB/$UNIT.$LEG.txt, so ci.yaml's first job gave this leg no targets; this step runs only where the first job's bazel_units lists the unit and the leg" >&2
+          exit 1
+        fi
+        # Every leg of the unit has a file, so the files say how many legs the unit spreads over.
+        legs=$(find "$reached" -maxdepth 1 -name "$UNIT.*.txt" | wc -l)
+        out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
+        mkdir -p "$out"
+        "$select" leg "$file" "$legs" "$LEG" "$COMMAND" > "$out/targets.txt"
+        if [ ! -s "$out/targets.txt" ]; then
+          echo "bazel-test: the unit's patterns expand to fewer targets than its $legs legs, and leg $LEG of $JOB/$UNIT takes none of them"
+          exit 0
+        fi
+        echo "bazel-test: $JOB/$UNIT leg $LEG of $legs runs $(wc -l < "$out/targets.txt") target(s):"
+        cat "$out/targets.txt"
+        read -r -a startup <<<"$STARTUP_FLAGS"
+        read -r -a flags <<<"$FLAGS"
+        extra=()
+        [ "$COMMAND" != test ] || extra+=(--nozip_undeclared_test_outputs)
+        bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
+          --build_event_json_file="$out/bep.json" \
+          --target_pattern_file="$out/targets.txt"
+
+    # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
+    # path holds whatever configuration the unit's flags chose.
+    - name: Keep each target's test.xml, test.log and outputs beside the BEP file
+      if: always()
+      shell: bash
+      env:
+        OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
+      run: |
+        set -euo pipefail
+        [ -f "$OUT/bep.json" ] || exit 0
+        jq -r 'select(.id.testResult) | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri' "$OUT/bep.json" |
+          sed 's|^file://||' | while IFS= read -r log; do
+            dir=$(dirname -- "$log")
+            [ -d "$dir" ] || continue
+            relative=${dir#*/testlogs/}
+            mkdir -p "$OUT/testlogs/$relative"
+            cp -RL -- "$dir/." "$OUT/testlogs/$relative/"
+          done
+
+    - if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: bazel-bep-${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
+        path: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
+        if-no-files-found: ignore
+        overwrite: true

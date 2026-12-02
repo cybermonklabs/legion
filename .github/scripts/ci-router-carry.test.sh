@@ -80,7 +80,7 @@ def index(pattern, start=0):
             return i
     raise SystemExit(f"add_job: no line matches {pattern}")
 at = index(rf"^      {beside_output}: ")
-lines.insert(at + 1, f"      {output}: ${{{{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.{output} }}}}\n")
+lines.insert(at + 1, f"      {output}: ${{{{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.{output} }}}}\n")
 at = index(rf"^      - {re.escape(beside)}$", index(r"^  ci-ok:$"))
 lines.insert(at + 1, f"      - {job}\n")
 at = index(rf"^  {re.escape(beside)}:$")

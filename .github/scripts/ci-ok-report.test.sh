@@ -412,6 +412,33 @@ check "failing" "$(is "$(field .conclusion)" failure)"
 check "says the cancelled changes decided it" \
   "$(contains "$(field .output.summary)" 'reporting after changes was cancelled, which decides this merge-group run')"
 
+echo "case: a merge_group run whose changes wrote selector_failed=true"
+# D11: changes could not answer which targets the change reaches, so it started every job whole,
+# and no run passes such a changes (ci-ok.sh): the group is decided, as by a failed changes, and
+# the posted verdict names the output.
+jobs typecheck=in_progress lint=in_progress envoy-client=queued
+failed_select='{"result": "success", "outputs": {"typecheck": "true", "envoy_client": "true", "worker_image": "true", "docs": "true", "selector_failed": "true"}}'
+run_report "$failed_select" merge_group success
+check "posts although this job and changes succeeded" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "titled with changes, the job whose output decided the run" \
+  "$(contains "$(field .output.title)" '^changes decided this merge-group run: ')"
+check "says selector_failed decided it" \
+  "$(contains "$(field .output.summary)" 'reporting after changes wrote selector_failed=true: it could not answer which targets this change reaches')"
+check "and carries ci-ok.sh's error for it" \
+  "$(contains "$(field .output.summary)" 'needs.changes.outputs.selector_failed is true')"
+
+echo "case: the same selector_failed in a group behind the front of the queue"
+jobs typecheck=in_progress lint=in_progress
+behind
+run_report "$failed_select" merge_group success
+check "posts nothing, and leaves the verdict to the ci-ok job" "$(is "$(posted)" 0)"
+
+echo "case: the same selector_failed on a pull_request run"
+jobs typecheck=in_progress
+run_report "$failed_select" pull_request success
+check "posts nothing" "$(is "$(posted)" 0)"
+
 echo "case: a merge_group run this job decides nothing of"
 jobs typecheck=in_progress lint=in_progress envoy-client=queued
 run_report "$selects" merge_group success

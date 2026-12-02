@@ -1,87 +1,78 @@
 #!/usr/bin/env python3
 """What each output of `.github/workflows/ci.yaml#changes` job evaluates to for one event, one
-ref, one set of pull request labels, one set of workflow_dispatch inputs and one set of
-paths-filter verdicts, read as GitHub Actions evaluates an expression. Its harness,
-ci-router-outputs.test.sh, holds the outputs' label terms to what they promise: `full-ci` turns on
-every slow suite, a `lane:<output>` label turns on that one output, and a label that names no
-output turns on nothing (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request);
-it holds a dispatched run's selection and the workflow's cancel key to what they promise: a
-dispatch of main selects every job, a dispatch of a branch selects what a merge group with the
-same verdicts selects and its filters are measured against its merge base with main as a merge
-group's are against its base, and a newer dispatch of a branch cancels that branch's older one
+ref, one set of pull request labels, one set of workflow_dispatch inputs and one answer of the
+tool (bazel/bazel-select.sh's outputs), read as GitHub Actions evaluates an expression. Its
+harness, ci-router-outputs.test.sh, holds the outputs' label terms to what they promise:
+`full-ci` turns on every slow suite, a `lane:<output>` label turns on that one output, and a label
+that names no output turns on nothing
+(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request); it holds a
+dispatched run's selection and the workflow's cancel key to what they promise: a dispatch of
+main selects every job, a dispatch of a branch selects what a merge group with the same answer
+selects and its answer is measured against its merge base with main as a merge group's is
+against its base, and a newer dispatch of a branch cancels that branch's older one
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job);
 it holds a scheduled run to selecting every job, in a group keyed on its own run id
-(.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip);
-and it reads, with --steps, whether each step a called workflow gates on what the changes job
-hands it runs: the harness holds each test-job step gated on the one list of matched filters to
-running exactly when its own filter matched
-(.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates).
+(.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip); and it
+reads, with --steps, whether each step a called workflow gates on what the changes job hands it
+runs (the step gates go_notices and dispatch_two_builds_go).
 
 It reads the expressions themselves rather than a copy of them, so a change to an output's text
 is what the harness tests. It runs the `changes` job's steps in order the way the runner would:
 a step's `if:`, `env:` and `with:` are evaluated when it starts, over the outputs of the steps
 before it alone, a step whose `if:` is false is skipped and its outputs read as null, a `run:`
 step that carries an `id` runs in bash with its `env:` and GITHUB_EVENT_NAME, GITHUB_REF,
-GITHUB_SHA and GITHUB_OUTPUT set, and its outputs are what it wrote there. Three steps it models
-instead of running: the `filter` step's outputs are the verdicts given and the list below; the
-`base` step's `sha` is the --base given, since that step fetches main's history to find it; and
-the `generate` step writes nothing, as ci-filters-generate.sh writes to its outputs only when it
-falls open (--step-outputs gives what it wrote then). One reader, runs(), decides whether each
-job and step runs, here and under --steps. It evaluates the subset of GitHub's expression
-language those use:
+GITHUB_SHA and GITHUB_OUTPUT set, and its outputs are what it wrote there. The steps that read
+the repository, Bazel or the network it models instead of running (MODELLED_STEPS): the `select`
+step's outputs are the answer given; the `base` step's `sha` is the --base given, since that step
+fetches main's history to find it; and the `plan` step and the Bazel steps after it write nothing
+(--step-outputs gives what one wrote, the plan's `checks` and `query` among them). Each step's
+`outcome` is `success` where it ran and `skipped` where it did not. One reader, runs(), decides
+whether each job and step runs, here and under --steps. It evaluates the subset of GitHub's
+expression language those use:
 string, boolean, number and null literals; the contexts `github.event_name`, `github.ref`,
 `github.sha`, `github.run_id`, `github.event.pull_request.number`,
 `github.event.pull_request.labels.*.name`, `github.event.pull_request.base.sha`,
-`github.event.merge_group.base_sha`, `runner.temp` (the
-runner's temporary directory, /home/runner/work/_temp, which the generation step's env names the
-directory of its base's cached filters in), `inputs.<name>` (a
-workflow_dispatch input this workflow declares, and under --steps an input of the called
-workflow), `steps.<id>.outputs.<name>` and `steps.<id>.outputs`, and under --steps
-`needs.changes.result`, `needs.changes.outputs.<name>` and `needs.changes`; `!`, `==`, `!=`, `&&`,
-`||` and parentheses; and the functions `contains`, `toJSON` and `format`. `&&` and `||` yield
-an operand, as GitHub's do (a non-empty string such as 'false' is truthy), `==` and `!=` compare
-strings without regard to case, `contains` of an array asks whether an element equals the item,
-and `contains` of a string whether it holds the item, without regard to case. `format` is
-GitHub's: in its first argument `{0}` is the argument after it written as text, `{1}` the one
-after that and so on, `{{` and `}}` are a brace each, and any other brace, or a number past the
-arguments given, is refused. The paths-filter
-step's `changes` output is the JSON array, without spaces as JSON.stringify writes it, of every
-filter whose verdict is 'true', in the filters file's order, while no filter is named `changes`.
-An output a step of the changes job did not write is empty, as GitHub reads one. Anything else, an
-unknown function or a context it does not model, is refused by name with exit 2, never read as
-false.
+`github.event.merge_group.base_sha`, `runner.temp` (the runner's temporary directory,
+/home/runner/work/_temp), `inputs.<name>` (a workflow_dispatch input this workflow declares, and
+under --steps an input of the called workflow), `steps.<id>.outputs.<name>`, `steps.<id>.outputs`
+and `steps.<id>.outcome`, and under --steps `needs.changes.result`, `needs.changes.outputs.<name>`
+and `needs.changes`; `!`, `==`, `!=`, `&&`, `||` and parentheses; and the functions `contains`,
+`toJSON` and `format`. `&&` and `||` yield an operand, as GitHub's do (a non-empty string such as
+'false' is truthy), `==` and `!=` compare strings without regard to case, `contains` of an array
+asks whether an element equals the item, and `contains` of a string whether it holds the item,
+without regard to case. `format` is GitHub's: in its first argument `{0}` is the argument after it
+written as text, `{1}` the one after that and so on, `{{` and `}}` are a brace each, and any other
+brace, or a number past the arguments given, is refused. An output a step of the changes job did
+not write is empty, as GitHub reads one. Anything else, an unknown function or a context it does
+not model, is refused by name with exit 2, never read as false.
 
-Usage: ci_router_outputs.py <workflow> --filters <file> --event <name> [--ref <ref>] [--sha <sha>]
+Usage: ci_router_outputs.py <workflow> --event <name> [--ref <ref>] [--sha <sha>]
   [--run-id <id>] [--base <sha>] [--pull-base <sha>] [--input <name>=<value>]... [--label <name>]...
-  [--verdict <filter>=<value>]... [--verdicts <true|false>] [--step-outputs <id>=<file>]...
-  [--filter-step | --generate-step | --concurrency | --step-env <step name>
-   | --steps <job> [--changes-result <result>]]
+  [--verdict <output>=<value>]... [--verdicts <true|false>] [--step-outputs <id>=<file>]...
+  [--concurrency | --step-env <step name> | --steps <job> [--changes-result <result>]]
        ci_router_outputs.py <workflow> --held-back
-Prints `<output>=<value>` for each output of the `changes` job, in the file's order. --filters is
-the changes job's filters, which it computes when it runs (.github/scripts/ci-filters-generate.sh)
-and no file of the repository holds; the filter names are its keys. --verdicts sets every filter's
-verdict (default true); --verdict overrides one. --ref defaults to a pull request's merge ref (on
-pull_request and pull_request_review, whose payload carries the pull request as well), the
-queue's branch, or refs/heads/main for any other event; --sha to forty 1s; --run-id, the run's
-`github.run_id`, to eleven 1s. --base is the commit
-the run is measured against, forty 3s by default: a merge group's base, or the commit the `base`
-step finds - the first parent of a pull request's merge commit, the merge base with main on a
-dispatch. --pull-base is the pull request event's own base.sha, --base by default, which is older
-than the first parent when main has moved since the branch's base (98 of 149 pull-request runs on
-2026-11-26). --step-outputs gives the outputs of
-the changes job's step <id> as that step wrote them, a GITHUB_OUTPUT file of `<name>=<value>`
-lines, in place of running or modelling it (the generate step's, for one: ci-filters-generate.sh
-writes every_filter=true there when it falls open). --filter-step prints whether the filter step
-runs and the `base`, `ref` and `filters` it is handed when it starts; --generate-step prints the
-CI_FILTERS_BASE the filter generation step is handed when it starts, its whole `env:` evaluated
-there; --step-env prints, as one JSON object, the whole `env:` of the changes job's step of that
-name, evaluated when it starts, and refuses a step that is skipped; --concurrency prints the workflow's concurrency `group` and
-`cancel-in-progress`. --steps <job> prints instead, for the workflow that job of <workflow>
-calls, `<step>=<true|false>` for each step whose `if:` reads an input the job fills from the
-changes job, with that job's `with:` evaluated over those outputs and needs.changes.result
-(default success). --held-back prints, one per line, the outputs a pull request holds back without
-a label, the slow suites'. It finds each by the label read in its expression's text rather than by
-evaluating it, so a broken term cannot drop one from that list.
+Prints `<output>=<value>` for each output of the `changes` job, in the file's order. The answer
+is the `select` step's outputs: one for each output of the changes job that reads
+steps.select.outputs.<name>. --verdicts sets the tool's answer for every job and step gate
+(default true); --verdict overrides one, bazel_units and selector_failed among them (by default
+`{}` and `false`). --ref defaults to a pull request's merge ref (on pull_request and
+pull_request_review, whose payload carries the pull request as well), the queue's branch, or
+refs/heads/main for any other event; --sha to forty 1s; --run-id, the run's `github.run_id`, to
+eleven 1s. --base is the commit the run is measured against, forty 3s by default: a merge group's
+base, or the commit the `base` step finds - the first parent of a pull request's merge commit,
+the merge base with main on a dispatch. --pull-base is the pull request event's own base.sha,
+--base by default, which is older than the first parent when main has moved since the branch's
+base (98 of 149 pull-request runs on 2026-11-26). --step-outputs gives the outputs of the changes
+job's step <id> as that step wrote them, a GITHUB_OUTPUT file of `<name>=<value>` lines, in place
+of running or modelling it. --step-env prints, as one JSON object, the whole `env:` of the changes
+job's step of that name, evaluated when it starts, and refuses a step that is skipped;
+--concurrency prints the workflow's concurrency `group` and `cancel-in-progress`. --steps <job>
+prints instead, for the workflow that job of <workflow> calls, `<step>=<true|false>` for each step
+whose `if:` reads an input the job fills from the changes job, with that job's `with:` evaluated
+over those outputs and needs.changes.result (default success). --held-back prints, one per line,
+the outputs a pull request holds back without a label, the slow suites'. It finds each by the
+label read in its expression's text rather than by evaluating it, so a broken term cannot drop one
+from that list.
 Run from anywhere; ci.yaml's test job runs its harness."""
 import argparse
 import json
@@ -120,7 +111,7 @@ MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_i
                       r"|github\.event\.pull_request\.number|github\.event\.pull_request\.labels\.\*\.name"
                       r"|github\.event\.pull_request\.base\.sha|github\.event\.merge_group\.base_sha"
                       r"|runner\.temp|inputs\.[A-Za-z0-9_-]+"
-                      r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?"
+                      r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
                       r"|needs\.changes(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
 # An `inputs.<name>` read, and a value naming the changes job: what makes a step's `if:` one --steps
 # reads, as .github/scripts/ci_filter_coverage.py resolves a called file's gates. GitHub reads
@@ -233,6 +224,14 @@ class Evaluator:
 
     def call(self, function):
         self.take("(")
+        if self.peek() == ")":
+            self.take(")")
+            # The status functions, of a run where every step and job before succeeded, which is the
+            # run --steps reads a called workflow's steps for.
+            status = {"always": True, "success": True, "failure": False, "cancelled": False}
+            if function.lower() in status:
+                return status[function.lower()]
+            raise Refused(f"function {function} with no argument is not modelled")
         args = [self.either()]
         while self.peek() == ",":
             self.take()
@@ -366,15 +365,21 @@ def evaluated_env(step, evaluator):
     return {str(name): text_of(interpolate(value, evaluator)) for name, value in (step.get("env") or {}).items()}
 
 
-def run_steps(job, context, filter_outputs, base, given):
+# The steps of the changes job this reader models rather than runs: each reads the repository,
+# Bazel or the network. `select` writes the tool's answer (the --verdict values), `base` the --base
+# given, and `plan` and the Bazel steps nothing that an output reads.
+MODELLED_STEPS = ("select", "base", "plan", "setup", "affected", "gazelle", "inventory")
+
+
+def run_steps(job, context, answer, base, given):
     """Each step of the job in order, as the runner takes them, its outputs into
-    context["steps"] under its `id`: a step given with --step-outputs has those outputs, the
-    filter, base and generate steps are modelled as the docstring above says, and any other `run:`
-    step runs. GitHub evaluates a step's `if:` and `env:` (and `with:`) when that step starts, over
-    the outputs of the steps before it alone: a step that has not run yet reads as one that wrote
-    nothing. So each step is read in the context as it stood when it started, and that context is
-    returned for each step, in order, as (step, the context it started in, whether it ran), so a
-    reader of a step's `env:` or `with:` reads them there and not after every step has run."""
+    context["steps"] under its `id`: a step given with --step-outputs has those outputs, the steps
+    MODELLED_STEPS names are modelled as the docstring above says, and any other `run:` step runs.
+    GitHub evaluates a step's `if:` and `env:` (and `with:`) when that step starts, over the outputs
+    of the steps before it alone: a step that has not run yet reads as one that wrote nothing. So
+    each step is read in the context as it stood when it started, and that context is returned for
+    each step, in order, as (step, the context it started in, whether it ran), so a reader of a
+    step's `env:` or `with:` reads them there and not after every step has run."""
     started = []
     for index, step in enumerate(job.get("steps") or []):
         at_start = dict(context, steps=dict(context["steps"]))
@@ -389,17 +394,17 @@ def run_steps(job, context, filter_outputs, base, given):
             outputs = Skipped()
         elif step_id in given:
             outputs = dict(given[step_id])
-        elif step_id == "filter":
-            outputs = dict(filter_outputs)
+        elif step_id == "select":
+            outputs = dict(answer)
         elif step_id == "base":
             outputs = {"sha": base}
-        elif step_id == "generate":
+        elif step_id in MODELLED_STEPS:
             outputs = {}
         elif "run" in step:
             outputs = run_step(step, evaluated_env(step, evaluator), context)
         else:
             raise Refused(f"step {step_id} uses {step.get('uses')}, whose outputs this reader does not model")
-        context["steps"][step_id] = {"outputs": outputs}
+        context["steps"][step_id] = {"outputs": outputs, "outcome": "success" if ran else "skipped"}
     return started
 
 
@@ -465,7 +470,7 @@ def steps_of(workflow, document, job_id, outputs, context, result):
             condition = str(step.get("if", ""))
             if not {name.lower() for name in INPUT_REF.findall(condition)} & {name.lower() for name in from_changes}:
                 continue
-            name = str(step.get("name") or step.get("id") or step.get("run", "")).strip()
+            name = str(step.get("name") or step.get("id") or step.get("run") or step.get("uses") or "").strip()
             out.append((name, runs(step, evaluator, f"step {index + 1} of job {called_id} of {called_path.name}")))
     return out
 
@@ -487,7 +492,6 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("workflow")
     parser.add_argument("--event")
-    parser.add_argument("--filters")
     parser.add_argument("--ref")
     parser.add_argument("--sha", default="1" * 40)
     parser.add_argument("--run-id", default="1" * 11)
@@ -495,8 +499,6 @@ def main():
     parser.add_argument("--pull-base")
     parser.add_argument("--input", action="append", default=[])
     parser.add_argument("--held-back", action="store_true")
-    parser.add_argument("--filter-step", action="store_true")
-    parser.add_argument("--generate-step", action="store_true")
     parser.add_argument("--concurrency", action="store_true")
     parser.add_argument("--label", action="append", default=[])
     parser.add_argument("--verdict", action="append", default=[])
@@ -512,22 +514,24 @@ def main():
         for name in held_back(document, classes(document)):
             print(name)
         return 0
-    if not args.event or not args.filters:
-        parser.error("--event and --filters are required unless --held-back is given")
-    filters = yaml.safe_load(Path(args.filters).read_text())
-    verdicts = {name: args.verdicts for name in filters}
+    if not args.event:
+        parser.error("--event is required unless --held-back is given")
+    # The select step's answer: one value for each output of the changes job that reads
+    # steps.select.outputs.<name>, bazel_units and selector_failed among them.
+    answered = []
+    for expression in outputs.values():
+        for name in re.findall(r"\bsteps\.select\.outputs\.([A-Za-z0-9_-]+)", str(expression)):
+            if name not in answered:
+                answered.append(name)
+    machinery = {"bazel_units": "{}", "selector_failed": "false"}
+    answer = {name: machinery.get(name, args.verdicts) for name in answered}
     for pair in args.verdict:
         name, _, value = pair.partition("=")
-        if name not in verdicts:
-            print(f"ci_router_outputs: --verdict {pair} names no filter of {args.filters}", file=sys.stderr)
+        if name not in answer:
+            print(f"ci_router_outputs: --verdict {pair} names no output the changes job reads from its select step",
+                  file=sys.stderr)
             return 2
-        verdicts[name] = value
-    # The action's own list of the filters that matched, which it writes only while no filter has
-    # its name; JSON.stringify writes it without spaces.
-    filter_outputs = dict(verdicts)
-    if "changes" not in filters:
-        filter_outputs["changes"] = json.dumps([name for name, value in verdicts.items() if value == "true"],
-                                               separators=(",", ":"))
+        answer[name] = value
     changes = document["jobs"]["changes"]
     # Every step of the changes job that has an id, its outputs empty until a step writes one.
     ids = {str(step["id"]) for step in changes.get("steps") or [] if isinstance(step, dict) and step.get("id")}
@@ -558,7 +562,7 @@ def main():
                                                   "base": {"sha": (args.pull_base or args.base) if pull_request else None}},
                                  "merge_group": {"base_sha": args.base if args.event == "merge_group" else None}}},
             "inputs": dispatch_inputs(document, args.event, args.input),
-            "steps": {step_id: {"outputs": {}} for step_id in ids},
+            "steps": {step_id: {"outputs": {}, "outcome": None} for step_id in ids},
         }
         evaluator = Evaluator(context)
         if args.concurrency:
@@ -566,19 +570,7 @@ def main():
             print(f"group={text_of(interpolate(concurrency.get('group', ''), evaluator))}")
             print(f"cancel-in-progress={text_of(truthy(interpolate(concurrency.get('cancel-in-progress', False), evaluator)))}")
             return 0
-        started = run_steps(changes, context, filter_outputs, args.base, given)
-        if args.filter_step:
-            step, at_start, ran = started_step(started, lambda s: s.get("id") == "filter", "step of id filter")
-            with_ = step.get("with") or {}
-            print(f"runs={text_of(ran)}")
-            for key in ("base", "ref", "filters"):
-                print(f"{key}={text_of(interpolate(with_.get(key, ''), Evaluator(at_start)))}")
-            return 0
-        if args.generate_step:
-            env = step_env(started, lambda s: "ci-filters-generate.sh" in str(s.get("run", "")),
-                           "step that runs ci-filters-generate.sh")
-            print(f"filters-base={env.get('CI_FILTERS_BASE', '')}")
-            return 0
+        started = run_steps(changes, context, answer, args.base, given)
         if args.step_env:
             print(json.dumps(step_env(started, lambda s: s.get("name") == args.step_env, f"step named {args.step_env!r}")))
             return 0

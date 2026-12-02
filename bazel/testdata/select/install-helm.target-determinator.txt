@@ -1,0 +1,16 @@
+# changed: .github/actions/install-helm/action.yml
+# target-determinator v0.34.1's stdout, kept by bazel/affected.sh d14c128a <a scratch commit changing that file alone> (BAZEL_AFFECTED_DIR), in the pod on 2026-12-02
+//.github/actions/install-helm:all_files
+//.github/actions:tree
+//.github/ci/jobs:action_install_helm
+//.github/ci/jobs:envoy-go-checks_steps
+//.github/ci/jobs:tool-fallback_steps
+//.github/scripts:actionlint
+//.github/scripts:check_workflow_files
+//.github/scripts:ci_citations_test
+//.github/scripts:ci_router_carry_test
+//.github/scripts:ci_router_outputs_test
+//.github/scripts:go_test_step_expansion_test
+//:tree
+//packages/daemon/internal/textcheck:textcheck_test
+//scripts/e2e/lib:bun_test_nats_image
