@@ -29,6 +29,7 @@ func (e *Error) Error() string { return e.message }
 type Manifest struct {
 	document object
 	models   []any
+	root     string
 }
 
 func (m Manifest) Len() int { return len(m.models) }
@@ -116,7 +117,7 @@ func read(root string) (Manifest, error) {
 	if !ok {
 		return Manifest{}, v.error("models", "expected an array")
 	}
-	return Manifest{document, models}, nil
+	return Manifest{document: document, models: models, root: root}, nil
 }
 
 var rootMarkers = [...]string{"tools/go.mod", ToolRows}

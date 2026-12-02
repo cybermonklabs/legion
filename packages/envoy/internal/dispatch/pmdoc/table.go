@@ -84,8 +84,6 @@ func unescapeCodeSpanPipes(span ast.Node, source []byte) {
 // short rows, and an accept or a reject to the rows of the tables its splice cut (PadTables).
 const maxTablePaddingCells = 10_000
 
-// ErrTablePadding is the refusal (ErrSchema) of markdown whose tables' short rows would be padded
-// past their budget's limit, before the cells are allocated.
 var ErrTablePadding = fmt.Errorf("%w: table padding", ErrSchema)
 
 var (
@@ -115,8 +113,6 @@ type WriteBudget struct {
 	elements elementCount
 }
 
-// NewWriteBudget is the budget of one caller write, MaxDocumentElements elements and
-// maxTablePaddingCells cells.
 func NewWriteBudget() *WriteBudget {
 	return &WriteBudget{limit: maxTablePaddingCells, scope: "this write", elements: newElementCount(MaxDocumentElements)}
 }
@@ -202,8 +198,6 @@ func (t lazyTableRows) Transform(node *ast.Paragraph, reader gmtext.Reader, pc p
 	t.transform(node, rows, reader, pc)
 }
 
-// tableRows is the table the browser editor's parser reads in a paragraph's lines (findTableRows):
-// the line its header row is, and the width of its delimiter row.
 type tableRows struct{ header, width int }
 
 // tableLines is a paragraph's lines as the browser editor's parser read them: each as it was read,
@@ -218,8 +212,6 @@ type tableLines struct {
 	source []byte
 }
 
-// paragraphTableLines is paragraph's lines with what the parse recorded of them: the lines as they
-// were read (untrimmedLinesKey) and the lazy ones among them (lazyLinesAttr).
 func paragraphTableLines(paragraph *ast.Paragraph, source []byte, pc parser.Context) tableLines {
 	read, _ := pc.Get(untrimmedLinesKey).(map[int]gmtext.Segment)
 	lazy, _ := paragraph.Attribute(lazyLinesAttr)
@@ -297,10 +289,6 @@ func findTableRows(lines tableLines, from int) (rows tableRows, found bool, next
 	return tableRows{}, false, lines.len()
 }
 
-// padding is the cells the table in lines holds as goldmark's transformer writes it, its cells
-// split as rowCells splits them (splitAtEvenEscapedPipes), and the cells it holds once padded:
-// every row from the header on, the delimiter row aside, holds as many cells as the delimiter row,
-// the cells written past that dropped and the ones short of it padded (parseRow).
 func (r tableRows) padding(lines *gmtext.Segments, source []byte) tablePadding {
 	var padding tablePadding
 	for row := r.header; row < lines.Len(); row++ {
@@ -531,10 +519,6 @@ func firstDelimiterRow(lines *gmtext.Segments, source []byte) int {
 	return -1
 }
 
-// markRows marks table with what its rows hold that the browser editor's parser reads otherwise
-// (markLazyRows, markBlockRows, markWideRows), splits its cells where that parser ends a cell
-// goldmark does not (splitAtEvenEscapedPipes), and puts back a closing pipe that parser reads as
-// text (keepEscapedClosingPipes). starts and lines are the table's lines from its header row on.
 func markRows(table *extensionast.Table, starts, lazy []int, lines []gmtext.Segment, source []byte) {
 	markLazyRows(table, starts, lazy)
 	markBlockRows(table, lines, source)
@@ -608,8 +592,6 @@ func tableCellSegment(start, stop int, source []byte) gmtext.Segment {
 // ends the table, and every container the line does not continue, before it.
 var lazyRowAttr = []byte("pmdoc-lazy-row")
 
-// markLazyRows marks table (lazyRowAttr) where one of its body rows - the lines rows starts after
-// its header and delimiter rows - starts at one of lazy, where the paragraph's lazy lines start.
 func markLazyRows(table *extensionast.Table, rows, lazy []int) {
 	if len(rows) < 3 {
 		return
@@ -668,8 +650,6 @@ var readLinesAttr = []byte("pmdoc-read-lines")
 // item (underlineAfterTable).
 var underlinedTextAttr = []byte("pmdoc-underlined-text")
 
-// tableScanAttr holds, on an open paragraph, what underlineAfterTable has read of its lines for a
-// table (tableScan).
 var tableScanAttr = []byte("pmdoc-table-scan")
 
 // tableScan is what findTableRows has read of an open paragraph's lines. Goldmark tries every line
@@ -698,9 +678,6 @@ func scanForTable(paragraph *ast.Paragraph, source []byte, pc parser.Context) (t
 	return scan.found, scan.found && scan.rows.header > 0
 }
 
-// formsTable reports whether a table forms in paragraph's lines (findTableRows), and whether text
-// stands before that table, which is left a paragraph of its own (textBeforeTable). It reads the
-// lines up to the table's header and delimiter rows: the ones after them change neither.
 func formsTable(paragraph *ast.Paragraph, source []byte, pc parser.Context) (table, textBefore bool) {
 	rows, found, _ := findTableRows(paragraphTableLines(paragraph, source, pc), 1)
 	return found, found && rows.header > 0
@@ -739,11 +716,6 @@ func markBlockRows(table *extensionast.Table, lines []gmtext.Segment, source []b
 // code span holding a bare `|`, or `\\|`, in a row that already fills its table makes one.
 var wideRowAttr = []byte("pmdoc-wide-row")
 
-// wideRow is the first body row markWideRows found holding text past its table's width: how many
-// cells it holds, the table's width, and the row's opening words, which name it. It is the reason
-// the refusal walk gives (blockRefusal), which also records whether the table is the document's
-// first block; a bare-row insert answers that table's refusal, the rows it parses under a header
-// of its own, as ErrTableWidth instead (parseTableRows).
 type wideRow struct {
 	cells, width int
 	opening      string

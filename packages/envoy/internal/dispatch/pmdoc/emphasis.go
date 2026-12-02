@@ -36,7 +36,6 @@ func inlineParsers(rules delimiterRules) []util.PrioritizedValue {
 	return append(parsers, util.Prioritized(tildeParser{rules: rules}, 500))
 }
 
-// delimiterRules is which rules a reader reads `*`, `_` and `~` delimiter runs by.
 type delimiterRules uint8
 
 const (
@@ -90,9 +89,6 @@ type emphasisParser struct {
 	rules delimiterRules
 }
 
-// flankingDivergenceKey is set, in the context of a parse under editorRules or storedRules, once a
-// `*` or `_` run could open or close otherwise under flankingRules than under storedRules
-// (emphasisParser).
 var flankingDivergenceKey = parser.NewContextKey()
 
 func (emphasisParser) Trigger() []byte {
