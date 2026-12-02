@@ -555,9 +555,6 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 					}
 				}
 			}
-			if tc.contract < entryNumber(deliveryRankContract) {
-				delete(want["admission"].(map[string]any), "rank")
-			}
 			// A pod below cachesSourceContract is served the repository caches' capability row
 			// without its `source` (api's withoutUnadmittedCapabilitySources), which is every pod
 			// this table places.
@@ -631,11 +628,6 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 				}
 				if !tc.priority {
 					stripPriority(issue)
-				}
-				if tc.contract < entryNumber(deliveryRankContract) && tc.answers {
-					if line, ok := issue["waitingLine"].(map[string]any); ok && line["rootKey"] == issue["key"] && line["ownRank"] != nil {
-						line["rootRank"] = line["ownRank"]
-					}
 				}
 				// The issues' answer and the line's own fields are one contract and one
 				// strip, which state_caller_test's stripAnswerKeys states and this reads:

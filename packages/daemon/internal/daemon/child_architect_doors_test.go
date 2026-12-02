@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -161,6 +162,7 @@ func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
 func (r *childArchitectRig) drain() {
 	r.t.Helper()
 	for range 8 {
+		testrank.Drain(r.t, r.pool, r.handlers...)
 		due, err := r.runner.listDue(r.ctx, "", nil, time.Now().UTC())
 		if err != nil {
 			r.t.Fatalf("list the due outbox rows: %v", err)

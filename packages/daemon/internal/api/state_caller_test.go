@@ -1309,11 +1309,21 @@ func servedShape(want map[string]any, contract int) {
 			}
 		}
 	}
+	if contract < entryNumber(deliveryRankContract) {
+		if admission, carries := want["admission"].(map[string]any); carries {
+			delete(admission, "rank")
+		}
+	}
 	if contract < fixAttemptsContract {
 		settings["max_fix_attempts"] = float64(3)
 	}
 	for _, issue := range want["issues"].(map[string]any) {
 		issue := issue.(map[string]any)
+		if contract < entryNumber(deliveryRankContract) {
+			if line, ok := issue["waitingLine"].(map[string]any); ok && line["rootKey"] == issue["key"] && line["ownRank"] != nil {
+				line["rootRank"] = line["ownRank"]
+			}
+		}
 		if pull, carries := issue["pullRequest"].(map[string]any); carries {
 			if contract < fixAttemptsContract {
 				pull["fixAttempts"] = float64(0)

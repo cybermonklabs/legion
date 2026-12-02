@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -47,6 +48,7 @@ func releaseHarness(t *testing.T, open bool) (*harness, *statusRecorder) {
 	h := newHarness(t)
 	records := record.NewStore()
 	statuses := &statusRecorder{}
+	h.rankHandlers = releaseHandlers()
 	// The server is given both names of the one project, and they differ: the claims it reads are
 	// filed under the claim token, the issues and the mirror under the Dispatch key, and a route
 	// that confuses them reads an empty mirror here.
@@ -55,7 +57,7 @@ func releaseHarness(t *testing.T, open bool) (*harness, *statusRecorder) {
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken,
 		Controller:    h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: releaseHandlers(), Dispatch: statuses,
+		Handlers: h.rankHandlers, Dispatch: statuses,
 	}).Handler
 	h.recordIssue(record.Issue{Key: releaseRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: releaseRoot,
 		Project: testDispatchProject, Title: releaseRoot, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
@@ -191,7 +193,7 @@ func TestWaveReleaseAnswersWhatItStartedAndWhatItHeld(t *testing.T) {
 
 	want := WaveReleaseResponse{
 		Released: []string{held, started, waiting},
-		Started:  []string{started},
+		Started:  []string{}, // The fixture answers rank after the wave response.
 		Held:     []HeldChild{{Issue: held, BlockedBy: []string{"LEGION-300"}}, {Issue: waiting, BlockedBy: []string{"LEGION-302"}}},
 	}
 	if !reflect.DeepEqual(response, want) {
@@ -274,7 +276,7 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 
 	want := WaveReleaseResponse{
 		Released: []string{blocked, free},
-		Started:  []string{free},
+		Started:  []string{},
 		Held:     []HeldChild{{Issue: blocked, BlockedBy: []string{"LEGION-300"}}},
 	}
 	if !reflect.DeepEqual(response, want) {
@@ -323,16 +325,15 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 // event itself, delivered later, changes nothing.
 func TestWaveReleaseReentersAParkedChildFromItsOwnWrite(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		waits   []string
-		phase   phase.Phase
-		status  string
-		started []string
-		held    []HeldChild
+		name   string
+		waits  []string
+		phase  phase.Phase
+		status string
+		held   []HeldChild
 	}{
-		{name: "waiting on an unfinished issue", waits: []string{"LEGION-300"}, phase: phase.Admitted, status: "todo", started: []string{},
+		{name: "waiting on an unfinished issue", waits: []string{"LEGION-300"}, phase: phase.Admitted, status: "todo",
 			held: []HeldChild{{Issue: "LEGION-210", BlockedBy: []string{"LEGION-300"}}}},
-		{name: "waiting on nothing", phase: phase.Planning, status: "in_progress", started: []string{"LEGION-210"}, held: []HeldChild{}},
+		{name: "waiting on nothing", phase: phase.Planning, status: "in_progress", held: []HeldChild{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, statuses := releaseHarness(t, true)
@@ -345,7 +346,7 @@ func TestWaveReleaseReentersAParkedChildFromItsOwnWrite(t *testing.T) {
 
 			response, _ := releaseWave(t, h, architect, child)
 
-			want := WaveReleaseResponse{Released: []string{child}, Started: tc.started, Held: tc.held}
+			want := WaveReleaseResponse{Released: []string{child}, Started: []string{}, Held: tc.held}
 			if !reflect.DeepEqual(response, want) {
 				t.Fatalf("release answered %#v, want %#v", response, want)
 			}
@@ -413,7 +414,7 @@ func TestWaveReleaseRecordsAChildWhoseDispatchDetailReadFails(t *testing.T) {
 
 	response, _ := releaseWave(t, h, architect, alreadyTodo, unreleased)
 
-	want := WaveReleaseResponse{Released: []string{alreadyTodo, unreleased}, Started: []string{alreadyTodo, unreleased}, Held: []HeldChild{}}
+	want := WaveReleaseResponse{Released: []string{alreadyTodo, unreleased}, Started: []string{}, Held: []HeldChild{}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
@@ -559,14 +560,16 @@ func TestWaveReleaseRecordsWrittenDescendantsOfATodoChildOfTheWave(t *testing.T)
 
 	response, _ := releaseWave(t, h, architect, bottom, middle, top)
 
-	if want := []string{bottom, middle, top}; !reflect.DeepEqual(response.Started, want) {
-		t.Fatalf("release answered started %v, want %v: every child of the chain recorded and started by the release", response.Started, want)
+	want := WaveReleaseResponse{Released: []string{bottom, middle, top}, Started: []string{}, Held: []HeldChild{}}
+	if !reflect.DeepEqual(response, want) {
+		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
 	for key, seq := range map[string]int64{top: 7, middle: 8, bottom: 8} {
 		if recorded := recordedChild(t, h, key); recorded == nil || recorded.Tree != releaseRoot || recorded.LastDispatchSeq != seq {
 			t.Fatalf("the record of %s = %#v, want it in %s's tree at sequence %d", key, recorded, releaseRoot, seq)
 		}
 	}
+	assertWaveStartsChildrenFirst(t, h, bottom, middle, top)
 }
 
 // labelledChild is a child of parent carrying the legion label, in Dispatch status status.
@@ -589,12 +592,16 @@ func TestWaveReleaseRecordsALabelledChildUnderAnUnrecordedTodoChildInItsTree(t *
 
 	response, _ := releaseWave(t, h, architect, labelled, parent)
 
-	if want := []string{labelled, parent}; !reflect.DeepEqual(response.Started, want) {
-		t.Fatalf("release answered started %v, want %v", response.Started, want)
+	want := WaveReleaseResponse{Released: []string{labelled, parent}, Started: []string{}, Held: []HeldChild{}}
+	if !reflect.DeepEqual(response, want) {
+		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
-	if recorded := recordedChild(t, h, labelled); recorded == nil || recorded.Tree != releaseRoot {
-		t.Fatalf("the record of %s = %#v, want it in %s's tree, not a root of its own", labelled, recorded, releaseRoot)
+	for _, key := range []string{labelled, parent} {
+		if recorded := recordedChild(t, h, key); recorded == nil || recorded.Tree != releaseRoot {
+			t.Fatalf("the record of %s = %#v, want it in %s's tree", key, recorded, releaseRoot)
+		}
 	}
+	assertWaveStartsChildrenFirst(t, h, labelled, parent)
 }
 
 // The same holds a level further down: a labelled child Dispatch already showed todo, under a child
@@ -612,13 +619,42 @@ func TestWaveReleaseRecordsATodoChildUnderAWrittenChildOfTheWaveInItsTree(t *tes
 
 	response, _ := releaseWave(t, h, architect, bottom, middle, top)
 
-	if want := []string{bottom, middle, top}; !reflect.DeepEqual(response.Started, want) {
-		t.Fatalf("release answered started %v, want %v", response.Started, want)
+	want := WaveReleaseResponse{Released: []string{bottom, middle, top}, Started: []string{}, Held: []HeldChild{}}
+	if !reflect.DeepEqual(response, want) {
+		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
 	for _, key := range []string{top, middle, bottom} {
 		if recorded := recordedChild(t, h, key); recorded == nil || recorded.Tree != releaseRoot {
 			t.Fatalf("the record of %s = %#v, want it in %s's tree", key, recorded, releaseRoot)
 		}
+	}
+	assertWaveStartsChildrenFirst(t, h, bottom, middle, top)
+}
+
+// The rank read runs after the whole wave commits. Each open child now holds its parent's
+// first phase, so close the leaves in order and require each released member to start.
+func assertWaveStartsChildrenFirst(t *testing.T, h *harness, leafToTop ...string) {
+	t.Helper()
+	ctx := context.Background()
+	for idx, key := range leafToTop {
+		started := recordedChild(t, h, key)
+		if started == nil || started.Phase != phase.Planning {
+			t.Fatalf("released child %s = %#v, want planning once its children are closed and the line is ranked", key, started)
+		}
+		if idx == len(leafToTop)-1 {
+			break
+		}
+		parent := leafToTop[idx+1]
+		if above := recordedChild(t, h, parent); above == nil || above.Phase != phase.Admitted {
+			t.Fatalf("released parent %s = %#v, want it still at admitted while %s is open", parent, above, key)
+		}
+		if _, err := intake.ApplyFact(ctx, h.store.Pool(), "dispatch", "wave-close-"+key, intake.DispatchIssue{
+			Key: key, Parent: parent, ResolvedRepo: started.Repo, Title: started.Title, Rank: started.Rank,
+			Type: "issue.closed", Status: record.DoneStatus, Seq: started.LastDispatchSeq + 1,
+		}, h.rankHandlers...); err != nil {
+			t.Fatalf("apply close of %s: %v", key, err)
+		}
+		testrank.Drain(t, h.store.Pool(), h.rankHandlers...)
 	}
 }
 
