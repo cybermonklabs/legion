@@ -1,11 +1,23 @@
-// Package agentloop runs a model and the tools it calls, and is the only import of Grafana's AI
-// SDK for Go in this repository. Dispatch's server (cmd/dispatch) runs the command bar's answer
-// and decision calls through it, cmd/going-bakeoff the decision-model bake-off, and the secrets
-// broker its judge (internal/cipher/judge). The Legion daemon's module compiles it in one test
-// alone (packages/daemon/internal/sharedloop), which is why it sits outside internal/. It is the
-// engine and nothing more. It keeps no conversation store, carries no tools of its own and
-// routes nothing: a caller hands it an endpoint, a model, the messages, the tools the model may
-// call and the bounds of the run, and reads back the reply, every step and what the run cost.
+// Package agentloop runs a model and the tools it calls, and it and its packages are the only
+// import of Grafana's AI SDK for Go in this repository. Dispatch's server (cmd/dispatch) runs the
+// command bar's answer and decision calls through it, cmd/going-bakeoff the decision-model
+// bake-off, and the secrets broker its judge (internal/cipher/judge). The Legion daemon's module
+// compiles it in one test alone (packages/daemon/internal/sharedloop), which is why it sits
+// outside internal/. It is the engine and nothing more. It keeps no conversation store, carries no
+// tools of its own and routes nothing: a caller hands it an endpoint, a model, the messages, the
+// tools the model may call and the bounds of the run, and reads back the reply, every step and
+// what the run cost.
+//
+// The package itself links neither Anthropic's SDK nor OpenAI's. anthropic-messages and
+// azure-anthropic run on Anthropic's, through agentloop/anthropicsdk (an AnthropicSDK), and
+// openai-responses on OpenAI's, through agentloop/responsessdk (a ResponsesSDK). A binary that
+// runs any of those three imports agentloop/protocols, whose init registers both (UseAnthropic,
+// UseResponses), as the broker's judge does: BROKER_JUDGE_MODEL_PROTOCOL may name any of the four
+// protocols Run serves. In a binary that does not, Run refuses a request on one of the three with
+// an error naming it, before any model call. openai-chat and systemone run on neither SDK, so
+// Dispatch's server, whose answers run on openai-chat and whose decisions are systemone's,
+// cmd/going-eval, whose judge runs on openai-chat, and cmd/going-bakeoff, which makes systemone
+// decisions alone, link neither.
 //
 // Nothing here comes from the environment: neither a base URL nor a key, and none of the
 // organization, the project and the custom headers a vendor client would otherwise read for

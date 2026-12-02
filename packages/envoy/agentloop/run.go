@@ -14,25 +14,18 @@ import (
 	"sync"
 	"sync/atomic"
 
-	anthropicopt "github.com/anthropics/anthropic-sdk-go/option"
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/output"
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/grafana/ai-sdk/providers/anthropic"
-	"github.com/grafana/ai-sdk/providers/azure"
-	"github.com/grafana/ai-sdk/providers/azure/foundry"
-	"github.com/grafana/ai-sdk/providers/openai"
 	openaicompatible "github.com/grafana/ai-sdk/providers/openai-compatible"
 	"github.com/grafana/ai-sdk/schema"
-	openaisdk "github.com/openai/openai-go/v3"
-	openaiopt "github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/responses"
 
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// placeholderKey is the key each vendor client is built with; the run's transport puts the
-// token it reads for the attempt in its place on every request.
+// placeholderKey is the key the openai-chat client is built with, as the SDKs of the other
+// protocols build theirs (sdks.go); the run's transport puts the token it reads for the attempt
+// in its place on every request.
 const placeholderKey = "read-per-call"
 
 // Run makes one run of the loop. Every outcome of the request is a Result: the model's reply,
@@ -237,14 +230,18 @@ func (r *run) dropped() {
 }
 
 // validate is whether the request is one the loop can run at all: it has its bounds, an
-// endpoint that reads a token, a model, a Final object for any Check to read, and tools that are
-// each named, run something and are named once.
+// endpoint that reads a token, a model, the SDK its protocol runs on registered in this binary
+// (sdkLinked), a Final object for any Check to read, and tools that are each named, run
+// something and are named once.
 func (req Request) validate() error {
 	if req.Bounds.Time <= 0 || req.Bounds.Calls <= 0 || req.Bounds.OutputTokens <= 0 {
 		return errors.New("agentloop: the request has no time, call or output token bound")
 	}
 	if err := req.Model.validate(); err != nil {
 		return err
+	}
+	if kind := req.Model.Endpoint.Kind; !sdkLinked(kind) {
+		return fmt.Errorf("agentloop: this binary links no SDK for the %s protocol: a binary that runs it imports github.com/sjawhar/envoy/agentloop/protocols, which registers it", kind)
 	}
 	if req.Check != nil && req.Final == nil {
 		return errors.New("agentloop: the request checks a final object it does not ask for")
@@ -267,25 +264,18 @@ func (req Request) validate() error {
 // languageModel is the model the run calls and the provider options that call carries, for the
 // protocol the run's endpoint speaks: the endpoint's base URL, the run's own HTTP client, which
 // puts the token on every request, and the vendor client's own retries off, so the only retry is
-// the transport's. A protocol Run does not serve is a request it cannot make.
+// the transport's. anthropic-messages, azure-anthropic and openai-responses are built by the SDK
+// the binary registered (sdks.go), which validate has found. A protocol Run does not serve is a
+// request it cannot make.
 func languageModel(req Request, client *http.Client) (provider.LanguageModel, provider.ProviderOption, error) {
 	endpoint := req.Model.Endpoint
 	switch endpoint.Kind {
 	case AnthropicMessages:
-		model := anthropic.New(placeholderKey, req.Model.ID, anthropic.WithRequestOptions(
-			anthropicopt.WithHTTPClient(client), anthropicopt.WithMaxRetries(0), anthropicopt.WithBaseURL(endpoint.BaseURL)))
-		return model, anthropicOptions(req.Model.Effort), nil
+		sdk := anthropicSDK()
+		return sdk.Model(endpoint.BaseURL, req.Model.ID, client), sdk.Options(req.Model.Effort), nil
 	case OpenAIResponses:
-		// openai-go's own client reads a base URL, a key, an organization, a project and
-		// whatever headers OPENAI_CUSTOM_HEADERS names from the environment, and puts
-		// them on every call it makes. Its Responses service reads none of them: it is
-		// built from these options alone, so nothing the run sends comes from the
-		// environment and no header has to be taken off again.
-		service := responses.NewResponseService(
-			openaiopt.WithHTTPClient(client), openaiopt.WithMaxRetries(0),
-			openaiopt.WithBaseURL(endpoint.BaseURL), openaiopt.WithAPIKey(placeholderKey))
-		model := openai.NewResponsesWithClient(openaisdk.Client{Responses: service}, req.Model.ID)
-		return model, openaiOptions(req.Model.Effort), nil
+		sdk := responsesSDK()
+		return sdk.Model(endpoint.BaseURL, req.Model.ID, client), sdk.Options(openaiEffort(req.Model.Effort)), nil
 	case OpenAIChat:
 		// The run's own transport puts the token on every request and adds the
 		// endpoint's query parameters, so the client is given neither headers nor query
@@ -301,27 +291,17 @@ func languageModel(req Request, client *http.Client) (provider.LanguageModel, pr
 			openaicompatible.WithStructuredOutputs(true))
 		return model, chatOptions(req.Model.Effort), nil
 	case AzureAnthropic:
-		// The deployment name is given only where it differs from the model id, and the
-		// foundry config owns the base URL, which NewAnthropic applies itself. The run's
-		// client takes the place of the one that config builds, and refuses redirects as
-		// that one does.
+		// The deployment name is given only where it differs from the model id.
 		deployment := endpoint.Deployment
 		if deployment == "" {
 			deployment = req.Model.ID
 		}
-		config := foundry.Config{BaseURL: endpoint.BaseURL, Credential: func(ctx context.Context) (foundry.Credential, error) {
-			token, err := endpoint.Token(ctx)
-			if err != nil {
-				return foundry.Credential{}, err
-			}
-			return foundry.Credential{AuthToken: token}, nil
-		}}
-		model, err := azure.NewAnthropic(config, req.Model.ID, deployment, anthropic.WithRequestOptions(
-			anthropicopt.WithHTTPClient(client), anthropicopt.WithMaxRetries(0)))
+		sdk := anthropicSDK()
+		model, err := sdk.AzureModel(endpoint.BaseURL, req.Model.ID, deployment, endpoint.Token, client)
 		if err != nil {
 			return nil, nil, fmt.Errorf("agentloop: the %s endpoint: %w", endpoint.Kind, err)
 		}
-		return model, anthropicOptions(req.Model.Effort), nil
+		return model, sdk.Options(req.Model.Effort), nil
 	default:
 		return nil, nil, fmt.Errorf("agentloop: the loop makes no run on the %s protocol", endpoint.Kind)
 	}
@@ -598,8 +578,9 @@ func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResul
 	messages := state.Messages
 	if anthropicKind(r.kind) && !r.req.NoCache && len(messages) > 0 {
 		messages = slices.Clone(messages)
+		sdk := anthropicSDK()
 		for i := afterHistory(messages, r.history); i < len(messages); i++ {
-			if _, marked := messages[i].ProviderOptions["anthropic"].(anthropic.AnthropicCacheControl); marked {
+			if sdk.IsCacheMark(messages[i].ProviderOptions["anthropic"]) {
 				options := maps.Clone(messages[i].ProviderOptions)
 				delete(options, "anthropic")
 				messages[i].ProviderOptions = options
@@ -827,17 +808,6 @@ func toolText(output json.RawMessage) string {
 	return string(output)
 }
 
-// openaiMeta is the part options the OpenAI provider put in a part's own metadata, and the zero
-// options where it put none. The SDK's own type names every field, so a key is never spelled
-// out here.
-func openaiMeta(metadata provider.ProviderMetadata) openai.OpenAIPartOptions {
-	var meta openai.OpenAIPartOptions
-	if raw, ok := metadata["openai"]; ok {
-		_ = json.Unmarshal(raw, &meta)
-	}
-	return meta
-}
-
 // textPhase is the phase an openai-responses text part was produced in, which the provider puts
 // in its own metadata and Block.Phase keeps so the part goes back as it came. No other protocol
 // gives its text one.
@@ -845,7 +815,8 @@ func textPhase(part aisdk.TextContent, kind Kind) string {
 	if kind != OpenAIResponses {
 		return ""
 	}
-	return openaiMeta(part.ProviderMetadata).Phase
+	phase, _, _ := responsesSDK().Meta(part.ProviderMetadata)
+	return phase
 }
 
 // reasoningBlock is one reasoning part as the protocol's own block: an OpenAI reasoning item
@@ -853,10 +824,10 @@ func textPhase(part aisdk.TextContent, kind Kind) string {
 // with its signature, or redacted thinking's payload. Step.Native stays the authoritative copy.
 func reasoningBlock(part aisdk.ReasoningContent, kind Kind) Block {
 	if kind == OpenAIResponses {
-		meta := openaiMeta(part.ProviderMetadata)
-		block := Block{Kind: ReasoningBlock, Text: part.Text, ItemID: meta.ItemID}
-		if meta.ReasoningEncryptedContent != nil {
-			block.Encrypted = *meta.ReasoningEncryptedContent
+		_, itemID, encrypted := responsesSDK().Meta(part.ProviderMetadata)
+		block := Block{Kind: ReasoningBlock, Text: part.Text, ItemID: itemID}
+		if encrypted != nil {
+			block.Encrypted = *encrypted
 		}
 		return block
 	}
@@ -944,24 +915,6 @@ func SumUsage(a, b Usage) Usage {
 	}
 }
 
-// anthropicOptions is Anthropic's adaptive thinking with summarized display, at the model's
-// effort, and thinking off where the run asks for none. A Final reply's schema rides in
-// output_config.format rather than in a forced json tool, which would override the tool choice
-// the last call is made with.
-func anthropicOptions(effort string) anthropic.AnthropicOptions {
-	options := anthropic.AnthropicOptions{StructuredOutputMode: anthropic.StructuredOutputFormat}
-	if effort == "off" {
-		options.Thinking = &anthropic.ThinkingConfig{Type: anthropic.ThinkingDisabled}
-		return options
-	}
-	if effort == "minimal" {
-		effort = "low"
-	}
-	options.Effort = effort
-	options.Thinking = &anthropic.ThinkingConfig{Type: anthropic.ThinkingAdaptive, Display: anthropic.ThinkingDisplaySummarized}
-	return options
-}
-
 // openaiEffort is the loop's own effort words in OpenAI's: a model asked for no reasoning at all
 // is configured "off", which both of OpenAI's protocols name "none". Every other word is the
 // provider's own and rides as it is.
@@ -970,17 +923,6 @@ func openaiEffort(effort string) string {
 		return "none"
 	}
 	return effort
-}
-
-// openaiOptions is a stateless Responses call (store false, the reasoning's encrypted content
-// returned so the next call can carry it) at the model's reasoning effort.
-func openaiOptions(effort string) openai.OpenAIResponsesOptions {
-	store := false
-	return openai.OpenAIResponsesOptions{
-		ReasoningEffort: openaiEffort(effort),
-		Store:           &store,
-		Include:         []string{"reasoning.encrypted_content"},
-	}
 }
 
 // chatOptions is a Chat Completions call at the model's reasoning effort, with a Final reply's
