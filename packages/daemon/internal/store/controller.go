@@ -15,7 +15,7 @@ const controllerSelect = `select generation, capability_hash, session, secret_ha
 	from controllers where project = $1`
 
 type controllerPublication struct {
-	project string // The claim project token used by the controllers table.
+	project string
 	queue   func(context.Context, pgx.Tx) error
 }
 
