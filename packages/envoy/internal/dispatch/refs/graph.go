@@ -416,14 +416,14 @@ var typedEdgeArms = []typedEdgeArm{
 	// lookup keyed by the document (dispatch_document_anchored_asks, _comments), which serves a
 	// read keyed at the document's end; keyed at the item's own uuid, these two read the item by
 	// its primary key and compute the expression the lookup's index keys, the same rows.
-	{fromKind: "ask", kind: "anchored_to", toKind: "artifact", table: `asks x`,
+	{fromKind: "ask", kind: "anchored_to", toKind: "artifact", table: `asks x`, where: `x.node_kind is null`,
 		computed: `coalesce(x.block_artifact_id, (x.anchor->>'artifact_id')::uuid)`, join: `join artifacts a on a.id = x.computed`,
 		fromID: `x.id::text`, toID: `a.ref_key`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
 	{fromKind: "comment", kind: "anchored_to", toKind: "artifact", table: `comments x`, where: `x.node_kind is null`,
 		computed: `(x.anchor->>'artifact_id')::uuid`, join: `join artifacts a on a.id = x.computed`,
 		fromID: `x.id::text`, toID: `a.ref_key`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
 	{fromKind: "ask", kind: "owned_by", toKind: "artifact", table: `asks x`, join: `join artifacts a on a.id = x.artifact_id`,
-		fromID: `x.id::text`, toID: `a.ref_key`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
+		where: `x.node_kind is null`, fromID: `x.id::text`, toID: `a.ref_key`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
 	{fromKind: "comment", kind: "owned_by", toKind: "artifact", table: `comments x`, join: `join artifacts a on a.id = x.artifact_id`,
 		where: `x.node_kind is null`, fromID: `x.id::text`, toID: `a.ref_key`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
 	{fromKind: "comment", kind: "replies_to", toKind: "comment", table: `comments x`, where: `x.reply_to is not null`,
@@ -434,7 +434,7 @@ var typedEdgeArms = []typedEdgeArm{
 		fromID: `x.id::text`, toID: `x.ask_id::text`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`), toKey: uuidEnd(`x.ask_id`)},
 	{fromKind: "message", kind: "replies_to", toKind: "message", table: `messages x`, where: `x.in_reply_to is not null`,
 		fromID: `x.id::text`, toID: `x.in_reply_to::text`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`), toKey: uuidEnd(`x.in_reply_to`)},
-	{fromKind: "ask", kind: "followed_by", toKind: "session", table: `ask_followers x`,
+	{fromKind: "ask", kind: "followed_by", toKind: "session", table: `ask_followers x`, where: `x.node_kind is null`,
 		fromID: `x.ask_id::text`, toID: `x.session_id`, createdAt: `x.since`, fromKey: uuidEnd(`x.ask_id`)},
 	{fromKind: "component", kind: "part_of", toKind: "component", table: `components x`,
 		join: `join architecture_snapshots s on s.id = x.snapshot_id`, where: `x.parent is not null`,
