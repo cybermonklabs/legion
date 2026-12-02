@@ -124,6 +124,23 @@ func tlcBudget(config, depth object, props []property, faults []fault, stages []
 	return total
 }
 
+// ExhaustiveBudget returns the selected model's TLC-only budget, without simulation.
+// The model must have been loaded and validated by Load.
+func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
+	for _, value := range m.models {
+		model := value.(object)
+		if model.text("id") != id {
+			continue
+		}
+		props := array(model, "properties", func(p object) property {
+			return property{p.text("name"), p.text("kind"), p.get("temporal") == true, p.has("go_test")}
+		})
+		faults := array(model, "faults", func(f object) fault { return fault{f.text("violates")} })
+		return tlcBudget(model.obj("quint"), model.obj("depths").obj(depth), props, faults, []string{"exhaustive"})
+	}
+	return new(big.Int)
+}
+
 func (v validator) budget(depth object, facts *modelFacts) error {
 	var total *big.Int
 	if facts.kind == "lean" {
@@ -145,12 +162,26 @@ func (v validator) budget(depth object, facts *modelFacts) error {
 }
 
 func (v validator) depths(value any, facts modelFacts) error {
-	depths, err := v.fields(value, "depths", "ci deep", "")
+	optionalDepth := ""
+	if facts.kind == "quint" {
+		optionalDepth = "sim"
+	}
+	depths, err := v.fields(value, "depths", "ci deep", optionalDepth)
 	if err != nil {
 		return err
 	}
 	for _, name := range depths.keys {
 		field := "depths." + name
+		if name == "sim" {
+			d, err := v.fields(depths.get(name), field, "limit", "")
+			if err != nil {
+				return err
+			}
+			if err := v.depthSettings(d, name, field); err != nil {
+				return err
+			}
+			continue
+		}
 		var required string
 		optional := "seeds cases"
 		if name == "ci" {

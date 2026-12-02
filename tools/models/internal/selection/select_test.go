@@ -167,10 +167,138 @@ func TestSharedInputsSelectEveryModel(t *testing.T) {
 	for _, m := range catalog() {
 		models = append(models, Model{Model: m})
 	}
-	for _, p := range []string{manifest.Path, "tools/models/cmd/models/main.go", "tools/models/internal/report/report_test.go", manifest.ToolRows, ".github/scripts/ci-tools.sh", ".github/actions/install-model-tools/install.sh", ".github/workflows/ci.yaml", ".github/actions/install-elan/action.yml", ".github/actions/go-test-events-upload/action.yml", "tools/go.mod", "tools/go.sum"} {
+	for _, p := range []string{manifest.Path, "tools/models/cmd/models/main.go", "tools/models/internal/report/report_test.go", manifest.ToolRows, ".github/scripts/ci-tools.sh", ".github/workflows/ci.yaml", ".github/workflows/ci-job-formal-models.yaml", ".github/actions/go-test-events-upload/action.yml", "tools/go.mod", "tools/go.sum"} {
 		if got := Changed(t.Context(), models, []string{p}, nil, io.Discard); !reflect.DeepEqual(got, models) {
 			t.Errorf("%s selected %+v", p, got)
 		}
+	}
+}
+
+func TestToolChangesSelectModelsThatUseThem(t *testing.T) {
+	root := t.TempDir()
+	bin := t.TempDir()
+	files := map[string]string{
+		filepath.Join(bin, "git"): `#!/bin/sh
+case "$1" in
+  rev-parse) [ "$4" = 'base^{commit}' ] && printf 'hash\n';;
+  diff) [ "$*" = 'diff --name-only -z --no-renames hash HEAD --' ] || exit 2
+        printf '%s\0' "$CHANGED_PATH";;
+  *) exit 3;;
+esac
+`,
+		filepath.Join(root, ".bun-version"): "1.3.0\n",
+		filepath.Join(root, "bun"):          "",
+	}
+	for path, content := range files {
+		if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	models := append(catalog(), manifest.Model{
+		ID: "other-quint", Kind: "quint", Dir: "models/other",
+		Properties: []manifest.Property{{Name: "hold", Kind: "hold"}},
+	})
+	models[0].Inputs = []manifest.Input{{Family: "generated", Depth: "deep", Path: "shards/generated_{shard}.qnt", Generate: []string{"bun", "shard_{shard}.ts"}}}
+	models[2].Inputs = []manifest.Input{{Family: "generated", Depth: "deep", Path: "other-shards/generated_{shard}.qnt", Generate: []string{"./bun", "{shard}"}}}
+	options := Options{Depth: "ci", ChangedSince: new("base")}
+	for _, tc := range []struct {
+		path string
+		want []string
+	}{
+		{".github/actions/install-elan/action.yml", []string{"airlock"}},
+		{".github/actions/install-model-tools/install.sh", []string{"fixture", "other-quint"}},
+		{".bun-version", []string{"fixture"}},
+		{".github/actions/setup-bun/action.yml", []string{"fixture"}},
+		{manifest.ToolRows, []string{"fixture", "airlock", "other-quint"}},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			t.Setenv("CHANGED_PATH", tc.path)
+			legs, err := Matrix(t.Context(), root, models, options, &Packages{}, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, leg := range legs {
+				ids = append(ids, leg.ID)
+			}
+			if !slices.Equal(ids, tc.want) {
+				t.Fatalf("selected %v, want %v", ids, tc.want)
+			}
+			t.Logf("select --depth ci --changed-since base: %s selected %v", tc.path, ids)
+		})
+	}
+	t.Run("unpinned repository generator named bun", func(t *testing.T) {
+		if err := os.Remove(filepath.Join(root, ".bun-version")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CHANGED_PATH", ".github/actions/setup-bun/action.yml")
+		if legs, err := Matrix(t.Context(), root, models, options, &Packages{}, io.Discard); err != nil || len(legs) != 0 {
+			t.Fatalf("selected %v (%v), want no models", legs, err)
+		}
+	})
+}
+
+func TestRouterOnlyInputsDoNotSelectModelLegs(t *testing.T) {
+	models := []Model{{Model: catalog()[0]}, {Model: catalog()[1]}}
+	for _, path := range []string{".github/workflows/formal-models-deep.yaml", ".github/scripts/edited-migrations-base.sh", ".github/scripts/fetch-depth-if-shallow.sh"} {
+		if got := Changed(t.Context(), models, []string{path}, nil, io.Discard); len(got) != 0 {
+			t.Errorf("%s selected %v", path, got)
+		}
+	}
+}
+
+func TestPostgresSettingsSelectOnlyModelsNeedingPostgres(t *testing.T) {
+	models := []Model{{Model: catalog()[0]}, {Model: catalog()[1]}}
+	paths := []string{".github/scripts/postgres-service-settings.sh"}
+	if got := Changed(t.Context(), models, paths, nil, io.Discard); len(got) != 0 {
+		t.Fatal(got)
+	}
+	models[0].GoTests[0].Postgres = true
+	if got := Changed(t.Context(), models, paths, nil, io.Discard); !reflect.DeepEqual(got, models[:1]) {
+		t.Fatal(got)
+	}
+}
+
+func TestMatrixFlagsFollowSelectedFamiliesStagesAndProperties(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".bun-version"), []byte("1.3.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	models := catalog()
+	models[0].Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "violation", Kind: "violate"}}
+	models[0].Inputs = []manifest.Input{{Family: "approved", Depth: "deep", Generate: []string{"bun", "shard_{shard}.ts"}}}
+	models[1].Depths = map[string]manifest.Depth{"ci": {Fuzz: "10s"}, "deep": {Fuzz: "10s"}}
+	models[1].GoTests[0] = manifest.GoTest{Name: "compare", Fuzz: "FuzzCompare", Postgres: true}
+	models[1].Properties = append(models[1].Properties, manifest.Property{Name: "compare", GoTest: "compare"})
+	for _, row := range []struct {
+		o    Options
+		want []Leg
+	}{
+		{Options{Depth: "ci", Models: []string{"fixture"}}, []Leg{{ID: "fixture", Kind: "quint"}}},
+		{Options{Depth: "deep", Models: []string{"fixture"}}, []Leg{{ID: "fixture", Kind: "quint", Java: true, Bun: true}}},
+		{Options{Depth: "deep", Stages: []string{"simulate"}}, []Leg{{ID: "fixture", Kind: "quint"}}},
+		{Options{Depth: "deep", Properties: []string{"violation"}}, []Leg{{ID: "fixture", Kind: "quint"}}},
+		{Options{Depth: "deep", Stages: []string{"go-tests"}, Properties: []string{"compare"}}, []Leg{{ID: "airlock", Kind: "lean", Lean: true, Postgres: true}}},
+		{Options{Depth: "deep", Stages: []string{"fuzz"}, Properties: []string{"compare"}}, []Leg{{ID: "airlock", Kind: "lean", Lean: true, Fuzz: true, Postgres: true}}},
+		{Options{Depth: "deep", Properties: []string{"T1"}}, []Leg{{ID: "airlock", Kind: "lean", Lean: true}}},
+	} {
+		got, err := Matrix(t.Context(), root, models, row.o, nil, io.Discard)
+		if err != nil || !slices.Equal(got, row.want) {
+			t.Errorf("%+v: got %v (%v), want %v", row.o, got, err, row.want)
+		}
+	}
+	models[0].Inputs[0].Generate[0] = "go"
+	if got, err := Matrix(t.Context(), root, models[:1], Options{Depth: "deep"}, nil, io.Discard); err != nil || !slices.Equal(got, []Leg{{ID: "fixture", Kind: "quint", Java: true}}) {
+		t.Fatalf("non-Bun generator: %v (%v)", got, err)
+	}
+	models[0].Inputs[0].Generate[0] = "bun"
+	root = t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "bun"), nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Matrix(t.Context(), root, models[:1], Options{Depth: "deep"}, nil, io.Discard); err != nil || !slices.Equal(got, []Leg{{ID: "fixture", Kind: "quint", Java: true}}) {
+		t.Fatalf("repository file named bun: %v (%v)", got, err)
 	}
 }
 
