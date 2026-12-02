@@ -15,9 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// fixWorkers is the workers of an issue's open phase as workflow.OpenRolesOf names them for the
-// phases these tests use: the reviewer while the issue reviews, and the implementer beside it
-// where a fix runs.
+// fixWorkers is the workers of an issue's open phase for the phases these tests use: the reviewer
+// while the issue reviews, and the implementer beside it where a fix runs.
 func fixWorkers(p phase.Phase, fixRunning bool) []claim.Role {
 	var roles []claim.Role
 	if p == phase.Reviewing {
@@ -88,9 +87,11 @@ func TestAPauseBackstopArmsForTheFix(t *testing.T) {
 	}
 }
 
-// Until D1 ReleaseCancelPause keeps #6589's OpenPhaseRole and five-argument GetsBackstop shapes
-// beside OpenRoles and the six-argument shape so callers above S1 compile and arm backstops as
-// main does.
+// ReleaseCancelPause keeps the OpenPhaseRole rule and the five-argument GetsBackstop shape beside
+// OpenRoles and the six-argument shape for the callers that still set the older ones: they arm
+// backstops as main does. A nil function of either GetsBackstop shape, which an any holds as no nil
+// any, is no rule, as nil is: it answers no backstop, and a cancel with a backstop refuses it by
+// name as a missing rule, where it would be called.
 func TestCancelIssueReleaseWithOldPauseRules(t *testing.T) {
 	t.Parallel()
 	t.Run("old OpenPhaseRole and five-argument GetsBackstop arm backstop as main does", func(t *testing.T) {
@@ -144,6 +145,24 @@ func TestCancelIssueReleaseWithOldPauseRules(t *testing.T) {
 		p := ReleaseCancelPause{OpenPhaseRole: func(phase.Phase) claim.Role { return "" }}
 		if got := p.openRolesOf(phase.Accepting, false); len(got) != 0 {
 			t.Fatalf("openRolesOf with empty OpenPhaseRole = %q, want empty", got)
+		}
+	})
+
+	t.Run("a nil function of either GetsBackstop shape is no rule", func(t *testing.T) {
+		for _, rule := range []struct {
+			shape string
+			nil   any
+		}{
+			{"six arguments", (func(context.Context, pgx.Tx, phase.Phase, bool, uint64, supervise.Claim) (bool, error))(nil)},
+			{"five arguments", (func(context.Context, pgx.Tx, phase.Phase, uint64, supervise.Claim) (bool, error))(nil)},
+		} {
+			p := ReleaseCancelPause{At: pausedAt, Backstop: time.Hour, OpenRoles: fixWorkers, GetsBackstop: rule.nil}
+			if gets, err := p.getsBackstopOf(context.Background(), nil, phase.Reviewing, false, 1, supervise.Claim{}); gets || err != nil {
+				t.Errorf("getsBackstopOf with a nil function of %s = %t, %v; want no backstop", rule.shape, gets, err)
+			}
+			if err := p.checkBackstopRules(); err == nil || !strings.Contains(err.Error(), "ReleaseCancelPause.GetsBackstop") {
+				t.Errorf("checkBackstopRules with a nil function of %s = %v, want GetsBackstop named as missing", rule.shape, err)
+			}
 		}
 	})
 

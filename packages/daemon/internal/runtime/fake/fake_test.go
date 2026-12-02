@@ -106,8 +106,9 @@ func TestRuntimeRecordsEveryCallInOrderWithItsArguments(t *testing.T) {
 // and the fake records each member with the call. It answers as the shim of this release does,
 // echoing each commit it was asked: the fix's working copy (FixDir) for a fix's commit, which the
 // fix's own branch only rides with, so a branch alone is echoed nothing, and the commit it moved to
-// for a move. Told to answer as a shim built before those members, it answers ok with neither echo,
-// which is what the daemon reads as a pod its update round must replace.
+// for a move. The runtime, told to answer as a shim built before those members, answers ok with
+// neither echo, which is what the daemon reads as a pod its update round must replace; a
+// connection answers as the shim of this release alone.
 func TestAnAdoptionRecordsItsFixAndMoveAndEchoesThem(t *testing.T) {
 	ctx := context.Background()
 	identity := runtime.GitIdentity{Name: "Legion", Email: "legion@example.com"}
@@ -145,8 +146,10 @@ func TestAnAdoptionRecordsItsFixAndMoveAndEchoesThem(t *testing.T) {
 				t.Fatalf("AdoptWorkingCopy recorded %+v, want one call of %+v under %v at %+v", calls, tc.adoption, identity, locator)
 			}
 
+			if tc.older {
+				return
+			}
 			conn := NewConn()
-			conn.AnswerAdoptionsAsAnOlderShim(tc.older)
 			adopted, err = conn.AdoptWorkingCopy(ctx, identity, tc.adoption, time.Minute)
 			if err != nil || adopted != tc.want {
 				t.Fatalf("the connection's AdoptWorkingCopy = %+v, %v; want %+v", adopted, err, tc.want)

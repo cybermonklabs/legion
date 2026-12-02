@@ -244,8 +244,8 @@ func TestADeliveryWithNoFixAdoptsAsToday(t *testing.T) {
 // A shim of this release echoes the fix's working copy for the fix's commit alone, which the fix's
 // own branch only rides with (shim's runAdoption, fake.Echo), so an adoption that names the branch
 // and no commit is answered with no echo, and that answer is no older shim's: the task is sent at
-// once, charged nothing, and no WARN line is written. No start queues such a task today; the rule
-// reads the members the shim echoes, so a task naming one is never held for an echo no shim gives.
+// once, charged nothing, and no WARN line is written. The rule reads the members the shim
+// echoes, so a task naming one is never held for an echo no shim gives.
 // Its red is the echo asked for the branch too: the task is then held as for an older shim.
 func TestAFixBranchAloneAsksNoEchoOfTheFixsCopy(t *testing.T) {
 	h, _ := fixAdoptingHarness(t)
@@ -266,8 +266,74 @@ func TestAFixBranchAloneAsksNoEchoOfTheFixsCopy(t *testing.T) {
 	}
 }
 
-// Until D1 Deps.IssueInTurn keeps #6589's two-argument function shape beside the three-argument
-// shape so callers above X5 compile and report an issue's turn without working copies, as main does.
+// An adoption that names a fix's head alone rewrites only the fix's own working copy where the
+// pod's shim makes that copy, and the shared copy where the shim was built before the members and
+// ignores the head: only the pod's answer tells the two apart. So until the claim's pod has once
+// echoed the fix's copy, such a task waits for another claim's turn in the shared copy, as an
+// adoption of that copy does, and is published as touching both copies; it goes once that turn
+// ends. A shim of this release then echoes the fix's copy, and the task, sent, is published as
+// touching the fix's copy alone, so a turn in the shared copy holds no later adoption of it. An
+// older shim answers with its own frame, no echo: the task is not sent, and it still counts the
+// shared copy. Its red is the hold of copiesOf as it read the members alone: the adoption then goes
+// at once, under the other claim's turn in the copy an older shim rewrites.
+func TestAFixAdoptionWaitsForTheSharedCopyUntilThePodEchoesTheFixsCopy(t *testing.T) {
+	other := claim.Token("legion-legion-legion-208-tester")
+	for _, tc := range []struct {
+		name  string
+		older bool
+	}{
+		{name: "a shim that makes the fix's copy"},
+		{name: "a shim built before the members", older: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return adoptingBot, nil }
+			sharedTurn := true
+			h.deps.IssueInTurn = func(issue string, except claim.Token, copies WorkingCopies) (claim.Token, bool) {
+				if sharedTurn && copies&CopyIssue != 0 {
+					return other, true
+				}
+				return "", false
+			}
+			h.restart()
+			h.reach(StateReady)
+			h.rt.AnswerAdoptionsAsAnOlderShim(tc.older)
+			task := fixTask()
+			task.MoveTo = ""
+
+			h.must(task)
+
+			h.wantPrompts(0)
+			h.wantCalls("AdoptWorkingCopy", 0)
+			if copies := h.m.View().Copies; copies != CopyFix|CopyIssue {
+				t.Fatalf("the claim is published touching copies %b before its pod echoed, want both (%b)", copies, CopyFix|CopyIssue)
+			}
+
+			sharedTurn = false
+			h.must(IssueTurnEnded{Claim: testToken})
+
+			h.wantCalls("AdoptWorkingCopy", 1)
+			if tc.older {
+				h.wantPrompts(0)
+				if copies := h.m.View().Copies; copies != CopyFix|CopyIssue {
+					t.Fatalf("the claim is published touching copies %b after an older shim's answer, want both (%b)", copies, CopyFix|CopyIssue)
+				}
+				return
+			}
+			if prompts := h.wantPrompts(1); prompts[0].DeliveryID != h.pending().ID {
+				t.Fatalf("the prompt carries delivery %s, want the fix's task %s", prompts[0].DeliveryID, h.pending().ID)
+			}
+			if copies := h.m.View().Copies; copies != CopyFix {
+				t.Fatalf("the claim is published touching copies %b after its pod echoed the fix's copy, want the fix's alone (%b)", copies, CopyFix)
+			}
+		})
+	}
+}
+
+// Deps.IssueInTurn keeps the two-argument shape beside the three-argument one for the callers that
+// still pass two arguments: they report an issue's turn in any of its working copies, as main does.
+// A nil function of either shape, which an any holds as no nil any, names no claim in a turn, as
+// nil does. Any other value panics naming both shapes.
 func TestIssueInTurnOldShape(t *testing.T) {
 	t.Run("old two-argument shape answers as main does", func(t *testing.T) {
 		var gotIssue string
@@ -287,6 +353,21 @@ func TestIssueInTurnOldShape(t *testing.T) {
 		if gotIssue != wantIssue || gotExcept != testToken || tok != other || !busy {
 			t.Fatalf("issueInTurn = (%q, %t) with args (%q, %q), want (%q, true) with (%q, %q)",
 				tok, busy, gotIssue, gotExcept, other, wantIssue, testToken)
+		}
+	})
+
+	t.Run("a nil function of either shape names no claim in a turn", func(t *testing.T) {
+		for _, answer := range []struct {
+			shape string
+			nil   any
+		}{
+			{"three arguments", (func(string, claim.Token, WorkingCopies) (claim.Token, bool))(nil)},
+			{"two arguments", (func(string, claim.Token) (claim.Token, bool))(nil)},
+		} {
+			m := &Machine{claim: Claim{Issue: queuedClaim().Issue, Token: testToken}, deps: Deps{IssueInTurn: answer.nil}}
+			if tok, busy := m.issueInTurn(CopyIssue); tok != "" || busy {
+				t.Errorf("issueInTurn with a nil function of %s = (%q, %t), want no claim", answer.shape, tok, busy)
+			}
 		}
 	})
 
