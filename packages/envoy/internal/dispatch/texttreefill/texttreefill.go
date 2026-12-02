@@ -13,6 +13,7 @@ package texttreefill
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime"
@@ -20,7 +21,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -199,7 +199,7 @@ func RunOnce(ctx context.Context, pool *store.Pool) {
 		}
 		return
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && done.texts == 0 {
 		return
 	}
 	slog.Info("dispatch: display tree fill", "version", version, "texts", done.texts,
@@ -535,12 +535,11 @@ func storeTexts(ctx context.Context, table texttrees.Table, texts []string) erro
 // means the previous release finished it. Keep the newest cursor below the bound so a
 // rollback parses misses on demand instead of restarting its fill.
 func retainVersions(ctx context.Context, fill *store.Pool, version int) (trees, cursors int64, err error) {
-	grace := pgtype.Interval{Microseconds: retainAfterFill.Microseconds(), Valid: true}
 	var bound *int
 	if err := fill.QueryRow(ctx, `
 		select max(version) from text_tree_rebuild
 		where done and version <= $1 and (done_at is null or done_at <= now() - $2::interval)
-	`, version, grace).Scan(&bound); err != nil {
+	`, version, retainAfterFill).Scan(&bound); err != nil {
 		return 0, 0, fmt.Errorf("read the display tree version bound: %w", err)
 	}
 	if bound == nil {
@@ -560,47 +559,98 @@ func retainVersions(ctx context.Context, fill *store.Pool, version int) (trees, 
 	return trees, tag.RowsAffected(), nil
 }
 
-// The primary key and the created_at index supply the respective batch orders. The
-// window sums only the first $2 candidates, using the stored size without fetching
-// the tree from TOAST. Always take the first row even if it alone exceeds $3. The
-// TIDs from this statement's snapshot let the delete visit only the selected rows.
-const deleteOlderVersions = `
+// A retention step uses its index first without a cursor, then seeks from the last
+// deleted key. The final unbounded search catches eligible inserts behind the cursor.
+type treeDeleteQuery struct {
+	first, next string
+	byAge       bool
+}
+
+var deleteOlderVersions = treeDeleteQuery{
+	first: pickVersions + deleteVersionBatch,
+	next:  pickVersions + ` and (version, mode, sum) > ($4, $5, $6)` + deleteVersionBatch,
+}
+
+var deleteOldTrees = treeDeleteQuery{
+	first: pickAges + deleteAgeBatch,
+	next: pickAges + `
+		and created_at >= $4 and (created_at, version, mode, sum) > ($4, $5, $6, $7)` + deleteAgeBatch,
+	byAge: true,
+}
+
+// The windows sum only the first $2 candidates, using the stored size without fetching
+// the tree from TOAST. Always take the first row even if it alone exceeds $3. The TIDs
+// from this statement's snapshot let the delete visit only the selected rows.
+const pickVersions = `
 	with picked as (
 		select ctid, version, mode, sum, pg_column_size(tree) as bytes
-		from text_trees where version < $1
+		from text_trees where version < $1`
+
+const deleteVersionBatch = `
 		order by version, mode, sum limit $2
 	), sized as (
 		select ctid, row_number() over batch as position, sum(bytes) over batch as total
 		from picked window batch as (order by version, mode, sum rows unbounded preceding)
-	)` + deleteSizedTrees
+	), deleted as (` + deleteSizedTrees + ` returning version, mode, sum)
+	select count(*) over (), version, mode, sum from deleted
+	order by version desc, mode desc, sum desc limit 1`
 
-const deleteOldTrees = `
+const pickAges = `
 	with picked as (
-		select ctid, created_at, pg_column_size(tree) as bytes
-		from text_trees where created_at < $1
-		order by created_at limit $2
+		select ctid, created_at, version, mode, sum, pg_column_size(tree) as bytes
+		from text_trees where created_at < $1`
+
+const deleteAgeBatch = `
+		order by created_at, version, mode, sum limit $2
 	), sized as (
 		select ctid, row_number() over batch as position, sum(bytes) over batch as total
-		from picked window batch as (order by created_at rows unbounded preceding)
-	)` + deleteSizedTrees
+		from picked window batch as (order by created_at, version, mode, sum rows unbounded preceding)
+	), deleted as (` + deleteSizedTrees + ` returning created_at, version, mode, sum)
+	select count(*) over (), created_at, version, mode, sum from deleted
+	order by created_at desc, version desc, mode desc, sum desc limit 1`
 
 const deleteSizedTrees = `
 	delete from text_trees
-	where ctid = any(array(select ctid from sized where position = 1 or total <= $3))
-`
+	where ctid = any(array(select ctid from sized where position = 1 or total <= $3))`
 
-// deleteTreeBatches runs one deletion per transaction; any conflicting insert can
-// proceed after its batch commits without waiting for the rest of the pass.
-func deleteTreeBatches(ctx context.Context, fill *store.Pool, query string, bound any) (trees int64, err error) {
+// deleteTreeBatches commits each deletion separately, then seeks from its last key
+// instead of walking the dead index entries from earlier batches.
+func deleteTreeBatches(ctx context.Context, fill *store.Pool, query treeDeleteQuery, bound any) (trees int64, err error) {
+	args := [7]any{bound, retainBatch, int64(retainBatchBytes)}
+	n := 3
 	for {
-		tag, err := fill.Exec(ctx, query, bound, retainBatch, int64(retainBatchBytes))
+		sql := query.first
+		if n > 3 {
+			sql = query.next
+		}
+		var deleted int64
+		var created time.Time
+		var version int32
+		var mode int16
+		var sum []byte
+		row := fill.QueryRow(ctx, sql, args[:n]...)
+		if query.byAge {
+			err = row.Scan(&deleted, &created, &version, &mode, &sum)
+		} else {
+			err = row.Scan(&deleted, &version, &mode, &sum)
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			if n == 3 {
+				return trees, nil
+			}
+			n = 3
+			continue
+		}
 		if err != nil {
 			return trees, fmt.Errorf("delete a batch of display trees: %w", err)
 		}
-		deleted := tag.RowsAffected()
-		if deleted == 0 {
-			return trees, nil
-		}
 		trees += deleted
+		offset := 3
+		if query.byAge {
+			args[offset] = created
+			offset++
+		}
+		args[offset], args[offset+1], args[offset+2] = version, mode, sum
+		n = offset + 3
 	}
 }

@@ -62,8 +62,8 @@ func (f ruleFixture) recentTexts() (count int) {
 }
 
 // seedRuleFixture makes one two-thousandth of the production corpus in the previous
-// release's schema, including the two parser versions its fill and writes would leave.
-func seedRuleFixture(t *testing.T, ctx context.Context, version int) ruleFixture {
+// release's schema. Include cached trees at both versions only when a test reads them.
+func seedRuleFixture(t *testing.T, ctx context.Context, version int, withCachedTrees bool) ruleFixture {
 	t.Helper()
 	database := openBeforeRule(t)
 	mustExec(t, database, `alter table text_trees set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`)
@@ -139,9 +139,11 @@ func seedRuleFixture(t *testing.T, ctx context.Context, version int) ruleFixture
 			question, option[0], option[1], option[2], option[3], answer, at)
 	}
 	versions := []int32{int32(version - 1), int32(version)}
-	seedFixtureTrees(t, ctx, database, versions, pmdoc.DisplayLatest, f.documents)
-	seedFixtureTrees(t, ctx, database, versions, pmdoc.DisplayLatest, f.other)
-	seedFixtureTrees(t, ctx, database, versions, pmdoc.DisplayVersion, f.pastReads)
+	if withCachedTrees {
+		seedFixtureTrees(t, ctx, database, versions, pmdoc.DisplayLatest, f.documents)
+		seedFixtureTrees(t, ctx, database, versions, pmdoc.DisplayLatest, f.other)
+		seedFixtureTrees(t, ctx, database, versions, pmdoc.DisplayVersion, f.pastReads)
+	}
 	mustExec(t, database, `insert into text_tree_rebuild (version, through, done)
 		select version, now(), true from unnest($1::int[]) version`, versions)
 	return f
@@ -216,7 +218,7 @@ func measureRuleSize(t *testing.T, ctx context.Context, database *store.Store, p
 func TestTheRuleBoundsTheTablePerItem(t *testing.T) {
 	ctx := testwait.Context(t)
 	version := pmdoc.DisplayTreeVersionNow()
-	f := seedRuleFixture(t, ctx, version)
+	f := seedRuleFixture(t, ctx, version, true)
 	measureRuleSize(t, ctx, f.database, "before")
 	off := os.Getenv("TEXT_TREES_RULE_OFF") == "1"
 	if off {
@@ -282,14 +284,16 @@ func runPreviousRule(t *testing.T, ctx context.Context, f *ruleFixture, version 
 		t.Fatal(err)
 	}
 	mustExec(t, f.database, previousOpenCursor, version)
-	versions := []int32{int32(version)}
-	seedFixtureTrees(t, ctx, f.database, versions, pmdoc.DisplayLatest, f.documents)
-	seedFixtureTrees(t, ctx, f.database, versions, pmdoc.DisplayLatest, f.other)
+	// The fixture already holds the output of the previous release's fill in
+	// latest mode. Reuse those bytes in their original insertion order.
+	mustExec(t, f.database, `insert into text_trees (sum, mode, version, tree, created_at)
+		select sum, mode, $1::integer, tree, created_at from text_trees
+		where version = $1 - 1 and mode = $2 order by ctid on conflict do nothing`, version, pmdoc.DisplayLatest)
 	mustExec(t, f.database, previousFinishCursor, version)
 	extra := fixtureText{markdownOfSize(rand.New(rand.NewPCG(7335, 2)), 149_000), time.Now()}
 	mustExec(t, f.database, `insert into artifact_versions (artifact_id, number, markdown, created_at)
 		select id, $2, $1, $3 from artifacts where slug = 'doc-0'`, extra.body, fixtureVersions+1, extra.created)
-	seedFixtureTrees(t, ctx, f.database, versions, pmdoc.DisplayLatest, []fixtureText{extra})
+	seedFixtureTrees(t, ctx, f.database, []int32{int32(version)}, pmdoc.DisplayLatest, []fixtureText{extra})
 	f.heads[0] = extra
 }
 
@@ -415,7 +419,7 @@ func pgErrorCode(err error, code string) bool {
 func TestANewParserVersionsFillPeaksAtTheStatedBound(t *testing.T) {
 	ctx := testwait.Context(t)
 	version := pmdoc.DisplayTreeVersionNow()
-	f := seedRuleFixture(t, ctx, version-1)
+	f := seedRuleFixture(t, ctx, version-1, false)
 	if err := f.database.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +484,7 @@ func TestTheBatchedDeletesStopNoReadOrInsertForASecond(t *testing.T) {
 	vacuumCtx := testwait.Context(t)
 	defer cancel()
 	version := pmdoc.DisplayTreeVersionNow()
-	f := seedRuleFixture(t, ctx, version)
+	f := seedRuleFixture(t, ctx, version, false)
 	database := f.database
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatal(err)

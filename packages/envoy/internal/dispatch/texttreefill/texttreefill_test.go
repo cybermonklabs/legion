@@ -119,6 +119,8 @@ const (
 	componentProse    = "The **front door** terminates TLS and routes by host."
 )
 
+const artifactID = "11111111-1111-4111-8111-111111111111"
+
 // seedOneOfEveryKind writes the texts the fill reads, without storing trees. A different
 // project gives a second set of independent rows and distinct texts.
 func seedOneOfEveryKind(t *testing.T, database *store.Store, project string) []string {
@@ -127,10 +129,9 @@ func seedOneOfEveryKind(t *testing.T, database *store.Store, project string) []s
 		commentBody, messageBody, broadcastBody, askQuestion, askOptionLabel, askOptionDetail,
 		askAnswerText, withdrawnQuestion, resolutionReason, reviewReason, resultObserved, componentProse,
 	}
-	const artifactID = "11111111-1111-4111-8111-111111111111"
-	const missingArtifact = "22222222-2222-4222-8222-222222222222"
+	const otherProjectArtifact = "22222222-2222-4222-8222-222222222222"
 	if project != "TEST" {
-		replacements := []string{"TEST", project, artifactID, missingArtifact}
+		replacements := []string{"TEST", project, artifactID, otherProjectArtifact}
 		for i, text := range texts {
 			texts[i] = project + ": " + text
 			replacements = append(replacements, text, texts[i])
@@ -143,7 +144,6 @@ func seedOneOfEveryKind(t *testing.T, database *store.Store, project string) []s
 
 func seedStoredKinds(t *testing.T, database *store.Store, texts []string, rewrite func(string) string) []string {
 	t.Helper()
-	const artifactID = "11111111-1111-4111-8111-111111111111"
 	const author = `'{"kind":"user","id":"alice"}'`
 	statements := []string{
 		`insert into projects (key, name, default_assignee) values ('TEST', 'Test', 'alice')`,
@@ -471,9 +471,22 @@ func TestTheAgeBoundDeletesTheTreesStoredBeforeTheHorizonInBatches(t *testing.T)
 	watchTreeDeletes(t, database)
 	mustExec(t, database, `
 		insert into text_trees (sum, mode, version, tree, created_at)
-		select int4send(-i), 0, $1, case when i = 1 then decode(repeat('ab', 1500), 'hex') else '\x00' end,
-			now() - interval '32 days' + make_interval(secs => i)
+		select int4send(100+i), 0, $1, case when i = 1 then decode(repeat('ab', 1500), 'hex') else '\x00' end,
+			now() - interval '32 days'
 		from generate_series(1, 20) i`, version)
+	// After the first batch, insert a row behind its cursor that shares the
+	// other rows' timestamp. The age step must finish the tie, then find this row.
+	seed(t, database, `
+		create function insert_tree_behind_cursor() returns trigger language plpgsql as $$
+		begin
+			insert into text_trees (sum, mode, version, tree, created_at)
+			select int4send(100), mode, version, '\x00', created_at
+			from deleted where sum = int4send(101);
+			return null;
+		end;
+		$$;
+		create trigger insert_tree_behind_cursor after delete on text_trees
+		referencing old table as deleted for each statement execute function insert_tree_behind_cursor()`)
 	RunOnce(testwait.Context(t), database.Pool)
 	requireVersions(t, database, map[int]int{version: 1})
 	batches := treeDeletes(t, database)
@@ -481,8 +494,8 @@ func TestTheAgeBoundDeletesTheTreesStoredBeforeTheHorizonInBatches(t *testing.T)
 	for _, batch := range batches {
 		counts = append(counts, batch.rows)
 	}
-	if !slices.Equal(counts, []int{1, 7, 7, 5}) || batches[0].bytes <= int64(retainBatchBytes) {
-		t.Fatalf("age deletion statements = %+v, want the oversized row alone, then 7, 7 and 5 rows", batches)
+	if !slices.Equal(counts, []int{1, 7, 7, 5, 1}) || batches[0].bytes <= int64(retainBatchBytes) {
+		t.Fatalf("age deletion statements = %+v, want the oversized row alone, then 7, 7, 5 and the one behind the cursor", batches)
 	}
 }
 
