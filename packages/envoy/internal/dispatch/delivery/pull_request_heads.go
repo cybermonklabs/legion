@@ -273,12 +273,6 @@ func markHeadNotStored(err error) error {
 // (ReadThroughCommitPulls). Both statements are `on conflict … do update`, so a write made
 // again writes the same pair and costs nothing.
 //
-// A write with nothing to pair and no event to append — an open pull request an incomplete read
-// wrote, a merge whose base branch or merge commit nobody read — runs its one statement on the
-// pool as it always did. A transaction around a single statement buys nothing and costs a round
-// trip at each end, and every caller of this function makes far more writes of that shape than
-// of the other.
-//
 // broker is what the attribution's own events are appended through, and it may be nil: a nil
 // broker writes the row and appends nothing, so a caller that holds none hands over nothing
 // else. The two writers that hold one hand it over — the `pull_request` envelope the intake's
@@ -291,6 +285,10 @@ func markHeadNotStored(err error) error {
 // the two are compared after it. An incomplete write cannot move an attribution, a write the
 // event-time guard refused changed no row, and a write that stores the issue the row already
 // held moved nothing — none of the three appends anything.
+//
+// An applied upsert batches the event appends with the unpark of the owed link read. An issue
+// PATCH locks its owner before writing that same owed row, so the head write takes any owner
+// locks before sending the batch.
 //
 // An event or a results read-through also supplies the attribution inputs it read. After taking
 // the row lock, the write checks those inputs against Dispatch again, with no GitHub call. A
@@ -348,14 +346,9 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		return err
 	}
 	var moved []model.Event
-	if records && applied && !sameText(left, head.IssueKey) {
-		if moved, err = appendAttributionChange(ctx, tx, broker, head, left); err != nil {
-			return fmt.Errorf("%w: %w", ErrHeadNotStored, err)
-		}
-	}
-	// Like an issue PATCH, take any owner locks before writing the owed row.
 	if applied {
-		if _, err := tx.Exec(ctx, unparkLinkedRead, head.Repo, head.Number); err != nil {
+		recordMove := records && !sameText(left, head.IssueKey)
+		if moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
 			return markHeadNotStored(err)
 		}
 	}
@@ -422,47 +415,50 @@ type IssuePullRequestAttributionEventPayload struct {
 	Source string  `json:"source"`
 }
 
-// appendAttributionChange appends the move's event on each issue it concerns, in tx, and answers
-// the appended events for the caller to publish once tx commits.
+// writeHeadAttributionAndLinkRead batches the move's event appends, if any, before the unpark.
+// It returns the stored events for publication after commit.
 //
-// Both owners are locked in one call before the first append rather than each Append taking its
-// own as it reaches it: a transaction that appends for two owners must take them in one order or
-// two such transactions moving a pull request in opposite directions would each hold the lock
-// the other waits for (events.Broker.LockOwners, which sorts them by lock key).
+// LockOwners sorts the owner locks in a separate call before the batch so that opposite moves
+// take the locks in the same order. This also matches an issue PATCH's owner-before-owed-row
+// lock order.
 //
-// Neither issue can be missing by the time this runs: pull_request_heads.issue_key references
-// issues on delete set null, so the row's own lock, taken by headIssueBefore before the write,
-// holds off the update that a delete of the issue it left would make, and the write's own
-// foreign-key check refuses the row outright where the issue it reaches has gone.
-func appendAttributionChange(
-	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string,
+// The head row lock blocks a delete of the old issue from nulling the attribution. The upsert's
+// foreign key check rejects an attribution to a missing destination issue.
+func writeHeadAttributionAndLinkRead(
+	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove bool,
 ) ([]model.Event, error) {
-	payload := IssuePullRequestAttributionEventPayload{
-		Repo: head.Repo, Number: head.Number, URL: head.URL,
-		From: left, To: head.IssueKey, Source: head.AttributionSource,
-	}
-	var moved []model.Event
-	for _, issue := range []*string{left, head.IssueKey} {
-		if issue == nil {
-			continue
+	var changes []model.Event
+	if recordMove {
+		changes = make([]model.Event, 0, 2)
+		payload := IssuePullRequestAttributionEventPayload{
+			Repo: head.Repo, Number: head.Number, URL: head.URL,
+			From: left, To: head.IssueKey, Source: head.AttributionSource,
 		}
-		key := *issue
-		moved = append(moved, model.Event{
-			IssueKey: &key, Type: AttributionEventType, Actor: AttributionEventActor, Payload: payload,
-		})
-	}
-	if err := broker.LockOwners(ctx, tx, moved...); err != nil {
-		return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
-	}
-	appended := make([]model.Event, 0, len(moved))
-	for _, event := range moved {
-		written, err := broker.Append(ctx, tx, event)
-		if err != nil {
+		for _, issue := range []*string{left, head.IssueKey} {
+			if issue != nil {
+				changes = append(changes, model.Event{
+					IssueKey: issue, Type: AttributionEventType, Actor: AttributionEventActor, Payload: payload,
+				})
+			}
+		}
+		if err := broker.LockOwners(ctx, tx, changes...); err != nil {
 			return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
 		}
-		appended = append(appended, written)
 	}
-	return appended, nil
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		for i, event := range changes {
+			if err := broker.QueueAppend(batch, event, func(written model.Event) {
+				changes[i] = written
+			}); err != nil {
+				return fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
+			}
+		}
+		batch.Queue("unpark the linked read", unparkLinkedRead, head.Repo, head.Number)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return changes, nil
 }
 
 // headIssueBefore is the issue the stored row credits the pull request to, read for no key

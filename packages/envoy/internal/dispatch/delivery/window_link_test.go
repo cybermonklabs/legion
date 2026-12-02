@@ -445,9 +445,8 @@ func TestALinkThatOvertakesTheWindowsReadIsReadAgain(t *testing.T) {
 	}
 }
 
-// pauseAfterQuery is a pgx tracer (storetest.Traced) that holds the first statement whose text is
-// sql once it has answered, until release closes: what the caller read stands as of a moment the
-// test can then move past.
+// pauseAfterQuery pauses after the first matching SQL statement answers, whether it was sent
+// alone or in a batch. Closing release lets the caller continue.
 type pauseAfterQuery struct {
 	sql     string
 	once    sync.Once
@@ -468,6 +467,22 @@ func (p *pauseAfterQuery) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.
 	if ctx.Value(pauseAfterQueryKey{}) == nil {
 		return
 	}
+	p.pause()
+}
+
+func (p *pauseAfterQuery) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (p *pauseAfterQuery) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if data.SQL == p.sql {
+		p.pause()
+	}
+}
+
+func (p *pauseAfterQuery) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (p *pauseAfterQuery) pause() {
 	p.once.Do(func() {
 		close(p.paused)
 		<-p.release
