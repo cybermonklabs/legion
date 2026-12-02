@@ -3392,18 +3392,7 @@ describe("a label older than its entry", () => {
       services,
       "ENVOY_URL=http://127.0.0.1:1\nENVOY_NATS_URL=nats://127.0.0.1:2\nENVOY_TOKEN_FILE=/rig/envoy-token\n"
     );
-    writeFileSync(
-      path.join(R, "world-request.json"),
-      JSON.stringify({
-        project: WORLD_PROJECT.key,
-        repository: "example/csv-importer",
-        defaultBranch: "main",
-        issues: [{ key: worldIssueKey(4), tree: worldIssueKey(4) }],
-        subject: worldIssueKey(4),
-        role: "architect",
-      })
-    );
-    writeFileSync(path.join(R, "world-answer.json"), JSON.stringify({ starts: [], notices: [] }));
+    ownerWorld(R);
     const result = bash(
       [
         defs(

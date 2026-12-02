@@ -14,6 +14,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { z } from "zod";
 
 const nonEmpty = z.string().min(1);
@@ -476,7 +477,7 @@ export const OwnerWalkFixture = z.strictObject({
   scenario: z.literal("owner-walk"),
   kind: z.enum(OWNER_WALK_KINDS),
   // A saved fixture keeps the project key it ran under, even after a rename.
-  project: z.string().regex(/^[A-Z][A-Z0-9]*$/),
+  project: z.string().regex(PROJECT_KEY_PATTERN),
   owner: issueKey,
   planned: issueKey,
   issues: z
