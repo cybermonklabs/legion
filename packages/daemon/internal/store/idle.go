@@ -126,6 +126,7 @@ var retroHoldsPod = `(exists (select 1 from run_retros rr where rr.opened_at is 
 type IdleReleaseRow struct {
 	Kind     string
 	Payload  []byte
+	Origin   string
 	Boundary bool
 }
 
@@ -498,8 +499,8 @@ func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row 
 		return 0, fmt.Errorf("queue the %s row of %s for project %s: %w", row.Kind, issue, project, claim.ErrKeyOfAnotherProject)
 	}
 	var id int64
-	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
-		values ($1, $2, $3, 0, now(), '', '') returning id`, row.Kind, issue, string(row.Payload)).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, origin, attempts, next_at, last_error, lease_token)
+		values ($1, $2, $3, $4, 0, now(), '', '') returning id`, row.Kind, issue, string(row.Payload), row.Origin).Scan(&id); err != nil {
 		return 0, fmt.Errorf("queue the %s row of %s: %w", row.Kind, issue, err)
 	}
 	return id, nil

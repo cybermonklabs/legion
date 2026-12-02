@@ -179,7 +179,7 @@ func (e *Engine) oweCutoverMerger(ctx context.Context, tx pgx.Tx, owner suspende
 	if err != nil {
 		return err
 	}
-	if _, err := e.startSuspendedOwner(ctx, tx, owner, row); err != nil {
+	if _, err := e.startPhaseOwner(ctx, tx, owner, row, supervise.OriginPhaseStart); err != nil {
 		return err
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: cutoverMergerTold}); err != nil {

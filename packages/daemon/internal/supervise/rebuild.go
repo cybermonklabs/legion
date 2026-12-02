@@ -310,6 +310,19 @@ func (m *Machine) giveBackHeld() {
 // relaunch it; the launch's first step is its own claim write (writeTry), so a store that refuses
 // every write starts no process.
 func (m *Machine) rebuild(ctx context.Context, row Claim) {
+	// A failed take already answered the worker an error, so it will not ask again at this
+	// revision. Keep that refusal only if the row still owes the same task at that revision.
+	failed := m.rewrite
+	old, current, seen := m.claim.Pending, row.Pending, m.claim.TaskSeenRevision
+	keepFailedTake := failed.cause == TaskValueTakeFailed && old != nil && current != nil &&
+		current.Number != 0 && current.Number == failed.number && old.Number == current.Number &&
+		old.ID == current.ID && !old.taken() && !current.taken() &&
+		row.Generation == m.claim.Generation && row.Session == m.claim.Session &&
+		m.claim.TaskTakeState == TakeRefused && seen != (TaskRevision{}) && m.claim.sawLatestWrite() &&
+		row.TaskWrittenRevision == seen && (row.TaskSeenRevision == (TaskRevision{}) || !row.TaskSeenRevision.after(seen))
+	if keepFailedTake {
+		row.recordTake(RequestTake{Revision: seen}, TakeRefused)
+	}
 	process, enrollment := m.claim.Locator, m.claim.Enrollment
 	m.keepRowsProcess(row)
 	if enrollment != nil && (row.Enrollment == nil || *row.Enrollment != *enrollment) {
@@ -319,6 +332,9 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
 	m.build(row)
+	if keepFailedTake {
+		m.rewrite = failed
+	}
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {
 		m.previous = process
 		if err := m.stopPrevious(ctx); err != nil {

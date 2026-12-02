@@ -85,6 +85,16 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, _ intake.DaemonBooted) (
 		if err != nil {
 			return intake.Result{}, err
 		}
+		if !OwedEntry(owner.run, owner.root, row.Entry) && finishedInItsSession(*held) {
+			if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: owner.role,
+				Generation: issue.Generation, Phase: issue.Phase, RuleResume: true}); err != nil {
+				return intake.Result{}, err
+			}
+			e.logOnCommit(ctx, "workflow: the boot resumes a suspended claim that finished its last task in this session with no task; its own reminder wakes it",
+				"issue", issue.Key, "role", owner.role, "phase", issue.Phase, "suspendedBy", held.SuspendedBy,
+				"task", held.TaskFinished, "session", held.Session)
+			continue
+		}
 		behind, err := e.startSuspendedOwner(ctx, tx, owner, row)
 		if err != nil {
 			return intake.Result{}, err
@@ -235,15 +245,20 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 // fact of the issue, and the work each sends is work the record already owes the role, so neither
 // marks a movement of the issue. sendOwedEntry sets the mark itself on the start it writes, and
 // the resume task's start sets it here.
-func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspendedOwner, row record.PhaseRow) (behind bool, err error) {
+func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspendedOwner, row record.PhaseRow) (bool, error) {
+	return e.startPhaseOwner(ctx, tx, owner, row, supervise.OriginResume)
+}
+
+// startPhaseOwner uses the caller's origin for a level claim; a claim behind is sent a phase start.
+func (e *Engine) startPhaseOwner(ctx context.Context, tx pgx.Tx, owner suspendedOwner, row record.PhaseRow, levelOrigin string) (behind bool, err error) {
 	if OwedEntry(owner.run, owner.root, row.Entry) {
-		return true, e.sendOwedEntry(ctx, tx, owner.issue, owner.role, row, startMarks{ruleResume: true})
+		return true, e.sendOwedEntry(ctx, tx, owner.issue, owner.role, row, supervise.OriginPhaseStart, startMarks{ruleResume: true})
 	}
 	resume, err := e.ResumeTask(ctx, tx, owner.issue)
 	if err != nil {
 		return false, err
 	}
-	return false, e.started(ctx, tx, owner.issue, owner.role, resume, 0, startMarks{resumeTask: true, ruleResume: true, reasserts: true})
+	return false, e.started(ctx, tx, owner.issue, owner.role, resume, levelOrigin, 0, startMarks{resumeTask: true, ruleResume: true, reasserts: true})
 }
 
 // sweepMerged closes every issue of the project that awaits a merge GitHub already reported

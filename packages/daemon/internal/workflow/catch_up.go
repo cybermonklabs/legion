@@ -345,11 +345,17 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	if OwedEntry(run, *root, row.Entry) {
-		if err := e.sendOwedEntry(ctx, tx, issue, role, row, startMarks{}); err != nil {
+		if err := e.sendOwedEntry(ctx, tx, issue, role, row, supervise.OriginPhaseStart, startMarks{}); err != nil {
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: a ready worker behind the entry its phases row names is sent that entry's work",
 			"issue", issue.Key, "role", role, "phase", issue.Phase, "entry", row.Entry, "launch", fact.Launch)
+		return nil
+	}
+	if finishedInItsSession(*held) {
+		e.logOnCommit(ctx, "workflow: a ready worker that finished its last task in this session is given nothing; its own reminder wakes it",
+			"claim", token, "issue", issue.Key, "role", role, "phase", issue.Phase, "launch", fact.Launch,
+			"task", held.TaskFinished, "session", held.Session)
 		return nil
 	}
 	resume, err := e.ResumeTask(ctx, tx, issue)
@@ -357,12 +363,18 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role,
-		Generation: issue.Generation, Phase: issue.Phase, Task: resume, ResumeTask: true}); err != nil {
+		Generation: issue.Generation, Phase: issue.Phase, Task: resume, ResumeTask: true, Origin: supervise.OriginResume}); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",
 		"issue", issue.Key, "role", role, "phase", issue.Phase, "launch", fact.Launch)
 	return nil
+}
+
+// A claim that already finished work in the session it resumes needs no resume task.
+// A later task dropped unfinished does not erase the work that session already did.
+func finishedInItsSession(held record.RoleClaim) bool {
+	return held.TaskWritten != 0 && held.Session == held.TaskFinishedSession
 }
 
 // heldLookEnded says whether pending, the task a phase worker's claim holds, is the task of a

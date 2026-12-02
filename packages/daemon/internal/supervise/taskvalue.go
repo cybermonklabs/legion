@@ -166,10 +166,17 @@ func (m *Machine) offer(ctx context.Context, owed bool) error {
 	if r := m.rewrite; r.number == p.Number && r.cause != "" {
 		cause = r.cause
 	}
-	if cause == TaskValueTakeFailed && m.owedWrite != nil {
-		m.log.Debug("supervise: the value of a take that failed on the store waits for the store's owed write to land",
-			"task", p.Number)
-		return nil
+	if cause == TaskValueTakeFailed {
+		// The failed-take mark can survive a reread. Wait out its write pause before publishing
+		// a revision that must also be recorded on the claim.
+		if _, waiting := m.writesWait(); waiting {
+			return nil
+		}
+		if m.owedWrite != nil {
+			m.log.Debug("supervise: the value of a take that failed on the store waits for the store's owed write to land",
+				"task", p.Number)
+			return nil
+		}
 	}
 	hold, dropped, err := m.takeable(ctx, owed)
 	if err != nil || dropped || hold != "" {

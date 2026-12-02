@@ -3656,7 +3656,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				Entry: payload.Entry, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}, LookID: payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun),
-				ID:       id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News}
+				ID:       id, Row: row.ID, Kept: kept, Resume: resume, Origin: row.Origin, News: news.news, NewsOnly: payload.News}
 		}
 		// The claim remembers the newest start run against it, so a stop written before this one
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim
@@ -4912,6 +4912,9 @@ func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 		}
 		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Generation: generation, Task: task,
 			RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun}
+		if task != "" {
+			start.Origin = supervise.OriginWake
+		}
 		if wake.RetroWake {
 			start.RetroWake, start.WakeKind, start.WakeDetail = true, wake.Kind, wake.Detail
 		}
@@ -4919,7 +4922,7 @@ func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 		if err != nil {
 			return store.IdleReleaseRow{}, fmt.Errorf("encode the resume of %s's %s: %w", issue, role, err)
 		}
-		return store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}, nil
+		return store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload, Origin: row.Origin}, nil
 	}
 }
 

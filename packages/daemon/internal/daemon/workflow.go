@@ -886,6 +886,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.ReadMergeState, engineCfg.HearRepository = w.queueMergeState, w.hearRecorded
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.ReadBaseMergeStates = w.queueBaseMergeStates
+	engineCfg.MergeForwardEnded = w.mergeForwardEnded
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
 	// The one wake the engine causes is the catch-up a start writes in place of a launch
@@ -1459,6 +1460,26 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
 		WorkspaceDir: engineWorkspaceDir(cfg),
+	}
+}
+
+func (w *workflowRuntime) mergeForwardOwed(ctx context.Context, issue string) (claim.Role, bool, error) {
+	var role claim.Role
+	var owed bool
+	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		role, owed, err = workflow.MergeForwardOwed(ctx, w.records, tx, issue)
+		return err
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("read whether a merge forward of %s is owed: %w", issue, err)
+	}
+	return role, owed, nil
+}
+
+func (w *workflowRuntime) mergeForwardEnded(issue string) {
+	if r := w.outboxWake.Load(); r != nil && r.supervisor != nil {
+		r.supervisor.wakeIssueClaims(issue)
 	}
 }
 
@@ -3560,11 +3581,11 @@ func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
 		defer cancel()
 		fact := intake.TaskConfirmed{Issue: c.Issue, Role: c.Role, Generation: c.Generation}
-		id, delivery := fmt.Sprintf("task-confirmed:%s:%d", c.Token, c.Generation), ""
-		if p := c.Pending; p != nil {
-			id, delivery = fmt.Sprintf("task-confirmed:%s:%s", c.Token, p.ID), p.ID
+		delivery := ""
+		if c.Pending != nil {
+			delivery = c.Pending.ID
 		}
-		_, err := intake.ApplyFact(ctx, w.pool, "supervise", id, fact, w.handlers...)
+		_, err := intake.ApplyFact(ctx, w.pool, "supervise", confirmationEventID(c), fact, w.handlers...)
 		if err != nil {
 			w.log.Warn("apply the confirmation of a task", "claim", c.Token, "error", err)
 		}
@@ -3572,6 +3593,19 @@ func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 			w.taskConfirmedApplied(c.Token, delivery, err)
 		}
 	}()
+}
+
+// A take-back keeps both identifiers, so a second take confirms the same fact. The delivery
+// ID distinguishes new tasks that get old numbers after a rollback and roll-forward.
+func confirmationEventID(c supervise.Claim) string {
+	switch p := c.Pending; {
+	case p != nil && p.Number != 0:
+		return fmt.Sprintf("task-confirmed:%s:%s:task-%d", c.Token, p.ID, p.Number)
+	case p != nil:
+		return fmt.Sprintf("task-confirmed:%s:%s", c.Token, p.ID)
+	default:
+		return fmt.Sprintf("task-confirmed:%s:%d", c.Token, c.Generation)
+	}
 }
 
 // sessionLost applies the fact that a claim forgot its recorded session, for cause (supervise's

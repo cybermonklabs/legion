@@ -688,6 +688,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
 		plan.taskConfirmed = workflow.taskConfirmed
+		plan.mergeForwardOwed = workflow.mergeForwardOwed
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
 		plan.claimWriteRefused = workflow.claimWriteRefused
 		// The run's boot event, and from it on the state event of every write the run makes. The
@@ -1513,7 +1514,8 @@ type plan struct {
 	// runtime, which is handed no such reading.
 	launchRounds *launchRounds
 	// taskConfirmed tells the workflow each agent that took its task; nil without a workflow.
-	taskConfirmed func(c supervise.Claim)
+	taskConfirmed    func(c supervise.Claim)
+	mergeForwardOwed func(context.Context, string) (claim.Role, bool, error)
 	// sessionLost and sessionStoreFault tell the workflow that a claim forgot its recorded session
 	// and why, and that a start could not reach the session store at all; nil without a
 	// workflow, where neither is reported to anyone.
@@ -2550,6 +2552,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir)),
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
+		LockIssue:                 sup.lockIssue,
+		MergeForwardOwed:          p.mergeForwardOwed,
 		ReviewHead:                p.reviewHead,
 		IssueBackgroundWork:       sup.claimBackgroundWork,
 		AdoptionBackgroundLimit:   cfg.WorkerBackground,

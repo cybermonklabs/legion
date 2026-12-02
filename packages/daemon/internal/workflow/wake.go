@@ -161,7 +161,7 @@ type Pods interface {
 // (retellWakeTask).
 func wakeRow(issue record.Issue, role claim.Role, kind, detail string, pause int64, task string) record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Generation: issue.Generation, Task: task,
-		WakeKind: kind, WakeDetail: detail, Pause: pause}
+		Origin: supervise.OriginWake, WakeKind: kind, WakeDetail: detail, Pause: pause}
 }
 
 // PauseWakeRow is the start a project's pause owes a role it stopped with a launch owed: the row

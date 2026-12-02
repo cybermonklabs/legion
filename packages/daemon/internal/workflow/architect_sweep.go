@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // ArchitectAtWork says whether a root's own architect is the role at work where that root stands.
@@ -287,6 +288,7 @@ func (e *Engine) SendArchitectStart(ctx context.Context, tx pgx.Tx, root record.
 	if row.EntryAwaiting != nil {
 		return e.enqueue(ctx, tx, root.Key, record.SuperviseRequest{
 			Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.Generation, Awaiting: row.EntryAwaiting, Entry: row.Entry,
+			Origin: supervise.OriginNotice,
 		})
 	}
 	task, kept, err := e.architectStartWork(ctx, tx, root)
@@ -378,5 +380,6 @@ func (e *Engine) enqueueArchitectStart(ctx context.Context, tx pgx.Tx, root reco
 	kept *record.KeptDecisions, entry int64, decided bool,
 ) error {
 	return e.EnqueueNaming(ctx, tx, root.Key, root.Tree, record.SuperviseRequest{Op: "start", Tree: root.Tree,
-		Role: claim.RoleArchitect, Generation: root.Generation, Task: task, Entry: entry, Kept: kept, Decided: decided}, kept, e.now())
+		Role: claim.RoleArchitect, Generation: root.Generation, Task: task, Origin: supervise.OriginPhaseStart,
+		Entry: entry, Kept: kept, Decided: decided}, kept, e.now())
 }

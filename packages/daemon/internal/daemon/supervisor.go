@@ -66,6 +66,8 @@ type supervisor struct {
 	// list through supervised, without mu, which Create holds across Store.AdmitClaim; claimInTurn
 	// has a second reason, since mu taken there would take mu and a machine's lock in both orders.
 	all atomic.Pointer[[]*supervise.Machine]
+	// A take holds the issue's lock while checking and adopting its shared working copy.
+	issues keyedLocks
 }
 
 // member is one claim's machine, the queue its events wait in, and the issue the claim is of.
@@ -135,6 +137,15 @@ func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token,
 		}
 	}
 	return "", false
+}
+
+func (s *supervisor) lockIssue(issue string) func() {
+	lock, release := s.issues.take(issue)
+	lock.Lock()
+	return func() {
+		lock.Unlock()
+		release()
+	}
 }
 
 // claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for issue, the asking claim
@@ -222,9 +233,24 @@ func (s *supervisor) wakeIssue(token claim.Token) {
 	if !ok || ended.issue == "" {
 		return
 	}
-	for other, m := range s.everyMember {
-		if other != token && m.issue == ended.issue {
-			m.inbox.put(supervise.IssueTurnEnded{Claim: other})
+	s.postIssueTurnEnded(ended.issue, token)
+}
+
+// wakeIssueClaims offers tasks held for a merge again, including the asked role's own task.
+func (s *supervisor) wakeIssueClaims(issue string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.stopped || issue == "" || s.deps.TaskTakeContract == 0 {
+		return
+	}
+	s.postIssueTurnEnded(issue, "")
+}
+
+// postIssueTurnEnded runs under s.mu and excludes the claim whose turn ended, if any.
+func (s *supervisor) postIssueTurnEnded(issue string, except claim.Token) {
+	for token, m := range s.everyMember {
+		if token != except && m.issue == issue {
+			m.inbox.put(supervise.IssueTurnEnded{Claim: token})
 		}
 	}
 }

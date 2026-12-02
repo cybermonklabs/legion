@@ -238,7 +238,7 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Generation: issue.Generation,
-		RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic)})
+		RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic), Origin: supervise.OriginPhaseStart})
 }
 
 // taskPullRequest is issue's pull request row, nil for none, where plan hands the retro's agent its

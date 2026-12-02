@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -120,6 +121,30 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return nil
 }
 
+// MergeForwardOwed reads the same ask as the merge-forward outbox. A closed pull request owes no
+// merge until it reopens, and a missing issue or pull request owes none.
+func MergeForwardOwed(ctx context.Context, st record.Store, tx pgx.Tx, key string) (claim.Role, bool, error) {
+	issue, err := st.Issue(ctx, tx, key)
+	if err != nil || issue == nil || !record.InWorkflow(*issue) {
+		return "", false, err
+	}
+	pr, err := st.PullRequestRow(ctx, tx, key)
+	if err != nil || pr == nil {
+		return "", false, err
+	}
+	asked, owed := record.OwedMergeForward(*pr, record.StandsAt(*issue))
+	if !owed {
+		return "", false, nil
+	}
+	return asked.Asked(), true, nil
+}
+
+func (e *Engine) mergeForwardEnds(ctx context.Context, issue string) {
+	if ended := e.cfg.MergeForwardEnded; ended != nil {
+		store.OnCommit(ctx, func() { ended(issue) })
+	}
+}
+
 // mergeForwardOnEntry applies the merge policy of the phase the transition just entered.
 // Implementing owns changes to the branch and clears the old ask. Testing and reviewing
 // withdraw an earlier implementer ask before it can hold the new round. Other phases keep an
@@ -163,6 +188,11 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	if err := e.withdrawUnowed(ctx, tx, issue, pr); err != nil {
 		return err
+	}
+	// Withdrawal reports its own end through putPullRequest. An ask left on the record can also
+	// stop being owed on a phase move without a pull request write.
+	if ask, open := record.OpenMergeForward(*pr); open && !ask.Withdrawn && !record.MergeForwardOwedAt(ask, record.StandsAt(issue)) {
+		e.mergeForwardEnds(ctx, issue.Key)
 	}
 	return e.tellConfirmedConflict(ctx, tx, issue, pr)
 }
