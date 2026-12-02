@@ -8,15 +8,21 @@
 # (dispatch://INFRA-1085), so its gate pins that whole line while the lane table still names
 # the package, which is what keeps it out of the unit legs. The job envoy-go-race itself only
 # restates its legs' result, so each citation names envoy-go-race-legs (ENVOY_RACE_FILE).
+# The forced-order steps of leg 6, and delivery's held-write step after each of them, on the same
+# nats-server.
+ENVOY_FORCED_ORDER_RUNS, ENVOY_FORCED_ORDER_READS = forced_order_steps(
+    ENVOY_RACE_LEGS_JOB, ENVOY_FORCED_ORDER_PKGS, ENVOY, workflow=ENVOY_RACE_FILE)
+ENVOY_HELD_WRITE_RUNS = [forced_order_run(ENVOY_RACE_LEGS_JOB, held_write_step(server), ENVOY, ENVOY_HELD_WRITE_PKGS,
+                                          ENVOY_RACE_FILE)
+                         for server in ENVOY_FORCED_ORDER_PKGS]
+ENVOY_HELD_WRITE_READS = [read for server in ENVOY_FORCED_ORDER_PKGS
+                          for read in forced_order_reads(ENVOY_RACE_LEGS_JOB, held_write_step(server), ENVOY_RACE_FILE)]
 GATE = gate("envoy_go_race", "envoy-go-race",
      runs=[ceiling_run(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE)]
      + [forced_order_run(ENVOY_RACE_LEGS_JOB, ENVOY_FORCED_ORDER_TEST_STEP, ENVOY, ENVOY_FORCED_ORDER_TEST_PKGS,
                          ENVOY_RACE_FILE)]
-     + [forced_order_run(ENVOY_RACE_LEGS_JOB, envoy_forced_order_step(server), ENVOY, pkgs, ENVOY_RACE_FILE)
-        for server, pkgs in ENVOY_FORCED_ORDER_PKGS.items()]
-     + [forced_order_run(ENVOY_RACE_LEGS_JOB, envoy_held_write_step(server), ENVOY, ENVOY_HELD_WRITE_PKGS,
-                         ENVOY_RACE_FILE)
-        for server in ENVOY_FORCED_ORDER_PKGS],
+     + ENVOY_FORCED_ORDER_RUNS
+     + ENVOY_HELD_WRITE_RUNS,
      exact=[
          # check-ci-filters.sh reduces only a one-line go test, so the legs' race step is pinned
          # whole: its packages come from .github/scripts/go_legs.py through xargs. The Run names
@@ -35,9 +41,8 @@ GATE = gate("envoy_go_race", "envoy-go-race",
                                       f"{GO_LEGS_GROUPS}/<module>/<package>.yaml, one per leg that runs a share of it "
                                       f"({at(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_STEP, ENVOY_RACE_FILE)}, cmd/listener)"))
      + forced_order_reads(ENVOY_RACE_LEGS_JOB, ENVOY_FORCED_ORDER_TEST_STEP, ENVOY_RACE_FILE)
-     + [read for server in ENVOY_FORCED_ORDER_PKGS
-        for step in (envoy_forced_order_step(server), envoy_held_write_step(server))
-        for read in forced_order_reads(ENVOY_RACE_LEGS_JOB, step, ENVOY_RACE_FILE)]
+     + ENVOY_FORCED_ORDER_READS
+     + ENVOY_HELD_WRITE_READS
      + setup_go(ENVOY_RACE_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_RACE_FILE)
      + install_gotestsum(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE) + go_test_events(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE))
 GATE = with_reads(GATE, [

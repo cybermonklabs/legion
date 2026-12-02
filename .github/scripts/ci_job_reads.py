@@ -916,23 +916,27 @@ FORCED_ORDER_GO_TEST = (
     "-run '^TestForcedOrder' \"$@\"")
 # The envoy steps, one per key, each with the packages it runs: one on the nats-server the
 # workspace links ("", no -server, so a go.mod that moves to a version with no hooks fails the
-# step), and one on 2.10.29. Both run the hooks' own tests and the protocol's rows
-# (consumernames). The session consumers' rows (internal/bus) and the listener durable's
-# (cmd/listener) run on the linked server alone: the session consumers and the listener durable
-# refuse 2.10.29, and cmd/listener's forced-order row also holds a point v2.10.29 has not
+# step), one on 2.15.3, which the clustered hub runs, and one on 2.10.29. The first two run the
+# hooks' own tests, the protocol's rows (consumernames), the session consumers' rows
+# (internal/bus) and the listener durable's (cmd/listener). The 2.10.29 step runs the hooks' own
+# tests and the protocol's rows alone: the session consumers and the listener durable refuse
+# 2.10.29, and cmd/listener's forced-order row also holds dedupe.reset, which v2.15.1 and v2.15.3
+# hook and v2.10.29 has not
 # (internal/testnats/hooks.go's missing: its purge takes the lock its update holds, so the order
 # cannot happen there), so their rows would all skip there, and a package whose every
 # forced-order test skipped fails forced-order.sh.
 ENVOY_FORCED_ORDER_PKGS = {
     "": ["./internal/testnats/hooktest/", "./internal/bus/", "./consumernames/", "./cmd/listener/"],
+    "2.15.3": ["./internal/testnats/hooktest/", "./internal/bus/", "./consumernames/", "./cmd/listener/"],
     "2.10.29": ["./internal/testnats/hooktest/", "./consumernames/"],
 }
-# Delivery's held-write test runs in a step of its own on each of those servers, after the step
-# above it in leg 6: it names one test by -run, so its own step holds its time, and
+# The daemon steps: one on the linked version and one on 2.15.3, which the clustered hub runs; the
+# daemon refuses 2.10.29 (natsversion.Refusal).
+DAEMON_FORCED_ORDER_PKGS = {"": ["./internal/testnats/"], "2.15.3": ["./internal/testnats/"]}
+# Delivery's held-write test runs in a step of its own on each of envoy-go-race's servers, after
+# that server's forced-order step: it names one test by -run, so its own step holds its time, and
 # internal/dispatch/delivery runs in no other forced-order step.
 ENVOY_HELD_WRITE_PKGS = ["./internal/dispatch/delivery/"]
-DAEMON_FORCED_ORDER_STEP = "Forced-order tests of the daemon on the hooked nats-server the module links"
-DAEMON_FORCED_ORDER_PKGS = ["./internal/testnats/"]
 # The harness runs ten cases before envoy-go-race's forced-order steps: six refusals, a summary
 # case, and three interleaved streams. The summary case runs go test -race in a temporary module
 # against hooked nats-server v2.15.1 and checks that the log has no gotestsum summary.
@@ -942,22 +946,22 @@ ENVOY_FORCED_ORDER_TEST_STEP = "Test forced-order.sh's refusals"
 ENVOY_FORCED_ORDER_TEST_PKGS = ["./internal/testnats/hooktest/skiponly/"]
 
 
-def on_hooked_server(title, server):
-    """An envoy-go-race step's name: `title` on hooked nats-server `server`, or, for "", on the
-    version the workspace links."""
-    return f"{title} on the hooked nats-server v{server}" if server else \
-        f"{title} on the hooked nats-server the module links"
+def hooked_server(server):
+    """The words a forced-order step's name ends with: nats-server `server`, or, for "", the version
+    the workspace links."""
+    return "on the hooked nats-server " + (f"v{server}" if server else "the module links")
 
 
-def envoy_forced_order_step(server):
-    """The envoy-go-race step that runs the forced-order tests on nats-server `server`."""
-    return on_hooked_server("Forced-order tests", server)
+def forced_order_step(server, of=""):
+    """The step that runs the forced-order tests on nats-server `server`, or, for "", on the
+    version the workspace links: envoy-go-race's, or daemon-go's with `of` "of the daemon "."""
+    return f"Forced-order tests {of}{hooked_server(server)}"
 
 
-def envoy_held_write_step(server):
+def held_write_step(server):
     """The envoy-go-race step that runs delivery's held-write forced-order test on nats-server
-    `server`."""
-    return on_hooked_server("Delivery's held-write forced-order test", server)
+    `server`, or, for "", on the version the workspace links."""
+    return f"Delivery's held-write forced-order test {hooked_server(server)}"
 
 
 def forced_order_run(job, step, workdir, pkgs, workflow=""):
@@ -971,6 +975,15 @@ def forced_order_run(job, step, workdir, pkgs, workflow=""):
 def forced_order_reads(job, step, workflow=""):
     return reads((FORCED_ORDER, f"{at(job, step, workflow)} runs it"),
                  (FORCED_ORDER_HOOKS, f"{FORCED_ORDER}, run by {at(job, step, workflow)}, patches nats-server with them"))
+
+
+def forced_order_steps(job, pkgs_by_server, workdir, of="", workflow=""):
+    """The runs and the reads of `job`'s forced-order steps, one per nats-server key of
+    `pkgs_by_server` (forced_order_step, with `of`), each over that key's packages of the module
+    at `workdir`, in `workflow` when the job's steps are not in its own called file."""
+    steps = {forced_order_step(server, of): pkgs for server, pkgs in pkgs_by_server.items()}
+    return ([forced_order_run(job, step, workdir, pkgs, workflow) for step, pkgs in steps.items()],
+            [read for step in steps for read in forced_order_reads(job, step, workflow)])
 
 
 def two_builds_go_step():

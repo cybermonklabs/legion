@@ -5,6 +5,7 @@ package bus
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -86,4 +87,34 @@ func forcedCleanup(t *testing.T, consumers *SessionConsumers, sessionID string) 
 	if _, err := consumers.CleanRetired(context.Background(), sessionID); err != nil {
 		t.Fatalf("delete the retired consumers of %s: %v", sessionID, err)
 	}
+}
+
+// forcedSelection is sessionID's selection record as the bucket holds it, read on conn: its
+// current, its open operation's candidate ("" with none open) and its retired names.
+func forcedSelection(t *testing.T, conn *natsgo.Conn, sessionID string) (current, candidate string, retired []string) {
+	t.Helper()
+	record, _, err := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn}).Read(context.Background(), sessionID)
+	if err != nil {
+		t.Fatalf("read the selection record of %s: %v", sessionID, err)
+	}
+	if record.Op != nil {
+		candidate = record.Op.Candidate
+	}
+	return record.Current, candidate, record.Retired
+}
+
+// forcedSessionNames is every consumer the stream holds for sessionID, current and retired alike,
+// sorted, as the listener's sweep lists them (SessionConsumerSets).
+func forcedSessionNames(t *testing.T, consumers *SessionConsumers, sessionID string) []string {
+	t.Helper()
+	sets, err := consumers.SessionConsumerSets(context.Background())
+	if err != nil {
+		t.Fatalf("list the session consumers: %v", err)
+	}
+	var names []string
+	for _, info := range sets[sessionID] {
+		names = append(names, info.Name)
+	}
+	slices.Sort(names)
+	return names
 }
