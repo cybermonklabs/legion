@@ -56,8 +56,9 @@ var PassKinds = []PassKind{
 
 // IssueState is what a rule reads of one issue at a pass.
 type IssueState struct {
-	// Key is the issue's Dispatch key.
-	Key string
+	// Key is the issue's Dispatch key and Project the project that key stands in.
+	Key     string
+	Project string
 	// Phase is where the issue stands: the phase of the work it is running, the phase of the
 	// start it waits to make, or, once its work is over, the phase of the work it last ran.
 	Phase phase.Phase
@@ -66,11 +67,21 @@ type IssueState struct {
 	Priority string
 	// Rank is the issue's board rank key.
 	Rank string
+	// Root is the issue at the top of the parent links standing above it, the issue itself
+	// where none stands above it, and RootRank that issue's board rank key.
+	Root     string
+	RootRank string
+	// Blocking is each issue whose start waits on this one at the pass and whose work the run
+	// has not finished, each with the issues waiting on it in turn: the chain of `blocked_by`
+	// links read from the blocker's side. A rule under which a start prerequisite takes the
+	// rank of the work it blocks reads it.
+	Blocking []IssueState
 	// Arrived is when the issue reached the line: its arrival, or the reopen that brought it
 	// back.
 	Arrived time.Time
-	// Due is when the start it waits to make fell due; the zero time for an issue that is
-	// running work rather than waiting to start some.
+	// Due is when the start it waits to make fell due, which for work that came back to the
+	// line is the moment it came back; the zero time for an issue that waits to make no
+	// start, one running work or one with none left to run.
 	Due time.Time
 	// Returned says the issue has run work since it arrived: its work came back to the line.
 	Returned bool

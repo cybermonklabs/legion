@@ -24,7 +24,7 @@ func waitFixture(t *testing.T) window.Window {
 func TestAPhaseGoesOnWhileItsIssueWaitsAndOnlyTheNextStartWaits(t *testing.T) {
 	t.Parallel()
 	got := runFixture(t, waitFixture(t), Options{
-		Admission: "test-cap+cap=2", Merge: "recorded", Priority: "oldest-first", Seed: 1,
+		Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seed: 1,
 	})
 	// Planning runs 10:00 to 11:00 through the wait; implementing is due at 11:00 and waits for
 	// the link, so it runs 11:30 to 12:30.
@@ -39,7 +39,7 @@ func TestAPhaseGoesOnWhileItsIssueWaitsAndOnlyTheNextStartWaits(t *testing.T) {
 func TestARuleThatStopsThePhaseStopsIt(t *testing.T) {
 	t.Parallel()
 	got := runFixture(t, waitFixture(t), Options{
-		Admission: "test-cap+cap=2+stops=yes", Merge: "recorded", Priority: "oldest-first", Seed: 1,
+		Admission: "test-cap+cap=2+stops=yes", Merge: "recorded", Priority: "test-arrival", Seed: 1,
 	})
 	// Planning stops at 10:30 with half an hour of its hour left; the link goes at 11:30, the
 	// half hour runs to 12:00, and implementing follows it to 13:00.
@@ -87,7 +87,7 @@ func TestAChildsFilingMovesWithItsParentsStart(t *testing.T) {
 			child := fixtureIssue(t, "ACME-2", "10:15", work(t, phase.Planning, "10:15", "11:15"))
 			child.Parents = []window.ParentLink{{Parent: "ACME-1", From: at(t, "10:15")}}
 			got := runFixture(t, fixtureWindow(t, 2, parent, child), Options{
-				Admission: "test-cap+cap=2", Merge: "recorded", Priority: "oldest-first", Seed: 1,
+				Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seed: 1,
 			})
 			requireIssues(t, got, row.want)
 		})
@@ -108,7 +108,7 @@ func TestAReopenedIssueKeepsItsLaterWork(t *testing.T) {
 	}
 	reopened.Timeline.Leaves = []window.Leave{{At: at(t, "11:00"), Status: "done"}}
 	got := runFixture(t, fixtureWindow(t, 1, reopened), Options{
-		Admission: "test-cap+cap=1", Merge: "recorded", Priority: "oldest-first", Seed: 1,
+		Admission: "test-cap+cap=1", Merge: "recorded", Priority: "test-arrival", Seed: 1,
 	})
 	requireIssues(t, got, map[string]IssueResult{
 		"ACME-1": ran(t, "10:00", []string{"10:00-11:00", "13:00-14:00"}, "14:00"),
@@ -147,7 +147,7 @@ func TestAnAncestorsHoldHoldsAStartAtItsRecordedTime(t *testing.T) {
 			child := fixtureIssue(t, "ACME-2", "10:00", work(t, phase.Planning, "10:00", "11:00"))
 			child.Parents = []window.ParentLink{{Parent: "ACME-1", From: at(t, "09:00")}}
 			got := runFixture(t, fixtureWindow(t, 2, ancestor, child), Options{
-				Admission: "test-cap+cap=2", Merge: "recorded", Priority: "oldest-first", Seed: 1,
+				Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seed: 1,
 			})
 			requireIssues(t, got, row.want)
 		})
@@ -193,7 +193,7 @@ func TestADesignGateHoldsAStart(t *testing.T) {
 			w := fixtureWindow(t, 2, root, member)
 			w.GateSteps = []string{"spec"}
 			got := runFixture(t, w, Options{
-				Admission: "test-cap+cap=2", Merge: "recorded", Priority: "oldest-first", Seed: 1,
+				Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seed: 1,
 			})
 			requireIssues(t, got, row.want)
 		})
@@ -212,7 +212,7 @@ func TestADownSpanHoldsEveryStart(t *testing.T) {
 	w.DownSpans = []window.Span{{From: at(t, "11:00"), To: at(t, "12:00")}}
 	w.Boots = []window.Boot{{At: at(t, "12:00"), Started: at(t, "12:00")}}
 	got := runFixture(t, w, Options{
-		Admission: "test-cap+cap=2", Merge: "recorded", Priority: "oldest-first", Seed: 1,
+		Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seed: 1,
 	})
 	// ACME-1 arrives at 11:30, inside the span, and starts at the boot; ACME-2's planning runs
 	// as the record shows it, and its implementing, due at 11:15, waits for the boot too.

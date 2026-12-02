@@ -128,7 +128,7 @@ func TestARunReadsItsQueueThroughTheMergeRule(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			got, err := sim.Run(runFixture(t), sim.Options{
-				Admission: "test-start-every-issue", Merge: row.rule, Priority: "oldest-first", Seed: 1,
+				Admission: "test-start-every-issue", Merge: row.rule, Priority: "rank", Seed: 1,
 			})
 			if err != nil {
 				t.Fatalf("the run under %s: %v", row.rule, err)

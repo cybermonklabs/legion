@@ -5,25 +5,106 @@ import (
 	"strings"
 )
 
-// oldestFirstRule orders the line by arrival, the oldest first, and by issue key where two
-// issues arrived in the same instant, so one window gives one order.
-type oldestFirstRule struct{}
+// bands are the priority bands a banded line stands in, in their order, and noPriority is the
+// band of an issue Dispatch resolves no priority for, which stands after P3.
+var (
+	bands      = []string{"P0", "P1", "P2", "P3"}
+	noPriority = len(bands)
+)
 
-// Order sorts line by arrival and answers it.
-func (oldestFirstRule) Order(line []IssueState) []IssueState {
+// band is the place of a priority among the bands: noPriority for an issue with none.
+func band(priority string) int {
+	if place := slices.Index(bands, priority); place >= 0 {
+		return place
+	}
+	return noPriority
+}
+
+// rankRule is the line of the recorded releases, which bands no priority: the work that came
+// back stands first, oldest first, and the work that never started after it, by its tree root's
+// board rank and then by its own.
+type rankRule struct{}
+
+// Order answers line in the recorded releases' order.
+func (rankRule) Order(line []IssueState) []IssueState { return recordedOrder(line) }
+
+// priorityFirstRule is that line banded by the priority admission reads of each issue — the one
+// Dispatch resolves for it, else its own (IssueState.Priority) — P0 first and the issues with
+// no priority last, as the daemon's own line stands today.
+type priorityFirstRule struct{}
+
+// Order answers line banded by priority, each band holding the recorded releases' order.
+func (priorityFirstRule) Order(line []IssueState) []IssueState {
+	// The sort is stable and reads the band alone, so each band keeps the order the recorded
+	// releases' line just put it in.
+	ordered := recordedOrder(line)
+	slices.SortStableFunc(ordered, func(a, b IssueState) int { return band(a.Priority) - band(b.Priority) })
+	return ordered
+}
+
+// recordedOrder is the line the recorded releases ran: the work that came back first, oldest
+// first by the moment its next start fell due, and then the work that never started, by its
+// tree root's board rank and then by its own. Each tie falls to the issue key, so one window
+// gives one line. A rule is read over issues outside a line too — the issues of a repository's
+// pull requests, whose delivery order a merge rule asks for — and an issue of those waiting to
+// make no start carries no moment and stands before those that wait at one.
+func recordedOrder(line []IssueState) []IssueState {
 	slices.SortStableFunc(line, func(a, b IssueState) int {
-		if arrival := a.Arrived.Compare(b.Arrived); arrival != 0 {
-			return arrival
+		switch {
+		case a.Returned != b.Returned:
+			if a.Returned {
+				return -1
+			}
+			return 1
+		case a.Returned:
+			if came := a.Due.Compare(b.Due); came != 0 {
+				return came
+			}
+			return strings.Compare(a.Key, b.Key)
+		case a.Root != b.Root:
+			// A root of its own tree compares by its own rank, which is its tree root's; a
+			// child takes its tree root's place in the board's order and then its own.
+			return byRank(a.RootRank, a.Root, b.RootRank, b.Root)
 		}
-		return strings.Compare(a.Key, b.Key)
+		return byRank(a.Rank, a.Key, b.Rank, b.Key)
 	})
 	return line
 }
 
+// byRank orders two issues by their board rank keys, the smaller in byte order ranking higher,
+// a tie falling to their issue keys.
+func byRank(rank, key, otherRank, otherKey string) int {
+	if ranks := strings.Compare(rank, otherRank); ranks != 0 {
+		return ranks
+	}
+	return strings.Compare(key, otherKey)
+}
+
+// places is the place of each issue of line in the order rule puts it in, counted from the
+// front of the line. R4's "priority taken by holders" reads the place of each holder and of
+// each issue waiting for a slot through it, in the line's own order under the rule the run
+// names and never through the record's own line; a window the record holds from before
+// priority banding is read in both orders, `rank` and `priority-first`, side by side, which
+// the measure gives as `priorityTaken.rank` and `priorityTaken.priorityFirst`. The line a
+// caller gives is left as it was: a rule may order a line in place.
+func places(rule PriorityRule, line []IssueState) map[string]int {
+	ordered := rule.Order(slices.Clone(line))
+	out := make(map[string]int, len(ordered))
+	for place, state := range ordered {
+		out[state.Key] = place
+	}
+	return out
+}
+
 func init() {
 	mustRegister(Priority, Rule[PriorityRule]{
-		Name: "oldest-first",
-		Doc:  "order the line by arrival, the oldest first",
-		New:  func(Params) (PriorityRule, error) { return oldestFirstRule{}, nil },
+		Name: "rank",
+		Doc:  "the recorded releases' line: the work that came back oldest first, then new work by its tree root's board rank and its own",
+		New:  func(Params) (PriorityRule, error) { return rankRule{}, nil },
+	})
+	mustRegister(Priority, Rule[PriorityRule]{
+		Name: "priority-first",
+		Doc:  "that line banded by the priority admission reads, P0 first and the issues with no priority last",
+		New:  func(Params) (PriorityRule, error) { return priorityFirstRule{}, nil },
 	})
 }

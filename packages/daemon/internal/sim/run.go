@@ -173,6 +173,14 @@ type childLink struct {
 	to    time.Time
 }
 
+// blockLink is one blocked_by link of the window read from the blocker's side: the issue whose
+// start waits on it, and the span the link stood over.
+type blockLink struct {
+	waiter string
+	from   time.Time
+	to     time.Time
+}
+
 // run is one run of one window: its clock, its events, and the state of its issues and queues.
 type run struct {
 	w   window.Window
@@ -196,8 +204,10 @@ type run struct {
 	issues map[string]*issueRun
 	repos  []string
 	queues map[string]*queueRun
-	// children is each issue's children by the parent links of the window.
+	// children is each issue's children by the parent links of the window, and blocking each
+	// issue's waiters by its blocked_by links.
 	children map[string][]childLink
+	blocking map[string][]blockLink
 	// deadline is the moment a pass of kind deadline is scheduled at, so that a rule naming the
 	// same moment at each pass gets one pass.
 	deadline time.Time
@@ -216,6 +226,7 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		issues:    make(map[string]*issueRun, len(w.Issues)),
 		queues:    make(map[string]*queueRun, len(w.Repositories)),
 		children:  map[string][]childLink{},
+		blocking:  map[string][]blockLink{},
 	}
 	r.keys = slices.Sorted(maps.Keys(w.Issues))
 	for _, key := range r.keys {
@@ -224,6 +235,9 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	for _, key := range r.keys {
 		for _, link := range w.Issues[key].Parents {
 			r.children[link.Parent] = append(r.children[link.Parent], childLink{child: key, from: link.From, to: link.To})
+		}
+		for _, link := range w.Issues[key].BlockedBy {
+			r.blocking[link.Blocker] = append(r.blocking[link.Blocker], blockLink{waiter: key, from: link.From, to: link.To})
 		}
 	}
 	r.repos = slices.Sorted(maps.Keys(w.Repositories))
@@ -477,21 +491,82 @@ func (r *run) pass(kind PassKind) {
 }
 
 // stateOf is what a rule reads of one issue at the run's moment, waiting being what holds the
-// issue there (waitingOn).
+// issue there (waitingOn): its own facts, the tree root standing above it with that root's
+// board rank, and the issues whose start waits on it, which a rule under which a start
+// prerequisite takes the rank of the work it blocks reads.
 func (r *run) stateOf(iss *issueRun, waiting string) IssueState {
-	return IssueState{
+	return r.stateIn(iss, waiting, 0, map[string]bool{iss.key: true})
+}
+
+// stateIn is stateOf of an issue standing depth links down a chain of blocked_by links, seen
+// holding the issues already read on that chain: a chain that comes back on itself reads each
+// of its issues once, and one longer than the chain Dispatch walks (ancestorLevels) lends no
+// further, as no window the record holds carries one.
+func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]bool) IssueState {
+	root := r.rootOf(iss.key)
+	// The moment on the state is the moment of the start the issue waits to make: an issue
+	// running work, and one with no work left to run, waits to make none.
+	due := time.Time{}
+	if !iss.running && !iss.workOver() {
+		due = iss.dueAt
+	}
+	state := IssueState{
 		Key:      iss.key,
+		Project:  iss.in.Project,
 		Phase:    iss.standsAt(),
 		Priority: priorityOf(iss.in, r.now),
 		Rank:     rankOf(iss.in, r.now),
+		Root:     root,
+		RootRank: r.rankOf(root),
 		Arrived:  iss.arrived(),
-		Due:      iss.dueAt,
+		Due:      due,
 		Returned: iss.started,
 		Waiting:  waiting != "",
 		WaitKind: waiting,
 		Slot:     iss.slot,
 		Since:    iss.slotSince,
 	}
+	if depth >= ancestorLevels {
+		return state
+	}
+	for _, link := range r.blocking[iss.key] {
+		waiter, runs := r.issues[link.waiter]
+		if !runs || seen[link.waiter] || !standing(link.from, link.to, r.now) {
+			continue
+		}
+		if !waiter.exists(r.now) || r.finished(link.waiter) {
+			continue
+		}
+		seen[link.waiter] = true
+		state.Blocking = append(state.Blocking, r.stateIn(waiter, r.waitingOn(waiter), depth+1, seen))
+	}
+	return state
+}
+
+// rootOf is the tree root standing above key at the run's moment: the issue at the top of the
+// parent links standing then, and key itself where none stands above it. A chain that leaves
+// the window ends at the key of the parent the window holds no record of, as the record's own
+// line reads a tree root it holds no record of.
+func (r *run) rootOf(key string) string {
+	root := key
+	for range ancestorLevels {
+		parent := r.parentOf(root)
+		if parent == "" {
+			break
+		}
+		root = parent
+	}
+	return root
+}
+
+// rankOf is the board rank key of the issue key at the run's moment, "" for an issue the
+// window holds no record of.
+func (r *run) rankOf(key string) string {
+	in := r.w.Issues[key]
+	if in == nil {
+		return ""
+	}
+	return rankOf(in, r.now)
 }
 
 // startable says whether the issue's next start may be made at the run's moment: its next work
@@ -880,11 +955,7 @@ func (r *run) ranks(repo *window.Repository) map[string]int {
 		seen[pull.Issue] = true
 		line = append(line, r.stateOf(iss, r.waitingOn(iss)))
 	}
-	places := make(map[string]int, len(line))
-	for place, state := range r.priority.Order(line) {
-		places[state.Key] = place
-	}
-	return places
+	return places(r.priority, line)
 }
 
 // predecessors is the pull requests of the issues whose merge key's issue records an explicit

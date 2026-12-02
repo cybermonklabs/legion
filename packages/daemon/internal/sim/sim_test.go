@@ -138,9 +138,10 @@ func clock(at time.Time) string {
 
 // The rules these tests register in Rules, the registry a run picks from when its caller names
 // none: an admission rule with a cap, one that starts P0 work by the line's order alone, one
-// that draws the work it starts, a priority rule that reverses the board's rank and a merge rule
-// that merges the newest entry of a queue first. No file of the package knows them, so a run
-// that picks one by name shows that a rule of its own needs no change of the loop (R1).
+// that draws the work it starts, a priority rule that orders the line by arrival, one that
+// reverses the board's rank and a merge rule that merges the newest entry of a queue first. No
+// file of the package knows them, so a run that picks one by name shows that a rule of its own
+// needs no change of the loop (R1).
 func init() {
 	registerOrPanic(Admission, Rule[AdmissionRule]{
 		Name: "test-cap",
@@ -185,6 +186,11 @@ func init() {
 		Name: "test-reverse-rank",
 		Doc:  "order the line by board rank, the last rank first",
 		New:  func(Params) (PriorityRule, error) { return reverseRankRule{}, nil },
+	})
+	registerOrPanic(Priority, Rule[PriorityRule]{
+		Name: "test-arrival",
+		Doc:  "order the line by arrival, the oldest first",
+		New:  func(Params) (PriorityRule, error) { return arrivalRule{}, nil },
 	})
 	registerOrPanic(Merge, Rule[MergeRule]{
 		Name: "test-newest-first",
@@ -303,6 +309,20 @@ func (r drawRule) Pass(p Pass) Decision {
 }
 func (drawRule) WaitStopsPhase() bool        { return false }
 func (drawRule) NextDeadline(Pass) time.Time { return time.Time{} }
+
+// arrivalRule orders the line by arrival, the oldest first, and by issue key where two issues
+// arrived in the same instant, so one window gives one order.
+type arrivalRule struct{}
+
+func (arrivalRule) Order(line []IssueState) []IssueState {
+	slices.SortStableFunc(line, func(a, b IssueState) int {
+		if arrival := a.Arrived.Compare(b.Arrived); arrival != 0 {
+			return arrival
+		}
+		return strings.Compare(a.Key, b.Key)
+	})
+	return line
+}
 
 // reverseRankRule orders the line by board rank, the last rank first.
 type reverseRankRule struct{}
@@ -436,7 +456,7 @@ func TestARuleRegisteredInATestFileRunsByName(t *testing.T) {
 			// three issues start in key order as the cap frees a slot, and each pull request
 			// leaves the queue at the moment the record shows.
 			name:      "the rules the simulator registers",
-			admission: "test-cap+cap=1", merge: "recorded", priority: "oldest-first",
+			admission: "test-cap+cap=1", merge: "recorded", priority: "test-arrival",
 			want: map[string]IssueResult{
 				"ACME-1": ran(t, "10:00", []string{"10:00-11:00"}, "13:00"),
 				"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "14:00"),
@@ -472,7 +492,7 @@ func drawFixture(t *testing.T) window.Window {
 // The same window, rules and seed give the same result, draws and all.
 func TestTheSameSeedGivesTheSameResult(t *testing.T) {
 	t.Parallel()
-	opts := Options{Admission: "test-draw+cap=1", Merge: "recorded", Priority: "oldest-first", Seed: 1}
+	opts := Options{Admission: "test-draw+cap=1", Merge: "recorded", Priority: "test-arrival", Seed: 1}
 	first := runFixture(t, drawFixture(t), opts)
 	second := runFixture(t, drawFixture(t), opts)
 	if !reflect.DeepEqual(first, second) {
@@ -492,7 +512,7 @@ func TestTheSameSeedGivesTheSameResult(t *testing.T) {
 func TestAnotherSeedChangesOnlyWhatIsDrawn(t *testing.T) {
 	t.Parallel()
 	options := func(seed uint64) Options {
-		return Options{Admission: "test-draw+cap=1", Merge: "recorded", Priority: "oldest-first", Seed: seed}
+		return Options{Admission: "test-draw+cap=1", Merge: "recorded", Priority: "test-arrival", Seed: seed}
 	}
 	// Seed 1 draws the second issue of the line, seed 5 the first.
 	requireIssues(t, runFixture(t, drawFixture(t), options(1)), map[string]IssueResult{
@@ -527,7 +547,7 @@ func TestASignalsDeadlineRunsAPassOfKindDeadline(t *testing.T) {
 	}
 	if err := Register(registry, Priority, Rule[PriorityRule]{
 		Name: "test-arrival", Doc: "order the line by arrival",
-		New: func(Params) (PriorityRule, error) { return oldestFirstRule{}, nil },
+		New: func(Params) (PriorityRule, error) { return arrivalRule{}, nil },
 	}); err != nil {
 		t.Fatal(err)
 	}
