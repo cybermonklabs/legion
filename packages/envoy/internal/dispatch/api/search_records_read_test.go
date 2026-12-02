@@ -545,17 +545,20 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 // name SEEN; and one of a session that acted in HIDDEN, whose filters name SEEN. Carol, a
 // restricted member whom SEEN's access list names, so sees SEEN, reads none of the four, and a
 // total of 0. Alice, an open member who owns HIDDEN, reads the first two with their words, and a
-// total that counts every record she reads. An after at the first of the four reads for alice and
-// is refused 400 POSITION_INVALID for carol, since the after check counts only what she may see.
+// total that counts every record she reads. Erin, an open member who sees SEEN and no private
+// project, reads neither the record of HIDDEN nor the session's: the session acted in HIDDEN,
+// which a reader who sees no private project sees nothing of, though her own view of the
+// deployment holds no private project. An after at the first of the four reads for alice and is
+// refused 400 POSITION_INVALID for carol, since the after check counts only what she may see.
 func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	const carol, dave = "carol@example.com", "dave@example.com"
+	const carol, dave, erin = "carol@example.com", "dave@example.com", "erin@example.com"
 	createInteractionIssue(t, handler, "SEEN", "Lanternwick roster", "Notes on the roster.")
 	createInteractionIssue(t, handler, "HIDDEN", "Lanternwick ledger", "Notes on the ledger.")
-	seedExec(t, database, "carol and dave, restricted members",
-		`insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`, carol, dave)
+	seedExec(t, database, "carol and dave, restricted members, and erin, a full one",
+		`insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted'), ($3, 'full')`, carol, dave, erin)
 	by := model.Actor{Kind: "user", ID: "alice"}
 	if err := access.WriteWithBucket(ctx, database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
 		if _, _, err := access.AddPrincipal(ctx, tx, bucket, deps.Events, "SEEN", access.PrincipalPerson, carol, by); err != nil {
@@ -600,6 +603,10 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 	}
 	if answer.Total == nil || *answer.Total != len(answer.Items) {
 		t.Errorf("alice reads %d records and a total of %s, want the total to count each", len(answer.Items), searchRecordsTotal(answer))
+	}
+	erins := readSearchRecords(t, handler, window, erin)
+	if read := searchRecordIDs(erins); slices.Contains(read, ids[0]) || slices.Contains(read, ids[3]) {
+		t.Errorf("erin reads %v, want neither the record of HIDDEN (%s) nor the record of the session that acted in HIDDEN (%s)", read, ids[0], ids[3])
 	}
 
 	// The after check counts only what its reader may see: an after at the first of the four

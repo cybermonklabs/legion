@@ -34,8 +34,8 @@ import (
 // listed nor counted. A listed record shows its words, filters, caller and client. Its results and
 // opened hits are each a kind and an id, which the read resolves for the caller as the reference
 // graph resolves a node for its reader (refs.TargetNodes) and holds to the projects the caller
-// sees (access.Resolve): an item is named only where both admit it, and every other, a deleted
-// post's among them, is listed by its rank alone.
+// sees (the request's viewer, store.ViewerFrom): an item is named only where both admit it, and
+// every other, a deleted post's among them, is listed by its rank alone.
 //
 // A search's caller is told a real one - a person, an agent session or the answerer - by
 // realCallerSQL, the one statement of that rule, which both the real_callers filter and each
@@ -291,10 +291,13 @@ func positionRefusalCode(r *http.Request) apicode.Code {
 // records the window and the filters keep and the caller may see, by position
 // (pageOfSearchRecords), each with its results and opened hits as the caller may see them
 // (readSearchRecordItems), and the exact total of those records, whatever the position. What the
-// caller sees is resolved once, from its credential (access.Resolve), for all three steps: the
-// check of after, the page, and its items. An after above the newest record the caller may see
-// (searchRecordsReach, under searchRecordSeenSQL) is refused, as every log refuses one above the
-// last position it has written.
+// caller sees is the request's viewer (store.ViewerFrom, which the viewer middleware resolved from
+// its credential on the system pool), for all three steps: the check of after, the page, and its
+// items. A viewer resolved again on the request pool would read projects under their row security,
+// so the deployment's private projects the caller does not see would read as none, and a reader who
+// sees no private project would read every session's record. An after above the newest record the
+// caller may see (searchRecordsReach, under searchRecordSeenSQL) is refused, as every log refuses
+// one above the last position it has written.
 func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -316,11 +319,7 @@ func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	viewer, _ := store.ViewerFrom(r.Context())
 	if after != nil {
 		if err := s.searchRecordsReach(r, *query.After, *after, viewer); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -526,7 +525,7 @@ const searchRecordOpenedHits = `
 // readSearchRecordItems adds to records the hits opened from each, and then holds every result and
 // opened hit of the page to what caller may see (searchRecordReading.shown), the page's items
 // resolved in one batch: one statement of opened hits for the page and one per kind of item for
-// the nodes (refs.TargetNodes), with viewer the projects caller sees (access.Resolve).
+// the nodes (refs.TargetNodes), with viewer the projects caller sees (store.ViewerFrom).
 func (s *server) readSearchRecordItems(ctx context.Context, caller model.Actor, viewer model.Viewer, records []searchRecordRead) error {
 	if len(records) == 0 {
 		return nil
