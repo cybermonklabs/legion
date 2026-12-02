@@ -55,6 +55,7 @@ import {
   seedAnsweredOptions,
   seedAnsweredQuestion,
   seedApprovalOfTwo,
+  seedApprovalOnALongDashboard,
   seedApprovalWithReplies,
   seedBoxAndBylines,
   seedCardShapes,
@@ -6075,13 +6076,54 @@ interface DrawnBox {
   readonly y: number;
 }
 
+/** One box of the chain from a watched control up to the page: what it is, the box it took and,
+ *  where it scrolls what it holds, how far it had scrolled and the width its own scrollbar
+ *  takes from the room it lays its content out in. A control moves when a box above it moves,
+ *  scrolls, or is laid out in another width, so the chain is the reading that says which one
+ *  did. */
+interface ChainBox {
+  readonly bar: number;
+  readonly height: number;
+  readonly name: string;
+  readonly scrollLeft: number;
+  readonly scrollTop: number;
+  readonly scrolls: boolean;
+  readonly width: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+/** What the watcher read of one control at one frame: the moment of the reading, down the page's
+ *  own clock, the chain of boxes from the control up to the page, and the blocks drawn above it
+ *  in its column - every box that stands before one of that chain and ends above the control,
+ *  which is what holds it where it is down the column. */
+interface PlaceRead {
+  readonly above: readonly string[];
+  readonly at: number;
+  readonly chain: readonly ChainBox[];
+}
+
+/** One thing the page read, as the browser timed it: what asked for it, its path, and the
+ *  moment its bytes were in. A control that moves moves because something landed - a read, or
+ *  the code of a part of the page the browser fetches after the first paint - so the row prints
+ *  what landed between its two readings. */
+interface LandedRead {
+  readonly at: number;
+  readonly kind: string;
+  readonly path: string;
+}
+
 /** What the watcher kept for one control over one load: where it stood at the first frame that
  *  drew it, where it stands at the last frame read, the farthest it has stood from its first
  *  place since, and the width the page had to lay it out in at each of the two readings - a
  *  scrollbar coming or going changes that width and moves every column with it, which is the
- *  page's room and no control's place. */
+ *  page's room and no control's place. The two readings that say why it moved come with them:
+ *  the one taken at the first frame that drew it, and the one at the frame it stood farthest
+ *  from there, which is the same reading where it never moved. */
 interface ControlTrack {
+  readonly farthestPlace: PlaceRead;
   readonly first: DrawnBox;
+  readonly firstPlace: PlaceRead;
   readonly firstRoom: number;
   readonly last: DrawnBox;
   readonly lastRoom: number;
@@ -6114,6 +6156,8 @@ const APPROVAL_CONTROL_WATCH: Record<string, WatchedControl> = {
 // What row 26's init script keeps on the page's window.
 declare global {
   interface Window {
+    /** Everything the page read, in the order the browser timed it in (`watchForMoves`). */
+    __approvalLanded?: LandedRead[];
     /** Where each watched control was first drawn, where it stands and how far it has moved
      *  since, kept frame by frame from the page's first (`watchForMoves`). */
     __approvalTracks?: Record<string, ControlTrack>;
@@ -6130,11 +6174,88 @@ declare global {
  * a read landing, the page's own type swapping from its fallback, a box above it growing
  * (Verification v40). Each surface draws its controls only once their place and their width
  * are settled, which is what makes that bound one a page can keep.
+ *
+ * With each place it keeps the reading that says what moved it: the chain of boxes the control
+ * hangs from, each with its box, its scroll and the width its scrollbar takes, and the blocks
+ * drawn above it in its column, read at the first frame that drew the control and again at the
+ * frame it stood farthest from there. Those two readings cost a walk of the page each, and
+ * only on a frame that moved the control, so the watch stays a watch and not a load of its own.
  */
 async function watchForMoves(page: Page, controls: Record<string, WatchedControl>): Promise<void> {
   await page.addInitScript((watched: Record<string, WatchedControl>) => {
     const tracks: Record<string, ControlTrack> = {};
     window.__approvalTracks = tracks;
+    // Everything the page reads, by the browser's own timings: the reads its code sends, and
+    // the code of a part of the page the browser fetches after the first paint - the margin's
+    // own (`web/src/features/margin/MarginColumn.tsx`), which is where today's issue page draws
+    // the sidebar these controls stand in.
+    const landed: LandedRead[] = [];
+    window.__approvalLanded = landed;
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        if (!(entry instanceof PerformanceResourceTiming)) continue;
+        landed.push({
+          at: Math.round(entry.responseEnd),
+          kind: entry.initiatorType,
+          path: new URL(entry.name, location.href).pathname,
+        });
+      }
+    }).observe({ buffered: true, type: "resource" });
+    // What a box is, for the reading: its tag, with the attributes a page names its own boxes
+    // by, which is what tells the page's own column from the margin's.
+    const nameOf = (element: Element) =>
+      `${element.tagName.toLowerCase()}${[...element.attributes]
+        .filter((attribute) => attribute.name === "id" || attribute.name.startsWith("data-"))
+        .map((attribute) =>
+          attribute.value === ""
+            ? `[${attribute.name}]`
+            : `[${attribute.name}=${attribute.value.slice(0, 24)}]`
+        )
+        .join("")}`;
+    const chainBoxOf = (element: Element): ChainBox => {
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      const borders =
+        Number.parseFloat(style.borderLeftWidth) + Number.parseFloat(style.borderRightWidth);
+      const across = element instanceof HTMLElement ? element.offsetWidth : rect.width;
+      return {
+        bar: Math.round(across - element.clientWidth - borders),
+        height: Math.round(rect.height),
+        name: nameOf(element),
+        scrollLeft: Math.round(element.scrollLeft),
+        scrollTop: Math.round(element.scrollTop),
+        scrolls: element.scrollHeight > element.clientHeight + 1,
+        width: Math.round(rect.width),
+        x: Math.round(rect.x),
+        y: Math.round(rect.y),
+      };
+    };
+    const placeRead = (drawn: Element, box: DrawnBox): PlaceRead => {
+      const chain: ChainBox[] = [];
+      const above: string[] = [];
+      // The blocks above it are read up to the box that scrolls its column and no further: what
+      // stands above that box is another column's, and carries this control nowhere.
+      let inTheColumn = true;
+      for (let step: Element | null = drawn; step !== null; step = step.parentElement) {
+        const read = chainBoxOf(step);
+        chain.push(read);
+        if (inTheColumn) {
+          for (
+            let before = step.previousElementSibling;
+            before !== null;
+            before = before.previousElementSibling
+          ) {
+            const rect = before.getBoundingClientRect();
+            if (rect.width === 0 || rect.height === 0 || rect.bottom > box.y + 1) continue;
+            above.push(
+              `${nameOf(before)} ${Math.round(rect.width)}x${Math.round(rect.height)} at (${Math.round(rect.x)}, ${Math.round(rect.y)})`
+            );
+          }
+        }
+        if (read.scrolls) inTheColumn = false;
+      }
+      return { above, at: Math.round(performance.now()), chain };
+    };
     const read = () => {
       const room = document.documentElement.clientWidth;
       for (const [name, { selector, words }] of Object.entries(watched)) {
@@ -6154,20 +6275,29 @@ async function watchForMoves(page: Page, controls: Record<string, WatchedControl
           y: rect.y,
         };
         const kept = tracks[name];
-        tracks[name] =
-          kept === undefined
-            ? { first: box, firstRoom: room, last: box, lastRoom: room, moved: 0 }
-            : {
-                first: kept.first,
-                firstRoom: kept.firstRoom,
-                last: box,
-                lastRoom: room,
-                moved: Math.max(
-                  kept.moved,
-                  Math.abs(box.x - kept.first.x),
-                  Math.abs(box.y - kept.first.y)
-                ),
-              };
+        if (kept === undefined) {
+          const place = placeRead(drawn, box);
+          tracks[name] = {
+            farthestPlace: place,
+            first: box,
+            firstPlace: place,
+            firstRoom: room,
+            last: box,
+            lastRoom: room,
+            moved: 0,
+          };
+          continue;
+        }
+        const moved = Math.max(Math.abs(box.x - kept.first.x), Math.abs(box.y - kept.first.y));
+        tracks[name] = {
+          farthestPlace: moved > kept.moved ? placeRead(drawn, box) : kept.farthestPlace,
+          first: kept.first,
+          firstPlace: kept.firstPlace,
+          firstRoom: kept.firstRoom,
+          last: box,
+          lastRoom: room,
+          moved: Math.max(kept.moved, moved),
+        };
       }
       requestAnimationFrame(read);
     };
@@ -6175,9 +6305,47 @@ async function watchForMoves(page: Page, controls: Record<string, WatchedControl
   }, controls);
 }
 
-/** What the watcher kept of this load. */
-function tracksOf(page: Page): Promise<Record<string, ControlTrack | undefined>> {
-  return page.evaluate(() => window.__approvalTracks ?? {});
+/** What the watcher kept of this load: each control's track, and everything the page read. */
+function tracksOf(
+  page: Page
+): Promise<{ landed: LandedRead[]; tracks: Record<string, ControlTrack | undefined> }> {
+  return page.evaluate(() => ({
+    landed: window.__approvalLanded ?? [],
+    tracks: window.__approvalTracks ?? {},
+  }));
+}
+
+/** One reading of where a control hung, as one line: the chain from the control out to the
+ *  page, each box with the room it took, and a box that scrolls with its scroll and the width
+ *  its scrollbar takes from that room. */
+function chainWords(chain: readonly ChainBox[]): string {
+  return chain
+    .map(
+      (box) =>
+        `${box.name} ${box.width}x${box.height} at (${box.x}, ${box.y})${
+          box.scrolls
+            ? ` scrolled to ${box.scrollTop},${box.scrollLeft} with a bar of ${box.bar} px`
+            : ""
+        }`
+    )
+    .join(" < ");
+}
+
+/** Why a control moved, in the two readings the watcher kept of it and what landed between
+ *  them: where it hung when it was first drawn, where it hung when it stood farthest from
+ *  there, what was drawn above it in its column at each, and every read and every piece of the
+ *  page's own code that landed in between. */
+function whatMovedIt(track: ControlTrack, landed: readonly LandedRead[]): string {
+  const between = landed
+    .filter((read) => read.at >= track.firstPlace.at && read.at <= track.farthestPlace.at)
+    .map((read) => `${read.kind} ${read.path} at ${read.at} ms`);
+  return [
+    `\n    first drawn at ${track.firstPlace.at} ms in ${chainWords(track.firstPlace.chain)}`,
+    `    with ${JSON.stringify(track.firstPlace.above)} above it in its column`,
+    `    farthest at ${track.farthestPlace.at} ms in ${chainWords(track.farthestPlace.chain)}`,
+    `    with ${JSON.stringify(track.farthestPlace.above)} above it in its column`,
+    `    and ${JSON.stringify(between)} landing between the two readings`,
+  ].join("\n");
 }
 
 /** One surface row 26 loads an approval request on. */
@@ -6186,6 +6354,12 @@ interface ApprovalSurface {
   /** Where the three controls stand on it: the card in the Inbox's reading pane, the sidebar's
    *  Review group on either issue page. */
   readonly inTheCard: boolean;
+  /** Whether the sidebar it draws those controls in stands at the head of the margin's column,
+   *  whose code the browser fetches after the first paint (`MARGIN_CODE`): today's issue page's
+   *  does, and the row holds that code back there to read the page in the state it leaves it in.
+   *  The new page draws its sidebar in a slot of its own, and its own code is loaded with the
+   *  margin's, so holding that code back would leave the whole page undrawn and read nothing. */
+  readonly inTheMargin: boolean;
   readonly name: string;
 }
 
@@ -6193,12 +6367,19 @@ const APPROVAL_SURFACES: readonly ApprovalSurface[] = [
   {
     address: (seed) => `/?item=${seed.askId}&assignee=everyone`,
     inTheCard: true,
+    inTheMargin: false,
     name: "the Inbox's reading pane",
   },
-  { address: (seed) => `/issues/${seed.issueKey}`, inTheCard: false, name: "today's issue page" },
+  {
+    address: (seed) => `/issues/${seed.issueKey}`,
+    inTheCard: false,
+    inTheMargin: true,
+    name: "today's issue page",
+  },
   {
     address: (seed) => `/issues/${seed.issueKey}?issue_page=new`,
     inTheCard: false,
+    inTheMargin: false,
     name: "the new issue page",
   },
 ];
@@ -6374,6 +6555,15 @@ async function expectApprovalPlaces(
 
 const ROW_26 = "row 26: an approval's controls do not move after a load";
 
+/** The margin's own code, which the browser fetches after the page's first paint
+ *  (`web/src/features/margin/MarginColumn.tsx`, one `import()` behind a Suspense). Today's
+ *  issue page draws its sidebar - the approval's state, Approve and Request changes in it - at
+ *  the head of the margin's column, so a page that draws that sidebar before this code lands
+ *  draws it in its own column and has the margin take it away a frame later. Row 26 holds the
+ *  code back on purpose, so it reads that state on every run rather than on the runs a loaded
+ *  machine put it in. */
+const MARGIN_CODE = /\/assets\/margin[-.][^/]*\.js$/i;
+
 // Row 26 of Verification v39, "an approval's controls do not move after a load", on the owner's
 // words of 2026-12-02 04:44Z: "'Approve,' 'Approved V1,' and 'Request changes' just appear on
 // the page wherever they happen to flow after the page reloads"
@@ -6393,6 +6583,15 @@ test(`${ROW_26} @phone`, async ({ page }) => {
   ];
   await watchForMoves(page, APPROVAL_CONTROL_WATCH);
   const reads = await gate(page, "GET", (path) => path.startsWith("/api/v1/"), "pass");
+  const marginCode = await gate(page, "GET", (path) => MARGIN_CODE.test(path), "pass");
+  // Every piece of code the page asks the server for, so a run on a build that names the
+  // margin's chunk otherwise says which names it did ask for rather than reading a page
+  // nothing was held back from.
+  const codeAsked: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith(".js")) codeAsked.push(path);
+  });
   for (const { replies, seed } of seeds) {
     const asked = replies === 0 ? "with no reply" : "with three replies";
     for (const surface of APPROVAL_SURFACES) {
@@ -6403,10 +6602,32 @@ test(`${ROW_26} @phone`, async ({ page }) => {
           // Held back over the page's first frames, so the page draws what it has before its
           // reads answer, and released with the page on the screen.
           reads.set("hold");
+          // The margin's own code with them, on the one surface whose sidebar stands in the
+          // margin's column: held until the page has drawn its own body, so the sidebar's place
+          // is read on a page that has already drawn, which is row 26's fault at `929e82fb` -
+          // the sidebar drawn in the page's own column, then taken into the margin's.
+          if (surface.inTheMargin) marginCode.set("hold");
+          const codeAskedBefore = codeAsked.length;
           if (load === "loaded") await page.goto(surface.address(seed));
           else await page.reload();
           await nextFrames(page);
           reads.set("pass");
+          if (surface.inTheMargin) {
+            // The page's own body, which the reads just released draw: the header it draws its
+            // title in. Everything the page can draw without the margin stands before the
+            // margin's code is let through.
+            await expect(
+              page.locator("[data-issue-header]").first(),
+              `${named}: the page's own body`
+            ).toBeVisible({ timeout: INBOX_READ_WAIT });
+            await nextFrames(page);
+            const codeThisLoad = codeAsked.slice(codeAskedBefore);
+            expect(
+              codeThisLoad.filter((path) => MARGIN_CODE.test(path)).length,
+              `${named}: the load asked the server for the margin's own code, of ${JSON.stringify(codeThisLoad)}`
+            ).toBeGreaterThan(0);
+            marginCode.set("pass");
+          }
           if (!surface.inTheCard) await openFoldedSidebar(page, named);
           const scope = surface.inTheCard
             ? inboxPane(page)
@@ -6419,7 +6640,7 @@ test(`${ROW_26} @phone`, async ({ page }) => {
           }
           await page.waitForLoadState("networkidle");
           await nextFrames(page);
-          const tracks = await tracksOf(page);
+          const { landed, tracks } = await tracksOf(page);
           for (const control of Object.keys(APPROVAL_CONTROL_WATCH)) {
             const track = tracks[control];
             if (track === undefined) throw new Error(`${named}: ${control} was never drawn`);
@@ -6433,7 +6654,7 @@ test(`${ROW_26} @phone`, async ({ page }) => {
                 : `; the state chip was "${chip.first.text}" ${Math.round(chip.first.width)} px wide and is "${chip.last.text}" ${Math.round(chip.last.width)} px`;
             expect(
               track.moved,
-              `${named}: ${control} was first drawn at ${placeOf(track.first)} in ${track.firstRoom} px of room and stands at ${placeOf(track.last)} in ${track.lastRoom} px${before}`
+              `${named}: ${control} was first drawn at ${placeOf(track.first)} in ${track.firstRoom} px of room and stands at ${placeOf(track.last)} in ${track.lastRoom} px${before}${whatMovedIt(track, landed)}`
             ).toBeLessThanOrEqual(1);
           }
           await expectApprovalPlaces(page, surface, seed, replies, named);
@@ -6441,6 +6662,147 @@ test(`${ROW_26} @phone`, async ({ page }) => {
       }
     }
   }
+});
+
+/** The read the Dashboard's list of what waits on the reader is built from
+ *  (`dashboard/useWaitingItems.ts`'s `openAsksQuery`): the list draws nothing until it has
+ *  answered, and fills the column it stands in when it does. Row 26 holds it back to put the
+ *  page in the state INFRA-1196's architect read on INFRA-481 - the Review group's place still
+ *  to be filled from above - on every run rather than on the runs a loaded machine put it in. */
+const WAITING_READ = /^\/api\/v1\/issues\/[^/]+\/asks$/;
+
+/** The new issue page, the surface row 26's Dashboard readings load. */
+const NEW_ISSUE_PAGE = APPROVAL_SURFACES[2];
+
+/** The widths those readings use: the phone's, where the sidebar stands after the body and the
+ *  whole Dashboard stands above the Review group, and 1440 px, where the group stands in a
+ *  column of its own beside it (Verification v55). The `iphone` project reads the phone's width
+ *  with touch. */
+function dashboardWidths(): readonly number[] {
+  return test.info().project.name === "iphone" ? [390] : [1440, 390];
+}
+
+// Row 26's third reading (Verification v55): the same three controls on an issue whose
+// Dashboard is of real length, on the new page. At 390 px the sidebar stands after the body
+// (the design's 11.2), so everything the Dashboard draws stands above the group: at `929e82fb`
+// on INFRA-481 Approve was first drawn at y 2,375 and stood at 12,542 once the Dashboard's list
+// had filled, with no scroll (dispatch://INFRA-6758/comment/257ac11d-e0e7-474e-a032-1f22161d247e).
+// The row holds that list's own read back over the page's first frames, so the group is read in
+// that state on every run.
+// SLOW(>=2s): an issue of nine asks seeded, then two widths, each loaded twice.
+test(`${ROW_26}, an issue whose Dashboard is of real length @phone`, async ({ page }) => {
+  test.slow();
+  test.setTimeout(600_000);
+  const seed = await seedApprovalOnALongDashboard();
+  await watchForMoves(page, APPROVAL_CONTROL_WATCH);
+  const reads = await gate(page, "GET", (path) => path.startsWith("/api/v1/"), "pass");
+  // After the reads' own gate, so this narrower route takes the list's read first: Playwright
+  // offers a request to the handlers in the order their routes were made, newest first.
+  const waiting = await gate(page, "GET", (path) => WAITING_READ.test(path), "pass");
+  for (const width of dashboardWidths()) {
+    await at(page, width);
+    for (const load of ["loaded", "loaded again"]) {
+      const named = `the new issue page on a Dashboard of real length, at ${width} px, ${load}`;
+      reads.set("hold");
+      waiting.set("hold");
+      if (load === "loaded") await page.goto(NEW_ISSUE_PAGE.address(seed));
+      else await page.reload();
+      await nextFrames(page);
+      // Every read but the Dashboard's list, so the page draws its body and the sidebar with
+      // the column above the group still to fill.
+      reads.set("pass");
+      const review = page.locator('[data-testid="issue-review"]').first();
+      await expect(review, `${named}: the sidebar's Review group`).toBeVisible({
+        timeout: INBOX_READ_WAIT,
+      });
+      await expect(
+        review.locator("[data-approval-loading]").or(review.getByRole("button")).first(),
+        `${named}: the group holds its place while the Dashboard's list is still to come`
+      ).toBeVisible({ timeout: INBOX_READ_WAIT });
+      // The list now, which fills the column above the group in one go.
+      waiting.set("pass");
+      await expect(
+        page.getByTestId("dashboard-waiting-count"),
+        `${named}: the Dashboard's list of what waits`
+      ).toBeVisible({ timeout: INBOX_READ_WAIT });
+      for (const name of APPROVAL_CONTROLS) {
+        await expect(
+          review.getByRole("button", { name: new RegExp(`^${name}\\b`) }).first(),
+          `${named}: ${name} is drawn`
+        ).toBeVisible({ timeout: INBOX_READ_WAIT });
+      }
+      await page.waitForLoadState("networkidle");
+      await nextFrames(page);
+      const { landed, tracks } = await tracksOf(page);
+      for (const control of Object.keys(APPROVAL_CONTROL_WATCH)) {
+        const track = tracks[control];
+        if (track === undefined) throw new Error(`${named}: ${control} was never drawn`);
+        const placeOf = (box: DrawnBox) => `(${Math.round(box.x)}, ${Math.round(box.y)})`;
+        expect(
+          track.moved,
+          `${named}: ${control} was first drawn at ${placeOf(track.first)} in ${track.firstRoom} px of room and stands at ${placeOf(track.last)} in ${track.lastRoom} px${whatMovedIt(track, landed)}`
+        ).toBeLessThanOrEqual(1);
+      }
+      await expectApprovalPlaces(page, NEW_ISSUE_PAGE, seed, 0, named);
+    }
+  }
+});
+
+// Row 26's fourth reading (Verification v56, INFRA-1196's architect of 2026-12-02,
+// dispatch://INFRA-6758/comment/6255de3e-7a3b-473e-908f-f54ee1fb7557): a group drawn only once
+// what stands above it has landed must say so. A reader who jumps to the Review group before
+// then - by the `#` of the group, which is what a link to it carries - finds its place with a
+// line saying it is loading in the group's own box, and not an empty place.
+// SLOW(>=2s): an issue of nine asks seeded, then one load with the Dashboard's list held back.
+test(`${ROW_26}, the Review group says it is loading until what stands above it has landed @phone`, async ({
+  page,
+}) => {
+  test.slow();
+  test.setTimeout(300_000);
+  const seed = await seedApprovalOnALongDashboard();
+  const reads = await gate(page, "GET", (path) => path.startsWith("/api/v1/"), "pass");
+  const waiting = await gate(page, "GET", (path) => WAITING_READ.test(path), "pass");
+  const named = "the new issue page on a Dashboard of real length, at 390 px, loaded";
+  await at(page, 390);
+  reads.set("hold");
+  waiting.set("hold");
+  await page.goto(NEW_ISSUE_PAGE.address(seed));
+  await nextFrames(page);
+  reads.set("pass");
+  await expect(
+    page.locator('[data-testid="issue-column"]').first(),
+    `${named}: the page's own column`
+  ).toBeVisible({ timeout: INBOX_READ_WAIT });
+  // The reader jumps to the group, as a link to it does, while the Dashboard's list is still
+  // to come.
+  await page.evaluate(() => {
+    window.location.hash = "issue-sidebar-review";
+  });
+  await nextFrames(page);
+  const review = page.locator('[data-testid="issue-review"]').first();
+  const loading = review.locator("[data-approval-loading]").first();
+  await expect(
+    loading,
+    `${named}: the group's own box holds the line saying it is loading`
+  ).toBeVisible({ timeout: INBOX_READ_WAIT });
+  await expect(
+    loading,
+    `${named}: the reader who jumped to the group is looking at that line`
+  ).toBeInViewport();
+  const place = await boxOf(review, `${named}: the group's box`);
+  expect(
+    place.height,
+    `${named}: the group's place is ${place.height} px tall, not empty`
+  ).toBeGreaterThan(0);
+  // The list lands, and the controls take the place the line held.
+  waiting.set("pass");
+  for (const name of APPROVAL_CONTROLS) {
+    await expect(
+      review.getByRole("button", { name: new RegExp(`^${name}\\b`) }).first(),
+      `${named}: ${name} stands where the line stood`
+    ).toBeVisible({ timeout: INBOX_READ_WAIT });
+  }
+  await expect(loading, `${named}: the line is gone once the controls are drawn`).toHaveCount(0);
 });
 
 /** Whether the picture of the document's first section has loaded: `complete` with a size of
@@ -6797,9 +7159,9 @@ test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ pa
       await expect
         .poll(
           async () => {
-            const watched = await tracksOf(page);
+            const { tracks } = await tracksOf(page);
             return Object.keys(APPROVAL_CONTROL_WATCH).filter(
-              (control) => watched[control] !== undefined
+              (control) => tracks[control] !== undefined
             ).length;
           },
           {
@@ -6845,14 +7207,14 @@ test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ pa
         documentIs,
         `${named}: the document stood ${documentWas} px tall before its pictures and its titles landed and stands ${documentIs} px tall with them in`
       ).toBe(documentWas);
-      const tracks = await tracksOf(page);
+      const { landed, tracks } = await tracksOf(page);
       for (const control of Object.keys(APPROVAL_CONTROL_WATCH)) {
         const track = tracks[control];
         if (track === undefined) throw new Error(`${named}: ${control} was never drawn`);
         const placeOf = (box: DrawnBox) => `(${Math.round(box.x)}, ${Math.round(box.y)})`;
         expect(
           track.moved,
-          `${named}: ${control} was first drawn at ${placeOf(track.first)} and stands at ${placeOf(track.last)}, with the document's pictures landing between the two readings`
+          `${named}: ${control} was first drawn at ${placeOf(track.first)} and stands at ${placeOf(track.last)}, with the document's pictures landing between the two readings${whatMovedIt(track, landed)}`
         ).toBeLessThanOrEqual(1);
       }
       // Each title stands over its own stored text, inside the pane, with nothing of the

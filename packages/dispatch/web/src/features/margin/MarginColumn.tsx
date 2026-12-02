@@ -1,5 +1,6 @@
 import { lazy, type ReactNode, Suspense } from "react";
 
+import { MarginCodeComing } from "../issue-page/margin-slot";
 import type { MarginProps } from "./Margin";
 
 /**
@@ -16,14 +17,16 @@ import type { MarginProps } from "./Margin";
  *
  * It stays mounted once it arrives, as it always was: the tab, the open thread and the composer
  * the reader left behind on an issue are still there when they come back to it
- * (`useMarginSheet.ts`). `fallback={null}` is what the reader sees on the frames before it
- * arrives, which is what the margin itself draws on the route they land on.
+ * (`useMarginSheet.ts`). The fallback draws nothing, which is what the margin itself draws on
+ * the route the reader lands on; it says, while it stands, that the margin's code is still
+ * coming, so today's issue page draws no sidebar in its own column that the margin is about to
+ * take into its (`MarginCodeComing`, `useMarginSidebarComing`).
  */
 const Margin = lazy(() => import("./Margin").then((module) => ({ default: module.Margin })));
 
 export function MarginColumn(props: MarginProps): ReactNode {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<MarginCodeComing />}>
       <Margin {...props} />
     </Suspense>
   );

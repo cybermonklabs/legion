@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -11,7 +11,12 @@ import {
   surfaceMutedStrongBg,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
-import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
+import {
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
+  textMutedOnSurface,
+} from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "../issue-page/details-error";
 import { PARENT_ERROR_ID } from "../issue-page/IssueMargin";
@@ -97,14 +102,29 @@ const quietButton = `ds-control inline-flex h-7 items-center rounded-md px-2 tex
  *  pair, as each surface that re-places itself names the bound its own drawing needs: the
  *  Inbox's column has `COLUMN_QUIET_MS` and `COLUMN_LIMIT_MS` (`inbox/column-limit.ts`), and a
  *  deep link's landing correction, which must outlive the slowest drawing on the page, has its
- *  own far longer one (`doc/refocus-when-settled.ts`). A body still growing seconds after the
- *  page loaded is one the reader is already reading, so the group draws its controls rather than
- *  waiting on it. */
+ *  own far longer one (`doc/refocus-when-settled.ts`).
+ *
+ *  The limit is what a page whose reads never go quiet costs the reader: the group says it is
+ *  loading until then (`REVIEW_LOADING`), and the request is answerable on the Dashboard's own
+ *  list of what waits on them meanwhile (`dashboard/WaitingList.tsx`), so the limit is long
+ *  enough for a Dashboard of real length to fill under a loaded machine. At `929e82fb` three
+ *  seconds was not: on INFRA-481 at 390 px the column above the group grew from 844 to
+ *  11,011 px as that list filled, and Approve, drawn at the first quiet moment of that filling,
+ *  was carried from y 2,375 to 12,542 (dispatch://INFRA-6758/comment/257ac11d-e0e7-474e-a032-1f22161d247e). */
 const SETTLED_QUIET_MS = 200;
-const SETTLED_LIMIT_MS = 3_000;
+const SETTLED_LIMIT_MS = 30_000;
+
+/** The group's own `#`, so a reader jumps to it from anywhere on the page - Details' link to
+ *  the review, an address that names it - and finds the group where it stands, as the Code
+ *  group's `#` does for a pull request's link (`HeaderPullRequest.tsx`). */
+const REVIEW_GROUP_ID = "issue-sidebar-review";
+
+/** What the group says while it waits for the place of its controls (`useSettledAboveIt`,
+ *  `useTypeLanded`): the group is loading, rather than an empty box under its heading. */
+const REVIEW_LOADING = "Loading…";
 
 /**
- * Whether what stands above the Review group has settled, so a control drawn in it now is drawn
+ * Whether what stands above the Review group has landed, so a control drawn in it now is drawn
  * in the place it will keep (row 26; the owner, 2026-12-02 04:44Z: "'Approve,' 'Approved V1,'
  * and 'Request changes' just appear on the page wherever they happen to flow after the page
  * reloads").
@@ -115,30 +135,57 @@ const SETTLED_LIMIT_MS = 3_000;
  * page. Beside the body and under the header the group stands in a box the body does not move,
  * so nothing waits and the controls are drawn at once.
  *
- * What grows is the page's own height, so the hold watches the document's body and lets go once
- * it has held its box for `SETTLED_QUIET_MS`, and never later than `SETTLED_LIMIT_MS`, so a
- * drawing that never settles still leaves the request answerable.
+ * Two things must hold before it lets go, and a quiet page holds both within a frame of its
+ * reads answering:
+ *
+ * - The page has no read out. What fills the body is the answers to those reads, one list item
+ *   at a time - the Dashboard draws each item of what waits on the reader only once that item's
+ *   own read has answered (`dashboard/WaitingList.tsx`) - so a page with a read still out is a
+ *   page that can still grow above the group. A gap between two of those answers is what a
+ *   quiet window alone reads as the end of the filling, and the fault row 26 holds is exactly
+ *   that misreading. The count is read from the query client inside the window rather than
+ *   watched (`useIsFetching`), so a read answering anywhere on the page draws nothing again.
+ * - The page's own height has held for `SETTLED_QUIET_MS`, which covers what grows with no read
+ *   of its own behind it: a picture decoding, the type swapping from its fallback, a document's
+ *   Markdown drawing.
+ *
+ * Never later than `SETTLED_LIMIT_MS`, so a page whose reads never go quiet still leaves the
+ * request answerable here.
  */
 function useSettledAboveIt(): boolean {
   const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const reads = useQueryClient();
   const [settled, setSettled] = useState(false);
   useEffect(() => {
     if (!afterTheBody) return;
     let quiet: number | undefined;
-    // The observer reports the box as it starts watching, so a page that is already still
-    // starts the quiet clock at once.
-    const watching = new ResizeObserver(() => {
+    // The end of the window: the page has been still for it, so the group lets go unless a read
+    // is out, which is a page that can still grow above the group - then the window runs again.
+    const landed = () => {
+      if (reads.isFetching() > 0) {
+        quiet = window.setTimeout(landed, SETTLED_QUIET_MS);
+        return;
+      }
+      setSettled(true);
+    };
+    const restart = () => {
       window.clearTimeout(quiet);
-      quiet = window.setTimeout(() => setSettled(true), SETTLED_QUIET_MS);
-    });
+      quiet = window.setTimeout(landed, SETTLED_QUIET_MS);
+    };
+    // The observer reports the box as it starts watching, which starts the window on a page
+    // that is already still.
+    const watching = new ResizeObserver(restart);
     watching.observe(document.body);
+    // A place read as landed is the place the group keeps: the controls are drawn there and a
+    // read that lands later moves nothing of theirs, so the answer never goes back. Never later
+    // than the limit, whatever the page is still doing.
     const limit = window.setTimeout(() => setSettled(true), SETTLED_LIMIT_MS);
     return () => {
       window.clearTimeout(quiet);
       window.clearTimeout(limit);
       watching.disconnect();
     };
-  }, [afterTheBody]);
+  }, [afterTheBody, reads]);
   return !afterTheBody || settled;
 }
 
@@ -598,17 +645,30 @@ export function IssueSidebarGroups({
         <SidebarRow label="Blocked by">{keyList(blockers, "blocked-by", "blockers")}</SidebarRow>
         <SidebarRow label="Blocks">{keyList(blocked, "blocks", "blocked issues")}</SidebarRow>
       </SidebarGroup>
-      <SidebarGroup title="Review">
+      <SidebarGroup id={REVIEW_GROUP_ID} title="Review">
         <div
           className="flex min-w-0 flex-wrap items-center gap-2 text-sm"
           data-testid="issue-review"
           ref={reviewBox}
         >
-          {/* The group draws its heading alone until what stands above it has settled, where
-              that can still move it (`useSettledAboveIt`), and until the faces it draws in have
-              loaded (`useTypeLanded`): the state chip, Approve and Request changes are drawn in
-              the place and at the width they will keep, or not yet drawn at all (row 26). */}
-          {!(settledAboveIt && typeLanded) ? null : (
+          {/* The group holds its place with a line saying it is loading until what stands above
+              it has landed, where that can still move it (`useSettledAboveIt`), and until the
+              faces it draws in have loaded (`useTypeLanded`): the state chip, Approve and
+              Request changes are drawn in the place and at the width they will keep, and never
+              in a place they leave (row 26). A reader who jumps to the group before then - by
+              `#${REVIEW_GROUP_ID}`, or Details' link to it - finds that line in its place rather
+              than an empty box (INFRA-1196's architect, 2026-12-02,
+              dispatch://INFRA-6758/comment/6255de3e-7a3b-473e-908f-f54ee1fb7557), and the line
+              stands one control tall, so what the sidebar draws below it does not move when the
+              controls take its place. */}
+          {!(settledAboveIt && typeLanded) ? (
+            <p
+              className={`inline-flex h-7 items-center max-md:h-9 ${textMutedOnSurface}`}
+              data-approval-loading=""
+            >
+              {REVIEW_LOADING}
+            </p>
+          ) : (
             <>
               {/* A root issue of a gated project reads its gate step by step; the chip stays
                   beside those steps whenever no step drawn reviews the primary document, so an

@@ -370,6 +370,57 @@ export async function seedApprovalWithReplies(replies = 3): Promise<OpenAskSeed>
   return { askId: second.ask.id, issueKey: issue.key };
 }
 
+/** How many questions wait on the reader beside the approval request on the issue row 26 reads
+ *  the Review group on (`seedApprovalOnALongDashboard`). The Dashboard draws the first five
+ *  items of what waits (`dashboard/WaitingList.tsx`'s `WAITING_STEP`) with More under them, so
+ *  this is more than the list draws at once, as INFRA-481's own is. */
+const LONG_DASHBOARD_ASKS = 8;
+
+/** An approval request that waits on the reader, on an issue whose Dashboard is of real length,
+ *  as INFRA-481's copy is: eight questions wait on the reader beside the request, each with
+ *  replies and with options to draw, so the Dashboard's list of what waits fills the column
+ *  above the sidebar on a phone, where the sidebar stands after the body (the design's 11.2).
+ *  Row 26 reads the Review group's controls on it: at `929e82fb` the group was drawn in the
+ *  first quiet moment of that filling and carried thousands of pixels down the page by the rest
+ *  of it (dispatch://INFRA-6758/comment/257ac11d-e0e7-474e-a032-1f22161d247e). */
+export async function seedApprovalOnALongDashboard(): Promise<OpenAskSeed> {
+  const key = await project();
+  const issue = await createIssue({
+    force: true,
+    project: key,
+    spec: "# The gateway\n\nThe gateway stands in front of every model.\n",
+    title: "The model gateway's first release, with every caller moved behind it",
+  });
+  await patchIssue(issue.key, { priority: 1 });
+  await patchIssue(issue.key, { status: "in_progress" });
+  const opened = withOpenedAsk(
+    await requestApproval(
+      issue.primary_artifact_id,
+      { summary: "The gateway's first release." },
+      asker
+    )
+  );
+  for (let index = 0; index < LONG_DASHBOARD_ASKS; index += 1) {
+    const ask = await createAsk(
+      issue.key,
+      {
+        options: OPTIONS.map((label) => ({ label })),
+        question: `Question ${index + 1} of the release: which way does the gateway answer a caller whose model has been taken out of the catalogue, and who is told first?`,
+        urgency: "high",
+      },
+      asker
+    );
+    await createComment(
+      issue.key,
+      { ask_id: ask.id, body: `Reply ${index + 1}: the caller is answered from the catalogue.` },
+      replyAuthor(index, LONG_DASHBOARD_ASKS)
+    );
+  }
+  expect(opened.ask.kind).toBe("approval");
+  await expectWaitsOnReader(opened.ask.id);
+  return { askId: opened.ask.id, issueKey: issue.key };
+}
+
 /** An approval request shaped as INFRA-481's sample on the preview (R1's list, item 9): the spec
  *  approved at version 1 by a person, then written again to version 2, a Verification document
  *  at version 1, and one request that covers spec v2 and verification.md v1 together (opened with

@@ -537,18 +537,27 @@ function NavigationContents({
 function ShellProviders({
   children,
   drawer,
+  keepsSidebar,
   navigation,
   openHelp,
 }: {
   children: ReactNode;
   drawer: MarginDrawer | undefined;
+  /** Whether the margin keeps the column whose head holds today's issue page's sidebar, which
+   *  that page waits for rather than drawing the sidebar in its own column and having the margin
+   *  take it away a frame later (`useMarginSidebarComing`). */
+  keepsSidebar: boolean;
   navigation: ShellNavigation | undefined;
   openHelp: () => void;
 }): ReactNode {
   return (
     <MarginProvider>
       <ReferenceNamesProvider>
-        <MarginSlotProvider drawer={drawer} drawsSlot={drawer !== undefined}>
+        <MarginSlotProvider
+          drawer={drawer}
+          drawsSlot={drawer !== undefined}
+          keepsSidebar={keepsSidebar}
+        >
           <ShellNavigationContext.Provider value={navigation}>
             <ShortcutHelpOpener.Provider value={openHelp}>{children}</ShortcutHelpOpener.Provider>
           </ShellNavigationContext.Provider>
@@ -1050,7 +1059,16 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   }`;
 
   return (
-    <ShellProviders drawer={detailsDrawer} navigation={shellNavigation} openHelp={openHelp}>
+    <ShellProviders
+      drawer={detailsDrawer}
+      // The margin draws the box today's issue page's sidebar stands in wherever it keeps a
+      // column of its own and is not the new page's Details (`MarginSheet`), which is this
+      // answer, read from the route, the reader's collapse preference and the width the shell
+      // already answers its own gutter from.
+      keepsSidebar={marginColumnShown && !isCompactViewport && !issueFrame}
+      navigation={shellNavigation}
+      openHelp={openHelp}
+    >
       <div
         className={`${fillsViewport ? "flex h-screen flex-col supports-[height:100dvh]:h-dvh xl:flex-row" : "xl:flex"} ${canvasText}`}
         data-testid="app-shell"

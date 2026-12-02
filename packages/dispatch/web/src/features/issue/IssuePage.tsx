@@ -23,7 +23,7 @@ import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
-import { useMarginSidebarBox } from "../issue-page/margin-slot";
+import { useMarginSidebarBox, useMarginSidebarComing } from "../issue-page/margin-slot";
 import { PlanTab } from "../plan/PlanTab";
 import {
   type IssueRoute,
@@ -273,12 +273,24 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const marginSidebar = useMarginSidebarBox();
+  // The margin's own code is fetched after the first paint, and the box it offers this page's
+  // sidebar comes with it (`useMarginSidebarComing`). Until then the page draws no sidebar at
+  // all: one drawn in the page's own column now is one the margin takes into its own the moment
+  // that code lands, and every property moves with it - the approval's state, Approve and
+  // Request changes among them (row 26 of INFRA-6758's Verification).
+  const marginSidebarComing = useMarginSidebarComing();
   const desktopLayout = useMediaQuery(READING_PANE_QUERY);
   const phoneLayout = useMediaQuery(HEADER_SCROLLS_QUERY);
   // Whether the sidebar's groups are folded out of sight: the page folds them to one line under
   // the header from 761 to 1279 px (`SidebarFold`), and the header says a refusal one of their
-  // rows holds while they are.
-  const sidebarFolded = marginSidebar === null && !desktopLayout && !phoneLayout && !sidebarOpen;
+  // rows holds while they are. A sidebar the page has not drawn yet is folded nowhere, and
+  // holds no refusal to say.
+  const sidebarFolded =
+    !marginSidebarComing &&
+    marginSidebar === null &&
+    !desktopLayout &&
+    !phoneLayout &&
+    !sidebarOpen;
   const handleSpecToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
     setSpecToolbar(next);
     if (next === undefined) {
@@ -507,7 +519,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         priorityWrite={priorityWrite}
         onRevealSidebar={() => setSidebarOpen(true)}
         state={issueState}
-        sidebar={marginSidebar ?? sidebar}
+        sidebar={marginSidebarComing ? null : (marginSidebar ?? sidebar)}
         sidebarFolded={sidebarFolded}
       />
       <div
@@ -517,7 +529,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             : "flex flex-col gap-4"
         }
       >
-        {marginSidebar !== null ? null : !desktopLayout && !phoneLayout ? (
+        {marginSidebarComing || marginSidebar !== null ? null : !desktopLayout && !phoneLayout ? (
           <SidebarFold onOpenChange={setSidebarOpen} open={sidebarOpen} slot={setSidebar} />
         ) : (
           <aside
