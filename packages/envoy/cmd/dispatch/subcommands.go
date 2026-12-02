@@ -514,10 +514,10 @@ transaction that first waits, for 1 s at most, for a batch of the keyword fill o
 then it deletes every 'row' mark. A mark of a table a reset has since emptied, whose token is not the
 keyword fill's cursor row's, it deletes and writes no row.
 Run it before a rollback to a build before that migration, and roll back only once it exits 0 with failed=0.
-It prints one line, keyword-versions-restore: written=<n> failed=<n> stale=<n>, stale counting the marks of
+It prints the line keyword-versions-restore: written=<n> failed=<n> stale=<n>, stale counting the marks of
 a table a reset emptied that it deleted and wrote no row for, with failed_rows= naming the first ten
 versions it could not write, whose spec version's vector is gone: each keeps its narrowed vector and its
-mark, and the run exits 1.
+mark, and the run exits 1. Where it refuses or stops, a second line says why, and the run exits 1.
 It refuses, with exit 1, while a live server process of this build serves and no process of an earlier
 build is in the fleet, since that process's pass would narrow each version again: start a process of the
 build you roll back to first, whose row holds that pass, or stop every process, then run it again.
@@ -527,21 +527,29 @@ It opens and migrates the database DATABASE_URL names, and can be run again at a
 // keywordVersionsRestore runs `envoy-dispatch keyword-versions-restore`, the rollback of the keyword
 // table's spec vectors (textversions.RestoreSpecVectors): it writes each issue version the pass
 // narrowed whole again and deletes every mark, so a build that reads no narrowed version reads each
-// one whole. It prints one line, the rows it wrote, the rows it could not write with the first of
-// them named, and the marks of a table a reset emptied it deleted and wrote no row for, and exits 1
+// one whole. It prints a line of the rows it wrote, the rows it could not write with the first of
+// them named, and the marks of a table a reset emptied it deleted and wrote no row for, and a
+// second line where it refused or stopped, and exits 1
 // when any is left, when the run stopped, or when it refused because a live process of this build
-// would narrow again (textversions.RestoreRefusedError), which it names.
+// would narrow again (textversions.RestoreRefusedError), which it names. A write to out that fails
+// exits 1 too, since what it prints is the run's whole report.
 // It writes keyword versions alone, never a document, so it installs no block schema
 // (openMigratedWithoutBlockSchema).
 func keywordVersionsRestore(ctx context.Context, args []string, databaseURL string, out io.Writer) int {
 	flags := flag.NewFlagSet("keyword-versions-restore", flag.ContinueOnError)
 	flags.SetOutput(out)
-	flags.Usage = func() { fmt.Fprint(out, keywordVersionsRestoreUsage) }
+	var usageErr error
+	flags.Usage = func() { _, usageErr = fmt.Fprint(out, keywordVersionsRestoreUsage) }
 	if err := flags.Parse(args); err != nil {
+		if usageErr != nil {
+			return 1
+		}
 		return 2
 	}
 	if flags.NArg() > 0 {
-		fmt.Fprintf(out, "keyword-versions-restore: unexpected argument %q; it takes none\n", flags.Arg(0))
+		if _, err := fmt.Fprintf(out, "keyword-versions-restore: unexpected argument %q; it takes none\n", flags.Arg(0)); err != nil {
+			return 1
+		}
 		return 2
 	}
 	database, ok := openMigratedWithoutBlockSchema(ctx, "keyword-versions-restore", databaseURL, out)
@@ -550,24 +558,27 @@ func keywordVersionsRestore(ctx context.Context, args []string, databaseURL stri
 	}
 	defer database.Pool.Close()
 	restore, err := textversions.RestoreSpecVectors(ctx, database)
-	line := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d stale=%d", restore.Written, restore.Failed, restore.Stale)
+	report := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d stale=%d", restore.Written, restore.Failed, restore.Stale)
 	if len(restore.FailedRows) > 0 {
-		line += " failed_rows=" + strings.Join(restore.FailedRows, ",")
+		report += " failed_rows=" + strings.Join(restore.FailedRows, ",")
 	}
-	fmt.Fprintln(out, line)
+	code := 0
 	var refused *textversions.RestoreRefusedError
 	switch {
 	case errors.As(err, &refused):
-		fmt.Fprintf(out, "keyword-versions-restore: refused: %v. Start a process of the build you roll back to, whose row holds "+
-			"their pass, or stop each of them, then run keyword-versions-restore again\n", err)
-		return 1
+		report += fmt.Sprintf("\nkeyword-versions-restore: refused: %v. Start a process of the build you roll back to, whose row holds "+
+			"their pass, or stop each of them, then run keyword-versions-restore again", err)
+		code = 1
 	case err != nil:
-		fmt.Fprintf(out, "keyword-versions-restore: stopped: %v\n", err)
-		return 1
+		report += fmt.Sprintf("\nkeyword-versions-restore: stopped: %v", err)
+		code = 1
 	case restore.Failed > 0:
+		code = 1
+	}
+	if _, err := fmt.Fprintln(out, report); err != nil {
 		return 1
 	}
-	return 0
+	return code
 }
 
 // loadServerURL resolves the dashboard origin exactly as the server does, for a subcommand

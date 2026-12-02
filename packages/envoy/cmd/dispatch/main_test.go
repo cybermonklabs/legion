@@ -1,8 +1,6 @@
 package main
 
 //ci:reads packages/envoy/internal/dispatch/store/migrations/* TestHealthzReportsAnUnstampedCommitAsNull
-//ci:reads skills/**/*.md TestKeywordVersionsRestoreWritesEachWholeVectorBack's textversionstest.WriteProductionShape reads its specs from the checkout's markdown files under skills and docs (readSpecCorpus, checkoutRoot)
-//ci:reads docs/**/*.md TestKeywordVersionsRestoreWritesEachWholeVectorBack's textversionstest.WriteProductionShape reads its specs from the checkout's markdown files under skills and docs (readSpecCorpus, checkoutRoot)
 
 import (
 	"bytes"

@@ -1077,7 +1077,7 @@
   - TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck  # 1.3 s
   - TestAParkedLanesTimerStartsOnceNoGoroutineServesIt  # 0.4 s
   - TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling  # 0.5 s
-  - TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce  # 56.1 s, an issue pod's run without -race on 2026-12-02 (dispatch://INFRA-7359), not run 45782644966's
+  - TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce  # 56.1 s, from an issue pod's run without -race, not from the run the Times line names
   - TestAPatchThatWaitedNeverMovesUpdatedAtBackward  # 1.1 s
   - TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn  # 2.1 s
   - TestAPersonPageDecidesAndListsInOneSnapshot  # 0.7 s

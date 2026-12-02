@@ -110,9 +110,9 @@ jobs:
       # neither PATH nor a /usr/lib/postgresql/<major>/bin directory gives both of the service's
       # major or later, since pg_dump N dumps servers up to N
       # (packages/envoy/deploy/scripts/autodeploy.sh). The service is PostgreSQL 18 (the pgvector
-      # row of .github/ci-images.yaml), and the runner image's own client is older: run 46914941722
-      # printed pg_dump 16.16 from PATH after postgresql-client-18 installed, since
-      # postgresql-common's pg_wrapper, which /usr/bin/pg_dump is, ran the image's own 16. So this
+      # row of .github/ci-images.yaml), and the runner image's own client is older: PATH gives
+      # pg_dump 16 after postgresql-client-18 installs, since postgresql-common's pg_wrapper,
+      # which /usr/bin/pg_dump is, runs the image's own client 16. So this
       # installs postgresql-client-18 from apt.postgresql.org as daemon-go's leg 4 step installs
       # postgresql-18 (.github/workflows/ci-job-daemon-go.yaml): it holds apt.postgresql.org's
       # signing key to the SHA-256 the worker image pins, read from

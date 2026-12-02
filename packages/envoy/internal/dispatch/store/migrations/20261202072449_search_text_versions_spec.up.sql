@@ -1,6 +1,6 @@
 -- 20261202072449_search_text_versions_spec.up.sql
 --
--- dispatch://INFRA-7359: an issue version of the keyword table (search_text_versions, migration
+-- An issue version of the keyword table (search_text_versions, migration
 -- 20261120021308) stores its spec's vector once. An issue version's vector is its key and title at
 -- weight A and the text of its spec version at weight C, and the spec version's own vector is
 -- already stored in artifact_versions.search, the row its spec_artifact_id and spec_version name

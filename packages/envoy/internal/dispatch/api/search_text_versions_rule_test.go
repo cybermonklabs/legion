@@ -329,8 +329,8 @@ type r3AtCut struct {
 	answers []*statementAnswer
 }
 
-// TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce holds R3 of dispatch://INFRA-7359
-// under the rule: a search at a past time answers the same items in the same order for every cut
+// TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce holds R3 under the rule: a search
+// at a past time answers the same items in the same order for every cut
 // it answers with every row whole, on a table the keyword fill's background pass narrowed, on one
 // it narrowed twice over a log that grew between, and on a restore of the whole database.
 //
@@ -691,7 +691,7 @@ var r3Statements = map[bool]string{true: "r3_ranking_first", false: "r3_reading_
 // (searchScanSettings over searchKeywordScan), each setting in an Exec of its own as at a cut.
 //
 // The text holds its cut, so each statement is planned for its own cut, and the planning is the
-// statement's cost here: on the pod's PostgreSQL 18.7 on 2026-12-02, EXPLAIN (ANALYZE, SUMMARY) of
+// statement's cost here: on the pod's PostgreSQL 18.7, EXPLAIN (ANALYZE, SUMMARY) of
 // a cut's statement on B read 37 to 66 ms of planning and 1.3 to 8.7 ms of execution, and the
 // test, sending each statement as the store sends a bound one (pgx.QueryExecModeCacheDescribe,
 // planned at each run), ran its statements for 6 m 29 s. So each of the cut's two statements is
@@ -818,7 +818,7 @@ const r3PostgresLibraries = "/usr/lib/postgresql"
 // <= N", packages/envoy/deploy/scripts/autodeploy.sh). It takes the two PATH gives where both run
 // and print such a major, else the two of the newest r3PostgresLibraries/<major>/bin where both
 // run and print such a major: PATH can give an older major first, as on CI's runner, whose
-// /usr/bin/pg_dump, postgresql-common's pg_wrapper, printed 16.16 in run 46914941722 after
+// /usr/bin/pg_dump, postgresql-common's pg_wrapper, printed 16.16 after
 // postgresql-client-18 installed its two in /usr/lib/postgresql/18/bin. It logs the two it takes,
 // with their versions, and where no pair is it fails t, naming each pair it tried, with what each
 // tool printed for --version or why it did not run, and the server's version.

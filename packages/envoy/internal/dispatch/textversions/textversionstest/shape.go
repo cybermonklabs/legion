@@ -3,11 +3,8 @@ package textversionstest
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"math"
 	"math/rand/v2"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -22,10 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ProductionKind is one kind of item of production's keyword table, as INFRA's controller read it
-// for dispatch://INFRA-7359 (dispatch://INFRA-7359/comment/4405eb35-e0a8-4a72-b133-727c3650b0c8,
-// its block 3, read 2026-12-02T00:46:30Z): the rows, the items they are versions of, and the
-// bytes of their body and search columns as stored (sum of pg_column_size).
+// ProductionKind is one kind of item of production's keyword table: the rows, the items they are
+// versions of, and the bytes of their body and search columns as stored (sum of pg_column_size).
 type ProductionKind struct {
 	Kind                   string
 	Rows, Items            int
@@ -51,19 +46,27 @@ var Production = []ProductionKind{
 	{Kind: "message", Rows: 31_857, Items: 31_820, BodyBytes: 26_598_782, SearchBytes: 36_546_530},
 }
 
-// ProductionRetitleRows is the issue rows of production an issue.updated started, of its 110,761
-// (the same read, its block 5): the rest are one issue.created an issue and the artifact.version
-// rows of their primary documents' versions.
+// ProductionRetitleRows is the issue rows of production an issue.updated started, of its 110,761:
+// the rest are one issue.created an issue and the artifact.version rows of their primary
+// documents' versions.
 const ProductionRetitleRows = 2_165
 
 // ProductionRecomposed and ProductionRecomposeSample are a 5 % sample of production's issue rows
 // (5,627, each naming a spec version with a document vector) and those of them whose vector equals
-// ts_filter(search, '{a}') || setweight(artifact_versions.search, 'C') (5,230), as INFRA's
-// controller read them (dispatch://INFRA-7359/comment/fd0a2732-ca1a-40d2-b519-b281268c44ec, read
-// 2026-12-02T01:28:22Z): 7.1 % do not recompose.
+// ts_filter(search, '{a}') || setweight(artifact_versions.search, 'C') (5,230): 7.1 % do not
+// recompose.
 const (
 	ProductionRecomposed      = 5_230
 	ProductionRecomposeSample = 5_627
+)
+
+// ProductionNarrowed and ProductionNarrowedWhole are the bytes as stored (pg_column_size) of the
+// vectors of the issue rows of another sample of production's that recompose from their spec
+// version (2,047): narrowed, their key and title with the spec's lexemes without positions, and
+// whole. The narrowed ones hold 0.553 of the whole bytes.
+const (
+	ProductionNarrowed      = 18_957_740
+	ProductionNarrowedWhole = 34_292_251
 )
 
 // ProductionShape is what WriteProductionShape wrote that a test needs to know.
@@ -111,8 +114,8 @@ type SpecVersion struct {
 const (
 	// shapeSeed seeds every choice WriteProductionShape makes, with its scale.
 	shapeSeed = 7359
-	// specMinBytes and specMaxBytes bound the markdown files the specs are made from, and
-	// specLargeBytes splits them in two for the choice of each issue's file.
+	// specMinBytes and specMaxBytes bound the markdown of the specs' first versions, and
+	// specLargeBytes splits them in two for the choice of each issue's.
 	specMinBytes   = 8 << 10
 	specMaxBytes   = 200 << 10
 	specLargeBytes = 20 << 10
@@ -168,14 +171,14 @@ var shapeAnswered = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 // event with the posts of its step in one transaction of its own, the issues' steps in turn, so
 // each version starts at a time of its own.
 //
-// The specs are this repository's markdown files of 8 to 200 KB (skills/**/*.md and
-// docs/**/*.md of the checkout), in sorted path order, each issue's version 1 a file and each
-// later version an edit of the one before it (a paragraph replaced or added). Each issue's file
-// is the next one, in an order the seed shuffles, of the large files (20 KB or more) while the
-// issue rows written so far stand below production's 18,531 bytes a row, and of the small ones
-// otherwise, so their bytes a row come near production's. The posts are paragraphs of the same
-// files, about as long as production's posts. Each choice comes from one seed and scale, so a
-// checkout and a scale give one fixture.
+// The specs are the fixture's own text, which it makes from its seed alone (generateSpecCorpus):
+// made-up words whose vectors hold about as many positions for each lexeme as production's. Each
+// issue's version 1 is a spec of 8 to 200 KB, the corpus's next one, in an order the seed
+// shuffles, of the large ones (20 KB or more) while the issue rows written so far stand below
+// production's 18,531 bytes a row, and of the small ones otherwise, so their bytes a row come near
+// production's; each later version is an edit of the one before it (a paragraph replaced or
+// added). The posts are paragraphs of the same text, about as long as production's posts. Each
+// choice comes from one seed and scale, so a scale gives one fixture.
 //
 // Of the issue rows that name a spec version with a vector, 7.1 % do not recompose from it, as
 // production's sample: its Differing versions, which it writes after the rest, and its Halved one.
@@ -189,7 +192,7 @@ func WriteProductionShape(t testing.TB, database *store.Store, broker *events.Br
 		t.Fatalf("the production shape needs at least %d issues, one for each special version; scale is %d", shapeSpecials, scale)
 	}
 	rng := rand.New(rand.NewPCG(shapeSeed, uint64(scale)))
-	corpus := readSpecCorpus(t)
+	corpus := generateSpecCorpus()
 	plan := planShape(rng, scale)
 	w := shapeWriter{t: t, database: database, broker: broker, rng: rng, corpus: corpus, plan: plan,
 		issues: make([]ShapeIssue, scale+1), prior: make([]string, scale+1), retitles: make([]int, scale+1)}
@@ -305,9 +308,9 @@ type shapeWriter struct {
 	rng      *rand.Rand
 	corpus   specCorpus
 	plan     shapePlan
-	// large and small are the corpus's files of each size, in the order the issues take them,
+	// large and small are the corpus's specs of each size, in the order the issues take them,
 	// and taken how many of each the issues took.
-	large, small           []specFile
+	large, small           []corpusSpec
 	takenLarge, takenSmall int
 	// rowBytes and rows are the bytes and the rows of the issue versions the issues' first spec
 	// versions stand for, each issue's first version's bytes once for each of its versions.
@@ -344,7 +347,7 @@ func (w *shapeWriter) writeStep(n int, step shapeStep) {
 			appended = append(appended, w.specVersion(tx, issue))
 		case "issue.updated":
 			w.retitles[n]++
-			issue.LatestTitle = fmt.Sprintf("%s, revision %d", issue.WrittenIssue.Title, w.retitles[n])
+			issue.LatestTitle = fmt.Sprintf("%s, revision %d", issue.Title, w.retitles[n])
 			appended = append(appended, issue.Event("issue.updated", issue.LatestTitle))
 		}
 		issueEvent = len(appended) - 1
@@ -361,19 +364,19 @@ func (w *shapeWriter) writeStep(n int, step shapeStep) {
 	}
 }
 
-// firstSpec is issue n's title and its spec's version 1: the next file of the large or the small
+// firstSpec is issue n's title and its spec's version 1: the next spec of the large or the small
 // ones, as the bytes a row of the issues written so far stand against production's, with what a
 // special issue's specs hold besides.
 func (w *shapeWriter) firstSpec(n int) (title, markdown string) {
-	var file specFile
+	var spec corpusSpec
 	if (w.rows == 0 || w.rowBytes/w.rows < Production[0].BytesARow()) && len(w.large) > 0 || len(w.small) == 0 {
-		file = w.large[w.takenLarge%len(w.large)]
+		spec = w.large[w.takenLarge%len(w.large)]
 		w.takenLarge++
 	} else {
-		file = w.small[w.takenSmall%len(w.small)]
+		spec = w.small[w.takenSmall%len(w.small)]
 		w.takenSmall++
 	}
-	title, markdown = file.title, file.markdown
+	title, markdown = spec.title, spec.markdown
 	switch n {
 	case repeatsTitleIssue:
 		markdown += "\n\n" + strings.TrimSpace(strings.Repeat(title+". ", titleRepeats))
@@ -551,84 +554,173 @@ func HalvedSpec() string {
 	return strings.TrimSpace(b.String())
 }
 
-// specCorpus is the markdown files the fixture's specs are made from, and the paragraphs of them
-// its edits and posts take.
+// specCorpus is the fixture's own text, which generateSpecCorpus makes: specs, the specs' first
+// versions, and paragraphs, which the specs' later versions and the posts take.
 type specCorpus struct {
-	files      []specFile
+	specs      []corpusSpec
 	paragraphs []string
 }
 
-// specFile is one markdown file of the corpus: its title, its first heading or else its name, and
+// corpusSpec is a spec's first version: its title, which its markdown's first heading holds, and
 // its markdown.
-type specFile struct {
+type corpusSpec struct {
 	title, markdown string
 }
 
-// readSpecCorpus reads the corpus from the checkout: every file under skills and docs whose name
-// ends .md and whose size is specMinBytes to specMaxBytes, in sorted path order, and of them each
-// paragraph of prose of 200 to 1,600 bytes, in order.
-func readSpecCorpus(t testing.TB) specCorpus {
-	t.Helper()
-	root := checkoutRoot(t)
-	var paths []string
-	for _, top := range []string{"skills", "docs"} {
-		if err := filepath.WalkDir(filepath.Join(root, top), func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".md") {
-				return err
-			}
-			info, err := entry.Info()
-			if err != nil {
-				return err
-			}
-			if info.Size() >= specMinBytes && info.Size() <= specMaxBytes {
-				paths = append(paths, path)
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("list the checkout's markdown under %s: %v", top, err)
-		}
-	}
-	slices.Sort(paths)
+// The corpus's sizes and the shape of its text (generateSpecCorpus). Its words are
+// corpusVocabulary made-up ones, which a Zipf law of exponent corpusZipf and value
+// corpusZipfValue draws, the shortest the most often, with a stop word (corpusStopWords) in place
+// of corpusStopShare of a sentence's words. So its vectors hold about as many positions for each
+// lexeme as production's: the size test's narrowed spec vectors hold about the share of their
+// whole bytes that production's do (ProductionNarrowed), and a post's body and vector come near
+// production's bytes a row.
+const (
+	// corpusSpecs is how many first versions of each size it makes: as many as the issues of the
+	// largest fixture a test writes (24) can take of either.
+	corpusSpecs      = 24
+	corpusParagraphs = 400
+	corpusVocabulary = 5_000
+	corpusZipf       = 1.1
+	corpusZipfValue  = 2.7
+	corpusStopShare  = 0.55
+)
+
+// corpusStopWords are words of PostgreSQL's english stop list: each takes a position in a vector
+// and gives it no lexeme, as in English prose.
+var corpusStopWords = strings.Fields("the of and to a in is that for it as with be on not this by are or an at from which when each its was but if so has they then no all can only")
+
+// corpusOnsets, corpusNuclei and corpusCodas are the parts of each syllable of the corpus's
+// made-up words, the codas often none.
+var (
+	corpusOnsets = strings.Fields("b c d f g h k l m n p r s t v w z br cl cr dr fl gr pl pr sk sl sp st tr sh ch th")
+	corpusNuclei = strings.Fields("a e i o u a e i o ai ea ou io")
+	corpusCodas  = []string{"", "", "", "n", "r", "s", "l", "t", "m", "x", "nd", "ck", "rt", "st"}
+)
+
+// generateSpecCorpus makes the corpus from shapeSeed alone (the PCG's second word 0, which no
+// scale is), so each run and each scale reads the same text and no other file changes it:
+// corpusSpecs specs of specMinBytes to just under specLargeBytes and as many of specLargeBytes to
+// specMaxBytes, each size drawn on a log scale, and corpusParagraphs paragraphs of 200 bytes or
+// more.
+func generateSpecCorpus() specCorpus {
+	rng := rand.New(rand.NewPCG(shapeSeed, 0))
+	text := corpusText{rng: rng, words: corpusWords(rng)}
+	text.zipf = rand.NewZipf(rng, corpusZipf, corpusZipfValue, uint64(len(text.words)-1))
 	var corpus specCorpus
-	for _, path := range paths {
-		markdown, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
-		}
-		file := specFile{title: strings.TrimSuffix(filepath.Base(path), ".md"), markdown: string(markdown)}
-		for _, line := range strings.Split(file.markdown, "\n") {
-			if heading, ok := strings.CutPrefix(line, "# "); ok && strings.TrimSpace(heading) != "" {
-				file.title = strings.TrimSpace(heading)
-				break
-			}
-		}
-		if runes := []rune(file.title); len(runes) > 120 {
-			file.title = strings.TrimSpace(string(runes[:120]))
-		}
-		corpus.files = append(corpus.files, file)
-		for _, paragraph := range strings.Split(file.markdown, "\n\n") {
-			paragraph = strings.TrimSpace(paragraph)
-			if len(paragraph) >= 200 && len(paragraph) <= 1_600 && !strings.Contains(paragraph, "```") &&
-				!strings.HasPrefix(paragraph, "|") && !strings.HasPrefix(paragraph, "#") {
-				corpus.paragraphs = append(corpus.paragraphs, paragraph)
-			}
-		}
+	for range corpusSpecs {
+		corpus.specs = append(corpus.specs, text.spec(specMinBytes, specLargeBytes-1))
 	}
-	if len(corpus.files) == 0 || len(corpus.paragraphs) == 0 {
-		t.Fatalf("the checkout at %s holds %d markdown files of %d to %d bytes under skills and docs, and %d paragraphs of them; the production shape needs some",
-			root, len(corpus.files), specMinBytes, specMaxBytes, len(corpus.paragraphs))
+	for range corpusSpecs {
+		corpus.specs = append(corpus.specs, text.spec(specLargeBytes, specMaxBytes))
+	}
+	for range corpusParagraphs {
+		corpus.paragraphs = append(corpus.paragraphs, text.paragraph(200+rng.IntN(600)))
 	}
 	return corpus
 }
 
-// split is the corpus's large files (specLargeBytes or more) and its small ones, each in an order
-// rng shuffles.
-func (c specCorpus) split(rng *rand.Rand) (large, small []specFile) {
-	for _, file := range c.files {
-		if len(file.markdown) >= specLargeBytes {
-			large = append(large, file)
+// corpusWords is corpusVocabulary made-up words of one to four syllables, none of them one of
+// corpusStopWords, rng choosing each part, the shortest first.
+func corpusWords(rng *rand.Rand) []string {
+	seen := map[string]bool{}
+	for _, word := range corpusStopWords {
+		seen[word] = true
+	}
+	words := make([]string, 0, corpusVocabulary)
+	for len(words) < corpusVocabulary {
+		var b strings.Builder
+		for range 1 + rng.IntN(4) {
+			b.WriteString(corpusOnsets[rng.IntN(len(corpusOnsets))])
+			b.WriteString(corpusNuclei[rng.IntN(len(corpusNuclei))])
+			b.WriteString(corpusCodas[rng.IntN(len(corpusCodas))])
+		}
+		if word := b.String(); len(word) >= 3 && !seen[word] {
+			seen[word] = true
+			words = append(words, word)
+		}
+	}
+	slices.SortStableFunc(words, func(a, b string) int { return len(a) - len(b) })
+	return words
+}
+
+// corpusText writes the corpus's text from rng: its words, zipf drawing each by its rank.
+type corpusText struct {
+	rng   *rand.Rand
+	words []string
+	zipf  *rand.Zipf
+}
+
+// phrase is n words zipf draws, the first capitalized; with stops, a stop word stands in for each
+// with a chance of corpusStopShare.
+func (c corpusText) phrase(n int, stops bool) string {
+	words := make([]string, n)
+	for i := range words {
+		if stops && c.rng.Float64() < corpusStopShare {
+			words[i] = corpusStopWords[c.rng.IntN(len(corpusStopWords))]
 		} else {
-			small = append(small, file)
+			words[i] = c.words[c.zipf.Uint64()]
+		}
+	}
+	words[0] = strings.ToUpper(words[0][:1]) + words[0][1:]
+	return strings.Join(words, " ")
+}
+
+// sentence is 6 to 25 words, stop words among them, and a full stop.
+func (c corpusText) sentence() string {
+	return c.phrase(6+c.rng.IntN(20), true) + "."
+}
+
+// paragraph is sentences of at least size bytes in all, the last one passing it.
+func (c corpusText) paragraph(size int) string {
+	var b strings.Builder
+	for b.Len() < size {
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(c.sentence())
+	}
+	return b.String()
+}
+
+// spec is a spec's first version of least to most bytes: its title, words with no stop word, as
+// its first heading, then blocks, each a paragraph or, one time in ten each, a heading or a list
+// of two to six sentences, until they reach a size drawn on a log scale from least to most, or
+// until the next one would pass most.
+func (c corpusText) spec(least, most int) corpusSpec {
+	size := int(float64(least) * math.Exp(c.rng.Float64()*math.Log(float64(most)/float64(least))))
+	title := c.phrase(3+c.rng.IntN(5), false)
+	var b strings.Builder
+	b.WriteString("# " + title)
+	for b.Len() < size {
+		var block string
+		switch c.rng.IntN(10) {
+		case 0:
+			block = "## " + c.phrase(2+c.rng.IntN(5), false)
+		case 1:
+			items := make([]string, 2+c.rng.IntN(5))
+			for i := range items {
+				items[i] = "- " + c.sentence()
+			}
+			block = strings.Join(items, "\n")
+		default:
+			block = c.paragraph(200 + c.rng.IntN(600))
+		}
+		if b.Len()+2+len(block) > most {
+			break
+		}
+		b.WriteString("\n\n" + block)
+	}
+	return corpusSpec{title: title, markdown: b.String()}
+}
+
+// split is the corpus's large specs (specLargeBytes or more) and its small ones, each in an order
+// rng shuffles.
+func (c specCorpus) split(rng *rand.Rand) (large, small []corpusSpec) {
+	for _, spec := range c.specs {
+		if len(spec.markdown) >= specLargeBytes {
+			large = append(large, spec)
+		} else {
+			small = append(small, spec)
 		}
 	}
 	rng.Shuffle(len(large), func(i, j int) { large[i], large[j] = large[j], large[i] })
@@ -660,30 +752,4 @@ func (c specCorpus) body(rng *rand.Rand, size int) string {
 		b.WriteString(c.paragraphs[index])
 	}
 	return b.String()
-}
-
-// checkoutRoot is the directory of the checkout the test runs in: the nearest one above the
-// test's own directory that holds a repository (.jj or .git, a directory or a worktree's file)
-// and the skills and docs directories the corpus is read from.
-func checkoutRoot(t testing.TB) string {
-	t.Helper()
-	here, err := filepath.Abs(".")
-	if err != nil {
-		t.Fatalf("read the test's own directory: %v", err)
-	}
-	exists := func(path string, directory bool) bool {
-		info, err := os.Stat(path)
-		return err == nil && (!directory || info.IsDir())
-	}
-	for directory := here; ; {
-		if (exists(filepath.Join(directory, ".jj"), true) || exists(filepath.Join(directory, ".git"), false)) &&
-			exists(filepath.Join(directory, "skills"), true) && exists(filepath.Join(directory, "docs"), true) {
-			return directory
-		}
-		parent := filepath.Dir(directory)
-		if parent == directory {
-			t.Fatalf("no checkout holding skills and docs above %s", here)
-		}
-		directory = parent
-	}
 }
