@@ -350,3 +350,16 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
     ],
 )
+
+# Files the tests of other packages read, each named in the data of that test: pmdoc's web
+# fixture check compares this fixture with what the Go reader renders
+# (//packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test).
+# keep
+exports_files(
+    [
+        "web/src/features/refs/__fixtures__/display-trees.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+    ],
+)

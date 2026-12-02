@@ -1,3 +1,5 @@
+load("//bazel/sh:defs.bzl", "step_test")  # keep
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -60,5 +62,60 @@ exports_files(
     visibility = [
         "//:__pkg__",
         "//.github/ci/jobs:__pkg__",
+    ],
+)
+
+# Job envoy-infra-build: its step "Vet envoy-infra, its live-test tags included"
+# (.github/workflows/ci-job-envoy-infra-go.yaml), today's go vet with its analyzers in the
+# checkout: no compile-only build stands in for it, and no nogo, which would run in every Go
+# compile of every job. The host go reads this module and, through its go.work (use . ..), the
+# envoy module, with the module cache.
+# keep
+step_test(
+    name = "go_vet_live",
+    timeout = "long",
+    command = [
+        "go",
+        "vet",
+        "-tags",
+        "pulumilive,natslive",
+        "./...",
+    ],
+    data = [
+        ":tree",
+        "//packages/envoy:tree",
+    ],
+    directory = "packages/envoy/infra",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job envoy-infra-build: its step "Vet envoy-infra for darwin, its live-test tags included", as the
+# step runs it: one GOOS=darwin GOARCH=arm64 go vet for each tag set
+# .github/scripts/go_build_tags.py reads off the module's own build constraints.
+# keep
+step_test(
+    name = "go_vet_darwin",
+    timeout = "long",
+    command = [
+        "bash",
+        "-eo",
+        "pipefail",
+        "-c",
+        "flags=$$(python3 ../../../.github/scripts/go_build_tags.py . darwin arm64); " +
+        "while IFS= read -r flag; do echo \"Vetting for darwin with $$flag\"; " +
+        "GOOS=darwin GOARCH=arm64 go vet \"$$flag\" ./...; done <<< \"$$flags\"",
+    ],
+    data = [
+        ":tree",
+        "//.github/scripts:go_build_tags.py",
+        "//packages/envoy:tree",
+    ],
+    directory = "packages/envoy/infra",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )

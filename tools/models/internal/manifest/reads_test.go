@@ -253,10 +253,7 @@ func TestRunCountAndBudgetDependOnStagesAndEntry(t *testing.T) {
 }
 
 func TestRepositoryReadsAreCurrent(t *testing.T) {
-	root, err := Root(".")
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := repositoryRoot(t)
 	have, err := os.ReadFile(filepath.Join(root, readsPath))
 	if err != nil {
 		t.Fatal(err)

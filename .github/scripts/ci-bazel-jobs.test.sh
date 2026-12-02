@@ -35,6 +35,16 @@
 #                              steps read is an input of a target of each job whose step files
 #                              name it; target-determinator's answer (fixture F1) for a change to
 #                              the go line of go.work names every Go test target.
+#   go-name-lists              the Go test name lists of the targets are current
+#                              (.github/scripts/go_name_lists.py, which ports ci_job_reads.py's
+#                              holds of its own copies): each name a part's -test.run or a
+#                              target's -test.skip holds is a test its package declares; each test
+#                              a -test.skip takes is run by another target of its package by its
+#                              -test.run; each test of the plugin-pack file is in the plugin-pack
+#                              part; and each test only a plain build runs (a `//go:build !race`
+#                              file's, or one whose body reads raceEnabled) of a package a race
+#                              unit runs is run by a plain unit, the units read from the workflows
+#                              as CUTOVER.md writes them.
 #
 # A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl. The F1 fixtures are
 # target-determinator's stdout for one scratch change each, under bazel/testdata/f1/: go-sum.txt,
@@ -530,12 +540,13 @@ run_case() {
 
 cases=("$@")
 if [ "${#cases[@]}" -eq 0 ]; then
-  cases=(every-job-has-a-class every-step-file-declared every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs)
+  cases=(every-job-has-a-class every-step-file-declared every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
 fi
 for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
     tree-aggregates-complete) run_case "$name" bazel/tree-aggregates.sh --check ;;
+    go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
     every-job-has-a-class | every-step-file-declared | lock-inputs | pin-inputs)
       # The program imports ci_ok_classes.py from .github/scripts; no __pycache__ is left there.
       run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 -c "$PROGRAM" "$name"

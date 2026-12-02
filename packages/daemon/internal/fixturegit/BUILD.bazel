@@ -7,6 +7,9 @@ go_library(
         "pinned.go",
         "subcommands.go",
     ],
+    # readJJPin reads the jj pin from the checkout's .github/ci-tools.yaml for every test that
+    # runs the pinned jj.
+    data = ["//:.github/ci-tools.yaml"],  # keep
     importpath = "github.com/sjawhar/legion/daemon/internal/fixturegit",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [

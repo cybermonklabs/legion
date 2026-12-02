@@ -129,11 +129,16 @@ func BuildCommand(t testing.TB, c Command) string {
 		t.Fatalf("build %s: the package's TestMain does not run its tests through cmdtest.Main or cmdtest.Run, "+
 			"which make the directory the binary is written into", c.Name)
 	}
-	dir, err := filepath.Abs(c.Dir)
+	// The checkout's directory of the test's own package, and a relative Dir from it: under Bazel
+	// the working directory is the package's directory of the runfiles tree, which holds no module
+	// (testcheckout), so filepath.Abs would name that one.
+	source, err := testcheckout.Find()
 	if err != nil {
-		t.Fatalf("build %s: the directory %q: %v", c.Name, c.Dir, err)
+		t.Fatalf("build %s: %v", c.Name, err)
 	}
-	c.Dir = dir
+	if !filepath.IsAbs(c.Dir) {
+		c.Dir = filepath.Join(source, c.Dir)
+	}
 	if c.Env == nil {
 		c.Env = os.Environ()
 	}
@@ -176,19 +181,8 @@ func runBuild(c Command, overlay string) (string, string) {
 		target = "."
 	}
 	args = append(args, target)
-	source, err := testcheckout.Find()
-	if err != nil {
-		return "", err.Error()
-	}
 	cmd := exec.Command("go", args...)
-	// The checkout's directory of the test's own package, and a Dir relative to it.
-	cmd.Dir, cmd.Env = source, c.Env
-	if c.Dir != "" {
-		cmd.Dir = c.Dir
-		if !filepath.IsAbs(c.Dir) {
-			cmd.Dir = filepath.Join(source, c.Dir)
-		}
-	}
+	cmd.Dir, cmd.Env = c.Dir, c.Env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Sprintf("%v (go build in %s)\n%s", err, cmd.Dir, out)
 	}

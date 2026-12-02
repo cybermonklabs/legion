@@ -40,7 +40,8 @@ func packageInboxCalls(t *testing.T) []string {
 		}
 		t.Fatalf("go list -deps .: %v", err)
 	}
-	root, err := filepath.Abs("../..")
+	// packages/envoy in the checkout go list read, which is not the runfiles tree under Bazel.
+	root, err := filepath.Abs(filepath.Join(list.Dir, "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}

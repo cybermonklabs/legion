@@ -239,7 +239,8 @@ go_test(
     ],
 )
 
-# envoy-go-build's check that the committed web display fixture is what this build makes.
+# envoy-go-build's check that the committed web display fixture is what this build makes: it reads
+# the web app's fixture and the corpus it renders (this package's own files).
 # keep
 go_test_part(
     name = "pmdoc_web_fixture_test",
@@ -249,6 +250,7 @@ go_test_part(
         anchored(WEB_FIXTURE),
         "--check",
     ],
+    data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
 )
 
 # envoy-go-build's tables in a build without inlining. Today's step passes -gcflags=all=-l; this
@@ -309,6 +311,7 @@ filegroup(
     srcs = glob(["testdata/corpus/*.md"]),
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
     ],
 )
 

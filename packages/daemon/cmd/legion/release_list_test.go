@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The paths release.yaml's LEGION_VERSION_ARGS lists are what the legion binary is built from
@@ -27,7 +29,7 @@ import (
 // and each module file the build reads that no listed path covers.
 func TestTheReleaseListNamesWhatLegionIsBuiltFrom(t *testing.T) {
 	t.Parallel()
-	root := filepath.Join("..", "..", "..", "..")
+	root := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
 	workflow, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -146,10 +148,14 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 		return filepath.ToSlash(rel)
 	}
 	packages, moduleFiles = map[string][]string{}, map[string][]string{}
+	// The go command runs in the checkout's cmd/legion, where go test runs this test: under Bazel
+	// the working directory is the runfiles tree, which holds no module (testcheckout).
+	dir := testcheckout.Dir(t)
 	const format = `{{.ImportPath}}{{with .Module}}{{if .Main}} {{.GoMod}}{{else}}{{with .Replace}}{{if not .Version}} {{.GoMod}}{{end}}{{end}}{{end}}{{end}}`
 	for _, target := range targets {
 		goos, goarch, _ := strings.Cut(target, "/")
 		list := exec.Command(gocmd, "list", "-deps", "-f", format, ".")
+		list.Dir = dir
 		list.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOWORK=")
 		out, err := list.Output()
 		if err != nil {
@@ -177,6 +183,7 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 		}
 	}
 	env := exec.Command(gocmd, "env", "GOWORK")
+	env.Dir = dir
 	env.Env = append(os.Environ(), "GOWORK=")
 	out, err := env.Output()
 	if err != nil {

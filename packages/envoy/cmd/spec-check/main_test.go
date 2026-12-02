@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
@@ -483,10 +484,14 @@ func expect(t *testing.T, got, want result) {
 }
 
 // fixture is the absolute path of internal/dispatch/specgraph/testdata/<parts>, the fixture trees
-// specgraph's own tests read.
+// specgraph's own tests read: the checkout's copy, since under Bazel each file of the runfiles
+// tree is a link, which the importer passes over as no spec file.
 func fixture(t *testing.T, parts ...string) string {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join(append([]string{"..", "..", "internal", "dispatch", "specgraph", "testdata"}, parts...)...))
+	dir, err := testcheckout.Path(filepath.Join(append([]string{"..", "..", "internal", "dispatch", "specgraph", "testdata"}, parts...)...))
+	if err == nil {
+		dir, err = filepath.Abs(dir)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

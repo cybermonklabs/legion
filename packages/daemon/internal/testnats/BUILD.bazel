@@ -30,6 +30,11 @@ go_test(
         "own_server_test.go",
     ],
     embed = [":testnats"],
+    # Its tests start NATS containers through the runner's Docker.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     # forced-order.sh's run of this package compiles its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep

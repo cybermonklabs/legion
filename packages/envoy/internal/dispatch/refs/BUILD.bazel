@@ -103,6 +103,7 @@ go_test(
         "windows_owed_backfill_test.go",
     ],
     data = [
+        "//packages/envoy/internal/dispatch:tree",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":refs"],

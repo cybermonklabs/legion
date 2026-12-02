@@ -1001,14 +1001,15 @@ exports_files(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
-# list the harnesses of .github/scripts read, and the steps of //.github/ci/jobs, whose install
-# actions read it.
+# list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose install
+# actions read it, and fixturegit's pin of jj, which every test that runs the pinned jj reads.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],

@@ -51,6 +51,7 @@ go_test(
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specreport",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],

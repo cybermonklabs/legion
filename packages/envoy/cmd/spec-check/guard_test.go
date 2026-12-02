@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // guardHit is the end of guard's line for each place that it names, after "spec-check:
@@ -344,10 +346,14 @@ func named(root, workflow string, lines ...int) result {
 }
 
 // ciFiles is the absolute path of testdata/ci-files/<name>, the CI directories of a repository as
-// guard reads them.
+// guard reads them: the checkout's copy, since under Bazel each file of the runfiles tree is a
+// link, which guard reads as no CI file.
 func ciFiles(t *testing.T, name string) string {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("testdata", "ci-files", name))
+	dir, err := testcheckout.Path(filepath.Join("testdata", "ci-files", name))
+	if err == nil {
+		dir, err = filepath.Abs(dir)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

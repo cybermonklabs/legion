@@ -40,6 +40,11 @@ go_test(
         "s3_test.go",
     ],
     embed = [":files"],
+    # Its S3 tests start a SeaweedFS container through testcontainers (tests3).
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/store",

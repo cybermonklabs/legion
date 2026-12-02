@@ -211,3 +211,15 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
     ],
 )
+
+# Files the tests of other packages read, each named in the data of that test: graphstore's scan
+# of every non-test Go file under packages/ reads this one too.
+# keep
+exports_files(
+    [
+        "scripts/skill-scenarios/daemon-pane.go",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/graphstore:__pkg__",
+    ],
+)

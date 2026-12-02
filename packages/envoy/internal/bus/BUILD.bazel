@@ -199,6 +199,11 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":bus"],
+    # Under --config=natslive its live tests start NATS containers through testcontainers.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/config",

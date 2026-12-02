@@ -1075,8 +1075,9 @@ exports_files(
 )
 
 # The scripts a job's steps run and the files they read, which the step targets of
-# //.github/ci/jobs name (each in the data of a job's _steps target), and the suites and the
-# scripts the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run.
+# //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
+# the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run, and
+# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets).
 exports_files(
     [
         "build-envoy-command.sh",
@@ -1149,7 +1150,10 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//docs/site:__pkg__",
+        "//packages/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/infra:__pkg__",
     ],
 )
 

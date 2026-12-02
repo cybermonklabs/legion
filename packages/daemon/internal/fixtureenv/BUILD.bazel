@@ -21,6 +21,9 @@ go_test(
         "live_internal_test.go",
         "mustguard_internal_test.go",
     ],
+    data = [
+        "//packages/daemon:tree",  # keep
+    ],
     embed = [":fixtureenv"],
     deps = [
         "//packages/daemon/internal/fixturegit",

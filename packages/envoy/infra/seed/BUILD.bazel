@@ -49,6 +49,11 @@ go_test(
         "store_contract_test.go",
     ],
     embed = [":seed"],
+    # Under --config=natslive its live tests start NATS containers through testcontainers.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/fixtureenv",

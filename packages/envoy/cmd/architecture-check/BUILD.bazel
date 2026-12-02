@@ -32,5 +32,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/testcheckout",
     ],
 )

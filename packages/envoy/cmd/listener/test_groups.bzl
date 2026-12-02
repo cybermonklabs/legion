@@ -232,7 +232,6 @@ GROUPS = [
         "TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife",
         "TestASweepsPassesFallAtItsPhaseOfTheClock",
         "TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim",
-        "TestATakeoverCopyIsJudgedAnOutboxCopyByItsOwnKeyAfterEveryMove",
         "TestATakeoverCopyThatStopsOrRunsAgainLosesNothing",
         "TestATakeoverNarrowsTheFormerHolderWhileTheRoleCopyIsBehind",
         "TestATakeoverNarrowsTheFormerHoldersFilterAtOnce",

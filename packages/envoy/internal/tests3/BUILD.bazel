@@ -27,6 +27,11 @@ go_test(
         "//.github/scripts:dispatch-browser-wait-for-store.sh",  # keep
     ],
     embed = [":tests3"],
+    # Its tests start SeaweedFS containers through testcontainers.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@in_gopkg_yaml_v3//:yaml_v3",

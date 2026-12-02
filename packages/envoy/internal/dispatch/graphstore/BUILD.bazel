@@ -47,8 +47,12 @@ go_test(
         "writer_encoder_test.go",
     ],
     data = [
+        "//:go_work",  # keep
+        "//packages/daemon:tree",  # keep
+        "//packages/envoy:tree",  # keep
         "//packages/envoy/internal/dispatch/api:all_files",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//packages/pi-legion:scripts/skill-scenarios/daemon-pane.go",  # keep
     ],
     embed = [":graphstore"],
     deps = [

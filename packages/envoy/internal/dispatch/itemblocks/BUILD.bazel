@@ -29,6 +29,9 @@ go_test(
         "split_test.go",
         "windows_test.go",
     ],
+    data = [
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
+    ],
     embed = [":itemblocks"],
     deps = [
         "//packages/envoy/internal/contracts",

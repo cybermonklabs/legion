@@ -257,6 +257,7 @@ go_test(
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:files_testdata_entry_fixture_examples_any",  # keep
+        "//packages/daemon:tree",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
         "//packages/daemon/cmd/legion:main_test.go",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
@@ -309,6 +310,7 @@ go_test(
         "//packages/daemon/internal/workflow",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
+        "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // job is the job that the checks of the probe's spec files name, all but
@@ -266,9 +267,7 @@ func checkout(t *testing.T, spec string) (dir, commit string) {
 	t.Helper()
 	dir = t.TempDir()
 	if spec != "" {
-		if err := os.CopyFS(filepath.Join(dir, ".dispatch", "spec"), os.DirFS(spec)); err != nil {
-			t.Fatal(err)
-		}
+		copyFS(t, filepath.Join(dir, ".dispatch", "spec"), spec)
 	}
 	git(t, dir, "init", "-q")
 	git(t, dir, "add", "-A")
@@ -293,10 +292,22 @@ func git(t *testing.T, dir string, args ...string) string {
 func copyOf(t *testing.T, dir string) string {
 	t.Helper()
 	copied := filepath.Join(t.TempDir(), filepath.Base(dir))
-	if err := os.CopyFS(copied, os.DirFS(dir)); err != nil {
+	copyFS(t, copied, dir)
+	return copied
+}
+
+// copyFS copies the files of dir into to, as os.CopyFS does, from the checkout's copy of a dir of
+// the tree (testcheckout.Path): under Bazel each file of the runfiles tree is a link, which
+// os.CopyFS copies as a link, and the reporter reads no link as a spec file.
+func copyFS(t *testing.T, to, dir string) {
+	t.Helper()
+	from, err := testcheckout.Path(dir)
+	if err == nil {
+		err = os.CopyFS(to, os.DirFS(from))
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
-	return copied
 }
 
 // writeFile writes content to path.

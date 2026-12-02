@@ -631,11 +631,25 @@ func TestPackageModelWithOtherProductNamesCode(t *testing.T) {
 }
 
 func TestRepositoryManifest(t *testing.T) {
-	root, err := Root(".")
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := repositoryRoot(t)
 	if _, err := Load(t.Context(), root); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// repositoryRoot is the repository Root finds from this package's directory of the checkout. Under
+// Bazel the test runs in its runfiles tree, whose files are links into the checkout, which the
+// manifest's checks refuse as no regular file, so it starts from the directory of the file this
+// test's own source links to, which is this package's directory under go test too.
+func repositoryRoot(t *testing.T) string {
+	t.Helper()
+	self, err := filepath.EvalSymlinks("manifest_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := Root(filepath.Dir(self))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
 }

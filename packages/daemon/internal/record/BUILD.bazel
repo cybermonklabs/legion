@@ -142,6 +142,9 @@ go_test(
         "waiting_line_priority_test.go",
         "worker_claim_test.go",
     ],
+    data = [
+        "//packages/daemon:tree",  # keep
+    ],
     embed = [":record"],
     deps = [
         "//packages/daemon/internal/api",

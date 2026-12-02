@@ -169,6 +169,11 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":testnats"],
+    # Under --config=natslive its tests start NATS containers through testcontainers (image.go).
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/testwait",
         "@com_github_docker_docker//api/types/container",

@@ -38,6 +38,11 @@ go_test(
         "server_test.go",
     ],
     embed = [":repocache"],
+    # Its tests start NATS containers through the runner's Docker (testnats).
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/clock/clocktest",

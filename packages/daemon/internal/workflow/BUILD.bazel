@@ -318,6 +318,11 @@ go_test(
         "//packages/daemon/internal/record:all_files",  # keep
     ],
     embed = [":workflow"],
+    # Its tests start NATS containers through the runner's Docker (testnats).
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",

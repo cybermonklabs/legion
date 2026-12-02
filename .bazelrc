@@ -10,6 +10,10 @@ build --symlink_prefix=/
 
 # A test finds the host tools its job installs (jq, yq, git, python3, go) on the PATH it runs with.
 test --test_env=PATH
+# In a Legion pod the gh first on PATH is `legion gh`, and LEGION_GH_PATH names the real gh, which
+# the tests that drive the real gh read to find it (ghconfig, podsafety, ghroute, cmd/legion's gh
+# tests). A bare --test_env passes it only where it is set; a CI runner's gh is the real one.
+test --test_env=LEGION_GH_PATH
 # A test's HOME is its own $TEST_TMPDIR, as Bazel's test encyclopedia says. Bazel 8.9.0's
 # test-setup.sh sets HOME to $TEST_TMPDIR only when the test's environment holds a HOME that is not
 # an absolute path, and exports it only if that HOME came in the environment, so the empty value
