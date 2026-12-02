@@ -365,14 +365,14 @@ func TestDrainWhileReconnectingClosesAtOnce(t *testing.T) {
 // what it holds and says what it left to the server (kvwatch.Watcher.End), where a drain that ran
 // none left the listener's KV watchers unended and said nothing of them. The hooks' deadline is
 // Drain's, on the client's clock (WithClock), a fake whose Now stands still until the test's
-// give-up (bus.MovedAtTheGiveUp), so the timer Drain arms from it does not end before the give-up,
-// however long the row's own work takes on the wall clock, and no verdict reads that deadline. The
-// fake client clock is what makes this row the regression test of the order in runDrainHooks,
-// which ends the hooks' base context for a lost connection before it builds their deadline
-// contexts on it: with that order reversed, on a fake clock, the hook can read its context still
-// live, since the shown deadline (clock.WithShownDeadline) wraps the deadline context in a
-// context.WithDeadline, and Go passes a custom parent's end to such a child only on a goroutine.
-// The shared wait bounds Drain itself (testwait.Returns).
+// give-up (bus.MovedAtTheGiveUp); the deadline context built from it arms nothing on that clock,
+// since its parent has already ended when it is built, and no verdict reads that deadline. The fake
+// client clock is what makes this row the regression test of the order in runDrainHooks, which ends
+// the hooks' base context for a lost connection before it builds their deadline contexts on it:
+// with that order reversed, on a fake clock, the hook can read its context still live, since the
+// shown deadline (clock.WithShownDeadline) wraps the deadline context in a context.WithDeadline,
+// and Go passes a custom parent's end to such a child only on a goroutine. The shared wait bounds
+// Drain itself (testwait.Returns).
 func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
