@@ -1,0 +1,8 @@
+package api
+
+// 20261202110122 agent-door-claim: Each of the six actions of the controller's agent door (`POST /legion/v1/claims/compact`, `fresh-session` and the four others, ClaimRequest) takes an optional member `claim`, the token of the agent's claim, beside `issue` and `role`: two claims of one issue can hold one role (the agent of a key on a step of another role, beside that role's own claim of an earlier version of the plan), `issue` and `role` reach the one that works the role's step, and a provider-errors notice names the other by its token (record.Notice.Claim). A token that is no agent's claim of `issue` is refused 400 INVALID_CLAIM before the grant is read, and a claim that holds another role than `role` 409 CLAIM_NOT_OF_ROLE; without `claim` the request reaches the step's worker as before, and a daemon below this entry refuses the member as unknown. A compaction, a fresh session and the operator's spawn (`POST /legion/v1/operator/claims`) of the step's worker are judged again under the claim's lock (supervise.Standing): a step that moved to another claim after the route read it is answered 409, with nothing of the claim changed, nothing compacted, nothing launched and no task given, and a claim the spawn had just stored retired; a fresh session whose acts ran before the move answers 200 with phaseNotRestarted, since the phase's restart names the claim it was asked for and is refused for a step that is another claim's.
+const agentDoorClaimContract = 20261202110122
+
+func init() {
+	registerEntry(contractEntry{id: agentDoorClaimContract, slug: "agent-door-claim"})
+}

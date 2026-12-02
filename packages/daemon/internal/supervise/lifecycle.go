@@ -3,9 +3,12 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -358,4 +361,61 @@ func (m *Machine) Retree(ctx context.Context, tree string) error {
 	m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", tree)
 	m.claim.Tree, m.claim.TreeEpoch = tree, 0
 	return m.persist(ctx)
+}
+
+// ErrStepLeft is a machine's refusal of a request whose reading of the record no longer holds
+// under the machine's lock (Standing): the claim it read as the worker on a role's step works it no
+// more. Nothing of the claim changed.
+var ErrStepLeft = errors.New("the record no longer asks this claim for the step the request was made for")
+
+// standingKey is the context key Standing puts a request's standing under.
+type standingKey struct{}
+
+// standing is a request's reading of the record (Standing), and whether an act of the request has
+// passed it under a machine's lock.
+type standing struct {
+	stands func(context.Context) (bool, error)
+	mu     sync.Mutex
+	passed bool
+}
+
+// Standing is ctx carrying stands, the reading of the record a request on a claim was made on: the
+// claim a route read as the worker on a role's step (api's workerToken). The request reads the
+// record before any lock its acts take, so each act a machine decides for it under its lock —
+// Handle, and so Compact — judges that reading again there, before anything acts, and refuses with
+// ErrStepLeft where it no longer holds.
+//
+// A request is the record's from the first act that passes: stands is asked until it first answers
+// true under a machine's lock, and every later act of the same request reads nothing again. Its
+// acts are several decisions under several takings of the lock, so a move that commits after the
+// first finds the request under way, as it would had the whole request run before it, and no
+// request is left half done by a move after it began. A request whose first act is refused did
+// nothing at all. The judgment a suspension makes before it cancels a start in flight (Handle) is
+// a filter, and passes nothing: the one that counts is under the lock.
+func Standing(ctx context.Context, stands func(context.Context) (bool, error)) context.Context {
+	return context.WithValue(ctx, standingKey{}, &standing{stands: stands})
+}
+
+// judgeStanding judges the standing ctx carries for an act on the claim token (Standing), and
+// answers nil for a ctx that carries none. pass is whether this judgment is one under a machine's
+// lock, which commits the request once it holds.
+func judgeStanding(ctx context.Context, token claim.Token, pass bool) error {
+	s, ok := ctx.Value(standingKey{}).(*standing)
+	if !ok {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.passed {
+		return nil
+	}
+	holds, err := s.stands(ctx)
+	if err != nil {
+		return fmt.Errorf("supervise: read again what the request on %s was made on: %w", token, err)
+	}
+	if !holds {
+		return fmt.Errorf("supervise: claim %s: %w", token, ErrStepLeft)
+	}
+	s.passed = pass
+	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -134,7 +135,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		pool := seed(t, "ready", "")
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			read, err := engine.phaseWorkerRecord(ctx, tx, entryIssue, 1, claim.RoleTester)
+			read, err := engine.phaseWorkerRecord(ctx, tx, entryIssue, 1, claim.RoleTester, keyed)
 			if err != nil {
 				return err
 			}
@@ -146,6 +147,32 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 			}
 			return nil
 		})
+	})
+
+	// Two claims of one issue can hold the tester's role, and a sweep's fact names the claim it
+	// read, its token whole (intake.WorkerSilent.Claim): a fact of the tester's own claim, which
+	// works no step, is passed over, so its silence sends key a's agent nothing; the same fact read
+	// off key a's claim sends it the entry it stands behind.
+	t.Run("a fact of another claim of the role is passed over", func(t *testing.T) {
+		for _, tc := range []struct {
+			swept claim.Token
+			sends bool
+		}{{wakeTokenOf(t, entryIssue, claim.RoleTester), false}, {keyed, true}} {
+			pool := seed(t, "ready", "")
+			fact := intake.WorkerSilent{Issue: entryIssue, Role: claim.RoleTester, Claim: tc.swept, Generation: 1,
+				LastStep: silenceStep(), Bound: time.Minute}
+			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "silence:"+string(tc.swept), fact,
+				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatalf("apply the silence of %s: %v", tc.swept, err)
+			}
+			if !tc.sends {
+				if starts := superviseRowsOf(t, pool, entryIssue, "start"); len(starts) != 0 {
+					t.Fatalf("the silence of the tester's own claim queued %+v, want nothing: %s works the step", starts, keyed)
+				}
+				continue
+			}
+			sentTheEntry(t, pool, "the silence of key a's claim")
+		}
 	})
 
 	t.Run("its ready is sent the entry it stands behind", func(t *testing.T) {

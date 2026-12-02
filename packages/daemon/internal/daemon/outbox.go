@@ -2482,13 +2482,13 @@ func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view
 
 // phaseEnded publishes the message of a phase-ended row (record.PhaseEnded) to the Envoy topic of
 // the worker whose phase the admission pass ended when it moved a parent into awaiting_children
-// (workflow's StopForChildren), the claim of the worker on that role's step of the row's issue
-// (workerToken), and to nothing else. It is no architect notice: it carries one sentence of the
-// daemon's own rather than a Notice, waits behind no other row of its issue (its own lane,
-// record.LaneRoleMessage), and its recipient is the role the workflow named rather than whichever
-// architect owns the issue. The message stops nothing it reaches: pi-envoy hands it to an Oh My Pi
-// session at its next model turn and ends a running wait, the Claude Code bridge puts it in that
-// session's inbox, and the role's turn, jobs and process run on.
+// (workflow's StopForChildren), the claim the row names, else that role's own token on the row's
+// issue (record.ClaimOrOwn), and to nothing else. It is no architect notice: it carries one
+// sentence of the daemon's own rather than a Notice, waits behind no other row of its issue (its
+// own lane, record.LaneRoleMessage), and its recipient is the role the workflow named rather than
+// whichever architect owns the issue. The message stops nothing it reaches: pi-envoy hands it to
+// an Oh My Pi session at its next model turn and ends a running wait, the Claude Code bridge puts
+// it in that session's inbox, and the role's turn, jobs and process run on.
 //
 // The row publishes with keep and names no source session, through the flow it shares with a hook
 // prompt (publishKeptToRole, which says what each answer does to the row). A listener before
@@ -2519,9 +2519,9 @@ func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload r
 	if r.notices == nil {
 		return errors.New("phase-ended executor has no Envoy publisher")
 	}
-	token, err := r.workerToken(ctx, row.Issue, payload.Role)
+	token, err := record.ClaimOrOwn(r.project, row.Issue, payload.Role, payload.Claim)
 	if err != nil {
-		return err
+		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
 	fields := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "from", payload.From, "to", payload.To}
 	ended, err := r.publishKeptToRole(ctx, row, token, keptRoleMessage{
@@ -2667,8 +2667,9 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 	return err
 }
 
-// updateAsk publishes an update round's ask (record.UpdateAsk) to the Envoy topic of the claim of
-// the worker on the row's role's step of its issue (workerToken), and to nothing else. The text is
+// updateAsk publishes an update round's ask (record.UpdateAsk) to the Envoy topic of the claim the
+// round's sweep asked, the claim the row names, else the row's role's own token on its issue
+// (record.ClaimOrOwn), and to nothing else. The text is
 // the sweep's, built for the round when it opened (supervise.UpdateTask), and it reaches a worker
 // and the issue's architect alike: every role whose process runs in the pod loses that process
 // when the round replaces the pod. It rides the role-message lane (record.LaneRoleMessage), so it
@@ -2727,9 +2728,9 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	if r.supervisor == nil {
 		return errors.New("update ask executor has no claim supervisor")
 	}
-	token, err := r.workerToken(ctx, row.Issue, payload.Role)
+	token, err := record.ClaimOrOwn(r.project, row.Issue, payload.Role, payload.Claim)
 	if err != nil {
-		return err
+		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
 	machine, found := r.supervisor.Machine(token)
 	if current := r.supervisedClaim(token).UpdateRound; !found || current != payload.Round {
@@ -2794,8 +2795,8 @@ func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role)
 	return token, nil
 }
 
-// publishToRole publishes message to topic, the Envoy topic of one claim, the claim of the worker
-// on the row's role's step (workerToken; notify.RoleTopicPrefix and the claim's token), under the
+// publishToRole publishes message to topic, the Envoy topic of one claim, the claim the row is for
+// (notify.RoleTopicPrefix and the claim's token), under the
 // row's own key, so a retried row is one delivery. It is updateAsk's publish, with keep: false;
 // phaseEnded and hookPrompt publish with keep through publishKeptToRole, which also says how each
 // executor that publishes to a role's topic answers the publisher.

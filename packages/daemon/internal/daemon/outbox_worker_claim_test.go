@@ -21,9 +21,12 @@ import (
 // tester's phases row names that claim. Each supervise row the workflow writes for that agent names
 // its claim (record.SuperviseRequest.Claim), and reaches it: the start delivers to its claim rather
 // than starting a second session of the key, and the step's stop suspends it. An update round's ask
-// names no claim, and reaches the worker on the tester's step, the claim the phases row names
-// (workerToken), not the tester's own token. The ask runs while key a's agent is ready, before the
-// step's stop: a claim the daemon suspended is published no ask (supervise's UpdateAskSuspended).
+// of that agent names its claim (record.UpdateAsk.Claim) and reaches it. An ask that names no
+// claim, as the sweep writes the tester's own claim's and as the release before wrote every row,
+// reaches the tester's own token (record.ClaimOrOwn): a fresh tester an earlier version of the plan
+// started still holds its claim in the pod, and its ask must not reach key a's agent, which the
+// round asks on its own row. The asks run while key a's agent is ready, before the step's stop: a
+// claim the daemon suspended is published no ask (supervise's UpdateAskSuspended).
 func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -82,15 +85,31 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("ready key a's agent: %v", err)
 	}
 
-	// An ask names no claim, so it reaches the claim of the worker on the tester's step.
-	ask := record.OutboxRow{ID: 60, Issue: issue.Key, Kind: record.OutboxKindUpdateAsk, NextAt: time.Now(),
-		Payload: json.RawMessage(`{"role":"tester","round":"r1","text":"Push your work."}`)}
+	// Key a's agent's ask names its claim, the worker on the tester's step.
+	ask := mustOutboxRow(t, issue.Key, record.UpdateAsk{Role: claim.RoleTester, Claim: keyed, Round: "r1", Text: "Push your work."}, time.Now())
+	ask.ID = 60
 	if err := runner.execute(ctx, ask); err != nil {
 		t.Fatalf("the update ask: %v", err)
 	}
 	topic := notify.RoleTopicPrefix + string(keyed)
 	if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic || published[0].message != "Push your work." {
 		t.Fatalf("the update ask was published as %+v, want it on %s", published, topic)
+	}
+
+	// The tester's own claim of an earlier version of the plan records the round too, and its ask
+	// names no claim: it reaches that claim, not key a's agent, which the record gives the step.
+	if _, _, err := sup.Create(ctx, supervise.Claim{Token: own, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: "r1"}, ""); err != nil {
+		t.Fatalf("create the earlier version's tester claim: %v", err)
+	}
+	before := record.OutboxRow{ID: 61, Issue: issue.Key, Kind: record.OutboxKindUpdateAsk, NextAt: time.Now(),
+		Payload: json.RawMessage(`{"role":"tester","round":"r1","text":"Push yours too."}`)}
+	if err := runner.execute(ctx, before); err != nil {
+		t.Fatalf("the update ask of the tester's own claim: %v", err)
+	}
+	ownTopic := notify.RoleTopicPrefix + string(own)
+	if published := publisher.publishes(); len(published) != 2 || published[1].topic != ownTopic || published[1].message != "Push yours too." {
+		t.Fatalf("the update ask of the tester's own claim was published as %+v, want it on %s", published, ownTopic)
 	}
 
 	// The step's stop names key a's agent, the claim the record gives the tester's step.
