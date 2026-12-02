@@ -292,15 +292,18 @@ func composedPieces(outer, inner []sourcePiece) []sourcePiece {
 
 // drawsOutside reports whether drawn, the places of an answer that pieces map into the source held
 // is the places of, draws code that is not the source's code byte for byte (drawsCodeOutside): its
-// code text where held draws no code text, a byte it leaves out of the middle of a code text where
-// held draws one (skipsCode), or a fenced block it opens where held draws neither code text nor a
-// fence's opening line. taken is the ranges of the source the balancer took out (takenFrom).
+// code text where held draws no code text, a code text it joins across bytes it leaves out of it
+// where held has bytes between them that its read does not leave out of a code text, a byte it
+// leaves out of the middle of a code text where held draws one (skipsCode), or a fenced block it
+// opens where held draws neither code text nor a fence's opening line. taken is the ranges of the
+// source the balancer took out (takenFrom).
 func (held displayPlaces) drawsOutside(drawn displayPlaces, pieces []sourcePiece, taken []textRange) bool {
-	if drawsCodeOutside(drawn.code, pieces, held.code, taken) || skipsCode(drawn.skipped, pieces, held.code) {
+	if drawsCodeOutside(drawn.code, drawn.skipped, pieces, held.code, held.skipped, taken) ||
+		skipsCode(drawn.skipped, pieces, held.code) {
 		return true
 	}
 	return len(drawn.fences) > 0 &&
-		drawsCodeOutside(drawn.fences, pieces, mergedRanges(slices.Concat(held.code, held.fences)), taken)
+		drawsCodeOutside(drawn.fences, nil, pieces, mergedRanges(slices.Concat(held.code, held.fences)), nil, taken)
 }
 
 // skipsCode reports whether a byte of skipped, the bytes an answer's read leaves out between two
@@ -336,26 +339,42 @@ func skipsCode(skipped []textRange, pieces []sourcePiece, held []textRange) bool
 }
 
 // drawsCodeOutside reports whether an answer, whose display read draws code at drawn, its own
-// ranges in order, draws code that is not the source's code byte for byte: a byte that pieces map
-// to a byte of the source held does not hold, held being where the source's read draws that code;
-// two bytes of one range of drawn that map to bytes of the source with others between them, which
-// the answer took out of that code; or a byte that maps into a range of held that taken, the
-// ranges of the source the balancer took out (takenFrom), holds a byte of, so that the code the
-// answer draws there is shorter than the source's. A byte of the answer that no piece maps, a
-// sentinel, stands nowhere in the source and holds nothing to check, and the bytes of the source
-// on either side of it stand side by side. Each of the four lists is in order, and the bytes pieces
-// map drawn to stand in the source in order too, as an answer cut from it and only shortened does,
-// so the walk reads each list once, side by side.
-func drawsCodeOutside(drawn []textRange, pieces []sourcePiece, held, taken []textRange) bool {
-	// first is the first piece that ends past the code read, holding the first range of held that
-	// ends past the byte read, and cut the first range of taken that ends past holding's start.
-	first, holding, cut := 0, 0, 0
+// ranges in order, and leaves out of a code text the bytes of gaps, each between two ranges of one
+// code text, draws code that is not the source's code byte for byte: a byte that pieces map to a
+// byte of the source held does not hold, held being where the source's read draws that code; two
+// bytes of one range of drawn that map to bytes of the source with others between them, which
+// the answer took out of that code; two bytes of one code text on either side of a gap that map
+// to bytes of the source with others between them than the bytes of one range of skipped, the
+// bytes the source's read leaves out between two bytes of one code text, so that the answer joins
+// across the gap what the source draws apart, or takes code out of it there; or a byte that maps
+// into a range of held that taken, the ranges of the source the balancer took out (takenFrom),
+// holds a byte of, so that the code the answer draws there is shorter than the source's. A byte of
+// the answer that no piece maps, a sentinel, stands nowhere in the source and holds nothing to
+// check, and the bytes of the source on either side of it stand side by side. Each of the six
+// lists is in order, and the bytes pieces map drawn to stand in the source in order too, as an
+// answer cut from it and only shortened does, so the walk reads each list once, side by side.
+func drawsCodeOutside(drawn, gaps []textRange, pieces []sourcePiece, held, skipped, taken []textRange) bool {
+	// first is the first piece that ends past the code read, gap the first gap that ends at or past
+	// its start, holding the first range of held that ends past the byte read, skip the first range
+	// of skipped that ends at or past it, and cut the first range of taken that ends past holding's
+	// start.
+	first, gap, holding, skip, cut := 0, 0, 0, 0, 0
+	// next is the byte of the source the code text's next mapped byte must be, -1 before its first;
+	// across says a gap stands between the code text's last mapped byte and its next, so the
+	// source may hold a range of skipped between theirs.
+	next, across := -1, false
 	for _, code := range drawn {
+		for gap < len(gaps) && gaps[gap].stop < code.start {
+			gap++
+		}
+		if gap < len(gaps) && gaps[gap].stop == code.start {
+			across = true
+		} else {
+			next, across = -1, false
+		}
 		for first < len(pieces) && pieces[first].to <= code.start {
 			first++
 		}
-		// next is the byte of the source the code's next mapped byte must be, -1 before its first.
-		next := -1
 		for _, piece := range pieces[first:] {
 			if piece.from >= code.stop {
 				break
@@ -366,8 +385,17 @@ func drawsCodeOutside(drawn []textRange, pieces []sourcePiece, held, taken []tex
 			}
 			start, stop := piece.at+from-piece.from, piece.at+to-piece.from
 			if next >= 0 && start != next {
-				return true
+				if !across || start < next {
+					return true
+				}
+				for skip < len(skipped) && skipped[skip].stop < start {
+					skip++
+				}
+				if skip == len(skipped) || skipped[skip].start > next {
+					return true
+				}
 			}
+			across = false
 			for holding < len(held) && held[holding].stop <= start {
 				holding++
 			}
@@ -386,11 +414,20 @@ func drawsCodeOutside(drawn []textRange, pieces []sourcePiece, held, taken []tex
 	return false
 }
 
+// opensFenceOn reports whether the read opens a fenced code block on the line [start, stop) of
+// the text: whether one of fences, each from its fence on to the end of its line, starts on it.
+func (places displayPlaces) opensFenceOn(start, stop int) bool {
+	at, _ := slices.BinarySearchFunc(places.fences, start, func(fence textRange, start int) int {
+		return cmp.Compare(fence.start, start)
+	})
+	return at < len(places.fences) && places.fences[at].start < stop
+}
+
 // in is places, the places of a text that pieces map into a source, as places of the source: each
-// range of code and each fence line as the bytes of the source it holds (sourceRanges), and each
-// block from the byte of the source its first byte maps to. A byte no piece maps, a sentinel, is
-// no byte of the source, so a range it alone holds is none and a block that opens at it opens at
-// the source's next byte.
+// range of code, each range skipped, which drawsCodeOutside reads of a source's places, and each
+// fence line as the bytes of the source it holds (sourceRanges), and each block from the byte of
+// the source its first byte maps to. A byte no piece maps, a sentinel, is no byte of the source,
+// so a range it alone holds is none and a block that opens at it opens at the source's next byte.
 func (places displayPlaces) in(pieces []sourcePiece) displayPlaces {
 	// offset is the byte of the source the text's byte at offset maps to, or the next one it does.
 	offset := func(offset int) int {
@@ -413,9 +450,10 @@ func (places displayPlaces) in(pieces []sourcePiece) displayPlaces {
 		blocks[index] = textRange{offset(block.start), offset(block.stop)}
 	}
 	return displayPlaces{
-		code:   sourceRanges(places.code, pieces),
-		fences: sourceRanges(places.fences, pieces),
-		blocks: blocks,
+		code:    sourceRanges(places.code, pieces),
+		skipped: sourceRanges(places.skipped, pieces),
+		fences:  sourceRanges(places.fences, pieces),
+		blocks:  blocks,
 	}
 }
 
@@ -458,9 +496,9 @@ func takenFrom(kept []sourcePiece, size int) []textRange {
 }
 
 // run is the run of top-level blocks of source, the text places were read from, that holds
-// [from, to): from the line the block holding the range's first byte opens on to the end of the
-// last line, blank lines aside, of the block holding its last byte. A line ends where LineFeeds
-// ends one, at a CR LF, a line feed or a lone carriage return. It always holds the range.
+// [from, to): from the start of the line the block holding the range's first byte opens on
+// (snippetLineStart) to the end of the last line, blank lines aside, of the block holding its last
+// byte (snippetLineEnd). It always holds the range.
 func (places displayPlaces) run(source string, from, to int) (int, int) {
 	holding := func(offset int) textRange {
 		at, _ := slices.BinarySearchFunc(places.blocks, offset, func(each textRange, offset int) int {
@@ -475,12 +513,6 @@ func (places displayPlaces) run(source string, from, to int) (int, int) {
 		return places.blocks[at]
 	}
 	first, last := holding(from), holding(to-1)
-	start := strings.LastIndexAny(source[:first.start], "\r\n") + 1
-	stop := last.start + len(strings.TrimRight(source[last.start:last.stop], " \t\r\n"))
-	if end := strings.IndexAny(source[stop:], "\r\n"); end >= 0 {
-		stop += end
-	} else {
-		stop = len(source)
-	}
-	return min(start, from), max(stop, to)
+	stop := snippetLineEnd(source, last.start+len(strings.TrimRight(source[last.start:last.stop], " \t\r\n")))
+	return min(snippetLineStart(source, first.start), from), max(stop, to)
 }

@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The shapes below were the browser balancer's own, one Go test per shape its suite covered,
@@ -677,11 +679,134 @@ func TestASearchSnippetInACodeBlockEndsItsLinesAsTheDisplayReadDoes(t *testing.T
 	}
 }
 
+// A search snippet cut from below a code block's first line puts that line in front of the lines
+// it cuts only where the source's display read opens a fenced block on it. In the first three the
+// block is an indented one whose first line holds a fence, which is code of its own: at the top
+// level, the lines ending in line feeds, and in a lone carriage return before the line of the
+// match; and in a quote whose `>` and tab leave five columns before `~~~`, where the `~~~` after
+// the block opens a fenced block of its own. Put in front, that line would be drawn with the line
+// of the match and without `middle`, a code text the source does not draw. In the last three the
+// fence opens a fenced block in a list item's continuation lines: indented two columns, which the
+// cut alone reads as a fence too, so the snippet is the fence line and the line of the match; and
+// indented four columns, under an ordered item and under a nested item, which the cut alone reads
+// as an indented block, so the snippet is the run of blocks that holds the cut, the list, with the
+// fence in front of the match. Each headline is a window of its source's words with the match
+// marked, and each snippet draws no code text its source does not draw.
+func TestASearchSnippetPutsInFrontOnlyAFenceLineTheDisplayReadOpens(t *testing.T) {
+	t.Parallel()
+	marked := snippetStart + "zqai" + snippetStop
+	var words strings.Builder
+	for index := 1; index <= 25; index++ {
+		fmt.Fprintf(&words, " w%d", index)
+	}
+	around := func(block string) string { return "Before" + words.String() + "\n\n" + block + "\n\nAfter." }
+	plain, headline := "last zqai"+words.String(), "last "+marked+words.String()
+	for _, test := range []struct{ name, source, want string }{
+		{
+			name:   "an indented block whose first line holds a fence",
+			source: around("    ```\n    middle\n    " + plain),
+			want:   "    " + headline,
+		},
+		{
+			name:   "an indented block whose first line holds a fence, a lone carriage return before the match's line",
+			source: around("    ```\n    middle\r    " + plain),
+			want:   "    " + headline,
+		},
+		{
+			name:   "an indented block in a quote whose first line holds a fence",
+			source: around(">\t   ~~~\n>\t      middle\r>\t      " + plain + "\n>\t~~~"),
+			want:   ">\t      " + headline,
+		},
+		{
+			name:   "a fenced block in a list item's continuation lines, indented two columns",
+			source: around("- step\n\n  ```go\n  first\n  " + plain + "\n  ```"),
+			want:   "  ```go\n  " + headline,
+		},
+		{
+			name:   "a fenced block in an ordered list item's continuation lines, indented four columns",
+			source: around("1. step\n\n    ```go\n    first\n    " + plain + "\n    ```"),
+			want:   "1. step\n\n    ```go\n    first\n    " + headline + "\n    ```",
+		},
+		{
+			name:   "a fenced block in a nested list item's continuation lines, indented four columns",
+			source: around("- a\n  - b\n\n    ```go\n    first\n    " + plain + "\n    ```"),
+			want:   "- a\n  - b\n\n    ```go\n    first\n    " + headline + "\n    ```",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, ok := codeBlockHolding(text.CodeRanges(test.source), strings.Index(test.source, plain)); !ok {
+				t.Fatalf("text.CodeRanges reads the match of %q in no code block", test.source)
+			}
+			got := SearchSnippet(headline, test.source, snippetStart, snippetStop)
+			if got != test.want {
+				t.Errorf("SearchSnippet(%q, %q) = %q, want %q", headline, test.source, got, test.want)
+			}
+			held := codeTextsDrawn(test.source)
+			for _, code := range codeTextsDrawn(got) {
+				if !slices.ContainsFunc(held, func(source string) bool { return strings.Contains(source, code) }) {
+					t.Errorf("SearchSnippet(%q, %q) = %q, which draws %q as code where its source draws only %q",
+						headline, test.source, got, code, held)
+				}
+			}
+		})
+	}
+}
+
+// The check of an answer against its source (displayPlaces.drawsOutside) fails a code text the
+// answer joins across bytes its read leaves out of it where the source draws code between them.
+// Each answer below is built as SearchSnippet built it before it read where the source opens a
+// fenced block: the first line of an indented block, which holds a fence, and its line ending put
+// in front of the line of the match. The answer draws the two lines as one code text, and the
+// source draws `middle` between them. Built without that line, the answer passes.
+func TestACheckOfASnippetFailsACodeTextItJoinsAcrossCodeItsSourceDraws(t *testing.T) {
+	t.Parallel()
+	marked := snippetStart + "zqai" + snippetStop
+	var words strings.Builder
+	for index := 1; index <= 25; index++ {
+		fmt.Fprintf(&words, " w%d", index)
+	}
+	around := func(block string) string { return "Before" + words.String() + "\n\n" + block + "\n\nAfter." }
+	plain, headline := "last zqai"+words.String(), "last "+marked+words.String()
+	for _, test := range []struct{ name, source, opener string }{
+		{"lines ending in line feeds", around("    ```\n    middle\n    " + plain), "    ```\n"},
+		{"a lone carriage return before the match's line", around("    ```\n    middle\r    " + plain), "    ```\n"},
+		{"a quote", around(">\t   ~~~\n>\t      middle\r>\t      " + plain + "\n>\t~~~"), ">\t   ~~~\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			at := strings.Index(test.source, plain)
+			end := at + len(plain)
+			from, to := strings.LastIndexAny(test.source[:at], "\r\n")+1, snippetLineEnd(test.source, end)
+			// setBack is SearchSnippet's: it maps the source's [from, at), the headline and the
+			// source's [end, to), from offset on, into the source, after pieces.
+			setBack := func(pieces []sourcePiece, offset, from, to int) []sourcePiece {
+				pieces = appendPiece(pieces, offset, offset+at-from, from)
+				pieces = appendUnmarkedPieces(pieces, offset+at-from, headline, at, snippetStart, snippetStop)
+				offset += at - from + len(headline)
+				return appendPiece(pieces, offset, offset+to-end, end)
+			}
+			held := readDisplayPlaces(test.source[:at]+headline+test.source[end:], searchSnippetMode).
+				in(setBack(nil, 0, 0, len(test.source)))
+			cut := test.source[from:at] + headline + test.source[end:to]
+			joined := test.opener + cut
+			pieces := setBack(appendPiece(nil, 0, len(test.opener), strings.Index(test.source, test.opener)), len(test.opener), from, to)
+			if !held.drawsOutside(readDisplayPlaces(joined, searchSnippetMode), pieces, nil) {
+				t.Errorf("the check passes %q, which draws %q as code where its source %q draws %q",
+					joined, codeTextsDrawn(joined), test.source, codeTextsDrawn(test.source))
+			}
+			if held.drawsOutside(readDisplayPlaces(cut, searchSnippetMode), setBack(nil, 0, from, to), nil) {
+				t.Errorf("the check fails %q, which draws %q as code where its source %q draws %q",
+					cut, codeTextsDrawn(cut), test.source, codeTextsDrawn(test.source))
+			}
+		})
+	}
+}
+
 // A search snippet draws code only at a place its source draws code: a code text the source
 // draws elsewhere is no place of its own. In the first source the fence line stands inside a
-// block of HTML, so the display read draws no code in those lines, while text.CodeRanges reads a
-// fenced code block there and the code span after the block holds the same words; the snippet is
-// that block of HTML, not the lines under the fence with the fence in front of them. In the second
+// block of HTML, so the display read opens no fenced block on it and draws no code in those lines,
+// while text.CodeRanges reads a fenced code block there and the code span after the block holds
+// the same words; the snippet is the line of the match, which draws no code, not that line with
+// the fence line in front of it, which would draw those words as code there. In the second
 // the code span `y-z` is the text of a block of HTML where the cut stands and code in the
 // paragraph after it; the snippet is the block of HTML. In the last two the cut draws a part of a
 // code block of the source at the place that block holds it, which passes: in the third the cut
@@ -709,7 +834,7 @@ func TestASearchSnippetDrawsCodeOnlyWhereItsSourceDrawsCode(t *testing.T) {
 			name:     "a fence line in a details block, with the same words in a code span after it",
 			source:   "<details>\n```\nzqai one\n```\n</details>\n\nprose `zqai one two`" + words.String(),
 			headline: marked("zqai") + " one",
-			want:     "<details>\n```\n" + marked("zqai") + " one\n```\n</details>",
+			want:     marked("zqai") + " one",
 		},
 		{
 			name:     "a code span in a line that is a block of HTML, and the same code in a later paragraph",
@@ -739,10 +864,11 @@ func TestASearchSnippetDrawsCodeOnlyWhereItsSourceDrawsCode(t *testing.T) {
 	}
 }
 
-// A hit is read three times at most: the answer, the source where the answer draws some code, and
-// the run where it draws code at a place the source draws none; a headline read alone is read
-// twice at most, balanced and as it stands. Each row is a hit and the reads it makes, the rows of
-// the cost row among them at the window's size (searchSnippetCostRows).
+// A hit is read three times at most: the source where the answer draws some code, or before the
+// answer where a cut inside a code block starts below the block's first line; the answer; and the
+// run where it draws code at a place the source draws none. A headline read alone is read twice at
+// most, balanced and as it stands. Each row is a hit and the reads it makes, the rows of the cost
+// row among them at the window's size (searchSnippetCostRows).
 func TestASearchSnippetReadsAHitThreeTimesAtMost(t *testing.T) {
 	t.Parallel()
 	const (
@@ -762,6 +888,11 @@ func TestASearchSnippetReadsAHitThreeTimesAtMost(t *testing.T) {
 		{"an answer the run of its blocks stands for", "Before.\n\n<!--x--> `y-z` " + window + rest + "\n\nAfter.", code, 3},
 		{"an answer whose run is the whole source", "<!--\n\n`y-z` " + window + rest, code, 2},
 		{"a headline read alone whose balanced text draws code", "a source the headline was not cut from", "word word word " + window + "\n```a`", 2},
+		{
+			"a cut below the first line of a fenced block in a list item, whose run stands for it",
+			"Some words " + window + rest + "\n\n1. step\n\n    ```go\n    first\n    last zqai " + window + "\n    ```",
+			"last " + marked("zqai") + " " + window, 3,
+		},
 	}
 	for _, row := range searchSnippetCostRows() {
 		headline, source := row.build(searchSnippetWindow)

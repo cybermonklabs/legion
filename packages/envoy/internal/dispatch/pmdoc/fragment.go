@@ -80,9 +80,12 @@ const searchSnippetMode = DisplayLatest
 // link it starts or ends strictly inside. A source of no more than SearchSnippetWords words is the
 // whole source, since ts_headline's window held it all and what it left out is the edge words it
 // trims. A headline that starts inside what text.CodeRanges reads as a fenced or indented code
-// block is answered as the whole lines it stands on, with the fence's opening line in front of
-// them when the cut left that line out, so it reads as the code it is; the balancer never runs
-// there, since it would take characters out of code. Any other cut is balanced
+// block is answered as the whole lines it stands on (snippetLineStart, snippetLineEnd). Where they
+// start below the block's first line and the source's display read opens a fenced block on that
+// line (displayPlaces.opensFenceOn), the line is put in front of them, so they read as that
+// block's code where they need none of the containers the cut leaves out; an indented block's
+// first line is code of its own, whatever it holds, and is never put in front. The balancer never
+// runs there, since it would take characters out of code. Any other cut is balanced
 // (balanceCutMarkdown).
 //
 // Balancing never takes a match out. Where the balanced cut holds fewer start sentinels or fewer
@@ -112,12 +115,15 @@ const searchSnippetMode = DisplayLatest
 // table cell's `\|` does where the source holds the table in a fenced block, or a fence line it
 // opens maps to one where that read draws neither code text nor a fence line
 // (displayPlaces.drawsOutside), or the bytes of one code range map to the source with bytes
-// between them taken out (drawsCodeOutside), or the balancer took out a byte the source's read
-// draws as code (takenFrom), so that a code text of the answer is shorter than the source's, the
-// answer is the run of the source's top-level blocks that holds the cut, from the start of the
-// block holding its first byte to the end of the block holding its last, with the headline set
-// back in it and nothing taken out (displayPlaces.run). The run is read once to confirm that it
-// draws code only where the source does, and where it does not, the answer is the whole source.
+// between them taken out, or two bytes of one code text on either side of bytes the answer's read
+// leaves out of it map to the source with bytes between them that the source's read does not
+// leave out of a code text, so that the answer joins what the source draws apart
+// (drawsCodeOutside), or the balancer took out a byte the source's read draws as code (takenFrom),
+// so that a code text of the answer is shorter than the source's, the answer is the run of the
+// source's top-level blocks that holds the cut, from the start of the block holding its first byte
+// to the end of the block holding its last, with the headline set back in it and nothing taken out
+// (displayPlaces.run). The run is read once to confirm that it draws code only where the source
+// does, and where it does not, the answer is the whole source.
 //
 // The cut can draw code where the source draws none because it reads alone what the source reads
 // in its line or its block: a code span after a comment that starts the line is the text of a
@@ -133,14 +139,15 @@ const searchSnippetMode = DisplayLatest
 // a code span it pairs otherwise than cutSpans does, takes a byte out of that code.
 //
 // A hit is read three times at most, each read one display parse of a text no longer than the
-// source with the headline set back: the answer; the source so, where the answer draws some code;
-// and the run, where the answer draws code where the source draws none. A source of no more than
-// SearchSnippetWords words, a cut widened to the whole source and the whole source answered for a
-// run that fails are read for nothing. A headline found nowhere in its source is read alone,
-// whole when it is shorter than the window, and balanced when it is the window wide, with the
-// same rule and the headline as its own source: where the balanced headline marks fewer matches,
-// or draws code where the headline draws none, the answer is the headline as it stands, so it is
-// read twice at most.
+// source with the headline set back: the source so, before the answer where a cut inside a code
+// block starts below the block's first line, and else where the answer draws some code; the
+// answer; and the run, where the answer draws code where the source draws none. A source of no
+// more than SearchSnippetWords words, a cut widened to the whole source and the whole source
+// answered for a run that fails are read for nothing. A headline found nowhere in its source is
+// read alone, whole when it is shorter than the window, and balanced when it is the window wide,
+// with the same rule and the headline as its own source: where the balanced headline marks fewer
+// matches, or draws code where the headline draws none, the answer is the headline as it stands,
+// so it is read twice at most.
 //
 // The headline is found by the text ts_headline writes for the source: the source's own, but for
 // each tag its parser reads, which it writes as one space (placeTaggedHeadline), so
@@ -203,6 +210,18 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		return appendPiece(pieces, offset, offset+to-end, end)
 	}
 	code := text.CodeRanges(source)
+	// whole is the whole hit, the headline set back in source, and held where its display read
+	// draws code, as places of source. readWhole reads them once: in the code-block branch where
+	// the cut starts below its block's first line, and else where the answer draws some code.
+	// whole is empty until then and never after, since the headline is not.
+	var whole string
+	var held displayPlaces
+	readWhole := func() {
+		if whole == "" {
+			whole = source[:at] + headline + source[end:]
+			held = read(whole).in(setBack(nil, 0, 0, len(source)))
+		}
+	}
 	// answer is the snippet the hit answers, unless it draws code where source draws none; pieces
 	// maps it into source; taken is what the balancer took out of source; and [from, to) is the
 	// range of source it is cut from.
@@ -211,16 +230,22 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	var taken []textRange
 	var from, to int
 	if block, ok := codeBlockHolding(code, at); ok {
-		from, to = strings.LastIndexAny(source[:at], "\r\n")+1, snippetLineEnd(source, end)
+		from, to = snippetLineStart(source, at), snippetLineEnd(source, end)
 		fence := ""
-		if openerEnd := snippetLineEnd(source, block.Start); from > block.Start && opensFence(source[block.Start:openerEnd]) {
-			// The opening line and its own line ending, a line feed, a CR LF or a lone carriage
-			// return, as the source has them.
-			if strings.HasPrefix(source[openerEnd:], "\r\n") {
-				openerEnd++
+		if from > block.Start {
+			// The block's first line is put in front where the source's display read opens a
+			// fenced block on it, with its own line ending, a line feed, a CR LF or a lone carriage
+			// return, as the source has them: an indented block's first line is code of its own,
+			// whatever it holds, and a line text.CodeRanges reads as a fence opens none to the
+			// display read inside a block of HTML.
+			readWhole()
+			if openerEnd := snippetLineEnd(source, block.Start); held.opensFenceOn(block.Start, openerEnd) {
+				if strings.HasPrefix(source[openerEnd:], "\r\n") {
+					openerEnd++
+				}
+				fence = source[block.Start : openerEnd+1]
+				pieces = appendPiece(pieces, 0, len(fence), block.Start)
 			}
-			fence = source[block.Start : openerEnd+1]
-			pieces = appendPiece(pieces, 0, len(fence), block.Start)
 		}
 		answer, pieces = fence+source[from:at]+headline+source[end:to], setBack(pieces, len(fence), from, to)
 	} else {
@@ -235,14 +260,14 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 			pieces = composedPieces(kept, pieces)
 		}
 	}
-	// The three reads: the answer; the source, where the answer draws some code; and the run,
-	// where the answer draws code where the source draws none.
+	// The three reads: the source, before the answer where the code-block branch reads it and
+	// else where the answer draws some code; the answer; and the run, where the answer draws code
+	// where the source draws none.
 	drawn := read(answer)
 	if !drawn.drawsCode() {
 		return answer
 	}
-	whole := source[:at] + headline + source[end:]
-	held := read(whole).in(setBack(nil, 0, 0, len(source)))
+	readWhole()
 	if !held.drawsOutside(drawn, pieces, taken) {
 		return answer
 	}
@@ -317,6 +342,12 @@ func codeBlockHolding(code []text.CodeRange, offset int) (text.CodeRange, bool) 
 	return text.CodeRange{}, false
 }
 
+// snippetLineStart is where the line holding offset starts, after the line ending before it, or
+// the start of source, a line ending where snippetLineEnd reads one.
+func snippetLineStart(source string, offset int) int {
+	return strings.LastIndexAny(source[:offset], "\r\n") + 1
+}
+
 // snippetLineEnd is where the line holding offset ends, before its line ending, or the end of
 // source. A line ends where LineFeeds ends one, at a CR LF, a line feed or a lone carriage return.
 func snippetLineEnd(source string, offset int) int {
@@ -324,48 +355,6 @@ func snippetLineEnd(source string, offset int) int {
 		return offset + next
 	}
 	return len(source)
-}
-
-// opensFence reports whether line, a code block's first line, opens a fenced block: past its
-// indentation and its containers' markers - a block quote's `>`, a list item's bullet or number -
-// it starts with three or more backticks or tildes. An indented block's first line is code
-// itself and starts with neither.
-func opensFence(line string) bool {
-	for {
-		line = strings.TrimLeft(line, " \t")
-		marker := containerMarkerWidth(line)
-		if marker == 0 {
-			break
-		}
-		line = line[marker:]
-	}
-	return strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~")
-}
-
-// containerMarkerWidth is the width of the container marker line starts with - a block quote's
-// `>`, or a list item's `-`, `+`, `*`, or one to nine digits and a `.` or `)`, followed by a
-// space or a tab - or 0 when it starts with none.
-func containerMarkerWidth(line string) int {
-	if strings.HasPrefix(line, ">") {
-		return 1
-	}
-	width := 0
-	switch {
-	case line != "" && strings.IndexByte("-+*", line[0]) >= 0:
-		width = 1
-	default:
-		for width < len(line) && width < 9 && line[width] >= '0' && line[width] <= '9' {
-			width++
-		}
-		if width == 0 || width == len(line) || (line[width] != '.' && line[width] != ')') {
-			return 0
-		}
-		width++
-	}
-	if width < len(line) && (line[width] == ' ' || line[width] == '\t') {
-		return width
-	}
-	return 0
 }
 
 // countWords is how many whitespace-separated words text holds, which is what the browser's

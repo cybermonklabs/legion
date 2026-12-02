@@ -777,8 +777,9 @@ func (r *lastLineColumns) AdvanceAndSetPadding(n, padding int) {
 // taken from each end when both ends hold one and something else stands between, after the whole
 // span is put together. The columns left of a tab a container's marker took part of are written as
 // spaces, but that parser reads them as text, not spaces: they stand between the ends, and where
-// they end the span nothing is taken off. ok is false for a span on one line, whose goldmark
-// reading stands.
+// they end the span nothing is taken off. ok is false for a span goldmark reads as no text, or as
+// one text that its closer follows on the same line, whose goldmark reading stands: a span on one
+// line, but for one in a table cell that `\|` splits, which goldmark reads as more than one text.
 func multilineCodeSpanText(span *ast.CodeSpan, source []byte) (text string, ok bool) {
 	return multilineCodeSpanTextPieces(span, source, nil)
 }
@@ -788,7 +789,7 @@ func multilineCodeSpanText(span *ast.CodeSpan, source []byte) (text string, ok b
 // line's bytes, the character goldmark took off each end among them, and the whitespace before
 // each later line that goldmark's paragraph trimmed (untrimmedIndent). The columns left of a tab,
 // written as spaces, are characters of the text that no piece holds, and the character taken off
-// each end of the text is taken off its pieces too. A span on one line has none.
+// each end of the text is taken off its pieces too. Where ok is false, *pieces holds none.
 func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]sourcePiece) (text string, ok bool) {
 	if pieces != nil {
 		*pieces = (*pieces)[:0]
@@ -810,7 +811,8 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 	}
 	var content strings.Builder
 	split, endsSplit := false, false
-	// copied writes the bytes [from, to) of source.
+	// copied writes the bytes [from, to) of source to the text and, where pieces is not nil,
+	// records them as a piece of it.
 	copied := func(from, to int) {
 		if pieces != nil {
 			*pieces = appendPiece(*pieces, content.Len(), content.Len()+to-from, from)
