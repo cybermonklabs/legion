@@ -151,3 +151,43 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		}
 	}
 }
+
+// The liveness test must probe a tuple's source, not drive the read of the tuple. In the
+// failing ask-list plan, Postgres crossed 351 live nodes with 13 parts before looking for
+// inbound tuples, scanning the block tuples 4,563 times even though no link matched.
+func TestAskBacklinkCountProbesLivenessAfterFindingTuples(t *testing.T) {
+	t.Parallel()
+	fixture := newBacklinkFixture(t)
+	ctx := t.Context()
+	pool := fixture.database.Pool
+	ids := viewBacklinkTargets(t, pool, "ask")
+	statement, args, err := backlinkCountStatement(ctx, model.Actor{}, "ask", ids, AskBacklinkExclusions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	custom := customPlan(t, conn, statement, args)
+	generic := explaintest.GenericPlan(t, ctx, conn, "ask_count_liveness", statement,
+		[]string{"text[]", "text[]", "jsonb", "text[]"},
+		[]string{textArrayLiteral(ids), textArrayLiteral(nodeKinds), "null", textArrayLiteral(AskBacklinkExclusions)},
+		planSettings...)
+	for mode, plan := range map[string][]byte{"custom": custom, "generic": generic} {
+		lookups := 0
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation != "graph_nodes" || (node.Alias != "live" && node.Alias != "live_1") {
+				continue
+			}
+			lookups++
+			if node.Subplan == "" {
+				t.Errorf("%s plan: %s can drive the tuple scan instead of probing its source", mode, node.Alias)
+			}
+		}
+		if lookups != 2 {
+			t.Errorf("%s plan has %d liveness lookups, want one for asks and one for their parts", mode, lookups)
+		}
+	}
+}

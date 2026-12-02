@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch checks whether a backlink's source is live and visible after finding a matching tuple.
+  The ask list and Inbox no longer repeat the tuple scan for each unrelated live document block.
+time: 2026-12-02T21:45:00Z
+custom:
+  Issue: INFRA-2918
