@@ -127,8 +127,9 @@ type listenerDeps struct {
 	// the request's arrival. Zero uses the listener's route budget (sendRequestBudget in production).
 	// It is a seam for a test whose own work runs inside that budget, as a session's consumer lock
 	// it holds while it writes, or a hook a pass calls: such a test gives the registration what is
-	// left of the test binary's deadline here, so the budget does not count the test's work, which
-	// a loaded machine slows as it slows the bus.
+	// left of the test binary's deadline here (budgetsUntilTheDeadline), so the budget does not count
+	// the test's work, which a loaded machine slows as it slows the bus; a test build of the
+	// listener's binary sets it from storeRequestWaitBuild.
 	registrationBudget time.Duration
 }
 
@@ -244,6 +245,61 @@ const defaultSessionReapInterval = time.Minute
 // not counted in passes, so the period does not move it; what the period decides is how long
 // after a holder is gone its role is free.
 const defaultRoleClaimReapInterval = 5 * time.Minute
+
+// storeRequestWaitBuild is a test build's JetStream request wait, as time.ParseDuration reads it,
+// for the listener's spent-proof bucket (withSpentProofRequestWait), session registry
+// (session.WithSessionRequestWait), known-session store (session.WithKnownSessionServeWait),
+// interest and role claim registry (store.WithRequestWait) and Legion agent registry store
+// (legionagents.WithOpenWait, legionagents.WithReadWait), and for each bus connection of the start
+// (natsStart.options), as the wait of the JetStream requests nats.go runs for its client
+// (bus.WithRequestWait), as the start's hang guard of each bucket opened on it, its stream's
+// ensure and its keeper's steps (bus.WithStartHangGuard), and as the bound of each bucket read the
+// bus bounds itself on it (bus.WithBucketReadTimeout). It is also a registration's budget
+// (listenerDeps.registrationBudget) and the bound of a registration's own consumer call
+// (sessionDelivery.registrationCallBudget), the two bounds budgetsUntilTheDeadline sets in a
+// test's own process, and, through storeRequestWaitOr, each other bound that waits for the server's
+// answers on a path the rows need answered: /healthz's bus checks (healthzBudget), the HTTP
+// server's header read and answer write (newHTTPServer), the Legion hand-off's registry read
+// (legionRegistryReadBound), a kept lane's head read and holder resolution and a role's claim read
+// (role_keep.go), and a relay restart's consumer calls (session_relay.go). The rigs that run the
+// listener's binary set it with -ldflags
+// "-X main.storeRequestWaitBuild=2h0m0s" (agent_subject_wake_test.go's aloneListenerBinary, which
+// new_durable_replay_test.go's rig builds too, and send_state_test.go's secondListenerBinary). No
+// shared test give-up reaches a child process, so those rigs set a value past every guard that runs
+// their rows: envoy-go-race's 30-minute -timeout for cmd/listener, the job that runs its untagged
+// tests (.github/workflows/ci-job-envoy-go-race.yaml), and envoy-go's 20-minute one
+// (.github/workflows/ci-job-envoy-go.yaml), which bounds each package of that job's unit legs, legs
+// that leave cmd/listener to the race lane (.github/go-legs.yaml); a guard raised past it moves it
+// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2). It is empty in
+// every deployed build, where each of those stores keeps its default, legionagents.ReadTimeout for
+// the Legion agent registry's reads and 10 s for the rest, each bus connection the bus's own waits,
+// 10 s for a JetStream request and 36 s for the start's hang guard, a registration the route's
+// budget (3.5 s) and its consumer call sessionConsumerCallTimeout (5 s), and each other bound its
+// own value.
+var storeRequestWaitBuild string
+
+// storeRequestWait is storeRequestWaitBuild when a test build set it, and 0 otherwise, which leaves
+// each store it reaches at its default. A build that set it to anything but a positive
+// duration is a broken build, and stops.
+func storeRequestWait() time.Duration {
+	if storeRequestWaitBuild == "" {
+		return 0
+	}
+	wait, err := time.ParseDuration(storeRequestWaitBuild)
+	if err != nil || wait <= 0 {
+		panic("main.storeRequestWaitBuild is " + strconv.Quote(storeRequestWaitBuild) + ", which is no positive duration")
+	}
+	return wait
+}
+
+// storeRequestWaitOr is storeRequestWait in a test build that set storeRequestWaitBuild, and bound
+// in every other build.
+func storeRequestWaitOr(bound time.Duration) time.Duration {
+	if wait := storeRequestWait(); wait > 0 {
+		return wait
+	}
+	return bound
+}
 
 // warnIgnoredEnv writes one WARN naming an environment variable this listener no longer reads,
 // for each such variable present in the environment at all - an empty value is a variable an
@@ -724,7 +780,7 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], issuers func() map[strin
 			writeHealth(w, http.StatusOK, map[string]any{"status": "starting"}, issuers)
 			return
 		}
-		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), healthzBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), storeRequestWaitOr(healthzBudget))
 		defer cancel()
 		if err := busAnswers(ctx, d); err != nil {
 			writeHealth(w, http.StatusServiceUnavailable, map[string]any{"status": "unhealthy", "error": "nats unavailable"}, issuers)
@@ -840,7 +896,9 @@ func roleClaimRepairHealthOf(report store.RoleClaimRepairReport) roleClaimRepair
 	return health
 }
 
-// healthzBudget bounds the bus checks of one /healthz or /readyz answer, armed on d.clk().
+// healthzBudget bounds the bus checks of one /healthz or /readyz answer, armed on d.clk(). A test
+// build that set storeRequestWaitBuild bounds them by that wait instead (storeRequestWaitOr),
+// since the rigs that run the listener's binary wait for /healthz to answer healthy.
 const healthzBudget = 3 * time.Second
 
 // busAnswers is the bus check /healthz and /readyz share: a flush of the listener's connection, a
@@ -948,15 +1006,18 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, opts ..
 // newHTTPServer is the listener's HTTP server over handler. Every route reads its header within
 // ReadHeaderTimeout, 10 s, and its body within readTimeout from the request's start (main passes
 // 10 s; slowbody_test.go passes a short one, a value no verdict reads), and writes its answer
-// within WriteTimeout, 10 s from the end of the header. The GitHub webhook route alone moves its
-// own connection's deadlines (webhook.GitHubHandler), since a large delivery's body can take
-// longer than that to arrive; every other route keeps these.
+// within WriteTimeout, 10 s from the end of the header. A test build that set
+// storeRequestWaitBuild gives the header read and the answer's write that wait instead
+// (storeRequestWaitOr), so neither ends a request a row needs answered while its route runs within
+// the build's longer budget. The GitHub webhook route alone moves its own connection's deadlines
+// (webhook.GitHubHandler), since a large delivery's body can take longer than that to arrive;
+// every other route keeps these.
 func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server {
 	return &http.Server{
 		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
+		ReadHeaderTimeout: storeRequestWaitOr(10 * time.Second),
 		ReadTimeout:       readTimeout,
-		WriteTimeout:      10 * time.Second,
+		WriteTimeout:      storeRequestWaitOr(10 * time.Second),
 		IdleTimeout:       60 * time.Second,
 	}
 }
@@ -1411,7 +1472,7 @@ func main() {
 	mux.HandleFunc("/readyz", readyzHandler(v1Gate, &v1Deps))
 
 	// Phase 4: Start HTTP server on the listener Phase 2 holds.
-	server := newHTTPServer(mux, 10*time.Second)
+	server := newHTTPServer(mux, storeRequestWaitOr(10*time.Second))
 	fatal := make(chan error, 1)
 	go func() {
 		if err := server.Serve(ln); err != http.ErrServerClosed {
@@ -1447,21 +1508,23 @@ func main() {
 	// starting is the context the bucket opens below run under, and it is context.Background() on
 	// purpose: do not replace it with a context a signal ends. The opens wait on the cluster until
 	// it answers them (a bucket's create, a raise's copies, a member applying a create, a stream's
-	// leader: bus.EnsureKeyValue), and what bounds each of them is the start's hang guard, 36 s per
-	// bus.EnsureKeyValue call (bus's startHangGuard, three times the slowest wait measured under
-	// load from a raise's answer until its stream had a leader and every copy was current), after
-	// which the start fails naming the wait. A signal needs no context here: this
-	// process installs no handler for SIGTERM or SIGINT until signal.NotifyContext makes stopping
-	// below, so until then the signal's default action ends the process at once, wherever the
-	// start is. Making stopping here instead would change that for the whole start, the NATS
-	// connect and the cache warm-ups included, into an ordered shutdown of a start not yet serving.
+	// leader: bus.EnsureKeyValue), and what bounds each bus.EnsureKeyValue call is the start's hang
+	// guard (bus.WithStartHangGuard, natsStart.options): bus's startHangGuard, 36 s, in a deployed
+	// build, three times the slowest wait measured under load from a raise's answer until its
+	// stream had a leader and every copy was current, and storeRequestWait() in a test build that
+	// sets storeRequestWaitBuild. Once it passes, the start fails naming the wait. A signal needs
+	// no context here: this process installs no handler for SIGTERM or SIGINT until
+	// signal.NotifyContext makes stopping below, so until then the signal's default action ends the
+	// process at once, wherever the start is. Making stopping here instead would change that for
+	// the whole start, the NATS connect and the cache warm-ups included, into an ordered shutdown of
+	// a start not yet serving.
 	starting := context.Background()
 	// The spent-proof bucket, before anything of /v1 can be served. Every listener opens it,
 	// whether or not it takes broker tokens, so an edge listener, whose grant creates no bucket,
 	// finds the one a full listener of this build made; a listener configured to take broker
 	// access tokens on a bus that cannot open it refuses to start, naming the setting, rather than
 	// recording spent proofs where its own replicas cannot see them (brokerTokens.open).
-	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas); err != nil {
+	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait())); err != nil {
 		log.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	consumer := bus.ListenerDurable(cfg.MachineID)
@@ -1519,7 +1582,7 @@ func main() {
 	// The registry and its cache watcher log through the listener's own handler, so its role-restore
 	// count, its warm-up and its reaper cycles are JSON records with this machine's id. Never
 	// slog.SetDefault instead: see store.WithLogger for the CloudWatch filters that breaks.
-	registry, err := store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects))
+	registry, err := store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -1600,6 +1663,7 @@ func main() {
 		session.WithSessionMaxAge(cfg.SessionMaxAge),
 		session.WithSessionLiveWindow(sessionLiveWindow),
 		session.WithSessionGoneHorizon(sessionGoneHorizon),
+		session.WithSessionRequestWait(storeRequestWait()),
 	)
 	if err != nil {
 		log.Fatal(err)
@@ -1646,7 +1710,8 @@ func main() {
 	// 503 while it retries the open in the background, with a backoff and at once after a reconnect
 	// (legionAgentRegistry). Its reconnect hook runs after the caches' rewatch, and moves its bucket
 	// handle onto a connection the bus dialled to replace a closed one; its drain hook ends the retry.
-	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()))
+	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
+		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()))
 
 	// The known-session store answers which sessions registered in the last 30 days, whether or
 	// not they are registered now, and the principal each last registered as, which a handover is
@@ -1664,6 +1729,7 @@ func main() {
 		client.Conn,
 		session.WithKnownSessionReplicas(cfg.NATSReplicas),
 		session.WithKnownSessionLogger(logger.Slog()),
+		session.WithKnownSessionServeWait(storeRequestWait()),
 	)
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",
@@ -1803,8 +1869,8 @@ func main() {
 		followedWakes:  &followedWakeMemo{},
 		handoff:        handoff,
 		// One agent-subject hand-off's bound, well inside the durable's ack wait
-		// (legionHandoffGiveUpWindow).
-		handoffGiveUpWindow: legionHandoffGiveUpWindow,
+		// (legionHandoffWindow).
+		handoffGiveUpWindow: legionHandoffWindow(),
 		// The listener's one clock for a kept copy's hour: the keep's answer, and the
 		// handovers the claim route, the keep, the registration and the sweep start
 		// (role_keep.go).
@@ -1850,6 +1916,9 @@ func main() {
 	// that session's delivery stopped (inactiveThresholdFor, bus.ConnectSessionConsumers).
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
 	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, os.Exit)
+	// A test build's registration consumer call bound (storeRequestWait); 0 in every deployed build,
+	// which keeps sessionConsumerCallTimeout.
+	delivery.registrationCallBudget = storeRequestWait()
 	// The answer to whether a takeover pass may run here is the session delivery's, which
 	// remembers a refusal for its episode (sessionDelivery.holdsConsumerGrant). The configuration
 	// and each copy made of it already hold the answer this sets.
@@ -1952,6 +2021,9 @@ func main() {
 		dispatchPrincipal:   dispatchPrincipal,
 		relaySockets:        sockets,
 		repositories:        repositories,
+		// A test build's registration budget (storeRequestWait); 0 in every deployed build, which
+		// keeps the route budget.
+		registrationBudget: storeRequestWait(),
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 

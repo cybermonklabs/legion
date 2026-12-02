@@ -35,6 +35,18 @@ const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
 // (startRoleForward).
 const roleForwardTimeout = 2 * time.Second
 
+// roleForwardBound is the wait a role lane's forward and a kept lane's forward give the stream's
+// acknowledgement (bus.Client.StartRequestStoredTo, through listenerDeliveryHandlerConfig's
+// forwardRole): roleForwardTimeout, or storeRequestWait in a test build that set
+// storeRequestWaitBuild (storeRequestWaitOr), the wait that build gives each answer of the server,
+// so a listener process a row starts does not end a forward the row needs answered at 2 s of a
+// loaded machine (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2). The
+// publish route's forward waits the client's request wait instead (forwardWindow), which a test's
+// own client sets too.
+func roleForwardBound() time.Duration {
+	return storeRequestWaitOr(roleForwardTimeout)
+}
+
 // exceptionPublishFailedLine is the line a delivery logs at ERROR when its delivery exception could
 // not be published. The deployed publish-failure metric filter, which the deployment repository's
 // listener infrastructure defines, matches it exactly, so every site that logs it uses this constant.
@@ -216,13 +228,18 @@ type listenerDeliveryHandlerConfig struct {
 	// clock is what the delivery paths' own bounds and pauses are measured on: the role
 	// holder's read bound (roleHolderReadTimeout) of each claim and session read the role lane,
 	// the kept lane and the takeover passes make, the agent delivery's session read
-	// (deliverySessionReadTimeout), the pauses a kept-lane handover waits between its walks
+	// (deliverySessionReadTimeout), the one attempt (wakeReportAttemptBound) of the agent
+	// delivery's wake report (storeAgentWake, reportNoRecordWake) and of the sweep's repeated role
+	// wake report (publishSweptRoleWake, raiseKeptRoleWake), the pauses a kept-lane handover waits
+	// between its walks
 	// (roleKeepDrainBackoff, bus.KeptRoleClaimWindow), the pause before a publish is made again
 	// under a message id the stream refused as still in process (inProcessPause,
 	// publishPastInProcess) for the keep's publish (storeKeptRoleCopy), a handover's copy to the
 	// successor (handOverDirectFrame) and a takeover's copy and withdrawal mark
-	// (keepTakenRoleFrame, withdrawLateForward), and the kept-role sweep's loop, which reads the
-	// time and waits for each pass on it (startKeptRoleSweep, startSweep). It is nil in main.go
+	// (keepTakenRoleFrame, withdrawLateForward), the window of a keep and of the session relay's
+	// copy of a frame (roleKeepPublishWindow: keepRoleMessage, relayCopyFrame), and the kept-role
+	// sweep's loop, which reads the time and waits for each pass on it (startKeptRoleSweep,
+	// startSweep). It is nil in main.go
 	// and in every test that does not drive time, and clk reads it as clock.Real then. A test
 	// that asserts one of those bounds or pauses sets a clocktest.Fake here before it wires the
 	// role forwarder (wireRoleForwarder copies the configuration), waits for the deadline armed

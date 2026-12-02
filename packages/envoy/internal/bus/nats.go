@@ -56,6 +56,7 @@ type connectOpts struct {
 	beforeRequestFlush          func()
 	beforeCoreSendFlush         func()
 	afterCoreSendFlush          func()
+	signalledRecordRead         func(found error)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
 	background                  bool
 	silentCutDetection          bool
@@ -69,6 +70,11 @@ type connectOpts struct {
 	// one.
 	logger          *slog.Logger
 	keeperStepGuard time.Duration
+	// startGuard is WithStartHangGuard's start's hang guard, zero or less for startHangGuard.
+	startGuard time.Duration
+	// bucketReadTimeout is WithBucketReadTimeout's bound of a bucket read the bus bounds itself,
+	// zero or less for RequestTimeout.
+	bucketReadTimeout time.Duration
 	// credentialWait, credentialRefused and credentialAdmitted are WithCredentialWait's bound and
 	// reports, startClock the clock that start reads and waits on (WithStartClock; clock.Real by
 	// default), and startCheck WithStartCheck's check.
@@ -487,7 +493,8 @@ func WithReconnectWait(d time.Duration) DialOption {
 // through testwait. A request the test needs answered may share it only when the test sends it
 // again after a wait that ended with no answer, and the resend changes no state the row reads;
 // each answer is judged at once, and no verdict reads how many tries a request took (refusedWait,
-// kv_denied_test.go). No deployment sets it, and no caller outside a test may.
+// kv_denied_test.go). A caller outside this package reads it through RequestWait. No deployment
+// sets it, and no caller outside a test may.
 func WithRequestWait(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestWait = d })
 }
@@ -626,6 +633,17 @@ type Client struct {
 	// session of the connection than the one the send began in.
 	beforeCoreSendFlush func()
 	afterCoreSendFlush  func()
+	// signalledRecordRead, when not nil, runs after each read of the record of refused publishes
+	// that a refusal's signal woke in a send waiting on it (refusedByRecord), with what that read
+	// found: the refusal it took, or nil when the refusal was another send's. refusedByRecord holds
+	// no lock of its own when it calls it, but a reconnect hook's watch (watchRefused) calls
+	// refusedByRecord with rewatchMu held (rewatch), so a signalledRecordRead that waits for its
+	// test stops that run of the reconnect hooks.
+	// It is nil outside tests: a test sets it, through the option export_test.go defines for it, to
+	// know a waiting send read the record after a refusal was recorded and what it took there, so
+	// it can tell a send the refusal's signal answered from one answered only once its own wait ran
+	// out, and a refusal the send left alone from one it has not read yet.
+	signalledRecordRead func(found error)
 	// requestExpiry, when not nil, gives each Request the channel its timeout fires on, in place of
 	// a timer at the request's deadline, or nil to keep that timer, and a func the request calls
 	// once it has settled a flush that returned before its timeout fired, or nil (window.request).
@@ -749,9 +767,17 @@ type Client struct {
 	// streamMessageReads is WithStreamMessageReads: every KV handle opened on the client's
 	// connection reads with a stream message get rather than a direct get (wrapKeyValue).
 	streamMessageReads bool
-	// keeperStepGuard is withKeeperStepGuard's hang guard of each keeper step, zero for
-	// startHangGuard (keepPass). It is set before the keeper starts and never changed.
+	// keeperStepGuard is withKeeperStepGuard's hang guard of each keeper step, zero for the
+	// client's start's hang guard (ownStartGuard, keepPass). It is set before the keeper starts and
+	// never changed.
 	keeperStepGuard time.Duration
+	// startGuard is WithStartHangGuard's start's hang guard, zero or less for startHangGuard, read
+	// through ownStartGuard. It is set before the client connects and never changed.
+	startGuard time.Duration
+	// bucketReadTimeout is WithBucketReadTimeout's bound of a bucket read the bus bounds itself,
+	// zero or less for RequestTimeout, read through ownBucketReadTimeout. It is set before the
+	// client connects and never changed.
+	bucketReadTimeout time.Duration
 	// keepClock is the clock the keeper arms each period on (WithKeepClock; clock.Real by
 	// default). It is set before the keeper starts and never changed.
 	keepClock clock.Clock
@@ -1008,8 +1034,11 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		beforeRequestFlush:          opts.beforeRequestFlush,
 		beforeCoreSendFlush:         opts.beforeCoreSendFlush,
 		afterCoreSendFlush:          opts.afterCoreSendFlush,
+		signalledRecordRead:         opts.signalledRecordRead,
 		streamMessageReads:          opts.streamMessageReads,
 		keeperStepGuard:             opts.keeperStepGuard,
+		startGuard:                  opts.startGuard,
+		bucketReadTimeout:           opts.bucketReadTimeout,
 		keepClock:                   opts.keepClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
@@ -1170,10 +1199,11 @@ const streamSubjectsRead = 10 * time.Second
 // and keeps the subjects it carries afterwards. defaultsAnUnsetCap is what the connected server
 // is, read from the version it answers (serverDefaultsAnUnsetCap): whether a deployed stream with
 // no consumer cap is one the server caps at a default of its own. ctx ends the ensure's waits on
-// the server, which the start's hang guard bounds too (ensureStreamWithConfig); the guard and the
-// limits of the ensure's reads run on the client's clock (WithClock, withWaitClock).
+// the server, which the start's hang guard bounds too (ensureStreamWithConfig); the guard is the
+// client's (WithStartHangGuard, ownStartGuard), and it and the limits of the ensure's reads run on
+// the client's clock (WithClock), each carried by ctx (withStartGuard, withWaitClock).
 func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, defaultsAnUnsetCap bool, at streamEnsure) error {
-	subjects, err := ensureStreamWithConfig(withWaitClock(ctx, c.ownClock()), c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
+	subjects, err := ensureStreamWithConfig(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
 	if err != nil {
 		return err
 	}
@@ -1400,6 +1430,38 @@ func (c *Client) jetStreamWait() time.Duration {
 		return RequestTimeout
 	}
 	return cmp.Or(c.requestWait, RequestTimeout)
+}
+
+// RequestWait is the client's own WithRequestWait wait: 0 for a client that set none, a zero-value
+// Client and a nil one. No deployment sets WithRequestWait, so a deployed client answers 0 and its
+// caller keeps a wait of its own. cmd/listener's publish route takes a wait set here, in place of
+// its roleForwardTimeout, as a role forward's wait for the stream's acknowledgement, which is a wait
+// for one answer of the NATS server (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88).
+func (c *Client) RequestWait() time.Duration {
+	if c == nil {
+		return 0
+	}
+	return c.requestWait
+}
+
+// ownStartGuard is the start's hang guard of the client (WithStartHangGuard): startHangGuard for a
+// client that set none or one of zero or less, a zero-value Client, and a nil one (clientOwning's
+// for a connection no client owns).
+func (c *Client) ownStartGuard() time.Duration {
+	if c == nil || c.startGuard <= 0 {
+		return startHangGuard
+	}
+	return c.startGuard
+}
+
+// ownBucketReadTimeout is the bound of a bucket read the bus bounds itself on the client's
+// connection (WithBucketReadTimeout): RequestTimeout for a client that set none or one of zero or
+// less, a zero-value Client, and a nil one (clientOwning's for a connection no client owns).
+func (c *Client) ownBucketReadTimeout() time.Duration {
+	if c == nil || c.bucketReadTimeout <= 0 {
+		return RequestTimeout
+	}
+	return c.bucketReadTimeout
 }
 
 // Connection is the client's connection now, read under its lock. A KV handle opened outside this
@@ -3164,36 +3226,75 @@ func unacknowledged(err error, mayHold bool) error {
 // ErrStreamFull or ErrDuplicateInProcess it is. It is the one send of the stored path: its callers
 // (publishStoredEnvelope, publishStoredRaw) bound ctx, connected first and pass nats.Context(ctx)
 // among the options, so the acknowledgement wait ends with that bound.
-// Bounded ends the caller's wait at ctx's end even when nats.go still needs its connection lock
-// to remove the request's reply entry.
+//
+// A send the server refuses under the connection's own publish permissions is answered
+// ErrPublishDenied at once, as soon as the client records the refusal (recordPublishDenial), and
+// not once the acknowledgement wait has run out: the server reports the refusal on the connection
+// and never in the send's own answer, so each send runs on a goroutine of its own while this waits
+// on its answer and on the refusal signal taken before it went out (refusalSignal), and reads the
+// record when the signal fires (deniedPublish), as a window's send does (window.acknowledged). A
+// refusal of another send leaves this one waiting. The send a refusal answered first ends with ctx,
+// which its options carry and which every caller cancels as it returns, so its goroutine outlives
+// the call only until nats.go reads that end; what it answers then is dropped. A refusal recorded
+// only after the send's own error came back is read then (the record's read after the error). The
+// goroutine costs about a microsecond against the round trip to the server every send makes.
+// The send itself runs through Bounded on the context the options carry (requestContext), so its
+// answer comes at that context's end even when nats.go still needs its connection lock to remove
+// the request's reply entry, and a send whose context ended before it began is not sent.
 //
 // A failure after a send that may have reached the stream wraps ErrUnacknowledged: ctx was live
 // as the send was made, read just before it, and what came back was no answer (sendUnanswered).
 // Once one send of the call is such a send, every failure after it wraps it too, the resend's and
-// that of the reconnect before the resend, since the first send may have stored the message. The
-// resend's acknowledgement is Resent, since its Duplicate may name the copy the first send stored.
+// that of the reconnect before the resend, since the first send may have stored the message. A
+// denied publish never wraps it. The resend's acknowledgement is Resent, since its Duplicate may
+// name the copy the first send stored.
 func (c *Client) sendStored(ctx context.Context, subject string, data []byte, options ...nats.PubOpt) (StoredAck, error) {
-	publishCtx := requestContext(options)
-	publish := func() (*nats.PubAck, error) {
-		js := c.JS()
-		ack, _, err := Bounded(publishCtx, nil, func() (*nats.PubAck, error) {
-			return js.Publish(subject, data, options...)
-		})
-		return ack, err
+	type answer struct {
+		ack *nats.PubAck
+		err error
 	}
-	sentAt := time.Now()
+	publishCtx := requestContext(options)
+	// send makes one send and returns the moment it began with the first of its own answer and the
+	// server's refusal of it (deniedPublish), which is an ErrPublishDenied.
+	send := func() (time.Time, *nats.PubAck, error) {
+		js, signal := c.JS(), c.refusalSignal()
+		sentAt := time.Now()
+		answered := make(chan answer, 1)
+		go func() {
+			ack, _, err := Bounded(publishCtx, nil, func() (*nats.PubAck, error) {
+				return js.Publish(subject, data, options...)
+			})
+			answered <- answer{ack: ack, err: err}
+		}()
+		for {
+			select {
+			case got := <-answered:
+				return sentAt, got.ack, got.err
+			case <-signal:
+				signal = c.refusalSignal()
+				if denied := c.deniedPublish(subject, sentAt); denied != nil {
+					return sentAt, nil, denied
+				}
+			}
+		}
+	}
 	live := ctx.Err() == nil
-	ack, err := publish()
+	sentAt, ack, err := send()
+	if errors.Is(err, ErrPublishDenied) {
+		return StoredAck{}, err
+	}
 	mayHold := live && sendUnanswered(err)
 	resent := false
 	if err != nil && (errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected)) {
 		if err := c.ensureConnWithContext(ctx); err != nil {
 			return StoredAck{}, unacknowledged(err, mayHold)
 		}
-		sentAt = time.Now()
 		resent = true
 		live = ctx.Err() == nil
-		ack, err = publish()
+		sentAt, ack, err = send()
+		if errors.Is(err, ErrPublishDenied) {
+			return StoredAck{}, err
+		}
 		mayHold = mayHold || live && sendUnanswered(err)
 	}
 	if err != nil {

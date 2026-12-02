@@ -511,14 +511,16 @@ func sessionIsLive(state session.State) bool { return state == session.Live }
 //     and confirmations (roleSend, resolveRoleHolderFromLeaders);
 //   - the delivery paths' on listenerDeliveryHandlerConfig.clock: the role lane's resolution
 //     (roleLaneClaims, roleHolderSessions), a kept-lane handover's resolution and claim read
-//     (cachedThenLeaderHolderSessions, readRoleClaimHolder) and the takeover passes' session read
-//     (sessionLiveNow);
+//     (cachedThenLeaderHolderSessions, readRoleClaimHolder), the takeover passes' session read
+//     (sessionLiveNow) and a pass fence's read of the principal each session last registered as
+//     (handoverStands, recordedPrincipal);
+//   - a Legion hand-off's on legionHandoff.clock: its session read (handOffToLegion);
 //   - a reaper's on the clock its caller passes (sessionMayBeLive, roleHolderMayBeLive), which
 //     main.go passes as clock.Real.
 //
-// Three reads under this bound stay on the real clock, and no fake a test sets reaches them: the
-// session list route's, one context.WithTimeout around every read the list makes
-// (sessionsHandler); the handover's read of the principal a session last registered as
-// (recordedPrincipal, under handoverReadBound); and a Legion hand-off's session read
-// (handOffToLegion), which passes clock.Real.
+// The claim and successors routes read the principal a session last registered as on
+// listenerDeps.clock too (handoverRefusal, handoverSuccessors, recordedPrincipal, under
+// handoverReadBound). One read under this bound stays on the real clock, and no fake a test sets
+// reaches it: the session list route's, one context.WithTimeout around every read the list makes
+// (sessionsHandler).
 const roleHolderReadTimeout = 2 * time.Second
