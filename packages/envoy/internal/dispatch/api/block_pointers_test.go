@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -347,7 +348,10 @@ func TestASeededSpecPointsIntoItsParentsSpec(t *testing.T) {
 func TestABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) {
 	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
-	documents, handler, database := browserDocumentService(t)
+	// The service's clock stands still but where settleIssueDocumentsOn moves it, so no wall-clock
+	// budget of the service decides the settlement below.
+	settles := clocktest.New(time.Now())
+	documents, handler, database := browserDocumentServiceOn(t, settles)
 	issue, _ := pointerSpec(t, handler)
 	if response := uploadChecks(t, handler, issue.Key, "Before.\n"); response.Code != http.StatusCreated {
 		t.Fatalf("upload checks.md: status=%d body=%s, want 201", response.Code, response.Body.String())
@@ -356,12 +360,13 @@ func TestABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) 
 	missing := "dispatch://" + issue.Key + "/spec#b-nowhere"
 
 	writeBrowserDocument(t, documents, checks.ID, claimMarkdown("c1", missing))
-	// Settled on this goroutine, not through SettleNow's timer, which the browser's update can
-	// outrun: the room arms the settlement that update owes, at the hour-long settle window, as it
-	// drains the update, which can come after the text is live. That arming replaces SettleNow's
-	// timer before it fires or moves the generation under its settlement, which then writes
-	// nothing. SettleIssueDocuments runs the owed settlement itself, and again when a write
-	// supersedes it. The upload's live write already owes it, so the call cannot find none owed.
+	// Settled by SettleIssueDocuments (settleIssueDocumentsOn), not through SettleNow's timer,
+	// which the browser's update can outrun: the room arms the settlement that update owes, at the
+	// hour-long settle window, as it drains the update, which can come after the text is live. That
+	// arming replaces SettleNow's timer before it fires or moves the generation under its
+	// settlement, which then writes nothing. SettleIssueDocuments runs the owed settlement itself,
+	// and again when a write supersedes it. The upload's live write already owes it, so the call
+	// cannot find none owed.
 	var owed bool
 	if err := database.Pool.QueryRow(context.Background(), `select exists(select 1 from doc_settlements_pending where artifact_id = $1)`, checks.ID).Scan(&owed); err != nil {
 		t.Fatalf("read checks.md's pending settlement: %v", err)
@@ -369,9 +374,7 @@ func TestABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) 
 	if !owed {
 		t.Fatal("checks.md owes no settlement, want the upload's still owed")
 	}
-	if err := documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
-		t.Fatalf("settle the issue's documents: %v", err)
-	}
+	settleIssueDocumentsOn(t, documents, issue.Key, settles)
 	if version := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+checks.ID+"/versions/2", nil, "alice"); version.Code != http.StatusOK {
 		t.Fatalf("checks.md version 2 once settled: status=%d body=%s, want 200", version.Code, version.Body.String())
 	}
@@ -381,6 +384,38 @@ func TestABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) 
 		t.Fatalf("block_refs of checks.md = %#v, want c1's serves row at the missing block", stored)
 	}
 	requireReferenceNotFound(t, handler, url.Values{"to": {missing}}, `no block "nowhere" in dispatch://`+issue.Key+"/spec")
+}
+
+// settleIssueDocumentsOn runs the settlement each document of issueKey owes
+// (docs.Service.SettleIssueDocuments) on a goroutine of its own, waits for the call to return, and
+// fails the test with its error. Meanwhile it moves settles, the service's fake clock
+// (browserDocumentServiceOn), to each deadline armed within reach (awaitSettledOn): the pause the
+// call takes before it runs again a settlement that stopped short (issueSettleRetryPause, 20 ms),
+// which only such a move ends. The settlements the room arms stand an hour ahead, out of reach.
+// Nothing else moves settles, so only those pauses, at most two a document, spend the call's
+// budget for the issue (issueSettleBudget, 3 s on settles), and its end, which also bounds each
+// attempt's wait for the room's appends, stays out of reach: however long a loaded machine takes
+// over an attempt, that time neither skips a retry nor ends such a wait. Its one bound is the
+// shared wait's (testwait.Until).
+func settleIssueDocumentsOn(t *testing.T, documents *docs.Service, issueKey string, settles *clocktest.Fake) {
+	t.Helper()
+	var err error
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		err = documents.SettleIssueDocuments(context.Background(), issueKey)
+	}()
+	awaitSettledOn(t, "the settlement of "+issueKey+"'s documents to return (whether it had)", func() (bool, bool) {
+		select {
+		case <-returned:
+			return true, true
+		default:
+			return false, false
+		}
+	}, settles)
+	if err != nil {
+		t.Fatalf("settle the issue's documents: %v", err)
+	}
 }
 
 // insertLiveBlocks inserts markdown at the end of the document through the live room's own
