@@ -340,6 +340,19 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 				"handoff_version", handoff.HandoffVersion, "handoff_commit", handoff.HandoffCommit, "tester_verdict", handoff.Verdict,
 				"pull_request", texts.PullRequestRef(r.repo, request.Number)))
 	}
+	// phase-assignment, the start of the phase a role the deployment defines sent its work back to:
+	// the role's step reported a verdict with no handoff record, so the task names its step, its
+	// role and its verdict, and its summary by that role.
+	{
+		issue := record.Issue{Key: r.key(21), Title: hostile[7], Phase: phase.Implementing}
+		reporter := claim.Role([]string{"checker", "auditor"}[r.n-1])
+		summary := r.words("step-report/summary", 200) + " " + hostile[6]
+		handoff := record.PhaseRow{Role: reporter, HandoffCommit: r.sha("step-report/commit"), Verdict: "fail", StepPlace: 2 + r.n, Summary: summary, CompletedAt: r.at(7)}
+		b.task(r, "step-report", claim.RoleImplementer, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), handoff, nil, workflow.PhaseMove{}),
+			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "handoff_commit", handoff.HandoffCommit, "report_step", handoff.StepPlace,
+				"report_role", reporter, "report_verdict", handoff.Verdict, "report_summary", strings.TrimSpace(summary), "report_summary@by", reporter,
+				"report_summary@at", r.at(7)))
+	}
 	// A worker's move back, with its words.
 	{
 		issue := record.Issue{Key: r.key(2), Title: hostile[1], Phase: phase.Implementing}

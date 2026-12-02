@@ -208,10 +208,13 @@ type Config struct {
 	// of such a task names it again for the repository the process it goes to works and that
 	// process's role (Engine.WorkingCopyAtSend), the zero Repository for a launch that named none,
 	// so a task kept across a correction of the issue's repository names the workspace that
-	// process is in. The daemon reads it from the runtime it runs (engineWorkspaceDir in
-	// internal/daemon), the one place each runtime puts that directory. Nil, or "" for a key, a
-	// repository and a role, names no directory, and the task names the branch alone: an API-only
-	// daemon and every test that runs no runtime.
+	// process is in. Asked for the name of the working copy of a task on a branch of its own,
+	// <KEY>.<part> in place of key (workingCopyName), it is the directory it gives <KEY>.<part> for
+	// that role's process, which each start of that task names (taskWorkingCopy) and each send names
+	// again. The daemon reads it from the runtime it runs (engineWorkspaceDir in internal/daemon),
+	// the one place each runtime puts that directory. Nil, or "" for a key, a repository and a
+	// role, names no directory, and the task names the branch alone: an API-only daemon and every
+	// test that runs no runtime.
 	WorkspaceDir WorkspaceDir
 }
 
@@ -1225,9 +1228,10 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// (reportEndedStep).
 	//
 	// reported is the phase this completion is of (phase.Of): the issue's own, or, for a role the
-	// issue has moved on without, the phase that role has left, which pastCompletion answers.
+	// issue has moved on without, the phase that role has left, which pastCompletion answers. At
+	// step, a completion is current only from the role of the running step (Issue.StepIsOf).
 	reported := phase.Of(fact.Role, issue.Phase)
-	current := reported == issue.Phase
+	current := reported == issue.Phase && issue.StepIsOf(fact.Role)
 	var late *intake.Refusal
 	if !current {
 		var now *intake.Refusal
@@ -1336,6 +1340,15 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	case phase.Reviewing:
 		_, err := e.settleRound(ctx, tx, *issue, row, pr, found, texts.StuckByCompletion)
 		return intake.Result{}, err
+	case phase.Step:
+		// A role the deployment defines reports pass or fail and writes no handoff record; its fail
+		// goes back to the step its returnTo names, or to the one its plan reads (returnOf).
+		switch fact.Verdict {
+		case "fail":
+			return intake.Result{}, e.transition(ctx, tx, *issue, TriggerStepFailed, returnTo, row, pr, "")
+		case "pass":
+			return intake.Result{}, e.transition(ctx, tx, *issue, TriggerStepPassed, "", row, pr, "")
+		}
 	case phase.Retro:
 		// The completion that ends the retro carries the rating its agent gave the plan, which
 		// planRatingRefusal above took on no other completion, and a plugin before the rating
@@ -2992,6 +3005,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
+	// ended is the role whose step this move ends (record.Issue.RoleAt), read once on the issue
+	// before the move.
+	ended := issue.RoleAt(issue.Phase)
 	snapshot := Snapshot{Phase: issue.Phase, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
 	row, ok := w.row(issue.Phase, trigger, target, snapshot)
 	if !ok {
@@ -3065,7 +3081,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// would have, a tester's pass as passed and a fail as failed, since the parent's wait in
 	// awaiting_children is what follows the step, not how it ended (holdForChildren).
 	if len(open) > 0 {
-		return e.holdForChildren(ctx, tx, issue, w, trigger, row.To, handoff, pr, reason, open)
+		return e.holdForChildren(ctx, tx, issue, w, trigger, row.To, handoff, pr, reason, open, ended)
 	}
 	// A parent whose last step is not the owner's acceptance moves into its retro by that step's
 	// pass or by a move back out of merging, and while any of the three holds on its acceptance
@@ -3077,7 +3093,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	if held.code != "" {
-		return e.holdBeforeRetro(ctx, tx, issue, w, trigger, row.To, handoff, pr, reason, held)
+		return e.holdBeforeRetro(ctx, tx, issue, w, trigger, row.To, handoff, pr, reason, held, ended)
 	}
 	from, err := e.arrive(ctx, tx, &issue, &w, trigger, row.To, PhaseStatus(row.To), nil, handoff, pr, reason)
 	if err != nil {
@@ -3091,7 +3107,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 	}
-	if err := e.clearHandoff(ctx, tx, issue.Key, phase.RoleFor(row.To)); err != nil {
+	// starting is the role the move starts (record.Issue.RoleAt), read after arrive, on the issue
+	// moveTask moved, as startAgent reads the role whose token it names.
+	starting := issue.RoleAt(issue.Phase)
+	if err := e.clearHandoff(ctx, tx, issue.Key, starting); err != nil {
 		return err
 	}
 	// The move out of admitted is where the run's work starts, and so where the plan it carries
@@ -3116,7 +3135,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// completion records - the review App's decision on a round the reviewer had not completed -
 	// starts the next role the same way: that role keeps its turn, its jobs, its process and its
 	// session, and the start waits for none of them.
-	starting := phase.RoleFor(row.To)
+	//
 	// If GitHub already merged the pull request when the issue reaches merging, no merger starts and
 	// the merge can close the issue, unless it went into a known non-default branch (closeMerged,
 	// mergedIntoNonDefaultBase), in which case the issue stays in merging until a person or the
@@ -3136,7 +3155,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 	} else {
-		move := phaseMove(trigger, from, handoff, reason, e.now())
+		move := phaseMove(trigger, from, ended, handoff, reason, e.now())
 		if err := e.start(ctx, tx, issue, w, starting, func(at Standing) string {
 			return task(issue, at, handoff, pr, move)
 		}, from, movedBack); err != nil {
@@ -3146,7 +3165,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {
 		return err
 	}
-	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, row.To, handoff, reason, e.now())); err != nil {
+	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, row.To, handoff, reason, ended, e.now())); err != nil {
 		return err
 	}
 	// The merge forward follows the move (mergeForwardOnEntry): a move into implementing drops
@@ -3167,13 +3186,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // phaseMove is how a transition on trigger out of from reached the phase whose task it starts
-// (PhaseMove): a worker's backward move, with the words of the role that asked (reason) at now, or
-// a review's request for changes, whose decision is on the reviewer's row (handoff). Every other
-// move says nothing more.
-func phaseMove(trigger TriggerKind, from phase.Phase, handoff record.PhaseRow, reason string, now time.Time) PhaseMove {
+// (PhaseMove): a worker's backward move, with the words of the role that asked (reason) at now,
+// that role being ended, the role whose step the move ends, or a review's request for changes,
+// whose decision is on the reviewer's row (handoff). Every other move says nothing more.
+func phaseMove(trigger TriggerKind, from phase.Phase, ended claim.Role, handoff record.PhaseRow, reason string, now time.Time) PhaseMove {
 	switch trigger {
 	case TriggerBackward:
-		return PhaseMove{BackFrom: from, Reason: reason, At: now}
+		return PhaseMove{BackFrom: from, BackBy: ended, Reason: reason, At: now}
 	case TriggerReviewRejected:
 		return PhaseMove{Review: handoff.Decision}
 	}
@@ -3281,14 +3300,14 @@ func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Iss
 // asks it
 // again, and the move into merging asks the merger.
 func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, to phase.Phase,
-	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold) error {
+	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold, ended claim.Role) error {
 	from, err := e.arrive(ctx, tx, &issue, &w, trigger, to, PhaseStatus(phase.Held), &record.Hold{Reason: record.HoldForChildren}, handoff, pr, reason)
 	if err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a parent is held before its retro", "issue", issue.Key, "tree", issue.Tree,
 		"task", w.Task, "hold", held.code, "holding", held.names())
-	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, to, handoff, reason, e.now())); err != nil {
+	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, to, handoff, reason, ended, e.now())); err != nil {
 		return err
 	}
 	return e.tellRetroHeld(ctx, tx, issue, w, held, trigger)
@@ -3324,11 +3343,11 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // child's first phase (StartFirstPhase): that start tells the architect above the child with a
 // child-status (ChildStartedNotice), and the child's own architect, which the move starts
 // (gateOpened), learns of the child from its catch-up.
-func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, reason string, now time.Time) any {
+func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, reason string, ended claim.Role, now time.Time) any {
 	if trigger == TriggerGateOpened && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil
 	}
-	return NoticeFor(issue.Key, trigger, from, to, handoff, reason, now)
+	return NoticeFor(issue.Key, trigger, from, to, handoff, reason, ended, now)
 }
 
 // NoticeFor is what a transition of issue on trigger out of from into to tells the architect: that
@@ -3356,30 +3375,31 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 // empty, and a completion can move the issue to the same earlier phase (a tester's fail, a review's
 // request for changes), so without that field a move whose role gave no words reads as a
 // completion with no summary and no verdict.
-func NoticeFor(issue string, trigger TriggerKind, from, to phase.Phase, handoff record.PhaseRow, reason string, now time.Time) any {
+//
+// ended is the role whose step the move ends, read on the issue before the move
+// (record.Issue.RoleAt).
+func NoticeFor(issue string, trigger TriggerKind, from, to phase.Phase, handoff record.PhaseRow, reason string, ended claim.Role, now time.Time) any {
 	head := texts.NoticeHead{Kind: texts.PhaseFinished, Issue: issue}
 	switch trigger {
 	case TriggerGateOpened:
 		return texts.PhaseFinishedRecord{NoticeHead: head, Phase: from, To: to}
 	case TriggerBackward:
-		by := RoleFor(from)
-		finished := texts.PhaseFinishedRecord{NoticeHead: head, Role: by, Phase: from, To: to, MovedBack: true, Reason: reason}
+		finished := texts.PhaseFinishedRecord{NoticeHead: head, Role: ended, Phase: from, To: to, MovedBack: true, Reason: reason}
 		if reason != "" {
-			finished.Words = map[string]texts.WordsMeta{"reason": {By: string(by), At: now}}
+			finished.Words = map[string]texts.WordsMeta{"reason": {By: string(ended), At: now}}
 		}
 		return finished
 	case TriggerSignOff, TriggerPullRequestMerged:
 		return nil
 	}
-	by := phase.RoleFor(from)
-	finished := texts.PhaseFinishedRecord{NoticeHead: head, Role: by, Phase: from, To: to, Verdict: handoff.Verdict, HandoffCommit: handoff.HandoffCommit}
+	finished := texts.PhaseFinishedRecord{NoticeHead: head, Role: ended, Phase: from, To: to, Verdict: handoff.Verdict, HandoffCommit: handoff.HandoffCommit}
 	if handoff.HandoffRecord != "" {
 		finished.HandoffPhase, finished.HandoffVersion = handoffWord(handoff.Role), handoff.HandoffVersion
 	}
 	if handoff.Summary != "" {
 		summary, rest := texts.Bound(handoff.Summary, texts.Summary)
 		finished.Summary = summary
-		finished.Words = map[string]texts.WordsMeta{"summary": {By: string(by), At: handoff.CompletedAt, Rest: rest}}
+		finished.Words = map[string]texts.WordsMeta{"summary": {By: string(ended), At: handoff.CompletedAt, Rest: rest}}
 	}
 	return finished
 }

@@ -54,10 +54,10 @@ func PhaseFinished(ctx context.Context, store record.Store, tx pgx.Tx, issue rec
 // It goes once no checkout a comparison run can name predates dispatch://INFRA-2800: then
 // daemon-pane.go calls phase.RoleFor against every checkout it is built inside, and this module
 // holds one exported name for the rule again rather than two a new caller could pick between.
-// Until then this name has callers of its own inside this module: readyWorkerTask (catch_up.go),
-// leftItsPhase and NoticeFor (engine.go), tellGateMoved (gate.go), tellChecks (review.go), admit's
-// TreeStalledNotice, and tests. Each reads the same table as a caller of phase.RoleFor, since that
-// is the one definition and this forwards to it.
+// Until then this name has callers of its own inside this module and its tests. Each reads the
+// same table as a caller of phase.RoleFor, since that is the one definition and this forwards to
+// it. A reader that holds the issue reads the role that works it at a phase with the issue instead
+// (record.Issue.RoleAt).
 func RoleFor(p phase.Phase) claim.Role {
 	return phase.RoleFor(p)
 }
@@ -149,7 +149,7 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 }
 
 // unpromptedPhaseWorker is the half of SilentPhaseWorker that is not about a moment: a live claim
-// of the role that works issue's phase (OpenPhaseRole), on an issue at work in a tree that does
+// of the worker of issue's open phase (OpenRoleOf), on an issue at work in a tree that does
 // not linger, up and between turns, in no update round, holding no task it still works, with no
 // acting stop and no queued start and recorded in root's tree. Ready and idle are both a process
 // waiting to be prompted; the role, not the state, tells a fault from health. The last three
@@ -163,7 +163,7 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	if run.Claim == nil {
 		return false
 	}
-	if working := OpenPhaseRole(issue.Phase); working == "" || working != role {
+	if working := OpenRoleOf(issue); working == "" || working != role {
 		return false
 	}
 	if !record.AtWork(issue, gate) || root.Lingers() {
@@ -1365,6 +1365,10 @@ type PhaseMove struct {
 	// BackFrom is the phase a worker's backward move left (TriggerBackward). The role that works
 	// that phase asked for the move, and its words are Reason, given at At.
 	BackFrom phase.Phase
+	// BackBy is the role that asked for the move where phase.RoleFor names none for BackFrom: the
+	// role of the running step at step, read with the issue (record.Issue.RoleAt). Zero for every
+	// other phase, whose role is the one that works it.
+	BackBy claim.Role
 	// Review is the decision of the review round a request for changes ended
 	// (TriggerReviewRejected): the head it reviewed, and its body by its author.
 	Review *record.ReviewDecision
@@ -1426,11 +1430,15 @@ type StuckRound struct {
 // too, since a writer may record a correction after the daemon accepted its record
 // (dispatch://INFRA-2980). A commit is named whenever the completion reported one: the head the
 // planner's, the implementer's, the tester's or the reviewer's record names, and the commit retro
-// and the merger stand on. A handoff's verdict is always the tester's, since the daemon accepts
-// one from no other role on a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the
-// implementer's check report is no phase completion and starts nobody), so the field names the
-// tester: the reviewer it starts on a pass reads it as the tester's report, never as a field of
-// its own completion. The pull request is named owner/name#n.
+// and the merger stand on. A verdict of one of Legion's roles is always the tester's, since the
+// daemon accepts one from no other of them on a phase completion (api/handoff.go,
+// VERDICT_ROLE_FORBIDDEN; the implementer's check report is no phase completion and starts
+// nobody), so the field names the tester: the reviewer it starts on a pass reads it as the
+// tester's report, never as a field of its own completion. A role the deployment defines reports
+// a verdict and writes no handoff record, so its report is named by its own fields, the step's
+// place (report_step), its role (report_role) and its verdict (report_verdict), with its summary
+// in the report_summary block, by that role: the place is that of the step the row's entry was
+// raised for (StepPlace). The pull request is named owner/name#n.
 //
 // move says how the phase was reached (PhaseMove). A worker's backward move names the phase it
 // left, and its role's words go in the reason block by that role, whole: Dispatch's own bound
@@ -1467,10 +1475,17 @@ type StuckRound struct {
 // none of them.
 func PhaseAssignment(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.PullRequest, move PhaseMove) texts.PhaseAssignmentRecord {
 	task := texts.PhaseAssignmentRecord{TaskHead: texts.TaskHead{Kind: texts.PhaseAssignment, Issue: issue.Key}, Title: issue.Title,
-		Phase: issue.Phase, ViewOf: issue.ViewOf, Standing: at.facts, HandoffCommit: handoff.HandoffCommit, TesterVerdict: handoff.Verdict,
-		TaskText: at.text}
+		Phase: issue.Phase, ViewOf: issue.ViewOf, Standing: at.facts, HandoffCommit: handoff.HandoffCommit, TaskText: at.text}
 	if handoff.HandoffRecord != "" {
 		task.HandoffPhase, task.HandoffVersion = handoffWord(handoff.Role), handoff.HandoffVersion
+	}
+	switch {
+	case handoff.Verdict == "":
+	case claim.IsDeploymentRole(handoff.Role):
+		task.ReportStep, task.ReportRole, task.ReportVerdict = handoff.StepPlace, string(handoff.Role), handoff.Verdict
+		task.ReportSummary = reportWords(handoff)
+	default:
+		task.TesterVerdict = handoff.Verdict
 	}
 	if pr != nil && pr.Number != 0 {
 		task.PullRequest = pullRequestRef(*pr)
@@ -1486,7 +1501,11 @@ func PhaseAssignment(issue record.Issue, at Standing, handoff record.PhaseRow, p
 	switch {
 	case move.BackFrom != "":
 		task.MovedBackFrom = move.BackFrom
-		task.Reason = wordsOf(move.Reason, string(phase.RoleFor(move.BackFrom)), move.At)
+		by := move.BackBy
+		if by == "" {
+			by = phase.RoleFor(move.BackFrom)
+		}
+		task.Reason = wordsOf(move.Reason, string(by), move.At)
 	case move.Review != nil:
 		task.ReviewedHead, task.ReviewID = move.Review.Head, move.Review.ID
 		task.Body = rejectionBody(*move.Review)
@@ -1524,6 +1543,23 @@ func wordsOf(text, by string, at time.Time) *texts.Words {
 		at = at.UTC()
 	}
 	return &texts.Words{Text: text, By: by, At: at}
+}
+
+// reportWords is the summary a role the deployment defines gave with its report, as the task's
+// report_summary block carries it: by that role, at the time the workflow applied its completion
+// (record.PhaseRow.CompletedAt), cut to texts.Summary as a worker's summary is, with the count of
+// the rest; nil where it gave none.
+func reportWords(handoff record.PhaseRow) *texts.Words {
+	summary := strings.TrimSpace(handoff.Summary)
+	if summary == "" {
+		return nil
+	}
+	words := texts.Carry(summary, texts.Summary, false)
+	words.By = string(handoff.Role)
+	if !handoff.CompletedAt.IsZero() {
+		words.At = handoff.CompletedAt.UTC()
+	}
+	return &words
 }
 
 // rejectionBody is the body of the review that requested changes as the next implementer's task

@@ -66,6 +66,10 @@ const (
 // (workflow's task): the issue's title and the phase, where the worker's work stands (Standing),
 // the handoff that ended the phase before it (its phase word and its version, which dispatch
 // handoff-read reads), the commit that handoff names, the tester's verdict, and the pull request.
+// A role the deployment defines reports a verdict and writes no handoff record, so the phase after
+// its step names its report in place of the tester's: the step's place, the role and its verdict
+// (ReportStep, ReportRole, ReportVerdict), and the summary the role gave in the report_summary
+// block, by that role, at the time it reported (ReportSummary).
 // The text of the block of the worker's task, which the owner of the issue wrote in its plan, goes
 // last, in the task_text block, by the architect claim that gave that version of the plan, at the
 // time it gave it (TaskText): a step's worker and the retro are given one, and the merge never.
@@ -115,6 +119,9 @@ type PhaseAssignmentRecord struct {
 	HandoffVersion    int               `json:"handoff_version,omitempty"`
 	HandoffCommit     string            `json:"handoff_commit,omitempty"`
 	TesterVerdict     string            `json:"tester_verdict,omitempty"`
+	ReportStep        int               `json:"report_step,omitempty"`
+	ReportRole        string            `json:"report_role,omitempty"`
+	ReportVerdict     string            `json:"report_verdict,omitempty"`
 	PullRequest       string            `json:"pull_request,omitempty"`
 	MovedBackFrom     phase.Phase       `json:"moved_back_from,omitempty"`
 	ReviewedHead      string            `json:"reviewed_head,omitempty"`
@@ -142,6 +149,7 @@ type PhaseAssignmentRecord struct {
 	HeldWords         *Words            `json:"held_words"`
 	Reason            *Words            `json:"reason"`
 	Body              *Words            `json:"body"`
+	ReportSummary     *Words            `json:"report_summary"`
 	TaskText          *Words            `json:"task_text"`
 }
 

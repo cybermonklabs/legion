@@ -266,6 +266,42 @@
     },
     {
       "kind": "phase-assignment",
+      "variant": "step-report",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1021",
+      "text": "kind: phase-assignment\nissue: ALPHA-1021\ntitle: 😀 outside the plane\nphase: implementing\nbranch: legion/ALPHA-1021\nhandoff_commit: 3415d5cd03f35094e6f7eb42003a07eae4764f50\nreport_step: 3\nreport_role: checker\nreport_verdict: fail\n<report_summary by=\"checker\" at=\"2026-11-18T09:37:00Z\">\nqxwocsy bjcfppc mbt xzhydle xvgvpcy eeu sfxpldpp rths gvzgcddrh vvj rdill jhbfiy hdtybkz jzhpvu shxxjgiw fcwrs fsvav conil vij zqtr wgxmb rrnnj lhgsoiz xws wofghca wyde tajoxtzjg snlzs staj sdkjhwam k tab\there\n</report_summary>",
+      "spans": [
+        {
+          "part": "block",
+          "name": "report_summary",
+          "start": 229,
+          "end": 512
+        }
+      ]
+    },
+    {
+      "kind": "phase-assignment",
+      "variant": "step-report",
+      "sample": 2,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2021",
+      "text": "kind: phase-assignment\nissue: BRAVO-2021\ntitle: 0x1F\nphase: implementing\nbranch: legion/BRAVO-2021\nhandoff_commit: fc0ff4531389a56a3da876408d715a57ae409d26\nreport_step: 4\nreport_role: auditor\nreport_verdict: fail\n<report_summary by=\"auditor\" at=\"2027-04-07T16:52:00Z\">\nsyufoj vvulzi rmfewgrg zoupspq xncxdq jfmmhy sbfqtumqq qjtyo rhiuvqz dlv amzfpct brqp uikmyijoj xth mdfcjbtx kiez saxhmy tuzrgh wooidqyny eutkfkx hjgszjm ptj fcnhxzp ndcd vybsrlg wrsx ehq nootzyo uved 🚀 rocket\n</report_summary>",
+      "spans": [
+        {
+          "part": "block",
+          "name": "report_summary",
+          "start": 213,
+          "end": 497
+        }
+      ]
+    },
+    {
+      "kind": "phase-assignment",
       "variant": "stuck-approved-other-code",
       "sample": 1,
       "reader": "reviewer",
@@ -2600,6 +2636,58 @@
             "by": "tester",
             "at": "2027-04-07T17:43:00Z",
             "rest": 1410
+          }
+        }
+      }
+    },
+    {
+      "kind": "phase-finished",
+      "variant": "step",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1100",
+      "summary": "phase-finished on ALPHA-1100",
+      "payload": {
+        "kind": "phase-finished",
+        "role": "checker",
+        "phase": "step",
+        "issue": "ALPHA-1100",
+        "to": "retro",
+        "summary": "sew dbjdyf kdoxlcsa dwp uhrzh wgg ihqarr nadkhzclc qzxw djtfsbz ajtrgsm vicw gec",
+        "verdict": "pass",
+        "handoff_commit": "f8ab6804f0c9802a8f3b14f6b00b15d1ddaf54bc",
+        "words": {
+          "summary": {
+            "by": "checker",
+            "at": "2026-11-18T10:27:00Z"
+          }
+        }
+      }
+    },
+    {
+      "kind": "phase-finished",
+      "variant": "step",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2100",
+      "summary": "phase-finished on BRAVO-2100",
+      "payload": {
+        "kind": "phase-finished",
+        "role": "checker",
+        "phase": "step",
+        "issue": "BRAVO-2100",
+        "to": "retro",
+        "summary": "kuynfc yzdpfy akr mwyfptm lnxxrz bdnbpquoz tllrbhu qlaz gpqoe yooxk yzvkdscn dng",
+        "verdict": "pass",
+        "handoff_commit": "6685d339bd4e2f8f30eaa42626e6f9216c9ac74e",
+        "words": {
+          "summary": {
+            "by": "checker",
+            "at": "2027-04-07T17:42:00Z"
           }
         }
       }

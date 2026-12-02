@@ -387,7 +387,8 @@ type Issue struct {
 	// close, nil for never.
 	StandingToldAt *time.Time
 	// StepRole is the role pods.StepRoleSQL reads, read with the issue from its run's plan rows at
-	// whatever phase the issue stands. It is read only: PutIssue writes nothing of it.
+	// whatever phase the issue stands. It is read only: PutIssue writes nothing of it, and
+	// workflow's moveTask sets it on the issue it moves (StepRoleAt).
 	StepRole claim.Role
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
@@ -951,14 +952,31 @@ func (i Issue) WorkingPhase() phase.Phase {
 	return i.Phase
 }
 
-// RoleAt is the role that works the issue at p: the role of the step its task stands at
-// (StepRole) for phase.Step, whose role the plan names, and phase.RoleFor(p) for every other
-// phase.
+// RoleAt is the role that works the issue at p (roleAt), read with the issue's StepRole.
 func (i Issue) RoleAt(p phase.Phase) claim.Role {
+	return roleAt(p, i.StepRole)
+}
+
+// roleAt is the one rule for the role that works a task's place standing in the phase p, where
+// stepRole is the role the plan names for the step at that place: stepRole at phase.Step, where
+// every role the deployment defines runs, so the phase alone names none, and phase.RoleFor(p) at
+// every other phase. Issue.RoleAt reads it with the issue's StepRole, and StoredPlan.Running with
+// the role StepRoleAt reads at the running task's place.
+func roleAt(p phase.Phase, stepRole claim.Role) claim.Role {
 	if p == phase.Step {
-		return i.StepRole
+		return stepRole
 	}
 	return phase.RoleFor(p)
+}
+
+// StepIsOf says whether the step the issue stands at is role's to report on, where the phase alone
+// cannot say: at phase.Step, every role the deployment defines runs as the one phase, so only the
+// role of the running step (StepRole) works it, and a report of another such role is of a step the
+// task does not stand at. At every other phase it answers true, and the caller's own comparison of
+// the phase decides there. It reads Issue.Phase, not StandsAt, so an issue held from step answers
+// true for every role.
+func (i Issue) StepIsOf(role claim.Role) bool {
+	return i.Phase != phase.Step || role == i.StepRole
 }
 
 // EventMark places a Dispatch event in its issue's event log: its sequence on the issue (Seq) and
@@ -3561,8 +3579,9 @@ type Store interface {
 	// the version names that giver already.
 	AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error)
 	// CarryPlan copies the plan of issue at from to to, each version with its givers: with
-	// carried, each task where it stands; without, each task waiting at no act with its counts at
-	// 0. It writes nothing where from has no plan rows.
+	// carried, each task where it stands, with its branch and the needs whose join conflicted, and
+	// every name from gave a task; without, each task waiting at no act with its counts at 0 and no
+	// branch. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its three tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
@@ -3573,6 +3592,16 @@ type Store interface {
 	MoveTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, state TaskState) error
 	// StopTask writes task stopped for reason, at the place it stands.
 	StopTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string) error
+	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
+	// for the first task of the generation to start, else the first give of the task's slug that
+	// the generation has given no task, even one a later version removed. The one task of a plan of
+	// one takes the issue's own branch again where the generation gave each of its names to the one
+	// task of a plan of one. The generation's task rows are locked first, so two starts at one time
+	// never take one name.
+	AssignTaskBranch(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (string, error)
+	// SetJoinConflicts writes the needs of task whose merge into its branch GitHub refused as a
+	// conflict, in place of what the task held.
+	SetJoinConflicts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string) error
 	// ReturnCounts is the counts of returns of task: on the task for a generation with plan rows,
 	// on the implementer's phases row for one with none.
 	ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (ReturnCounts, error)

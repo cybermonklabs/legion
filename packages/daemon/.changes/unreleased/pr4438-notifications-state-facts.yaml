@@ -178,7 +178,10 @@ body: |-
   (`waiting_for`) and keeps the two texts on ending a child word for word. A `worker-stalled`
   notice whose replacement waits at its issue pod's start gate names `end: relaunch waits for its
   pod`. The merger's task names the head that a forward merge left (`merged_forward` and
-  `landed`), which it merges once the checks the repository requires pass. No field of a daemon
+  `landed`), which it merges once the checks the repository requires pass. The task that follows
+  the step of a role the deployment defines names that step's report in place of the tester's
+  verdict: its place (`report_step`), the role (`report_role`), its verdict (`report_verdict`) and
+  its summary, in a `report_summary` block by that role. No field of a daemon
   text holds NEXT LINE, LINE SEPARATOR or PARAGRAPH SEPARATOR: the writer writes each as a space, so
   an issue's title that holds one stays on its field's line. A queued changes request from an
   earlier release matches the current request only if its whole reason matches. A shared prefix

@@ -1502,12 +1502,16 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 // a composing the repository the issue's record holds and the phase's worker
 // (workflow.WorkingCopy), and at a send the one the claim's process works
 // (supervise.Claim.WorkingRepository), the zero Repository for a launch that named none, and the
-// claim's role. A record that holds no repository, or one that does not parse, is not asked of
-// the runtime: no launch of it reaches the runtime (specs.workerSpawnSpec refuses it), so its task
-// names the branch alone. The runtime answers the zero Repository as its launch does: tmux places
-// such a pane in `<state_dir>/workspaces/<issue>`, and the Sandbox runtime refuses it
-// (workspace.Location). A repository the runtime refuses names no directory, and the task names
-// the branch alone.
+// claim's role. A task on a branch of its own asks it for the name of its working copy,
+// <KEY>.<part>, in place of the key: every role but the reviewer gets that name's directory
+// beside the issue's workspace, in the same directory of workspaces (workspace.Location), and the
+// reviewer that name's directory beside its own clone of the issue (workspace.ReviewLocation). A
+// record that holds no repository, or one that does not parse, is not asked of the runtime: no
+// launch of it reaches the runtime (specs.workerSpawnSpec refuses it), so its task names the
+// branch alone. The runtime answers the zero Repository as its
+// launch does: tmux places such a pane in `<state_dir>/workspaces/<issue>`, and the Sandbox
+// runtime refuses it (workspace.Location). A repository the runtime refuses names no directory,
+// and the task names the branch alone.
 func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 	root := cfg.StateDir
 	place := func(repo ghrepo.Repository, issue string) (string, error) {
@@ -1744,8 +1748,8 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 }
 
 // phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's open
-// phase (workflow.OpenPhaseRole), which the pod start gate puts first among the starts no request
-// raised — deaths, a roles container's restart, a pod an update round replaced
+// phase (workflow.OpenRoleOf, read with the issue), which the pod start gate puts first among the
+// starts no request raised — deaths, a roles container's restart, a pod an update round replaced
 // (dispatch://INFRA-5297/spec R3). An issue in a phase the architect works (admitted, accepting)
 // has no phase worker, so the order falls back to claim.Roles there, and so does an issue the
 // daemon does not record, which has no phase: the answer is "" for both, as it is for a phase no
@@ -1758,7 +1762,7 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 	if issue == nil {
 		return "", nil
 	}
-	return workflow.OpenPhaseRole(issue.Phase), nil
+	return workflow.OpenRoleOf(*issue), nil
 }
 
 // rootHears answers supervise's Deps.RootHears from the issue record: a root architect's task of a
@@ -2368,6 +2372,22 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		return nil, fmt.Errorf("reconcile admission: %w", err)
 	}
 	return refused, nil
+}
+
+// deploymentApps is each role the deployment defines with the App its github_app names: the
+// implement App for `implement`, the review App otherwise, review being the setting's default.
+// It is the map every reader of a role's App hands appauth.AppRoleFor, which stays the one
+// decision.
+func deploymentApps(roles []config.Role) appauth.DeploymentApps {
+	apps := make(appauth.DeploymentApps, len(roles))
+	for _, role := range roles {
+		app := appauth.Review
+		if role.GitHubApp == config.RoleAppImplement {
+			app = appauth.Implement
+		}
+		apps[role.Name] = app
+	}
+	return apps
 }
 
 // identity is the bot a role's commits are authored by: its App's (appauth.AppRoleFor, over the

@@ -96,6 +96,49 @@ func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {
 	}
 }
 
+// A held reviewing that comes back on an open pull request returns to the first step of the walk
+// after the implementer's (record.ReturnStep), and on the plan `implementer checker reviewer` that
+// step is the checker's, a role the deployment defines, which runs as step. The return moves the
+// task from the place of the held reviewing, step 3, to step 2, starts the checker there once, on
+// the return's own task, and clears the handoff the checker reported for its last round, as a
+// transition into its step clears it. Nobody else is started, and the architect is told nothing:
+// the parent waits on no sign_off. The fault is a role read from the phase alone (RoleFor), which
+// names none at step, so nothing would start and the architect would be told the walk holds no
+// step after the implementer's.
+func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
+	seedStepsAt(t, pool, cwParent, waiting.Generation, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
+	seedPhase(t, pool, record.PhaseRow{Issue: cwParent, Role: deploymentChecker, Claim: "checker-claim", HandoffCommit: "head", Verdict: "pass", Summary: "All clear."})
+
+	returnsFromChildren(t, pool, engine, cwParent)
+
+	assertWalksAt(t, pool, engine, cwParent, phase.Step, stepPlace(2))
+	if got := issueOf(t, pool, engine, cwParent).StepRole; got != deploymentChecker {
+		t.Fatalf("the running role after the return = %q, want the checker", got)
+	}
+	starts := roleStartsOf(t, pool, cwParent, deploymentChecker)
+	if len(starts) != 1 || starts[0].Phase != phase.Step {
+		t.Fatalf("the checker's starts = %+v, want one, of step", starts)
+	}
+	if returned := readTaskOf(t, starts[0].Task); returned.fields["phase"] != string(phase.Step) || returned.fields["held_start"] != string(phase.Reviewing) {
+		t.Fatalf("the checker's task names %v, want it to start step in place of the start of reviewing it held (phase step, held_start reviewing)", returned.fields)
+	}
+	if row := roleRowOf(t, pool, engine, cwParent, deploymentChecker); row.HandoffCommit != "" || row.Verdict != "" || row.Summary != "" {
+		t.Fatalf("the checker's phases row = %+v, want the handoff of its last round cleared", row)
+	}
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
+		if others := roleStartsOf(t, pool, cwParent, role); len(others) != 0 {
+			t.Fatalf("the return started the %s %+v, want nobody but the checker", role, others)
+		}
+	}
+	if told := noticesOfKind(t, pool, cwParent, texts.AwaitingChildren); len(told) != 0 {
+		t.Fatalf("the awaiting-children notices = %+v, want none: the return started the step's worker", told)
+	}
+}
+
 // The owner's stop_task of a parent waiting in awaiting_children is refused WAITING_ON_CHILDREN,
 // naming its open children and ending with the architect's levers over them, as its sign-off and
 // its move back are (waitingRefusal, dispatch://INFRA-3320 R11), and writes nothing: no hold is

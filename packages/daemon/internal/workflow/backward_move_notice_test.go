@@ -35,7 +35,7 @@ func TestAWorkersMoveBackSaysSoWithNoWords(t *testing.T) {
 			handoff: record.PhaseRow{Role: claim.RoleTester, Verdict: "fail"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			notice, err := record.NoticeOf(NoticeFor("LEGION-208", tc.trigger, tc.from, phase.Implementing, tc.handoff, tc.reason, now))
+			notice, err := record.NoticeOf(NoticeFor("LEGION-208", tc.trigger, tc.from, phase.Implementing, tc.handoff, tc.reason, phase.RoleFor(tc.from), now))
 			if err != nil {
 				t.Fatal(err)
 			}

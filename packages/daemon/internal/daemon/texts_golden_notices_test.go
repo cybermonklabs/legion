@@ -52,20 +52,28 @@ func (b *goldenBuild) notices(r goldenRendering) {
 			HandoffCommit: r.sha("finished/commit"), Verdict: []string{"pass", "fail"}[r.n-1], Summary: summary, CompletedAt: r.at(58)}
 		to := []phase.Phase{phase.Reviewing, phase.Implementing}[r.n-1]
 		cut, _ := texts.Bound(summary, texts.Summary)
-		b.notice(r, "handoff", arch, workflow.NoticeFor(issue.Key, workflow.TriggerTesterPassed, phase.Testing, to, handoff, "", now),
+		b.notice(r, "handoff", arch, workflow.NoticeFor(issue.Key, workflow.TriggerTesterPassed, phase.Testing, to, handoff, "", claim.RoleTester, now),
 			goldenWant("issue", issue.Key, "role", claim.RoleTester, "phase", phase.Testing, "to", to, "verdict", handoff.Verdict,
 				"handoff_phase", "test", "handoff_version", handoff.HandoffVersion, "handoff_commit", handoff.HandoffCommit,
 				"summary", cut, "words.summary.by", claim.RoleTester, "words.summary.at", r.at(58)))
 		words := r.words("finished/back", 500) + " " + goldenHostile[r.n-1][4]
 		from := []phase.Phase{phase.Reviewing, phase.Testing}[r.n-1]
-		b.notice(r, "backward", arch, workflow.NoticeFor(issue.Key, workflow.TriggerBackward, from, phase.Implementing, record.PhaseRow{}, words, now),
+		b.notice(r, "backward", arch, workflow.NoticeFor(issue.Key, workflow.TriggerBackward, from, phase.Implementing, record.PhaseRow{}, words, phase.RoleFor(from), now),
 			goldenWant("issue", issue.Key, "role", phase.RoleFor(from), "phase", from, "to", phase.Implementing, "moved_back", true, "reason", words,
 				"words.reason.by", phase.RoleFor(from), "words.reason.at", now))
 		silent := []phase.Phase{phase.Testing, phase.Reviewing}[r.n-1]
-		b.notice(r, "backward-no-words", arch, workflow.NoticeFor(issue.Key, workflow.TriggerBackward, silent, phase.Implementing, record.PhaseRow{}, "", now),
+		b.notice(r, "backward-no-words", arch, workflow.NoticeFor(issue.Key, workflow.TriggerBackward, silent, phase.Implementing, record.PhaseRow{}, "", phase.RoleFor(silent), now),
 			goldenWant("issue", issue.Key, "role", phase.RoleFor(silent), "phase", silent, "to", phase.Implementing, "moved_back", true))
-		b.notice(r, "gate-opened", arch, workflow.NoticeFor(r.key(99), workflow.TriggerGateOpened, phase.Admitted, phase.Planning, record.PhaseRow{}, "", now),
+		b.notice(r, "gate-opened", arch, workflow.NoticeFor(r.key(99), workflow.TriggerGateOpened, phase.Admitted, phase.Planning, record.PhaseRow{}, "", "", now),
 			goldenWant("issue", r.key(99), "phase", phase.Admitted, "to", phase.Planning))
+		// The pass of a step of a role the deployment defines, which runs as the phase step: the
+		// notice names the role that reported (record.Issue.RoleAt), no handoff record, and its
+		// summary by that role.
+		checker := claim.Role("checker")
+		stepped := record.PhaseRow{Role: checker, Verdict: "pass", HandoffCommit: r.sha("finished/step-commit"), Summary: r.words("finished/step", 80), CompletedAt: r.at(57)}
+		b.notice(r, "step", arch, workflow.NoticeFor(issue.Key, workflow.TriggerStepPassed, phase.Step, phase.Retro, stepped, "", checker, now),
+			goldenWant("issue", issue.Key, "role", checker, "phase", phase.Step, "to", phase.Retro, "verdict", "pass", "handoff_commit", stepped.HandoffCommit,
+				"summary", stepped.Summary, "words.summary.by", checker, "words.summary.at", r.at(57)))
 	}
 
 	// worker-died: a failed worker with the failure's record, an architect of a tree, with the

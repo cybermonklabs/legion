@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/texts"
@@ -181,6 +182,170 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	wantStood(t, "merger", merger, ofTask)
 	if merger.fields["phase"] != string(phase.Merging) || len(merger.blocks) != 0 {
 		t.Fatalf("the merger's task names %v with the blocks %+v, want merging and no task_text block", merger.fields, merger.blocks)
+	}
+}
+
+// seedSecondTask writes the rows of key's plan at generation as a plan of two tasks leaves them
+// once its tasks a and then b took their branches at their starts (record.Store.AssignTaskBranch)
+// and a later version removed a (record.Store.DeleteTasks): b alone, on legion/<KEY>.b, whose steps
+// are the implementer and the reviewer, waiting at no act. This release takes no plan of two tasks
+// (plan.Supported), so the rows are written through the record.
+func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
+	t.Helper()
+	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
+	roles := plan.BuiltinRoles()
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for _, id := range []string{"a", "b"} {
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: generation, Task: id, PlanVersion: 2, BlockText: "Build the widget.",
+			State: record.TaskWaiting})
+		for i, role := range []string{"implementer", "reviewer"} {
+			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: id, Position: i + 1, Role: role, Type: roles[role].Type})
+		}
+	}
+	store := record.NewStore()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := store.PutPlan(t.Context(), tx, v, tasks, steps); err != nil {
+			return err
+		}
+		for _, id := range []string{"a", "b"} {
+			if _, err := store.AssignTaskBranch(t.Context(), tx, key, generation, id); err != nil {
+				return err
+			}
+		}
+		return store.DeleteTasks(t.Context(), tx, key, generation, []string{"a"})
+	})
+}
+
+// The step of a task whose branch is not the issue's own is told the working copy of its own
+// task: its branch and the directory the runtime places that branch's working copy at, beside the
+// issue's, in the start of its step, in a resume of its worker and in the retro of the task. A
+// send to a process of another repository writes those fields again for the task's working copy
+// on that repository, never the issue's (Engine.WorkingCopyAtSend).
+func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := textEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedSecondTask(t, pool, root.Key, root.Generation)
+	ofTask := stood{branch: "legion/LEGION-208.b", directory: "/work/LEGION-208.b", task: "b", steps: "steps[2]: implementer,reviewer"}
+	stepOne := ofTask
+	stepOne.step = "1"
+
+	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	implementer := lastStart(t, pool, root.Key, claim.RoleImplementer)
+	started := readTaskOf(t, implementer)
+	wantStood(t, "implementer", started, stepOne)
+	if started.fields["phase"] != string(phase.Implementing) {
+		t.Fatalf("the implementer's task names %v, want implementing", started.fields)
+	}
+
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		_, err = engine.StartPromotedWorker(ctx, tx, *issue, claim.RoleImplementer, false)
+		return err
+	})
+	resumed := readTaskOf(t, lastStart(t, pool, root.Key, claim.RoleImplementer))
+	wantStood(t, "resumed implementer", resumed, stepOne)
+	if resumed.fields["phase"] != string(phase.Implementing) {
+		t.Fatalf("the resumed implementer's task names %v, want implementing", resumed.fields)
+	}
+
+	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+	retro := readTaskOf(t, lastStart(t, pool, root.Key, claim.RoleImplementer))
+	wantStood(t, "retro", retro, ofTask)
+	if retro.fields["phase"] != string(phase.Retro) {
+		t.Fatalf("the retro's task names %v, want retro", retro.fields)
+	}
+
+	sender := stepEngine(nil)
+	sender.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository, _ claim.Role) string {
+		return "/work/" + repo.String() + "/" + key
+	}
+	sent := sender.WorkingCopyAtSend(implementer, root.Key, ghrepo.MustParse("zeta/tools"), claim.RoleImplementer)
+	elsewhere := stepOne
+	elsewhere.directory = "/work/zeta/tools/LEGION-208.b"
+	wantStood(t, "implementer sent to a process of zeta/tools", readTaskOf(t, sent), elsewhere)
+	if want := strings.Replace(implementer, "directory: "+stepOne.directory, "directory: "+elsewhere.directory, 1); sent != want {
+		t.Fatalf("the implementer's task sent to a process of zeta/tools = %q,\nwant %q: the task's working copy on zeta/tools, every other byte as composed", sent, want)
+	}
+}
+
+// The twin: the task that holds the issue's own branch, and a task whose row holds no branch, as
+// each task of a release before tasks had branches of their own, are told today's working copy,
+// the issue's own, and a send leaves it the issue's. So is the task of an issue whose key
+// claim.IsIssueKey refuses: its own branch is read as claim.IssueBranch writes it and never parsed
+// (workingCopyName), as WorkingCopy names the working copy of any key.
+func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
+	t.Parallel()
+	steps := []string{"implementer", "reviewer"}
+	for _, tc := range []struct {
+		name, key string
+		// steps are the words of the one task a of the plan the issue's owner gave (seedStepsPlan),
+		// whose start the opened gate's transition makes (move); none for an issue whose owner gave
+		// none, which starts as admission starts it (firstStep, Engine.StartFirstPhase): its first
+		// step writes the one task default on the project's default steps (defaultRows) and gives
+		// that task its branch (startTaskCopy) before the transition composes the task.
+		steps []string
+		// assigned is whether the task's first start gave it its branch (record.Store.AssignTaskBranch).
+		assigned bool
+		// role is the worker the opened gate starts, starts the phase it starts it in, task the task it
+		// is told, and line the start of the line of that task's steps its task names.
+		role   claim.Role
+		starts phase.Phase
+		task   string
+		line   string
+	}{
+		{"the row holds legion/LEGION-208", "LEGION-208", steps, true, claim.RoleImplementer, phase.Implementing, "a", "steps[2]: implementer,reviewer"},
+		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer, phase.Implementing, "a", "steps[2]: implementer,reviewer"},
+		// A key of the form of the admit tests' lingering root. No architect's token names it
+		// (claim.NewToken), so no owner gives it a plan, and it starts on the default steps, as the
+		// admit tests' start of it does.
+		{"the row holds legion/LEGION-LINGER, of a key claim.IsIssueKey refuses", "LEGION-LINGER", nil, false, claim.RolePlanner, phase.Planning, "default", "steps[5]: planner"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := textEngine()
+			root := stepRootOf(t, pool, tc.key, phase.Admitted)
+			if tc.steps != nil {
+				seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
+			}
+			if tc.assigned {
+				var branch string
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					var err error
+					branch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, "a")
+					return err
+				})
+				if branch != claim.IssueBranch(root.Key) {
+					t.Fatalf("the branch the one task of a plan of one takes = %q, want %s: the case's own premise", branch, claim.IssueBranch(root.Key))
+				}
+			}
+
+			if tc.steps != nil {
+				move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+			} else {
+				firstStep(t, pool, engine, root.Key)
+				if task := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t); task.Branch != claim.IssueBranch(root.Key) {
+					t.Fatalf("the branch task %s took at its start = %q, want %s: the case's own premise, a start on the issue's own branch", task.Task, task.Branch, claim.IssueBranch(root.Key))
+				}
+			}
+			started := lastStart(t, pool, root.Key, tc.role)
+			read := readTaskOf(t, started)
+			if at := stoodIn(read); at.branch != claim.IssueBranch(root.Key) || at.directory != "/work/"+root.Key || at.task != tc.task || at.step != "1" ||
+				!strings.HasPrefix(at.steps, tc.line) || read.fields["phase"] != string(tc.starts) {
+				t.Fatalf("the %s's task stands at %+v in %s, want the issue's own working copy, branch %s and directory /work/%s, at step 1 of task %s with %s",
+					tc.role, at, read.fields["phase"], claim.IssueBranch(root.Key), root.Key, tc.task, tc.line)
+			}
+			if sent := engine.WorkingCopyAtSend(started, root.Key, ghrepo.MustParse(root.Repo), tc.role); sent != started {
+				t.Fatalf("the %s's task sent = %q, want it as composed, %q", tc.role, sent, started)
+			}
+		})
 	}
 }
 
