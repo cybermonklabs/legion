@@ -380,8 +380,8 @@ compare_counts() {
   ' "$1" "$work/counts.json" "$2" "$3"
 }
 
-# compare_read keeps the exact bytes, including trailing newlines, and checks both answers'
-# counts independently. It reads the oracle run for the current scope.
+# compare_read keeps the exact bytes, including trailing newlines, then checks the counts of the
+# one answer both builds gave against the oracle run for the current scope.
 compare_read() {
   local version=$1 form=$2 path=$3 side url
   for side in base head; do
@@ -393,9 +393,7 @@ compare_read() {
     compare_counts "$work/head.json" "$version" "$form" >&2 || :
     fail "GET $path bytes differ between base and head"
   fi
-  for side in base head; do
-    compare_counts "$work/$side.json" "$version" "$form" || fail "$side GET $path counts differ from the base tables"
-  done
+  compare_counts "$work/head.json" "$version" "$form" || fail "GET $path counts differ from the base tables"
 }
 
 # compare_reads holds the four unfiltered forms. Only the SQL project move also needs a scoped

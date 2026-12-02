@@ -6537,7 +6537,7 @@ Each item below names a path with its method and identity, then its purpose.
   The read walks no parent link to decide membership, counts or fault inclusion.
   Only the returned parked issues climb their parents to fill their own and inherited `advances` entries.
   The summary (`?summary=true` in v1, `?limit=0` without `include=fault_issues` in v2) reads just the two fault counts, with no parent walk or fault details.
-  Adding issues outside the projection and the in-flight set does not add rows to count.
+  An issue that advances no priority and is not open in flight adds no row that either form reads, except for the full read's open asks: it reads every open ask and counts those on member issues, a read that grows with the deployment's open asks and not with its issues.
 
 - `/api/v1/search?q=&project=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 
