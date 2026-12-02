@@ -32,7 +32,7 @@ func servingReleasedClaim(t *testing.T, st *Store, role claim.Role) {
 	}
 }
 
-// implementingWorker is the open phase's workers as workflow.OpenRolesOf names them for the phases
+// implementingWorker is the open phase's workers for the phases
 // these tests use, where no fix runs: the implementer while the issue implements, and nobody
 // otherwise.
 func implementingWorker(p phase.Phase, _ bool) []claim.Role {

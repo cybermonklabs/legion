@@ -2573,7 +2573,7 @@ const HeldParentRetroStarts = "Legion starts the retro by itself once nothing ho
 	RetroUnlessEndHold + "."
 
 // RetroUnlessEndHold is what a text that tells when Legion starts a retro adds: the hold of the
-// task's end, which can follow the wait that text names (workflow's retroHold, StartHeldRetro).
+// task's end, which can follow the wait that text names (workflow's StartHeldRetro).
 const RetroUnlessEndHold = "unless it holds the task before its retro still, while a fix of the task runs or until each check a CI job runs passes at the task's head"
 
 // RetryOfHeldParentUntilTreeRuns is the 409 HELD_FOR_CHILDREN refusal of a release of issue's hold

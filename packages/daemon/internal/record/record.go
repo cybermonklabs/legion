@@ -1665,7 +1665,7 @@ type ConflictRead struct {
 // took this ask as its own first work, nil for an ask no fix took: a fix that opens while the
 // implementer owes the merge of the task's head makes it in its own working copy and pushes it in
 // its one end push, so the ask's own messages, its landing and its completion fence are the fix's
-// (workflow's openFix, mergeForwardLanded, mergedForwardRefusal). It is stored as the jsonb of
+// (workflow's mergeForwardLanded, mergedForwardRefusal). It is stored as the jsonb of
 // pull_requests.merge_forward (migration 20261119003157), null for nil; the jsonb takes Earlier,
 // Role, Withdrawn, SentLaunch and Fix with no migration of their own, and leaves each out while it
 // is empty, and a release before them reads the jsonb without them.

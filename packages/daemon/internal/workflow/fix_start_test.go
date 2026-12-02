@@ -312,19 +312,25 @@ func TestAFixWhoseJobReadFailedNamesTheHeadAndTheRead(t *testing.T) {
 
 // A read of the job of a fix that no longer reads it changes nothing: the fix ended before the
 // answer came, so no start is queued, the fix stays as it ended, and nobody is told.
+// A run that opened no fix at the failure fails the test by name, with no fix to end.
 func TestALateJobReadOfAnEndedFixChangesNothing(t *testing.T) {
 	t.Parallel()
 	r := reviewing(t)
 	r.fails(fixHead, "k-ci")
+	ended := false
 	onStored(t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		fix, err := r.engine.store.LatestFix(ctx, tx, issue.Key, issue.Generation, "a")
-		if err != nil {
+		if err != nil || fix == nil {
 			return err
 		}
 		at := stepClock
 		fix.State, fix.Result, fix.Way, fix.EndedAt = record.FixEnded, "stopped", 4, &at
+		ended = true
 		return r.engine.store.UpdateFix(ctx, tx, *fix)
 	})
+	if !ended {
+		t.Fatalf("LEGION-208's task a holds no fix after k-ci failed at %s, so no fix opened to end before the late read", fixHead)
+	}
 
 	r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
 

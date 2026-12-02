@@ -502,8 +502,8 @@ type UpdatePush struct {
 }
 
 // updatePushStep is step 1 of the update task for push. It receives the push alone and no branch
-// of the issue: the zero push pushes to the issue's branch, as every role did before a fix ran
-// beside the other steps, and every other push names only its own branch.
+// of the issue: the zero push pushes to the issue's branch, as every role does where no fix of
+// the issue reads or runs, and every other push names only its own branch.
 func updatePushStep(push UpdatePush) string {
 	switch {
 	case push.FixReads:

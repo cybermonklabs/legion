@@ -1187,9 +1187,10 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// reports background work running, or while this claim's own agent says it is in a turn
 	// (adoptionHeld). The hold is scoped to each working copy the task's adoption rewrites
 	// (copiesOf): a fix works a copy of its own beside the shared one, so a fix's task that
-	// rewrites only that copy waits for no turn in the shared copy, and a task of the shared copy
-	// waits for no turn of such a fix, which writes nothing there; a task that moves the shared
-	// copy (Delivery.MoveTo) rewrites it, fix or not, and waits for turns there.
+	// rewrites only that copy waits for no turn in the shared copy once the claim's pod has shown
+	// that its shim makes that copy, and a task of the shared copy waits for no turn of such a fix,
+	// which writes nothing there; a task that moves the shared copy (Delivery.MoveTo) rewrites it,
+	// fix or not, and waits for turns there.
 	if m.adopts(*p) {
 		if m.awaitsNewerShim(*p) {
 			return nil
@@ -1741,9 +1742,11 @@ func (m *Machine) relaunchAfterDrop(ctx context.Context) error {
 // answers with record.PhaseHolds). A delivery that names no phase is nobody's to drop — an
 // operator's own, an architect's — and is never put to the answer at all, so the exemption this
 // package documents is this package's own rather than a promise every implementation has to keep.
-// A daemon with no workflow configured supplies no answer, and every delivery holds.
+// A daemon with no workflow configured supplies no answer, and every delivery holds: it leaves
+// Deps.PhaseHolds nil, or sets it from a function of its own that is nil, which the any holds as no
+// nil any, so a nil function of either shape is no answer too, as nil is.
 func (m *Machine) phaseHolds(ctx context.Context, d Delivery) (bool, error) {
-	if m.deps.PhaseHolds == nil || d.Phase == "" {
+	if d.Phase == "" {
 		return true, nil
 	}
 	holds, err := m.deps.PhaseHolds(ctx, m.claim.Issue, d.Phase, d.Generation, d.Fix)
@@ -2138,10 +2141,19 @@ const (
 // copy too where d names a head it moves to first. It reads the members, not d.Fix, because the
 // members are what the adoption acts on: a fix's task that names no head of its own copy adopts
 // the shared one, and one that moves the shared copy rewrites it, fix or not.
-func copiesOf(d Delivery) WorkingCopies {
+//
+// A shim built before the members ignores them and adopts the shared copy, which only its answer,
+// with no echo, tells apart (adopt). So an adoption that names the fix's head counts the shared
+// copy too until the claim's pod has once echoed the fix's copy (Machine.fixCopyPod): until then
+// it waits for the turns there, as any adoption of the shared copy does, and once the pod has
+// shown that its shim makes the fix's copy it waits only for turns in that copy.
+func (m *Machine) copiesOf(d Delivery) WorkingCopies {
 	copies := CopyIssue
 	if d.FixFrom != "" {
 		copies = CopyFix
+		if pod := podOf(m.claim.Locator); pod == "" || pod != m.fixCopyPod {
+			copies |= CopyIssue
+		}
 	}
 	if d.MoveTo != "" {
 		copies |= CopyIssue
@@ -2165,15 +2177,15 @@ func (m *Machine) awaitsNewerShim(d Delivery) bool {
 	return pod != "" && pod == m.olderShimPod && asksShimMembers(d)
 }
 
-// servedCopies is each working copy the delivery a claim serves touches, pending or confirmed —
+// servedCopies is each working copy the delivery the claim serves touches, pending or confirmed —
 // the claim holds it until it is retired (Claim.Pending) — and the shared copy for a claim that
 // serves none: a turn no task started, an Envoy message's among them, is held to work there, as is
-// every turn of a task whose adoption rewrote the shared copy.
-func servedCopies(pending *Delivery) WorkingCopies {
-	if pending == nil {
+// every turn of a task whose adoption rewrote the shared copy, or may have (copiesOf).
+func (m *Machine) servedCopies() WorkingCopies {
+	if m.claim.Pending == nil {
 		return CopyIssue
 	}
-	return copiesOf(*pending)
+	return m.copiesOf(*m.claim.Pending)
 }
 
 // issueInTurn names another claim of this claim's issue whose agent is in a turn in one of copies
@@ -2183,9 +2195,10 @@ func servedCopies(pending *Delivery) WorkingCopies {
 // serves) rather than a second record of who is in a turn kept beside them: the machines' own
 // state is the only account that moves with everything that ends a turn — the agent's own end of
 // it, a process found dead, a suspension, a close — where a record of turn times would have to be
-// told of each of those again.
+// told of each of those again. nil, and a nil function of either shape, which the any holds as no
+// nil any, hold no delivery back.
 func (m *Machine) issueInTurn(copies WorkingCopies) (claim.Token, bool) {
-	if m.deps.IssueInTurn == nil || m.claim.Issue == "" {
+	if m.claim.Issue == "" {
 		return "", false
 	}
 	return m.deps.IssueInTurn(m.claim.Issue, m.claim.Token, copies)
@@ -2232,6 +2245,11 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 	if (d.FixFrom != "" && adopted.FixDir == "") || adopted.MovedTo != d.MoveTo {
 		return fmt.Errorf("%w: adopt the working copy of %s for delivery %s naming fixFrom %q, fixBranch %q and moveTo %q: the shim answered fixDir %q and movedTo %q",
 			runtime.ErrAdoptionUnsupported, m.claim.Token, d.ID, d.FixFrom, d.FixBranch, d.MoveTo, adopted.FixDir, adopted.MovedTo)
+	}
+	if d.FixFrom != "" {
+		// The pod's shim makes the fix's copy, so a later fix's adoption there waits only for the
+		// turns in that copy (copiesOf).
+		m.fixCopyPod = podOf(loc)
 	}
 	m.log.Info("supervise: the working copy was adopted for the phase task",
 		"delivery", d.ID, "phase", string(d.Phase), "identity", id.Name, "took", m.deps.Clock.Now().Sub(started))
