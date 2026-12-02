@@ -11,12 +11,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import {
-  ApiError,
-  api,
-  NetworkError,
-  REFERENCE_TARGETS_MAX,
-} from "../../api/client";
+import { ApiError, api, NetworkError, REFERENCE_TARGETS_MAX } from "../../api/client";
 import type {
   ArtifactText,
   Comment,

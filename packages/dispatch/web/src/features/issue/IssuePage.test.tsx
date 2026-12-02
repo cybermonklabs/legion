@@ -26,12 +26,7 @@ import {
 } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
-import {
-  AGENT_LIST_REFILLING,
-  AnswerNotKeptError,
-  ApiError,
-  api,
-} from "../../api/client";
+import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import type {
   Agent,
