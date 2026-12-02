@@ -32,8 +32,8 @@ func TestEveryClusterMemberTakesTheConfigItIsGiven(t *testing.T) {
 	}
 }
 
-// A three-copy stream on the cluster keeps a leader and takes a publish with the member that led
-// it stopped, and that member, started again on its own store and URLs, rejoins and catches up.
+// A three-copy stream takes a publish once its first leader serves, takes another after that
+// member stops, and catches the member up when it restarts on its own store and URLs.
 func TestAThreeCopyStreamKeepsALeaderAndTakesAPublishWithOneMemberStopped(t *testing.T) {
 	t.Parallel()
 	cluster := StartCluster(t, 3)
@@ -43,10 +43,10 @@ func TestAThreeCopyStreamKeepsALeaderAndTakesAPublishWithOneMemberStopped(t *tes
 		t.Fatalf("open JetStream: %v", err)
 	}
 	cluster.CreateStream(t, natsgo.StreamConfig{Name: "THREE", Subjects: []string{"three.>"}, Replicas: 3, Storage: natsgo.FileStorage})
+	info := AwaitStreamLeader(t, js, "THREE", "")
 	if _, err := js.Publish("three.before", []byte("before")); err != nil {
 		t.Fatalf("publish with every member running: %v", err)
 	}
-	info := AwaitStreamLeader(t, js, "THREE", "")
 	if got := Copies(info.Cluster); got != 3 {
 		t.Fatalf("stream has %d copies, want 3: %+v", got, info.Cluster)
 	}
