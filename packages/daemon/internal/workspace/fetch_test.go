@@ -35,6 +35,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
@@ -701,7 +702,7 @@ func issuePodRemote(t *testing.T, token func() (string, error), cacheURL string,
 	if cacheURL != "" {
 		cacheToken = testCacheToken
 	}
-	source := ForIssuePod(token, t.TempDir(), cacheURL, cacheToken, clock, 0, log)
+	source := ForIssuePod(token, t.TempDir(), cacheURL, cacheToken, clock, 0, procgroup.NoReaper, log)
 	if err := source.check(ghrepo.MustParse("acme/widgets")); err != nil {
 		t.Fatal(err)
 	}
