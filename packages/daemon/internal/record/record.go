@@ -387,7 +387,7 @@ type Issue struct {
 	StandingToldAt *time.Time
 	// StepRole is the role pods.StepRoleSQL reads, read with the issue from its run's plan rows at
 	// whatever phase the issue stands. It is read only: PutIssue writes nothing of it, and
-	// workflow's moveTask sets it on the issue it moves.
+	// workflow's moveTask sets it on the issue it moves (StepRoleAt).
 	StepRole claim.Role
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
@@ -887,9 +887,7 @@ func (i Issue) WorkingPhase() phase.Phase {
 	return i.Phase
 }
 
-// RoleAt is the role that works the issue at p: the role of the step its task stands at
-// (StepRole) for phase.Step, whose role the plan names, and phase.RoleFor(p) for every other
-// phase (roleAt).
+// RoleAt is the role that works the issue at p (roleAt), read with the issue's StepRole.
 func (i Issue) RoleAt(p phase.Phase) claim.Role {
 	return roleAt(p, i.StepRole)
 }
@@ -898,7 +896,7 @@ func (i Issue) RoleAt(p phase.Phase) claim.Role {
 // stepRole is the role the plan names for the step at that place: stepRole at phase.Step, where
 // every role the deployment defines runs, so the phase alone names none, and phase.RoleFor(p) at
 // every other phase. Issue.RoleAt reads it with the issue's StepRole, and StoredPlan.Running with
-// the role the running task's plan row names.
+// the role StepRoleAt reads at the running task's place.
 func roleAt(p phase.Phase, stepRole claim.Role) claim.Role {
 	if p == phase.Step {
 		return stepRole

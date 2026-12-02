@@ -935,8 +935,8 @@ type phaseWorker struct {
 }
 
 // phaseWorkerOf is issue as a candidate of a repair over phase workers, and whether it is one:
-// an issue of this project whose phase has a worker role (workflow.OpenRoleOf, which reads the
-// role with the issue, so at step it is the role of the running step) and whose work
+// an issue of this project whose phase has a worker role (workflow.OpenRoleOf, read with the
+// issue) and whose work
 // the record shows under way in a tree that does not linger. project is the project's claim
 // token (claim.ProjectToken), and byKey is the project's live records by key, which the tree
 // roots are read from and which the slot repair walks its slots and its issues in accepting,

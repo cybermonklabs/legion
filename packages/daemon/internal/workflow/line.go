@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -172,12 +171,12 @@ func (w Walk) MovesBack(from, to phase.Phase) bool {
 // names the place of to on the line (Walk.placeOfMove), a move to done the place the task keeps,
 // and a move to admitted, where a task waits for its first step (waitForFirstStep), no place, the
 // task at no act. It sets issue.Phase to the phase that place derives (record.PhaseAt), which must
-// be to, and issue.StepRole to the role the plan names for the step at that place (stepOfWalk; ""
-// at the retro, the merge or no act), in the caller's transaction and before the caller's write of
-// issue (WriteIssue), so a caller that reads the issue after the move reads the role a fresh read
-// gives (record.Issue.RoleAt). w then stands where the task does, for whatever the caller reads of
-// it after the move. A run with no plan rows has no task to move, and issue.Phase is to, as it
-// always was. A move to where the task already stands writes nothing. The caller clears or keeps
+// be to, and issue.StepRole to the role the plan names for the step at that place
+// (record.StepRoleAt), in the caller's transaction and before the caller's write of issue
+// (WriteIssue), so a caller that reads the issue after the move reads the role a fresh read gives
+// (record.Issue.RoleAt). w then stands where the task does, for whatever the caller reads of it
+// after the move. A run with no plan rows has no task to move, and issue.Phase is to, as it always
+// was. A move to where the task already stands writes nothing. The caller clears or keeps
 // issue.Hold itself.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *Walk, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
 	if !w.Stored {
@@ -194,10 +193,7 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w
 		w.Place, w.State = place, state
 	}
 	issue.Phase = to
-	issue.StepRole = ""
-	if role, _, ok := stepOfWalk(*w, place); ok && place.Kind == record.PlaceStep {
-		issue.StepRole = claim.Role(role)
-	}
+	issue.StepRole = record.StepRoleAt(w.Steps, place)
 	return nil
 }
 

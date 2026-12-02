@@ -642,8 +642,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 }
 
 // settlementWakeRole names the issue's own role to wake on a CI settlement: the worker of its open
-// phase (OpenRoleOf), which at step is the role of the running step, a role of the deployment
-// among them, and its architect where it stands in accepting in the workflow.
+// phase (OpenRoleOf), and its architect where it stands in accepting in the workflow.
 // An accepting issue never falls back to an ancestor's architect.
 func settlementWakeRole(issue record.Issue) claim.Role {
 	if issue.Phase == phase.Accepting && record.InWorkflow(issue) {
@@ -1022,9 +1021,9 @@ func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue rec
 // the readers that pass a phase: the release's reminder hold of a live claim (idlePhaseOpen), the
 // idle release's tell and the close of a left pod (internal/daemon's idleReleaseRows and
 // leftPodCloseRows), the update round's keep of a pod (internal/daemon's openPhaseWorker) and a
-// release's cancel while paused (store.ReleaseCancelPause). At step the worker is the role the
-// issue's plan names, so this names none there. The first three already hold that role: each reads
-// a pods.IdleView, whose StepRole names it at step. Their move to it is left for a later piece, and
+// release's cancel while paused (store.ReleaseCancelPause). It reads no step role, so it names
+// none at step. The first three already hold the running step's role: each reads a
+// pods.IdleView, whose StepRole names it at step. Their move to it is left for a later piece, and
 // until then they, like the other two, give a role of the deployment nothing. Every reader that
 // holds the issue reads OpenRoleOf instead.
 func OpenPhaseRole(p phase.Phase) claim.Role {
@@ -1032,9 +1031,9 @@ func OpenPhaseRole(p phase.Phase) claim.Role {
 }
 
 // OpenRoleOf is the worker of issue's open phase, and "" where there is none: the role that works
-// the issue at its phase (record.Issue.RoleAt), which for step is the role of its running step,
-// read with the issue, and none for the architect's phases (admitted and accepting), which are the
-// architect's own turn rather than a worker's, and for a phase no role works. It is the one
+// the issue at its phase (record.Issue.RoleAt), read with the issue, and none for the architect's
+// phases (admitted and accepting), which are the architect's own turn rather than a worker's, and
+// for a phase no role works. It is the one
 // statement of "the worker of the open phase" each path that brings a worker back to its work
 // reads: which ready claim is sent its phase's task (readyWorkerTask), which suspended claim the
 // boot resumes (suspendedPhaseOwners), which claim the silence repair prompts (phaseWorkerRecord,
