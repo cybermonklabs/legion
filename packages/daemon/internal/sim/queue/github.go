@@ -1,0 +1,785 @@
+package queue
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// The lengths the queue's own work takes, each measured over a busy day of one repository's
+// merge queue by the merge-queue simulator this model was ported from.
+const (
+	// mergeDelay is the time from a group's checks passing to its merge (the median of 234
+	// merges).
+	mergeDelay = 13500 * time.Millisecond
+	// batchGap is the time from one batch of merges to the next inside a burst (the median of
+	// 27 gaps).
+	batchGap = 2 * time.Second
+	// lagRebuild is the time from a removal or a jump to the creation of the groups GitHub
+	// builds again (a measured median of 25 to 38 seconds, which holds waits for a build slot
+	// too; 20 seconds is the figure the ported model takes).
+	lagRebuild = 20 * time.Second
+	// lagStart is the time from a freed build slot or an enqueue to the next group's creation.
+	lagStart = 10 * time.Second
+	// noRunLength is how long a group runs for a repository whose record holds no run at all.
+	noRunLength = 20 * time.Minute
+)
+
+// What a queue runs on where the window holds no settings of it at all: a collected window
+// carries its queue's settings, and these are the model's own figures for one that does not —
+// five group runs at once, five entries merged at once, and no minimum number of entries to
+// wait for.
+const (
+	defaultBuild = 5
+	defaultMerge = 5
+	defaultMin   = 1
+)
+
+// The orders a queue's entries stand in.
+const (
+	// orderFIFO is the order they entered in, with the jumps the record shows.
+	orderFIFO = "fifo"
+	// orderArrival is the order they arrived in, every entry at the tail.
+	orderArrival = "arrival"
+)
+
+// headGreen is the grouping strategy under which the last pull request of a group answers for
+// the whole group: an entry whose own group failed merges all the same where a group that holds
+// its change passes. Under every other strategy each entry answers for its own group.
+const headGreen = "HEADGREEN"
+
+// The words a stay's end is named by, those the window file's own exit causes use.
+const (
+	causeMerged       = "merged"
+	causeFailedChecks = "failed-checks"
+)
+
+// GitHubRule is GitHub's merge queue: its entries stand in order, an enqueue goes to the tail
+// and a jump ahead of every entry that did not jump; it builds up to its build limit of group
+// runs at once, each on the groups of the entries ahead of it; when the front entries' groups
+// have passed, up to its group size of them merge, and the next batch follows; and a front
+// entry whose group failed leaves, which builds every group on it again without it.
+type GitHubRule struct {
+	// order is the order the queue's entries stand in, and build and merge the limits the
+	// rule's own name gave, zero where it gave none and the window's settings decide.
+	order  string
+	build  int
+	merge  int
+	queues map[string]*state
+	groups []Group
+}
+
+// Group is one merge group a queue built: the entry it is of, the entries ahead of it it was
+// built on, when its run began and ended, whether that run failed, and whether it replaced a
+// group of the same entry that a change of the queue ahead of it took back (a rebuilt group).
+type Group struct {
+	Repo        string
+	PullRequest int
+	Ahead       []int
+	Start       time.Time
+	End         time.Time
+	Failed      bool
+	Rebuilt     bool
+}
+
+// Groups is every group the rule has built, in the order it built them.
+func (r *GitHubRule) Groups() []Group { return r.groups }
+
+// Step answers what the queue does at at: every pull request waiting enters, since GitHub's
+// queue holds none of them back, the queue's own work runs forward to at, and the moment its
+// next piece of work falls due at is the moment the rule asks to be read again.
+func (r *GitHubRule) Step(q sim.Queue, at time.Time) sim.MergeStep {
+	s := r.state(q.Repo)
+	s.keep(q.Entries)
+	in := &inputs{
+		rule: r, repo: q.Repo, order: r.order, limits: r.limits(q.Settings),
+		record: q.Record, draw: q.Draw,
+	}
+	var step sim.MergeStep
+	for _, waiting := range q.Waiting {
+		step.Enters = append(step.Enters, waiting.PullRequest)
+		s.enter(in, waiting, at)
+	}
+	s.advance(in, at)
+	step.Leaves, s.out = s.out, nil
+	step.Next, _ = s.next()
+	return step
+}
+
+// state is one repository's queue as the rule runs it.
+func (r *GitHubRule) state(repo string) *state {
+	s := r.queues[repo]
+	if s == nil {
+		s = &state{merged: map[int]bool{}}
+		r.queues[repo] = s
+	}
+	return s
+}
+
+// limits is what the queue's settings in force and the rule's own name say the queue may do.
+func (r *GitHubRule) limits(settings window.QueueParams) limits {
+	l := limits{
+		build:     firstOf(r.build, settings.MaxEntriesToBuild, defaultBuild),
+		merge:     firstOf(r.merge, settings.MaxEntriesToMerge, defaultMerge),
+		min:       firstOf(0, settings.MinEntriesToMerge, defaultMin),
+		wait:      time.Duration(settings.MinEntriesToMergeWaitMinutes) * time.Minute,
+		headGreen: strings.EqualFold(settings.GroupingStrategy, headGreen),
+	}
+	if l.min > l.merge {
+		// A minimum above the group size would hold every merge for its whole wait.
+		l.min = l.merge
+	}
+	return l
+}
+
+// firstOf is the first of the three that is more than none: what the rule's name gave, else
+// what the window's settings in force gave, else GitHub's own default.
+func firstOf(named, setting, fallback int) int {
+	switch {
+	case named > 0:
+		return named
+	case setting > 0:
+		return setting
+	}
+	return fallback
+}
+
+// limits is what a queue may do at one moment.
+type limits struct {
+	// build is how many group runs it runs at once and merge how many entries it merges at
+	// once; min is how many entries it merges at the least, and wait how long it waits for
+	// them before it merges what it holds.
+	build     int
+	merge     int
+	min       int
+	wait      time.Duration
+	headGreen bool
+}
+
+// inputs is what the model reads at one step of one queue: the limits in force, the record it
+// takes a group's run from, the run's source of draws, and the rule the groups it builds go to.
+type inputs struct {
+	rule   *GitHubRule
+	repo   string
+	order  string
+	limits limits
+	record *window.Repository
+	draw   *rand.Rand
+}
+
+// status is where an entry stands with the group built for it.
+type status int
+
+const (
+	// statusNone is an entry with no group of its own: none was built yet, or a change of the
+	// queue ahead of it took the one it had back.
+	statusNone status = iota
+	statusRunning
+	statusPassed
+	statusFailed
+)
+
+// entry is one stay in the queue as the rule runs it.
+type entry struct {
+	pull int
+	// other marks another project's entry, whose place the rule does not order and whose end
+	// the record gives (recExited, recMerged, recCause).
+	other      bool
+	recEntered time.Time
+	recExited  time.Time
+	recMerged  bool
+	recCause   string
+	// jumped marks an entry the record shows going ahead of entries that stood before it.
+	jumped bool
+	status status
+	group  *group
+	// builds is how many groups the queue has built for it, so that each after the first is a
+	// rebuilt group.
+	builds int
+}
+
+// group is the group built for one entry: the entries ahead of it the group holds, when its run
+// began and ends, and whether that run fails.
+type group struct {
+	ahead []int
+	start time.Time
+	end   time.Time
+	fail  bool
+}
+
+// state is one repository's queue as the rule runs it: its entries in their order, what it has
+// merged, and the moments its own work falls due at.
+type state struct {
+	entries []*entry
+	merged  map[int]bool
+	now     time.Time
+	// build is the moment the queue next tries to build the groups it can, and hold the moment
+	// it may build again after a removal or a jump.
+	build time.Time
+	hold  time.Time
+	// ready is the moment the front of the queue first held a passed entry, gap the delay that
+	// merge waits, and met the moment the front first held the minimum number of entries to
+	// merge; mergeAt is the moment the next batch merges at.
+	ready   time.Time
+	gap     time.Duration
+	met     time.Time
+	mergeAt time.Time
+	// out is what left the queue in the step being answered.
+	out []sim.MergeOutcome
+}
+
+// what is one piece of work a queue has under way.
+type what int
+
+const (
+	whatNone what = iota
+	// whatDone is a group's run ending, whatMerge a batch of entries merging, and whatBuild
+	// the queue trying to build the groups it can.
+	whatDone
+	whatMerge
+	whatBuild
+)
+
+// next is the earliest moment the queue has work at, and what that work is: a group's run
+// ending comes first of the work of one instant, then a merge falling due, then the next try at
+// building, which is the order GitHub's own queue takes them in.
+func (s *state) next() (time.Time, what) {
+	when, work := time.Time{}, whatNone
+	take := func(moment time.Time, kind what) {
+		if moment.IsZero() || (!when.IsZero() && !moment.Before(when)) {
+			return
+		}
+		when, work = moment, kind
+	}
+	for _, e := range s.entries {
+		if e.status == statusRunning && e.group != nil {
+			take(e.group.end, whatDone)
+		}
+	}
+	take(s.mergeAt, whatMerge)
+	take(s.build, whatBuild)
+	return when, work
+}
+
+// advance runs the queue's own work forward to at, each piece of it in its turn. Every piece
+// either ends (a group's run, a batch of merges) or falls due again later (the next try at
+// building), so the work of one step runs out.
+func (s *state) advance(in *inputs, at time.Time) {
+	for {
+		when, work := s.next()
+		if when.IsZero() || when.After(at) {
+			break
+		}
+		if when.Before(s.now) {
+			when = s.now
+		}
+		s.now = when
+		switch work {
+		case whatDone:
+			s.finish(in, when)
+		case whatMerge:
+			s.mergeBatch(in, when)
+		case whatBuild:
+			s.startGroups(in, when)
+		}
+	}
+	if at.After(s.now) {
+		s.now = at
+	}
+}
+
+// keep drops each entry the run no longer holds: the run takes an entry out only where a step
+// of this rule says so, so this keeps the model's queue the run's queue.
+func (s *state) keep(entries []sim.QueueEntry) {
+	if len(s.entries) == 0 {
+		return
+	}
+	held := make(map[int]bool, len(entries))
+	for _, each := range entries {
+		held[each.PullRequest] = true
+	}
+	s.entries = slices.DeleteFunc(s.entries, func(e *entry) bool { return !held[e.pull] })
+}
+
+// enter puts a pull request in the queue: at the tail, or, where the record shows it leaving
+// before an entry that already stood there, ahead of every entry that did not jump and behind
+// those that jumped before it, which is GitHub's jump to the top of the queue. A jump takes
+// back every group behind it, since the order it changes breaks their commit graph.
+func (s *state) enter(in *inputs, waiting sim.QueueEntry, at time.Time) {
+	if slices.ContainsFunc(s.entries, func(e *entry) bool { return e.pull == waiting.PullRequest }) {
+		return
+	}
+	e := &entry{
+		pull: waiting.PullRequest, other: waiting.OtherProject,
+		recEntered: waiting.RecordedEntered, recExited: waiting.RecordedExited,
+		recMerged: waiting.RecordedMerged, recCause: waiting.RecordedCause,
+	}
+	if e.other {
+		// Another project's entry stands in the queue from the moment it enters to the moment
+		// the record shows it leaving, and leaves with the outcome the record gives it: the
+		// rule orders neither its place nor its end. The model builds no group of it, so it
+		// holds no build slot of the queue, and the entries behind it stand on it all the
+		// same, as they stand on any entry ahead.
+		end := e.recExited
+		if !end.IsZero() && end.Before(at) {
+			end = at
+		}
+		e.group = &group{start: at, end: end}
+		e.status = statusRunning
+		s.entries = append(s.entries, e)
+		s.arm(at)
+		return
+	}
+	place := len(s.entries)
+	if in.order == orderFIFO && jumped(waiting, s.entries) {
+		e.jumped = true
+		place = 0
+		for i, each := range s.entries {
+			if each.jumped {
+				place = i + 1
+			}
+		}
+	}
+	s.entries = slices.Insert(s.entries, place, e)
+	if e.jumped {
+		s.invalidate(place+1, 0, at)
+	}
+	s.arm(at)
+}
+
+// jumped says whether the record shows the stay leaving the queue before an entry that already
+// stood in it when the stay began. GitHub records no jump of its own, and an entry that left
+// ahead of one that entered before it is what a jump leaves in the record.
+func jumped(waiting sim.QueueEntry, standing []*entry) bool {
+	if waiting.RecordedExited.IsZero() || waiting.RecordedEntered.IsZero() {
+		return false
+	}
+	for _, each := range standing {
+		if each.other || each.recEntered.IsZero() || !each.recEntered.Before(waiting.RecordedEntered) {
+			continue
+		}
+		if each.recExited.IsZero() || waiting.RecordedExited.Before(each.recExited) {
+			return true
+		}
+	}
+	return false
+}
+
+// arm is the queue asking to try to build again: the lag after a freed slot or an enqueue, or
+// the end of the hold a removal or a jump put on building, whichever is later.
+func (s *state) arm(at time.Time) {
+	next := at.Add(lagStart)
+	if next.Before(s.hold) {
+		next = s.hold
+	}
+	if s.build.IsZero() || next.Before(s.build) {
+		s.build = next
+	}
+}
+
+// invalidate takes back the groups from the place given on, those built on the pull request
+// containing where one is named, every one of them where none is (no pull request is numbered
+// 0). GitHub builds them again once the rebuild lag has run.
+func (s *state) invalidate(from, containing int, at time.Time) {
+	hit := false
+	for _, e := range s.entries[min(from, len(s.entries)):] {
+		if e.other || e.group == nil {
+			continue
+		}
+		if containing != 0 && !slices.Contains(e.group.ahead, containing) {
+			continue
+		}
+		s.supersede(e)
+		hit = true
+	}
+	if hit || containing == 0 {
+		s.hold = at.Add(lagRebuild)
+	}
+	s.arm(at)
+}
+
+// supersede takes an entry's group back: GitHub builds it again, on the entries that stand
+// ahead of it then.
+func (s *state) supersede(e *entry) {
+	e.group, e.status = nil, statusNone
+}
+
+// startGroups builds a group for each entry that has none, up to the build limit of runs at
+// once, each on the groups of the entries ahead of it. A group whose entries ahead are no
+// longer those it was built on is taken back first, which is what a jump or a removal leaves
+// behind.
+func (s *state) startGroups(in *inputs, at time.Time) {
+	s.build = time.Time{}
+	if at.Before(s.hold) {
+		s.build = s.hold
+		return
+	}
+	running := 0
+	for _, e := range s.entries {
+		if !e.other && e.status == statusRunning {
+			running++
+		}
+	}
+	var chain []int
+	for _, e := range s.entries {
+		if e.other {
+			chain = append(chain, e.pull)
+			continue
+		}
+		if e.group != nil {
+			if slices.Equal(s.standing(e.group.ahead), chain) {
+				chain = append(chain, e.pull)
+				continue
+			}
+			if e.status == statusRunning {
+				running--
+			}
+			s.supersede(e)
+		}
+		if running >= in.limits.build {
+			return
+		}
+		s.start(in, e, chain, at)
+		running++
+		chain = append(chain, e.pull)
+	}
+}
+
+// standing is the entries of a group's chain that still stand in the queue: one that merged is
+// in the base branch, and the group holds its change all the same.
+func (s *state) standing(ahead []int) []int {
+	out := make([]int, 0, len(ahead))
+	for _, pull := range ahead {
+		if !s.merged[pull] {
+			out = append(out, pull)
+		}
+	}
+	return out
+}
+
+// start builds the group of one entry on the entries ahead of it.
+func (s *state) start(in *inputs, e *entry, chain []int, at time.Time) {
+	length, failed := in.run(e.pull, at)
+	ahead := slices.Clone(chain)
+	e.group = &group{ahead: ahead, start: at, end: at.Add(length), fail: failed}
+	e.status = statusRunning
+	e.builds++
+	in.rule.groups = append(in.rule.groups, Group{
+		Repo: in.repo, PullRequest: e.pull, Ahead: ahead, Start: at, End: e.group.end,
+		Failed: failed, Rebuilt: e.builds > 1,
+	})
+}
+
+// finish ends the earliest group run that has come to its end: its entry has passed or failed,
+// and another project's entry leaves with the outcome the record gives it.
+func (s *state) finish(in *inputs, at time.Time) {
+	var done *entry
+	for _, e := range s.entries {
+		if e.status != statusRunning || e.group == nil || e.group.end.IsZero() || e.group.end.After(at) {
+			continue
+		}
+		if done == nil || e.group.end.Before(done.group.end) {
+			done = e
+		}
+	}
+	if done == nil {
+		return
+	}
+	if done.other {
+		s.leave(done, done.recMerged, done.recCause, at)
+		s.resolve(in, at, mergeDelay)
+		return
+	}
+	if done.group.fail {
+		done.status = statusFailed
+	} else {
+		done.status = statusPassed
+		if in.limits.headGreen {
+			s.seal(done)
+		}
+	}
+	s.arm(at)
+	s.resolve(in, at, mergeDelay)
+}
+
+// seal passes every entry the group holds: under the grouping strategy that reads the head of a
+// group alone, the last pull request of a group answers for the whole group, so the entries
+// ahead of it merge with it, those whose own group failed included.
+func (s *state) seal(head *entry) {
+	for _, e := range s.entries {
+		if e != head && !e.other && slices.Contains(head.group.ahead, e.pull) {
+			e.status = statusPassed
+		}
+	}
+}
+
+// resolve takes out each failed entry that stands at the front and sets the moment the front's
+// passed entries merge at: the merge delay after the front first held a passed entry, or, where
+// fewer entries have passed than the queue merges at the least, the wait its settings give.
+func (s *state) resolve(in *inputs, at time.Time, gap time.Duration) {
+	for len(s.entries) > 0 {
+		front := s.entries[0]
+		if front.status != statusFailed || s.carried(in, front) {
+			break
+		}
+		s.leave(front, false, causeFailedChecks, at)
+	}
+	if len(s.entries) == 0 || s.entries[0].status != statusPassed {
+		s.ready, s.gap, s.met, s.mergeAt = time.Time{}, 0, time.Time{}, time.Time{}
+		return
+	}
+	if s.ready.IsZero() {
+		s.ready, s.gap = at, gap
+	}
+	if s.frontPassed(in.limits.merge) >= in.limits.min {
+		if s.met.IsZero() {
+			s.met = at
+		}
+		if due := s.met.Add(s.gap); s.mergeAt.IsZero() || due.Before(s.mergeAt) {
+			s.mergeAt = due
+		}
+		return
+	}
+	if s.mergeAt.IsZero() {
+		wait := s.gap
+		if in.limits.wait > wait {
+			wait = in.limits.wait
+		}
+		s.mergeAt = s.ready.Add(wait)
+	}
+}
+
+// carried says whether a group that is still running holds the entry's change: under the
+// grouping strategy that reads the head of a group alone, such a group can carry an entry whose
+// own group failed into a merge, so the queue waits for it rather than taking the entry out.
+func (s *state) carried(in *inputs, e *entry) bool {
+	if !in.limits.headGreen {
+		return false
+	}
+	for _, other := range s.entries {
+		if other.status == statusRunning && other.group != nil && slices.Contains(other.group.ahead, e.pull) {
+			return true
+		}
+	}
+	return false
+}
+
+// frontPassed is how many entries at the front of the queue have passed, up to the group size.
+func (s *state) frontPassed(size int) int {
+	passed := 0
+	for _, e := range s.entries {
+		if e.status != statusPassed || passed >= size {
+			break
+		}
+		passed++
+	}
+	return passed
+}
+
+// mergeBatch merges the entries at the front of the queue that have passed, up to the group
+// size, and sets the next batch going.
+func (s *state) mergeBatch(in *inputs, at time.Time) {
+	s.mergeAt = time.Time{}
+	var batch []*entry
+	for _, e := range s.entries {
+		if e.status != statusPassed || len(batch) >= in.limits.merge {
+			break
+		}
+		batch = append(batch, e)
+	}
+	s.ready, s.gap, s.met = time.Time{}, 0, time.Time{}
+	for _, e := range batch {
+		s.leave(e, true, causeMerged, at)
+	}
+	s.resolve(in, at, batchGap)
+	s.arm(at)
+}
+
+// leave takes an entry out of the queue: a merged entry's change is in the base branch, and
+// every group built on an entry that leaves any other way is built again without it.
+func (s *state) leave(e *entry, merged bool, cause string, at time.Time) {
+	place := slices.Index(s.entries, e)
+	if place < 0 {
+		return
+	}
+	s.entries = slices.Delete(s.entries, place, place+1)
+	s.out = append(s.out, sim.MergeOutcome{PullRequest: e.pull, Merged: merged, Cause: cause})
+	if merged {
+		s.merged[e.pull] = true
+		s.arm(at)
+		return
+	}
+	s.invalidate(place, e.pull, at)
+}
+
+// recordedRun is one run the record holds: how long it took and whether it failed.
+type recordedRun struct {
+	length time.Duration
+	failed bool
+}
+
+// run is how long a group of the pull request runs and whether its checks fail: the recorded
+// run of a group of that pull request nearest in start time, where the record holds one; else a
+// run drawn from the pull request's own recorded runs; else one drawn from the repository's. A
+// repository the record holds no run of at all gives a group that runs noRunLength and passes.
+func (in *inputs) run(pull int, at time.Time) (time.Duration, bool) {
+	if in.record == nil {
+		return noRunLength, false
+	}
+	if length, failed, held := nearestGroup(in.record, pull, at); held {
+		return length, failed
+	}
+	if length, failed, drawn := drawRun(in.draw, pullRuns(in.record, pull)); drawn {
+		return length, failed
+	}
+	if length, failed, drawn := drawRun(in.draw, repoRuns(in.record)); drawn {
+		return length, failed
+	}
+	return noRunLength, false
+}
+
+// nearestGroup is the recorded run of a group of that pull request whose start is nearest to
+// at, and whether the record holds one at all.
+func nearestGroup(record *window.Repository, pull int, at time.Time) (time.Duration, bool, bool) {
+	var near *window.MergeGroup
+	for i := range record.MergeGroups {
+		group := &record.MergeGroups[i]
+		if group.PullRequest != pull || group.Start.IsZero() || !group.End.After(group.Start) {
+			continue
+		}
+		if near == nil || apart(group.Start, at) < apart(near.Start, at) {
+			near = group
+		}
+	}
+	if near == nil {
+		return 0, false, false
+	}
+	return near.End.Sub(near.Start), !strings.EqualFold(near.Conclusion, "success"), true
+}
+
+// apart is how far two moments stand from each other, whichever comes first.
+func apart(a, b time.Time) time.Duration {
+	if gap := a.Sub(b); gap >= 0 {
+		return gap
+	}
+	return b.Sub(a)
+}
+
+// pullRuns is every recorded run of the pull request's own head.
+func pullRuns(record *window.Repository, pull int) []recordedRun {
+	var out []recordedRun
+	for _, each := range record.PullRequests {
+		if each.Number == pull {
+			out = append(out, checkRuns(each.Checks)...)
+		}
+	}
+	return out
+}
+
+// repoRuns is every recorded run of the repository: the runs of its queue's groups, then the
+// runs of its pull requests' own heads.
+func repoRuns(record *window.Repository) []recordedRun {
+	var out []recordedRun
+	for _, group := range record.MergeGroups {
+		if group.Start.IsZero() || !group.End.After(group.Start) {
+			continue
+		}
+		out = append(out, recordedRun{
+			length: group.End.Sub(group.Start),
+			failed: !strings.EqualFold(group.Conclusion, "success"),
+		})
+	}
+	for _, each := range record.PullRequests {
+		out = append(out, checkRuns(each.Checks)...)
+	}
+	return out
+}
+
+// checkRuns is each run of a pull request's checks that ran to an end.
+func checkRuns(runs []window.CheckRun) []recordedRun {
+	var out []recordedRun
+	for _, run := range runs {
+		if run.Started.IsZero() || !run.Ended.After(run.Started) {
+			continue
+		}
+		out = append(out, recordedRun{
+			length: run.Ended.Sub(run.Started),
+			failed: !strings.EqualFold(run.Conclusion, "success"),
+		})
+	}
+	return out
+}
+
+// drawRun takes one of the runs by the run's own source of merge draws, and says whether there
+// was one to take.
+func drawRun(source *rand.Rand, runs []recordedRun) (time.Duration, bool, bool) {
+	if len(runs) == 0 {
+		return 0, false, false
+	}
+	place := 0
+	if source != nil {
+		place = source.IntN(len(runs))
+	}
+	return runs[place].length, runs[place].failed, true
+}
+
+// newGitHub reads the parameters a rule's name gave into a queue of GitHub's.
+func newGitHub(given sim.Params) (*GitHubRule, error) {
+	rule := &GitHubRule{order: orderFIFO, queues: map[string]*state{}}
+	if order, named := given["order"]; named {
+		if order != orderFIFO && order != orderArrival {
+			return nil, fmt.Errorf("the order %q is neither %s nor %s", order, orderFIFO, orderArrival)
+		}
+		rule.order = order
+	}
+	for _, each := range []struct {
+		name  string
+		limit *int
+	}{{"build", &rule.build}, {"merge", &rule.merge}} {
+		value, named := given[each.name]
+		if !named {
+			continue
+		}
+		whole, err := strconv.Atoi(value)
+		if err != nil || whole < 1 {
+			return nil, fmt.Errorf("%s takes a whole number of one or more, not %q", each.name, value)
+		}
+		*each.limit = whole
+	}
+	return rule, nil
+}
+
+// queueParams are the parameters both rules of this package take: the queue behind the merge
+// window is GitHub's, with the same limits.
+func queueParams() []sim.Param {
+	return []sim.Param{
+		{Name: "order", Doc: "the order of the queue: fifo, the default, with the record's jumps, or arrival"},
+		{Name: "build", Doc: "how many group runs the queue builds at once, over the window's own setting"},
+		{Name: "merge", Doc: "how many entries the queue merges at once, over the window's own setting"},
+	}
+}
+
+// mustRegister adds a rule of this package to the simulator's registry. A refusal is a mistake
+// of the rule as this package writes it — a name no caller could pick, a doc of more than one
+// line — which no input can cause and every run would meet, so it stops the program where it is
+// made, as regexp.MustCompile does for a pattern of a package's own.
+func mustRegister(rule sim.Rule[sim.MergeRule]) {
+	if err := sim.Register(sim.Rules, sim.Merge, rule); err != nil {
+		panic(err)
+	}
+}
+
+func init() {
+	mustRegister(sim.Rule[sim.MergeRule]{
+		Name:   "github-queue",
+		Doc:    "GitHub's merge queue: entries in order, each group built on the entries ahead, merges in batches",
+		Params: queueParams(),
+		New:    func(given sim.Params) (sim.MergeRule, error) { return newGitHub(given) },
+	})
+}

@@ -17,6 +17,9 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/sim"
+	// The merge rules github-queue and merge-window register themselves in sim.Rules, which
+	// this command lists and a run picks from.
+	_ "github.com/sjawhar/legion/daemon/internal/sim/queue"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 	"github.com/spf13/cobra"

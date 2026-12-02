@@ -189,7 +189,7 @@ func init() {
 	registerOrPanic(Merge, Rule[MergeRule]{
 		Name: "test-newest-first",
 		Doc:  "merge the newest entry of a queue first, each after the stay the record gave it",
-		New:  func(Params) (MergeRule, error) { return newestFirstRule{}, nil },
+		New:  func(Params) (MergeRule, error) { return &newestFirstRule{due: map[string]pendingMerge{}}, nil },
 	})
 }
 
@@ -318,10 +318,25 @@ func (reverseRankRule) Order(line []IssueState) []IssueState {
 }
 
 // newestFirstRule merges the entry that entered a queue last first, each after the stay the
-// record gave it, so a queue's order is the reverse of the record's.
-type newestFirstRule struct{}
+// record gave it, so a queue's order is the reverse of the record's. The stay of a queue's
+// newest entry begins when that entry becomes the newest, and the rule keeps the moment it
+// then set, as a rule that builds groups of its own keeps the state of its groups.
+type newestFirstRule struct{ due map[string]pendingMerge }
 
-func (newestFirstRule) Next(q Queue, at time.Time) (MergeOutcome, bool) {
+// pendingMerge is the entry a queue merges next and the moment it merges at.
+type pendingMerge struct {
+	pull int
+	at   time.Time
+}
+
+func (r *newestFirstRule) Step(q Queue, at time.Time) MergeStep {
+	var step MergeStep
+	for _, entry := range q.Waiting {
+		step.Enters = append(step.Enters, entry.PullRequest)
+	}
+	if len(step.Enters) > 0 {
+		return step
+	}
 	var newest *QueueEntry
 	for i := range q.Entries {
 		entry := &q.Entries[i]
@@ -331,13 +346,25 @@ func (newestFirstRule) Next(q Queue, at time.Time) (MergeOutcome, bool) {
 		}
 	}
 	if newest == nil {
-		return MergeOutcome{}, false
+		delete(r.due, q.Repo)
+		return step
 	}
-	stay := newest.RecordedExited.Sub(newest.RecordedEntered)
-	if stay < 0 {
-		stay = 0
+	due, set := r.due[q.Repo]
+	if !set || due.pull != newest.PullRequest {
+		stay := newest.RecordedExited.Sub(newest.RecordedEntered)
+		if stay < 0 {
+			stay = 0
+		}
+		due = pendingMerge{pull: newest.PullRequest, at: at.Add(stay)}
+		r.due[q.Repo] = due
 	}
-	return MergeOutcome{PullRequest: newest.PullRequest, At: at.Add(stay), Merged: true, Cause: "merged"}, true
+	if due.at.After(at) {
+		step.Next = due.at
+		return step
+	}
+	delete(r.due, q.Repo)
+	step.Leaves = append(step.Leaves, MergeOutcome{PullRequest: due.pull, Merged: true, Cause: "merged"})
+	return step
 }
 
 // queueFixture is the window of the merge tests: three issues that reach todo at 10:00 under a

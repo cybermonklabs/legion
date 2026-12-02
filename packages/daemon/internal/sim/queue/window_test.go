@@ -1,0 +1,252 @@
+package queue
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// pull is one pull request of the merge window's tests: its number, its place in the delivery
+// order (the lowest place ranks highest), the head it stands on, the moment an approving review
+// came to stand on that head ("" for one no review approved), and the pull requests its issue
+// records an explicit merge order behind.
+type pull struct {
+	number   int
+	rank     int
+	head     string
+	approved string
+	after    []int
+}
+
+// conflicts is the verdict between two heads the tests give the rule: whether merging the one
+// pull request would add a conflict to the other.
+type conflicts map[[2]int]bool
+
+func (c conflicts) Adds(pull, to int, _ time.Time) bool { return c[[2]int{pull, to}] }
+
+// windowRecord is the repository the merge window's tests give the rule: each pull request with
+// the head it stands on and the approving review that stands there, and one recorded group run
+// of ten minutes for each, which every group of the queue behind the window takes its length
+// and its result from.
+func windowRecord(t *testing.T, pulls []pull) *window.Repository {
+	t.Helper()
+	repo := &window.Repository{BaseBranch: "main"}
+	start := at(t, "09:00")
+	for _, each := range pulls {
+		recorded := window.PullRequest{
+			Number: each.number, Issue: fmt.Sprintf("ACME-%d", each.number), Base: "main",
+			Heads: []window.PRHead{{SHA: each.head, At: at(t, "08:00"), PathSet: -1}},
+		}
+		if each.approved != "" {
+			recorded.Reviews = []window.Review{
+				{At: at(t, each.approved), Actor: "person-1", Head: each.head, State: "approved"},
+			}
+		}
+		repo.PullRequests = append(repo.PullRequests, recorded)
+		repo.MergeGroups = append(repo.MergeGroups, window.MergeGroup{
+			PullRequest: each.number, Base: "main", Start: start, End: start.Add(10 * time.Minute),
+			Conclusion: "success",
+		})
+	}
+	return repo
+}
+
+// newWindowDriver is a driver of the merge window over the pull requests given, each of which
+// the window reads the delivery order, the readiness and the explicit merge order of, with the
+// stays that ask to enter the queue and the verdicts between the heads.
+func newWindowDriver(t *testing.T, pulls []pull, verdicts conflicts, stays []stay) *driver {
+	t.Helper()
+	d := newDriver(t, "merge-window", windowRecord(t, pulls), nil, stays)
+	d.conflicts = verdicts
+	d.pulls = func() []sim.QueuePull {
+		out := make([]sim.QueuePull, 0, len(pulls))
+		for _, each := range pulls {
+			out = append(out, sim.QueuePull{
+				Number:       each.number,
+				Issue:        fmt.Sprintf("ACME-%d", each.number),
+				Head:         each.head,
+				Rank:         each.rank,
+				Merged:       d.merged[each.number],
+				Predecessors: each.after,
+			})
+		}
+		return out
+	}
+	return d
+}
+
+// requireEntering fails t for each pull request whose entry into the queue the run does not give
+// as want gives it, and for each entry want names none of.
+func requireEntering(t *testing.T, got, want map[int]string) {
+	t.Helper()
+	for _, pull := range slices.Sorted(slices.Values(bothPulls(got, want))) {
+		if got[pull] != want[pull] {
+			t.Errorf("#%d entered the queue at %s; want %s", pull, orNever(got[pull]), orNever(want[pull]))
+		}
+	}
+}
+
+// R3 of the merge window's spec, version 25: a ready pull request whose merge would add a
+// conflict to a ready pull request of higher delivery rank waits. It enters once the pull
+// request that held it has merged and holds nothing more.
+func TestTheMergeWindowHoldsAPullRequestBehindAReadyOneOfHigherRankThatItConflictsWith(t *testing.T) {
+	t.Parallel()
+	pulls := []pull{
+		{number: 1, rank: 0, head: "a1", approved: "09:00"},
+		{number: 2, rank: 1, head: "b2", approved: "09:00"},
+	}
+	verdicts := conflicts{{2, 1}: true}
+	stays := []stay{{pull: 1, asks: "10:00"}, {pull: 2, asks: "10:00"}}
+	d := newWindowDriver(t, pulls, verdicts, stays)
+	d.run(at(t, "20:00"))
+	// #1 enters at once and merges at 10:10:23.5; #2 waits for it, enters in that instant and
+	// merges when its own group has passed.
+	requireEntering(t, d.entering(), map[int]string{1: "10:00:00", 2: "10:10:23.5"})
+	requireLeaving(t, d.leaving(), map[int]string{1: "10:10:23.5 merged", 2: "10:20:47 merged"})
+}
+
+// R3 of the merge window's spec, version 25: a pull request of equal or lower effective rank
+// holds nothing for conflict, so the pull request it conflicts with enters at once.
+func TestTheMergeWindowHoldsNothingForEqualOrLowerRank(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		rank int
+	}{
+		{name: "a ready pull request of equal rank", rank: 1},
+		{name: "a ready pull request of lower rank", rank: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pulls := []pull{
+				{number: 1, rank: row.rank, head: "a1", approved: "09:00"},
+				{number: 2, rank: 1, head: "b2", approved: "09:00"},
+			}
+			d := newWindowDriver(t, pulls, conflicts{{2, 1}: true}, []stay{{pull: 2, asks: "10:00"}})
+			d.run(at(t, "20:00"))
+			requireEntering(t, d.entering(), map[int]string{2: "10:00:00"})
+			requireLeaving(t, d.leaving(), map[int]string{2: "10:10:23.5 merged"})
+		})
+	}
+}
+
+// R4 of the merge window's spec, version 25: the window holds the entry to the merge queue, and
+// a pull request already in the queue lands, also when a conflicting pull request of higher rank
+// becomes ready after it entered.
+func TestAQueuedPullRequestLandsWhenAConflictingOneOfHigherRankBecomesReady(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		approved string
+		entering map[int]string
+		leaving  map[int]string
+	}{
+		{
+			// #1 is approved at 10:05, after #2 entered the queue at 10:00: #2 lands.
+			name: "it becomes ready after the entry", approved: "10:05",
+			entering: map[int]string{2: "10:00:00"},
+			leaving:  map[int]string{2: "10:10:23.5 merged"},
+		},
+		{
+			// #1 stands ready before #2 asks, so the window holds #2 out of the queue.
+			name: "it was ready before the entry", approved: "09:00",
+			entering: map[int]string{},
+			leaving:  map[int]string{},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pulls := []pull{
+				{number: 1, rank: 0, head: "a1", approved: row.approved},
+				{number: 2, rank: 1, head: "b2", approved: "09:00"},
+			}
+			d := newWindowDriver(t, pulls, conflicts{{2, 1}: true}, []stay{{pull: 2, asks: "10:00"}})
+			d.run(at(t, "20:00"))
+			requireEntering(t, d.entering(), row.entering)
+			requireLeaving(t, d.leaving(), row.leaving)
+		})
+	}
+}
+
+// R16 of the merge window's spec, version 25: before a pull request enters the merge queue, the
+// window holds it until each explicit predecessor in Dispatch has completed its merge, whatever
+// the two rank.
+func TestAnExplicitPredecessorHoldsEntryUntilItMerges(t *testing.T) {
+	t.Parallel()
+	pulls := []pull{
+		{number: 1, rank: 1, head: "a1", approved: "09:00"},
+		{number: 2, rank: 0, head: "b2", approved: "09:00", after: []int{1}},
+	}
+	stays := []stay{{pull: 1, asks: "10:00"}, {pull: 2, asks: "10:00"}}
+	d := newWindowDriver(t, pulls, conflicts{}, stays)
+	d.run(at(t, "20:00"))
+	// #2 ranks above #1 and conflicts with nothing, and still waits for #1's merge at
+	// 10:10:23.5 before it enters.
+	requireEntering(t, d.entering(), map[int]string{1: "10:00:00", 2: "10:10:23.5"})
+	requireLeaving(t, d.leaving(), map[int]string{1: "10:10:23.5 merged", 2: "10:20:47 merged"})
+}
+
+// R17 of the merge window's spec, version 25: while ready work waits for an explicit
+// predecessor, that predecessor ranks at least as high as the ready work for conflict
+// comparisons, so a pull request between the two ranks holds it no longer.
+func TestAPredecessorRanksAtLeastAsHighAsTheWorkThatWaitsOnIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		approved string
+		entering map[int]string
+		leaving  map[int]string
+	}{
+		{
+			// #3 ranks highest and is ready, and it waits for #1: #1 takes #3's rank, which
+			// stands above #2's, so #2's conflict holds it no longer.
+			name: "the work that waits is ready", approved: "09:00",
+			entering: map[int]string{1: "10:00:00"},
+			leaving:  map[int]string{1: "10:10:23.5 merged"},
+		},
+		{
+			// With #3 not ready nothing lends #1 a rank, and #2, which ranks above #1 and
+			// conflicts with it, holds it out of the queue.
+			name: "the work that waits is not ready", approved: "",
+			entering: map[int]string{},
+			leaving:  map[int]string{},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pulls := []pull{
+				{number: 1, rank: 2, head: "a1", approved: "09:00"},
+				{number: 2, rank: 1, head: "b2", approved: "09:00"},
+				{number: 3, rank: 0, head: "c3", approved: row.approved, after: []int{1}},
+			}
+			d := newWindowDriver(t, pulls, conflicts{{1, 2}: true}, []stay{{pull: 1, asks: "10:00"}})
+			d.run(at(t, "20:00"))
+			requireEntering(t, d.entering(), row.entering)
+			requireLeaving(t, d.leaving(), row.leaving)
+		})
+	}
+}
+
+// R18 of the merge window's spec, version 25: one check authorizes every pull request that
+// shares its head, and it applies the explicit orders of each of them, so one unfinished
+// predecessor holds the head even though another pull request at it records no order.
+func TestPullRequestsThatShareAHeadEnterUnderOneCheck(t *testing.T) {
+	t.Parallel()
+	pulls := []pull{
+		{number: 1, rank: 1, head: "s1", approved: "09:00", after: []int{3}},
+		{number: 2, rank: 2, head: "s1", approved: "09:00"},
+		{number: 3, rank: 0, head: "c3", approved: "09:00"},
+	}
+	stays := []stay{{pull: 1, asks: "10:00"}, {pull: 2, asks: "10:00"}, {pull: 3, asks: "10:00"}}
+	d := newWindowDriver(t, pulls, conflicts{}, stays)
+	d.run(at(t, "20:00"))
+	// #3 enters at once and merges at 10:10:23.5. #1 waits for it, and #2, which shares #1's
+	// head and records no order of its own, waits under the same check and enters with it.
+	requireEntering(t, d.entering(), map[int]string{
+		1: "10:10:23.5", 2: "10:10:23.5", 3: "10:00:00",
+	})
+}

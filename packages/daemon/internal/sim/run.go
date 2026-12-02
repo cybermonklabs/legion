@@ -145,24 +145,24 @@ func (e *queueEntry) read() QueueEntry {
 	}
 }
 
-// queueRun is one repository's merge queue: the entries standing in it, oldest first, and the
-// outcome the merge rule last named, which a change of the queue makes stale (gen).
+// queueRun is one repository's merge queue as the run holds it: the entries standing in it, in
+// the order they entered, the pull requests waiting for the merge rule to let them in, and the
+// pull requests of it the run has merged.
 type queueRun struct {
 	repo    string
 	entries []*queueEntry
-	next    MergeOutcome
-	pending bool
-	gen     uint64
+	waiting []*queueEntry
+	merged  map[int]bool
+	// wake is the moment a step of the merge rule asked to be read at and the run holds an
+	// event for, the zero time where it holds none.
+	wake time.Time
 }
 
-// find is the entry of the queue with that pull request number, nil where none stands in it.
-func (q *queueRun) find(number int) *queueEntry {
-	for _, entry := range q.entries {
-		if entry.pullRequest == number {
-			return entry
-		}
-	}
-	return nil
+// holds says whether the queue already has that pull request, standing in it or waiting to
+// enter it.
+func (q *queueRun) holds(number int) bool {
+	has := func(entry *queueEntry) bool { return entry.pullRequest == number }
+	return slices.ContainsFunc(q.entries, has) || slices.ContainsFunc(q.waiting, has)
 }
 
 // childLink is one parent link of the window read from the parent's side: the child, and the
@@ -238,7 +238,7 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 // the moment the record shows.
 func (r *run) readQueues() {
 	for _, name := range r.repos {
-		queue := &queueRun{repo: name}
+		queue := &queueRun{repo: name, merged: map[int]bool{}}
 		r.queues[name] = queue
 		for _, pull := range r.w.Repositories[name].PullRequests {
 			for _, stay := range pull.QueueStays {
@@ -383,9 +383,8 @@ func (r *run) loop() {
 }
 
 // apply does what an event says and answers whether a pass follows it: a fact of a piece of work
-// that a wait has stopped since, or of an outcome a change of the queue has taken back, is stale
-// and does nothing. Every other fact of the window is read where it is needed, from the window
-// itself, so the event has only to wake the pass.
+// that a wait has stopped since is stale and does nothing. Every other fact of the window is
+// read where it is needed, from the window itself, so the event has only to wake the pass.
 func (r *run) apply(ev event) bool {
 	switch ev.kind {
 	case PassSegment:
@@ -402,18 +401,21 @@ func (r *run) apply(ev event) bool {
 			r.fileChild(ev.issue, ev.at)
 		}
 	case PassMerge:
+		queue := r.queues[ev.repo]
+		if queue == nil {
+			return false
+		}
 		if ev.enter != nil {
 			if !r.placed(ev) {
 				return false
 			}
-			r.enterQueue(ev.enter)
+			r.offerEntry(ev.enter)
 			return true
 		}
-		queue := r.queues[ev.repo]
-		if queue == nil || !queue.pending || queue.gen != ev.gen {
-			return false
+		if queue.wake.Equal(ev.at) {
+			queue.wake = time.Time{}
 		}
-		r.leaveQueue(queue)
+		r.stepQueue(queue)
 	}
 	return true
 }
@@ -728,64 +730,234 @@ func (r *run) fileChild(key string, at time.Time) {
 	}
 }
 
-// enterQueue puts an entry in its repository's queue and asks the merge rule what the queue does
-// next.
-func (r *run) enterQueue(entry *queueEntry) {
+// offerEntry puts a pull request's stay before the merge rule: it waits until a step of the
+// rule lets it into the queue (MergeStep.Enters). From the moment it is offered the issue
+// whose work it is counts it, since an issue whose pull request waits for a rule's leave to
+// enter the queue has not finished its work (R12 of the merge window's spec, version 25: a
+// merger whose pull request the window holds waits).
+func (r *run) offerEntry(entry *queueEntry) {
 	queue := r.queues[entry.repo]
-	if queue == nil || queue.find(entry.pullRequest) != nil {
+	if queue == nil || queue.holds(entry.pullRequest) {
 		return
 	}
-	entry.entered = r.now
-	queue.entries = append(queue.entries, entry)
+	queue.waiting = append(queue.waiting, entry)
 	if iss := r.issues[entry.issue]; iss != nil {
 		iss.inQueue++
 	}
-	r.askQueue(queue)
+	r.stepQueue(queue)
 }
 
-// leaveQueue takes the entry the merge rule named out of its queue, closes the issue whose work
-// it was where nothing of that issue is left, and asks the rule what the queue does next.
-func (r *run) leaveQueue(queue *queueRun) {
-	queue.pending = false
-	entry := queue.find(queue.next.PullRequest)
-	if entry == nil {
-		return
+// stepQueue asks the merge rule what a queue does at the run's moment and does it: the pull
+// requests it lets in enter, the entries it names leave, and the moment it asks to be read at
+// goes on the heap. A step that moved an entry is asked again at once, since the queue the rule
+// read has changed; each such step takes an entry out of the waiting or the standing entries,
+// of which the run holds a fixed number, so the asking ends.
+func (r *run) stepQueue(queue *queueRun) {
+	for {
+		step := r.merge.Step(r.ask(queue), r.now)
+		moved := r.admit(queue, step.Enters)
+		if r.release(queue, step.Leaves) {
+			moved = true
+		}
+		if next := step.Next; next.After(r.now) && (queue.wake.IsZero() || next.Before(queue.wake)) {
+			queue.wake = next
+			r.schedule(event{at: next, kind: PassMerge, repo: queue.repo})
+		}
+		if !moved {
+			return
+		}
 	}
-	queue.entries = slices.DeleteFunc(queue.entries, func(each *queueEntry) bool { return each == entry })
-	if iss := r.issues[entry.issue]; iss != nil {
-		iss.inQueue--
-		r.leaveIfOver(iss)
-	}
-	r.askQueue(queue)
 }
 
-// askQueue asks the merge rule what a queue does next and puts that outcome on the heap. The
-// answer is read again at each change of the queue, so an outcome the rule named before a change
-// is stale (gen).
-func (r *run) askQueue(queue *queueRun) {
-	queue.gen++
-	queue.pending = false
-	if len(queue.entries) == 0 {
-		return
-	}
+// ask is the queue as the merge rule reads it at the run's moment.
+func (r *run) ask(queue *queueRun) Queue {
+	repo := r.w.Repositories[queue.repo]
 	ask := Queue{
-		Repo:     queue.repo,
-		Entries:  make([]QueueEntry, len(queue.entries)),
-		Settings: r.queueSettings(queue.repo),
-		Draw:     r.draws.of(DrawMerge),
+		Repo:      queue.repo,
+		Entries:   make([]QueueEntry, len(queue.entries)),
+		Waiting:   make([]QueueEntry, len(queue.waiting)),
+		Settings:  r.queueSettings(queue.repo),
+		Record:    repo,
+		Pulls:     func() []QueuePull { return r.pulls(queue, repo) },
+		Conflicts: pairVerdicts{repo: repo},
+		Draw:      r.draws.of(DrawMerge),
 	}
 	for at, entry := range queue.entries {
 		ask.Entries[at] = entry.read()
 	}
-	outcome, ok := r.merge.Next(ask, r.now)
-	if !ok || queue.find(outcome.PullRequest) == nil {
-		return
+	for at, entry := range queue.waiting {
+		ask.Waiting[at] = entry.read()
 	}
-	if outcome.At.Before(r.now) {
-		outcome.At = r.now
+	return ask
+}
+
+// admit lets into the queue each pull request a step named of those waiting: it enters at the
+// run's moment.
+func (r *run) admit(queue *queueRun, enters []int) bool {
+	moved := false
+	for _, number := range enters {
+		place := slices.IndexFunc(queue.waiting, func(each *queueEntry) bool { return each.pullRequest == number })
+		if place < 0 {
+			continue
+		}
+		entry := queue.waiting[place]
+		queue.waiting = slices.Delete(queue.waiting, place, place+1)
+		entry.entered = r.now
+		queue.entries = append(queue.entries, entry)
+		moved = true
 	}
-	queue.next, queue.pending = outcome, true
-	r.schedule(event{at: outcome.At, kind: PassMerge, repo: queue.repo, gen: queue.gen})
+	return moved
+}
+
+// release takes out of its queue each entry a step named: the issue whose work it was counts it
+// out and leaves the workflow where nothing of it is left.
+func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
+	moved := false
+	for _, outcome := range leaves {
+		place := slices.IndexFunc(queue.entries, func(each *queueEntry) bool {
+			return each.pullRequest == outcome.PullRequest
+		})
+		if place < 0 {
+			continue
+		}
+		entry := queue.entries[place]
+		queue.entries = slices.Delete(queue.entries, place, place+1)
+		if outcome.Merged {
+			queue.merged[entry.pullRequest] = true
+		}
+		if iss := r.issues[entry.issue]; iss != nil {
+			iss.inQueue--
+			r.leaveIfOver(iss)
+		}
+		moved = true
+	}
+	return moved
+}
+
+// pulls is every pull request of the repository as a merge rule reads it at the run's moment:
+// its head, its place in the delivery order the run's priority rule gives, whether the run has
+// merged it, and the pull requests its issue records an explicit merge order behind.
+func (r *run) pulls(queue *queueRun, repo *window.Repository) []QueuePull {
+	if repo == nil {
+		return nil
+	}
+	ranks := r.ranks(repo)
+	ofIssue := make(map[string][]int, len(repo.PullRequests))
+	for _, pull := range repo.PullRequests {
+		if pull.Issue != "" {
+			ofIssue[pull.Issue] = append(ofIssue[pull.Issue], pull.Number)
+		}
+	}
+	out := make([]QueuePull, 0, len(repo.PullRequests))
+	for _, pull := range repo.PullRequests {
+		place, ranked := ranks[pull.Issue]
+		if !ranked {
+			place = len(ranks)
+		}
+		out = append(out, QueuePull{
+			Number:       pull.Number,
+			Issue:        pull.Issue,
+			OtherProject: pull.OtherProject,
+			Head:         headAt(pull, r.now),
+			Rank:         place,
+			Merged:       queue.merged[pull.Number],
+			Predecessors: r.predecessors(pull.Issue, ofIssue),
+		})
+	}
+	return out
+}
+
+// ranks is the place of each issue with a pull request of the repository in the run's delivery
+// order, the lowest place ranking highest: the order the run's priority rule puts them in.
+func (r *run) ranks(repo *window.Repository) map[string]int {
+	var line []IssueState
+	seen := make(map[string]bool, len(repo.PullRequests))
+	for _, pull := range repo.PullRequests {
+		iss := r.issues[pull.Issue]
+		if iss == nil || seen[pull.Issue] {
+			continue
+		}
+		seen[pull.Issue] = true
+		line = append(line, r.stateOf(iss, r.waitingOn(iss)))
+	}
+	places := make(map[string]int, len(line))
+	for place, state := range r.priority.Order(line) {
+		places[state.Key] = place
+	}
+	return places
+}
+
+// predecessors is the pull requests of the issues whose merge key's issue records an explicit
+// merge order behind, by the links standing at the run's moment.
+func (r *run) predecessors(key string, ofIssue map[string][]int) []int {
+	in := r.w.Issues[key]
+	if in == nil {
+		return nil
+	}
+	var out []int
+	for _, link := range in.Predecessors {
+		if standing(link.From, link.To, r.now) {
+			out = append(out, ofIssue[link.Predecessor]...)
+		}
+	}
+	return out
+}
+
+// headAt is the commit the record shows at the pull request's head at at, "" where it shows
+// none by then.
+func headAt(pull window.PullRequest, at time.Time) string {
+	head := ""
+	for _, each := range pull.Heads {
+		if each.At.After(at) {
+			break
+		}
+		head = each.SHA
+	}
+	return head
+}
+
+// pairVerdicts answers a merge rule's conflict question from the verdicts the window holds
+// between two heads, which git's merge of the one with the other decided. A pair the window
+// holds no verdict of at those heads adds no conflict.
+type pairVerdicts struct{ repo *window.Repository }
+
+func (v pairVerdicts) Adds(pull, to int, at time.Time) bool {
+	if v.repo == nil {
+		return false
+	}
+	head, other := "", ""
+	for _, each := range v.repo.PullRequests {
+		switch each.Number {
+		case pull:
+			head = headAt(each, at)
+		case to:
+			other = headAt(each, at)
+		}
+	}
+	if head == "" || other == "" {
+		return false
+	}
+	for _, verdict := range v.repo.PairVerdicts {
+		if !verdict.Conflict {
+			continue
+		}
+		first, second := v.sha(verdict.Head1), v.sha(verdict.Head2)
+		if verdict.PR1 == pull && verdict.PR2 == to && first == head && second == other {
+			return true
+		}
+		if verdict.PR1 == to && verdict.PR2 == pull && first == other && second == head {
+			return true
+		}
+	}
+	return false
+}
+
+// sha is the commit the repository's heads hold at that place, "" for a place it has none at.
+func (v pairVerdicts) sha(place int) string {
+	if place < 0 || place >= len(v.repo.HeadSHAs) {
+		return ""
+	}
+	return v.repo.HeadSHAs[place]
 }
 
 // queueSettings is the settings in force over a repository's queue at the run's moment, the zero

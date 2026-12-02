@@ -143,7 +143,7 @@ type PriorityRule interface {
 	Order(line []IssueState) []IssueState
 }
 
-// QueueEntry is one pull request standing in a repository's merge queue.
+// QueueEntry is one pull request standing in, or waiting to enter, a repository's merge queue.
 type QueueEntry struct {
 	// PullRequest is its number, and Issue the key of the issue whose work it is, "" for a pull
 	// request of another project, which OtherProject marks.
@@ -151,7 +151,7 @@ type QueueEntry struct {
 	Issue        string
 	OtherProject bool
 	// Entered is when it entered the queue in the run: the recorded moment moved with the work
-	// of its issue.
+	// of its issue. It is the zero time for an entry that waits to enter.
 	Entered time.Time
 	// RecordedEntered and RecordedExited are the moments the record shows for this stay,
 	// RecordedExited the zero time for a stay the record never ends; RecordedMerged says the
@@ -162,34 +162,95 @@ type QueueEntry struct {
 	RecordedCause   string
 }
 
-// Queue is one repository's merge queue as a merge rule reads it.
+// QueuePull is what a merge rule reads of one pull request of the queue's repository at the
+// run's moment: the facts the run works out as it runs, beside the repository's recorded facts
+// in Queue.Record.
+type QueuePull struct {
+	// Number is the pull request's number, and Issue the key of the issue whose work it is, ""
+	// for a pull request of another project, which OtherProject marks.
+	Number       int
+	Issue        string
+	OtherProject bool
+	// Head is the commit the record shows at its head at the run's moment, "" where the record
+	// shows none yet.
+	Head string
+	// Rank is its place in the run's delivery order, the lowest number ranking highest: the
+	// place the run's priority rule gives the issue whose work it is. Two pull requests of one
+	// issue share a place, and one with no issue of the window ranks last.
+	Rank int
+	// Merged says the run has merged it.
+	Merged bool
+	// Predecessors are the pull requests of the issues whose merge this one's issue records an
+	// explicit merge order behind, by the links standing at the run's moment.
+	Predecessors []int
+}
+
+// Conflicts answers whether one pull request's merge would add a conflict to another's. The run
+// gives a merge rule its own, which reads the verdict between the two heads.
+type Conflicts interface {
+	// Adds answers whether merging the pull request pull would add a conflict to the pull
+	// request to, by the heads each stands on at at.
+	Adds(pull, to int, at time.Time) bool
+}
+
+// Queue is one repository's merge queue as a merge rule reads it at one moment of a run.
 type Queue struct {
-	// Repo is the repository as "owner/repo", and Entries its entries, oldest first.
-	Repo    string
+	// Repo is the repository as "owner/repo".
+	Repo string
+	// Entries are the entries standing in the queue, in the order they entered it. A rule that
+	// orders the queue of its own keeps that order itself: the run holds no order but this one.
 	Entries []QueueEntry
+	// Waiting are the pull requests asking to enter the queue, in the order they asked. A rule
+	// answers which of them enter (MergeStep.Enters), and one it does not name goes on waiting.
+	Waiting []QueueEntry
 	// Settings is the queue's settings in force at the moment the rule is asked, as GitHub
 	// gives them; its fields are zero for a window that holds none.
 	Settings window.QueueParams
+	// Record is the repository's recorded facts: its pull requests with their heads, reviews
+	// and checks, and the groups its queue built. It is nil for a repository the window holds
+	// no facts of.
+	Record *window.Repository
+	// Pulls answers every pull request of the repository as the run reads it now. It is a
+	// function because reading it walks the issues of the window, and a rule that does not
+	// order the entry to the queue asks for none of it.
+	Pulls func() []QueuePull
+	// Conflicts answers whether one pull request's merge would add a conflict to another's.
+	Conflicts Conflicts
 	// Draw is the run's source of merge draws, on a stream of its own.
 	Draw *rand.Rand
 }
 
-// MergeOutcome is one entry leaving a queue: which, when, whether it merged, and what ended its
-// stay.
+// MergeOutcome is one entry leaving a queue: which, whether it merged, and what ended its stay.
 type MergeOutcome struct {
 	PullRequest int
-	At          time.Time
 	Merged      bool
 	Cause       string
 }
 
-// MergeRule decides the order of a merge queue and the groups it builds.
+// MergeStep is what a merge rule answers of one queue at one moment: which of the pull requests
+// waiting to enter it enter now, which of its entries leave now, and the next moment the rule
+// asks to be read at.
+type MergeStep struct {
+	// Enters names the pull requests of Queue.Waiting that enter the queue now, in the order
+	// they enter it; the run passes over a number no waiting entry has.
+	Enters []int
+	// Leaves is each entry that leaves the queue now, in the order it leaves; the run passes
+	// over a pull request no entry of the queue has.
+	Leaves []MergeOutcome
+	// Next is the next moment the rule asks to be read at, for the work it has under way: a
+	// group's run ending, a merge falling due, or a fact of the record that moves a verdict. It
+	// is the zero time for a rule that waits for the queue itself to change.
+	Next time.Time
+}
+
+// MergeRule decides what enters a merge queue, the groups it builds and the order it merges in.
 type MergeRule interface {
-	// Next answers what q does next: the entry that leaves it, when it leaves and whether it
-	// merged. ok is false where no entry of q leaves until the queue changes. The loop asks it
-	// at each change of the queue, so a rule answers from the entries it is given and keeps no
-	// state of its own; a moment before at is taken as at.
-	Next(q Queue, at time.Time) (MergeOutcome, bool)
+	// Step answers what q does at at. The run reads it at each change of the queue and at each
+	// moment a step of it named (MergeStep.Next), and does what the step says in that instant,
+	// so a rule keeps the state of its own groups and answers only what the queue does at at. A
+	// step that moves an entry is read again at once, so one step says what one change does and
+	// the next reads the queue as that change left it.
+	Step(q Queue, at time.Time) MergeStep
 }
 
 // DrawKind is one kind of draw a run makes. Each kind draws from a source of its own, seeded by

@@ -64,6 +64,7 @@ packages/daemon:
       - internal/sim
       - internal/sim/collect
       - internal/sim/raw
+      - internal/sim/queue
       - internal/sim/window
     2:
       - internal/store                          # 274 s
