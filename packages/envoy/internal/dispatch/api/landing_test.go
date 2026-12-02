@@ -2,11 +2,7 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -17,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -508,7 +505,7 @@ func TestLandingCoverageCarriesTheTreesTheCoverageRouteAnswers(t *testing.T) {
 // The dashboard reads the text routes with `Dispatch-Asks: 1` (readsAsks) and sends it on the
 // landing too, so the text a page opens, which it seeds as the text route's answer, is in the form
 // that route serves the same reader: markdown with none of an ask block's server-owned attributes
-// for a request that sends the header, and the kept form for one that does not (R5). Each landing
+// for a request that sends the header, and the kept form for one that does not. Each landing
 // names the header in Vary, as the text route does, since the header chooses its bytes. The
 // document holds an answered ask, so the two forms differ and each comparison proves its form.
 func TestLandingCarriesTheTextInTheFormItsRequestReads(t *testing.T) {
@@ -952,6 +949,61 @@ func TestLandingWarnsOfNoPartACancelledRequestLeftOut(t *testing.T) {
 	}
 }
 
+// A writer's issue landing whose bound ends its results part while GitHub has not answered the
+// repository's default branch leaves the process nothing the results route answers from. Kept
+// as the App's answer, that cut read would hold the repository unreadable for
+// delivery.BranchCommitStaleAfter, and the page's own read of GET /api/v1/issues/{key}/results,
+// as every other results read of the repository on the process, would answer each check from it.
+// So the route's read after the landing asks GitHub for the default branch again, and its
+// pre-merge check, which no pull request heads, compares with nothing because there is nothing
+// to compare with and not because the repository cannot be read.
+func TestLandingCutAtTheDefaultBranchReadLeavesTheResultsRouteToAskGitHubAgain(t *testing.T) {
+	// Not parallel: the bound must end the landing's results part at the default-branch read and
+	// not before it, which a landing read under the load of the package's parallel tests could
+	// miss.
+	var holding atomic.Bool
+	var held, answered atomic.Int64
+	// The default-branch read of acme/widgets, held until its caller gives up on it while holding
+	// is set, and answered as resultsGitHubOptions answers it otherwise.
+	defaultBranch := gitHubRoute{pattern: "GET /repos/acme/widgets", handler: func(w http.ResponseWriter, r *http.Request) {
+		if holding.Load() {
+			held.Add(1)
+			<-r.Context().Done()
+			return
+		}
+		answered.Add(1)
+		fmt.Fprint(w, `{"full_name":"acme/widgets","default_branch":"main"}`)
+	}}
+	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil, defaultBranch)
+	options.settle = time.Hour
+	handler, _, _ := newTestServer(t, options)
+	createTestProject(t, handler, "LAND")
+	setDefaultRepository(t, handler, "LAND", "acme/widgets")
+	issue := createSpecIssue(t, handler, "LAND", "# Spec\n\nThe landing reads this issue's results.\n")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
+
+	holding.Store(true)
+	page := readLanding(t, handler, "/api/v1/landing?page=issue&key="+issue.Key).partOf(t, "issue")
+	holding.Store(false)
+	if string(page["results"]) != "null" {
+		t.Fatalf("page.issue.results = %s, want null from a default-branch read the bound ended", page["results"])
+	}
+	if reads := held.Load(); reads != 1 {
+		t.Fatalf("the landing's results part asked GitHub for the default branch %d times, want once, held until the bound", reads)
+	}
+
+	before := answered.Load()
+	k1 := checkOf(t, readResults(t, handler, issue.Key), "k1")
+	if reads := answered.Load() - before; reads != 1 {
+		t.Fatalf("the results route asked GitHub for the default branch %d times after the landing, want once: it answered from what the landing's cut read left", reads)
+	}
+	if k1.ComparedNothing != model.ReasonNoPullRequestOrBranch {
+		t.Fatalf("k1 compares with nothing for %q, want %q: GitHub answered the repository's default branch",
+			k1.ComparedNothing, model.ReasonNoPullRequestOrBranch)
+	}
+}
+
 // silentService stands in for a listener or a broker that accepts every connection and never
 // answers: each request is held until its caller gives up on it or the test ends. It answers its
 // URL and a channel that receives the path of each request it holds, for a test that acts the
@@ -979,18 +1031,14 @@ func silentService(t *testing.T) (string, <-chan string) {
 // newLandingServicesHandler mounts the real routes with the listener client pointed at listenerURL,
 // the secrets broker's at brokerURL and the GitHub App's at githubURL, each at the client's own
 // window: a test server with the relay beside the listener (testServerOptions.agentSecretsURL) and
-// an App key of its own, as the results tests hold one (resultsGitHubOptions). The documents never
-// settle during the test, so every version it reads is one its own requests wrote.
+// the App key the test servers share (fixtureAppPEM), as the results tests' servers hold it
+// (resultsGitHubOptions). The documents never settle during the test, so every version it reads is
+// one its own requests wrote.
 func newLandingServicesHandler(t *testing.T, listenerURL, brokerURL, githubURL string) http.Handler {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	handler, _, _ := newTestServer(t, testServerOptions{
 		settle: time.Hour, envoyURL: listenerURL, agentSecretsURL: brokerURL,
-		app: &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}, githubAPIBase: githubURL,
+		app: &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)}, githubAPIBase: githubURL,
 	})
 	return handler
 }

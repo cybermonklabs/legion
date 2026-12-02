@@ -86,7 +86,8 @@ type commitPullKey struct {
 //
 // A read that fails is claimed with the rest: GitHub was asked, and a repository whose every ask
 // fails must not be asked again on every read. One read of one issue's results asks about a
-// commit once whatever this answers (api/results_comparison.go, comparisonReader's own memo).
+// commit once whatever this answers (api/results_comparison.go, comparisonReader's own memo). A
+// read that ended with its own context is the one failure its caller releases (Release).
 func (c *CommitPullReads) Claim(repoFull, sha string, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -105,6 +106,19 @@ func (c *CommitPullReads) Claim(repoFull, sha string, now time.Time) bool {
 	}
 	c.notBefore[key] = now.Add(CommitPullReadStaleAfter)
 	return true
+}
+
+// Release drops the claim Claim granted for sha's pull requests in repoFull, so the next read may
+// read the pair through at once. Its one caller is a claimed read that ended with its own context
+// (api/results_comparison.go, comparisonReader.storeCommitPulls): a caller that went away, or the
+// landing's bound on its results part, learned nothing from GitHub, and its claim would refuse
+// every other reader of the process the read for CommitPullReadStaleAfter. Nothing else can hold
+// the pair meanwhile, since the claim refuses every other claim and only the claim's own read
+// settles the pair.
+func (c *CommitPullReads) Release(repoFull, sha string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.notBefore, commitPullKey{repo: repoFull, sha: sha})
 }
 
 // Refuses reports whether Claim would refuse sha's pull requests in repoFull at now — a claim or a

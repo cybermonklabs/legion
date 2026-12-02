@@ -49,6 +49,30 @@ func TestACommitPullReadIsClaimedOncePerSpan(t *testing.T) {
 	}
 }
 
+// A released claim refuses nothing: the pair's next claim is granted at once, and a read of the
+// claim answers that it would be. Release is what a claimed read-through whose own context ended
+// calls (api/results_comparison.go, comparisonReader.storeCommitPulls), since such a read learned
+// nothing from GitHub; the claim of every other pair stands.
+func TestAReleasedClaimRefusesNoClaimOfItsPair(t *testing.T) {
+	t.Parallel()
+	var reads CommitPullReads
+	start := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
+	if !reads.Claim("acme/widgets", "abc", start) || !reads.Claim("acme/widgets", "def", start) {
+		t.Fatal("the first claim of a pair was refused, want it granted")
+	}
+	reads.Release("acme/widgets", "abc")
+	soon := start.Add(time.Second)
+	if reads.Refuses("acme/widgets", "abc", soon) {
+		t.Fatal("the read of a released pair answered that a claim would be refused, want granted")
+	}
+	if !reads.Claim("acme/widgets", "abc", soon) {
+		t.Fatal("the claim of a released pair was refused, want it granted at once")
+	}
+	if !reads.Refuses("acme/widgets", "def", soon) {
+		t.Fatal("the read of another pair answered that a claim would be granted, want its claim standing")
+	}
+}
+
 // The sweep: a claim granted once the map has passed commitPullReadSweepAt drops every entry no
 // claim can be refused by any more, so a process reading results for weeks holds the commits of
 // the last CommitPullReadStaleAfter and not every commit it ever asked about. The entries inside

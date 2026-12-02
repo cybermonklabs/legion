@@ -848,13 +848,19 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result model.Che
 // storeCommitPulls is readThroughHead's read-through for a writer: under server.commitPulls'
 // claim it asks GitHub and stores what GitHub named (delivery.Attributor.ReadThroughCommitPulls),
 // and settles the commit where GitHub named pull requests none of which heads it. It answers
-// whether it stored any head, and the read's error.
+// whether it stored any head, and the read's error. A read that failed because its own context
+// ended, a caller that went away or the landing's bound on its results part, releases its claim
+// (delivery.CommitPullReads.Release), so the next read asks GitHub again rather than every reader
+// of the process taking one caller's leaving for GitHub's answer.
 func (c *comparisonReader) storeCommitPulls(ctx context.Context, repo, sha string, now time.Time) (bool, error) {
 	if !c.server.commitPulls.Claim(repo, sha, now) {
 		return false, nil
 	}
 	written, atHead, err := c.server.deps.Attributor.ReadThroughCommitPulls(
 		ctx, c.server.deps.Store.Pool, c.server.deps.GitHub, c.server.deps.Events, repo, sha, now)
+	if err != nil && ctx.Err() != nil {
+		c.server.commitPulls.Release(repo, sha)
+	}
 	if err == nil && written > 0 && !atHead {
 		c.server.commitPulls.Settle(repo, sha, now)
 	}
