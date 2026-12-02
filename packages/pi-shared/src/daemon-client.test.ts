@@ -2417,14 +2417,18 @@ test("a field of an answer schema the declared read set does not name is optiona
     );
   expect(required).toEqual([]);
 
-  // The two fields that stay required whether or not the read set names them are the
+  // The three fields that stay required whether or not the read set names them are the
   // discriminators, exempted above by what the union itself declares. Were that reading to stop
   // working the list would empty, and the case would hold nothing.
   const discriminators = fields
     .filter((field) => field.discriminator)
     .map((field) => `${field.schema}.${field.path}`);
   expect(discriminators.length).toBeGreaterThan(0);
-  expect([...new Set(discriminators.map(endOfPath))].sort()).toEqual(["kind", "runtime"]);
+  expect([...new Set(discriminators.map(endOfPath))].sort()).toEqual([
+    "kind",
+    "outcome",
+    "runtime",
+  ]);
 });
 
 /** How a consumer source names a read of one field: `<parent>.<field>` where the field sits

@@ -51,6 +51,13 @@ import {
   LegionSignOffRequest,
   type LegionState,
   LegionStateResponse,
+  type LegionTake,
+  LegionTakeRequest,
+  LegionTakeResponse,
+  type LegionTask,
+  LegionTaskRequest,
+  LegionTaskResponse,
+  LegionTaskSeenRequest,
   LegionTaskStopRequest,
   LegionTurnOutcomeRequest,
   LegionTurnOutcomeResponse,
@@ -153,6 +160,18 @@ export interface LegionDaemonClient {
   readonly turnOutcome: (
     input: z.input<typeof LegionTurnOutcomeRequest>
   ) => Promise<z.output<typeof LegionTurnOutcomeResponse>>;
+  /** Reads the claim's current task and last finished task. No plugin calls this yet. */
+  readonly task: (input: z.input<typeof LegionTaskRequest>) => Promise<LegionTask>;
+  /** Reports the task revision the worker received. No plugin calls this yet. */
+  readonly taskSeen: (
+    input: z.input<typeof LegionTaskSeenRequest>,
+    options?: { readonly signal?: AbortSignal }
+  ) => Promise<void>;
+  /** Asks the daemon to let the worker take the named task. No plugin calls this yet. */
+  readonly take: (
+    input: z.input<typeof LegionTakeRequest>,
+    options?: { readonly signal?: AbortSignal }
+  ) => Promise<LegionTake>;
   /** The session's report of what it is doing, after each of its turns and whenever the report's
    * content changes. It is authenticated by the claim, as `ready` is, and answers 204. `signal`
    * aborts the request, its answer's body included: both hosts send a turn-end report under
@@ -911,6 +930,15 @@ export function createLegionDaemonClient(
         LegionTurnOutcomeResponse,
         input
       ),
+    task: (input) => post("/legion/v1/claims/task", LegionTaskRequest, LegionTaskResponse, input),
+    taskSeen: (input, options) =>
+      acknowledge(
+        "/legion/v1/claims/task-seen",
+        LegionTaskSeenRequest.parse(input),
+        options?.signal
+      ),
+    take: (input, options) =>
+      post("/legion/v1/claims/take", LegionTakeRequest, LegionTakeResponse, input, options?.signal),
     activity: (input, options) => acknowledge("/legion/v1/claims/activity", input, options?.signal),
     // async, so a request the contract refuses comes back as a rejected promise, not a throw.
     owed: async (input, options) =>

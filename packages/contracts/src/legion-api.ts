@@ -820,13 +820,14 @@ const legionWakeWaiting = z.object({
   dueAt: timestamp,
 });
 
-/** A claim's last task-value write after a whole wait without a seen report. */
+/** A claim's last task-value write after a whole wait without a seen report.
+ * Each field is optional, since no plugin code reads it (LEGION_ANSWER_READS). */
 const legionUnseenTaskValue = z.object({
-  claim: nonEmptyString,
-  issue: issueKey,
-  role: z.enum(LEGION_ROLES),
-  task: z.number().int().positive(),
-  writtenAt: timestamp,
+  claim: nonEmptyString.optional(),
+  issue: issueKey.optional(),
+  role: z.enum(LEGION_ROLES).optional(),
+  task: z.number().int().positive().optional(),
+  writtenAt: timestamp.optional(),
 });
 
 /** `api.AssignmentView` — one experiment's answer for an issue (contract 141): the name the
@@ -1987,11 +1988,15 @@ export const LegionHealthResponse = z.object({
 
 export type LegionHealth = z.output<typeof LegionHealthResponse>;
 
-const legionTaskValue = z.object({
+const taskValueShape = {
   number: z.number().int().positive(),
   epoch: nonEmptyString,
   revision: z.number().int().positive(),
-});
+};
+
+/** The claim's task value in an answer. Each field is optional, since no plugin code reads it
+ * (LEGION_ANSWER_READS). */
+const legionTaskValue = z.object(taskValueShape).partial();
 
 /** `claim.RegisterResponse`, the body of `POST /legion/v1/claims/register`: the claim the agent
  * holds, the secret its ready and exit authenticate with, and `promptAgents`, the sorted names of
@@ -2149,15 +2154,17 @@ function eitherCaller<Fields extends z.ZodRawShape>(fields: Fields) {
 }
 
 const taskGeneration = { generation: z.number().int().positive() };
-const taskValueFields = { ...taskGeneration, ...legionTaskValue.shape };
+const taskValueFields = { ...taskGeneration, ...taskValueShape };
 
 /** POST /legion/v1/claims/task reads the claim's current value. */
 export const LegionTaskRequest = eitherCaller(taskGeneration);
 export type LegionTaskRequestBody = z.output<typeof LegionTaskRequest>;
 
+/** The claim's current task value (null if none) and the number of the last task it finished.
+ * Each field is optional, since no plugin code reads it (LEGION_ANSWER_READS). */
 export const LegionTaskResponse = z.object({
-  task: legionTaskValue.nullable(),
-  finished: z.number().int().nonnegative(),
+  task: legionTaskValue.nullable().optional(),
+  finished: z.number().int().nonnegative().optional(),
 });
 export type LegionTask = z.output<typeof LegionTaskResponse>;
 
@@ -2169,10 +2176,11 @@ export type LegionTaskSeenRequestBody = z.output<typeof LegionTaskSeenRequest>;
 export const LegionTakeRequest = eitherCaller(taskValueFields);
 export type LegionTakeRequestBody = z.output<typeof LegionTakeRequest>;
 
-// Holds are open strings so a hold from a newer daemon remains readable.
+/** The daemon's answer to a take. Each of `text` and `hold` is optional, since no plugin code
+ * reads it (LEGION_ANSWER_READS). Holds are open strings so a newer daemon's hold is readable. */
 export const LegionTakeResponse = z.discriminatedUnion("outcome", [
-  z.object({ outcome: z.literal("accepted"), text: nonEmptyString }),
-  z.object({ outcome: z.literal("refused"), hold: nonEmptyString }),
+  z.object({ outcome: z.literal("accepted"), text: nonEmptyString.optional() }),
+  z.object({ outcome: z.literal("refused"), hold: nonEmptyString.optional() }),
   z.object({ outcome: z.literal("dropped") }),
 ]);
 export type LegionTake = z.output<typeof LegionTakeResponse>;

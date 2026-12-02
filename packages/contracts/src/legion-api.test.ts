@@ -3070,7 +3070,7 @@ test("the register golden names the task agents the role's prompts dispatch", ()
   expect(LegionRegisterResponse.safeParse(mutated).success).toBeFalse();
 });
 
-test("the take registration adds optional fields and the task read requires both", () => {
+test("the take registration and the task read allow task and finished to be omitted", () => {
   const registration = LegionRegisterResponse.parse(fixture("register-take.json"));
   expect(registration.task).toEqual({
     number: 4,
@@ -3086,7 +3086,7 @@ test("the take registration adds optional fields and the task read requires both
     expect(LegionRegisterResponse.safeParse(withoutRegisterKey).success).toBeTrue();
     const withoutTaskKey = fixtureBody("task.json");
     delete withoutTaskKey[key];
-    expect(LegionTaskResponse.safeParse(withoutTaskKey).success).toBeFalse();
+    expect(LegionTaskResponse.safeParse(withoutTaskKey).success).toBeTrue();
   }
 });
 
@@ -3097,8 +3097,8 @@ test("the take goldens have the three possible answers", () => {
     hold: "stale-plugin",
   });
   expect(LegionTakeResponse.parse(fixture("take-dropped.json"))).toEqual({ outcome: "dropped" });
-  expect(LegionTakeResponse.safeParse({ outcome: "accepted" }).success).toBeFalse();
-  expect(LegionTakeResponse.safeParse({ outcome: "refused" }).success).toBeFalse();
+  expect(LegionTakeResponse.safeParse({ outcome: "accepted" }).success).toBeTrue();
+  expect(LegionTakeResponse.safeParse({ outcome: "refused" }).success).toBeTrue();
   expect(LegionTakeResponse.safeParse({ outcome: "queued" }).success).toBeFalse();
   expect(
     LegionTakeResponse.safeParse({ outcome: "refused", hold: "a-hold-a-later-daemon-names" })
