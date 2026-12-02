@@ -49,18 +49,20 @@
 -- holds as a pending delivery that names the run (pending_task_deliveries.retro_run). The release
 -- before opens that retro only at the done that closes the issue (its retroAtClose, then
 -- openRetroAfterClose), and its open refuses a run whose retro of no phase was opened already, so
--- it would fail each close of such an issue. So the way back takes each such retro off its run: a
--- row of run_retros whose retro was opened (opened_at) and whose issue stands at the row's
--- generation in any phase but done, which the release before never writes. A row whose retro ended
--- loses its opening, its bound, its agent, its entry and its end, and keeps retro_started_at: the
--- release before reads a run that had its retro, which its close owes none. A row whose retro is
--- still open loses retro_started_at too: the release before reads a run whose retro never started,
--- and gives it its retro at its retro, where its issue walks into that phase again, or after its
--- close. So does a row whose issue is a parent held for its children, ended or not: the release
--- before holds such a parent before its retro starts, and gives it its retro when the hold ends.
--- What this release queued for those runs goes with them: each
--- retro_bound row and each supervise start of the issue that names the run, each pending delivery
--- of a claim of the issue that names it, and each claim's serving_retro_run that names it, which
+-- it would fail the close of such an issue that stands in its retro; and it finishes a queued start
+-- of such a retro without acting, since the issue is in the workflow (its outbox's retroHolds), so
+-- that retro would never run and its close would owe none. So the way back takes each such retro
+-- off its run: a row of run_retros whose retro was opened (opened_at) and whose issue stands at
+-- the row's generation in any phase but done, which the release before never writes. A row whose
+-- retro ended loses its opening, its bound, its agent, its entry and its end, and keeps
+-- retro_started_at: the release before reads a run that had its retro, which its close owes none.
+-- A row whose retro is still open loses retro_started_at too: the release before reads a run whose
+-- retro never started, and gives it its retro at its retro, where its issue walks into that phase
+-- again, or after its close. So does a row whose issue is a parent held for its children, ended or
+-- not: the release before holds such a parent before its retro starts, and gives it its retro when
+-- the hold ends. What this release queued for those runs goes with them: each retro_bound row and
+-- each supervise start of the issue that names the run, each pending delivery of a claim of the
+-- issue that names it, and each claim's serving_retro_run that names it, which
 -- becomes 0. A retro running at the rollback loses its report. The retro's step row stays open:
 -- the release before holds several runs of an issue open at once too, and its next settle of the
 -- issue ends it. A row of an older generation, and a row whose issue is done, is one the release
