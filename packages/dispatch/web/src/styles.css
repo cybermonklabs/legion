@@ -24,6 +24,16 @@
    `not-refused:hover:` never lights a refused button, and no look has to be stated twice. */
 @custom-variant refused (&:is(:disabled, [aria-disabled="true"]));
 
+/* The width a decision block's own header switches its layout at (`features/ask-body/AskHeader.tsx`,
+   `BlockAskHeader`), a width of the header's own row, which is its `@container`, and never the
+   viewport's. Named here once as a container size, so every class reads it by name
+   (`@max-ask-block-line:`) and `e2e/ask-header-rows.ts` reads this same value: from it a
+   read-only decision block's header is one line; below it, rows. The ask body's first line reads
+   the ask body's own width instead (`@container/ask-body`, `@max-[32rem]/ask-body`). */
+@theme {
+  --container-ask-block-line: 36rem;
+}
+
 /* The end room of a scroller under the foot's floats (`hooks/useFootInset.ts` says what that is
    and how a scroller takes it). Not inherited: a scroller holding no room of its own reads 0,
    never the room of a scroller around it. */
@@ -510,6 +520,31 @@ html:has([data-issue-page]) {
   label:has(input[type="checkbox"]),
   label:has(input[type="radio"]) {
     min-height: 44px;
+  }
+}
+
+/* The height of the copy control's box (`components/copy-button-classes.ts`'s `copyBoxClassName`,
+   `min-h-11` and `md:min-h-8`), as the page draws it: 2.75rem, 2rem from `md` (Tailwind's own
+   `md:` query), and below `xl` (1280 px at a 16 px default font) the 44 px floor above, in the
+   floor's own query, which is in no cascade layer and so replaces the box's own layered rem
+   height at every default font size, rather than adding a minimum beside it. An ask header's
+   first line (`features/ask-body/AskHeader.tsx`) stands each of its parts on a line of this
+   height and centres its words on it, so the kind, who asked, the time and the label share one
+   baseline beside the box whatever its height. A change to the box's classes or to the floor
+   changes this with them. */
+:root {
+  --copy-box: 2.75rem;
+}
+
+@media (min-width: 48rem) {
+  :root {
+    --copy-box: 2rem;
+  }
+}
+
+@media (width < 80rem) {
+  :root {
+    --copy-box: 44px;
   }
 }
 
