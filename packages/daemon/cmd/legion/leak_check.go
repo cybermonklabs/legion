@@ -24,16 +24,18 @@ var leakCheckStdin io.Reader = os.Stdin
 
 // newLeakCheckCommand is `legion leak-check`, the image's shell door to
 // packages/daemon/internal/leakguard: the guard the daemon runs in process is the one a pod's git
-// hook and a pod's own scripts run here, so one set of rules answers for every write. Its two
-// commands are the two shapes a write reaches the guard in from a shell: a push, which git's
-// pre-push hook runs, and a piece of text, which anything about to publish one runs.
+// hook and a pod's own scripts run here, so one set of rules answers for every write the guard
+// reads. Its two commands are the two shapes a write reaches the guard in from a shell: a push,
+// which git's pre-push hook runs, and a piece of text, which anything about to publish one runs.
+// The pre-push form clears with no check a push that can only write to a path on this machine,
+// and the guard reads no such push (runLeakCheckPrePush).
 func newLeakCheckCommand(stderr io.Writer) *cobra.Command {
 	return group(&cobra.Command{
 		Use:    "leak-check",
 		Short:  "run the leak guard over a write the shell is about to make: git's pre-push hook runs its pre-push form, and the rule file's port test runs its text form (never a person)",
 		Hidden: true,
 	},
-		leakCheckCommand("pre-push <remote> <url>", 2, leakCheckPrePushUsage, "check a push before git makes it", runLeakCheckPrePush, stderr),
+		leakCheckCommand("pre-push <remote> <url>", 2, leakCheckPrePushUsage, "check a push before git makes it, and clear with no check one that can only write to a path on this machine", runLeakCheckPrePush, stderr),
 		leakCheckCommand("text <kind>", 1, leakCheckTextUsage, "check a text about to be published", runLeakCheckText, stderr),
 	)
 }
@@ -70,16 +72,21 @@ func leakCheckCommand(use string, words int, usage, short string, do func(ctx co
 
 // runLeakCheckPrePush is the hook's half: git hands it the remote's name and URL and the update
 // lines it computed, and the repository it runs the hook in is the working directory, which is
-// the repository the guard reads the push's commits from. A stall of the TLS handshake the guard's
-// own gh read met, gh's own timeout line or the guard's own 8 s bound stopping that read before
-// GitHub sent any answer (leakguard.Options.OnTLSTimeout, guardTLSTimeout), is recorded after the
-// guard's answer is reported, as `legion gh` records one once its call is over
-// (recordGuardTLSTimeout): the push is cleared or refused as it is without the record, and a
-// signal that ends ctx during the record ends its probes and the command, with 128+<signal>, as
-// one that came during the guard does. In a pane or a pod, which names LEGION_GH_PATH and puts the
-// wrapper that runs `legion gh` first on PATH, the guard reads the destination's visibility with
-// the real gh itself, as `legion gh` routes that read (ghGuardRead), and starts no `legion gh` for
-// it; elsewhere it runs `gh` from PATH.
+// the repository the guard reads the push's commits from. A push that can only write to a path on
+// this machine (leakguard's Guard.StaysLocal) is cleared before the guard runs: no shared check is
+// found or run, no commit is read and nothing is printed, since it copies bytes already on this
+// machine's disk and a later push of them to a host through the pod's git wrapper meets this hook
+// again. Every other push gets the guard (leakguard's Guard.Push), whose range Guard.pushRecords
+// bounds. A stall of the TLS handshake the guard's own gh read met, gh's own timeout line or the
+// guard's own 8 s bound stopping that read before GitHub sent any answer
+// (leakguard.Options.OnTLSTimeout, guardTLSTimeout), is recorded after the guard's answer is
+// reported, as `legion gh` records one once its call is over (recordGuardTLSTimeout): the push is
+// cleared or refused as it is without the record, and a signal that ends ctx during the record
+// ends its probes and the command, with 128+<signal>, as one that came during the guard does. In a
+// pane or a pod, which names LEGION_GH_PATH and puts the wrapper that runs `legion gh` first on
+// PATH, the guard reads the destination's visibility with the real gh itself, as `legion gh`
+// routes that read (ghGuardRead), and starts no `legion gh` for it; elsewhere it runs `gh` from
+// PATH.
 func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) int {
 	remote, url := args[0], args[1]
 	what := leakguard.PushName(remote)
@@ -96,6 +103,9 @@ func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) i
 		Curl: leakguardCurl, RoleState: ghRoleStateBase, GhRead: ghGuardRead(processEnvironment()),
 		OnTLSTimeout: guardTLS.told,
 	})
+	if guard.StaysLocal(ctx, dir, url) {
+		return leakguard.StatusClean
+	}
 	status := leakCheckReport(ctx, stderr, "", guard.Push(ctx, leakguard.PushRequest{
 		Dir:     dir,
 		Remote:  remote,

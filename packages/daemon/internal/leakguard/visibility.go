@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -559,12 +560,19 @@ func VisibilityGraphQLArgs(slug string) []string {
 // ghReadEnv is what each of the guard's gh reads of slug carries beyond the guard's own names:
 // VisibilityReadVar, which `legion gh` lets exactly these reads through by; GH_HOST, which names
 // the host for a gh that has no configuration of its own to read it from, beside the --hostname
-// the argv already carries; and NO_COLOR=1 with CLICOLOR_FORCE=0, which keep gh's output plain. A
-// caller's CLICOLOR_FORCE=1 makes gh 2.98.0 colour the --include headers and the JSON body, and
-// neither read could then be read. Where the caller answers the read's gh (Options.GhRead), these
-// are in the environment it is handed, and what of them reaches its program is its answer's.
+// the argv already carries; NO_COLOR=1 with CLICOLOR_FORCE=0, which keep gh's output plain; and an
+// empty GH_DEBUG, which turns gh's debug output off. A caller's CLICOLOR_FORCE=1 makes gh 2.98.0
+// colour the --include headers and the JSON body, and neither read could then be read. A caller's
+// GH_DEBUG=api, or DEBUG=api, made gh 2.98.0 write 192 lines of its request and of GitHub's answer
+// on standard error, and an empty GH_DEBUG in gh's own environment turned that off under either
+// (measured on 2026-11-27). Each read takes its answer from standard output alone, so those lines
+// would change no answer, but the REST read takes a failure on gh's connection from standard
+// error, where it must be the one line there (ghTransportFailure): under a caller's GH_DEBUG that
+// failure would be refused, where without it the read goes on to curl. Where the caller answers
+// the read's gh (Options.GhRead), these are in the environment it is handed, and what of them
+// reaches its program is its answer's.
 func ghReadEnv(slug string) []string {
-	return []string{VisibilityReadVar + "=" + slug, "GH_HOST=github.com", "NO_COLOR=1", "CLICOLOR_FORCE=0"}
+	return []string{VisibilityReadVar + "=" + slug, "GH_HOST=github.com", "NO_COLOR=1", "CLICOLOR_FORCE=0", "GH_DEBUG="}
 }
 
 // GhReadChild is the gh one of the guard's gh reads runs where the caller answers it
@@ -573,9 +581,9 @@ func ghReadEnv(slug string) []string {
 //
 // Output, where it is not nil, reads what gh prints on its way to the guard: the guard hands it
 // the writer it reads gh's standard error into, and gh writes, in that writer's place, to the
-// writer Output answers, which passes on to the first every byte the guard is to read. The REST
-// read reads gh's standard output and standard error as one, and gh writes both through it; the
-// GraphQL read reads its standard error apart, and gh writes that alone through it (Guard.run).
+// writer Output answers, which passes on to the first every byte the guard is to read. Both reads
+// read gh's standard error apart from its standard output, and gh writes its standard error alone
+// through it (Guard.run).
 // The guard calls the end Output answers once gh has run, before it reads what gh printed, with
 // the status gh ran to: its exit code, 128+<signal> where a signal ended it, -1 where it never
 // started. cmd/legion's `legion gh` and `legion leak-check`
@@ -613,7 +621,7 @@ func (g *Guard) ghReadChild(slug string, args []string) (child, error) {
 // the read, naming it.
 func (g *Guard) ghReadRefused(slug string, err error) error {
 	if notServed, ok := err.(*OwnerNotServedError); ok {
-		if unserved := g.unservedOwner(2, ownerNotServedLine(notServed.Owner, notServed.OwnersDir)+"\n", slug); unserved != nil {
+		if unserved := g.unservedOwner(2, "", ownerNotServedLine(notServed.Owner, notServed.OwnersDir)+"\n", slug); unserved != nil {
 			return unserved
 		}
 	}
@@ -623,23 +631,28 @@ func (g *Guard) ghReadRefused(slug string, err error) error {
 // ghVisibility is the gh read itself, the guard's answer where a caller named no reader of its
 // own: `gh` from PATH, or the gh the caller answers for the read (Options.GhRead, ghReadChild),
 // whose refusal is read as `legion gh`'s is (ghReadRefused). gh runs under a bound of the guard's
-// own (ghReadContext), which leaves part of the caller's bound to the read through curl. A rate
-// limit is a *rateLimitError. The read through curl follows two errors. A *transportError is a
-// failure on gh's connection to GitHub with no answer from GitHub that gh reports
-// (ghTransportFailure), or a stop by the guard's own bound, ghReadBound itself or one the caller's
-// deadline shortened, before gh printed GitHub's status line. A *stoppedAfterAnswerError is a stop
-// by a bound the caller's deadline shortened after gh printed that line (ghStoppedByItsBound,
-// given wholeBound). Two of these outcomes are told to the caller as they are met, each as its
-// event (tellTLSTimeout): a reported failure that is a TLS handshake timeout, with the host of
-// gh's line (tlstimeout.HostInLine), and the stop by ghReadBound itself, with gitHubAPIHost, the
-// host gh asked. That stop is the same fault met sooner: the real gh prints its TLS handshake
-// timeout only once net/http's 10 s have run out, after ghReadBound. A stop by a shortened bound,
-// either error, is told to nobody: it can come after a few seconds, which a gh slowed by a busy
-// CPU alone can take after GitHub's status line reached it as well as before (ghReadContext). A gh
-// that exited non-zero after GitHub's status line 404, and was no rate limit, is a
-// *notFoundError. A gh that heard GitHub's status line and then ran until ghReadBound itself
-// stopped it, since GitHub answered, and a gh that the caller's bound stopped, since no bound is
-// left for another read, are the *stoppedError run answers, and are told to nobody.
+// own (ghReadContext), which leaves part of the caller's bound to the read through curl. Its
+// standard error is read apart from its standard output, as the GraphQL read's is: the answer, its
+// status line, its headers and its body, is read from standard output alone, where --include
+// writes them, so the diagnostics a caller's setting makes gh write on standard error change no
+// answer; a failure gh or `legion gh` reports on standard error is read from there; and every
+// error that quotes what gh printed quotes its standard error. A rate limit is a *rateLimitError.
+// The read through curl follows two errors. A *transportError is a failure on gh's connection to
+// GitHub with no answer from GitHub that gh reports (ghTransportFailure), or a stop by the guard's
+// own bound, ghReadBound itself or one the caller's deadline shortened, before gh printed GitHub's
+// status line. A *stoppedAfterAnswerError is a stop by a bound the caller's deadline shortened
+// after gh printed that line (ghStoppedByItsBound, given wholeBound). Two of these outcomes are
+// told to the caller as they are met, each as its event (tellTLSTimeout): a reported failure that
+// is a TLS handshake timeout, with the host of gh's line (tlstimeout.HostInLine), and the stop by
+// ghReadBound itself, with gitHubAPIHost, the host gh asked. That stop is the same fault met
+// sooner: the real gh prints its TLS handshake timeout only once net/http's 10 s have run out,
+// after ghReadBound. A stop by a shortened bound, either error, is told to nobody: it can come
+// after a few seconds, which a gh slowed by a busy CPU alone can take after GitHub's status line
+// reached it as well as before (ghReadContext). A gh that exited non-zero after GitHub's status
+// line 404, and was no rate limit, is a *notFoundError. A gh that heard GitHub's status line and
+// then ran until ghReadBound itself stopped it, since GitHub answered, and a gh that the caller's
+// bound stopped, since no bound is left for another read, are the *stoppedError run answers, and
+// are told to nobody.
 func (g *Guard) ghVisibility(ctx context.Context, slug string) (Visibility, error) {
 	read, err := g.ghReadChild(slug, VisibilityReadWithHeadersArgs(slug))
 	if err != nil {
@@ -647,33 +660,36 @@ func (g *Guard) ghVisibility(ctx context.Context, slug string) (Visibility, erro
 	}
 	bounded, cancel, wholeBound := ghReadContext(ctx)
 	defer cancel()
+	var stderr bytes.Buffer
+	read.stderr = &stderr
 	status, printed, err := g.run(bounded, read)
+	said := stderr.String()
 	if err != nil {
-		if stop := ghStoppedByItsBound(ctx, err, printed, wholeBound); stop != nil {
+		if stop := ghStoppedByItsBound(ctx, err, printed, said, wholeBound); stop != nil {
 			if wholeBound {
 				g.tellTLSTimeout(gitHubAPIHost, tlstimeout.GuardBound)
 			}
 			return "", stop
 		}
-		return "", procgroup.Said(err, printed)
+		return "", procgroup.Said(err, said)
 	}
 	if limited := rateLimitFrom(printed); limited != nil {
 		return "", limited
 	}
-	if unreached := ghTransportFailure(status, printed, slug); unreached != nil {
-		if host, ok := tlstimeout.HostInLine(printed); ok {
+	if unreached := ghTransportFailure(status, printed, said, slug); unreached != nil {
+		if host, ok := tlstimeout.HostInLine(said); ok {
 			g.tellTLSTimeout(host, tlstimeout.HandshakeTimeout)
 		}
 		return "", unreached
 	}
 	if status != 0 {
-		if unserved := g.unservedOwner(status, printed, slug); unserved != nil {
+		if unserved := g.unservedOwner(status, printed, said, slug); unserved != nil {
 			return "", unserved
 		}
 		if httpStatus, _ := responseHeaders(printed); httpStatus == http.StatusNotFound {
 			return "", &notFoundError{slug: slug}
 		}
-		return "", fmt.Errorf("gh api repos/%s exited %d: %s", shownText(slug), status, strings.TrimSpace(printed))
+		return "", fmt.Errorf("gh api repos/%s exited %d: %s", shownText(slug), status, strings.TrimSpace(said))
 	}
 	switch visibility := Visibility(strings.ToLower(strings.TrimSpace(visibilityBody(printed)))); visibility {
 	case Public, Private, Internal:
@@ -716,19 +732,21 @@ func ownerNotServedLine(owner, ownersDir string) string {
 	return "legion gh: " + (&OwnerNotServedError{Owner: owner, OwnersDir: ownersDir}).Error()
 }
 
-// unservedOwner is gh's answer to the guard's REST read of slug, its exit status and everything it
-// printed, read as the refusal `legion gh` makes of a repository whose owner the project's gh
-// bundle holds no directory for (OwnerNotServedError), and nil for any other answer. That refusal
-// is exit 2, runGh's status for a call it refuses before gh runs, and one line with nothing
-// before or after it (ownerNotServedLine): `legion gh: ` and OwnerNotServedError's words for
-// slug's owner, lowercased as `legion gh` names it, and for the bundle LEGION_GH_OWNERS_DIR names
-// in the guard's environment, which is the environment gh ran with. Anything else says nothing of
-// the owner and stays the failure it was: another refusal of `legion gh`, these words for another
-// owner or another bundle, these words beside other words in one line (the refusal of a
-// configured rename whose new owner the bundle holds no directory for, ghroute.DirFor), these
-// words beside other output, and these words under another exit status.
-func (g *Guard) unservedOwner(status int, printed, slug string) *unservedOwnerError {
-	if status != 2 {
+// unservedOwner is gh's answer to the guard's REST read of slug, its exit status and what it
+// printed on its standard output and on its standard error, read as the refusal `legion gh` makes
+// of a repository whose owner the project's gh bundle holds no directory for
+// (OwnerNotServedError), and nil for any other answer. That refusal is exit 2, runGh's status for
+// a call it refuses before gh runs, nothing on standard output, and one line on standard error
+// with nothing before or after it (ownerNotServedLine): `legion gh: ` and OwnerNotServedError's
+// words for slug's owner, lowercased as `legion gh` names it, and for the bundle
+// LEGION_GH_OWNERS_DIR names in the guard's environment, which is the environment gh ran with.
+// Anything else says nothing of the owner and stays the failure it was: another refusal of
+// `legion gh`, these words for another owner or another bundle, these words beside other words in
+// one line (the refusal of a configured rename whose new owner the bundle holds no directory for,
+// ghroute.DirFor), these words beside other output on either stream, and these words under another
+// exit status.
+func (g *Guard) unservedOwner(status int, stdout, stderr, slug string) *unservedOwnerError {
+	if status != 2 || stdout != "" {
 		return nil
 	}
 	ownersDir := value(g.base(), "LEGION_GH_OWNERS_DIR")
@@ -737,7 +755,7 @@ func (g *Guard) unservedOwner(status int, printed, slug string) *unservedOwnerEr
 	}
 	owner, _, _ := strings.Cut(slug, "/")
 	owner = strings.ToLower(owner)
-	if printed != ownerNotServedLine(owner, ownersDir)+"\n" {
+	if stderr != ownerNotServedLine(owner, ownersDir)+"\n" {
 		return nil
 	}
 	return &unservedOwnerError{slug: slug, owner: owner, ownersDir: ownersDir}
@@ -998,7 +1016,7 @@ func (g *Guard) lsRemote(ctx context.Context, origin, slug string) (Visibility, 
 			"ls-remote", url, "HEAD"),
 		dir:     "/",
 		inherit: func([]string) func(name, value string) bool { return lsRemoteInherits },
-		env:     []string{"HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"},
+		env:     slices.Concat([]string{"HOME=" + home}, readsNoConfigFile, []string{"LC_ALL=C"}),
 	})
 	if err != nil {
 		return "", procgroup.Said(err, printed)
@@ -1065,11 +1083,12 @@ func (e *rateLimitError) Error() string {
 
 // rateLimitFrom is the rate limit the REST read's --include output, printed, reports, and nil
 // where it reports none, read from the error response alone with internal/githubrest's model
-// (githubrest.Limit): its status line, its headers and its body's message, never gh's own line.
-// A 429 is a limit, and so is a 403 with X-RateLimit-Remaining: 0, a Retry-After, or a message
-// naming the secondary limit or GitHub's abuse detection mechanism. The limit is the secondary
-// one where the message names it, whatever X-RateLimit-Remaining says, or where the response has a
-// Retry-After or leaves requests, and the core limit otherwise.
+// (githubrest.Limit): its status line, its headers and its body's message. printed is the read's
+// standard output, where gh and curl write those three; gh's own line goes to standard error,
+// which this never reads. A 429 is a limit, and so is a 403 with X-RateLimit-Remaining: 0, a
+// Retry-After, or a message naming the secondary limit or GitHub's abuse detection mechanism. The
+// limit is the secondary one where the message names it, whatever X-RateLimit-Remaining says, or
+// where the response has a Retry-After or leaves requests, and the core limit otherwise.
 func rateLimitFrom(printed string) *rateLimitError {
 	status, headers := responseHeaders(printed)
 	var body struct {
@@ -1090,11 +1109,10 @@ func rateLimitFrom(printed string) *rateLimitError {
 	return &rateLimitError{}
 }
 
-// statusLine is GitHub's status line in printed, what a read with --include printed, and the
-// lines after it, each CRLF read as one line break: the first line that begins `HTTP/`, with the
-// space around it trimmed, a carriage return included, wherever it comes in printed. So no line
-// printed before it, such as a warning gh printed on standard error, is read as GitHub's. ok is
-// false where no line begins so.
+// statusLine is GitHub's status line in printed, what a read with --include printed on standard
+// output, and the lines after it, each CRLF read as one line break: the first line that begins
+// `HTTP/`, with the space around it trimmed, a carriage return included, wherever it comes in
+// printed. ok is false where no line begins so.
 func statusLine(printed string) (line string, rest []string, ok bool) {
 	lines := strings.Split(strings.ReplaceAll(printed, "\r\n", "\n"), "\n")
 	for i := range lines {
@@ -1105,6 +1123,10 @@ func statusLine(printed string) (line string, rest []string, ok bool) {
 	return "", nil, false
 }
 
+// responseHeaders is the HTTP status and the headers, each name lowercased, of the first status
+// line printed holds and the lines after it up to the first blank one: the answer a read's
+// --include output prints on standard output. A status line it cannot read is 0 with no headers,
+// and so is output that holds none.
 func responseHeaders(printed string) (int, map[string]string) {
 	line, rest, ok := statusLine(printed)
 	if !ok {
@@ -1131,6 +1153,9 @@ func responseHeaders(printed string) (int, map[string]string) {
 	return status, headers
 }
 
+// visibilityBody is the body of the answer printed holds, what follows the blank line after its
+// status line and its headers on a read's standard output, and printed whole where no status line
+// with a blank line after it is there.
 func visibilityBody(printed string) string {
 	if _, rest, ok := statusLine(printed); ok {
 		for i, line := range rest {

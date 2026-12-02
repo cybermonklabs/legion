@@ -15,15 +15,15 @@ import (
 )
 
 // Where the caller's answer for the gh of the guard's REST read sets Output (GhReadChild.Output),
-// as cmd/legion's ghGuardRead does to count the read's requests, gh writes its standard output and
-// its standard error, which the read reads as one, through the writer Output answers, in the order
-// gh wrote them, and the guard reads what that writer passed on to the writer the guard handed it:
-// here every line but one the stand-in real gh prints only where the environment the caller
-// answered asks for it, as gh prints GH_DEBUG's lines, and which would otherwise stand in the
-// answer's body. The end Output answers is called once, once gh has run, with gh's exit status,
-// and the guard answers what it answers for the same gh with no Output and no such line: public
-// for an answer, and GitHub's 404 for a read GitHub answered so.
-func TestAGhReadsOutputTakesBothStreamsOfTheRESTReadAndEndsOnceWithItsStatus(t *testing.T) {
+// as cmd/legion's ghGuardRead does to count the read's requests, gh writes its standard error,
+// which the read reads apart from its standard output, through the writer Output answers, in the
+// order gh wrote it, and the guard reads what that writer passed on to the writer the guard handed
+// it: here every line but one the stand-in real gh prints only where the environment the caller
+// answered asks for it, as gh prints GH_DEBUG's lines. gh's standard output, the answer, reaches
+// the guard straight. The end Output answers is called once, once gh has run, with gh's exit
+// status, and the guard answers what it answers for the same gh with no Output and no such line:
+// public for an answer, and GitHub's 404 for a read GitHub answered so.
+func TestAGhReadsOutputTakesTheRESTReadsStandardErrorAndEndsOnceWithItsStatus(t *testing.T) {
 	const added = "* an invented line the answered environment asks for\n"
 	headers := []string{"Content-Type: application/json; charset=utf-8", "X-Ratelimit-Remaining: 4999"}
 	for _, tc := range []struct {
@@ -85,12 +85,8 @@ func TestAGhReadsOutputTakesBothStreamsOfTheRESTReadAndEndsOnceWithItsStatus(t *
 			if plain != tc.want || (tc.fails == "") != (plainErr == nil) || (plainErr != nil && !strings.Contains(plainErr.Error(), tc.fails)) {
 				t.Errorf("the read with no Output answered %q, %v; want %q and an error saying %q where one is named", plain, plainErr, tc.want, tc.fails)
 			}
-			var response strings.Builder
-			for _, line := range append(append([]string{tc.status}, headers...), "") {
-				response.WriteString(line + "\r\n")
-			}
-			if got, want := fed.String(), response.String()+added+tc.body+tc.stderr; got != want {
-				t.Errorf("gh wrote through Output's writer\n%q\nwant both of its streams in the order it wrote them\n%q", got, want)
+			if got, want := fed.String(), added+tc.stderr; got != want {
+				t.Errorf("gh wrote through Output's writer\n%q\nwant its standard error alone, in the order it wrote it\n%q", got, want)
 			}
 			if outputs != 1 {
 				t.Errorf("Output was called %d times, want once, for the REST read", outputs)

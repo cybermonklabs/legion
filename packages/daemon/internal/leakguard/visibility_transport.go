@@ -46,7 +46,7 @@ func (e *transportError) Error() string {
 // (ghStoppedByItsBound). GitHub answered, so it is no transportError, but that bound leaves
 // curlReserve of the caller's bound, so the read goes on to curl as it does after a
 // *transportError (Guard.readWithoutGh). stop is the stop's own words (stoppedError), and status
-// is GitHub's status line (statusLine), whatever gh printed before it.
+// is GitHub's status line (statusLine), read from gh's standard output alone.
 type stoppedAfterAnswerError struct {
 	stop, status string
 }
@@ -86,26 +86,30 @@ var ghTransportFailures = []string{
 }
 
 // ghTransportFailure is the transport failure that gh's REST read of slug reports, where gh exited
-// with status after it printed printed, and nil for any other outcome. It is one only where all of
-// these hold:
+// with status after it printed stdout on its standard output and stderr on its standard error,
+// and nil for any other outcome. It is one only where all of these hold:
 //
 //   - gh exited non-zero;
-//   - gh printed exactly one line, `Get "https://api.github.com/repos/<slug>": <cause>`, the form
-//     of Go's error for the request itself (net/url's Error), naming this read's own URL. So gh
-//     printed no status line, and GitHub sent no response: with --include, gh prints the status
-//     line of every response, an error response included, on a line of its own;
+//   - gh printed nothing on standard output, so no status line, and GitHub sent no response: with
+//     --include, gh prints the status line of every response there, an error response included;
+//   - gh printed exactly one line on standard error, `Get "https://api.github.com/repos/<slug>":
+//     <cause>`, the form of Go's error for the request itself (net/url's Error), naming this
+//     read's own URL;
 //   - and the cause ends with one of ghTransportFailures.
 //
-// gh 2.98.0 printed exactly that line, and exited 1, for a TLS handshake that never finished, for
-// a connection reset after the proxy's tunnel opened, and for a proxy that refused the connection
-// (measured on 2026-11-18 through a local proxy). Every other outcome stays what it was: a GitHub
-// error body, a 404, a 403 that is not a rate limit, a malformed answer, a refusal by `legion gh`,
-// and a failed DNS lookup, which gh prints as `error connecting to api.github.com`.
-func ghTransportFailure(status int, printed, slug string) *transportError {
-	if status == 0 {
+// gh 2.98.0 printed exactly that line on standard error, nothing on standard output, and exited 1,
+// for a TLS handshake that never finished, for a connection reset after the proxy's tunnel opened,
+// and for a proxy that refused the connection (measured on 2026-11-18 through a local proxy, and
+// the last again on 2026-11-27, testdata/gh-rest-read/transport). Every other outcome stays what it
+// was: a GitHub error body, a 404, a 403 that is not a rate limit, a malformed answer, a refusal by
+// `legion gh`, and a failed DNS lookup, which gh prints as `error connecting to api.github.com`. A
+// debug line gh wrote beside that line would make it no transport failure, which is why the REST
+// read runs with GH_DEBUG empty (ghReadEnv).
+func ghTransportFailure(status int, stdout, stderr, slug string) *transportError {
+	if status == 0 || strings.TrimSpace(stdout) != "" {
 		return nil
 	}
-	line := strings.TrimSpace(printed)
+	line := strings.TrimSpace(stderr)
 	if strings.ContainsAny(line, "\r\n") {
 		return nil
 	}
@@ -179,31 +183,32 @@ func stoppedByItsOwnBound(ctx context.Context, err error) (*stoppedError, bool) 
 }
 
 // ghStoppedByItsBound is the error of a gh REST read that the guard's own bound (ghReadContext)
-// stopped and that goes on to curl, and nil for any other outcome: err is run's error, printed
-// what gh printed before the stop, ctx the caller's context, and whole whether that bound was
-// ghReadBound itself (ghReadContext's whole). It is nil unless the stop was the guard's own bound
-// (stoppedByItsOwnBound): a stop by the caller's deadline or by its cancel stays the error it is,
-// since no bound is left for another read. Where gh printed no status line (responseHeaders), so
-// GitHub sent no response, it is a *transportError at either bound, whose text is the stop's own
-// words and, where gh printed anything, the first line of it. Where gh printed GitHub's status
+// stopped and that goes on to curl, and nil for any other outcome: err is run's error, stdout and
+// stderr what gh printed on its standard output and on its standard error before the stop, ctx the
+// caller's context, and whole whether that bound was ghReadBound itself (ghReadContext's whole).
+// It is nil unless the stop was the guard's own bound (stoppedByItsOwnBound): a stop by the
+// caller's deadline or by its cancel stays the error it is, since no bound is left for another
+// read. Where gh printed no status line on standard output (responseHeaders), so GitHub sent no
+// response, it is a *transportError at either bound, whose text is the stop's own words and, where
+// gh printed anything on standard error, the first line of it. Where gh printed GitHub's status
 // line, it is nil at the whole bound, so a gh that heard GitHub and then ran until ghReadBound
 // itself stopped it stays the error it is too; at a bound the caller's deadline shortened it is a
 // *stoppedAfterAnswerError, which carries the stop's own words and GitHub's status line
-// (statusLine): that line alone, with none of the headers after it and nothing gh printed before
-// it, such as a warning on standard error. Each text is one line.
-func ghStoppedByItsBound(ctx context.Context, err error, printed string, whole bool) error {
+// (statusLine): that line alone, with none of the headers after it and nothing gh printed on
+// standard error. Each text is one line.
+func ghStoppedByItsBound(ctx context.Context, err error, stdout, stderr string, whole bool) error {
 	stopped, own := stoppedByItsOwnBound(ctx, err)
 	if !own {
 		return nil
 	}
-	if httpStatus, _ := responseHeaders(printed); httpStatus != 0 {
+	if httpStatus, _ := responseHeaders(stdout); httpStatus != 0 {
 		if whole {
 			return nil
 		}
-		status, _, _ := statusLine(printed)
+		status, _, _ := statusLine(stdout)
 		return &stoppedAfterAnswerError{stop: stopped.Error(), status: status}
 	}
-	line, _, _ := strings.Cut(strings.TrimSpace(printed), "\n")
+	line, _, _ := strings.Cut(strings.TrimSpace(stderr), "\n")
 	line = strings.TrimSpace(line)
 	message := stopped.Error()
 	if line != "" {
