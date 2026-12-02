@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -80,16 +79,17 @@ func (e *Engine) fixMovedBack(ctx context.Context, tx pgx.Tx, issue record.Issue
 // of the row, which it makes itself where each step keeps its result. So no step starts, and no
 // retro starts, before the way is decided.
 //
-// Either way a review that requested changes counts its round here, as transition counts it; its
-// return is counted by the way after the fix, which is the one return. A move the way after a fix
-// makes itself is the row's (wayMove).
+// Either way a review that requested changes (TriggerReviewRejected) counts its round here, as
+// transition counts it: any other move back, a reviewer's request_backward_move among them,
+// counts none. Its return is counted by the way after the fix, which is the one return. A move the
+// way after a fix makes itself is the row's (wayMove).
 func (e *Engine) besideFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, target phase.Phase, row Row,
 	handoff record.PhaseRow, pr *record.PullRequest, why moveWhy) (bool, error) {
 	if _, way := ctx.Value(wayMoveKey{}).(wayMove); way || !w.Stored {
 		return false, nil
 	}
 	fix, err := e.store.LatestFix(ctx, tx, issue.Key, issue.Generation, w.Task)
-	if err != nil || fix == nil || fix.Way != 0 {
+	if err != nil || fix == nil || fixWay(fix.Way) != wayPending {
 		return false, err
 	}
 	open := fix.State == record.FixReading || fix.State == record.FixRunning
@@ -98,7 +98,7 @@ func (e *Engine) besideFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if (open && !returns) || !stands {
 		return false, nil
 	}
-	if trigger == TriggerReviewRejected || (returns && step.typ == plan.TypeReview) {
+	if trigger == TriggerReviewRejected {
 		if err := e.recordRound(ctx, tx, issue, w.Task, pr, nil); err != nil {
 			return false, err
 		}
