@@ -68,9 +68,9 @@ const roleGrammarWords = "a word of a-z, 0-9 and -, from a letter, at most 32 ch
 // `default_steps`, a hook's `roles` and an experiment's `roles` refuse any other word by its line,
 // its place in its list (roleEntryAt) or its field, never as written, and state roleGrammarWords;
 // a word of this shape that is no role, a name of Legion's own or a name given twice is named.
-// `worker_backends` and `worker_stall_backstop_hours` refuse by its line a name that fits neither
-// this shape nor a key's (nameShape), and leave every other name to checkDeploymentRoleKeys;
-// `role_config_files` names a word only when it has a key's shape (keyShape).
+// The three role-keyed settings (`worker_backends`, `role_config_files` and
+// `worker_stall_backstop_hours`) refuse by its line a name that fits neither this shape nor a
+// key's (nameShape), and leave every other name to checkDeploymentRoleKeys.
 func roleWordShape(word string) bool {
 	return claim.IsRoleName(word) && !tokenShaped(word)
 }
@@ -89,9 +89,11 @@ var builtinTypes = []plan.Type{plan.TypeDesign, plan.TypePlanning, plan.TypeImpl
 
 // legionNames are the names Legion gives roles of its own, which no role of the deployment takes:
 // its six roles of a claim (claim.Roles), the controller's, the sub-owner's of a task
-// (claim.RoleSubOwner), then each other role of a step (plan.BuiltinRoles: acceptance), in that
-// order. `owner` is none: it is the key of a task's owner, and the name of no role, claim, token or
-// slot. readRoles refuses each of them, and the key table lists them (codeWords).
+// (claim.RoleSubOwner), each other role of a step (plan.BuiltinRoles: acceptance), then each name
+// an issue pod uses for itself (claim.PodNames: its log's own prefixes and its roles directory's
+// own entries), in that order. `owner` is none: it is the key of a task's owner, and the name of no
+// role, claim, token or slot. readRoles refuses each of them, and the key table lists them
+// (codeWords).
 var legionNames = func() []claim.Role {
 	names := append(slices.Clone(claim.Roles), claim.RoleController, claim.RoleSubOwner)
 	for _, name := range slices.Sorted(maps.Keys(plan.BuiltinRoles())) {
@@ -99,7 +101,7 @@ var legionNames = func() []claim.Role {
 			names = append(names, claim.Role(name))
 		}
 	}
-	return names
+	return append(names, claim.PodNames...)
 }()
 
 // readRoles is `roles`: a mapping of a role's name to its block, read in the file's order. A name
@@ -265,9 +267,11 @@ func (c Config) IssueRoles() []claim.Role {
 	return c.withRoles(claim.Roles)
 }
 
-// roleConfigRoles are the roles `worker_stall_backstop_hours` may name: Legion's
-// (RoleConfigRoles, the controller among them), then each role of `roles`, in the file's order.
-func (c Config) roleConfigRoles() []claim.Role {
+// OverlayRoles are the roles `role_config_files` and `worker_stall_backstop_hours` may name:
+// Legion's (RoleConfigRoles, the controller among them), then each role of `roles`, in the
+// file's order. The loader's checks of both keys walk it, and so does the daemon's boot, which
+// reads each role's overlays (internal/daemon's checkRoleConfigFiles and checkPaneRoleOverlays).
+func (c Config) OverlayRoles() []claim.Role {
 	return c.withRoles(RoleConfigRoles)
 }
 
@@ -285,12 +289,16 @@ func (c Config) withRoles(legion []claim.Role) []claim.Role {
 // each key's reader takes any name of a key's shape or of the role grammar (nameShape), since
 // `roles` may be read after it, and this check, run once every key it judges is set, refuses a
 // name that is neither one of Legion's roles for that key nor a role of `roles`, listing both. It
-// is the one refusal of such a name. Its keys: `worker_backends` and `worker_stall_backstop_hours`.
+// is the one refusal of such a name. Its keys: `worker_backends`, `role_config_files` and
+// `worker_stall_backstop_hours`.
 func checkDeploymentRoleKeys(cfg Config) error {
 	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "an issue role", cfg.IssueRoles()); err != nil {
 		return err
 	}
-	return namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", cfg.roleConfigRoles())
+	if err := namedRoles(cfg.RoleConfigFiles, "role_config_files", "a Legion role", cfg.OverlayRoles()); err != nil {
+		return err
+	}
+	return namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", cfg.OverlayRoles())
 }
 
 // namedRoles refuses the first role in name order that key names and roles does not hold, as the

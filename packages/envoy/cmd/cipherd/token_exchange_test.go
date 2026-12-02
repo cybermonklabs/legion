@@ -1959,14 +1959,15 @@ func (l *liveBroker) registered(t *testing.T, podToken, session, bearer string) 
 
 // brokerCall is one request to the live broker as send makes it: the method and path, the body
 // and the content type it is sent under (empty for a request that carries neither), the bearer
-// whose Authorization header goes on when it is not empty, and the request half as the transcript
-// shows it, with every credential named rather than repeated.
+// whose Authorization header goes on when it is not empty, extra headers, and the request half
+// as the transcript shows it, with every credential named rather than repeated.
 type brokerCall struct {
 	method      string
 	path        string
 	contentType string
 	body        string
 	bearer      string
+	header      http.Header
 	shown       string
 }
 
@@ -1987,6 +1988,9 @@ func (l *liveBroker) sendWithHeader(t *testing.T, client *http.Client, call brok
 	request, err := http.NewRequest(call.method, l.base+call.path, strings.NewReader(call.body))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for name, values := range call.header {
+		request.Header[http.CanonicalHeaderKey(name)] = slices.Clone(values)
 	}
 	if call.contentType != "" {
 		request.Header.Set("Content-Type", call.contentType)
@@ -2011,10 +2015,15 @@ func (l *liveBroker) sendWithHeader(t *testing.T, client *http.Client, call brok
 	return response.StatusCode, response.Header, answer
 }
 
-// post sends one form to the broker and answers the status and the JSON body it gave.
-func (l *liveBroker) post(t *testing.T, client *http.Client, path string, form url.Values, bearer string) (int, map[string]any) {
+// post sends one form to the broker and answers the status and the JSON body it gave, with
+// header's fields on the request where one is given.
+func (l *liveBroker) post(t *testing.T, client *http.Client, path string, form url.Values, bearer string, header ...http.Header) (int, map[string]any) {
 	t.Helper()
-	status, answer := l.send(t, client, formCall(path, form, bearer))
+	call := formCall(path, form, bearer)
+	if len(header) != 0 {
+		call.header = header[0]
+	}
+	status, answer := l.send(t, client, call)
 	var body map[string]any
 	if err := json.Unmarshal(answer, &body); err != nil {
 		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, answer, err)
@@ -2032,10 +2041,15 @@ func formCall(path string, form url.Values, bearer string) brokerCall {
 }
 
 // postJSON sends one JSON body to the broker, with no DPoP proof, every credential in the body
-// named in the transcript rather than repeated.
-func (l *liveBroker) postJSON(t *testing.T, path string, fields map[string]any, bearer string) (int, map[string]any) {
+// named in the transcript rather than repeated, with header's fields on the request where one is
+// given.
+func (l *liveBroker) postJSON(t *testing.T, path string, fields map[string]any, bearer string, header ...http.Header) (int, map[string]any) {
 	t.Helper()
-	status, answer := l.send(t, l.plain, jsonCall(t, path, fields, bearer))
+	call := jsonCall(t, path, fields, bearer)
+	if len(header) != 0 {
+		call.header = header[0]
+	}
+	status, answer := l.send(t, l.plain, call)
 	var body map[string]any
 	if err := json.Unmarshal(answer, &body); err != nil {
 		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, answer, err)
@@ -2070,7 +2084,7 @@ const formContentType = "application/x-www-form-urlencoded"
 
 // credentialFields are the request fields whose value is a credential; the transcript names those
 // and shows every other field in full, since a refusal's own sentence is the evidence.
-var credentialFields = map[string]bool{"subject_token": true, "token": true, "client_secret": true}
+var credentialFields = map[string]bool{"subject_token": true, "actor_token": true, "token": true, "client_secret": true}
 
 // shownForm is a request's form as the transcript shows it.
 func shownForm(form url.Values) string {

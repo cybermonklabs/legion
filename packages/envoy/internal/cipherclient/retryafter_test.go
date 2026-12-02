@@ -120,12 +120,12 @@ func outageClient(t *testing.T, broker *outageBroker, clock *waitingClock, after
 
 // noRefusal fails t unless err is the broker's outage through a key set that cannot be read, as a
 // call answers it once it stops trying: an UnavailableError of the 503 and the 5 s it asked for,
-// neither a RefusedError nor a refusal that ends the identity (finalRefusal), whose words name the
+// neither a RefusedError nor a refusal that ends the identity (IsFinalRefusal), whose words name the
 // outage, the status and how long the call tried.
 func noRefusal(t *testing.T, what string, err error) {
 	t.Helper()
 	var refused *RefusedError
-	if errors.As(err, &refused) || finalRefusal(err) {
+	if errors.As(err, &refused) || IsFinalRefusal(err) {
 		t.Fatalf("%s = %v; want the outage, which is no refusal of the identity", what, err)
 	}
 	var outage *UnavailableError
