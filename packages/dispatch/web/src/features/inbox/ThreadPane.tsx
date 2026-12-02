@@ -10,13 +10,14 @@
  * is anchored to.
  */
 
-import { inboxThreadRow } from "@legion/contracts";
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { askThreadQuery } from "../../api/queries";
 import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
-import { inlineWarningText, textPrimaryOnCanvas } from "../../theme/classes";
+import { inlineWarningText } from "../../theme/classes";
+import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { PostPreview } from "../refs/PostBody";

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { WriteMethod } from "../../api/client";
 import { newSendKey } from "../../lib/send-key";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { waitingToSend } from "../writes/PendingWritesIndicator";
+import { waitingToSend } from "../writes/shown-writes";
 import { ofKind, useWrites, type Write, type Writes } from "../writes/write-store";
 import {
   fieldWritesOf,
