@@ -6541,6 +6541,23 @@ describe("a kept notice", () => {
       const ran = Bun.spawnSync(["bash", rigSh, ...argv], { env, cwd: root, timeout: 900_000 });
       return { code: ran.exitCode, out: `${ran.stdout}${ran.stderr}` };
     };
+    // The batch starts the label's Dispatch with run-server.sh, which builds ./cmd/dispatch
+    // first, and the row's 120 s bound covers that whole start. A cold build of the server is no
+    // part of its start and takes most of that bound on a four-CPU runner, so the row builds the
+    // server first, as run-server.sh builds it and under its lock: the batch's build then finds
+    // it built, and the bound holds the start alone, as listener_up builds the listener before
+    // its bounded start.
+    const built = Bun.spawnSync(
+      ["flock", "./.dispatch-e2e.lock", "go", "build", "-o", "./dispatch-e2e", "./cmd/dispatch"],
+      { env, cwd: path.join(root, "packages/envoy"), timeout: 900_000 }
+    );
+    expect({
+      code: built.exitCode,
+      out: built.exitCode === 0 ? "" : `${built.stdout}${built.stderr}`,
+    }).toEqual({
+      code: 0,
+      out: "",
+    });
     // Labels of this execution alone. A run's database is named after the run, and the label is
     // in its name; a run on a given Postgres leaves its database there (services_down), so a second
     // execution of this row on the same server, with fixed labels, failed its first run's CREATE
