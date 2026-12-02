@@ -467,9 +467,14 @@ func TestTheTextTreesRetireStopsNoReadOrWriteForMoreThanASecond(t *testing.T) {
 		var logs logtest.Buffer
 		logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 		start := make(chan struct{})
-		write := startPreviousTreeTraffic(t, ctx, st, start, 500*time.Millisecond, priorStoreTrees)
-		read := startPreviousTreeTraffic(t, ctx, st, start, 500*time.Millisecond, priorReadTrees)
-		fill := startPreviousTreeTraffic(t, ctx, st, start, 500*time.Millisecond, priorRetain, priorOpenCursor, priorReadCursor, priorMoveCursor, priorFinishCursor)
+		// A statement queued behind the rename waits at most the rename's own 500 ms
+		// lock_timeout, since the rename gives up then. Each statement's own lock_timeout sits
+		// above that wait and under the 1 s bound: at an equal 500 ms, a statement that began
+		// waiting just after the rename timed out first and failed the test it should pass.
+		const queuedLockLimit = 800 * time.Millisecond
+		write := startPreviousTreeTraffic(t, ctx, st, start, queuedLockLimit, priorStoreTrees)
+		read := startPreviousTreeTraffic(t, ctx, st, start, queuedLockLimit, priorReadTrees)
+		fill := startPreviousTreeTraffic(t, ctx, st, start, queuedLockLimit, priorRetain, priorOpenCursor, priorReadCursor, priorMoveCursor, priorFinishCursor)
 		holder := treeMigrationConn(t, ctx, st)
 		lock, err := holder.Begin(ctx)
 		if err != nil {
