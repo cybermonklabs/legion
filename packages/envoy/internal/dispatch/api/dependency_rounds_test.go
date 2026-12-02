@@ -76,6 +76,7 @@ func seedDependencyHeldTrees(t *testing.T, rig *dependencyRaceRig) dependencyRol
 }
 
 func TestEachDependencyWriteHoldsTheTreeLocksItsTableRowNames(t *testing.T) {
+	t.Parallel()
 	for _, row := range dependencyHeldTreeRows() {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newDependencyRaceRig(t)
@@ -270,6 +271,7 @@ func requireDependencyBlockers(t *testing.T, rig *dependencyRaceRig, key string,
 }
 
 func TestTheDependencyRoundsAnswerEachEventAsTheStateTableSays(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name              string
 		deep, hold, learn bool
@@ -340,6 +342,31 @@ func TestTheDependencyRoundsAnswerEachEventAsTheStateTableSays(t *testing.T) {
 	t.Run("third miss", testDependencyThreeMisses)
 	t.Run("257th lock id", testDependencyTreeLimit)
 	t.Run("colliding roots", testDependencyHashCollision)
+	t.Run("blocked_by walk on a parent chain past the cap", func(t *testing.T) {
+		rig, trace, keys := seedDependencyTrace(t, 1)
+		createTestProject(t, rig.handler, "BETA")
+		// The API will not create this chain, so seed it directly.
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+			select 'BETA-' || n, 'BETA', n, 'Legacy ' || n,
+			       case when n = 1 then null else 'BETA-' || (n - 1) end,
+			       '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
+			from generate_series(1, 41) n order by n
+		`); err != nil {
+			t.Fatal(err)
+		}
+		subject := keys[0]
+		answer := dependencyPatch("v1", subject, map[string]any{"blocked_by": []string{"BETA-41"}}).send(t, rig)
+		if got := dependencyAnswerOf(t, answer); got != (dependencyAnswer{409, "DEPENDENCY_CYCLE"}) ||
+			!strings.Contains(answer.Body.String(), "the dependency graph is deeper than 32 links") {
+			t.Fatalf("write: %d %s; want the cycle walk's 32-link refusal", answer.Code, answer.Body)
+		}
+		got := trace.take()
+		assertDependencyTrace(t, got, 1, 0)
+		requireDependencyStatement(t, got, 1, treeWait, dependencyHash(t, rig, "BETA-9"), treeShared, true)
+		requireDependencyStatement(t, got, 1, treeTry, dependencyHash(t, rig, "BETA-8"), treeShared, true)
+		requireDependencyBlockers(t, rig, subject)
+	})
 }
 
 func testDependencyRootMove(t *testing.T) {
@@ -417,7 +444,10 @@ func testDependencyRepeatedTree(t *testing.T) {
 	requireDependencyBlockers(t, rig, subject, blocker)
 }
 
-func TestAContendedWriteAnswers503AndAppliesNothing(t *testing.T) { testDependencyThreeMisses(t) }
+func TestAContendedWriteAnswers503AndAppliesNothing(t *testing.T) {
+	t.Parallel()
+	testDependencyThreeMisses(t)
+}
 
 func testDependencyThreeMisses(t *testing.T) {
 	rig, trace, keys := seedDependencyTrace(t, 6)
@@ -459,6 +489,7 @@ func testDependencyThreeMisses(t *testing.T) {
 }
 
 func TestAWriteWhoseWalkReadsMoreThan256TreesIsRefusedAndHoldsAtMost256(t *testing.T) {
+	t.Parallel()
 	testDependencyTreeLimit(t)
 }
 
@@ -493,6 +524,7 @@ func testDependencyTreeLimit(t *testing.T) {
 }
 
 func TestTwoRootsWhoseKeysCollideTakeOneLockOnceInTheStrongestMode(t *testing.T) {
+	t.Parallel()
 	testDependencyHashCollision(t)
 }
 
@@ -569,6 +601,7 @@ func (*dependencyFirstWriteProbe) TraceBatchQuery(context.Context, *pgx.Conn, pg
 func (*dependencyFirstWriteProbe) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func TestTheWalksAfterTheRowWriteTakeNoLock(t *testing.T) {
+	t.Parallel()
 	for _, row := range dependencyHeldTreeRows() {
 		t.Run(row.name, func(t *testing.T) {
 			probe := new(dependencyFirstWriteProbe)

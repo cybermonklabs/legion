@@ -226,6 +226,7 @@ func (s *server) dependencyRounds(ctx context.Context, tx pgx.Tx, change depende
 type dependencyRoot struct {
 	issue, root, parent string
 	id                  int32
+	truncated           bool
 }
 
 // dependencyRound keeps the locks and checked roots of one savepoint, and the issues
@@ -250,9 +251,11 @@ func (r *dependencyRound) note(stmt dependencyRoundStatement) {
 }
 
 // readRoots returns each issue's root and its hashtext lock id, or marks the issue
-// absent. It uses one snapshot and walks up at most parentDepthCap links. It also
-// returns the immediate parent so a reparent can recheck that parent's root after
-// the grant. It refuses the write when the number of distinct ids read exceeds 256.
+// absent. It uses one snapshot and walks up at most parentDepthCap links. No route
+// can create a chain past that cap. If one already exists, lock the topmost issue
+// the scan reached and let the parent-depth check or the bounded cycle walk give
+// its usual refusal. The immediate parent is also returned for a reparent's
+// recheck. The scan refuses a write that reads more than 256 distinct lock ids.
 func (r *dependencyRound) readRoots(ctx context.Context, keys []string) ([]dependencyRoot, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -277,14 +280,8 @@ func (r *dependencyRound) readRoots(ctx context.Context, keys []string) ([]depen
 	}
 	roots, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (dependencyRoot, error) {
 		var root dependencyRoot
-		var tooDeep bool
-		if err := row.Scan(&root.issue, &root.root, &root.parent, &root.id, &tooDeep); err != nil {
-			return root, err
-		}
-		if tooDeep {
-			return root, waitPathTooDeep.err(root.issue)
-		}
-		return root, nil
+		err := row.Scan(&root.issue, &root.root, &root.parent, &root.id, &root.truncated)
+		return root, err
 	})
 	if err != nil {
 		return nil, err
@@ -330,9 +327,17 @@ func (r *dependencyRound) waitForKnownTrees(ctx context.Context, change dependen
 			continue
 		}
 		if change.kinds&dependencyReparentKind != 0 && root.issue == change.issue && root.parent != "" && r.needs[root.parent] == 0 {
-			// The subject's walk read its old parent's root in the same snapshot. The grant
-			// rechecks both issues, since either could have moved before we held the tree.
-			addDependencyRoot(trees, dependencyRoot{issue: root.parent, root: root.root, id: root.id}, treeExclusive)
+			oldParent := dependencyRoot{issue: root.parent, root: root.root, id: root.id}
+			if root.truncated {
+				// A bounded scan from the parent can reach one issue higher.
+				parents, err := r.readRoots(ctx, []string{root.parent})
+				if err != nil {
+					return err
+				}
+				oldParent = parents[0]
+			}
+			// Recheck both issues after taking their locks: either may have moved.
+			addDependencyRoot(trees, oldParent, treeExclusive)
 		}
 		addDependencyRoot(trees, root, r.needs[root.issue])
 	}

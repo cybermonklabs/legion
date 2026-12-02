@@ -23,6 +23,7 @@ const dependencyPropertyWorkers = 8
 const dependencyPropertyRounds = 12
 
 func TestConcurrentDependencyWritesKeepTheGraphsInvariants(t *testing.T) {
+	// Not parallel: runDependencyProperty uses captureLogs to swap the default logger.
 	seeds := dependencyPropertySeeds
 	if raw := os.Getenv("DISPATCH_TEST_DEPENDENCY_SEED"); raw != "" {
 		seed, err := strconv.ParseUint(raw, 10, 64)
@@ -41,6 +42,7 @@ func TestConcurrentDependencyWritesKeepTheGraphsInvariants(t *testing.T) {
 }
 
 func TestTheRigCatchesTheFaultThatStopsOrderingCaseA(t *testing.T) {
+	// Not parallel: runDependencyProperty uses captureLogs to swap the default logger.
 	t.Run("barrier_race", func(t *testing.T) {
 		rig := newDependencyRaceRigOn(t, testServerOptions{dependencyFault: faultParentTreeShared})
 		fixture := dependencyFixture{rig, 2, seedCrossingDependencyReparents}
