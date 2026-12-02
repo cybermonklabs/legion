@@ -107,8 +107,8 @@ type linkedIntoSeed struct {
 // describes, which TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin reads too,
 // on a database of its own whose server reads it with JIT off: an issue whose 40 documents beside
 // its spec hold 50 blocks each, and 500 other documents of 20 blocks, each block mentioning one of
-// the issue's 2,000. It fails t unless the issue's documents hold 2,000 blocks and 10,000 block
-// links reach them.
+// the issue's 2,000 (seedIssueLinkedInto, which fails t unless the issue's documents hold 2,000
+// blocks and 10,000 block links reach them).
 func seedLinkedInto(t *testing.T) linkedIntoSeed {
 	t.Helper()
 	ctx := context.Background()
@@ -126,88 +126,135 @@ func seedLinkedInto(t *testing.T) linkedIntoSeed {
 	createReferenceAPIProject(t, handler, "OPS")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 
-	// The issue's own documents: own-1.md through the API, and own-2.md to own-40.md its copies.
-	// own lists their blocks, document by document, each in its place in its document.
-	ownTexts := make([]string, linkedIntoOwnBlocks)
+	seeded := time.Now()
+	layout := linkedIntoLayout{
+		ownDocuments: linkedIntoOwnDocuments, ownBlocks: linkedIntoOwnBlocks,
+		linkingDocuments: linkedIntoLinkingDocuments, linkingBlocks: linkedIntoLinkingBlocks,
+	}
+	documents := seedIssueLinkedInto(t, handler, served, issue, "OPS", layout, linkedIntoNames{own: "own-", linking: "Linking document "}, uuid.NewString)
+	if _, err := served.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+		t.Fatalf("vacuum and analyze the seeded database: %v", err)
+	}
+	linking := make(map[string]bool, len(documents))
+	for _, document := range documents {
+		linking[document.id] = true
+	}
+	linksInto := layout.linkingDocuments * layout.linkingBlocks
+	t.Logf("seed: %d own blocks, %d links into them from %d documents, written and vacuumed in %s",
+		layout.ownDocuments*layout.ownBlocks, linksInto, len(linking), time.Since(seeded).Round(time.Millisecond))
+	return linkedIntoSeed{handler: handler, server: registered, store: served, issue: issue, linksInto: linksInto, linking: linking}
+}
+
+// linkedIntoLayout is the shape seedIssueLinkedInto writes for an issue: how many documents the
+// issue holds and how many blocks each, and how many documents of another project link into them
+// and how many blocks each of those holds, every one of which mentions one of the issue's blocks.
+// Every document of a side holds as many blocks, since all but its first are copies of the rows
+// the API wrote for that one.
+type linkedIntoLayout struct {
+	ownDocuments, ownBlocks, linkingDocuments, linkingBlocks int
+}
+
+// linkedIntoNames name the documents seedIssueLinkedInto writes: an own document is own, its
+// number and ".md", and a linking document is linking and its number, each slug the name's
+// (model.ArtifactSlug).
+type linkedIntoNames struct{ own, linking string }
+
+// linkingDocument is a document seedIssueLinkedInto wrote that links into the issue: its uuid and
+// ref_key, and the node id of the block each of its blocks mentions, in their order.
+type linkingDocument struct {
+	id, refKey string
+	targets    []string
+}
+
+// seedIssueLinkedInto writes layout's documents for issue: its own documents, and the linking
+// documents of project, block j of linking document k mentioning the issue's own block
+// (k*linkingBlocks+j) mod their count. One document of each side is written through the API,
+// and the rest are copies of its rows written in SQL (seedDocumentCopies), each copy and each of
+// its blocks named by newID, so the rows a read reads are as the server's own writes make them.
+// It fails t unless the issue's documents hold ownDocuments*ownBlocks blocks and
+// linkingDocuments*linkingBlocks block links reach them, and answers the linking documents, the
+// one the API wrote first.
+func seedIssueLinkedInto(t *testing.T, handler http.Handler, database *store.Store, issue model.Issue, project string, layout linkedIntoLayout, names linkedIntoNames, newID func() string) []linkingDocument {
+	t.Helper()
+	// The issue's own documents: the first through the API, and the others its copies. own lists
+	// their blocks, document by document, each in its place in its document.
+	ownTexts := make([]string, layout.ownBlocks)
 	for index := range ownTexts {
 		ownTexts[index] = "Block " + strconv.Itoa(index+1) + " of a document of the issue's own."
 	}
-	ownTemplate := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "own-1.md", paragraphsMarkdown(ownTexts)).Artifact
-	ownTemplateBlocks := templateBlockIDs(t, served, ownTemplate.ID, ownTexts)
+	ownTemplate := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, names.own+"1.md", paragraphsMarkdown(ownTexts)).Artifact
+	ownTemplateBlocks := templateBlockIDs(t, database, ownTemplate.ID, ownTexts)
 	type ownBlock struct{ slug, refKey, id string }
-	own := make([]ownBlock, 0, linkedIntoOwnDocuments*linkedIntoOwnBlocks)
+	own := make([]ownBlock, 0, layout.ownDocuments*layout.ownBlocks)
 	for _, id := range ownTemplateBlocks {
 		own = append(own, ownBlock{ownTemplate.Slug, ownTemplate.RefKey, id})
 	}
-	ownCopies := make([]seededDocument, 0, linkedIntoOwnDocuments-1)
-	for number := 2; number <= linkedIntoOwnDocuments; number++ {
-		slug := "own-" + strconv.Itoa(number) + "-md"
+	ownCopies := make([]seededDocument, 0, layout.ownDocuments-1)
+	for number := 2; number <= layout.ownDocuments; number++ {
+		name := names.own + strconv.Itoa(number) + ".md"
+		slug := model.ArtifactSlug(name)
 		document := seededDocument{
-			id: uuid.NewString(), slug: slug, name: "own-" + strconv.Itoa(number) + ".md",
+			id: newID(), slug: slug, name: name,
 			refKey: issue.Key + "/" + slug, markdown: paragraphsMarkdown(ownTexts),
 		}
 		for index, text := range ownTexts {
-			block := seededBlock{template: ownTemplateBlocks[index], id: uuid.NewString(), text: text}
+			block := seededBlock{template: ownTemplateBlocks[index], id: newID(), text: text}
 			document.blocks = append(document.blocks, block)
 			own = append(own, ownBlock{slug, document.refKey, block.id})
 		}
 		ownCopies = append(ownCopies, document)
 	}
 
-	// The linking documents: Linking document 1 through the API, and the 499 others its copies.
-	// Block j of document k mentions the block own[(k*20+j) mod 2,000].
+	// The linking documents: the first through the API, and the others its copies. Block j of
+	// document k mentions the block own[(k*linkingBlocks+j) mod len(own)].
 	linkTexts := func(document int) (texts, targets []string) {
-		for index := range linkedIntoLinkingBlocks {
-			target := own[(document*linkedIntoLinkingBlocks+index)%len(own)]
+		for index := range layout.linkingBlocks {
+			target := own[(document*layout.linkingBlocks+index)%len(own)]
 			texts = append(texts, "Block "+strconv.Itoa(index+1)+" cites dispatch://"+issue.Key+"/artifact/"+target.slug+"#b-"+target.id+" here.")
 			targets = append(targets, target.refKey+"#"+target.id)
 		}
 		return texts, targets
 	}
-	templateTexts, _ := linkTexts(0)
-	linkingTemplate := createProjectDocument(t, handler, "OPS", "Linking document 1", paragraphsMarkdown(templateTexts))
-	linkingTemplateBlocks := templateBlockIDs(t, served, linkingTemplate.ID, templateTexts)
-	linking := map[string]bool{linkingTemplate.ID: true}
-	linkingCopies := make([]seededDocument, 0, linkedIntoLinkingDocuments-1)
-	for document := 1; document < linkedIntoLinkingDocuments; document++ {
+	templateTexts, templateTargets := linkTexts(0)
+	linkingTemplate := createProjectDocument(t, handler, project, names.linking+"1", paragraphsMarkdown(templateTexts))
+	linkingTemplateBlocks := templateBlockIDs(t, database, linkingTemplate.ID, templateTexts)
+	linking := make([]linkingDocument, 0, layout.linkingDocuments)
+	linking = append(linking, linkingDocument{linkingTemplate.ID, linkingTemplate.RefKey, templateTargets})
+	linkingCopies := make([]seededDocument, 0, layout.linkingDocuments-1)
+	for document := 1; document < layout.linkingDocuments; document++ {
 		texts, targets := linkTexts(document)
-		number := strconv.Itoa(document + 1)
+		name := names.linking + strconv.Itoa(document+1)
+		slug := model.ArtifactSlug(name)
 		copied := seededDocument{
-			id: uuid.NewString(), slug: "linking-document-" + number, name: "Linking document " + number,
-			refKey: "OPS/linking-document-" + number, markdown: paragraphsMarkdown(texts),
+			id: newID(), slug: slug, name: name,
+			refKey: project + "/" + slug, markdown: paragraphsMarkdown(texts),
 		}
 		for index, text := range texts {
-			copied.blocks = append(copied.blocks, seededBlock{template: linkingTemplateBlocks[index], id: uuid.NewString(), text: text, target: targets[index]})
+			copied.blocks = append(copied.blocks, seededBlock{template: linkingTemplateBlocks[index], id: newID(), text: text, target: targets[index]})
 		}
-		linking[copied.id] = true
+		linking = append(linking, linkingDocument{copied.id, copied.refKey, targets})
 		linkingCopies = append(linkingCopies, copied)
 	}
 
-	seeded := time.Now()
-	seedDocumentCopies(t, served, ownTemplate, ownCopies)
-	seedDocumentCopies(t, served, linkingTemplate, linkingCopies)
-	if _, err := served.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
-		t.Fatalf("vacuum and analyze the seeded database: %v", err)
-	}
+	seedDocumentCopies(t, database, ownTemplate, ownCopies)
+	seedDocumentCopies(t, database, linkingTemplate, linkingCopies)
 	var ownBlocks, linksInto int
-	if err := served.Pool.QueryRow(ctx, `
+	if err := database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from document_blocks d join artifacts a on a.id = d.artifact_id where a.issue_key = $1),
 		       (select count(*) from block_refs r
 		        join document_blocks d on d.node_id = r.to_id
 		        join artifacts a on a.id = d.artifact_id
 		        where a.issue_key = $1 and r.to_kind = 'block' and r.kind = 'mentions')
 	`, issue.Key).Scan(&ownBlocks, &linksInto); err != nil {
-		t.Fatalf("count the seed's blocks and links: %v", err)
+		t.Fatalf("count the blocks of %s and the links into them: %v", issue.Key, err)
 	}
-	if want := linkedIntoOwnDocuments * linkedIntoOwnBlocks; ownBlocks != want {
-		t.Fatalf("the issue's documents hold %d blocks, want %d", ownBlocks, want)
+	if want := layout.ownDocuments * layout.ownBlocks; ownBlocks != want {
+		t.Fatalf("the documents of %s hold %d blocks, want %d", issue.Key, ownBlocks, want)
 	}
-	if want := linkedIntoLinkingDocuments * linkedIntoLinkingBlocks; linksInto != want {
-		t.Fatalf("%d block links reach the issue's blocks, want %d", linksInto, want)
+	if want := layout.linkingDocuments * layout.linkingBlocks; linksInto != want {
+		t.Fatalf("%d block links reach the blocks of %s, want %d", linksInto, issue.Key, want)
 	}
-	t.Logf("seed: %d own blocks, %d links into them from %d documents, copied and vacuumed in %s",
-		ownBlocks, linksInto, len(linking), time.Since(seeded).Round(time.Millisecond))
-	return linkedIntoSeed{handler: handler, server: registered, store: served, issue: issue, linksInto: linksInto, linking: linking}
+	return linking
 }
 
 // paragraphsMarkdown is the markdown of a document of texts, one paragraph each.
@@ -259,68 +306,94 @@ func templateBlockIDs(t *testing.T, database *store.Store, id string, texts []st
 }
 
 // seededDocument is a copy seedDocumentCopies writes of a document the API wrote: its uuid, slug,
-// name and ref_key, the markdown of its one version, and its blocks.
+// name and ref_key, the markdown of its one version, its owner, and its blocks. The owner is
+// issueKey and projectKey, an issue and its project, or for a project's document projectKey
+// alone; a copy whose projectKey is empty has the template's owner.
 type seededDocument struct {
 	id, slug, name, refKey, markdown string
+	issueKey, projectKey             string
 	blocks                           []seededBlock
 }
 
 // seededBlock is a block of a seededDocument: the template's block in its place, its own id, its
-// text, and the node id of the block it mentions, where it mentions one.
+// text, and the node id of what it mentions, where it mentions something.
 type seededBlock struct {
 	template, id, text, target string
 }
 
+// copiedOwner is the arm of the case that writes a copied tuple's to_id, in a statement that reads
+// the template's artifacts row as t and the copy's seeded_documents row as d, for a tuple that
+// names the template's owner: an issue tuple naming its issue, or a project tuple or the project
+// attribute naming its project, names the copy's instead.
+const copiedOwner = `when g.to_kind = 'issue' and g.to_id = t.issue_key then d.issue_key
+			            when g.to_id = t.project_key and (g.to_kind = 'project' or (g.to_kind = 'value' and g.kind = 'project')) then d.project_key`
+
 // seedDocumentCopies writes copies, each a copy of the rows the API wrote for template, in one
-// transaction. Each copy takes the template's rows with its own uuid, slug, name, ref_key and
-// markdown, its own block ids, and each block's own text and the target it mentions: the artifacts
-// row; the store's nodes of the document and its blocks, which the rows of its blocks and their
-// links name, and its tuples about them (graph_nodes, graph_tuples); the version, with no render
-// stamp, since a copy holds no document state of its own (doc_updates) to have rendered it from,
-// as a version an upload writes without one does; the rows the version's triggers write, left as
-// the template's write left them (document_block_versions, refs_grammar_owed);
-// document_indexed_versions; the blocks and their texts, a block's node id being its document's
-// ref_key, '#' and its block id; and each block's links (block_refs) and the document's mention of
-// each target (refs). It writes no event.
+// transaction. Each copy takes the template's rows with its own uuid, slug, name, ref_key, owner
+// and markdown, its own block ids, and each block's own text and the target it mentions: the
+// artifacts row; the store's nodes of the document and its blocks, which the rows of its blocks
+// and their links name, and its tuples about them (graph_nodes, graph_tuples), a block's tuple of
+// its link naming the copy's target; the version, with no render stamp, since a copy holds no
+// document state of its own (doc_updates) to have rendered it from, as a version an upload writes
+// without one does; the rows the version's triggers write, left as the template's write left them
+// (document_block_versions, refs_grammar_owed); document_indexed_versions; the blocks and their
+// texts, a block's node id being its document's ref_key, '#' and its block id; and each block's
+// links (block_refs) and the document's mention of each target (refs). Every row that names the
+// template's owner names the copy's: the artifacts row's issue_key and project_key, the
+// project_key of the nodes, and the tuples copiedOwner rewrites. It writes no event.
 func seedDocumentCopies(t *testing.T, database *store.Store, template model.Artifact, copies []seededDocument) {
 	t.Helper()
+	if len(copies) == 0 {
+		return
+	}
 	ctx := context.Background()
 	documents := make([][]any, 0, len(copies))
 	var blocks [][]any
 	for _, document := range copies {
-		documents = append(documents, []any{document.id, document.slug, document.name, document.refKey, document.markdown})
+		documents = append(documents, []any{document.id, document.slug, document.name, document.refKey, document.markdown,
+			nullableText(document.issueKey), nullableText(document.projectKey)})
 		for _, block := range document.blocks {
-			var target any
-			if block.target != "" {
-				target = block.target
-			}
-			blocks = append(blocks, []any{document.id, document.refKey, block.template, block.id, document.refKey + "#" + block.id, block.text, target})
+			blocks = append(blocks, []any{document.id, document.refKey, block.template, block.id, document.refKey + "#" + block.id, block.text, nullableText(block.target)})
 		}
 	}
 	steps := []struct {
 		what, sql string
 		args      []any
 	}{
+		{"the copies' owners", `
+			update seeded_documents d set issue_key = t.issue_key, project_key = t.project_key
+			from artifacts t where t.id = $1 and d.project_key is null`, []any{template.ID}},
 		{"the documents", `
 			insert into artifacts (id, issue_key, slug, name, kind, is_primary, created_by, created_at, project_key, ref_key, last_seq, session_id, role)
-			select d.id::uuid, a.issue_key, d.slug, d.name, a.kind, a.is_primary, a.created_by, a.created_at, a.project_key, d.ref_key, a.last_seq, a.session_id, a.role
+			select d.id::uuid, d.issue_key, d.slug, d.name, a.kind, a.is_primary, a.created_by, a.created_at, d.project_key, d.ref_key, a.last_seq, a.session_id, a.role
 			from seeded_documents d cross join artifacts a where a.id = $1`, []any{template.ID}},
 		{"the store's nodes", `
-			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-			select n.kind, d.ref_key, n.supertag, n.visibility, n.state, n.attributes, n.made_at, n.made_by, n.source_event
-			from seeded_documents d join graph_nodes n on n.kind = 'artifact' and n.id = $1::text
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties)
+			select n.kind, d.ref_key, n.supertag, n.visibility, n.state, n.attributes, n.made_at, n.made_by, n.source_event,
+			       case when n.project_key = t.project_key then d.project_key else n.project_key end, n.parties
+			from seeded_documents d join artifacts t on t.id = $1 join graph_nodes n on n.kind = 'artifact' and n.id = t.ref_key
 			union all
-			select n.kind, b.node_id, n.supertag, n.visibility, n.state, n.attributes, n.made_at, n.made_by, n.source_event
-			from seeded_blocks b join graph_nodes n on n.kind = 'block' and n.id = $1::text || '#' || b.template_block`, []any{template.RefKey}},
+			select n.kind, b.node_id, n.supertag, n.visibility, n.state, n.attributes, n.made_at, n.made_by, n.source_event,
+			       case when n.project_key = t.project_key then d.project_key else n.project_key end, n.parties
+			from seeded_blocks b join seeded_documents d on d.id = b.document join artifacts t on t.id = $1
+			join graph_nodes n on n.kind = 'block' and n.id = t.ref_key || '#' || b.template_block`, []any{template.ID}},
 		{"the store's tuples", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-			select g.from_kind, d.ref_key, g.kind, g.to_kind, g.to_id, g.at, g.who, g.source_event, g.legacy_source_seq, g.asserted
-			from seeded_documents d join graph_tuples g on g.from_kind = 'artifact' and g.from_id = $1::text
+			select g.from_kind, d.ref_key, g.kind, g.to_kind,
+			       case ` + copiedOwner + `
+			            else g.to_id end,
+			       g.at, g.who, g.source_event, g.legacy_source_seq, g.asserted
+			from seeded_documents d join artifacts t on t.id = $1 join graph_tuples g on g.from_kind = 'artifact' and g.from_id = t.ref_key
 			union all
 			select g.from_kind, b.node_id, g.kind, g.to_kind,
-			       case when g.to_id = $1::text then b.ref_key when g.to_kind = 'block' then b.target else g.to_id end,
+			       case when g.to_id = t.ref_key then b.ref_key
+			            when exists (select from block_refs r where r.artifact_id = t.id and r.block_id = b.template_block
+			                         and r.kind = g.kind and r.to_kind = g.to_kind and r.to_id = g.to_id) then b.target
+			            ` + copiedOwner + `
+			            else g.to_id end,
 			       g.at, g.who, g.source_event, g.legacy_source_seq, g.asserted
-			from seeded_blocks b join graph_tuples g on g.from_kind = 'block' and g.from_id = $1::text || '#' || b.template_block`, []any{template.RefKey}},
+			from seeded_blocks b join seeded_documents d on d.id = b.document join artifacts t on t.id = $1
+			join graph_tuples g on g.from_kind = 'block' and g.from_id = t.ref_key || '#' || b.template_block`, []any{template.ID}},
 		{"the versions", `
 			insert into artifact_versions (artifact_id, number, markdown, content, mime, size, sha256, authors, named, summary, created_at, doc_update_version)
 			select d.id::uuid, v.number, d.markdown, v.content, v.mime, v.size, v.sha256, v.authors, v.named, v.summary, v.created_at, v.doc_update_version
@@ -358,12 +431,12 @@ func seedDocumentCopies(t *testing.T, database *store.Store, template model.Arti
 	}
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
-			create temp table seeded_documents (id text, slug text, name text, ref_key text, markdown text) on commit drop;
+			create temp table seeded_documents (id text, slug text, name text, ref_key text, markdown text, issue_key text, project_key text) on commit drop;
 			create temp table seeded_blocks (document text, ref_key text, template_block text, block_id text, node_id text, text text, target text) on commit drop
 		`); err != nil {
 			return err
 		}
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"seeded_documents"}, []string{"id", "slug", "name", "ref_key", "markdown"}, pgx.CopyFromRows(documents)); err != nil {
+		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"seeded_documents"}, []string{"id", "slug", "name", "ref_key", "markdown", "issue_key", "project_key"}, pgx.CopyFromRows(documents)); err != nil {
 			return err
 		}
 		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"seeded_blocks"}, []string{"document", "ref_key", "template_block", "block_id", "node_id", "text", "target"}, pgx.CopyFromRows(blocks)); err != nil {

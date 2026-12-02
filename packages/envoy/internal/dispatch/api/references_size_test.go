@@ -43,6 +43,7 @@ import (
 // check against production's means, then each statement family's gate. It fails only on an
 // error of its own: a family past its gate is a finding of the report, not a failure.
 func TestReferencesStatementsAtProductionSize(t *testing.T) {
+	// Not parallel: its readings are times on the one measurement database, and a test beside it would load the server they time (EXPLAIN ANALYZE).
 	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
 	if databaseURL == "" {
 		t.Skip(benchtime.DatabaseURLEnv + " must name the seeded and planted measurement database; CI leaves it unset")
