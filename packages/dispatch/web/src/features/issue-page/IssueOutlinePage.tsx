@@ -83,6 +83,10 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const folded = !besideTheBody && !afterTheBody;
   useKeymap("issue", [
     {
+      // The groups open and close where they stand, above the body: no focus moves with them,
+      // and the page keeps the reader's place in the body through the change, as it does for
+      // the margin's own toggle (`app.tsx`'s `toggle-margin`).
+      effect: "moves nothing",
       id: "sidebar",
       keys: "Shift+M",
       label: CONTROL_LABELS.issue_properties,

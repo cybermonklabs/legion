@@ -38,7 +38,18 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
   // and the one key would open the drawer and then do nothing.
   useKeymap(
     DIALOG_SCOPE,
-    open ? [{ id: "inbox-drawer.close", keys: "i", label: "Close the inbox", run: onClose }] : []
+    open
+      ? [
+          {
+            // Closing the drawer gives the focus back to what opened it (`useDialog`).
+            effect: "moves the reader" as const,
+            id: "inbox-drawer.close",
+            keys: "i",
+            label: "Close the inbox",
+            run: onClose,
+          },
+        ]
+      : []
   );
   useCloseOnNavigation(open, onClose);
 

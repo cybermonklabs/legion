@@ -27,7 +27,7 @@ import { borderDefault, borderTransparent, textMutedOnSurface } from "../../them
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
-import { LIMIT_MS, QUIET_MS } from "../doc/refocus-when-settled";
+import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
@@ -40,6 +40,7 @@ import {
 } from "./ApprovalRequestReview";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
+import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
 import type { InboxListRow } from "./list-row";
 import {
   artifactQueryOptions,
@@ -552,15 +553,15 @@ function ApprovalDocument({
       ? !settled || user === undefined || version === undefined || !baselineSettled
       : drawn.artifact.id !== artifactId || drawn.version !== version);
   // Told once the panel holds what it was asked for - or has failed to read it - and the box
-  // it draws has held its height for `QUIET_MS`: what answers the request is drawn only then,
-  // so Approve and Request changes take the place they will keep at the first frame that draws
-  // them, rather than standing in a column the document has yet to fill and flowing down it as
-  // it does (row 26; the owner, 2026-12-02 04:44Z). The version's text landing is not enough:
-  // the editor paints the version's blocks over the passes after it, and each one that lands
-  // moves everything under the document. The clocks are the document's own re-run's
-  // (`doc/refocus-when-settled.ts`), so no drawing that never settles holds the answer back
-  // past `LIMIT_MS`, and a read that failed draws it at once: the request is answerable with
-  // the document unread.
+  // it draws has held its height for `COLUMN_QUIET_MS`: what answers the request is drawn only
+  // then, so Approve and Request changes take the place they will keep at the first frame that
+  // draws them, rather than standing in a column the document has yet to fill and flowing down
+  // it as it does (row 26; the owner, 2026-12-02 04:44Z). The version's text landing is not
+  // enough: the editor paints the version's blocks over the passes after it, and each one that
+  // lands moves everything under the document. The clocks are the column's own
+  // (`inbox/column-limit.ts`), the ones its placement keeps, so no drawing that never settles
+  // holds the answer back past `COLUMN_LIMIT_MS`, and a read that failed draws it at once: the
+  // request is answerable with the document unread.
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const box = panel.current;
@@ -570,10 +571,10 @@ function ApprovalDocument({
     // starts the quiet clock at once.
     const watching = new ResizeObserver(() => {
       window.clearTimeout(quiet);
-      quiet = window.setTimeout(() => onDrawn(ask.id), QUIET_MS);
+      quiet = window.setTimeout(() => onDrawn(ask.id), COLUMN_QUIET_MS);
     });
     watching.observe(box);
-    const limit = window.setTimeout(() => onDrawn(ask.id), LIMIT_MS);
+    const limit = window.setTimeout(() => onDrawn(ask.id), COLUMN_LIMIT_MS);
     return () => {
       window.clearTimeout(quiet);
       window.clearTimeout(limit);
@@ -723,8 +724,10 @@ function ApprovalBody({
     //
     // The start is written straight rather than through `scrollElementToTop`: that one measures
     // the move against the drawn rects, and where nothing is laid out every rect is zero and
-    // the move computes to nothing.
-    column.scrollTop = 0;
+    // the move computes to nothing. It goes through `putTheBoxAt` all the same, so the write is
+    // recorded as the page's own place-keeping and no landing correction watching this column
+    // reads it as the reader (`readers-place.ts`).
+    putTheBoxAt(column, 0);
     // Once for each request, and the hold is what says so: let go here, it answers no to every
     // later pass of this request - a new version of the document, or a read that failed and
     // recovered - and the next request the reader opens arms a hold of its own.

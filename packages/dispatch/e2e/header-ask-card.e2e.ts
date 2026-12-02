@@ -4066,7 +4066,12 @@ test.describe(() => {
 const SIDEBAR_FIELDS: readonly (readonly [string, readonly string[]])[] = [
   ["People", ["Assignee", "Claimed by", "Messages go to", "Collaborators"]],
   ["Labels", []],
-  ["Where it sits", ["Advances", "Children", "All under it", "Checklist", "Blocked by", "Blocks"]],
+  [
+    "Where it sits",
+    // The day the issue is due stands beside the children's progress; `main` drew it in the
+    // Details panel this sidebar stands in place of (INFRA-6511).
+    ["Advances", "Children", "All under it", "Due date", "Checklist", "Blocked by", "Blocks"],
+  ],
   ["Review", []],
   ["Code", ["Pull requests", "Links", "Repository", "Components", "Files and documents"]],
   ["About", ["Opened by", "Updated"]],

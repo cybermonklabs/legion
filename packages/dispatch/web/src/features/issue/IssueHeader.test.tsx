@@ -22,6 +22,7 @@ import type { IssueDetails, UserIssueState, UserState } from "../../api/types";
 import { patchAnswer } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { dueDateControlName } from "./DueDateControl";
 import { IssueHeader } from "./IssueHeader";
 import { issuePriority } from "./issue-priority";
 import { stateForIssue } from "./pins";
@@ -48,6 +49,7 @@ const issue: IssueDetails = {
   created_by: { id: "alice", kind: "user" },
   decisions_artifact_id: "",
   design_gates: [],
+  due_date: null,
   external_links: [],
   holder_state: null,
   key: "CORE-1",
@@ -361,3 +363,67 @@ test.each([
     }
   }
 );
+
+/** The header with the box its sidebar's groups are drawn into, on `dated`: `main` drew the due
+ *  date in the header's Details panel, and the sidebar the header draws into the page's slot
+ *  holds it now (the design's 11.2). */
+function DatedHeader({ dated, isClosed }: { dated: IssueDetails; isClosed: boolean }): ReactNode {
+  const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
+  return (
+    <>
+      <IssueHeader
+        documentArtifact={undefined}
+        isClosed={isClosed}
+        issue={dated}
+        priorityWrite={idlePriorityWrite}
+        sidebar={sidebar}
+        state={unpinnedState}
+      />
+      <aside aria-label="Issue properties" data-issue-sidebar-slot="" ref={setSidebar} />
+    </>
+  );
+}
+
+// The sidebar holds the issue's due date in Where it sits, beside the children's progress, its
+// box holding the day the issue is due. Dispatch refuses the due date of a closed issue as it
+// refuses its repository (`ISSUE_CLOSED`), so a closed issue's box and clear control are
+// disabled.
+test("the sidebar draws Due date after All under it, and a closed issue's is disabled", async () => {
+  for (const isClosed of [false, true]) {
+    const client = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const dated: IssueDetails = {
+      ...issue,
+      due_date: "2026-12-03",
+      ...(isClosed ? { closed_at: "2026-11-30T00:00:00Z", status: "done" as const } : {}),
+    };
+    const view = renderHeader(client, <DatedHeader dated={dated} isClosed={isClosed} />);
+    try {
+      const row = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[data-sidebar-row="Due date"]');
+        if (found === null) throw new Error("the sidebar drew no Due date row");
+        return found;
+      });
+      expect(
+        row.previousElementSibling?.getAttribute("data-sidebar-row"),
+        "Due date is not drawn directly after All under it"
+      ).toBe("All under it");
+      const box = within(row).getByLabelText(dueDateControlName(issue.key));
+      expect(box).toHaveValue("2026-12-03");
+      const clear = within(row).getByRole("button", {
+        hidden: true,
+        name: `Clear the due date of ${issue.key}`,
+      });
+      if (isClosed) {
+        expect(box, "a closed issue's due date box takes a day").toBeDisabled();
+        expect(clear, "a closed issue's due date can be cleared").toBeDisabled();
+      } else {
+        expect(box).toBeEnabled();
+        expect(clear).toBeEnabled();
+      }
+    } finally {
+      view.unmount();
+    }
+  }
+});

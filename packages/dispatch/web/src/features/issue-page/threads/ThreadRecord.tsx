@@ -9,6 +9,7 @@ import { compareTimestamps } from "../../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
 import { deliveryMode } from "../../conversation/delivery";
+import { placeInView } from "../../doc/readers-place";
 import { AskCard } from "../../inbox/AskCard";
 import { isViewer } from "../../refs/actor";
 import { postDeletion } from "../../refs/post-marks";
@@ -172,7 +173,7 @@ export function OpenedRecord({
   const focused = useRef<HTMLLIElement>(null);
   // Once, as the record opens: the view keys a record by its id, so another record mounts anew.
   useLayoutEffect(() => {
-    article.current?.scrollIntoView({ block: "nearest" });
+    if (article.current !== null) placeInView(article.current, { block: "nearest" });
     focused.current?.focus();
   }, []);
   const closed = issue.closed_at !== null;

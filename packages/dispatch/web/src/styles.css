@@ -386,8 +386,9 @@ html:has([data-issue-page]) {
 }
 
 /* Compact layouts reserve vertical space for the fixed review sheet. Keep controls touch-sized
-   through tablet widths so the sheet remains directly operable. */
-@media (max-width: 1279px) {
+   through tablet widths so the sheet remains directly operable. Below `xl`, as
+   `COMPACT_VIEWPORT_QUERY` (`features/shell/useDialog.ts`) is, and in its unit. */
+@media (width < 80rem) {
   input,
   select,
   textarea {
@@ -410,7 +411,7 @@ html:has([data-issue-page]) {
   }
 }
 
-@media (max-width: 1279px) {
+@media (width < 80rem) {
   html {
     scroll-padding-bottom: 5rem;
   }
@@ -432,7 +433,10 @@ html:has([data-issue-page]) {
    toggle 44 px and a menu of seven 34 px items 324 px tall at 1024 px. The exceptions to the
    floor below - the new page's view row, a link inside a sentence, a row of the new page, the
    Inbox's thread title, the new page's box - are keyed to the same condition, since
-   each only gives back what the floor took. */
+   each only gives back what the floor took. The condition is written in pixels, where the
+   blocks `main` keys to the compact width alone are written in `rem` (`width < 80rem`): the
+   rows read this one by its text, as the one rule that sets the floor
+   (`e2e/control-floor.e2e.ts`, "the floor's rule is keyed to any coarse pointer"). */
 @media (max-width: 1279px) and (any-pointer: coarse) {
   button,
   a:not(.prose a):not(.dispatch-inline-link),
@@ -491,7 +495,7 @@ html:has([data-issue-page]) {
      A font whose text box is r em tall leaves a clearance of
      (line-height - (2r - 1.2) * font-size) / 2, so it reaches into the line above wherever
      (2r - 1.2) * font-size > line-height. Segoe UI (`system-ui` on Windows, in a window
-     narrower than 1280px) has r = 1.33 by its published metrics, ascent 2210 plus descent 514
+     narrower than 80rem) has r = 1.33 by its published metrics, ascent 2210 plus descent 514
      of 2048 units per em, not measured here; at each pitch above that gives: reasoning,
      12px on 16px, -0.76px (overlaps); an agent-view message body, 14px on 20px, -0.22px
      (overlaps); a message turn, 16px on 24px, 0.32px; a document, 16px on 25.6px, 1.12px; an
@@ -620,11 +624,12 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
   }
 }
 
-/* Below 1280 px, where the floor above holds, a row of the new issue page takes none of it on its
-   fold control and its inline controls (part G, R1; the floor itself stays as
-   it is on every other page and control). A node's bullet is its fold control, the prototype's
-   18 by 24 px `.bul`, and 24 by 24 px at 760 px and below (`NODE_ROW_LAYOUT.foldControl`):
-   nothing else in its row is a target beside it, so a 24 px circle on it meets no other target
+/* Below 1280 px, where the floor above holds, a row of the new
+   issue page takes none of it on its fold control and its inline controls (part G, R1; the
+   floor itself stays as it is on every other page and control). A node's bullet is its fold
+   control, the prototype's 18 by 24 px `.bul`, and 24 by 24 px at 760 px and below
+   (`NODE_ROW_LAYOUT.foldControl`): nothing else in its row is a target beside it, so a 24 px
+   circle on it meets no other target
    (WCAG 2.2's 2.5.8), and a 44 px box would push every row's words off their one left edge. A
    row's `dispatch-inline-link` controls ("more", Reply, Copy reference, Keep open) and the
    links in its words stand in a line of text, keep its line box and take the 6 px of padding
@@ -676,12 +681,13 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
    target (2.5.8) at every width, and this rule alone sets it: a kind's chip, the control that
    ends a target, Send, Stop trying, and a refusal's Retry and Discard draft,
    which their own classes draw shorter (`pageComposerControl` only centres their words). Below
-   1280 px, where the 44 px floor above holds, that 24 px stands in place of it on its buttons,
-   and its line takes none of the floor: at rest it is one line, its form at most 40 px tall, its
-   line 26 px, the height its own classes give it. There each button also takes back the display
-   its own classes give it, which the floor's `inline-flex`, in no layer, would outrank: a kind's
-   chip is hidden at 760 px and below until the box holds the caret (`pageComposer.chip`). A menu
-   or a dialog the box opens, and the reference picker's list, keep the floor, as every box's do. */
+   1280 px, where the 44 px floor above holds, that 24 px stands
+   in place of it on its buttons, and its line takes none of the floor: at rest it is one line,
+   its form at most 40 px tall, its line 26 px, the height its own classes give it. There each
+   button also takes back the display its own classes give it, which the floor's `inline-flex`,
+   in no layer, would outrank: a kind's chip is hidden at 760 px and below until the box holds
+   the caret (`pageComposer.chip`). A menu or a dialog the box opens, and the reference picker's
+   list, keep the floor, as every box's do. */
 html:has([data-issue-page])
   [data-issue-composer]
   button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
@@ -1188,7 +1194,7 @@ html:has([data-issue-page])
    foot's layers (`hooks/useFootInset.ts`) and publishes its own height for this one reader.
    `!important` beats the inline `top` and `left` the library writes beside a selection; the
    docked styling is the library's own, for the bar that is already docked. */
-@media (max-width: 1279px) {
+@media (width < 80rem) {
   body:has([data-testid="margin-sheet"][data-expanded="true"]) .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
     top: auto !important;

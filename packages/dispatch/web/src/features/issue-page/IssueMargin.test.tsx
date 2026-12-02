@@ -44,6 +44,7 @@ import {
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
 import { linkText } from "../../theme/shell-classes";
+import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { componentsControlName } from "../issue/IssueComponentsLine";
 import { labelsControlName } from "../issue/IssueLabels";
 import { IssueReferencedBy } from "../issue/IssueReferencedBy";
@@ -78,7 +79,13 @@ import {
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { PROPERTY_LABELS } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS, NODE_TYPE_NAMES, STATE_LINES } from "./page-words";
+import {
+  ANSWER_LINES,
+  CONTROL_LABELS,
+  DUE_DATE_REFUSALS,
+  NODE_TYPE_NAMES,
+  STATE_LINES,
+} from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { architecture, offPageColours } from "./shared-controls-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
@@ -1189,6 +1196,7 @@ test("the Advances row's control opens the priorities' picker with the focus in 
       reason: null,
       inherited_from: "CORE-2",
     },
+    due_date: "2026-12-03",
     labels: ["bug"],
     parent: "CORE-2",
     repo: "acme/widgets",
@@ -1238,6 +1246,7 @@ const advancesOnly: IssueDetails = {
     reason: null,
     inherited_from: "CORE-2",
   },
+  due_date: "2026-12-03",
   labels: ["bug"],
   parent: "CORE-2",
   repo: "acme/widgets",
@@ -1309,6 +1318,174 @@ test("the Advances row's picker at the cap ticks no priority more, says why and 
   } finally {
     unmount();
     priorities.mockRestore();
+    restore();
+  }
+});
+
+/** The name of the text the Due date row draws in its box's place for `day`, or for none. */
+function dueDateTextName(day: string | null): string {
+  return dueDateTextControlName("CORE-1", { dueDate: day, words: CONTROL_NAME_WORDS });
+}
+
+// The day the issue is due is a row of Where it sits, beside the children's progress: directly
+// after All under it and before the Checklist, with the issue's day as its value. `main` drew it
+// in Details beside the issues this one waits on; Details is gone and the sidebar's groups hold
+// every property now (the design's 11.2 and 11.7), so the day stands with the other counts and
+// dates of the work.
+test("Where it sits draws Due date between All under it and the Checklist", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, due_date: "2026-12-03" });
+  const { unmount } = renderDetails();
+
+  try {
+    expect(
+      await screen.findByRole("button", { name: dueDateTextName("2026-12-03") })
+    ).toHaveTextContent("2026-12-03");
+    const row = detailsRow(PROPERTY_LABELS.due_date);
+    expect(row.previousElementSibling, "Due date is not drawn directly after All under it").toBe(
+      detailsRow("All under it")
+    );
+    expect(row.nextElementSibling, "Due date is not drawn directly before the Checklist").toBe(
+      detailsRow("Checklist")
+    );
+    expect(
+      row.closest("[data-sidebar-group]")?.getAttribute("data-sidebar-group"),
+      "Due date is not a row of Where it sits"
+    ).toBe("Where it sits");
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// An issue with no due date reads "None" in its row, a button whose press draws the date box in
+// its place, with the focus in it. `main` also reached that press from the Add menu; no page
+// draws that menu now, since every group of the sidebar shows and a property with no value reads
+// None (the design's 11.2), so the row's own text is the one way to the box.
+test("the Due date row of an issue with no day reads None, whose press opens the box", async () => {
+  const user = userEvent.setup();
+  const { restore } = stubIssueApi();
+  const { unmount } = renderDetails();
+
+  try {
+    const none = await screen.findByRole("button", { name: dueDateTextName(null) });
+    expect(none, "the empty Due date row does not read None").toHaveTextContent(
+      CONTROL_LABELS.none
+    );
+    expect(
+      detailsRow(PROPERTY_LABELS.due_date).contains(none),
+      "None is not drawn in the Due date row"
+    ).toBe(true);
+    expect(
+      screen.queryByLabelText(dueDateControlName("CORE-1")),
+      "the empty Due date row draws its box before None is pressed"
+    ).not.toBeInTheDocument();
+    await user.click(none);
+    const box = await screen.findByLabelText(dueDateControlName("CORE-1"));
+    await waitFor(() => expect(box, "None's press put no focus in the date box").toHaveFocus());
+    expect(none, "None's press left it drawn beside the box").not.toBeInTheDocument();
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// A day Dispatch takes for no day of the calendar (`DUE_DATE_INPUT`) is said in the row in the
+// page's own sentence, not in Dispatch's message, which names the field by its wire token, and
+// with no Retry, since the same day sent again would be refused again. The row draws the day
+// Dispatch last confirmed, none, again.
+test("a due date Dispatch refuses with DUE_DATE_INPUT is said in the page's words, without Retry", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  const reason = 'due_date must be a day written YYYY-MM-DD (got "2026-12-10")';
+  patchIssue.mockImplementationOnce(() =>
+    Promise.reject(new ApiError(400, { code: "DUE_DATE_INPUT", error: reason }))
+  );
+  const { unmount } = renderDetails();
+
+  try {
+    await user.click(await screen.findByRole("button", { name: dueDateTextName(null) }));
+    expect(await screen.findByLabelText(dueDateControlName("CORE-1"))).toHaveFocus();
+    await user.paste("2026-12-10");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { due_date: "2026-12-10" }, keyedAttempt)
+    );
+    const row = detailsRow(PROPERTY_LABELS.due_date);
+    const alert = await within(row).findByRole("alert");
+    expect(alert.textContent, "the row does not say the page's sentence for the refusal").toBe(
+      DUE_DATE_REFUSALS.input
+    );
+    expect(alert, "the refusal is not in the page's colour for what failed").toHaveClass(
+      pageFailedText
+    );
+    expect(
+      within(row).queryByRole("button", { name: CONTROL_LABELS.retry }),
+      "the refusal offers a Retry Dispatch would refuse again"
+    ).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(within(row).getByRole("button", { name: dueDateTextName(null) })).toHaveTextContent(
+        CONTROL_LABELS.none
+      )
+    );
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// Dispatch refuses the due date of a closed issue (`ISSUE_CLOSED`), so a closed issue's row draws
+// its day as text, with no box and nothing that would open one; and a day still out as the issue
+// closes is refused with no Retry, which Dispatch would refuse again.
+test("a closed issue's due date row offers no box and no Retry", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...closedIssue, due_date: "2026-12-03" });
+  let view = renderDetails();
+
+  try {
+    await screen.findByText("2026-12-03");
+    const closedRow = detailsRow(PROPERTY_LABELS.due_date);
+    expect(closedRow).toHaveTextContent("2026-12-03");
+    expect(within(closedRow).queryByLabelText(dueDateControlName("CORE-1"))).toBeNull();
+    expect(
+      within(closedRow).queryByRole("button"),
+      "a closed issue's Due date row draws a control"
+    ).toBeNull();
+    view.unmount();
+
+    const reason = "CORE-1 is closed; reopen it first";
+    const saving = Promise.withResolvers<Issue>();
+    patchIssue.mockImplementationOnce(() => saving.promise);
+    getIssue.mockResolvedValue(issue);
+    view = renderDetails();
+    await user.click(await screen.findByRole("button", { name: dueDateTextName(null) }));
+    await screen.findByLabelText(dueDateControlName("CORE-1"));
+    await user.paste("2026-12-10");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { due_date: "2026-12-10" }, keyedAttempt)
+    );
+
+    // The issue closes while the write is out, and Dispatch refuses the write for it.
+    drawIssue(getIssue, view.queryClient, closedIssue);
+    saving.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: reason }));
+
+    const row = detailsRow(PROPERTY_LABELS.due_date);
+    await waitFor(() =>
+      expect(
+        within(row).queryByRole("alert")?.textContent,
+        "the Due date row does not say why Dispatch refused the day"
+      ).toBe(reason)
+    );
+    expect(
+      within(row).queryByRole("button", { name: CONTROL_LABELS.retry }),
+      "the refusal of a due date on a closed issue offers a Retry Dispatch would refuse again"
+    ).not.toBeInTheDocument();
+    expect(within(row).queryByLabelText(dueDateControlName("CORE-1"))).toBeNull();
+  } finally {
+    view.unmount();
     restore();
   }
 });

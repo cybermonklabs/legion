@@ -12,14 +12,13 @@ export const PARENT_ERROR_ID = "issue-parent-error";
 export const TITLES_READ_FAILED = "Could not read the titles of these issues.";
 
 /**
- * The margin's own side of the issue page's panel: the margin's cards, and - where the margin
- * keeps a column for that panel - the host the panel is moved into, under them.
+ * The margin's own cards on the issue page: the threads anchored in an open document and its
+ * composer, in the wrapper the page draws them in.
  *
- * The panel is drawn once, by the details slot, and appended to this host rather than drawn
- * afresh in it (`slots/details.tsx`): a reader who has typed a message, opened a blocked-by edit
- * or opened one of the panel's lists still has it when Details is closed and opened again.
- * Whether the margin keeps that column is read here as the slot reads it (`margin-slot.tsx`),
- * so the host answers one change of it in one commit.
+ * Whether the margin keeps a column of its own is read here as the slot reads it
+ * (`margin-slot.tsx`), so the wrapper answers one change of it in one commit. No panel of the
+ * page's properties is moved into this host any more: they stand in the sidebar's groups, which
+ * always show (the design's 11.2 and 11.7).
  */
 export function IssueMarginCards({
   conversation,

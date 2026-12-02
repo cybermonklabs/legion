@@ -13,7 +13,6 @@ import {
 } from "../../theme/classes";
 import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { LIMIT_MS, QUIET_MS } from "../doc/refocus-when-settled";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "../issue-page/details-error";
 import { PARENT_ERROR_ID } from "../issue-page/IssueMargin";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
@@ -30,6 +29,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
 import { ClaimChip } from "./ClaimChip";
+import { DueDateControl, type DueDateControlFailure } from "./DueDateControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 import { gatedStepEntries, isProjectRoot } from "./gated-steps";
 import { IssueComponentsLine } from "./IssueComponentsLine";
@@ -92,6 +92,17 @@ function closedStoppedNote(
  *  in the quiet grey that darkens under the pointer. */
 const quietButton = `ds-control inline-flex h-7 items-center rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`;
 
+/** How long the body above the Review group must hold its height to be read as settled, and how
+ *  long the group waits for that at the outside (`useSettledAboveIt`). The sidebar names its own
+ *  pair, as each surface that re-places itself names the bound its own drawing needs: the
+ *  Inbox's column has `COLUMN_QUIET_MS` and `COLUMN_LIMIT_MS` (`inbox/column-limit.ts`), and a
+ *  deep link's landing correction, which must outlive the slowest drawing on the page, has its
+ *  own far longer one (`doc/refocus-when-settled.ts`). A body still growing seconds after the
+ *  page loaded is one the reader is already reading, so the group draws its controls rather than
+ *  waiting on it. */
+const SETTLED_QUIET_MS = 200;
+const SETTLED_LIMIT_MS = 3_000;
+
 /**
  * Whether what stands above the Review group has settled, so a control drawn in it now is drawn
  * in the place it will keep (row 26; the owner, 2026-12-02 04:44Z: "'Approve,' 'Approved V1,'
@@ -105,9 +116,8 @@ const quietButton = `ds-control inline-flex h-7 items-center rounded-md px-2 tex
  * so nothing waits and the controls are drawn at once.
  *
  * What grows is the page's own height, so the hold watches the document's body and lets go once
- * it has held its box for `QUIET_MS`, and never later than `LIMIT_MS`: the clocks of the
- * document's own re-run (`doc/refocus-when-settled.ts`), so a drawing that never settles still
- * leaves the request answerable.
+ * it has held its box for `SETTLED_QUIET_MS`, and never later than `SETTLED_LIMIT_MS`, so a
+ * drawing that never settles still leaves the request answerable.
  */
 function useSettledAboveIt(): boolean {
   const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
@@ -119,10 +129,10 @@ function useSettledAboveIt(): boolean {
     // starts the quiet clock at once.
     const watching = new ResizeObserver(() => {
       window.clearTimeout(quiet);
-      quiet = window.setTimeout(() => setSettled(true), QUIET_MS);
+      quiet = window.setTimeout(() => setSettled(true), SETTLED_QUIET_MS);
     });
     watching.observe(document.body);
-    const limit = window.setTimeout(() => setSettled(true), LIMIT_MS);
+    const limit = window.setTimeout(() => setSettled(true), SETTLED_LIMIT_MS);
     return () => {
       window.clearTimeout(quiet);
       window.clearTimeout(limit);
@@ -255,6 +265,33 @@ export function IssueSidebarGroups({
       }
       onRetry={isClosed ? undefined : failure.retry}
       {...repoRetry}
+    />
+  );
+  // The Due date row's control hands its refused or stopped write to the row to say
+  // (`sayFailure`), as the Repository row's does, with Retry's focus handed on in the same way,
+  // to the row's own first control: the box while one is drawn, else the text the row draws in
+  // its place. A day Dispatch takes for no day of the calendar (`DUE_DATE_INPUT`) it says in the
+  // sentence both issue pages say it in, which the control hands on as its message
+  // (`issue/due-date-words.ts`; the new page's own list takes the same table in, and this file,
+  // which today's pages draw too, reads none of that list), with no Retry, which would send the
+  // same day to the same refusal; every other refusal in Dispatch's words, with the control's
+  // Retry. On a closed issue the line has no Retry, since Dispatch refuses every due date of a
+  // closed issue (`ISSUE_CLOSED`), and a pick the reader stopped says the issue is closed
+  // instead.
+  const dueDateRetry = useRetryHandOff(
+    () => firstUsableIn(document.querySelector('[data-sidebar-row="Due date"]')) ?? null
+  );
+  const sayDueDateFailure = (failure: DueDateControlFailure): ReactNode => (
+    <DetailsErrorLine
+      message={
+        closedStoppedNote(
+          { isClosed, stopped: failure.stopped },
+          `the due date of ${issue.key}`,
+          "due date"
+        ) ?? failure.message
+      }
+      onRetry={isClosed ? undefined : failure.retry}
+      {...dueDateRetry}
     />
   );
   // palette already hold, so the daemon's `project.updated` publish refreshes these steps with
@@ -480,6 +517,18 @@ export function IssueSidebarGroups({
           ) : (
             <span data-sidebar-under-it="">{`${underIt.done} of ${underIt.total} done`}</span>
           )}
+        </SidebarRow>
+        {/* The day the issue is due, beside the children's progress: the row draws the day, or
+            None, as text whose press opens the date box, and on a closed issue the text alone
+            (the design's 11.2; `main`'s row of Details, which this sidebar stands in place of). */}
+        <SidebarRow label="Due date">
+          <DueDateControl
+            disabled={isClosed}
+            dueDate={issue.due_date}
+            inRow
+            issueKey={issue.key}
+            sayFailure={fieldSave === undefined ? undefined : sayDueDateFailure}
+          />
         </SidebarRow>
         {/* The checklist of the issue's spec, its Markdown task list, where it has one. */}
         <SidebarRow label="Checklist">

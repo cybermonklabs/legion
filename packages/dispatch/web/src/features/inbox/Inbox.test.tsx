@@ -626,6 +626,54 @@ test("k enters a band at its last row instead of its heading", async () => {
   }
 });
 
+// The table of the reader's inputs reads a key by what its binding declares (`effectOf`, which
+// runs nothing). Below the split width with no row open the list draws the phone rows, and none
+// of them carries a copy control (`PhoneRows.tsx`): `y` there opens the row's reading view in
+// the list's place at the view's own Copy reference, on a thread row that has a reference as on
+// an ask's, so it moves the reader either way. From the split width up the row's own control
+// copies where it stands and moves nobody.
+test("below the split width with no row open, `y` reads as moving the reader on a thread row and on an ask's short row", async () => {
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  // Each short row of this part's list draws its issue, which reads the issue and its comments
+  // (`AskOwnerLink`, the card's head): held here, as every other row of the file that draws one
+  // holds them, so no read reaches the network.
+  const getIssue = mockIssueReads();
+  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const threads = holdThreadsRead();
+  // Below the split width (1024 px, `INBOX_PHONE_VIEWPORT_QUERY`) with no row open the list is
+  // the whole page and its rows are short: that is where `y` opens the reading view on an ask's
+  // row rather than copying (`main` wrote the case at 1280 px, the width its own Inbox drew
+  // that layout under).
+  const narrow = setWindowWidth(900);
+  const { unmount } = renderInbox();
+  const effectOfY = () => appKeymap.effectOf(new KeyboardEvent("keydown", { key: "y" }));
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+    await threads.land([replyRow("c1")]);
+    await waitFor(() => expect([...rowIds()].sort()).toEqual(["ask-a", "reply:c1"]));
+
+    act(() => {
+      shortRow("reply:c1").focus();
+    });
+    expect(effectOfY()).toBe("moves the reader");
+    act(() => {
+      shortRow("ask-a").focus();
+    });
+    expect(effectOfY()).toBe("moves the reader");
+  } finally {
+    unmount();
+    narrow();
+    threads.restore();
+    listComments.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 function secretRequest(overrides: Partial<CredentialPendingRow> = {}): CredentialPendingRow {
   return {
     approve_url: "https://secrets.example.com/approve/record-1",

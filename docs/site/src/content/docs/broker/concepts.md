@@ -168,13 +168,23 @@ An enrollment has **ended** once its launcher revokes it (the helper does
 as soon as a registered session's process exits), whoever may revoke its machine login revokes that
 login
 ([end a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login)), or its
-lease lapses. A `pod` enrollment's launcher is the one machine login that made it: another login,
-even another login of the same service, such as the Legion daemon's after a restart or after its
-login reached its expiry and it logged in again, is refused
-`NOT_ENROLLING_CREDENTIAL`, and that pod's enrollment ends with its lease or with that machine
-login. From the moment the lease lapses, its next renewal is refused
-`ENROLLMENT_NOT_LIVE`; other session calls remain `PROOF_INVALID`. The broker's sweep, which runs
-every `BROKER_SWEEP_SECONDS`, then ends the enrollment on its first run after the lapse.
+lease lapses. The login that made a `pod` enrollment of another account's pod ends it while its
+credential authenticates, whatever `BROKER_SERVICES` and `BROKER_SERVICE_ENROLLERS` say. A
+credential authenticates only while `BROKER_SERVICE_LOGINS` names its account. On this release one
+ServiceAccount holds one live login credential, so each later login of a Legion daemon's account,
+after a restart, after its login reached its expiry, or from a replaced daemon pod, is that login.
+From the release that drops that one-credential index, each pod's login holds a credential of its
+own, and another token login of the same ServiceAccount and service ends the enrollment only while
+`BROKER_SERVICES` binds the pod's account to that service or to one `BROKER_SERVICE_ENROLLERS`
+lists for it ([Operate](/legion/broker/operate/#what-to-run)). Every other service login is refused
+`NOT_ENROLLING_CREDENTIAL` — a login of another account or service, a service's login that a person
+approved, which carries no subject, and, from that release, another login of the same account and
+service once its service no longer launches the pod's account — and a person's login is refused
+`OPERATOR_MISMATCH`. Unless such a login ends it, that pod's enrollment ends with its lease or with
+the machine login that made it. From the moment the lease lapses, its next renewal is refused
+`ENROLLMENT_NOT_LIVE`; other session calls remain `PROOF_INVALID`.
+The broker's sweep, which runs every `BROKER_SWEEP_SECONDS`, then ends the enrollment on its first
+run after the lapse.
 What an end does to what the enrollment still holds depends on who ended it.
 An end a person makes, revoking the machine login or their sign-in on a box, revokes every grant
 the enrollment held and cancels every request it still had pending, so those leave the approver's
@@ -796,7 +806,11 @@ example `legion-daemon=system:serviceaccount:legion:legion-worker`. A service's 
 pods that a launcher logged in as that service enrolled, and whose projected token proved one of
 that service's accounts: the Legion daemon's worker pods, for `legion-daemon`. A launcher logs in
 as a service with its own token, for an account `BROKER_SERVICE_LOGINS` names; the pod's own token
-proving the pods' account is what makes a pod the service's.
+proving the pods' account is what makes a pod the service's. A launcher of a service that
+`BROKER_SERVICE_ENROLLERS` lists with another service, as `legion-daemon=legion-worker` lists
+`legion-worker` for `legion-daemon`, enrols that other service's pods too, and those pods are that
+service's own sessions and not the launcher's service's
+([Operate](/legion/broker/operate/#what-to-run)).
 
 `BROKER_VM_SERVICES` binds a service to the Google service accounts its machines run as, one entry
 per account, each account bound to one service; for each account, `BROKER_VM_PROJECTS` and

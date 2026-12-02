@@ -196,11 +196,12 @@ export function ShowMoreWords({ count }: { count: ReactNode }): ReactNode {
   );
 }
 
-/** One named section of the panel's properties, open or closed by its own one control. A closed
+/** One named section of a panel of properties, open or closed by its own one control. A closed
  *  section keeps its rows on the page and hides them (`hidden`: out of view, out of the tab order
  *  and out of the accessibility tree), so what a reader sees is what the page holds, and what a
  *  row holds of its own - a draft, an open form, a refusal said in the row - is still there when
- *  the section opens again, as the panel's is when Details does (`slots/details.tsx`). */
+ *  the section opens again. No page draws one now: the properties stand in the sidebar's groups,
+ *  which always show (the design's 11.2 and 11.7). */
 export function PropertySection({
   children,
   drawerBox,

@@ -20,6 +20,7 @@ import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
+import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { useMarginSidebarBox } from "../issue-page/margin-slot";
@@ -246,6 +247,16 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const landing = useItemLanding(route, issue.data);
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
+  const page = useRef<HTMLElement>(null);
+  /** The box that scrolls this page: the column of a reading pane, or the page itself (`null`)
+   *  where the page scrolls it. A tab's place is recorded down that box and put back down the
+   *  same one (`whereTheReaderIs`, `features/doc/readers-place.ts`); recorded from the window
+   *  in a column it would be a number the reader never moves, and every tab would come back at
+   *  the same place. */
+  const theBoxThatScrollsIt = useCallback(
+    () => (page.current === null ? null : whatScrolls(page.current)),
+    []
+  );
   const [specShowDiff, setSpecShowDiff] = useState(false);
   const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
   const [artifactShowDiff, setArtifactShowDiff] = useState(false);
@@ -293,7 +304,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // its label names - the same handler a click reaches, offered while that control is. The
   // digits go through `useIssuePriority` on the route's key, the query key this page reads, so
   // a keyed priority lands in the same cache the picker writes. `IssueHeader` registers the
-  // palette-only issue actions into this same scope; it never pushes one of its own.
+  // palette-only issue actions into this same scope; it never pushes one of its own. Each says
+  // what it does to the reader (`effect`): a key that focuses a header control scrolls the page
+  // to it and a tab chord switches the tab, so both move the reader and the page lets go of
+  // their place for them, where the digits and the pin write without moving anybody.
   const priorityWrite = useIssuePriority(
     route.key,
     issuePriority(issue.data ?? { priority: null })
@@ -301,6 +315,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   useKeymapScope("issue");
   useKeymap("issue", [
     {
+      effect: "moves the reader",
       id: "status",
       keys: "s",
       label: "Focus the status",
@@ -308,6 +323,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       when: () => usableControl(STATUS_SELECT) !== null,
     },
     {
+      effect: "moves the reader",
       id: "priority",
       keys: "p",
       label: "Focus the priority",
@@ -315,6 +331,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       when: () => usableControl(PRIORITY_SELECT) !== null,
     },
     {
+      effect: "moves nothing",
       id: "set-priority",
       keys: ["0", "1", "2", "3"],
       label: "Set priority P0–P3",
@@ -322,6 +339,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       when: () => usableControl(PRIORITY_SELECT) !== null && outsideInputsAndAskCards(),
     },
     {
+      effect: "moves the reader",
       id: "labels",
       keys: "l",
       label: "Edit labels",
@@ -331,6 +349,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     {
       // The heading takes focus only while the issue is open: closed, its `tabIndex` is -1 and
       // `onFocus` does not open the editor, so the key is offered exactly while it edits.
+      effect: "moves the reader",
       id: "title",
       keys: "e",
       label: "Edit the title",
@@ -338,6 +357,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       when: () => usableControl(TITLE_HEADING) !== null,
     },
     {
+      effect: "moves nothing",
       id: "pin",
       keys: "Shift+P",
       label: "Pin or unpin the issue",
@@ -348,7 +368,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       // `s` and `p` put focus in a native select, where every single-key binding is suspended
       // and the next keystroke is the select's own type-ahead - `t` would pick Todo or Testing
       // rather than start the tab chord. Escape is the way back out, as it is on the Inbox
-      // rows, the board's cards and the architecture rows.
+      // rows, the board's cards and the architecture rows. The blur takes the focus off the
+      // control and back to the page, which moves the reader.
+      effect: "moves the reader",
       id: "back",
       inEditable: true,
       keys: "Escape",
@@ -360,6 +382,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       },
     },
     ...tabChords.map(({ keys, label, tab }) => ({
+      effect: "moves the reader" as const,
       id: `tab-${tab}`,
       keys,
       label,
@@ -371,9 +394,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   useLayoutEffect(() => {
     const top = panelScroll.current[activeTab];
     if (top !== undefined) {
-      window.scrollTo({ top });
+      putTheBoxAt(theBoxThatScrollsIt(), top);
     }
-  }, [activeTab]);
+  }, [activeTab, theBoxThatScrollsIt]);
 
   // Once a panel's tab has ever been active, keep rendering its content even
   // while hidden — that is what keeps the Spec document connected and the Conversation's read
@@ -474,8 +497,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
 
   return (
     // A container, so the sidebar stands beside the body only where the page's own column has
-    // room for both (60rem).
-    <section className="@container">
+    // room for both (60rem). The section is the page's own element, which says what scrolls it
+    // (`theBoxThatScrollsIt`).
+    <section className="@container" ref={page}>
       <IssueHeader
         documentArtifact={spec}
         isClosed={isClosed}
@@ -513,7 +537,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             artifactCount={(issue.data.artifacts ?? []).length}
             issueKey={issueKey}
             onBeforeTabChange={(current) => {
-              panelScroll.current[current] = window.scrollY;
+              panelScroll.current[current] = whereTheReaderIs(theBoxThatScrollsIt());
             }}
             toolbar={
               activeTab === "spec" && specToolbar !== undefined ? (

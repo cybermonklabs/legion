@@ -1,3 +1,4 @@
+import { placeInView } from "../doc/readers-place";
 import { firstUsableControlIn } from "./usable-control";
 
 /** The box the sidebar's groups stand in (`issue/IssueSidebar.tsx`). */
@@ -22,7 +23,7 @@ export function openSidebarRow(label: string): void {
     requestAnimationFrame(() => {
       const row = document.querySelector<HTMLElement>(`${SIDEBAR} [data-sidebar-row="${label}"]`);
       if (row === null) return;
-      row.scrollIntoView({ block: "nearest" });
+      placeInView(row, { block: "nearest" });
       firstUsableControlIn(row)?.click();
     })
   );

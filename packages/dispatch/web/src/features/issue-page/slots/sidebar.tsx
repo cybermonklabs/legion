@@ -78,6 +78,8 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
       // The labels' control is in the sidebar's Labels group: the key presses it, as a reader
       // does. While a save of the labels is out the control is busy, `aria-disabled` and
       // refusing to open, so `l` acts only while the control takes a press (`usableControl`).
+      // The press opens the labels' own popover, which takes the focus.
+      effect: "moves the reader",
       id: "labels",
       keys: "l",
       label: LABELS_CONTROL_NAME,
