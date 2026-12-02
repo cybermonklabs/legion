@@ -184,8 +184,9 @@ type Deps struct {
 	TestHooksEnabled bool
 	// TestRouteHooks are the route hooks of a load test's process (cmd/dispatch:
 	// DISPATCH_TEST_ROUTE_DELAY, DISPATCH_TEST_PLANT_ITEM, under the test hooks alone): a delay
-	// before one route's handler and an item planted in another's answers. The zero value, every
-	// deployment's, sets none, and register then mounts every route's handler as it is.
+	// before one route's handler and an item planted in another's answers. Register refuses, by
+	// panicking, a hook on a route its table does not mount. The zero value, every deployment's,
+	// sets none, and register then mounts every route's handler as it is.
 	TestRouteHooks TestRouteHooks
 	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
@@ -1257,6 +1258,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// holds a request to, would refuse, admit or drop requests by a declaration nothing reads
 		// as written, so the table is refused rather than mounted (decode_v2.go).
 		panic("api.Register: the route table holds a route whose request declarations the decoder cannot read: " + strings.Join(undecodable, "; "))
+	}
+	if unmounted := unmountedTestRouteHooks(deps.TestRouteHooks, routes); len(unmounted) > 0 {
+		// A load test's hook on a route this table does not mount would delay or plant into
+		// nothing, and the run that set it would be judged as though it had, so the server refuses
+		// to start, naming the hook, rather than serve without it (test_route_hooks.go).
+		panic("api.Register: a test route hook names a route the table does not mount: " + strings.Join(unmounted, "; "))
 	}
 	s.routeIndex = routeIndexEntries(servedAt(apiV1, routes))
 	s.routeIndexV2 = routeIndexV2Entries(servedAt(apiV2, routes))

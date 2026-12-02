@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -71,14 +72,16 @@ func (rig deliveryRig) sendStamps(t *testing.T, exec func(ctx context.Context, p
 	})
 }
 
-// listenStamps runs the rig's stamp listener on its own database until the test ends.
+// listenStamps runs the rig's stamp listener on its own database until the test ends: a LISTEN on
+// events.CommitsChannel whose every notification the rig's delivery hears, as cmd/dispatch holds
+// one.
 func (rig deliveryRig) listenStamps(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		rig.delivery.Listen(ctx, rig.database.Pool.Listener)
+		(&pglisten.Listener{Owner: "dispatch", Dial: rig.database.Pool.Listener, Channels: []string{events.CommitsChannel}, OnNotify: rig.delivery.Heard}).Run(ctx)
 	}()
 	t.Cleanup(func() {
 		cancel()

@@ -9,11 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 // LiveDeliveryMetric is the histogram of the time from an event's commit to its delivery, by
@@ -379,9 +376,14 @@ func (d *LiveDelivery) GiveUpWaiting() {
 	}
 }
 
-// heard keeps the stamps one notification on CommitsChannel carries (encodeStamps), from any
-// process, this one's own included.
-func (d *LiveDelivery) heard(_, payload string) {
+// Heard keeps the stamps one notification on CommitsChannel carries (encodeStamps), from any
+// process, this one's own included: the OnNotify of the process's stamp listener, which
+// cmd/dispatch holds on CommitsChannel from its start until its final metrics lines, past the
+// shutdown's wait for the live sockets, so a frame written then still finds its stamp.
+func (d *LiveDelivery) Heard(_, payload string) {
+	if d == nil {
+		return
+	}
 	now := d.clock.Now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -401,16 +403,6 @@ func (d *LiveDelivery) heard(_, payload string) {
 			}
 		}
 	}
-}
-
-// Listen holds a LISTEN on CommitsChannel on a connection dial opens, keeping every stamp it
-// hears, until ctx ends. cmd/dispatch runs it from its start until its final metrics lines, past
-// the shutdown's wait for the live sockets, so a frame written then still finds its stamp.
-func (d *LiveDelivery) Listen(ctx context.Context, dial func(ctx context.Context) (*pgx.Conn, error)) {
-	if d == nil {
-		return
-	}
-	(&pglisten.Listener{Owner: "dispatch", Dial: dial, Channels: []string{CommitsChannel}, OnNotify: d.heard}).Run(ctx)
 }
 
 // NotifyCommits is the one statement SendCommits sends each batch of stamps in: one notification

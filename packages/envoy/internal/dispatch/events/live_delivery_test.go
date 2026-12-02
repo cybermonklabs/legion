@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -77,7 +78,7 @@ func TestALateStampStillTimesFromTheCommit(t *testing.T) {
 	listened := make(chan struct{})
 	go func() {
 		defer close(listened)
-		framing.Listen(listening, database.Pool.Listener)
+		(&pglisten.Listener{Owner: "dispatch", Dial: database.Pool.Listener, Channels: []string{CommitsChannel}, OnNotify: framing.Heard}).Run(listening)
 	}()
 	t.Cleanup(func() {
 		stopListening()
@@ -225,7 +226,7 @@ func TestEveryStampOfABigCommitIsSentWithinTheNotificationBound(t *testing.T) {
 		if len(payload) > stampPayloadBytes {
 			t.Fatalf("a notification of %d bytes, past the %d bound", len(payload), stampPayloadBytes)
 		}
-		d.heard(CommitsChannel, payload)
+		d.Heard(CommitsChannel, payload)
 	}
 	for _, stamp := range []commitStamp{big, small} {
 		for _, id := range stamp.ids {

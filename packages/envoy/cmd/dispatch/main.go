@@ -854,7 +854,7 @@ func main() {
 	broker.TimeDelivery(liveDelivery)
 	stamps, stopStamps := context.WithCancel(context.Background())
 	var stamping sync.WaitGroup
-	stamping.Go(func() { liveDelivery.Listen(stamps, database.Pool.Listener) })
+	stamping.Go(func() { commitStampListener(liveDelivery, database.Pool).Run(stamps) })
 	stamping.Go(func() { liveDelivery.SendCommits(stamps, sendCommitStamps(database.Pool)) })
 	defer func() {
 		stopStamps()

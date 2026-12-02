@@ -86,15 +86,14 @@ func TestTheRouteDelayHookDelaysOnlyItsRoute(t *testing.T) {
 }
 
 // DISPATCH_TEST_ROUTE_DELAY is refused without DISPATCH_TEST_HOOKS=1, and with it for a value that
-// names no route of the API table (a socket's included) or no positive duration.
+// is not a route and a positive duration. A route the API table does not mount is refused where the
+// server registers its routes (TestARouteHookOnAnUnmountedRouteStopsTheRegistration).
 func TestTheRouteDelayHookIsRefusedWithoutTestHooks(t *testing.T) {
 	t.Parallel()
 	refusedWith(t, map[string]string{"DISPATCH_TEST_ROUTE_DELAY": "GET /api/v1/whoami=1s"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_ROUTE_DELAY")
 	for value, naming := range map[string]string{
-		"GET /api/v1/nothing=1s": "mounts no GET /api/v1/nothing",
-		"GET /ws/live=1s":        "mounts no GET /ws/live",
-		"GET /api/v1/whoami=0s":  "not a positive Go duration",
-		"GET /api/v1/whoami":     "is not <METHOD> <pattern>=<value>",
+		"GET /api/v1/whoami=0s": "not a positive Go duration",
+		"GET /api/v1/whoami":    "is not <METHOD> <pattern>=<value>",
 	} {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ROUTE_DELAY": value}, naming)
 	}
@@ -163,20 +162,47 @@ func TestThePlantHookAddsTheItemToOnlyItsRoute(t *testing.T) {
 }
 
 // DISPATCH_TEST_PLANT_ITEM is refused without DISPATCH_TEST_HOOKS=1, and with it for a value that
-// names no route of the API table or no issue key.
+// is not a route and an issue key. A route the API table does not mount is refused where the server
+// registers its routes (TestARouteHookOnAnUnmountedRouteStopsTheRegistration).
 func TestThePlantHookIsRefusedWithoutTestHooks(t *testing.T) {
 	t.Parallel()
 	refusedWith(t, map[string]string{"DISPATCH_TEST_PLANT_ITEM": "GET /api/v1/projects=TT-2"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_PLANT_ITEM")
 	for value, naming := range map[string]string{
-		"GET /api/v1/nothing=TT-2": "mounts no GET /api/v1/nothing",
-		"GET /auth/whoami=TT-2":    "mounts no GET /auth/whoami",
-		"GET /api/v1/projects=tt":  "not an issue key",
-		"GET /api/v1/projects=":    "is not <METHOD> <pattern>=<value>",
+		"GET /api/v1/projects=tt": "not an issue key",
+		"GET /api/v1/projects=":   "is not <METHOD> <pattern>=<value>",
 	} {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_PLANT_ITEM": value}, naming)
 	}
 	if hooks := resolveWith(t, nil).TestRouteHooks; hooks.PlantRoute != "" || hooks.PlantIssue != "" {
 		t.Errorf("unset, the plant hook reads %+v, want none", hooks)
+	}
+}
+
+// A hook whose route the API table does not mount - a route nothing serves, a socket, a sign-in
+// route, each mounted beside the table if at all - passes the boot configuration, which reads its
+// syntax alone, and stops the server's registration of its routes (api.Register), before it
+// serves, with a refusal naming the hook's setting and its route.
+func TestARouteHookOnAnUnmountedRouteStopsTheRegistration(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ setting, value, route string }{
+		{"DISPATCH_TEST_ROUTE_DELAY", "GET /api/v1/nothing=1s", "GET /api/v1/nothing"},
+		{"DISPATCH_TEST_ROUTE_DELAY", "GET /ws/live=1s", "GET /ws/live"},
+		{"DISPATCH_TEST_PLANT_ITEM", "GET /api/v1/nothing=TT-2", "GET /api/v1/nothing"},
+		{"DISPATCH_TEST_PLANT_ITEM", "GET /auth/whoami=TT-2", "GET /auth/whoami"},
+	} {
+		t.Run(row.setting+" "+row.value, func(t *testing.T) {
+			t.Parallel()
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", row.setting: row.value})
+			refusal := func() (refusal any) {
+				defer func() { refusal = recover() }()
+				routerFor(t, boot, routes.AppContextOptions{})
+				return nil
+			}()
+			text, _ := refusal.(string)
+			if want := row.setting + ": the route table mounts no " + row.route; !strings.Contains(text, want) {
+				t.Fatalf("registering the routes under %s=%q refused with %v, want a refusal naming %q", row.setting, row.value, refusal, want)
+			}
+		})
 	}
 }
 
@@ -354,7 +380,7 @@ func TestAStampAfterWaitBackgroundStillTimesItsFrame(t *testing.T) {
 	broker.TimeDelivery(committing)
 	stamps, stopStamps := context.WithCancel(context.Background())
 	t.Cleanup(stopStamps)
-	go framing.Listen(stamps, other.Pool.Listener)
+	go commitStampListener(framing, other.Pool).Run(stamps)
 	go committing.SendCommits(stamps, sendCommitStamps(other.Pool))
 	heardBy(t, framing, broker, -1)
 
