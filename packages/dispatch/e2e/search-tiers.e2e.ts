@@ -1,6 +1,6 @@
 import { createIssue, createProject, search as searchByApi } from "./api";
 import { embeddedQueries, forgetEmbedCalls, setEmbedMarkers } from "./fake-embedder-helpers";
-import { searchPath } from "./keyboard-palette";
+import { searchPath } from "./search";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 

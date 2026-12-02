@@ -6725,14 +6725,13 @@ Each item below names a path with its method and identity, then its purpose.
   The web app does not automatically repeat a search after it returns marked keyword hits because of a meaning timeout.
   A fifth concurrent meaning search returns `503 SEARCH_BUSY` with `Retry-After: 1`; the web app and CLI honor that header.
   Keyword-only searches use no slot, and related-item checks can use only three of the four slots.
-  This route declares `q`, `project`, `limit` and `offset` alone.
-  `number_project`, `status`, `author`, `updated_since`, `keywords_only`, `kind` and `count` are declared on `GET /api/v1/search/results` below, and a client sends a search carrying one of them there.
-  It still reads all eleven, refusing each of those seven under its own code (`400 INVALID_NUMBER_PROJECT`, `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`, `INVALID_KEYWORDS_ONLY`, `INVALID_QUERY`, `INVALID_COUNT`), so a page served by an earlier release that sends one here is still answered as it asked ([Search](#search)).
+  This route declares `q`, `project`, `limit` and `offset` alone, and `GET /api/v1/search/results` below declares the other seven.
   Keyword search finds a text whose search vector would pass Postgres's limit on one vector by the words in its opening part only ([Search](#search)).
 
 - `/api/v1/search/results?q=&project=&number_project=&status=&author=&updated_since=&keywords_only=&kind=&count=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 
   The same search as `GET /api/v1/search`: the same handler, the same answer and the same refusals.
+  `GET /api/v1/search` still reads all eleven, refusing each of the seven it does not declare under its own code (`400 INVALID_NUMBER_PROJECT`, `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`, `INVALID_KEYWORDS_ONLY`, `INVALID_QUERY`, `INVALID_COUNT`), so a page served by an earlier release that sends one there is still answered as it asked ([Search](#search)).
   It declares all eleven members, so every generated client offers the seven here and nowhere else, and a client sends a search carrying `number_project`, `status`, `author`, `updated_since` or `keywords_only` here, because a build released before those five answers this path `404 NOT_FOUND no route for GET /api/v1/search/results`, where it answers the other path with the member dropped ([Search](#search)).
   `kind` is younger than this path, so a build that serves the path but was released before `kind` answers both paths with `kind` dropped, which is every kind's rows where one kind's were asked for: a client that must know the rows are narrowed reads each result's own `kind`.
   `count` is younger still, and a build released before it answers both paths with `count` dropped, which is the exact count that build always answered, with no `total_capped`.
