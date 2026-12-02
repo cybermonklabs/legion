@@ -1,0 +1,155 @@
+import { expect, test } from "bun:test";
+
+import { layOutScrollBox } from "../../__tests__/scroll-box";
+import { pansSideways, swipeBetweenItems, swipeStep } from "./swipe-between-items";
+
+/** An opened item with something drawn in it, where a finger lands. */
+function item(): { box: HTMLElement; words: HTMLElement } {
+  const box = document.createElement("div");
+  const words = document.createElement("p");
+  box.append(words);
+  document.body.append(box);
+  return { box, words };
+}
+
+/** A finger's event as the browser sends it: happy-dom builds no `TouchEvent` with a touch list,
+ *  and the rule reads the places of the touches alone, so the row dispatches an event carrying
+ *  that one list. */
+function finger(
+  on: HTMLElement,
+  type: "touchstart" | "touchmove" | "touchend" | "touchcancel",
+  ...points: readonly (readonly [across: number, down: number])[]
+): void {
+  const event = new Event(type, { bubbles: true });
+  Object.defineProperty(event, "touches", {
+    value: points.map(([across, down]) => ({ clientX: across, clientY: down })),
+  });
+  on.dispatchEvent(event);
+}
+
+/** The steps a swipe takes, and what it took: the view hands its two steps in at the lift. */
+function steps() {
+  const taken: string[] = [];
+  return {
+    taken,
+    both: { next: () => taken.push("next"), previous: () => taken.push("previous") },
+  };
+}
+
+test("a swipe steps to the item on the side it ran, and a short or a slanted one steps nowhere", () => {
+  expect(swipeStep(-120, 10)).toBe("next");
+  expect(swipeStep(120, -10)).toBe("previous");
+  // Shorter than the travel a swipe must cover, however straight it is.
+  expect(swipeStep(-40, 0)).toBeUndefined();
+  expect(swipeStep(47, 0)).toBeUndefined();
+  expect(swipeStep(48, 0)).toBe("previous");
+  // The arc of a thumb scrolling the item down: far across, but much farther down.
+  expect(swipeStep(-60, -320)).toBeUndefined();
+  expect(swipeStep(-100, 60)).toBeUndefined();
+  expect(swipeStep(-100, 49)).toBe("next");
+  expect(swipeStep(0, 0)).toBeUndefined();
+});
+
+test("a finger that runs across the item opens the item that side, and the lift reads the steps the view holds then", () => {
+  const { box, words } = item();
+  const { both, taken } = steps();
+  const stop = swipeBetweenItems(box, () => both);
+  try {
+    finger(words, "touchstart", [320, 400]);
+    finger(words, "touchmove", [240, 404]);
+    finger(words, "touchend");
+    expect(taken).toEqual(["next"]);
+
+    finger(words, "touchstart", [60, 400]);
+    finger(words, "touchmove", [200, 390]);
+    finger(words, "touchend");
+    expect(taken).toEqual(["next", "previous"]);
+  } finally {
+    stop();
+    box.remove();
+  }
+});
+
+test("a scroll down, a second finger and a cancelled touch step nowhere, and neither does a swipe after the view let go", () => {
+  const { box, words } = item();
+  const { both, taken } = steps();
+  const stop = swipeBetweenItems(box, () => both);
+  try {
+    // A thumb's arc as it scrolls the item down: 60 px across over 320 px up the screen.
+    finger(words, "touchstart", [200, 600]);
+    finger(words, "touchmove", [170, 440]);
+    finger(words, "touchmove", [140, 280]);
+    finger(words, "touchend");
+    expect(taken).toEqual([]);
+
+    // A second finger joins: a pinch, not a swipe.
+    finger(words, "touchstart", [320, 400]);
+    finger(words, "touchmove", [280, 400], [120, 500]);
+    finger(words, "touchmove", [240, 400]);
+    finger(words, "touchend");
+    expect(taken).toEqual([]);
+
+    finger(words, "touchstart", [320, 400]);
+    finger(words, "touchmove", [240, 400]);
+    finger(words, "touchcancel");
+    finger(words, "touchend");
+    expect(taken).toEqual([]);
+
+    stop();
+    finger(words, "touchstart", [320, 400]);
+    finger(words, "touchmove", [240, 400]);
+    finger(words, "touchend");
+    expect(taken).toEqual([]);
+  } finally {
+    stop();
+    box.remove();
+  }
+});
+
+test("a finger that lands in a block that pans sideways pans it and opens no item", () => {
+  const { box } = item();
+  const code = document.createElement("pre");
+  box.append(code);
+  layOutScrollBox(code, { client: 358, scroll: 1_200 });
+  const { both, taken } = steps();
+  const stop = swipeBetweenItems(box, () => both);
+  try {
+    expect(pansSideways(code, box)).toBe(true);
+    finger(code, "touchstart", [320, 400]);
+    finger(code, "touchmove", [240, 400]);
+    finger(code, "touchend");
+    expect(taken).toEqual([]);
+  } finally {
+    stop();
+    box.remove();
+  }
+});
+
+test("a block the item shows whole, and one that scrolls down alone, pan nowhere sideways", () => {
+  const { box, words } = item();
+  try {
+    const code = document.createElement("pre");
+    box.append(code);
+    layOutScrollBox(code, { client: 358, scroll: 358 });
+    expect(pansSideways(code, box)).toBe(false);
+    expect(pansSideways(words, box)).toBe(false);
+    expect(pansSideways(null, box)).toBe(false);
+  } finally {
+    box.remove();
+  }
+});
+
+test("a scroller that is no code block, table or board pans sideways by its own overflow", () => {
+  const { box } = item();
+  const strip = document.createElement("div");
+  box.append(strip);
+  layOutScrollBox(strip, { client: 358, scroll: 900 });
+  try {
+    strip.style.overflowX = "hidden";
+    expect(pansSideways(strip, box)).toBe(false);
+    strip.style.overflowX = "auto";
+    expect(pansSideways(strip, box)).toBe(true);
+  } finally {
+    box.remove();
+  }
+});

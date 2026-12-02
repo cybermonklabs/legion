@@ -2266,8 +2266,9 @@ test("the default shapes keep their recorded class strings", async () => {
       "mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-slate-700 dark:text-slate-300",
     // Asked of nobody, the turn is the words "Waiting on a person", which carry no class.
     "AskCard turn": null,
-    // The turn an agent holds.
-    "AskCard turn, an agent's": "min-w-0 [overflow-wrap:anywhere]",
+    // The turn an agent holds, whose name stands on one line in its chip, cut with an ellipsis
+    // (Verification's row 25; `ask-body/AskBody.tsx`'s `framedTurn`).
+    "AskCard turn, an agent's": "min-w-0 truncate leading-6",
     // The card's reference and its copy handles stand in the head's "⋯" menu now
     // (`AskFrameHead`'s `MoreMenu`), so the line they stood on is that menu's panel.
     "AskCard handles line":

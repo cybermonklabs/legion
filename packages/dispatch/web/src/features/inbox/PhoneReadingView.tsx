@@ -25,6 +25,7 @@ import { type InboxListRow, rowId, threadOwner } from "./list-row";
 import { PhoneShape, phoneControl } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./reading-view-landing";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { useSwipeBetweenItems } from "./swipe-between-items";
 
 /** The reading view's way to the rows beside the open one, in the order the list draws them:
  *  undefined where the open row has no row that side (`PaneSelection.neighbour`). */
@@ -150,7 +151,8 @@ const READER_MOVES = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
  * - **Body**: the pane, whose scroller starts its content under the strip, and whose question
  *   card draws a short top (`AskCard`), so the item's words start right under the strip. An
  *   approval's whole state draws in the item, under its question, where it wraps
- *   (`AskCard`'s `approvalState`).
+ *   (`AskCard`'s `approvalState`). A swipe across it opens the item beside it, as Previous and
+ *   Next do (`swipe-between-items.ts`).
  */
 export function PhoneReadingView({
   children,
@@ -270,6 +272,9 @@ export function PhoneReadingView({
         };
   const previous = step(steps.previous);
   const next = step(steps.next);
+  // A swipe across the item steps the same way, which is what a reader reaches for on a phone,
+  // where Previous and Next are two squares at the far end of the strip.
+  useSwipeBetweenItems(body, { next, previous });
   return (
     // One column and one row of `minmax(0, 1fr)`: an implicit track is as wide as its widest
     // item's narrowest form, and the pane would widen it past the screen. The strip and the panel

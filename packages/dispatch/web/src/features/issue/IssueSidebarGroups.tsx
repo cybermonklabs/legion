@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { apiErrorMessage } from "../../api/client";
@@ -13,8 +13,10 @@ import {
 } from "../../theme/classes";
 import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { LIMIT_MS, QUIET_MS } from "../doc/refocus-when-settled";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "../issue-page/details-error";
 import { PARENT_ERROR_ID } from "../issue-page/IssueMargin";
+import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { firstUsableControlIn, firstUsableIn } from "../issue-page/usable-control";
 import type { IssueHeaderWrites } from "../issue-page/useIssueHeaderWrites";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
@@ -89,6 +91,46 @@ function closedStoppedNote(
 /** The sidebar's own quiet control: the height of every other control of the design language,
  *  in the quiet grey that darkens under the pointer. */
 const quietButton = `ds-control inline-flex h-7 items-center rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`;
+
+/**
+ * Whether what stands above the Review group has settled, so a control drawn in it now is drawn
+ * in the place it will keep (row 26; the owner, 2026-12-02 04:44Z: "'Approve,' 'Approved V1,'
+ * and 'Request changes' just appear on the page wherever they happen to flow after the page
+ * reloads").
+ *
+ * It waits only where the page draws the sidebar after the body, at 760 px and below
+ * (`HEADER_SCROLLS_QUERY`, the design's 11.2): there the whole body stands above the group, and
+ * it grows as its document draws and its reads land, which carries everything under it down the
+ * page. Beside the body and under the header the group stands in a box the body does not move,
+ * so nothing waits and the controls are drawn at once.
+ *
+ * What grows is the page's own height, so the hold watches the document's body and lets go once
+ * it has held its box for `QUIET_MS`, and never later than `LIMIT_MS`: the clocks of the
+ * document's own re-run (`doc/refocus-when-settled.ts`), so a drawing that never settles still
+ * leaves the request answerable.
+ */
+function useSettledAboveIt(): boolean {
+  const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    if (!afterTheBody) return;
+    let quiet: number | undefined;
+    // The observer reports the box as it starts watching, so a page that is already still
+    // starts the quiet clock at once.
+    const watching = new ResizeObserver(() => {
+      window.clearTimeout(quiet);
+      quiet = window.setTimeout(() => setSettled(true), QUIET_MS);
+    });
+    watching.observe(document.body);
+    const limit = window.setTimeout(() => setSettled(true), LIMIT_MS);
+    return () => {
+      window.clearTimeout(quiet);
+      window.clearTimeout(limit);
+      watching.disconnect();
+    };
+  }, [afterTheBody]);
+  return !afterTheBody || settled;
+}
 
 /**
  * The issue page's sidebar, in the design's groups (Part 2, 11.2): every property that stood in
@@ -240,6 +282,9 @@ export function IssueSidebarGroups({
   // both away at once, and a draft never had them. The document's record is the issue's own
   // read, so the group sends no read of its own for this.
   const approvalState = documentArtifact?.approval?.state;
+  // Whether the Review group's three controls may be drawn: each stands in the place it keeps,
+  // so where the body stands above them they wait for it to settle (row 26).
+  const settledAboveIt = useSettledAboveIt();
   const showApprovalActions = approvalState === "awaiting" || approvalState === "stale";
   const pullRequests: ExternalLink[] = [];
   const otherLinks: ExternalLink[] = [];
@@ -452,27 +497,36 @@ export function IssueSidebarGroups({
           className="flex min-w-0 flex-wrap items-center gap-2 text-sm"
           data-testid="issue-review"
         >
-          {/* A root issue of a gated project reads its gate step by step; the chip stays beside
-              those steps whenever no step drawn reviews the primary document, so an open request
-              on that document can always be answered here. Every other issue keeps the chip. */}
-          {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : (
-            <ApprovalChip
-              artifact={documentArtifact}
-              layout="contents"
-              showActions={showApprovalActions}
-              variant="header"
-            />
+          {/* The group draws its heading alone until what stands above it has settled, where
+              that can still move it (`useSettledAboveIt`): the state chip, Approve and Request
+              changes are drawn in the place they will keep or not yet drawn at all (row 26). */}
+          {!settledAboveIt ? null : (
+            <>
+              {/* A root issue of a gated project reads its gate step by step; the chip stays
+                  beside those steps whenever no step drawn reviews the primary document, so an
+                  open request on that document can always be answered here. Every other issue
+                  keeps the chip. */}
+              {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : (
+                <ApprovalChip
+                  artifact={documentArtifact}
+                  layout="contents"
+                  showActions={showApprovalActions}
+                  variant="header"
+                />
+              )}
+              {entries.length === 0 ? null : (
+                <ApprovalSteps entries={entries} primaryArtifactId={issue.primary_artifact_id} />
+              )}
+              {/* "Not requested" where no approval has been asked for: the chip draws nothing
+                  for a document with no approval or one still in draft (the design's 11.2,
+                  Review). */}
+              {(documentArtifact?.approval === undefined ||
+                documentArtifact.approval.state === "draft") &&
+              entries.length === 0 ? (
+                <EmptyValue>Not requested</EmptyValue>
+              ) : null}
+            </>
           )}
-          {entries.length === 0 ? null : (
-            <ApprovalSteps entries={entries} primaryArtifactId={issue.primary_artifact_id} />
-          )}
-          {/* "Not requested" where no approval has been asked for: the chip draws nothing for a
-              document with no approval or one still in draft (the design's 11.2, Review). */}
-          {(documentArtifact?.approval === undefined ||
-            documentArtifact.approval.state === "draft") &&
-          entries.length === 0 ? (
-            <EmptyValue>Not requested</EmptyValue>
-          ) : null}
         </div>
       </SidebarGroup>
       <SidebarGroup id="issue-sidebar-code" title="Code">

@@ -331,6 +331,9 @@ export async function seedRootIssue(): Promise<string> {
 export async function seedApprovalWithReplies(replies = 3): Promise<OpenAskSeed> {
   const key = await project();
   const issue = await createIssue({
+    // `force` past the possible-duplicate guard, as `seedOpenAsk` does: a row that reads a
+    // request with no reply beside one with replies seeds this issue twice (row 26).
+    force: true,
     project: key,
     spec: "# Rollout\n\nThe ledger moves first.\n",
     title: "The ledger's rollout order",
@@ -2028,4 +2031,50 @@ export async function seedNamedAgents(): Promise<NamedAgentsSeed> {
     "the ask-back hands the turn to the agent"
   ).toBe("agent");
   return { askedBackAskId, issueKey: issue.key, openAskId };
+}
+
+/** A code block's one line, wider than any phone screen: 200 digits with no space in them, so
+ *  nothing wraps it and the block pans sideways inside its own box (the layout rules' point 4,
+ *  `web/src/AGENTS.md`). */
+const WIDE_CODE_LINE = `legion-ledger replay --mirror=eastern --window=${"0123456789".repeat(20)}`;
+
+/** What one of the five swiped items asks: twenty readings, so the opened item is taller than
+ *  the screen at both widths the row reads and a scroll of the reader's moves it; and, for the
+ *  one item that holds it, a code block wider than the screen at the foot, below the fold, so a
+ *  swipe across the middle of the screen lands on the question's words on every item. */
+function swipeQuestion(name: string, code: boolean): string {
+  const parts = [`Do we replay the ${name} mirror now, or wait for the freeze?`];
+  for (let reading = 1; reading <= 20; reading += 1) {
+    parts.push(
+      `Reading ${reading} of the ${name} window: the drift held through the night, and the ledger's cap stood where the last freeze left it.`
+    );
+  }
+  if (code) parts.push(["```sh", WIDE_CODE_LINE, "```"].join("\n"));
+  return parts.join("\n\n");
+}
+
+export interface SwipeItemsSeed {
+  /** The five questions, in the order they were seeded. */
+  readonly asks: readonly OpenAskSeed[];
+  /** The one whose question ends in a code block wider than the screen. */
+  readonly code: OpenAskSeed;
+}
+
+/** Five open questions, each taller than a phone's screen and one of them holding a code block
+ *  wider than it: the Inbox a reader swipes through on a phone (c-swipe). */
+export async function seedSwipeItems(): Promise<SwipeItemsSeed> {
+  const names = ["eastern", "northern", "western", "southern", "coastal"];
+  const asks: OpenAskSeed[] = [];
+  for (const [index, name] of names.entries()) {
+    const holdsCode = index === 2;
+    asks.push(
+      await seedOpenAsk({
+        question: swipeQuestion(name, holdsCode),
+        title: `Hold the ${name} ledger's cost under its monthly cap`,
+      })
+    );
+  }
+  const [, , code] = asks;
+  if (code === undefined) throw new Error("the five swiped items were not seeded");
+  return { asks, code };
 }

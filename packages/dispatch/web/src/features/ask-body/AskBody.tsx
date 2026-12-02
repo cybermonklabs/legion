@@ -1108,8 +1108,14 @@ export function AskBody({
           </div>
         </>
       )}
+      {/* The document the request covers, named under the question and over the state: the one
+          line of the request's own heading that stands between them (row 26 reads the state
+          against it). */}
       {isApproval && documentLink ? (
-        <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
+        <p
+          className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}
+          data-ask-approval-link=""
+        >
           <AskApprovalLink ask={displayedAsk} marks={marks} />
         </p>
       ) : null}

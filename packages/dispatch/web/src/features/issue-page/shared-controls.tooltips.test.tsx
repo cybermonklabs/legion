@@ -2022,6 +2022,17 @@ const NOT_VALUES: readonly (readonly [what: string, selector: string])[] = [
   ["AssigneeControl's initial", "[data-initial]"],
 ];
 
+/**
+ * The one chip a value is held to one line in on purpose, and the only element the rule below
+ * passes over: an agent's name (`data-one-line-name`, `ask-body/AskBody.tsx`). Verification's
+ * row 25 holds it to one line, cut with an ellipsis, with the whole name in the chip's own text,
+ * which is what a screen reader reads out and what the chip's accessible name carries: an
+ * agent's name is a session title of about sixty characters holding an issue key, and wrapped at
+ * its spaces it read as two names on a phone and broke inside the key (c-fixes row 25,
+ * INFRA-6757's acceptance). Every other value wraps inside its row.
+ */
+const ONE_LINE_BY_ROW_25 = "[data-one-line-name]";
+
 /** The text an element holds itself, not inside a child element. */
 function ownText(element: Element): string {
   return [...element.childNodes]
@@ -2079,7 +2090,8 @@ function described(element: Element): string {
  *  has no bound on its width (`STAYS_IN_ITS_LINE`), or it, an element of its text inside it, or
  *  an element around it up to `root` holds its line or its width (`HOLDS_ITS_LINE`). A text box
  *  is exempt from the first alone: it draws its value on one line, which it scrolls inside its
- *  own width and no class breaks, so it narrows to its line instead, which the rest is read for. */
+ *  own width and no class breaks, so it narrows to its line instead, which the rest is read for.
+ *  The one chip held to one line by a rule of its own is passed over (`ONE_LINE_BY_ROW_25`). */
 function wrapOffences(mountName: string, value: Element, root: Element): string[] {
   const named = `${mountName}: ${described(value)}`;
   const offences: string[] = [];
@@ -2106,6 +2118,7 @@ function wrapOffences(mountName: string, value: Element, root: Element): string[
   ];
   for (const [where, elements] of read) {
     for (const element of elements) {
+      if (element.matches(ONE_LINE_BY_ROW_25)) continue;
       const held = holdsItsLine(element);
       if (held.length === 0) continue;
       offences.push(

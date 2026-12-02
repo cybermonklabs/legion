@@ -27,6 +27,7 @@ import { statusLabel } from "../web/src/features/project/board-model";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { getAsk, getIssue } from "./api";
 import { recordClipboard } from "./clipboard";
+import { nextFrames, settledScrollTop } from "./frames";
 import {
   AGENT_TITLES,
   ANCHOR_QUOTE,
@@ -72,6 +73,7 @@ import {
   seedRootIssue,
   seedRootWithLinks,
   seedSettledCards,
+  seedSwipeItems,
   seedThreadRows,
   seedThreeOpenQuestions,
   TALL_DOCUMENT_STEPS,
@@ -85,10 +87,13 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
+import { drawnIds } from "./inbox-view";
 import { focusRow, focusThePage, nodeRow, nodeRows, rowAct } from "./issue-page-g";
 import { pendingWrites } from "./keyed-writes";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
+import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
+import { touchDrag } from "./touch";
 import { assertPageFits } from "./unclipped";
 import { signIn } from "./users";
 
@@ -5713,4 +5718,544 @@ test("row 25: at 390 px an agent's name stands on one line in its chip @phone @p
     "Dashboard",
     open
   );
+});
+
+/** The windows the swipe row reads: a phone's whole screen, and the phone layout at its widest,
+ *  2 px below the split width, where the page draws no reading column and the item's own strip
+ *  carries Previous and Next (Verification v35). Each is opened with touch on. */
+const SWIPE_WINDOWS = [
+  { height: 844, width: 390 },
+  { height: 768, width: PHONE_LAYOUT_WIDTH },
+] as const;
+
+/** Swipes one finger `way` across the middle of the opened item, from one side of it to the
+ *  other: real touch through Chromium's own input (`e2e/touch.ts`), so the browser's own
+ *  scrolling runs under it as it does under a reader's thumb. The middle of the item is the
+ *  question's words at every item the row opens: the one code block it seeds is at the foot of
+ *  its question, below the fold (`seedSwipeItems`). */
+async function swipeItem(page: Page, way: "left" | "right"): Promise<void> {
+  const box = await boxOf(paneScroller(page), "the opened item");
+  const down = box.y + box.height / 2;
+  const near = box.x + 40;
+  const far = box.x + box.width - 40;
+  const [from, to] = way === "left" ? [far, near] : [near, far];
+  await touchDrag(page, { x: from, y: down }, { x: to, y: down }, 0);
+}
+
+/** Scrolls the opened item down with a thumb: 320 px up the screen, with the 60 px across that
+ *  a thumb's arc carries with it, which is no swipe (`SWIPE_SLOPE`). */
+async function scrollItemByThumb(page: Page): Promise<void> {
+  const box = await boxOf(paneScroller(page), "the opened item");
+  const across = box.x + box.width / 2;
+  const down = box.y + box.height * 0.8;
+  await touchDrag(page, { x: across, y: down }, { x: across - 60, y: down - 320 }, 0);
+}
+
+/** Pans one finger sideways inside `code`, from near its right edge to near its left. */
+async function panCodeBlock(page: Page, code: Locator): Promise<void> {
+  const box = await boxOf(code, "the code block");
+  const down = box.y + box.height / 2;
+  await touchDrag(page, { x: box.x + box.width - 8, y: down }, { x: box.x + 8, y: down }, 0);
+}
+
+// INFRA-6758's architect, dispatch://INFRA-6758/comment/14505f7d-8c7e-4a01-963b-a043a919bfb4, on
+// the owner's words of 2026-12-01 17:37Z, "You can't swipe between items in the inbox" (spec v10
+// R10, c-swipe): in the Inbox's phone layout a horizontal swipe on an opened item opens the item
+// beside it - a swipe to the left the next, a swipe to the right the previous - as Previous and
+// Next do; a vertical scroll opens no other item; and a sideways scroll inside a code block
+// scrolls that block and opens no other item.
+// SLOW(>=2s): five items seeded, then two windows, each opened, swiped through four times,
+// stepped with Previous and Next, scrolled with a thumb and panned inside its code block.
+test("a swipe on an opened item opens the next or the previous item @phone", async ({
+  browser,
+}) => {
+  test.slow();
+  const seed = await seedSwipeItems();
+  for (const size of SWIPE_WINDOWS) {
+    const named = `${size.width}x${size.height}`;
+    const context = await browser.newContext({ hasTouch: true, viewport: size });
+    await signIn(context, "alice");
+    const page = await context.newPage();
+    try {
+      await page.goto("/?assignee=everyone");
+      await expect(
+        page.getByRole("status", { name: INBOX_LOADING }),
+        `${named}: the Inbox's own read answers`
+      ).toHaveCount(0, { timeout: INBOX_READ_WAIT });
+      await expect(
+        page.locator("[data-inbox-row]"),
+        `${named}: the five items the row seeded`
+      ).toHaveCount(5);
+      const [, second, third, fourth] = await drawnIds(page);
+      const view = readingView(page);
+      const opened = (what: string, id: string) =>
+        expect(view, `${named}: ${what}`).toHaveAttribute("data-inbox-reading-row", id);
+
+      await selectRow(page, third);
+      await opened("the third item is open", third);
+      await swipeItem(page, "left");
+      await opened("a swipe to the left opens the next item", fourth);
+      await swipeItem(page, "right");
+      await opened("a swipe to the right opens the previous item", third);
+      await swipeItem(page, "right");
+      await opened("a second swipe to the right opens the second item", second);
+
+      // The strip's own two controls open the items the swipes opened.
+      const strip = view.locator("[data-inbox-reading-bar]");
+      const press = (name: "Next item" | "Previous item") =>
+        strip.getByRole("button", { exact: true, name }).click();
+      await press("Next item");
+      await opened("Next opens the item a swipe to the left opens", third);
+      await press("Next item");
+      await opened("Next opens the fourth item, as the swipe to the left did", fourth);
+      await press("Previous item");
+      await press("Previous item");
+      await opened("Previous opens the items the swipes to the right open", second);
+
+      // A scroll of the reader's own moves the item and opens nothing. The item it opened is
+      // read first, two frames after the finger lifted: a step the handler took wrongly has
+      // been drawn by then, and it also puts the item back at its top, which the reading of
+      // the scroll below would then fail on instead.
+      await scrollItemByThumb(page);
+      await nextFrames(page);
+      await opened("a scroll down opens no other item", second);
+      expect(
+        await settledScrollTop(paneScroller(page)),
+        `${named}: the thumb scrolled the item down`
+      ).toBeGreaterThan(0);
+
+      // A pan inside a code block wider than the screen moves that block and opens nothing.
+      await selectRow(page, seed.code.askId);
+      await opened("the item whose question holds the code block is open", seed.code.askId);
+      const code = inboxCard(page, seed.code.askId).locator("pre").first();
+      await code.scrollIntoViewIfNeeded();
+      expect(
+        await code.evaluate((node) => node.scrollWidth - node.clientWidth),
+        `${named}: the code block holds more across than its box shows`
+      ).toBeGreaterThan(0);
+      await panCodeBlock(page, code);
+      await nextFrames(page);
+      await opened("a pan inside the code block opens no other item", seed.code.askId);
+      expect(
+        await code.evaluate((node) => node.scrollLeft),
+        `${named}: the pan scrolled the code block`
+      ).toBeGreaterThan(0);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+/** One control row 26 watches, and how a watcher in the page finds it: the buttons `selector`
+ *  matches, and where `words` is given the one whose words are exactly those. The selector names
+ *  the block the control stands in on each surface - the state in the card, the sidebar's Review
+ *  group on an issue page - and a page draws one of those blocks and not the other, so one
+ *  watcher reads every surface. */
+interface WatchedControl {
+  readonly selector: string;
+  readonly words?: string;
+}
+
+/** A box as the page drew it, with the words it held then: a control that stands after another
+ *  on one line moves when that one's words change width, which the reading of the state chip
+ *  beside the failure says. */
+interface DrawnBox {
+  readonly height: number;
+  readonly text: string;
+  readonly width: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+/** What the watcher kept for one control over one load: where it stood at the first frame that
+ *  drew it, where it stands at the last frame read, the farthest it has stood from its first
+ *  place since, and the width the page had to lay it out in at each of the two readings - a
+ *  scrollbar coming or going changes that width and moves every column with it, which is the
+ *  page's room and no control's place. */
+interface ControlTrack {
+  readonly first: DrawnBox;
+  readonly firstRoom: number;
+  readonly last: DrawnBox;
+  readonly lastRoom: number;
+  readonly moved: number;
+}
+
+/** Spec R2's three controls of an approval request, found on every surface that draws them: the
+ *  request's state chip, which is the first button of the block that holds the state, and the
+ *  two that answer it, each found by its own words. Each selector names the one block of each
+ *  surface the control stands in - the card in the Inbox's reading pane, the sidebar's Review
+ *  group on an issue page - and a page draws one of those blocks and not the other, so no
+ *  reading is of another surface's copy of the control. */
+const APPROVAL_CONTROL_WATCH: Record<string, WatchedControl> = {
+  Approve: {
+    selector:
+      '[data-testid="inbox-pane"] [data-ask-box-controls] button, [data-testid="issue-review"] button',
+    words: "Approve",
+  },
+  "Request changes": {
+    selector:
+      '[data-testid="inbox-pane"] [data-ask-box-controls] button, [data-testid="issue-review"] button',
+    words: "Request changes",
+  },
+  "the state chip": {
+    selector:
+      '[data-testid="inbox-pane"] [data-approval-state] button, [data-testid="issue-review"] button',
+  },
+};
+
+// What row 26's init script keeps on the page's window.
+declare global {
+  interface Window {
+    /** Where each watched control was first drawn, where it stands and how far it has moved
+     *  since, kept frame by frame from the page's first (`watchForMoves`). */
+    __approvalTracks?: Record<string, ControlTrack>;
+  }
+}
+
+/**
+ * Watches each control of `controls` every frame, through every load: a control that is first
+ * drawn in one place and then flows to another is the fault row 26 reads, so the watch keeps
+ * where each stood when it was first drawn and the farthest it has moved from there. An init
+ * script, so a reload watches again from its own first frame.
+ *
+ * A face of the page's own type landing is no control's move: the issue page asks for its font
+ * as it mounts (`html:has([data-issue-page])`, `web/src/styles.css`), so the swap from the
+ * fallback comes after the first frames and moves every text on the page a pixel or two along
+ * its line - the new page's Approve stood 4 px further along at 1440 px. Each control's place
+ * is read afresh when a face lands, so what is measured from then on is where the page put the
+ * control and not how wide its words are. Every control a surface holds back is drawn long
+ * after the type, so no hold is let through here.
+ */
+async function watchForMoves(page: Page, controls: Record<string, WatchedControl>): Promise<void> {
+  await page.addInitScript((watched: Record<string, WatchedControl>) => {
+    const tracks: Record<string, ControlTrack> = {};
+    window.__approvalTracks = tracks;
+    /** The page's own type landing: a control whose words have not changed is drawn in a box of
+     *  another width. The faces of this app are metric-compatible but not equal, so the swap
+     *  moves the words on a line and everything after them along it - the new page's chip went
+     *  from 120 px to 124 px of "Awaiting approval" at 1440 px, which took Approve 4 px along
+     *  with it. That is the page's type and no control's place, so every place is read afresh
+     *  from there. A control that moves with its box unchanged - the fault this row reads, a
+     *  control flowing down the page as it fills - is untouched by this. */
+    const retyped = (kept: ControlTrack, box: DrawnBox) =>
+      box.text === kept.last.text && box.width !== kept.last.width;
+    const read = () => {
+      const room = document.documentElement.clientWidth;
+      let typeLanded = false;
+      for (const [name, { selector, words }] of Object.entries(watched)) {
+        const drawn = [...document.querySelectorAll(selector)].find(
+          (each) => words === undefined || (each.textContent ?? "").trim() === words
+        );
+        if (drawn === undefined) continue;
+        const rect = drawn.getBoundingClientRect();
+        // A control the page holds but draws nowhere - the sidebar's groups while the window
+        // folds them - has no place to keep.
+        if (rect.width === 0 && rect.height === 0) continue;
+        const box = {
+          height: rect.height,
+          text: (drawn.textContent ?? "").trim(),
+          width: rect.width,
+          x: rect.x,
+          y: rect.y,
+        };
+        const kept = tracks[name];
+        if (kept !== undefined && retyped(kept, box)) typeLanded = true;
+        tracks[name] =
+          kept === undefined
+            ? { first: box, firstRoom: room, last: box, lastRoom: room, moved: 0 }
+            : {
+                first: kept.first,
+                firstRoom: kept.firstRoom,
+                last: box,
+                lastRoom: room,
+                moved: Math.max(
+                  kept.moved,
+                  Math.abs(box.x - kept.first.x),
+                  Math.abs(box.y - kept.first.y)
+                ),
+              };
+      }
+      if (typeLanded) {
+        for (const [name, kept] of Object.entries(tracks)) {
+          tracks[name] = {
+            first: kept.last,
+            firstRoom: kept.lastRoom,
+            last: kept.last,
+            lastRoom: kept.lastRoom,
+            moved: 0,
+          };
+        }
+      }
+      requestAnimationFrame(read);
+    };
+    requestAnimationFrame(read);
+  }, controls);
+}
+
+/** What the watcher kept of this load. */
+function tracksOf(page: Page): Promise<Record<string, ControlTrack | undefined>> {
+  return page.evaluate(() => window.__approvalTracks ?? {});
+}
+
+/** One surface row 26 loads an approval request on. */
+interface ApprovalSurface {
+  readonly address: (seed: OpenAskSeed) => string;
+  /** Where the three controls stand on it: the card in the Inbox's reading pane, the sidebar's
+   *  Review group on either issue page. */
+  readonly inTheCard: boolean;
+  readonly name: string;
+}
+
+const APPROVAL_SURFACES: readonly ApprovalSurface[] = [
+  {
+    address: (seed) => `/?item=${seed.askId}&assignee=everyone`,
+    inTheCard: true,
+    name: "the Inbox's reading pane",
+  },
+  { address: (seed) => `/issues/${seed.issueKey}`, inTheCard: false, name: "today's issue page" },
+  {
+    address: (seed) => `/issues/${seed.issueKey}?issue_page=new`,
+    inTheCard: false,
+    name: "the new issue page",
+  },
+];
+
+/** Opens the sidebar where the window folds it to one line of its group names (from 761 to
+ *  1279 px, the design's 11.2, an accepted departure): the groups stay mounted while folded and
+ *  are drawn nowhere, so the Review group has no place to keep until the fold is open. */
+async function openFoldedSidebar(page: Page, named: string): Promise<void> {
+  const fold = page.locator("[data-sidebar-fold]").first();
+  const state = await settledState(`${named}: the sidebar`, [
+    ["folded", fold.and(page.locator('[data-sidebar-fold="folded"]'))],
+    ["open", fold.and(page.locator('[data-sidebar-fold="open"]'))],
+    ["whole", page.locator("[data-issue-sidebar]")],
+  ]);
+  if (state !== "folded") return;
+  await fold.getByRole("button").first().click();
+  await expect(
+    page.locator('[data-sidebar-fold="open"]').first(),
+    `${named}: the fold opens`
+  ).toBeVisible();
+}
+
+/** The largest step of the design's spacing scale (Part 3, 15.1), which is the most the card
+ *  leaves between a block and the one drawn right after it. */
+const CARD_BLOCK_STEP = 32;
+
+/** How the approval's state follows the question in the card (design 9.6 row 2): the space
+ *  between the foot of the last line of words above it and the state's top, what that block is,
+ *  and everything else of the card drawn in the band between them, which must be nothing.
+ *
+ *  The block above the state is the question, or the one line of the request's own heading the
+ *  card draws under it - the link naming the document the request covers and its version
+ *  (`data-ask-approval-link`, `ask-body/AskBody.tsx`), which belongs to the question and not to
+ *  the state. The foot is read from the lines of words rather than from the block's box: a
+ *  paragraph's own bottom margin falls outside that box. */
+async function aboveTheState(
+  page: Page
+): Promise<{ above: string; between: string[]; gap: number }> {
+  return page.evaluate(() => {
+    const question = document.querySelector('[data-testid="pane-approval-question"]');
+    const state = document.querySelector("[data-approval-state]");
+    if (question === null || state === null) {
+      throw new Error("the card draws the question and the approval's state");
+    }
+    const card = question.closest("[data-ask-card]") ?? document.body;
+    const link = card.querySelector("[data-ask-approval-link]");
+    const above = link ?? question;
+    // The foot of its last line of words: a range over a block's text gives one rect for each
+    // line it draws.
+    const lines = document.createRange();
+    lines.selectNodeContents(above);
+    const drawn = [...lines.getClientRects()].filter((rect) => rect.height > 0);
+    const foot = drawn[drawn.length - 1]?.bottom ?? above.getBoundingClientRect().bottom;
+    const top = state.getBoundingClientRect().top;
+    const between = [...card.querySelectorAll("*")]
+      .filter(
+        (element) =>
+          !element.contains(above) &&
+          !element.contains(state) &&
+          !above.contains(element) &&
+          !state.contains(element) &&
+          element !== above
+      )
+      .filter((element) => {
+        const box = element.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && box.top >= foot - 1 && box.bottom <= top + 1;
+      })
+      .map(
+        (element) =>
+          `<${element.tagName.toLowerCase()} class="${element.getAttribute("class") ?? ""}">`
+      );
+    return {
+      above: link === null ? "the question" : "the link to the document the request covers",
+      between,
+      gap: top - foot,
+    };
+  });
+}
+
+/** The three controls where the surface draws them, which is what spec R2 names: in the card the
+ *  state chip stands in the block right after the question and the two answers in the answer
+ *  controls, pinned to the pane's foot while there is no reply and under the document and the
+ *  thread with replies; on an issue page all three stand in the sidebar's Review group. */
+async function expectApprovalPlaces(
+  page: Page,
+  surface: ApprovalSurface,
+  seed: OpenAskSeed,
+  replies: number,
+  named: string
+): Promise<void> {
+  if (!surface.inTheCard) {
+    const review = page.locator('[data-testid="issue-review"]').first();
+    await expect(review, `${named}: the sidebar's Review group`).toBeVisible();
+    await expect(
+      review.locator("button").first(),
+      `${named}: the state chip in the Review group`
+    ).toBeVisible();
+    for (const name of APPROVAL_CONTROLS) {
+      await expect(
+        review.getByRole("button", { name: new RegExp(`^${name}\\b`) }).first(),
+        `${named}: ${name} in the Review group`
+      ).toBeVisible();
+    }
+    return;
+  }
+  const pane = inboxPane(page);
+  const state = await boxOf(pane.locator("[data-approval-state]").first(), `${named}: the state`);
+  const controls = pane.locator("[data-ask-box-controls]").first();
+  for (const name of APPROVAL_CONTROLS) {
+    await expect(
+      controls.getByRole("button", { exact: true, name }),
+      `${named}: ${name} in the answer controls`
+    ).toBeVisible();
+  }
+  const panel = await boxOf(
+    pane.locator("[data-approval-panel]").first(),
+    `${named}: the document`
+  );
+  // Right after the question (design 9.6 row 2): the state follows the last line of the block
+  // above it - the question, or the request's own line naming the document it covers - with
+  // nothing of the card drawn between them and within one step of the design's scale, and it
+  // stands over the document the card holds.
+  const after = await aboveTheState(page);
+  expect(
+    after.between,
+    `${named}: what the card draws between ${after.above} and the state`
+  ).toEqual([]);
+  expect(
+    after.gap,
+    `${named}: the state stands ${after.gap} px under the last line of ${after.above}`
+  ).toBeGreaterThanOrEqual(0);
+  expect(
+    after.gap,
+    `${named}: the state stands ${after.gap} px under the last line of ${after.above}`
+  ).toBeLessThanOrEqual(CARD_BLOCK_STEP);
+  expect(
+    panel.y - (state.y + state.height),
+    `${named}: the state stands over the document the card holds`
+  ).toBeGreaterThanOrEqual(0);
+  if (replies === 0) {
+    const pinned = pane.locator("[data-ask-pinned-answer]").first();
+    await expect(
+      pinned.locator("[data-ask-box-controls]").first(),
+      `${named}: the answer controls pinned at the pane's foot`
+    ).toBeVisible();
+    const foot = await boxOf(pinned, `${named}: the pinned foot`);
+    const column = await boxOf(paneScroller(page), `${named}: the pane's scroller`);
+    // A card shorter than the pane has no foot to be pinned to: the block stands where it is
+    // drawn, under the card, which is its place there too. Where the card is taller, the block
+    // sticks at the foot of the column, as row 18 reads it over a document of 100,000 px.
+    const overflows = await paneScroller(page).evaluate(
+      (scroller) => scroller.scrollHeight > scroller.clientHeight + 1
+    );
+    if (overflows) {
+      expect(
+        Math.abs(foot.y + foot.height - (column.y + column.height)),
+        `${named}: the pinned foot stands at the foot of the pane`
+      ).toBeLessThanOrEqual(2);
+    }
+    return;
+  }
+  const thread = await boxOf(page.getByTestId(`thread-${seed.askId}`), `${named}: the thread`);
+  const line = await boxOf(controls, `${named}: the answer controls`);
+  expect(
+    thread.y - (panel.y + panel.height),
+    `${named}: the thread stands under the document`
+  ).toBeGreaterThanOrEqual(-1);
+  expect(
+    line.y - (thread.y + thread.height),
+    `${named}: the answer controls stand under the thread`
+  ).toBeGreaterThanOrEqual(-1);
+}
+
+const ROW_26 = "row 26: an approval's controls do not move after a load";
+
+// Row 26 of Verification v39, "an approval's controls do not move after a load", on the owner's
+// words of 2026-12-02 04:44Z: "'Approve,' 'Approved V1,' and 'Request changes' just appear on
+// the page wherever they happen to flow after the page reloads"
+// (dispatch://INFRA-1196/ask/c6442fee-d4a3-48bb-aeee-43099f6cdea7). Each of the three stands in
+// the place spec R2 names and holds it: the box it is drawn in at the first frame that draws it
+// is the box it stands in once the page has settled, with the page's reads held back and then
+// released, so every read lands under a drawn page.
+// SLOW(>=2s): two requests seeded, then three surfaces at each width, each loaded twice with its
+// reads held and released.
+test(`${ROW_26} @phone`, async ({ page }) => {
+  // Thirty-six loads under a mouse, twelve on the phone, each watched frame by frame.
+  test.slow();
+  test.setTimeout(600_000);
+  const seeds = [
+    { replies: 0, seed: await seedApprovalWithReplies(0) },
+    { replies: 3, seed: await seedApprovalWithReplies(3) },
+  ];
+  await watchForMoves(page, APPROVAL_CONTROL_WATCH);
+  const reads = await gate(page, "GET", (path) => path.startsWith("/api/v1/"), "pass");
+  for (const { replies, seed } of seeds) {
+    const asked = replies === 0 ? "with no reply" : "with three replies";
+    for (const surface of APPROVAL_SURFACES) {
+      for (const width of widths()) {
+        await at(page, width);
+        for (const load of ["loaded", "loaded again"]) {
+          const named = `${surface.name}, the request ${asked}, at ${width} px, ${load}`;
+          // Held back over the page's first frames, so the page draws what it has before its
+          // reads answer, and released with the page on the screen.
+          reads.set("hold");
+          if (load === "loaded") await page.goto(surface.address(seed));
+          else await page.reload();
+          await nextFrames(page);
+          reads.set("pass");
+          if (!surface.inTheCard) await openFoldedSidebar(page, named);
+          const scope = surface.inTheCard
+            ? inboxPane(page)
+            : page.locator('[data-testid="issue-review"]').first();
+          for (const name of APPROVAL_CONTROLS) {
+            await expect(
+              scope.getByRole("button", { name: new RegExp(`^${name}\\b`) }).first(),
+              `${named}: ${name} is drawn`
+            ).toBeVisible({ timeout: INBOX_READ_WAIT });
+          }
+          await page.waitForLoadState("networkidle");
+          await nextFrames(page);
+          const tracks = await tracksOf(page);
+          for (const control of Object.keys(APPROVAL_CONTROL_WATCH)) {
+            const track = tracks[control];
+            if (track === undefined) throw new Error(`${named}: ${control} was never drawn`);
+            const placeOf = (box: DrawnBox) => `(${Math.round(box.x)}, ${Math.round(box.y)})`;
+            // What stands before it on its line, for a control that moved sideways: the chip's
+            // words and the width they took at each of the two readings.
+            const chip = tracks["the state chip"];
+            const before =
+              chip === undefined
+                ? ""
+                : `; the state chip was "${chip.first.text}" ${Math.round(chip.first.width)} px wide and is "${chip.last.text}" ${Math.round(chip.last.width)} px`;
+            expect(
+              track.moved,
+              `${named}: ${control} was first drawn at ${placeOf(track.first)} in ${track.firstRoom} px of room and stands at ${placeOf(track.last)} in ${track.lastRoom} px${before}`
+            ).toBeLessThanOrEqual(1);
+          }
+          await expectApprovalPlaces(page, surface, seed, replies, named);
+        }
+      }
+    }
+  }
 });

@@ -192,6 +192,10 @@ export function ApprovalState({
   );
   const moved = ask.waiting_on === "agent" && since.length > 0;
   const named = (document: AskApprovalDocument, version: number) => `${document.name} v${version}`;
+  // The chip carries the two actions only once every document of the request has been read:
+  // while a read is out no document is known to wait, and a chip that drew them then had the
+  // reader's Approve beside the question for a moment and under the thread after it (row 26).
+  const readWhole = documents.every(({ approved }) => approved !== undefined);
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-approval-state="">
       {moved ? (
@@ -201,7 +205,7 @@ export function ApprovalState({
       ) : artifact === undefined ? null : (
         <ApprovalChip
           artifact={artifact}
-          showActions={ask.state !== "open" || !awaitsReview(documents)}
+          showActions={ask.state !== "open" || (readWhole && !awaitsReview(documents))}
           variant="header"
         />
       )}

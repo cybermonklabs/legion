@@ -27,6 +27,7 @@ import { borderDefault, borderTransparent, textMutedOnSurface } from "../../them
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
+import { LIMIT_MS, QUIET_MS } from "../doc/refocus-when-settled";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
@@ -391,12 +392,16 @@ function ApprovalDocument({
   ask,
   firstArtifactId,
   marked,
+  onDrawn,
   onOpened,
 }: {
   approval: AskApproval;
   ask: InboxRow;
   firstArtifactId: string;
   marked: number;
+  /** The request whose document the panel has read whole or failed to read, which is when the
+   *  card draws what answers it (`ApprovalBody`). */
+  onDrawn: (askId: string) => void;
   /** The request whose version the panel has drawn, which the column's own start is written
    *  for (`ApprovalBody`). */
   onOpened: (askId: string) => void;
@@ -546,8 +551,37 @@ function ApprovalDocument({
     (drawn === undefined
       ? !settled || user === undefined || version === undefined || !baselineSettled
       : drawn.artifact.id !== artifactId || drawn.version !== version);
+  // Told once the panel holds what it was asked for - or has failed to read it - and the box
+  // it draws has held its height for `QUIET_MS`: what answers the request is drawn only then,
+  // so Approve and Request changes take the place they will keep at the first frame that draws
+  // them, rather than standing in a column the document has yet to fill and flowing down it as
+  // it does (row 26; the owner, 2026-12-02 04:44Z). The version's text landing is not enough:
+  // the editor paints the version's blocks over the passes after it, and each one that lands
+  // moves everything under the document. The clocks are the document's own re-run's
+  // (`doc/refocus-when-settled.ts`), so no drawing that never settles holds the answer back
+  // past `LIMIT_MS`, and a read that failed draws it at once: the request is answerable with
+  // the document unread.
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = panel.current;
+    if (box === null || opening) return;
+    let quiet: number | undefined;
+    // The observer reports the box as it starts watching, so a panel that is already still
+    // starts the quiet clock at once.
+    const watching = new ResizeObserver(() => {
+      window.clearTimeout(quiet);
+      quiet = window.setTimeout(() => onDrawn(ask.id), QUIET_MS);
+    });
+    watching.observe(box);
+    const limit = window.setTimeout(() => onDrawn(ask.id), LIMIT_MS);
+    return () => {
+      window.clearTimeout(quiet);
+      window.clearTimeout(limit);
+      watching.disconnect();
+    };
+  }, [ask.id, onDrawn, opening]);
   return (
-    <div data-approval-panel="">
+    <div data-approval-panel="" ref={panel}>
       <DocumentTabs
         documents={documents}
         onPick={(picking) => setAsked({ artifactId: picking, askId: ask.id })}
@@ -639,6 +673,12 @@ function ApprovalBody({
    *  where the first one was left unless the column is sent back. */
   const [opened, setOpened] = useState<string | undefined>(undefined);
   const onOpened = useCallback((askId: string) => setOpened(askId), []);
+  /** The request whose document the panel has read whole or failed to read: what answers the
+   *  request is drawn once it has, so Approve and Request changes stand in the place they will
+   *  keep from the first frame that draws them, rather than in a column the document has yet
+   *  to fill (row 26). */
+  const [drawnFor, setDrawnFor] = useState<string | undefined>(undefined);
+  const onDrawn = useCallback((askId: string) => setDrawnFor(askId), []);
   // The request's first document, which the head's strip mark and the approval's state are
   // drawn from (`ApprovalState`, `RequestAwaits`); the panel under the question reads whichever
   // document the reader is on.
@@ -733,7 +773,7 @@ function ApprovalBody({
       scroller={scroller}
     >
       <AskCard
-        approvalAwaits={awaitsReview(requestDocuments)}
+        approvalAwaits={drawnFor === ask.id && awaitsReview(requestDocuments)}
         approvalState={<ApprovalState artifact={artifact} ask={ask} />}
         ask={ask}
         documentPanel={
@@ -746,6 +786,7 @@ function ApprovalBody({
               ask={ask}
               firstArtifactId={firstArtifactId}
               marked={marked}
+              onDrawn={onDrawn}
               onOpened={onOpened}
             />
           </FloorHeld>
