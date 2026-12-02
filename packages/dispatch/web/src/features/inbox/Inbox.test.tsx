@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type FetchStatus, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
+import { useEffect } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
@@ -22,6 +23,13 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import {
+  askThreadQuery,
+  inboxQuery,
+  inboxThreadsQuery,
+  myRepliesOwnerQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
@@ -34,6 +42,7 @@ import type {
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { InboxRoute } from "../refs/page-routes";
+import { issueSummaryQuery } from "../refs/reference-target";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
@@ -2666,6 +2675,113 @@ test("from 1280 px the Inbox is two columns: short rows in the list, the questio
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
+  }
+});
+
+// A cold Inbox is drawn from what the landing seeded before it mounted, and every read the page
+// then makes is one wave only while none of them waits on another having answered. The row the
+// column selects for the reader is drawn in the commit that draws the list, so the reads of that
+// row go out in the same pass of effects as the list's own: it is never drawn a commit later, once
+// an effect has picked it, whose reads would then start after the list's and could start after
+// the first of those has answered.
+test("from 1280 px a cold Inbox draws the row it selects in the commit that draws its list, so that row's reads go out with the list's", async () => {
+  const narrow = widenToReadingPane();
+  // A Reply row on a question of CORE-2 whose subject cites CORE-1: the list's row reads the
+  // name of CORE-1, and the column reads the question's thread and the unread set of CORE-2.
+  const thread = replyRow("ask-t", {
+    issue: { key: "CORE-2", title: "Draw the outline" },
+    kind: "ask",
+    ref: "/issues/CORE-2/asks/ask-t",
+    subject: "Is CORE-1 where the waves are counted?",
+  });
+  // Reads that never answer: the record below is of which reads went out, not of what came back.
+  const unanswered = <T,>() => new Promise<T>(() => {});
+  const getAsk = spyOn(api, "getAsk").mockImplementation(unanswered);
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(unanswered);
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(unanswered);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  // What a cold landing seeds before the page mounts (`readLanding`, `api/queries.ts`).
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  queryClient.setQueryData(inboxQuery().queryKey, []);
+  queryClient.setQueryData(inboxThreadsQuery().queryKey, {
+    as_of: "2026-10-12T02:00:00Z",
+    limit: 0,
+    offset: 0,
+    rows: [thread],
+    total: 1,
+  });
+  const reads = {
+    name: issueSummaryQuery("CORE-1").queryKey,
+    thread: askThreadQuery("ask-t").queryKey,
+    unread: myRepliesOwnerQuery({ issue: "CORE-2" }).queryKey,
+  };
+  /** What the first commit drew and which reads it started, and its reading column. */
+  const first: {
+    commit?: {
+      drawn: boolean;
+      name?: FetchStatus;
+      selected?: string | null;
+      thread?: FetchStatus;
+      unread?: FetchStatus;
+    };
+    pane?: HTMLElement | null;
+  } = {};
+  /** Drawn after the Inbox, so its one effect runs once every effect of the Inbox's first commit
+   *  has run, where each read that commit's components make goes out, and before any later
+   *  commit. */
+  function FirstCommit(): null {
+    useEffect(() => {
+      first.commit = {
+        drawn: document.querySelector('[data-inbox-row="reply:ask-t"]') !== null,
+        name: queryClient.getQueryState(reads.name)?.fetchStatus,
+        selected: document
+          .querySelector('[data-inbox-selected="true"]')
+          ?.getAttribute("data-inbox-row"),
+        thread: queryClient.getQueryState(reads.thread)?.fetchStatus,
+        unread: queryClient.getQueryState(reads.unread)?.fetchStatus,
+      };
+      first.pane = document.querySelector<HTMLElement>('[data-testid="inbox-pane"]');
+    }, []);
+    return null;
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <RouteProbe />
+        <Inbox />
+        <FirstCommit />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    expect(first.commit, "what the first commit drew and the reads it started").toEqual({
+      drawn: true,
+      name: "fetching",
+      selected: "reply:ask-t",
+      thread: "fetching",
+      unread: "fetching",
+    });
+    // The pick is the column's own, as it always was: its first row, written to the address.
+    await waitFor(() => expect(address()).toBe("/?item=reply%3Aask-t"));
+    expect(selectedIds()).toEqual(["reply:ask-t"]);
+    // The column the first commit drew is the one that stays once the pick is made: it is drawn
+    // once, not drawn again for the selection the effect then makes.
+    const pane = screen.getByTestId("inbox-pane");
+    expect(first.pane).toBe(pane);
+    expect(within(pane).getByTestId("inbox-thread-ask")).toBeTruthy();
+  } finally {
+    view.unmount();
+    narrow();
+    getAsk.mockRestore();
+    getIssueSummary.mockRestore();
+    listMyReplies.mockRestore();
   }
 });
 

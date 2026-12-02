@@ -80,7 +80,9 @@ export interface PaneSelection {
    *  history entry `open` pushed where the entry says it did, else to the address with no
    *  `?item=`. The list then hands the focus to the row the reader left, scrolled into view. */
   close: () => void;
-  /** The row the column is showing, by its `rowId`, or undefined while it shows none. */
+  /** The selected row, by its `rowId`: the row the column is showing, or undefined while it
+   *  shows none. The one exception is the commit before the column's own pick is made, where the
+   *  column already shows the row that pick will select and this is still undefined (`showing`). */
   id: string | undefined;
   /** The reader's own pick of a row, by a click or Enter: from the column's width it is
    *  `select`; below it, it opens the row's reading view in place of the list as a new history
@@ -105,7 +107,9 @@ export interface PaneSelection {
    * Every row the list holds this commit, a folded band's included, and, from the rows the
    * reader can see, the row the column shows. Called once per commit, after `presented`
    * is written: where the selection would go next is read there, off the rows as they stand,
-   * rather than when it is wanted.
+   * rather than when it is wanted. From the column's width, where nothing is selected yet, the
+   * row it shows is the one the column is about to pick for the reader, drawn in the commit that
+   * draws the rows it is picked from.
    */
   showing: (listed: readonly PlacedRow[]) => InboxListRow | undefined;
   /** Where the selection goes when the row it is on leaves the bands: the row below where that
@@ -277,9 +281,10 @@ export function usePaneSelection({
    *  nothing is drawn for it, not even for the one commit before `settleReadingView` clears it. */
   const openId = columns || entry.inboxDefaultPick !== true ? selectedId : undefined;
   /**
-   * What the column shows this commit, given the selected row among the ones the list renders
-   * (none, where it renders none at all). Normally that row, which leaves the column as it
-   * leaves the list. Two things outlive the row, both of them the reader's own answer to a
+   * What the column shows this commit, given the row with id `id` among the ones the list renders
+   * (`listed`, none where it renders none at all): the row the reader has open (`openId`), or the
+   * column's own pick before it is made (`columnPick`). Normally that row, which leaves the column
+   * as it leaves the list. Two things outlive the row, both of them the reader's own answer to a
    * question:
    *
    * Their unsent answer. A question whose row the server dropped while they had typed one into
@@ -302,9 +307,12 @@ export function usePaneSelection({
    * thread row, which a dismiss takes out of the list under its own optimistic update - leaves
    * the column as it leaves the list, the first row this list selected for them included.
    */
-  const paneRow = (listed: InboxListRow | undefined): InboxListRow | undefined => {
+  const paneRow = (
+    id: string | undefined,
+    listed: InboxListRow | undefined
+  ): InboxListRow | undefined => {
     const subject = paneSubject.current;
-    if (!pane || openId === undefined) {
+    if (!pane || id === undefined) {
       paneSubject.current = undefined;
       return undefined;
     }
@@ -312,14 +320,38 @@ export function usePaneSelection({
       paneSubject.current = { kept: false, row: listed };
       return listed;
     }
-    if (subject === undefined || rowId(subject.row) !== openId) {
+    if (subject === undefined || rowId(subject.row) !== id) {
       paneSubject.current = undefined;
       return undefined;
     }
-    const kept = subject.kept || answerOutstanding(openId) || answerDraft(openId) !== "";
-    const row = candidates.find((candidate) => rowId(candidate) === openId) ?? subject.row;
+    const kept = subject.kept || answerOutstanding(id) || answerDraft(id) !== "";
+    const row = candidates.find((candidate) => rowId(candidate) === id) ?? subject.row;
     paneSubject.current = kept ? { kept: true, row } : undefined;
     return kept ? row : undefined;
+  };
+
+  /**
+   * From the column's width, while nothing is selected, the row the settling effect below is
+   * about to select (`settleBesideList`), read by the same rule: the row an address this list
+   * has not answered yet names, where the list holds it, else the first row the reader can see.
+   * The column draws it in the commit that draws the rows it is picked from, rather than in the
+   * commit after the effect has picked it, so the reads that row makes start in the same pass of
+   * effects as the list's own: a commit later they would start only after those, and could start
+   * after one of them had already answered. The effect still makes the pick, and writes it to the
+   * address as the column's own.
+   */
+  const columnPick = (visible: readonly PlacedRow[]): string | undefined => {
+    if (!pane || !columns || !rowsReady || selectedId !== undefined) return undefined;
+    // A back step `leaveView` started is under way, and the effect reads nothing until it lands.
+    if (leaving.current === location.key) return undefined;
+    const named = filter.item;
+    if (
+      named !== shownItem.current &&
+      listedRows.current.some((placed) => rowId(placed.row) === named)
+    ) {
+      return named;
+    }
+    return visible[0] === undefined ? undefined : rowId(visible[0].row);
   };
 
   const showing = (listed: readonly PlacedRow[]): InboxListRow | undefined => {
@@ -343,7 +375,8 @@ export function usePaneSelection({
         };
       }
     }
-    return paneRow(visible.find(({ row }) => rowId(row) === selectedId)?.row);
+    const id = openId ?? columnPick(visible);
+    return paneRow(id, visible.find(({ row }) => rowId(row) === id)?.row);
   };
 
   /** The step both widths share: the address is read as the reader's own move - the first
@@ -364,7 +397,8 @@ export function usePaneSelection({
   /** From the column's width a row is always selected. An address the list cannot answer leaves
    *  the first visible row selected, as the column's own pick, and the address rewritten; a row
    *  that leaves hands the selection to where it was heading. Otherwise the selection is the
-   *  reader's, and the address follows it. */
+   *  reader's, and the address follows it. Where nothing is selected, the row this selects is
+   *  the one `columnPick` has the column draw a commit sooner, so the two read one rule. */
   const settleBesideList = (): void => {
     // Before the Inbox's read has landed there are no rows to read `?item=` against, so it is
     // left unread.
