@@ -65,7 +65,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) (ran []string
 		if err != nil {
 			t.Fatalf("connect to apply %s: %v", migration.DownName, err)
 		}
-		applied := applyStatements(ctx, conn, migration.Down)
+		applied := applyStatements(ctx, conn, pgmigrate.Statements(migration.Down))
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)
 		if applied != nil {

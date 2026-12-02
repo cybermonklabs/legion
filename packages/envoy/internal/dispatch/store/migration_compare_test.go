@@ -119,29 +119,42 @@ type runVaryingColumns map[string]map[string]bool
 // difference in them is named twice and never missed.
 const comparedTables = `select c.oid::regclass::text
 	from pg_class c join pg_namespace n on n.oid = c.relnamespace
-	where c.relkind in ('r', 'p') and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'`
+	where ` + comparedRelations
+
+// comparedRelations is comparedTables' filter of pg_class c and pg_namespace n, which the apply
+// order's seed (seedTables) reads its tables by too, so the seed fills the tables a comparison
+// reads.
+const comparedRelations = `c.relkind in ('r', 'p') and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'`
+
+// comparedTableNames is every table comparedTables lists, in name order.
+func comparedTableNames(ctx context.Context, q pgmigrate.Querier) ([]string, error) {
+	listed, err := q.Query(ctx, comparedTables)
+	if err != nil {
+		return nil, fmt.Errorf("list the tables: %w", err)
+	}
+	tables, err := pgx.CollectRows(listed, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list the tables: %w", err)
+	}
+	slices.Sort(tables)
+	return tables, nil
+}
 
 // rowDigests digests every table comparedTables lists (rowDigest), each read by comparedRows with
 // varying's columns of that table read as whether they are null, and returns the tables it read,
 // in name order, for requireEveryTable. varying naming a table or a column the database lacks is
 // an error, since a misspelt name would leave that column compared by value.
 func rowDigests(ctx context.Context, q pgmigrate.Querier, varying runVaryingColumns) (map[string]rowDigest, []string, error) {
-	listed, err := q.Query(ctx, comparedTables)
+	tables, err := comparedTableNames(ctx, q)
 	if err != nil {
-		return nil, nil, fmt.Errorf("list the tables: %w", err)
+		return nil, nil, err
 	}
-	tables, err := pgx.CollectRows(listed, pgx.RowTo[string])
-	if err != nil {
-		return nil, nil, fmt.Errorf("list the tables: %w", err)
-	}
-	slices.Sort(tables)
 	for table := range varying {
 		if !slices.Contains(tables, table) {
 			return nil, nil, fmt.Errorf("the run-varying columns name the table %s, which the database does not hold", table)
 		}
 	}
 	digests := make(map[string]rowDigest, len(tables))
-	read := make([]string, 0, len(tables))
 	for _, table := range tables {
 		rows, err := comparedRows(ctx, q, table, varying[table])
 		if err != nil {
@@ -153,9 +166,8 @@ func rowDigests(ctx context.Context, q pgmigrate.Querier, varying runVaryingColu
 			return nil, nil, fmt.Errorf("digest the rows of %s: %w", table, err)
 		}
 		digests[table] = digest
-		read = append(read, table)
 	}
-	return digests, read, nil
+	return digests, tables, nil
 }
 
 // comparedRows is the select of table's rows as every comparison reads them: each column in the
@@ -273,13 +285,12 @@ func firstRowDifference(ctx context.Context, deployed, fresh pgmigrate.Querier, 
 	return ""
 }
 
-// applyStatements runs each statement of text (pgmigrate.Statements, which splits it at each
-// semicolon outside a literal, a quoted identifier and a comment) in an Exec of its own, outside
-// any transaction, as an operator's psql runs a down file: 11 of the set's down files drop an
-// index concurrently, which Postgres refuses inside a transaction block. The error names the
-// statement that failed.
-func applyStatements(ctx context.Context, conn *pgx.Conn, text string) error {
-	for _, statement := range pgmigrate.Statements(text) {
+// applyStatements runs each of statements in an Exec of its own, outside any transaction, as an
+// operator's psql runs a down file split at each semicolon outside a literal, a quoted identifier
+// and a comment (pgmigrate.Statements): 11 of the set's down files drop an index concurrently,
+// which Postgres refuses inside a transaction block. The error names the statement that failed.
+func applyStatements(ctx context.Context, conn *pgx.Conn, statements []string) error {
+	for _, statement := range statements {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("%s: %w", statement, err)
 		}

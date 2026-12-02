@@ -10,6 +10,10 @@ import (
 // to begin with, as its refusals name it.
 const concurrentIndexHead = "CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>"
 
+// errUniqueIndex is the refusal of a unique build, by scanConcurrentIndex and concurrentIndex alike,
+// so the two readers refuse it in one text.
+var errUniqueIndex = errors.New("non-transactional migration must create a non-unique index; UNIQUE builds cannot bypass the census size limit")
+
 // scanConcurrentIndex is concurrentIndex's reading of a marked migration, made with this package's
 // scanner (scanSQL, the transcription of Postgres's scan.l) rather than libpg_query, whose
 // WebAssembly module costs about 1.7 s of CPU and 220 MiB of heap to compile at its first parse
@@ -66,7 +70,7 @@ func scanConcurrentIndex(sql string) (indexStatement, error) {
 		return index, r.refusal("CREATE")
 	}
 	if r.keyword("unique") {
-		return index, errors.New("non-transactional migration must create a non-unique index; UNIQUE builds cannot bypass the census size limit")
+		return index, errUniqueIndex
 	}
 	for _, word := range []string{"index", "concurrently", "if", "not", "exists"} {
 		if !r.keyword(word) {

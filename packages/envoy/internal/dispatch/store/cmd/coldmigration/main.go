@@ -68,7 +68,7 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 		_, _ = fmt.Fprintf(stderr, "cold migration: it takes no argument but its two flags, and was given %d\n", flags.NArg())
 		return exitUnmeasured
 	case *serverURL == "":
-		_, _ = fmt.Fprintln(stderr, "cold migration: --database-url is required: the URL of the Postgres server to make the empty database on")
+		_, _ = fmt.Fprintf(stderr, "cold migration: %s is required: the URL of the Postgres server to make the empty database on\n", urlFlag)
 		return exitUnmeasured
 	case *bound <= 0:
 		_, _ = fmt.Fprintln(stderr, "cold migration: --bound is required: the longest the migration may take, a duration above zero such as 20s")

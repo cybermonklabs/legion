@@ -59,7 +59,7 @@ func concurrentIndex(sql string) (index indexStatement, err error) {
 		return index, err
 	}
 	if index.Unique {
-		return index, errors.New("non-transactional migration must create a non-unique index; UNIQUE builds cannot bypass the census size limit")
+		return index, errUniqueIndex
 	}
 	if !index.Concurrent || !index.IfNotExists || index.Idxname == "" || index.Relation.Relname == "" {
 		return index, errors.New("non-transactional migration must be CREATE INDEX CONCURRENTLY IF NOT EXISTS")

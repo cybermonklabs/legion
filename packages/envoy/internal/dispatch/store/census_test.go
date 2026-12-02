@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"io/fs"
 	neturl "net/url"
 	"slices"
 	"strconv"
@@ -1865,27 +1864,7 @@ func TestTheCensusPairCheckNamesACensusReadingWhatANewMigrationRenamesOrRetypes(
 // version was the newest migration would carry.
 func migrationsThrough(t *testing.T, version int) fstest.MapFS {
 	t.Helper()
-	entries, err := fs.ReadDir(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	set := fstest.MapFS{}
-	for _, entry := range entries {
-		digits, _, _ := strings.Cut(entry.Name(), "_")
-		number, err := strconv.Atoi(digits)
-		if err != nil {
-			t.Fatalf("%s: %v", entry.Name(), err)
-		}
-		if number > version {
-			continue
-		}
-		data, err := migrationFiles.ReadFile("migrations/" + entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		set["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
-	}
-	return set
+	return migrationSubset(t, migrationFiles, func(number int) bool { return number <= version })
 }
 
 // holdLock opens a connection of its own to store's database and takes mode on table in a

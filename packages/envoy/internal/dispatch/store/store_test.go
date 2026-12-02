@@ -1102,7 +1102,7 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplate(t, admin, version)
-	return openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template)
+	return openTemplateCopy(t, admin, template)
 }
 
 // adminDatabaseURL is DISPATCH_TEST_DATABASE_URL with its path set to the postgres database,
@@ -1173,6 +1173,13 @@ func openDatabaseCopy(t *testing.T, admin url.URL, name, template string) *Store
 	}
 	t.Cleanup(store.Pool.Close)
 	return store
+}
+
+// openTemplateCopy is openDatabaseCopy of template under a name of the test's own,
+// dispatch_test_<random>.
+func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
+	t.Helper()
+	return openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template)
 }
 
 // databaseOn is the server admin names with its path set to database.

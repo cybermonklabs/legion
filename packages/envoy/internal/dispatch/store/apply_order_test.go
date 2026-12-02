@@ -160,9 +160,8 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 	admin := adminDatabaseURL(t)
 	lowestAdded := added[0].Version
 	seeded := seededDatabase(t, ctx, migrationSubset(t, base, func(version int) bool { return version < lowestAdded }), seed)
-	deployed := [2]*Store{openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), seeded),
-		openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), seeded)}
-	fresh := openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), seeded)
+	deployed := [2]*Store{openTemplateCopy(t, admin, seeded), openTemplateCopy(t, admin, seeded)}
+	fresh := openTemplateCopy(t, admin, seeded)
 	for _, store := range deployed {
 		if err := store.migrate(ctx, base); err != nil {
 			t.Fatalf("apply the base's set in the deployed order: %v", err)
@@ -349,18 +348,14 @@ func migrateSubset(t *testing.T, ctx context.Context, store *Store, fsys fs.FS, 
 // now() or gen_random_uuid() does. The multiset is read as the md5 of the column's values, each as
 // its row's jsonb holds it (null as null), sorted and joined; a column one database's table holds
 // and the other's does not is run-varying too. schema_migrations is no application table: the
-// comparisons leave its applied_at out, and read every other column of it whole.
+// comparisons leave its applied_at and applied_checksum out (comparedRows), and read its version
+// and recorded identity whole.
 func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVaryingColumns {
 	t.Helper()
-	listed, err := first.Pool.Query(ctx, comparedTables)
+	tables, err := comparedTableNames(ctx, first.Pool)
 	if err != nil {
 		t.Fatalf("list the tables to read run-varying columns from: %v", err)
 	}
-	tables, err := pgx.CollectRows(listed, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("list the tables to read run-varying columns from: %v", err)
-	}
-	slices.Sort(tables)
 	multisets := func(store *Store, table string) map[string]string {
 		rows, err := comparedRows(ctx, store.Pool, table, nil)
 		if err != nil {
@@ -447,8 +442,8 @@ func divergentPair(t *testing.T, ctx context.Context, admin url.URL, seeded stri
 	for _, pair := range pairs {
 		added, merged := pair.added.Version, pair.base.Version
 		below := func(version int) bool { return version < merged && version != added }
-		deployed := openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), seeded)
-		fresh := openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), seeded)
+		deployed := openTemplateCopy(t, admin, seeded)
+		fresh := openTemplateCopy(t, admin, seeded)
 		for _, store := range []*Store{deployed, fresh} {
 			migrateSubset(t, ctx, store, head, below)
 		}
@@ -840,7 +835,7 @@ func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, err
 		join pg_type t on t.oid = a.atttypid
 		left join information_schema.columns i
 			on i.table_schema = n.nspname and i.table_name = c.relname and i.column_name = a.attname
-		where c.relkind in ('r', 'p') and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+		where `+comparedRelations+`
 		order by c.oid::regclass::text, a.attnum`)
 	if err != nil {
 		return nil, fmt.Errorf("read the columns of the tables to seed: %w", err)
@@ -1166,14 +1161,7 @@ func seedTypeValue(table string, column seedColumn, ordinal int) (string, error)
 // write their own, into tables their sets create with no row, so a comparison that left the seed
 // out would find both orders empty and pass a pair that diverges.
 func seedStatements(statements ...string) func(context.Context, *pgx.Conn) error {
-	return func(ctx context.Context, conn *pgx.Conn) error {
-		for _, statement := range statements {
-			if _, err := conn.Exec(ctx, statement); err != nil {
-				return fmt.Errorf("%s: %w", statement, err)
-			}
-		}
-		return nil
-	}
+	return func(ctx context.Context, conn *pgx.Conn) error { return applyStatements(ctx, conn, statements) }
 }
 
 // craftedSet is a set of migrations, each file's name under migrations/ to its text, with the
@@ -1344,8 +1332,8 @@ func TestTheApplyOrderTestLeavesOutTheBookkeeping(t *testing.T) {
 	admin := adminDatabaseURL(t)
 	seeded := seededDatabase(t, ctx, migrationSubset(t, set, func(version int) bool { return version < 2 }),
 		seedStatements("insert into t (n) values (1)"))
-	first := openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), seeded)
-	second := openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), seeded)
+	first := openTemplateCopy(t, admin, seeded)
+	second := openTemplateCopy(t, admin, seeded)
 	for _, store := range []*Store{first, second} {
 		if err := store.migrate(ctx, set); err != nil {
 			t.Fatalf("apply the set: %v", err)

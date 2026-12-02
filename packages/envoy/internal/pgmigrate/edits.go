@@ -186,12 +186,12 @@ func keptLines(base Migration) string {
 // compared no file says so: it saw nothing, which is no pass.
 func (c *EditCheck) Write(w io.Writer) {
 	if c.Compared == 0 {
-		fmt.Fprintf(w, "edited-migrations: %s: %s: NOTHING COMPARED: the base holds no forward migration of this store\n", c.Store, c.Rule)
+		_, _ = fmt.Fprintf(w, "edited-migrations: %s: %s: NOTHING COMPARED: the base holds no forward migration of this store\n", c.Store, c.Rule)
 		return
 	}
-	fmt.Fprintf(w, "edited-migrations: %s: %s: compared the %d migrations the base holds: %d unchanged, %d edited accepting what the base records, %d refused\n",
+	_, _ = fmt.Fprintf(w, "edited-migrations: %s: %s: compared the %d migrations the base holds: %d unchanged, %d edited accepting what the base records, %d refused\n",
 		c.Store, c.Rule, c.Compared, c.Unchanged, c.Declared, len(c.Refusals))
 	for _, refusal := range c.Refusals {
-		fmt.Fprintf(w, "edited-migrations: %s: %s: REFUSED %v\n", c.Store, c.Rule, refusal)
+		_, _ = fmt.Fprintf(w, "edited-migrations: %s: %s: REFUSED %v\n", c.Store, c.Rule, refusal)
 	}
 }
