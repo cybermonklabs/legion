@@ -1,10 +1,13 @@
 package cireconcile
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // A head whose record a listener of #6376's release marked, held on a check run GitHub has not
@@ -133,5 +136,118 @@ func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingList
 	}
 	if settled := h.settlement(settlements, "after the pass that found the run ended"); settled.Passed.Count != 1 {
 		t.Fatalf("settlement = %+v, want deploy passed", settled)
+	}
+}
+
+// writerOnTheReconcilersClock binds this harness's passes to a CI record writer that stamps the
+// records it changes (State.LastEventAt) on the clock the Reconciler's waits are timed by
+// (clockAt), as production's writer and pass both read the wall clock. The harness's own writer
+// stamps on the wall clock while its passes run hours ahead on the fake one, so a record Dispatch's
+// read changes would look hours old to the pass. A test calls it after clockAt and before its first
+// pass, which binds the writer.
+func (h *harness) writerOnTheReconcilersClock() {
+	h.t.Helper()
+	requests := cistore.NewVerifyWatch(logging.New("writer"))
+	h.t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		requests.End(ctx)
+	})
+	at := reconcilerClock{Clock: clock.Real(), now: h.reconciler.now}
+	h.reconciler.Open = func() (Writer, error) {
+		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, cistore.WithWriterClock(at))
+		if err != nil {
+			return nil, err
+		}
+		return writer, nil
+	}
+}
+
+// reconcilerClock is the wall clock, but for the time it tells, which is the Reconciler's own
+// (writerOnTheReconcilersClock).
+type reconcilerClock struct {
+	clock.Clock
+	now func() time.Time
+}
+
+func (c reconcilerClock) Now() time.Time { return c.now() }
+
+// A listener of #6376's release marked the record of a head held on a check run GitHub had not
+// finished, and the pass stamped that head with no GitHub read. The listener is then rolled back
+// below #6376. The run ends and its completion webhook is lost, so the older listener has no event
+// of that head and never writes its record again, which keeps its mark. Beside it the older
+// listener holds another head on a run whose completion webhook is lost too. Within an Interval
+// past an hour after the last mark a listener wrote, the pass runs beside the older listener, takes
+// the stale head up again and reads its run's end from GitHub. That read writes the record, as
+// Dispatch's reads do, and the write moves the record's last event (State.LastEventAt) to now
+// while the mark stays. R1 lets the server keep #6376's wait for the first hour after a rollback
+// and no longer, and Dispatch of the release before, legion-envoy-v35.68.1, read every open head at
+// each pass of its 5-minute Interval. The test asserts that once the other head's run has ended,
+// one of the next two passes reads that head's check runs again, that the pass runs beside the
+// older listener (listener_marks false), and that the head's record holds the run's end. It reads
+// the record rather than a settlement: the writer stamps on the pass's clock, hours ahead of the
+// wall clock the harness's listener counts its quiet period on. The control is a pass that takes
+// the time of a marked record from its last event whoever wrote it, as at 49605989: Dispatch's own
+// read of the stale record looks like a listener that marks records, the pass keeps #6376's waits
+// for another hour, and it reads the other head next at its doubling wait, more than an hour on.
+func TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBesideAMarkingListener(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, reviewerAppID)
+	advance := h.clockAt(time.Now())
+	h.writerOnTheReconcilersClock()
+	stale := head(990)
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	running := func() object {
+		return atHead(gitHubRepository, stale.sha, unfinished(checkRun(990, "build", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
+	}
+	h.post("check_run", webhookFor("check_run", running(), stale.number), "stale-held-1")
+	h.github.setCheckRuns(gitHubRepository, stale.sha, running())
+	h.seedHead(gitHubRepository, stale.number, stale.sha, "open", longAgo)
+
+	h.listHead()
+	h.putOlderListenerRecord(cistore.State{
+		Checks: map[string]cistore.Check{
+			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
+		},
+		Suites:      map[string]cistore.Suite{},
+		LastEventAt: time.Now().UnixMilli(),
+	})
+	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
+
+	h.pass()
+	if read := h.ciReadSHA(gitHubRepository, stale.number); read != stale.sha {
+		t.Fatalf("beside a listener that marks records the held head whose record it marked is stamped read at %q, want %q", read, stale.sha)
+	}
+
+	// From here on no listener writes a mark: the listener is rolled back below #6376. GitHub
+	// finishes the stale head's run, and its completion webhook is lost.
+	h.github.setCheckRuns(gitHubRepository, stale.sha, atHead(gitHubRepository, stale.sha, checkRun(990, "build", "completed", "success", otherApp, "2026-11-05T03:30:00Z")))
+	// The mark's own time is the listener's wall clock, a little after the pass's start, so the pass
+	// one Interval past the hour is the first that is surely past it.
+	for elapsed := Interval; elapsed <= time.Hour+Interval; elapsed += Interval {
+		advance(Interval)
+		h.pass()
+	}
+	if record := h.stateAt(gitHubRepository, stale.number, stale.sha); record == nil || !record.Webhook || record.Checks["build"].Status != "completed" {
+		t.Fatalf("an hour and an Interval after the rollback the stale head's record is %+v, want it still marked and holding the run's end the pass read", record)
+	}
+
+	// GitHub finishes the other head's run, and its completion webhook is lost.
+	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T04:06:00Z"))
+	before := len(h.github.sincePath(0, checkRunsPath))
+	advance(Interval)
+	h.pass()
+	advance(Interval)
+	h.pass()
+
+	if asked := h.github.sincePath(0, checkRunsPath); len(asked) == before {
+		t.Fatalf("an hour after the rollback no pass read the held head after its run ended (%d reads in all): Dispatch's own read of a stale marked record "+
+			"kept the pass on #6376's wait; the release before, legion-envoy-v35.68.1, read every open head at each pass of its 5-minute Interval", len(asked))
+	}
+	if line := h.passLine(); line["listener_marks"] != false {
+		t.Fatalf("the pass an hour and three Intervals after the last mark a listener wrote says listener_marks %v, want false", line["listener_marks"])
+	}
+	if record := h.stateAt(gitHubRepository, 7, headSHA); record == nil || record.Checks["deploy"].Status != "completed" {
+		t.Fatalf("the held head's record is %+v, want it holding the run's end", record)
 	}
 }
