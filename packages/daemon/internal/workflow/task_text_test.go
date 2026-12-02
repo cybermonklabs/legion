@@ -201,7 +201,7 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	seedSecondTask(t, pool, root.Key, root.Generation)
 	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\nContinue root. Issue: LEGION-208. Phase: "
 
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	implementer := lastStart(t, pool, root.Key, claim.RoleImplementer)
 	hasPrefix(t, "implementer", implementer, working+"implementing. Task: b. Step 1 of 2: implementer.")
 
@@ -215,8 +215,8 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	})
 	hasPrefix(t, "resumed implementer", lastStart(t, pool, root.Key, claim.RoleImplementer), working+"implementing. Task: b. Step 1 of 2: implementer.")
 
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	hasPrefix(t, "retro", lastStart(t, pool, root.Key, claim.RoleImplementer), working+"retro. Task: b.")
 
 	sender := stepEngine(nil)
@@ -282,7 +282,7 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 			}
 
 			if tc.steps != nil {
-				move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			} else {
 				firstStep(t, pool, engine, root.Key)
 				if task := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t); task.Branch != claim.IssueBranch(root.Key) {
