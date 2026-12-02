@@ -135,6 +135,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 				Container: runtime.IssuePodContainer, Generation: 6,
 			},
 		},
+		AwaitsPodSince: at.Add(-3 * time.Minute),
 		RegisteredPods: supervise.RegisteredPods{Pods: []string{podUID}, Unknown: true},
 		PluginContract: DaemonAPIVersion(), PluginRelaunchFor: DaemonAPIVersion() - 1, AgentResumeGeneration: 3,
 		ReviewLaunchHead: "7d3f9a1c2b4e6d8f0a1b3c5d7e9f1a2b4c6d8e0f", ReviewLaunchGeneration: 3,

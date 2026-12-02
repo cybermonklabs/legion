@@ -7,8 +7,7 @@
 // grants the caller at once whose scope holds the narrowing (gitHubAppProfile), narrowed to the
 // account and repositories the body names, and its release is minted in the installations form
 // that client reads and handed over outside the airlock, as v33.7.0 handed it over
-// (narrowedServed). BROKER_GITHUB_APP_FIELD=off (Machine.GitHubAppFieldOff) refuses the field as
-// before.
+// (narrowedServed). BROKER_GITHUB_APP_FIELD=off (Machine.GitHubAppFieldOff) refuses the field.
 package requests
 
 import (
@@ -18,7 +17,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -369,5 +367,5 @@ func (m *Machine) logGitHubAppAnswer(ctx context.Context, at, name, profile stri
 		"service", m.serviceOf(enr), "claimed_service", deref(enr.Service),
 		"owner", narrowing.Owner, "repositories", narrowing.Repositories, "read_only", narrowing.ReadOnly)
 	answer.FromContext(ctx).NoteSecrets(name)
-	slog.Info(GitHubAppFieldAnsweredMessage, attrs...)
+	m.logger().Info(GitHubAppFieldAnsweredMessage, attrs...)
 }
