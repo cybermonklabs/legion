@@ -9,11 +9,16 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/lint/appendonly"
+	"github.com/sjawhar/envoy/internal/lint/errorbody"
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
 	"github.com/sjawhar/envoy/internal/lint/newestreview"
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
+	"github.com/sjawhar/envoy/internal/lint/punctdoc"
+	"github.com/sjawhar/envoy/internal/lint/querykeys"
 	"github.com/sjawhar/envoy/internal/lint/revieworder"
 	"github.com/sjawhar/envoy/internal/lint/reviewwrite"
+	"github.com/sjawhar/envoy/internal/lint/routefacts"
+	"github.com/sjawhar/envoy/internal/lint/routefiles"
 )
 
 // Analyzers is every code-rule analyzer of the module, sorted by name. An analyzer that holds no
@@ -21,9 +26,14 @@ import (
 // multichecker runs it because the analyzers that require it are here.
 var Analyzers = []*analysis.Analyzer{
 	appendonly.Analyzer,
+	errorbody.Analyzer,
 	eventinsert.Analyzer,
 	newestreview.Analyzer,
 	ownerlocks.Analyzer,
+	punctdoc.Analyzer,
+	querykeys.Analyzer,
 	revieworder.Analyzer,
 	reviewwrite.Analyzer,
+	routefacts.Analyzer,
+	routefiles.Analyzer,
 }

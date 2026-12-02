@@ -2,9 +2,6 @@ package api
 
 import (
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -561,40 +558,6 @@ func TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord(t *testing.T) {
 		}
 	}
 	t.Logf("control: with U+200B let back in, the property fails on %v", kept)
-}
-
-// plainPunctuation's doc comment lists its runes on a line of their own, and that list is the set.
-func TestThePlainPunctuationIsWhatItsDocCommentLists(t *testing.T) {
-	t.Parallel()
-	file, err := parser.ParseFile(token.NewFileSet(), "results.go", nil, parser.ParseComments)
-	if err != nil {
-		t.Fatalf("parse results.go: %v", err)
-	}
-	var doc string
-	ast.Inspect(file, func(node ast.Node) bool {
-		if decl, ok := node.(*ast.GenDecl); ok && decl.Tok == token.CONST {
-			for _, spec := range decl.Specs {
-				if value, ok := spec.(*ast.ValueSpec); ok && slices.ContainsFunc(value.Names, func(name *ast.Ident) bool {
-					return name.Name == "plainPunctuation"
-				}) {
-					doc = decl.Doc.Text()
-				}
-			}
-		}
-		return true
-	})
-	var listed string
-	for line := range strings.Lines(doc) {
-		if rest, found := strings.CutPrefix(line, "Runes: "); found {
-			listed = strings.Join(strings.Fields(rest), "")
-		}
-	}
-	if listed == "" {
-		t.Fatalf("plainPunctuation's doc comment lists no runes on a line opening `Runes: `: %q", doc)
-	}
-	if listed != plainPunctuation {
-		t.Fatalf("the doc comment lists %q, the set is %q", listed, plainPunctuation)
-	}
 }
 
 // hostTexts are a reading or a check's words that hold a host written with no scheme: a bare

@@ -1,14 +1,9 @@
 package api
 
-//ci:reads packages/envoy/internal/dispatch/routes/*.go !**/*_test.go TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters globs and parses ../routes/*.go beside this package's own source
-
 import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -131,96 +126,6 @@ func TestV1CodesAreTheCodesOfC8a44f97(t *testing.T) {
 		if len(mismatches) != 2 || !slices.ContainsFunc(mismatches, func(m string) bool { return strings.Contains(m, lost) }) ||
 			!slices.Contains(mismatches, `v1-codes.txt lists "NOT_A_CODE 499", which no constant renders under /api/v1`) {
 			t.Fatalf("the list without ISSUE_NOT_FOUND 404 and with NOT_A_CODE 499: mismatches %q, want those two", mismatches)
-		}
-	})
-}
-
-// refusalLiteralProblems names the literals in file that make a refusal outside the writers: an
-// apicode.Code or apicode.Condition literal, and an errorBody
-// literal anywhere but writeVersionedError, the writer writeError and writeErrorAt write
-// through, and testHookFailure, the test hooks' writer, which keeps its string codes because a
-// notification reaches it with no request. writers counts the errorBody literals the allowed
-// functions hold.
-func refusalLiteralProblems(fset *token.FileSet, file *ast.File, writers map[string]int) []string {
-	var problems []string
-	for _, decl := range file.Decls {
-		function := ""
-		if fd, ok := decl.(*ast.FuncDecl); ok {
-			function = fd.Name.Name
-		}
-		ast.Inspect(decl, func(n ast.Node) bool {
-			literal, ok := n.(*ast.CompositeLit)
-			if !ok {
-				return true
-			}
-			switch kind := literal.Type.(type) {
-			case *ast.SelectorExpr:
-				if pkg, ok := kind.X.(*ast.Ident); ok && pkg.Name == "apicode" && (kind.Sel.Name == "Code" || kind.Sel.Name == "Condition") {
-					at := fset.Position(literal.Pos())
-					problems = append(problems, fmt.Sprintf("%s:%d: an apicode.%s literal outside package apicode", filepath.Base(at.Filename), at.Line, kind.Sel.Name))
-				}
-			case *ast.Ident:
-				if kind.Name != "errorBody" {
-					break
-				}
-				if function == "writeVersionedError" || function == "testHookFailure" {
-					writers[function]++
-					break
-				}
-				at := fset.Position(literal.Pos())
-				problems = append(problems, fmt.Sprintf("%s:%d: an errorBody literal outside writeVersionedError", filepath.Base(at.Filename), at.Line))
-			}
-			return true
-		})
-	}
-	return problems
-}
-
-// No source of the api or routes package makes an apicode.Code (whose zero value the writers
-// answer 500), and none builds an errorBody but writeVersionedError, the writer writeError and
-// writeErrorAt write through, and testHookFailure, the test hooks' writer. A
-// refusal written with a body of its own through WriteJSON, its code named through refusalPair
-// (by the callers of refusalPair, writeV2DecodeError, writeHandlerError and writeClaimError among
-// them) or through the code's own name (the router's API_V1_ENDED), and the routes package's
-// writeCodeError, which takes its code as a string, make no literal it reads.
-func TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters(t *testing.T) {
-	t.Parallel()
-	writers := map[string]int{}
-	for _, dir := range []string{".", filepath.Join("..", "routes")} {
-		paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, path := range paths {
-			if strings.HasSuffix(path, "_test.go") {
-				continue
-			}
-			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, problem := range refusalLiteralProblems(fset, file, writers) {
-				t.Error(problem)
-			}
-		}
-	}
-	if writers["writeVersionedError"] != 1 {
-		t.Errorf("writeVersionedError holds %d errorBody literals, want the one it writes", writers["writeVersionedError"])
-	}
-
-	t.Run("a made-up code and a body of its own fail it", func(t *testing.T) {
-		fset := token.NewFileSet()
-		file, err := parser.ParseFile(fset, "scratch.go", `package api
-func refuse(w http.ResponseWriter) {
-	code := apicode.Code{}
-	WriteJSON(w, 400, errorBody{Code: "MADE_UP", Error: code.Name()})
-}`, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if problems := refusalLiteralProblems(fset, file, map[string]int{}); len(problems) != 2 {
-			t.Fatalf("problems %q, want the Code literal and the errorBody literal", problems)
 		}
 	})
 }

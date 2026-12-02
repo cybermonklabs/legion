@@ -1,0 +1,15 @@
+package api
+
+import "net/http"
+
+// sample serves a route that names no key, and reads one in each form this package reads a key
+// in: the planted source of the deleted TestTheQueryKeyWalkSeesEveryFormThisPackageReadsAKeyIn.
+func (s *server) sample(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	_ = query.Get("by_get")               // want `^querykeys: sample\.go reads the query key "by_get"`
+	_ = query.Has("by_has")               // want `^querykeys: sample\.go reads the query key "by_has"`
+	_ = query["by_named_index"]           // want `^querykeys: sample\.go reads the query key "by_named_index"`
+	_, _ = r.URL.Query()["by_call_index"] // want `^querykeys: sample\.go reads the query key "by_call_index"`
+	_ = r.URL.Query().Get("by_call_get")  // want `^querykeys: sample\.go reads the query key "by_call_get"`
+	_ = r.FormValue("by_form_value")      // want `^querykeys: sample\.go reads "by_form_value" with FormValue, which http\.Request fills from the query too, and neither a parameters struct nor the multipart body of a route this file serves names it: add it to that route's query struct or to its request body$`
+}

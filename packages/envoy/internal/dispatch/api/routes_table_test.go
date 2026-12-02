@@ -5,22 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/token"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/routefile"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -248,8 +243,8 @@ func requireRouteNames(t *testing.T, what string, got map[string]bool, want []st
 // declares. Each route has one file, so a second declaration of one is a file copied and left
 // unchanged, or two changes that each added the route under a name of their own; either way the
 // table would hold two rows of one route, and ServeMux refuses the second. The walk is a test's:
-// the file-name rule is what stops the second declaration from being written
-// (TestEachRouteIsDeclaredInTheFileItsNameNames), and this is what fails where one was.
+// the file-name rule is what stops the second declaration from being written (the code-rule
+// analyzer routefiles, internal/lint/routefiles), and this is what fails where one was.
 func duplicateRoutes(routes []routeDecl) []string {
 	seen := make(map[string]int, len(routes))
 	for _, route := range routes {
@@ -292,168 +287,6 @@ func TestNoRouteIsDeclaredTwice(t *testing.T) {
 			t.Fatalf("the walk answered %q, want %q", duplicates, want)
 		}
 	})
-}
-
-// Each route is declared in the file routefile.Name gives its method and pattern, and that file
-// declares that route alone. The name is what makes two branches that add one route meet as one
-// file added twice, which git refuses to merge, rather than as two files that merge cleanly and
-// leave the route declared twice. The walk reads the package's own source, so a file whose name
-// nobody held to the rule fails here rather than at a merge.
-func TestEachRouteIsDeclaredInTheFileItsNameNames(t *testing.T) {
-	t.Parallel()
-	declaredIn := map[string][]string{}
-	for _, file := range goFilesOfThisPackage(t) {
-		name := filepath.Base(file)
-		if !routefile.Is(name) {
-			continue
-		}
-		for _, route := range routesDeclaredIn(t, file) {
-			declaredIn[name] = append(declaredIn[name], route)
-		}
-	}
-	wantFiles := len(routeRegistry) + len(rowRegistry)
-	if len(declaredIn) != wantFiles {
-		t.Fatalf("%d route files declare routes and the registries hold %d", len(declaredIn), wantFiles)
-	}
-	check := func(method, pattern string) {
-		want, err := routefile.Name(method, pattern)
-		if err != nil {
-			t.Errorf("%s %s: %v", method, pattern, err)
-			return
-		}
-		declared := declaredIn[want]
-		if len(declared) != 1 || declared[0] != method+" "+pattern {
-			t.Errorf("%s %s is declared in %v, want %s alone", method, pattern, declared, want)
-		}
-	}
-	for _, route := range routeRegistry {
-		check(route.Method, route.Pattern)
-	}
-	for _, row := range (&server{}).routeRows() {
-		check(row.Method, "/api/v2"+row.Pattern)
-	}
-}
-
-// routesDeclaredIn is every "<method> <pattern>" a file of this package declares, read from its
-// source: the Method and Pattern of each declareRoute(routeDecl{...}) it holds, and the Method
-// and "/api/v2"+Pattern of each routeRow literal inside a declareRow(...) call it holds.
-func routesDeclaredIn(t *testing.T, file string) []string {
-	t.Helper()
-	var routes []string
-	ast.Inspect(parseAPIFile(t, file), func(node ast.Node) bool {
-		call, isCall := node.(*ast.CallExpr)
-		if !isCall || len(call.Args) != 1 {
-			return true
-		}
-		fun, named := call.Fun.(*ast.Ident)
-		if !named {
-			return true
-		}
-		switch fun.Name {
-		case "declareRoute":
-			literal, isLiteral := call.Args[0].(*ast.CompositeLit)
-			if !isLiteral {
-				return true
-			}
-			method, pattern, hasPattern := routeLiteralMethodPattern(t, file, literal)
-			if method != "" && hasPattern && pattern != "" {
-				routes = append(routes, method+" "+pattern)
-			}
-			return false
-		case "declareRow":
-			ast.Inspect(call.Args[0], func(inner ast.Node) bool {
-				literal, isLiteral := inner.(*ast.CompositeLit)
-				if !isLiteral {
-					return true
-				}
-				kind, ok := literal.Type.(*ast.Ident)
-				if !ok || kind.Name != "routeRow" {
-					return true
-				}
-				method, pattern, hasPattern := routeLiteralMethodPattern(t, file, literal)
-				if method != "" && hasPattern {
-					routes = append(routes, method+" /api/v2"+pattern)
-				}
-				return false
-			})
-			return false
-		}
-		return true
-	})
-	return routes
-}
-
-// routeLiteralMethodPattern reads the Method and Pattern fields of a routeDecl or routeRow
-// composite literal in file.
-func routeLiteralMethodPattern(t *testing.T, file string, literal *ast.CompositeLit) (method, pattern string, hasPattern bool) {
-	t.Helper()
-	for _, element := range literal.Elts {
-		pair, keyed := element.(*ast.KeyValueExpr)
-		if !keyed {
-			continue
-		}
-		key, named := pair.Key.(*ast.Ident)
-		if !named {
-			continue
-		}
-		switch key.Name {
-		case "Method":
-			selector, isSelector := pair.Value.(*ast.SelectorExpr)
-			if !isSelector {
-				t.Fatalf("%s: its Method is no http.Method constant", file)
-			}
-			method = strings.ToUpper(strings.TrimPrefix(selector.Sel.Name, "Method"))
-		case "Pattern":
-			switch value := pair.Value.(type) {
-			case *ast.BasicLit:
-				unquoted, err := strconv.Unquote(value.Value)
-				if err != nil {
-					t.Fatalf("%s: %v", file, err)
-				}
-				pattern = unquoted
-				hasPattern = true
-			case *ast.Ident:
-				// A pattern another file declares a constant for, such as goingCataloguePath.
-				pattern = patternOfConstant(t, value.Name)
-				hasPattern = true
-			default:
-				t.Fatalf("%s: its Pattern is neither a string nor a constant", file)
-			}
-		}
-	}
-	return method, pattern, hasPattern
-}
-
-// patternOfConstant is the value of a package-level string constant a route's Pattern names.
-func patternOfConstant(t *testing.T, name string) string {
-	t.Helper()
-	for _, file := range goFilesOfThisPackage(t) {
-		for _, declared := range parseAPIFile(t, file).Decls {
-			general, isGeneral := declared.(*ast.GenDecl)
-			if !isGeneral || general.Tok != token.CONST {
-				continue
-			}
-			for _, spec := range general.Specs {
-				value := spec.(*ast.ValueSpec)
-				for index, ident := range value.Names {
-					if ident.Name != name || index >= len(value.Values) {
-						continue
-					}
-					literal, isLiteral := value.Values[index].(*ast.BasicLit)
-					if !isLiteral {
-						t.Fatalf("the constant %s is no string literal", name)
-					}
-					unquoted, err := strconv.Unquote(literal.Value)
-					if err != nil {
-						t.Fatal(err)
-					}
-					return unquoted
-				}
-			}
-		}
-	}
-	t.Fatalf("no file of this package declares the constant %s", name)
-	return ""
 }
 
 // POST /api/v1/projects's description names the body's fields as its body clause lists them,

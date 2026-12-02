@@ -202,7 +202,7 @@ var (
 
 // routeDecl is one route as the file that declares it states it. Every route of this package is a
 // file of its own, route_<path>+<method>.go (internal/dispatch/routefile says how a pattern is
-// written into the name, and TestEachRouteIsDeclaredInTheFileItsNameNames holds each file to it),
+// written into the name, and the code-rule analyzer routefiles holds each file to it),
 // and that file holds one declaration, `var _ = declareRoute(routeDecl{...})` for /api/v1 or
 // `var _ = declareRow(func(s *server) routeRow { ... })` for /api/v2 (for both, in the row
 // files of the INFRA-979 tree, OfINFRA979), whose fields are every fact Dispatch knows of the
