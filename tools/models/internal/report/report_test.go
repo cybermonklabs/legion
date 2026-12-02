@@ -203,6 +203,44 @@ func TestPropertyNeedsAllRowsToPass(t *testing.T) {
 	}
 }
 
+func TestSimulationPassNeedsItsScheduledTLCResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, exhaustive, end string
+		awaiting              bool
+	}{
+		{name: "simulation alone", end: "pass"},
+		{name: "interrupted TLC", awaiting: true},
+		{name: "TLC without a result", exhaustive: verdict.NoResult, awaiting: true},
+		{name: "completed TLC", exhaustive: verdict.Pass, end: "pass", awaiting: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := fixture()
+			r.Models[0].Properties = r.Models[0].Properties[:1]
+			sim := result("mutex", "simulate", verdict.Pass, nil)
+			sim.AwaitingTLC = tc.awaiting
+			r.Rows = []Row{sim}
+			if tc.exhaustive != "" {
+				r.Rows = append(r.Rows, result("mutex", "exhaustive", tc.exhaustive, nil))
+			} else if tc.awaiting {
+				stop := result("", "selection", verdict.NoResult, nil)
+				stop.Verdict.Detail = "interrupted"
+				r.Rows = append(r.Rows, stop)
+				r.Interrupted = true
+			}
+			var end string
+			for _, e := range propertyEvents(eventsFor(r), "mutex") {
+				if e.Elapsed != nil {
+					end = e.Action
+				}
+			}
+			undecided := strings.Contains(r.Summary(), "`mutex`: not decided by this run.")
+			if end != tc.end || undecided != (tc.end == "") {
+				t.Errorf("end=%q (want %q), summary:\n%s", end, tc.end, r.Summary())
+			}
+		})
+	}
+}
+
 func TestBuildFailureFailsTheoremWithoutAxioms(t *testing.T) {
 	r := proofRun()
 	r.Rows = []Row{result("proof", "build", verdict.Fail, nil)}
