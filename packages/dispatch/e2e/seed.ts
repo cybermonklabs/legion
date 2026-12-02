@@ -399,6 +399,11 @@ async function resetDatabaseOnce(): Promise<void> {
         IF cardinality(ended) > 0 THEN
           RAISE WARNING 'reset: ended the backends % an earlier row left running', ended;
         END IF;
+        -- The served build, as it was before a row retired it (retireTheServedBuild): this is
+        -- what puts it back after a row that never reached its own finally. It runs before the
+        -- targets are read, because it drops the table that keeps the build's values: else that
+        -- table is a target, and the deletes below empty it before the values go back.
+        ${restoreRetiredBuildsBlock}
         -- A kept name that no table of this schema carries excuses nothing, and the migration
         -- that renamed or dropped the table would leave the name here unread. The list is
         -- checked against the schema instead, so such a name fails the reset and names itself.
@@ -543,9 +548,6 @@ ${storeDeletes
         INSERT INTO user_sessions (login, generation) VALUES ${resetLogins
           .map((login) => `(${sqlLiteral(login)}, 0)`)
           .join(", ")};
-        -- The served build, as it was before a row retired it (retireTheServedBuild): this is
-        -- what puts it back after a row that never reached its own finally.
-        ${restoreRetiredBuildsBlock}
         -- The reset's last line, one per reset that ended, which
         -- .github/scripts/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
         -- lines of these words as the resets and orders them by the block's time, so a change of
