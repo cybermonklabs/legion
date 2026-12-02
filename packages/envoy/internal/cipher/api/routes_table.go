@@ -4,10 +4,12 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 type routeAuth int
@@ -140,6 +142,25 @@ type routeHandler struct {
 	// hold nothing: one that only ends access or lists what to end, and the lease renewal.
 	hold  func(s *server, w http.ResponseWriter, r *http.Request, who caller) bool
 	serve func(s *server, w http.ResponseWriter, r *http.Request, who caller)
+	// bound is how long handle lets the route work, authentication, the hold step and the handler
+	// together, before it ends the request's context; zero leaves the request to
+	// wire.RequestDeadline alone. Only bounded sets it.
+	bound time.Duration
+}
+
+// bounded is h ending each request's context bound after handle starts it, inside
+// wire.RequestDeadline, for a route whose callers give up before RequestDeadline: with bound below
+// their timeout, a store or an upstream that stalls ends the request as the broker's own
+// context.DeadlineExceeded while the caller still waits, so the handler writes its failure line
+// and the answer is counted failed. A caller that leaves first still ends it as context.Canceled,
+// which writes no line and is counted cancelled. Each bound and the callers it sits below are
+// wire's (ReleaseDeadline, RelayedDeadline, OAuthDeadline), and
+// TestEachBoundedRouteEndsBeforeItsCallersGiveUp holds each listed route below its callers'
+// timeouts. A row wraps its adapter in it, bounded(bound, adapter(…)), which is the one wrapper
+// cmd/cipher-refgen reads the adapter out of.
+func bounded(bound time.Duration, h routeHandler) routeHandler {
+	h.bound = bound
+	return h
 }
 
 // public is a route anyone may call, with no credential.
@@ -352,11 +373,16 @@ func routes() []apiRoute {
 		// Start a person's machine login as an OAuth device authorization (RFC 8628): answers the
 		// device code the machine polls with and the code the person types. Rate-limited per source
 		// address and per person its login_hint names; mounted only when the broker runs its OAuth
-		// provider.
-		{http.MethodPost, "/v1/oauth/device_authorization", public((*server).deviceAuthorization)},
+		// provider. It works for at most 8 seconds (wire.OAuthDeadline), less than the 10 the
+		// shortest of its callers waits, so a store that does not answer is the broker's 500
+		// server_error before that caller gives up.
+		{http.MethodPost, "/v1/oauth/device_authorization", bounded(wire.OAuthDeadline, public((*server).deviceAuthorization))},
 		// Exchange an approved device code, or a refresh token, for a DPoP-bound token pair naming the
 		// machine login's launcher credential; mounted only when the broker runs its OAuth provider.
-		{http.MethodPost, "/v1/oauth/token", public((*server).oauthToken)},
+		// It works for at most 8 seconds (wire.OAuthDeadline), less than the 10 the shortest of its
+		// callers waits, so a store that does not answer is the broker's 500 server_error before
+		// that caller gives up.
+		{http.MethodPost, "/v1/oauth/token", bounded(wire.OAuthDeadline, public((*server).oauthToken))},
 		// Read one of the broker's access tokens back (RFC 7662): whether it is live and, when it
 		// is, the session, the person and the projects it carries, and the key it is bound to.
 		// Mounted only when the broker runs its OAuth provider.
@@ -367,8 +393,10 @@ func routes() []apiRoute {
 		// needs relaysDecisions rather than readsTokensBack because ending one of the broker's
 		// tokens is the same authority class as ending a machine login or a grant, both already
 		// behind that power; a caller listed only to read a token back must not be able to end
-		// one. Mounted only when the broker runs its OAuth provider.
-		{http.MethodPost, "/v1/oauth/revoke", accountAuth(relaysDecisions, (*server).revokeOAuthToken)},
+		// one. Mounted only when the broker runs its OAuth provider. It works for at most 8 seconds
+		// (wire.OAuthDeadline), less than the 10 the shortest of its callers waits, so a store that
+		// does not answer is the broker's 500 before that caller gives up.
+		{http.MethodPost, "/v1/oauth/revoke", bounded(wire.OAuthDeadline, accountAuth(relaysDecisions, (*server).revokeOAuthToken))},
 		// Register that one pod may exchange under one session name: the row the token exchange
 		// reads before it mints a token for a pod of an account that fixes no session, written by
 		// the deployment's own daemon as it starts that pod. A name's first registration binds it,
@@ -413,8 +441,11 @@ func routes() []apiRoute {
 		// set, a restricted member's session is refused 403 GRANT_NOT_LIVE and the grant ended, and
 		// one whose person's kind cannot be read from Dispatch is refused 503
 		// MEMBER_KIND_UNCHECKABLE with nothing released; while Dispatch does not answer, a person it
-		// last answered a full member is read as one, from the kind the broker keeps.
-		{http.MethodPost, "/v1/grants/{id}/values", sessionAuth((*server).grantValues)},
+		// last answered a full member is read as one, from the kind the broker keeps. It works for
+		// at most 25 seconds (wire.ReleaseDeadline), less than the 30 its callers wait, so a store
+		// or an upstream that does not answer is the broker's failure, with its line, before they
+		// give up.
+		{http.MethodPost, "/v1/grants/{id}/values", bounded(wire.ReleaseDeadline, sessionAuth((*server).grantValues))},
 		// End a grant the calling session holds. Every other session is 403 NOT_YOURS, but one the
 		// grant's private project hides it from, as the read's rule says, is answered 404 NOT_FOUND,
 		// as for an id no grant has, and 503 PROJECT_ACCESS_UNAVAILABLE while Dispatch cannot say;
@@ -434,8 +465,10 @@ func routes() []apiRoute {
 		// an older broker opened, even one naming them, and while Dispatch cannot say what kind of
 		// member the person is it holds none of those either; the person's own machine logins stay
 		// on it. While Dispatch does not answer, a person it last answered a full member is read as
-		// one, from the kind the broker keeps, and is listed as while it answers.
-		{http.MethodGet, "/v1/pending", accountAuth(relaysDecisions, (*server).listPending)},
+		// one, from the kind the broker keeps, and is listed as while it answers. It works for at
+		// most 4 seconds (wire.RelayedDeadline), less than the 5 Dispatch waits, so a store that
+		// does not answer is 500 INTERNAL before Dispatch gives up.
+		{http.MethodGet, "/v1/pending", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).listPending))},
 		// Approve a pending machine login as the named person, who must type its code: the broker
 		// takes the person's name on the caller's word, from a listed service's ServiceAccount
 		// token whose name carries relaysDecisions. It reads the record only once the caller is
@@ -553,8 +586,10 @@ func routes() []apiRoute {
 		// maps, or a machine's own session) is ended through the broker by nobody but its named
 		// approver until Dispatch answers. A revoke whose caller hung up after the member-kind read
 		// is 503 REQUEST_ENDED. The revoking person is the login the request names, which the
-		// broker still takes on the caller's word: a revoke only takes power away.
-		{http.MethodPost, "/v1/grants/{id}/revoke-by-approver", accountAuth(relaysDecisions, (*server).revokeByApprover)},
+		// broker still takes on the caller's word: a revoke only takes power away. It works for at
+		// most 4 seconds (wire.RelayedDeadline), less than the 5 Dispatch waits, so a store that
+		// does not answer is 500 INTERNAL before Dispatch gives up.
+		{http.MethodPost, "/v1/grants/{id}/revoke-by-approver", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).revokeByApprover))},
 		// List the sign-ins the named person made on their machines with `agent-secrets login`,
 		// by machine: one row per box key they signed in with and have not revoked, each naming
 		// the machine's Google account, the box key's thumbprint, and when the sign-in was made
@@ -650,8 +685,11 @@ func routes() []apiRoute {
 		// signs the call is answered once the reread is done, with whether the broker now serves
 		// the name, why not, and as which type; a proof the broker does not accept as a session's
 		// is 401 PROOF_INVALID, whatever the name; and a session whose person Dispatch holds is
-		// refused as on every session route, 403 MEMBERSHIP_HELD or 503 HOLD_UNCHECKABLE.
-		{http.MethodPost, "/v1/secrets/{name}/reread", public((*server).rereadSecret)},
+		// refused as on every session route, 403 MEMBERSHIP_HELD or 503 HOLD_UNCHECKABLE. It works
+		// for at most 25 seconds (wire.ReleaseDeadline), less than the 30 its callers wait, so a
+		// store that does not answer a session's reread is 500 INTERNAL before they give up; the
+		// reread run after a 202 keeps its own 45 seconds.
+		{http.MethodPost, "/v1/secrets/{name}/reread", bounded(wire.ReleaseDeadline, public((*server).rereadSecret))},
 		// A person's approval page for one credential-request record, an HTML page on the broker's
 		// own origin: the record's secret names, the enrollment the broker verified asked, the
 		// session the request claims when it differs, the reason (empty only on a record an older

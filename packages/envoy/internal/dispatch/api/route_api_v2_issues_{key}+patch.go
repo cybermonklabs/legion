@@ -16,7 +16,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
 			"blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, "+
-			"assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo or "+
+			"assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo, "+
+			"due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other "+
+			"value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue and 400 STATUS_CHANGE_INPUT beside "+
+			"status-change options) or "+
 			"components; design_gates, the whole set of documents its "+
 			"design-gate steps record, step one of decisions, criteria and spec, "+
 			"artifact_id the document that step's gate recorded and holds whether the deployment's gate holds the "+
