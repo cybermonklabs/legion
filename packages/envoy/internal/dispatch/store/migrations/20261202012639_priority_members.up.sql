@@ -76,18 +76,6 @@ create table public.priority_members (
   check (own or carried)
 );
 
--- Open counts by project and status, recent closes by priority, and each project's newest event.
-create index priority_members_open on public.priority_members (priority_id, project_key, status)
-  include (claimed, issue_key) where closed_at is null;
-create index priority_members_closed on public.priority_members (priority_id, closed_at)
-  where closed_at is not null;
-create index priority_members_newest on public.priority_members
-  (priority_id, project_key, newest_event_at desc nulls last);
-
--- Only an issue that states a priority and does not inherit it is a parked origin.
-create index priority_members_origins on public.priority_members (priority_id, project_key)
-  include (issue_key) where own and not carried and closed_at is null and status in ('backlog', 'icebox');
-
 -- The event of last_seq is the newest by sequence, not by timestamp. A legacy append may leave
 -- the cached pair stale. No event exists when last_seq is zero.
 create function public.priority_members_event_at(p_key text, p_seq bigint, p_at timestamptz, p_at_seq bigint)
@@ -141,6 +129,20 @@ $$;
 -- The deployment dependency lock serializes closure changes. Lock the whole subtree before
 -- reading facts or changing projection rows. A status write appends to the child then the
 -- parent, so acquire issue row locks deepest first to match that order.
+--
+-- Every create under a parent, reparent and advances write runs this function, so each of its
+-- statements reads issues, priority_members and priority_tuples by key, under the generic plan
+-- a trigger's statements settle on as under any other. The walk steps through
+-- issues_parent_key. The lock is a statement of its own: it reads the walk's keys, deepest
+-- first, from unnest with ordinality, whose rows come out in that order, so the join probes
+-- issues_pkey once for each key and locks the rows as they come, with no sort. The deployment
+-- dependency lock held above keeps the parent links still between the two statements. Written
+-- with the walk joined to issues to lock its rows, and with plain joins below, the generic plan
+-- hashed the whole of issues and of priority_members for each call: writing the corpus of the
+-- priorities read at ten times its issues ran this function 34,094 times at 28.3 ms each, and a
+-- refresh of one leaf read 1,128 heap pages of issues and 1,211 of priority_members on a
+-- database of 28,049 issues, against 5 and 8 as written here
+-- (TestAPriorityMembersRefreshReadsItsSubtreeAndNotTheTables).
 create function public.priority_members_refresh(root text) returns void
 language plpgsql as $$
 declare
@@ -148,7 +150,7 @@ declare
 begin
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-issue-dependencies-deployment'), 0);
 
-  select pg_catalog.array_agg(locked.key) into subtree_keys
+  select pg_catalog.array_agg(walked.key order by walked.depth desc, walked.key) into subtree_keys
   from (
     with recursive subtree(key, depth) as (
       select i.key, 0 from public.issues i where i.key = root
@@ -157,19 +159,25 @@ begin
       from subtree s join public.issues child on child.parent_key = s.key
       where s.depth < 32
     )
-    select i.key
-    from subtree s join public.issues i on i.key = s.key
-    order by s.depth desc, i.key
-    for no key update of i
-  ) locked;
+    select subtree.key, subtree.depth from subtree
+  ) walked;
   if subtree_keys is null then
     return;
   end if;
+  perform 1
+  from pg_catalog.unnest(subtree_keys) with ordinality ordered(key, place)
+  join public.issues i on i.key = ordered.key
+  order by ordered.place
+  for no key update of i;
 
   -- This statement's snapshot sees facts committed by writers that the row locks waited for.
   -- Seed carried membership from the root's parent and each issue's own relations. Then pass
   -- carried membership down; UNION coalesces two ancestors stating the same priority. The
   -- server limits the entire parent chain to 32 links, so the parent's stored set needs no cut.
+  --
+  -- Each join to issues, priority_members or priority_tuples is a lateral that the planner
+  -- cannot flatten (`offset 0`, `distinct on`), so it probes that table's key once for each row
+  -- of the subtree rather than hashing the table.
   with recursive subtree as materialized (
     select i.key, i.parent_key from public.issues i where i.key = any(subtree_keys)
   ), own as materialized (
@@ -184,7 +192,9 @@ begin
   ), carried(issue_key, priority_id) as (
     (
       select s.key, p.priority_id
-      from subtree s join public.priority_members p on p.issue_key = s.parent_key
+      from subtree s cross join lateral (
+        select p.priority_id from public.priority_members p where p.issue_key = s.parent_key offset 0
+      ) p
       where s.key = root
       union
       select s.key, o.priority_id from subtree s join own o on o.issue_key = s.parent_key
@@ -197,7 +207,13 @@ begin
   ), facts as materialized (
     select i.key, i.project_key, i.status, i.closed_at, i.claimed_by is not null as claimed,
            public.priority_members_event_at(i.key, i.last_seq, i.last_event_at, i.last_event_at_seq) as newest_event_at
-    from (select distinct issue_key from members) m join public.issues i on i.key = m.issue_key
+    from (select distinct issue_key from members) m
+    cross join lateral (
+      select i.key, i.project_key, i.status, i.closed_at, i.claimed_by, i.last_seq, i.last_event_at, i.last_event_at_seq
+      from public.issues i
+      where i.key = m.issue_key
+      offset 0
+    ) i
   ), expected as materialized (
     select m.issue_key, m.priority_id, m.own, m.carried, f.project_key, f.status,
            f.closed_at, f.claimed, f.newest_event_at
@@ -209,7 +225,12 @@ begin
   )
   insert into public.priority_members
   select e.* from expected e
-  left join public.priority_members p using (issue_key, priority_id)
+  left join lateral (
+    select p.own, p.carried, p.project_key, p.status, p.closed_at, p.claimed, p.newest_event_at
+    from public.priority_members p
+    where p.issue_key = e.issue_key and p.priority_id = e.priority_id
+    offset 0
+  ) p on true
   where (p.own, p.carried, p.project_key, p.status, p.closed_at, p.claimed, p.newest_event_at)
         is distinct from (e.own, e.carried, e.project_key, e.status, e.closed_at, e.claimed, e.newest_event_at)
   on conflict (issue_key, priority_id) do update
@@ -300,3 +321,27 @@ create trigger priority_members_tuple after insert on public.priority_tuples
 
 -- Keep the backfill as a migration statement so the census sees that it writes rows.
 insert into public.priority_members select * from public.priority_members_expected();
+
+-- The indexes are built from the filled table, once each, rather than kept row by row as the
+-- backfill inserts while the triggers above hold writes to issues and priority_tuples.
+--
+-- Open counts by status, the open work in flight under each priority that the first fault
+-- reads, recent closes by priority, and each project's newest event. The open index leads with
+-- status after the priority, so the first fault's `status in` (model.IssueStatusesInFlight) is
+-- a range of it, and the counts filter the project, which the read can name or not, as they go.
+-- With project_key second, the first fault read the priority's open rows of every status, and
+-- under a visibility map that no vacuum had set yet the planner read them from
+-- priority_members_newest instead: every row of the priority, closed ones included, from the
+-- heap. On the seeded corpus of TestPrioritiesReadKeepsItsPlans the summary read 411 shared
+-- buffers that way and reads 78 through this index.
+create index priority_members_open on public.priority_members (priority_id, status, project_key)
+  include (claimed, issue_key) where closed_at is null;
+create index priority_members_closed on public.priority_members (priority_id, closed_at)
+  where closed_at is not null;
+create index priority_members_newest on public.priority_members
+  (priority_id, project_key, newest_event_at desc nulls last);
+
+-- Only an issue that states a priority and does not inherit it is a parked origin.
+create index priority_members_origins on public.priority_members (priority_id, project_key)
+  include (issue_key) where own and not carried and closed_at is null and status in ('backlog', 'icebox');
+

@@ -94,3 +94,81 @@ func TestThePriorityMembersTriggersKeepEveryColumnTheyCopy(t *testing.T) {
 		t.Errorf("index issues_open_in_flight predicate = %s, want exactly the statuses %v", *predicate, wantStatuses)
 	}
 }
+
+// TestAPriorityMembersRefreshReadsItsSubtreeAndNotTheTables holds the cost every create under a
+// parent, reparent and advances write adds through the projection's triggers: a refresh of one
+// leaf reads a few heap pages of issues and of priority_members, under the generic plan that a
+// trigger's statements settle on, whatever the count of issues. Its statements once joined the
+// subtree to both tables in forms the generic plan hashed, which read every page of each on
+// every such write: 1,128 pages of issues and 1,211 of priority_members to refresh one leaf of a
+// database of 28,049 issues.
+func TestAPriorityMembersRefreshReadsItsSubtreeAndNotTheTables(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	handler, database := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "CORE")
+	for _, id := range []string{"compiler", "runtime"} {
+		createTestPriority(t, handler, map[string]any{"id": id, "title": id, "description": "# Why\n\nWork for " + id + "."}, "alice")
+	}
+	member := seedPriorityIssue(t, handler, "CORE", "Member", "todo", "", []string{"compiler", "runtime"})
+	// Enough issues that a read of a whole table is tens of pages, in a tree of four children to
+	// an issue under the member, so each carries both priorities. The fan-out keeps the column's
+	// statistics a deployment's: the generic plan estimates a step of the walk from the count of
+	// distinct parents, and one parent of every issue would make it expect each step to return
+	// the whole table, which no deployment's parent links make it expect.
+	const issues = 4000
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, status, parent_key, created_by, created_at, updated_at, rank, last_seq)
+		select 'CORE-' || (1000 + k), 'CORE', 1000 + k, 'Tree issue ' || k, 'todo',
+		       case when k = 0 then $1 else 'CORE-' || (1000 + (k - 1) / 4) end,
+		       (select created_by from issues where key = $1), now(), now(), lpad((1000 + k)::text, 8, '0') || '/tree', 0
+		from generate_series(0, $2::int - 1) k
+		order by k
+	`, member, issues); err != nil {
+		t.Fatalf("write the tree: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze issues, priority_members`); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	// A plpgsql statement runs under a plan made for its values for its first five executions
+	// and may then settle on the generic one; this holds the generic plan from the first.
+	if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_generic_plan`); err != nil {
+		t.Fatal(err)
+	}
+	// The last issue of the tree, whose children would be numbers the tree does not reach.
+	const leaf = "CORE-4999"
+	if _, err := tx.Exec(ctx, `select public.priority_members_refresh($1) from generate_series(1, 6)`, leaf); err != nil {
+		t.Fatalf("warm the refresh: %v", err)
+	}
+	// pg_stat_get_xact_blocks_fetched counts this transaction's reads of a relation's heap
+	// pages, an index's apart, so a scan of a whole table shows as its page count.
+	const fetched = `select pg_stat_get_xact_blocks_fetched('public.issues'::regclass), pg_stat_get_xact_blocks_fetched('public.priority_members'::regclass),
+		pg_relation_size('public.issues') / 8192, pg_relation_size('public.priority_members') / 8192`
+	var issuesBefore, membersBefore, issuesAfter, membersAfter, issuesPages, membersPages int64
+	if err := tx.QueryRow(ctx, fetched).Scan(&issuesBefore, &membersBefore, &issuesPages, &membersPages); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `select public.priority_members_refresh($1)`, leaf); err != nil {
+		t.Fatalf("refresh the leaf: %v", err)
+	}
+	if err := tx.QueryRow(ctx, fetched).Scan(&issuesAfter, &membersAfter, &issuesPages, &membersPages); err != nil {
+		t.Fatal(err)
+	}
+	issuesRead, membersRead := issuesAfter-issuesBefore, membersAfter-membersBefore
+	t.Logf("a refresh of one leaf read %d of the %d heap pages of issues and %d of the %d of priority_members", issuesRead, issuesPages, membersRead, membersPages)
+	if membersPages < 40 || issuesPages < 40 {
+		t.Fatalf("the fixture's tables hold %d and %d pages, too few to tell a scan of either from its probes", issuesPages, membersPages)
+	}
+	const bound = 16
+	if issuesRead > bound {
+		t.Errorf("a refresh of one leaf read %d heap pages of issues, want at most %d: a statement of priority_members_refresh reads issues other than by its key", issuesRead, bound)
+	}
+	if membersRead > bound {
+		t.Errorf("a refresh of one leaf read %d heap pages of priority_members, want at most %d: a statement of priority_members_refresh reads the projection other than by its key", membersRead, bound)
+	}
+}
