@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // registerEnv names the helper socket a child of this test binary registers with as a session
@@ -318,6 +319,10 @@ func TestServeNamesTheSignalItStopsOn(t *testing.T) {
 		{syscall.SIGINT, "interrupt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// The two signals run at once: each subtest owns its directory, socket, fake broker and
+			// helper and changes nothing process-wide, and each waits out its helper's first token
+			// poll, which comes a whole device interval (1 s at the least) after the login.
+			t.Parallel()
 			dir := shortTempDir(t)
 			stderr, err := os.Create(filepath.Join(dir, "stderr"))
 			if err != nil {
@@ -352,41 +357,49 @@ func TestServeNamesTheSignalItStopsOn(t *testing.T) {
 					<-exited
 				}
 			})
-			waitFor := func(what string, cond func() bool) {
-				t.Helper()
-				deadline := time.Now().Add(10 * time.Second)
-				for !cond() {
-					if time.Now().After(deadline) {
-						t.Fatalf("%s within 10 s; stderr:\n%s", what, logged())
-					}
-					time.Sleep(20 * time.Millisecond)
+			// serving is the reading both waits below report: the helper's stderr so far. A helper
+			// that has exited answers neither of them, so serving then fails the test at once with
+			// the exit and the stderr, rather than leave the wait to give up at its end.
+			serving := func() string {
+				select {
+				case err := <-exited:
+					stopped = true
+					t.Fatalf("serve exited before it was signalled: %v; stderr:\n%s", err, logged())
+				default:
 				}
+				return logged()
 			}
-			waitFor("the helper answering on its socket", func() bool {
+			testwait.Until(t, "the helper answering on its socket", func() (string, bool) {
 				resp, err := helper.Call(sock, helper.Request{Op: "sessions"}, time.Second)
-				return err == nil && resp.OK
+				return serving(), err == nil && resp.OK
 			})
 			registerChild(t, sock)
 			registerChild(t, sock)
 			if resp, err := helper.Call(sock, helper.Request{Op: "login"}, 5*time.Second); err != nil || !resp.OK {
 				t.Fatalf("login: %+v %v", resp, err)
 			}
-			waitFor("a launcher credential", func() bool {
+			testwait.Until(t, "a launcher credential", func() (string, bool) {
 				resp, err := helper.Call(sock, helper.Request{Op: "login-status"}, time.Second)
-				return err == nil && resp.CredentialHeld
+				return serving(), err == nil && resp.CredentialHeld
 			})
 
 			if err := cmd.Process.Signal(tc.sig); err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case err := <-exited:
-				stopped = true
-				if err != nil {
-					t.Fatalf("serve after %s: %v; want exit 0, as a requested stop. stderr:\n%s", tc.sig, err, logged())
+			// The exit wait reads the helper's stderr as it waits, so a helper that never stops on
+			// the signal fails the wait with what it wrote.
+			var exit error
+			testwait.Until(t, fmt.Sprintf("serve to stop on %s", tc.sig), func() (string, bool) {
+				select {
+				case exit = <-exited:
+					return "", true
+				default:
+					return logged(), false
 				}
-			case <-time.After(10 * time.Second):
-				t.Fatalf("serve did not stop on %s; stderr:\n%s", tc.sig, logged())
+			})
+			stopped = true
+			if exit != nil {
+				t.Fatalf("serve after %s: %v; want exit 0, as a requested stop. stderr:\n%s", tc.sig, exit, logged())
 			}
 			want := `level=WARN msg="agent-secrets-helper stopping on a signal" signal=` + tc.name + ` sessions=2 launcher_credential=true`
 			if !strings.Contains(logged(), want) {

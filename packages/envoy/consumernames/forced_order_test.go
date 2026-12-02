@@ -435,8 +435,7 @@ func (r *protocolRig) consumersOf(t *testing.T, logical string) []string {
 // On nats-server 2.10.29 a replica that creates a consumer with no stored state clamps a start past
 // its own last stream sequence to that sequence plus one, and writes it as the consumer's state
 // (forcedorder.ClampsStartToReplicaLast); once that replica leads the consumer it delivers from
-// there, as the replacement row's R3 topology did at a load of about 1,100 (created at 52, it
-// delivered 31..60 after the restart). The wait the rows make before each create by start sequence
+// there. The wait the rows make before each create by start sequence
 // (forcedorder.Servers.AwaitEveryCopyStored) closes that. Held here, on R3: one follower's store
 // of the stream's next message. The control, run first: with the follower held under 30 messages,
 // a consumer created at the 22nd of them writes, as its start, the follower's own last sequence

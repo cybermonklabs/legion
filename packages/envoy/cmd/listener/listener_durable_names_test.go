@@ -211,9 +211,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 // was deleted, so every message the stream stored before it is one this listener never held, and
 // its handler never takes one. The first message the handler takes is the one stored after the
 // bind. The record saves the sequence after the stream's last at the reservation, the start a
-// recovery creates at, though the rig's cutover boundary is 1. The control is the same row with
-// the durable's first create at deliver policy all, where the handler first took the message
-// stored before the create.
+// recovery creates at, though the rig's cutover boundary is 1.
 func TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew(t *testing.T) {
 	t.Parallel()
 	r := newDurableRig(t, consumernames.ModeFresh)

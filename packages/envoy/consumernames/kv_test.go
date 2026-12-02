@@ -22,9 +22,7 @@ const testStream = "NAMES"
 
 // rigCreateWithin bounds a rig's stream and bucket creates. With no deadline of its own a
 // jetstream API call takes nats.go's 5 s (defaultAPITimeout, jetstream/jetstream.go), and the first
-// create on a new 3-node cluster has run past that on a loaded machine:
-// TestTheKVStoreReadsAReplicatedBucketsWrongLastSequenceAsAConflict/3_copies failed its bucket
-// create with "context deadline exceeded" at a 1-minute load near 1,000.
+// create on a new 3-node cluster can run past that on a loaded machine.
 const rigCreateWithin = time.Minute
 
 // jsFamily is a family of this file's own on a real server: consumers of testStream filtering on

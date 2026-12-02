@@ -14,8 +14,11 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -276,7 +280,7 @@ func TestGCPSecretWritesUnderALentTokenWithoutAnEmailScope(t *testing.T) {
 // email scope, so create and retag refuse it (exit 2), naming --owner <email>, before the value is
 // read and with nothing written or reread.
 func TestGCPSecretOwnerMeUnderALentTokenWithoutAnEmailScopeIsRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseCloudPlatformToken, t.Setenv at use.go:207); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:93).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseCloudPlatformToken's t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.refuseValueReads, which sets secretStdin).
 	for _, args := range [][]string{{"create", "NEW_TEST", "--owner", "me", "--tier", "agent"}, {"retag", "SCRATCH_TEST", "--owner", "me"}} {
 		t.Run(args[0], func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
@@ -340,7 +344,7 @@ func TestGCPSecretOwnerNamedByEmail(t *testing.T) {
 // (CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT) exits 0, and its using line names the login and the
 // account it impersonates.
 func TestGCPSecretUsingLineNamesTheAccountGcloudImpersonates(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:349); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.useStdin, which sets secretStdin).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -365,7 +369,7 @@ func TestGCPSecretUsingLineNamesTheAccountGcloudImpersonates(t *testing.T) {
 // gcloud login among several, so running it picks the same login; the refused create leaves
 // nothing.
 func TestGCPSecretPipeCommandKeepsTheGcloudAccountChoice(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:374); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (readHidden set at secret_gcp_test.go:377).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill)); it sets a package variable the package's other tests read (readHidden).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -387,22 +391,77 @@ func TestGCPSecretPipeCommandKeepsTheGcloudAccountChoice(t *testing.T) {
 // TestGCPSecretGcloudSettingsReadIsBestEffort: the gcloud source reads gcloud's auth settings only
 // to name whom its token acts as (R2), so a `gcloud config list` that does not answer within
 // gcp.DefaultGcloudSettingsDeadline, the deadline of a form's writer, never stops the form: it
-// exits 0, and its using line names the login with the principal unknown. The form is timed
-// against gcp.DefaultGcloudSettingsDeadline, less the time this process was held up
-// (requireOnTime).
+// exits 0, and its using line names the login with the principal unknown. The read's bound runs
+// on a fake clock (gcp.Options.Clock): while the stub's `gcloud config list` hangs, the one bound
+// armed is at exactly gcp.DefaultGcloudSettingsDeadline and the form has not returned; the row
+// moves the clock to that bound only then, and the form returns with nothing left armed. The
+// bound, not the stub's own end 30 s on, ends the read: the form's runner sees `gcloud config
+// list` killed by a signal.
 func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers, t.Setenv at use.go:479); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv); it signals the test process or changes its signal handling (main.runSecretIn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.runSecretIn, (*testStores).env, main.runChild, which sets runningChildren).
+	start := time.Date(2026, time.November, 30, 9, 0, 0, 0, time.UTC)
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
-	gcptest.UseGcloudThatAnswers(t, &stores.gcp, "ada@example.com", "", "hang")
+	clk := clocktest.New(start)
+	stores.gcp.Clock = clk
+	gcloud := gcptest.UseGcloudThatAnswers(t, &stores.gcp, "ada@example.com", "", "hang")
 	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-	meter := testwait.StartStallMeter(t)
-	started := time.Now()
-	_, stderr, code := runSecretOn(t, stores, "list")
-	took := requireOnTime(t, meter, "the form whose gcloud settings read hangs", started, gcp.DefaultGcloudSettingsDeadline)
+	var ended *os.ProcessState
+	opts := stores.env()
+	opts.Run = func(cmd *exec.Cmd) error {
+		err := runChild(cmd)
+		if strings.Join(cmd.Args[1:], " ") == "config list --format=json" {
+			ended = cmd.ProcessState
+		}
+		return err
+	}
+	var stdout, stderr string
+	var code int
+	done := make(chan struct{})
+	go func() {
+		stdout, stderr, code = runSecretIn(opts, "list")
+		close(done)
+	}()
+	// A row that ends before the form returned moves the clock to every bound armed on it, which
+	// kills the held gcloud, so the form returns before the stub, the broker and the settings it
+	// reads are taken back.
+	t.Cleanup(func() {
+		clk.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			if len(armed) == 0 {
+				return now, false
+			}
+			return armed[len(armed)-1], true
+		})
+		testwait.Receive(t, "the form to return once its clock passed every bound armed on it", done)
+	})
+	testwait.Until(t, "the stub's `gcloud config list` to run", func() ([]string, bool) {
+		commands := gcloud.Commands(t)
+		return commands, slices.Contains(commands, "config list --format=json")
+	})
+	// The code arms the read's bound before it starts gcloud, so the bound is armed now. The form's
+	// writer sets no GcloudSettingsDeadline, so its bound is the default a deployment runs with.
+	if armed, want := clk.Armed(), start.Add(gcp.DefaultGcloudSettingsDeadline); len(armed) != 1 || !armed[0].Equal(want) {
+		t.Fatalf("while `gcloud config list` hangs the settings read has armed %v on its clock, want only %s (%s after %s)", armed, want, gcp.DefaultGcloudSettingsDeadline, start)
+	}
+	select {
+	case <-done:
+		t.Fatalf("the form returned (exit %d, stderr %q) while `gcloud config list` hung, before its clock reached the read's bound", code, stderr)
+	default:
+	}
+	clk.Advance(gcp.DefaultGcloudSettingsDeadline)
+	testwait.Receive(t, "the form whose gcloud settings read hangs to return", done)
+	if ended == nil {
+		t.Fatal("the form returned, and `gcloud config list` never ran to its end through the form's runner")
+	}
+	if status, ok := ended.Sys().(syscall.WaitStatus); !ok || !status.Signaled() {
+		t.Fatalf("`gcloud config list` ended with %s, want killed by a signal: the read's bound, not the stub's own end, must end the read", ended)
+	}
+	if armed := clk.Armed(); len(armed) != 0 {
+		t.Fatalf("the settings read left %v armed on its clock after the form returned, want none", armed)
+	}
 	if code != 0 {
-		t.Fatalf("exit %d after %s, stderr %q; want 0", code, took, stderr)
+		t.Fatalf("exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 	}
 	if want := "agent-secrets secret list: using the active gcloud account (gcloud configuration default): ada@example.com (principal unknown: gcloud's auth settings could not be read)\n"; !strings.Contains(stderr, want) {
 		t.Fatalf("stderr %q does not say %q", stderr, want)
