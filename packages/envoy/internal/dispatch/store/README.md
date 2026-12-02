@@ -12,8 +12,17 @@ So a migration must not depend on its order relative to one written in a concurr
 one that needs another's effect is written after that one has merged.
 `max(version)`, the `schema_version` `/healthz` reports, is the highest version applied, not proof that every version below it is applied, which is why the auto-deployer's rollback guard compares the whole set of recorded versions.
 
+`TestTheAddedAndMergedMigrationsAgreeInBothOrders` (`apply_order_test.go`) holds each pull request to the order rule above in CI.
+It reads the base the run's tree lands onto (`DISPATCH_MIGRATION_BASE`, which legs 5 and 6 of `envoy-go-race` fetch with `.github/scripts/edited-migrations-base.sh`), and pairs each migration the tree adds with each migration of the base above it.
+Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
+A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
+`schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied.
+A difference fails the test and names the pair, its two files, and the first table and row that differ.
+A pull request that adds a table the seed cannot fill, one whose constraint or trigger refuses the seed's values, adds its entry to `applyOrderSeedValues` in `apply_order_test.go`, naming the constraint or trigger the entry meets; `TestTheApplyOrderSeedWritesRowsIntoEveryTable` names each table the seed cannot fill.
+
 An unmarked migration and its version record commit in one transaction.
 A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` statement; it runs outside a transaction under the same migration key's session-level advisory lock through its separate version insert.
+At apply time the runner reads that statement's head, its index's name and its table with this repository's scanner of Postgres's SQL (`pgmigrate.scanConcurrentIndex`), not with libpg_query, whose WebAssembly module costs about 1.7 s of CPU and 220 MiB of heap to compile in a process; `pgmigrate.Load` reads the whole statement with libpg_query in the store's tests, and a test holds the two readings equal on every marked migration of the set.
 Both modes keep the five-second bound on each lock wait, and shared lock diagnostics.
 Every wait for that key polls `pg_try_advisory_lock` with nothing open between two tries, because a blocking wait deadlocks with the concurrent index build that holds the key.
 The concurrent mode drops an INVALID index of the migration's own name on its own table and builds it again, refuses an index of that name on another table with an explicit `DROP INDEX CONCURRENTLY` recovery command, and refuses a relation of that name that is no index by name, to be renamed or removed, instead of recording a skipped, incomplete build as success.
@@ -27,6 +36,16 @@ A version with no file is left as it is.
 Any other row refuses the boot, and nothing applies:
 a database that ran another branch's or an earlier commit's migration, or an edit of one, is reset (dropped, created empty and migrated by the server), and a file edited or renamed on purpose gets the replaces line the refusal names, after the ones it has.
 `../../../cmd/dispatch/README.md` ("A recorded version under another file") has the refusal word for word.
+The pre-merge check holds a landed migration, a forward migration the base commit holds, to more than that: its statements, token for token as Postgres reads them, and its `-- pgmigrate:` directive lines never change, also with a replaces line (`pgmigrate.StatementRule`, the step "Check that no landed migration changes a statement and none is edited without its replaces line" of `envoy-go-build`).
+So the replaces line a refusal names is for an edit of a comment or of the space between tokens alone; a change of behaviour is a new migration.
+
+Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
+`TestEveryDownFileRestoresTheSchemaBeforeItsUp` (`down_files_test.go`) applies each one right after its up file on a fresh database and requires the schema that stood before the up file; it holds the scripts it ran to the `*.down.sql` files of `migrations/`, so a new down file is tested with no change to the test.
+
+**A cold migration of the whole set stays under 20 s.**
+Leg 5 of `envoy-go-race` builds `cmd/coldmigration` with `-race`, times `Store.Migrate` of an empty database through the whole set on the leg's own Postgres, prints the time and the binary's `go version -m`, and fails above 20 s; the store's tests build their templates from such a migration in the same legs.
+It took 18.48 s at 421 migrations before the runner stopped compiling libpg_query at apply time and stopped reading `information_schema.columns` before each migration, and about 7 s after (dispatch://INFRA-7446).
+Past the bound, a baseline schema replaces a prefix of the set only when each deployed database records each version of the prefix with the identity the set's file is or names, read from that database's `schema_migrations`, and a test on a real dump of a database the pre-baseline set migrated shows that it upgrades onto the baseline with no migration applied twice and with a fresh database's schema.
 
 **A table past the census limit still takes a new index.**
 `pgmigrate.CensusTableLimit` is 1 GiB of `pg_total_relation_size`, and the census refuses an ordinary migration that touches a table above it, unless every statement of it that touches the table is a bounded write: an insert of at most `pgmigrate.BoundedWriteRows` (1,000) literal rows, or an update of at most that many rows by their primary key (`../../../cmd/dispatch/README.md`, "Pre-deploy census"), which is how a later migration seeds rows into `graph_tuples` or `graph_nodes`.
