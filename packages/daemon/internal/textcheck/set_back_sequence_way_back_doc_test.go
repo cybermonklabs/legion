@@ -39,10 +39,16 @@ func TestTheSetBackSequenceWayBackIsOneTextInTheHeaderAndTheGuide(t *testing.T) 
 // below this release would then have the phase entry's block alone.
 func TestTheSetBackSequenceMigrationsEntryLinksItsWayBack(t *testing.T) {
 	migration := migrationNames(t, setBackSequenceVersion)[0]
-	if err := entryLinkIn(shippedPages(t), migration, setBackSequenceWayBackSection); err != nil {
-		t.Errorf("%s's list of the migrations recorded above %s: %v: give the entry the link [%s](#%s), since "+
-			"a rollback to a release before %s takes that section's steps with the phase entry's block",
-			wayBackGuide, phaseEntryMigration, err, setBackSequenceWayBackSection,
-			sectionAnchor(setBackSequenceWayBackSection), migration)
+	pages := shippedPages(t)
+	section, err := sectionPage(pages, setBackSequenceWayBackSection)
+	if err != nil {
+		t.Errorf("find the page of %q: %v", setBackSequenceWayBackSection, err)
+		return
+	}
+	if err := entryLinkTo(pages, section, migration, setBackSequenceWayBackSection); err != nil {
+		link := pageLink(rollbackFile(migration), section) + "#" + sectionAnchor(setBackSequenceWayBackSection)
+		t.Errorf("%s's migration entry: %v: link it to [%s](%s), since a rollback to a release before %s takes "+
+			"that section's steps with the phase entry's block", rollbackFile(migration), err, setBackSequenceWayBackSection,
+			link, migration)
 	}
 }

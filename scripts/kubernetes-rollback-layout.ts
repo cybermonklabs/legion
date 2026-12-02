@@ -451,8 +451,12 @@ function relinked(
  * The guide split, `stubbed` naming the sections whose headings it keeps. A line of a ways-back
  * line's or a list entry's form outside the ledger and the list is refused.
  */
-export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED): Layout {
-  const { layout, strays } = splitGuideLeavingStrays(guide, stubbed);
+export function splitGuide(
+  guide: string,
+  stubbed: ReadonlySet<string> = STUBBED,
+  pages: ReadonlyMap<string, string | undefined> = new Map()
+): Layout {
+  const { layout, strays } = splitGuideLeavingStrays(guide, stubbed, pages);
   if (strays.length > 0) throw new Error(`${GUIDE}: ${strayRefusal(strays)}`);
   return layout;
 }
@@ -475,9 +479,10 @@ export function strayRefusal(strays: readonly string[]): string {
  */
 export function splitGuideLeavingStrays(
   guide: string,
-  stubbed: ReadonlySet<string> = STUBBED
+  stubbed: ReadonlySet<string> = STUBBED,
+  pages: ReadonlyMap<string, string | undefined> = new Map()
 ): { layout: Layout; strays: string[] } {
-  return splitGuideWithDestinations(guide, stubbed, sectionDestinations(guide));
+  return splitGuideWithDestinations(guide, stubbed, sectionDestinations(guide, pages));
 }
 
 function splitGuideWithDestinations(
@@ -578,7 +583,8 @@ function writeMovedSections(
   return procedures;
 }
 
-/** The refusal region ends at a level-three heading or a bold procedure title after the list. */
+/** The refusal region ends at a level-three-or-higher heading or a bold procedure title after
+ * the list. */
 function refusalRegion(
   kept: readonly string[],
   keptFence: readonly boolean[],
@@ -837,4 +843,32 @@ export function normalizeRollbackLayout(
   }
   for (const [path, text] of layout.files) files.set(path, text);
   return { guide: layout.guide, files, removed };
+}
+
+/**
+ * An old split can omit a preserved heading after moving its legacy page. Compare that base stub
+ * as an addition from the canonical side, not a deletion from the normalized legacy side.
+ */
+export function guideBaseForCarry(base: Layout, ours: Layout, theirs: Layout): string {
+  const lines = base.guide.split("\n");
+  const inFence = fenced(lines);
+  const out: string[] = [];
+  const prefix = "This section is a file of its own: ";
+  for (let i = 0; i < lines.length; i++) {
+    const heading = inFence[i] ? null : ROLLBACK_HEADING.exec(lines[i]);
+    if (heading && lines[i + 1] === "" && lines[i + 2]?.startsWith(prefix)) {
+      const title = `${heading[1]}${heading[2]}`;
+      const legacy = `${LEGACY_ROLLBACK_DIR}/${anchorOf(title)}.md`;
+      const oursKeeps = ours.guide.includes(`${lines[i]}\n`);
+      const theirsKeeps = theirs.guide.includes(`${lines[i]}\n`);
+      const oursDropped = ours.removed?.has(legacy) && !oursKeeps;
+      const theirsDropped = theirs.removed?.has(legacy) && !theirsKeeps;
+      if (STUBBED.has(title) && ((oursDropped && theirsKeeps) || (theirsDropped && oursKeeps))) {
+        i += lines[i + 3] === "" ? 3 : 2;
+        continue;
+      }
+    }
+    out.push(lines[i]);
+  }
+  return out.join("\n");
 }

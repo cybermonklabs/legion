@@ -101,6 +101,8 @@ func TestTheGuideRefusesLinesBetweenTheRollbackPointerAndPhaseIdentifier(t *test
 		cause        error
 	}{
 		{"the pointer directly before the identifier", phaseEntryListText("", ""), false, nil},
+		{"a same-line comment before the pointer", phaseEntryListText("<!-- note -->", ""), false, nil},
+		{"a hidden entry after a same-line comment pointer", phaseEntryListText("<!-- note -->", "<!-- "+filedEntry+" -->"), true, nil},
 		{"a legacy inline entry", phaseEntryListText("", filedEntry), true, nil},
 		{"a legacy inline entry inside an HTML comment", phaseEntryListText("", "<!-- "+filedEntry+" -->"), true, nil},
 		{"a hidden rollback-directory pointer", phaseEntryListText("<!--\n", "-->"), true, errHidden},
@@ -342,7 +344,20 @@ func readMigrationGuide(text string) error {
 	}
 	isEnd := func(line string) bool { return strings.HasPrefix(line, phaseEntryListEnd) }
 	end := slices.IndexFunc(lines[start+1:], isEnd)
-	rawStart := slices.Index(written, phaseEntryListOpening)
+	rawStart := -1
+	for i, line := range written {
+		if !strings.Contains(line, phaseEntryListOpening) {
+			continue
+		}
+		visiblePrefix := visibleMarkdown(strings.Join(written[:i+1], "\n"))
+		if slices.Contains(strings.Split(visiblePrefix, "\n"), phaseEntryListOpening) {
+			rawStart = i
+			break
+		}
+	}
+	if rawStart < 0 {
+		return fmt.Errorf("%s cannot locate its visible migration-directory pointer in the written guide", wayBackGuide)
+	}
 	rawEnd := slices.IndexFunc(written[rawStart+1:], isEnd)
 	if end < 0 && rawEnd >= 0 {
 		return fmt.Errorf("%s's phase-entry identifier opening %q: %w", wayBackGuide, phaseEntryListEnd, errHidden)

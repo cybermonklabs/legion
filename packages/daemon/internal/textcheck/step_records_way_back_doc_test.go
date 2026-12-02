@@ -64,15 +64,15 @@ func TestTheStepRecordsMigrationsEntriesLinkTheirWayBack(t *testing.T) {
 	pages := shippedPages(t)
 	section, err := sectionPage(pages, stepRecordsWayBackSection)
 	if err != nil {
-		t.Fatalf("%s's section %v: the entries of the release's migrations link it by its anchor, #%s, "+
-			"so the heading and those links change together", wayBackGuide, err, sectionAnchor(stepRecordsWayBackSection))
+		t.Fatalf("find the page of %q: %v", stepRecordsWayBackSection, err)
 	}
 	for _, migration := range migrationNames(t, stepRecordsMigrations...) {
+		entry := rollbackFile(migration)
+		link := pageLink(entry, section) + "#" + sectionAnchor(stepRecordsWayBackSection)
 		if err := entryLinkTo(pages, section, migration, stepRecordsWayBackSection); err != nil {
-			t.Errorf("%s's list of the migrations recorded above %s: %v: give the entry the link [%s](#%s), since "+
-				"a rollback to a release before %s takes that section's steps with the phase entry's block",
-				wayBackGuide, phaseEntryMigration, err, stepRecordsWayBackSection,
-				sectionAnchor(stepRecordsWayBackSection), migration)
+			t.Errorf("%s's migration entry: %v: link it to [%s](%s), since a rollback to a release before %s "+
+				"takes that section's steps with the phase entry's block", entry, err, stepRecordsWayBackSection, link,
+				migration)
 		}
 	}
 }

@@ -88,6 +88,36 @@ test(
 );
 
 test(
+  "the command reuses a canonical page whose heading matches restored inline content",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "kubernetes-guide-entries-existing-page-"));
+    scratchDirectories.push(directory);
+    const title = "Rolling back idle release";
+    const anchor = "rolling-back-idle-release";
+    const destination = "docs/rollbacks/sections/existing-idle-release.md";
+    const page = `# ${title}\n\nStop the daemon.\n`;
+    await Bun.write(
+      join(directory, GUIDE),
+      `# Legion on Kubernetes\n\n#### ${title}\n\nStop the daemon.\n`
+    );
+    await Bun.write(join(directory, destination), page);
+
+    const run = Bun.spawnSync(["bun", SCRIPT, "--root", directory]);
+
+    expect(run.stderr.toString()).toBe("");
+    expect(run.exitCode).toBe(0);
+    expect(await readFile(join(directory, destination), "utf8")).toBe(page);
+    expect(await readFile(join(directory, GUIDE), "utf8")).toContain(
+      `#### ${title}\n\nThis section is a file of its own: [\`${destination}\`](rollbacks/sections/existing-idle-release.md#${anchor}).`
+    );
+    expect(await Bun.file(join(directory, `docs/rollbacks/sections/${anchor}.md`)).exists()).toBe(
+      false
+    );
+  },
+  GIT_DEADLINE
+);
+
+test(
   "the command refuses an occupied canonical destination with different text and writes nothing",
   async () => {
     const directory = await mkdtemp(join(tmpdir(), "kubernetes-guide-entries-refuse-"));
@@ -210,7 +240,9 @@ test(
       )
     );
     expect(git(directory, "merge", "-q", "split").exitCode).toBe(0);
-    expect(git(directory, "diff", "--stat", "split", "--", "docs/kubernetes").stdout).toBe("");
+    expect(
+      git(directory, "diff", "--name-only", "-z", "split", "--", GUIDE, "docs/rollbacks/").stdout
+    ).toBe(`${GUIDE}\0`);
     expect(await readFile(join(directory, GUIDE), "utf8")).toContain("released, by rule.");
   },
   GIT_DEADLINE
@@ -742,7 +774,7 @@ test(
 );
 
 test(
-  "a carry moves edits in temporary split files without changing canonical files",
+  "a carry moves an edited old split that omitted a historical stub",
   async () => {
     const directory = await mkdtemp(join(tmpdir(), "kubernetes-guide-entries-old-split-"));
     scratchDirectories.push(directory);
@@ -766,13 +798,16 @@ test(
     const canonicalMigration = "docs/rollbacks/20990101000001_first.md";
     const legacyMigration = "docs/kubernetes/migrations/20990101000001_first.md";
     const guide = await readFile(join(directory, GUIDE), "utf8");
-    await Bun.write(
-      join(directory, GUIDE),
-      guide.replace(
-        `This section is a file of its own: [\`${canonicalSection}\`](rollbacks/sections/${section}.md#${section}).`,
-        `This section is a file of its own: [\`${legacySection}\`](kubernetes/rollback/${section}.md).`
-      )
-    );
+    const canonicalPointer =
+      `This section is a file of its own: [\`${canonicalSection}\`]` +
+      `(rollbacks/sections/${section}.md#${section}).`;
+    const legacyPointer =
+      `This section is a file of its own: [\`${legacySection}\`]` +
+      `(kubernetes/rollback/${section}.md).`;
+    const legacyGuide = guide.replace(canonicalPointer, legacyPointer);
+    const missingStub = `#### Rolling back idle release\n\n${legacyPointer}\n\n`;
+    expect(legacyGuide).toContain(missingStub);
+    await Bun.write(join(directory, GUIDE), legacyGuide.replace(missingStub, ""));
     await Bun.write(
       join(directory, legacySection),
       `${await readFile(join(directory, canonicalSection), "utf8")}A branch edit of the old split section.\n`
@@ -799,6 +834,9 @@ test(
       "A branch edit of the old split entry."
     );
     expect(await readFile(join(directory, untouchedPath), "utf8")).toBe(untouched);
+    expect(await readFile(join(directory, GUIDE), "utf8")).toContain(
+      `#### Rolling back idle release\n\n${canonicalPointer}`
+    );
     const staged = git(directory, "diff", "--cached", "--no-renames", "--name-status", "-z").stdout;
     expect(staged).toContain(`A\0${canonicalSection}\0`);
     expect(staged).toContain(`A\0${canonicalMigration}\0`);
@@ -808,6 +846,86 @@ test(
     const tree = git(directory, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--").stdout;
     expect(tree).not.toContain(`${legacySection}\0`);
     expect(tree).not.toContain(`${legacyMigration}\0`);
+  },
+  GIT_DEADLINE
+);
+
+test(
+  "the carry skips an obsolete legacy deletion that is already absent from the index",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "kubernetes-guide-entries-stale-delete-"));
+    scratchDirectories.push(directory);
+    git(directory, "init", "-q", "-b", "before");
+    await Bun.write(join(directory, GUIDE), OLD);
+    git(directory, "add", "-A");
+    git(directory, "commit", "-q", "-m", "before");
+
+    expect(Bun.spawnSync(["bun", SCRIPT, "--root", directory]).exitCode).toBe(0);
+    const section = "rolling-back-idle-release";
+    const canonicalSection = `docs/rollbacks/sections/${section}.md`;
+    const canonicalMigration = "docs/rollbacks/20990101000001_first.md";
+    const canonicalGuide = await readFile(join(directory, GUIDE), "utf8");
+    const sectionText = await readFile(join(directory, canonicalSection), "utf8");
+    const migrationText = await readFile(join(directory, canonicalMigration), "utf8");
+    expect(git(directory, "reset", "--hard", "-q", "before").exitCode).toBe(0);
+    await rm(join(directory, "docs/rollbacks"), { recursive: true, force: true });
+
+    const legacySection = `docs/kubernetes/rollback/${section}.md`;
+    const legacyMigration = "docs/kubernetes/migrations/20990101000001_first.md";
+    const canonicalPointer =
+      `This section is a file of its own: [\`${canonicalSection}\`]` +
+      `(rollbacks/sections/${section}.md#${section}).`;
+    const legacyPointer =
+      `This section is a file of its own: [\`${legacySection}\`]` +
+      `(kubernetes/rollback/${section}.md).`;
+    git(directory, "checkout", "-q", "-b", "legacy-base", "before");
+    await Bun.write(
+      join(directory, GUIDE),
+      canonicalGuide.replace(canonicalPointer, legacyPointer)
+    );
+    await Bun.write(join(directory, legacySection), sectionText);
+    await Bun.write(join(directory, legacyMigration), migrationText);
+    git(directory, "add", "-A");
+    git(directory, "commit", "-q", "-m", "legacy base");
+
+    const endGuide = "# Legion on Kubernetes\n\nThe old procedure was removed.\n";
+    git(directory, "checkout", "-q", "-b", "canonical");
+    await Bun.write(join(directory, GUIDE), endGuide);
+    await Bun.write(join(directory, "target.txt"), "Target change.\n");
+    await rm(join(directory, legacySection));
+    await rm(join(directory, legacyMigration));
+    git(directory, "add", "-A");
+    git(directory, "commit", "-q", "-m", "canonical");
+
+    git(directory, "checkout", "-q", "-b", "pr", "legacy-base");
+    await Bun.write(join(directory, GUIDE), endGuide);
+    await Bun.write(join(directory, "branch.txt"), "Branch change.\n");
+    await rm(join(directory, legacySection));
+    await rm(join(directory, legacyMigration));
+    git(directory, "add", "-A");
+    git(directory, "commit", "-q", "-m", "remove legacy files");
+    expect(git(directory, "merge", "-q", "--no-commit", "canonical").exitCode).toBe(0);
+    const indexed = git(
+      directory,
+      "ls-files",
+      "--cached",
+      "-z",
+      "--",
+      legacySection,
+      legacyMigration
+    ).stdout;
+    expect(indexed).not.toContain(`${legacySection}\0`);
+    expect(indexed).not.toContain(`${legacyMigration}\0`);
+
+    const carried = Bun.spawnSync(["bun", SCRIPT, "--root", directory, "--carry"]);
+    expect(carried.stderr.toString()).toBe("");
+    expect(carried.exitCode).toBe(0);
+    expect(await readFile(join(directory, GUIDE), "utf8")).toBe(endGuide);
+    expect(await readFile(join(directory, "target.txt"), "utf8")).toBe("Target change.\n");
+    expect(await readFile(join(directory, "branch.txt"), "utf8")).toBe("Branch change.\n");
+    const staged = git(directory, "diff", "--cached", "--no-renames", "--name-status", "-z").stdout;
+    expect(staged).not.toContain(`D\0${legacySection}\0`);
+    expect(staged).not.toContain(`D\0${legacyMigration}\0`);
   },
   GIT_DEADLINE
 );

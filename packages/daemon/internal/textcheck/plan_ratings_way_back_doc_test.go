@@ -52,10 +52,16 @@ func TestThePlanRatingsWayBackIsOneTextInTheHeaderAndTheGuide(t *testing.T) {
 // check the step records' entries take (entryLinkIn).
 func TestThePlanRecordMigrationsEntryLinksItsWayBack(t *testing.T) {
 	migration := migrationNames(t, planRatingsVersion)[0]
-	if err := entryLinkIn(shippedPages(t), migration, planRatingsWayBackSection); err != nil {
-		t.Errorf("%s's list of the migrations recorded above %s: %v: give the entry the link [%s](#%s), since "+
-			"a rollback to a release before %s takes that section's steps with the phase entry's block",
-			wayBackGuide, phaseEntryMigration, err, planRatingsWayBackSection,
-			sectionAnchor(planRatingsWayBackSection), migration)
+	pages := shippedPages(t)
+	section, err := sectionPage(pages, planRatingsWayBackSection)
+	if err != nil {
+		t.Errorf("find the page of %q: %v", planRatingsWayBackSection, err)
+		return
+	}
+	if err := entryLinkTo(pages, section, migration, planRatingsWayBackSection); err != nil {
+		link := pageLink(rollbackFile(migration), section) + "#" + sectionAnchor(planRatingsWayBackSection)
+		t.Errorf("%s's migration entry: %v: link it to [%s](%s), since a rollback to a release before %s takes "+
+			"that section's steps with the phase entry's block", rollbackFile(migration), err, planRatingsWayBackSection,
+			link, migration)
 	}
 }

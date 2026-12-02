@@ -11,14 +11,16 @@
 // leaves conflicts unmerged.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   GUIDE,
+  guideBaseForCarry,
   type Layout,
   normalizeRollbackLayout,
+  STUBBED,
   splitGuide,
   splitGuideLeavingStrays,
   strayRefusal,
@@ -191,6 +193,8 @@ async function carry(root: string): Promise<boolean> {
     ...(theirs.removed ?? []),
   ]);
   refuseLocalCarryEdits(root, paths, atCommit, sides);
+  const indexedPaths = indexedCarryPaths(root);
+  const guideBase = guideBaseForCarry(base, ours, theirs);
   const planned: Array<{
     path: string;
     text?: string;
@@ -204,7 +208,7 @@ async function carry(root: string): Promise<boolean> {
         : path === GUIDE
           ? layout.guide
           : layout.files.get(path);
-    const versions = [path === GUIDE ? base.guide : of(base), of(ours), of(theirs)] as const;
+    const versions = [path === GUIDE ? guideBase : of(base), of(ours), of(theirs)] as const;
     const result = merged(sides, ...versions);
     planned.push({ path, ...result, versions });
   }
@@ -225,7 +229,7 @@ async function carry(root: string): Promise<boolean> {
       await mkdir(dirname(join(root, path)), { recursive: true });
       await writeFile(join(root, path), text);
     }
-    if (!conflict) cleanPaths.push(path);
+    if (!conflict && (text !== undefined || indexedPaths.has(path))) cleanPaths.push(path);
   }
   if (cleanPaths.length > 0) stageClean(root, cleanPaths);
   for (const { path, conflict, versions } of planned) {
@@ -277,6 +281,17 @@ function stageClean(root: string, paths: readonly string[]): void {
     { input: `${paths.join("\0")}\0`, encoding: "utf8" }
   );
   if (result.status !== 0) throw new Error(`git add carried files: ${result.stderr}`);
+}
+
+/** The carry candidates that Git can delete from the current index. */
+function indexedCarryPaths(root: string): ReadonlySet<string> {
+  const listed = spawnSync(
+    "git",
+    ["-C", root, "ls-files", "--cached", "-z", "--", ...CARRY_SCOPE],
+    { encoding: "utf8" }
+  );
+  if (listed.status !== 0) throw new Error(`git ls-files --cached: ${listed.stderr}`);
+  return new Set(listed.stdout.split("\0").filter(Boolean));
 }
 
 /** Read Git's merge result tree, including the blobs it writes when there are conflicts. */
@@ -356,6 +371,26 @@ async function held(path: string): Promise<string | undefined> {
   }
 }
 
+/** The canonical pages whose headings can already own restored inline guide content. */
+async function canonicalRollbackPages(root: string): Promise<Map<string, string>> {
+  const pages = new Map<string, string>();
+  for (const directory of ["docs/rollbacks", "docs/rollbacks/sections"]) {
+    let names: string[];
+    try {
+      names = await readdir(join(root, directory));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    for (const name of names) {
+      if (!name.endsWith(".md")) continue;
+      const path = `${directory}/${name}`;
+      pages.set(path, await readFile(join(root, path), "utf8"));
+    }
+  }
+  return pages;
+}
+
 async function main() {
   const { values } = parseArgs({
     options: { root: { type: "string" }, carry: { type: "boolean", default: false } },
@@ -370,7 +405,11 @@ async function main() {
     );
     return;
   }
-  const layout = splitGuide(await readFile(join(root, GUIDE), "utf8"));
+  const layout = splitGuide(
+    await readFile(join(root, GUIDE), "utf8"),
+    STUBBED,
+    await canonicalRollbackPages(root)
+  );
   // Every file is checked before any is written, so a refusal leaves the tree as it was.
   const clashes: string[] = [];
   for (const [path, text] of layout.files) {

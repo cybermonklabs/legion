@@ -1,4 +1,6 @@
-// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI: ci.yaml's tooling-checks job runs it in the step "Check the guides' semantic line breaks", behind the guide_layout filter, which names the guides below, every Markdown file of docs/rollbacks and the checker it spawns.
+// Checks guide layout on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI's
+// guide-layout step, behind the guide_layout filter that names the guides below, every Markdown
+// file of docs/rollbacks and the checker it spawns.
 import { expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
