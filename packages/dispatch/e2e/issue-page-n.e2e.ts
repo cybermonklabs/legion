@@ -39,6 +39,7 @@ import {
   createIssue,
   createIssueArtifact,
   createMessage,
+  createNamedVersion,
   createProject,
   dashboardOrigin,
   documentBase,
@@ -89,6 +90,8 @@ import {
   marginShell,
   openDetails,
   openMenu,
+  outlineControl,
+  outlineSheet,
   phase,
   presetChooser,
   presetToggle,
@@ -160,8 +163,12 @@ import {
   LAST_LINE_LINK,
   lineParagraphs,
   linkedLineParagraphs,
+  OUTLINE_SHEET_ACTS,
+  type OutlineSheetLayer,
+  type OutlineSheetPlace,
   openIssueAddress,
   openSpecDocument,
+  outlineSheetAct,
   pageOffThePalette,
   REPLY_INSIDE_BOX,
   ROW_ACTS,
@@ -178,6 +185,7 @@ import {
   TALL_ROW_CLEARANCE,
   tallQuestionText,
   UNNAMED_QUESTION_TARGET,
+  zoomCrumbs,
 } from "./issue-page-n";
 import {
   documentLink,
@@ -4755,4 +4763,356 @@ test("every place Details draws a stored text follows its links in the page @pho
       expect(failed, `${failed.length} places of Details loaded the page again`).toEqual([]);
     }
   );
+});
+
+// Part N's R1, R3 and R4, and INV-17's (4) (`OUTLINE_SHEET_ACTS`, `e2e/issue-page-n.ts`): under the
+// Spec view with a named version pinned (`?v=`), "Diff vs current" in the Outline sheet opens the
+// spec at that version with its changes drawn, in place of the view (`view-row-tools.tsx:155-158`),
+// and the sheet goes with the move (`contents-frame.tsx:109-112`). A document opened so is a new
+// place, which the reader reads from its top, as a view that a press turns on opens at 0 px (R1).
+// At the head the page keeps the place the view had, since the stage draws an opened document with
+// no `useOpensAtTop` (`slots/stage.tsx:179`), and the sheet's dialog gives the focus back to the
+// Outline control, which the view row no longer draws once a document is opened
+// (`slots/view-row.tsx:68`), so the focus falls to the page's body (`useDialog.ts:391-395`).
+//
+// "The document's opening" is the name in the document's head: the heading `ArtifactHeader` draws
+// (`features/artifacts/ArtifactHeader.tsx:196`, inside `[data-testid="artifact-header"]`, which
+// `ArtifactRoutePanel.tsx:73` finds by the same selector). The opened document's region already
+// gives a focus that it lost with no control left to take it to that heading, and makes the
+// heading focusable to do so (`OpenedDocument.tsx:33-38`'s `headingOf`), and a screen reader names
+// the document as the heading takes the focus. The region's own box (`OpenedDocument.tsx:120`) is
+// not it: it holds the document's whole text, which a screen reader would read out whole.
+// SLOW(>=2s): R7's seed with two named versions of the spec, then at 390 px a load of the Spec view
+// at the first, the sheet opened, and the document that the press opens.
+test("Diff vs current in the Outline sheet opens the document at the top with the focus on its opening @phone", async ({
+  browser,
+}) => {
+  // Not measured in a browser yet: the bounds of the Details rows above, R7's seed and one for
+  // each of the two loads, the view's and the document's.
+  test.setTimeout(DETAILS_LINK_SEED_MS + 2 * DETAILS_LINK_PRESS_MS);
+  const diff = CONTROL_LABELS.diff_vs_current;
+  await phase(
+    browser,
+    async () => {
+      const seeded = await seedWholeIssue();
+      // Two named versions of the spec with an edit between them, so the first is a version the
+      // address pins whose text differs from the spec as it stands.
+      const pinned = await createNamedVersion(seeded.specArtifactId, "The spec as seeded");
+      await editArtifact(seeded.specArtifactId, {
+        ops: [
+          {
+            after: `block:${requirementBlockId(12)}`,
+            markdown: "A closing note that the second named version adds.",
+            op: "insert",
+          },
+        ],
+      });
+      await createNamedVersion(seeded.specArtifactId, "The spec with its closing note");
+      return { ...seeded, pinned: pinned.number, specPath: await specAddress(seeded.key) };
+    },
+    async (page, seeded) => {
+      const settling = watchApiRequests(page);
+      await page.setViewportSize(PHONE);
+      await gotoIssue(page, `${presetPath(seeded.key, "spec")}?v=${seeded.pinned}`);
+      await expectIssuePageDrawn(page);
+      await expectLoadSettled(settling);
+      await page.evaluate(() => window.scrollTo(0, 900));
+      const before = await settledValue("the Spec view's place", () =>
+        page.evaluate(() => window.scrollY)
+      );
+      expect(before, "the Spec view on R7's seed is too short to scroll at 390 px").toBeGreaterThan(
+        0
+      );
+      await outlineControl(page).click();
+      await expect(
+        outlineSheet(page),
+        "the Outline control opens no sheet at 390 px"
+      ).toBeVisible();
+      const press = outlineSheetAct("diff_vs_current").control(page);
+      await expect(
+        press,
+        `the Outline sheet draws no ${diff} under version ${seeded.pinned}`
+      ).toBeVisible();
+      await press.click();
+      await expect(page, `${diff} does not open the spec`).toHaveURL(
+        (url) => url.pathname === seeded.specPath
+      );
+      await expect(
+        openedArtifact(page).getByTestId("change-view"),
+        `${diff} draws no comparison of version ${seeded.pinned} with the spec as it stands`
+      ).toBeVisible();
+      await expectLoadSettled(settling);
+      const opening = openedArtifact(page).locator('[data-testid="artifact-header"] h2');
+      await expect(opening, "the opened spec draws no name in its head").toBeVisible();
+      const landed = await settledValue(`where ${diff} left the page`, async () => {
+        const onBody = await page.evaluate(
+          () => document.activeElement === null || document.activeElement === document.body
+        );
+        return {
+          focus: onBody ? "the page's body (document.body)" : await describeActiveElement(page),
+          onOpening: (await opening.and(page.locator(":focus")).count()) === 1,
+          top: await page.evaluate(() => window.scrollY),
+        };
+      });
+      expect(
+        landed.top === 0 && landed.onOpening,
+        `${diff} in the Outline sheet, pressed with the Spec view ${before} px down, opened the ` +
+          `document ${landed.top} px down with the focus on ${landed.focus}: it should open at ` +
+          "0 px with the focus on the document's opening, the name in its head"
+      ).toBe(true);
+    }
+  );
+});
+
+// Part N's R4 and INV-17's (5) (`OUTLINE_SHEET_ACTS`): at 390 by 844 px the Outline sheet stands
+// from 56 px under the top of the screen to its foot, over the page and with no backdrop
+// (`contents-frame.tsx:139-148`, `fixed inset-x-0 top-14 bottom-0 z-50`), so the controls in the
+// 56 px above it take a press. A control there that opens a layer - the view chooser's menu,
+// Details, the issue's actions, the navigation, the title's editor - draws that layer above the
+// sheet, or closes the sheet as it opens it. At the head each layer stands under the sheet (its
+// `z-20` to `z-40` against the sheet's `z-50`, and the view row's `z-[19]` around the view
+// chooser's menu), and the sheet, which none of these presses closes, covers it below its top
+// edge.
+//
+// For each layer of INV-17, with the page at its top and again scrolled 900 px, the row loads
+// Conversation afresh, opens the sheet, and presses the control by pointer at the centre of the
+// part of it the sheet leaves on the screen above its top edge, which is the control's centre
+// wherever the whole control stands there, and only where `hitAtActCentre` finds the control at
+// that point. It then reads `document.elementFromPoint` at the centre of the layer's first control
+// at or under the sheet's top edge (`OutlineSheetLayer.controls`): a control above that edge is on
+// the screen whether or not the sheet covers the layer. That control must be what stands there, or
+// the sheet must be gone. A control that the sheet leaves no part of at a place is not pressed
+// there; one that INV-17 places above the sheet's top edge and the page does not is a failure.
+// SLOW(>=2s): R7's seed, then at 390 px for each layer at each of two places a load of
+// Conversation, the sheet opened, and a press.
+test("a layer opened while the Outline sheet is open draws above the sheet or closes it first @phone", async ({
+  browser,
+}) => {
+  const layers = OUTLINE_SHEET_ACTS.filter((act): act is OutlineSheetLayer => act.kind === "layer");
+  const places: readonly {
+    readonly place: OutlineSheetPlace;
+    readonly top: number;
+    readonly where: string;
+  }[] = [
+    { place: "top", top: 0, where: "with the page at its top" },
+    { place: "scrolled", top: 900, where: "with the page scrolled 900 px" },
+  ];
+  // Not measured in a browser yet: the bounds of the Details rows above, R7's seed and one for
+  // each load of Conversation with the sheet opened and its press.
+  test.setTimeout(DETAILS_LINK_SEED_MS + layers.length * places.length * DETAILS_LINK_PRESS_MS);
+  await phase(browser, seedWholeIssue, async (page, seeded) => {
+    const settling = watchApiRequests(page);
+    await page.setViewportSize(PHONE);
+    // Where a press reaches `control` above the sheet's top edge at `edge`: the centre of the part
+    // of it the sheet leaves on the screen, with its offset in the control's box, or why no press
+    // reaches it.
+    const pressPoint = async (
+      control: Locator,
+      edge: number
+    ): Promise<
+      { readonly dx: number; readonly dy: number; readonly x: number; readonly y: number } | string
+    > => {
+      const box = await control.boundingBox();
+      if (box === null) return "the control is not drawn";
+      const highest = Math.max(box.y, 0);
+      const lowest = Math.min(box.y + box.height, edge);
+      if (lowest <= highest) {
+        return (
+          `the control stands from y ${Math.round(box.y)} to ${Math.round(box.y + box.height)} ` +
+          `px, none of it on the screen above the sheet's top edge at y ${Math.round(edge)} px`
+        );
+      }
+      const x = box.x + box.width / 2;
+      const y = (highest + lowest) / 2;
+      const hit = await hitAtActCentre(control, x, y);
+      if (!hit.reached) {
+        return `${hit.description} stands over the control at (${Math.round(x)}, ${Math.round(y)}) px`;
+      }
+      return { dx: x - box.x, dy: y - box.y, x, y };
+    };
+    // Every layer is read at every place, so one run names each layer the sheet covers, not only
+    // the first: a failed reading is kept with its message, and the row fails on the list.
+    const failed: string[] = [];
+    const readings: string[] = [];
+    for (const layer of layers) {
+      for (const { place, top, where } of places) {
+        const at = `${layer.what} ${where}`;
+        await test
+          .step(at, async () => {
+            await openPageState(page, seeded.key, { kind: "view", preset: "conversation" });
+            await expectLoadSettled(settling);
+            await expectOpeningLanded(page);
+            await page.evaluate((y) => window.scrollTo(0, y), top);
+            const scrolled = await settledValue(`Conversation's place ${where}`, () =>
+              page.evaluate(() => window.scrollY)
+            );
+            if (top === 0) {
+              expect(scrolled, "Conversation does not stay at its top").toBe(0);
+            } else {
+              expect(
+                scrolled,
+                "Conversation on R7's seed is too short to scroll at 390 px"
+              ).toBeGreaterThan(0);
+            }
+            await outlineControl(page).click();
+            await expect(
+              outlineSheet(page),
+              "the Outline control opens no sheet at 390 px"
+            ).toBeVisible();
+            const edge = (await settledControlBox(outlineSheet(page), "the Outline sheet")).y;
+            const control = layer.control(page);
+            const reach = await pressPoint(control, edge);
+            if (typeof reach === "string") {
+              readings.push(`${at}: not pressed, ${reach}`);
+              if (layer.places.includes(place)) {
+                failed.push(
+                  `${at}: INV-17 places the control above the sheet's top edge, and ${reach}`
+                );
+              }
+              return;
+            }
+            await control.click({ position: { x: reach.dx, y: reach.dy } });
+            await expect(
+              layer.layer(page),
+              `${at}: the press opens no ${layer.opens}`
+            ).toBeVisible();
+            await nextFrames(page);
+            if ((await outlineSheet(page).count()) === 0) {
+              readings.push(`${at}: the press closed the sheet`);
+              return;
+            }
+            // The layer's first control whose centre stands on the screen at or under the sheet's
+            // top edge, or, where the layer draws none there, its first control.
+            let first:
+              | { readonly control: Locator; readonly x: number; readonly y: number }
+              | undefined;
+            let under: typeof first;
+            for (const one of await layer.controls(page).all()) {
+              const box = await one.boundingBox();
+              if (box === null || box.width === 0 || box.height === 0) continue;
+              const centre = { control: one, x: box.x + box.width / 2, y: box.y + box.height / 2 };
+              first ??= centre;
+              if (centre.y >= edge && centre.y < PHONE.height) {
+                under = centre;
+                break;
+              }
+            }
+            const read = under ?? first;
+            if (read === undefined) {
+              failed.push(`${at}: the ${layer.opens} draws no control`);
+              return;
+            }
+            const name = await read.control.evaluate((element) =>
+              (element.getAttribute("aria-label") ?? element.textContent ?? "")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 40)
+            );
+            const hit = await hitAtActCentre(read.control, read.x, read.y);
+            const reading =
+              `at the centre (${Math.round(read.x)}, ${Math.round(read.y)}) px of the ` +
+              `${layer.opens}'s control "${name}" stands ${hit.description}`;
+            readings.push(`${at}: ${reading}`);
+            if (!hit.reached) {
+              failed.push(
+                `${at}: the sheet stays open, and ${reading}, so the ${layer.opens} is drawn under the sheet`
+              );
+            }
+          })
+          .catch((error: unknown) => {
+            failed.push(
+              `${at}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`
+            );
+          });
+      }
+    }
+    const listing = `INV-17 (5): ${readings.join("; ")}`;
+    console.log(listing);
+    test.info().annotations.push({ description: listing, type: "inv-17" });
+    expect(
+      failed,
+      `${failed.length} readings of a layer opened over the Outline sheet failed`
+    ).toEqual([]);
+  });
+});
+
+// Part N's R4 and INV-17's (2) (`OUTLINE_SHEET_ACTS`): Focus branch in the Outline sheet zooms the
+// outline to the branch of the Contents entry the reader is in, and leaves the sheet open
+// (`slots/contents.tsx:74-77`). At the head its press puts the focus on that entry's row in the
+// outline (`IssueTree.tsx:729-733`, whose `wanted` focuses the row at `:662-666`), which stands
+// behind the sheet: the reader's focus is on a row the sheet covers, outside the sheet whose
+// dialog holds the focus in it only against Tab (`useDialog.ts`). The row focuses the open
+// question on Conversation, an entry of the sheet's Contents, opens the sheet, presses Focus
+// branch, and once the zoom is drawn reads the focused element (`document.activeElement`): it is
+// not the page's body, and either `document.elementFromPoint` at its centre is it or inside it,
+// so that nothing, the sheet included, covers it, or it is an element of the sheet while the
+// sheet is still open.
+// SLOW(>=2s): R7's seed, then at 390 px a load of Conversation, the sheet opened and one press.
+test("Focus branch in the Outline sheet leaves the focus where the reader can see it @phone", async ({
+  browser,
+}) => {
+  // Not measured in a browser yet: the bounds of the Details rows above, R7's seed and one for
+  // the load with the sheet opened and its press, twice that for a slow leg.
+  test.setTimeout(DETAILS_LINK_SEED_MS + 2 * DETAILS_LINK_PRESS_MS);
+  await phase(browser, seedWholeIssue, async (page, seeded) => {
+    const settling = watchApiRequests(page);
+    await page.setViewportSize(PHONE);
+    const question = blockNodeId(
+      (await getArtifact(seeded.specArtifactId)).slug,
+      seeded.openQuestion.blockId
+    );
+    await openPageState(page, seeded.key, { kind: "view", preset: "conversation" });
+    await expectLoadSettled(settling);
+    await expectOpeningLanded(page);
+    await focusRow(page, question);
+    await outlineControl(page).click();
+    await expect(outlineSheet(page), "the Outline control opens no sheet at 390 px").toBeVisible();
+    await expect(
+      outlineSheet(page).locator(`[data-contents-entry="${question}"]`),
+      "the Outline sheet does not list the open question the focus was on"
+    ).toHaveCount(1);
+    await outlineSheetAct("focus_branch").control(page).click();
+    await expect(
+      zoomCrumbs(page).first(),
+      "Focus branch in the Outline sheet did not zoom the outline to the open question's branch"
+    ).toBeAttached();
+    const reading = await settledValue("where Focus branch left the focus", async () => {
+      const sheetOpen = (await outlineSheet(page).count()) > 0;
+      const centre = await page.evaluate(() => {
+        const active = document.activeElement;
+        if (active === null || active === document.body) return null;
+        const box = active.getBoundingClientRect();
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      });
+      if (centre === null) {
+        return {
+          active: "the page's body",
+          centre,
+          inSheet: false,
+          reached: false,
+          seen: "",
+          sheetOpen,
+        };
+      }
+      const hit = await hitAtActCentre(page.locator(":focus"), centre.x, centre.y);
+      return {
+        active: await describeActiveElement(page),
+        centre,
+        inSheet: (await outlineSheet(page).and(page.locator(":focus-within")).count()) > 0,
+        reached: hit.reached,
+        seen: hit.description,
+        sheetOpen,
+      };
+    });
+    const where =
+      reading.centre === null
+        ? reading.active
+        : `${reading.active}, at whose centre (${Math.round(reading.centre.x)}, ` +
+          `${Math.round(reading.centre.y)}) px stands ${reading.seen}` +
+          (reading.sheetOpen ? ", the sheet still open" : "");
+    expect(
+      reading.centre !== null && (reading.reached || reading.inSheet),
+      `Focus branch in the Outline sheet left the focus on ${where}, where the reader cannot see it`
+    ).toBe(true);
+  });
 });

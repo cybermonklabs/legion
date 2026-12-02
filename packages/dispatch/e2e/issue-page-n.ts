@@ -40,10 +40,13 @@ import {
   issuePage,
   marginShell,
   openDetails,
+  outlineSheet,
   presetChooser,
+  presetRow,
   presetToolbar,
 } from "./issue-page";
 import { expectIssuePageDrawn, rowAct } from "./issue-page-g";
+import { briefRow } from "./issue-page-j";
 import {
   historyEntries,
   historyPanel,
@@ -57,12 +60,14 @@ import {
   drawnColours,
   expectActiveControl,
   expectDashboardDrawn,
+  filterBox,
   offPalette,
   openVersionControl,
   SELECTORS,
   showMoreControl,
   specAddress,
   versionControl,
+  versionPicker,
 } from "./issue-page-n-documents";
 import { propertiesLine } from "./issue-page-p";
 import {
@@ -2584,3 +2589,280 @@ export const DETAILS_TEXT_PLACES: readonly DetailsTextPlace[] = [
     what: "the document margin's Pinned tab",
   },
 ] as const;
+
+// ---------------------------------------------------------------------------------------------
+// R4 / INV-17: what a reader can press while the Outline sheet is open at 390 px.
+// ---------------------------------------------------------------------------------------------
+
+/** Identifier of one entry of `OUTLINE_SHEET_ACTS`. */
+export type OutlineSheetActId =
+  | "brief_row"
+  | "contents_entry"
+  | "copy_reference"
+  | "details"
+  | "diff_vs_current"
+  | "edit_title"
+  | "focus_branch"
+  | "issue_actions"
+  | "name_version"
+  | "navigation"
+  | "version_pick"
+  | "view_menu"
+  | "words_filter";
+
+/** One act the open Outline sheet draws itself (INV-17's (1) to (4)). */
+export interface OutlineSheetOwnAct {
+  /** Locator for the act's control, or each of its controls, rooted in the open sheet. */
+  readonly control: (page: Page) => Locator;
+  readonly id: OutlineSheetActId;
+  readonly kind: "sheet";
+  /** Whether the sheet draws it only while the address pins a version (`?v=`). */
+  readonly pinned?: true;
+  /** Where the code draws it, under `web/src`. */
+  readonly source: string;
+  /** The views under which the sheet draws it. */
+  readonly views: readonly Preset[];
+  /** Plain name of the act, used in assertion messages. */
+  readonly what: string;
+}
+
+/** Where the page stands when a layer's control is read: at its top, or scrolled 900 px, where
+ *  the header has scrolled away and the view row stays at the top of the screen. */
+export type OutlineSheetPlace = "scrolled" | "top";
+
+/** One layer a reader can open while the Outline sheet is open (INV-17's (5)): a control that
+ *  stands above the sheet's top edge and opens a menu, a drawer, a dialog or the title's editor. */
+export interface OutlineSheetLayer {
+  /** Locator for the control that opens the layer. */
+  readonly control: (page: Page) => Locator;
+  /** Locator for the layer's controls, in the order the layer draws them. A reading takes the
+   *  first one whose centre stands at or under the sheet's top edge, where the sheet is drawn: a
+   *  control above that edge is on the screen whether or not the sheet covers the layer. */
+  readonly controls: (page: Page) => Locator;
+  readonly id: OutlineSheetActId;
+  readonly kind: "layer";
+  /** Locator for the layer the control opens. */
+  readonly layer: (page: Page) => Locator;
+  /** Plain name of the layer, used in assertion messages. */
+  readonly opens: string;
+  /** Where the control stands above the sheet's top edge at 390 by 844 px, as its code draws it. */
+  readonly places: readonly OutlineSheetPlace[];
+  /** Where the code draws the control and the layer, under `web/src`. */
+  readonly source: string;
+  /** Plain name of the control, used in assertion messages. */
+  readonly what: string;
+}
+
+/** One entry of `OUTLINE_SHEET_ACTS`. */
+export type OutlineSheetAct = OutlineSheetLayer | OutlineSheetOwnAct;
+
+/** What a layer of `OUTLINE_SHEET_ACTS` draws as a control: an element that takes a press. */
+const LAYER_CONTROLS = 'a[href], button, input, select, textarea, [role^="menuitem"]';
+
+/**
+ * INV-17: every act a reader can make while the Outline sheet is open at 390 by 844 px
+ * (`features/issue-page/contents-frame.tsx`'s `OutlineSheet`, drawn where
+ * `slots/view-row.tsx:68`'s `drawsOutline` holds). The sheet is a dialog drawn in the page's
+ * body, `fixed inset-x-0 top-14 bottom-0 z-50` (`contents-frame.tsx:139-148`), with no backdrop,
+ * so the 56 px above it stay on the screen and take a press. Verified at the head:
+ *
+ * The sheet's own acts (`kind: "sheet"`):
+ * 1. each Contents entry, which closes the sheet as it takes the outline to its node;
+ * 2. Focus branch, on Conversation only, which zooms the outline and leaves the sheet open;
+ * 3. each brief row under "In short", which turns its view on;
+ * 4. the sheet's tools, the view row's small controls it holds (part N's R4): the version
+ *    control's pick, Name version, its Copy reference and Diff vs current, under a view whose
+ *    document the control reads (`view-row-tools.tsx:122-133`), Diff vs current only while the
+ *    address pins a version; and the filter by words, under every view that draws the sheet.
+ *
+ * 5. The layers a reader can open while the sheet is open (`kind: "layer"`): every control that
+ *    stands above the sheet's top edge, with the page at its top or scrolled 900 px, and opens a
+ *    menu, a drawer, a dialog or the title's editor. At the page's top those are on row one of
+ *    the header and on its title. Scrolled 900 px, the header has scrolled away (it stays at the
+ *    top only from 761 px, `IssueHeader.tsx:196`) and the view row stays at the top of the screen
+ *    (`slots/view-row.tsx:71`), where it draws the one view control and Outline alone
+ *    (`IssuePresets.tsx:126-127`).
+ *
+ * Controls above the sheet's top edge that open no layer, and so hold no entry:
+ * - the crumbs: the project's words, and the parent's link, a move, which closes the sheet with
+ *   the address it was opened at (`contents-frame.tsx:109-112`);
+ * - Copy issue key (`IssueIdentityRow.tsx:84-88`), which copies;
+ * - the Outline control (`contents-frame.tsx:124-133`), which opens this same sheet.
+ * Every other control of the header - its properties line, and the approval control below
+ * 1024 px - stands under the sheet's top edge, where the sheet covers it.
+ *
+ * Keys need no entry: while the sheet is open its dialog pushes the `dialog` keymap scope
+ * (`features/shell/useDialog.ts:221`), which masks every page and global binding
+ * (`useDialog.ts:204-206`), so no key opens a layer under it, and Escape closes the sheet itself.
+ */
+export const OUTLINE_SHEET_ACTS: readonly OutlineSheetAct[] = [
+  {
+    control: (page) => outlineSheet(page).locator("[data-contents-entry]"),
+    id: "contents_entry",
+    kind: "sheet",
+    source:
+      "features/issue-page/IssueContents.tsx:392-413 (closes the sheet: slots/contents.tsx:78-81)",
+    views: ["conversation"],
+    what: "each Contents entry",
+  },
+  {
+    control: (page) =>
+      outlineSheet(page).getByRole("button", {
+        exact: true,
+        name: CONTROL_LABELS.focus_branch,
+      }),
+    id: "focus_branch",
+    kind: "sheet",
+    source:
+      "features/issue-page/IssueContents.tsx:355-375 (slots/contents.tsx:74-77, IssueTree.tsx:729-733)",
+    views: ["conversation"],
+    what: "Focus branch",
+  },
+  {
+    control: (page) =>
+      briefRow(outlineSheet(page), "plan").or(briefRow(outlineSheet(page), "verification")),
+    id: "brief_row",
+    kind: "sheet",
+    source: "features/issue-page/IssueThreeThings.tsx:243-269",
+    views: ["conversation"],
+    what: 'each brief row under "In short"',
+  },
+  {
+    control: (page) => outlineSheet(page).locator(versionPicker(page)),
+    id: "version_pick",
+    kind: "sheet",
+    source: "features/issue-page/VersionControl.tsx:97-119 (view-row-tools.tsx:149-171)",
+    views: ["spec", "plan", "verification"],
+    what: "the version control's pick",
+  },
+  {
+    control: (page) =>
+      outlineSheet(page)
+        .locator(versionControl(page))
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.name_version }),
+    id: "name_version",
+    kind: "sheet",
+    source: "features/issue-page/VersionControl.tsx:120-128,182-206,214-264",
+    views: ["spec", "plan", "verification"],
+    what: "the version control's Name version",
+  },
+  {
+    control: (page) =>
+      outlineSheet(page).locator(versionControl(page)).locator("[data-copy-ref] button"),
+    id: "copy_reference",
+    kind: "sheet",
+    source: "features/issue-page/VersionControl.tsx:132",
+    views: ["spec", "plan", "verification"],
+    what: "the version control's Copy reference",
+  },
+  {
+    control: (page) =>
+      outlineSheet(page)
+        .locator(versionControl(page))
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.diff_vs_current }),
+    id: "diff_vs_current",
+    kind: "sheet",
+    pinned: true,
+    source: "features/issue-page/VersionControl.tsx:133-141 (view-row-tools.tsx:155-158)",
+    views: ["spec", "plan", "verification"],
+    what: CONTROL_LABELS.diff_vs_current,
+  },
+  {
+    control: (page) => outlineSheet(page).locator(filterBox(page)),
+    id: "words_filter",
+    kind: "sheet",
+    source: "features/issue-page/IssuePresets.tsx:455-457",
+    views: ["conversation", "spec", "plan", "verification", "decisions"],
+    what: "the filter by words",
+  },
+  {
+    control: presetChooser,
+    controls: (page) => presetRow(page).getByRole("menu").getByRole("menuitemradio"),
+    id: "view_menu",
+    kind: "layer",
+    layer: (page) => presetRow(page).getByRole("menu"),
+    opens: "view chooser's menu",
+    places: ["scrolled"],
+    source:
+      "features/issue-page/IssuePresets.tsx:478-504 (the control, in the view row slots/view-row.tsx:70-73) and :505-539 (the menu, theme/classes.ts:936's z-30 inside the view row's z-[19])",
+    what: "the view chooser",
+  },
+  {
+    control: (page) =>
+      page
+        .locator(SELECTORS.identityBlock)
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.details }),
+    controls: (page) => marginShell(page).locator(LAYER_CONTROLS),
+    id: "details",
+    kind: "layer",
+    layer: marginShell,
+    opens: "Details sheet",
+    places: ["top"],
+    source:
+      "features/issue-page/IssueIdentityRow.tsx:100-115 (the control) and features/margin/Margin.tsx:389-394,397-416 (its shade and its aside[data-details], z-40)",
+    what: "Details",
+  },
+  {
+    control: (page) =>
+      page
+        .locator(SELECTORS.identityBlock)
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }),
+    controls: (page) =>
+      page
+        .locator(`${SELECTORS.identityBlock} div:has(> button[data-issue-action])`)
+        .locator("button"),
+    id: "issue_actions",
+    kind: "layer",
+    layer: (page) =>
+      page.locator(`${SELECTORS.identityBlock} div:has(> button[data-issue-action])`),
+    opens: "issue's actions",
+    places: ["top"],
+    source:
+      "features/issue-page/IssueActionsMenu.tsx:99-123 (the control) and :132-158 (its group, fixed and z-30)",
+    what: "Issue actions",
+  },
+  {
+    control: (page) =>
+      page
+        .locator(SELECTORS.identityBlock)
+        .getByRole("button", { exact: true, name: "Open navigation" }),
+    controls: (page) =>
+      page.getByRole("dialog", { exact: true, name: "Navigation" }).locator(LAYER_CONTROLS),
+    id: "navigation",
+    kind: "layer",
+    layer: (page) => page.getByRole("dialog", { exact: true, name: "Navigation" }),
+    opens: "navigation drawer",
+    places: ["top"],
+    source:
+      "features/shell/shell-navigation.tsx:35-42 (the control, IssueIdentityRow.tsx:50) and app.tsx:1088-1105 (its backdrop, z-20, and its drawer, z-30)",
+    what: "Open navigation",
+  },
+  {
+    control: (page) =>
+      page
+        .locator(SELECTORS.identityBlock)
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.edit_title }),
+    controls: (page) =>
+      page
+        .locator(SELECTORS.identityBlock)
+        .getByRole("textbox", { exact: true, name: "Issue title" }),
+    id: "edit_title",
+    kind: "layer",
+    layer: (page) =>
+      page
+        .locator(SELECTORS.identityBlock)
+        .getByRole("textbox", { exact: true, name: "Issue title" }),
+    opens: "title's editor",
+    places: ["top"],
+    source:
+      "features/issue-page/IssueTitleRow.tsx:242-249 (the control, laid over the title) and :254-297 (the editor)",
+    what: "Edit title",
+  },
+];
+
+/** The entry `id` of `OUTLINE_SHEET_ACTS`. */
+export function outlineSheetAct(id: OutlineSheetActId): OutlineSheetAct {
+  const act = OUTLINE_SHEET_ACTS.find((entry) => entry.id === id);
+  if (act === undefined) throw new Error(`OUTLINE_SHEET_ACTS holds no entry ${id}`);
+  return act;
+}
