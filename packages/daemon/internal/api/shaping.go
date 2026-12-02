@@ -1459,7 +1459,7 @@ func withoutRepositoryCorrection(issue Issue) (Issue, bool) {
 // withoutFix is the issue with no `fix`, the one key FixBesideReviewContract added to an issue
 // (Issue.Fix). No plugin before that contract completes a fix: the daemon relaunches each claim
 // of an older plugin on this contract at its boot (internal/daemon's refreshStalePlugins), and
-// until then such a plugin is served no fix, so its completion is the step's as before. The key is
+// until then such a plugin is served no fix, so its completion is the step's. The key is
 // written only while a fix runs, so the band reports a move only for an issue that carries one.
 func withoutFix(issue Issue) (Issue, bool) {
 	moved := issue.Fix != nil
