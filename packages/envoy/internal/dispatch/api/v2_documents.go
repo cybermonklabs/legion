@@ -885,8 +885,20 @@ type artifactReferenceV2 struct {
 	Artifact *artifactV2 `json:"artifact,omitempty"`
 }
 
+// artifactReferencesV2 is GET /api/v2/artifacts/{id}/references's answer: one page of the
+// direction's mentions, and with direction=in, on an image, Screenshots beside the page: each check
+// result whose screenshots name the image, as GET /api/v1/artifacts/{id}/references answers them
+// (artifactScreenshots), whole and not paged. It is absent with direction=out, whose rows are what
+// the artifact cites, and on every artifact that is no image, so their answer is the page alone,
+// as it was before.
+type artifactReferencesV2 struct {
+	page[artifactReferenceV2]
+	Screenshots *[]model.ArtifactScreenshot `json:"screenshots,omitempty"`
+}
+
 // listArtifactReferencesV2 answers GET /api/v2/artifacts/{id}/references: one of the lists GET
-// /api/v1/artifacts/{id}/references answers together, by direction, one page of it.
+// /api/v1/artifacts/{id}/references answers together, by direction, one page of it, and with
+// direction=in an image's screenshots beside it (artifactReferencesV2).
 func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -898,6 +910,7 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 	}
 	query := v2Query[artifactReferencesV2Query](r)
 	var items []artifactReferenceV2
+	var screenshots *[]model.ArtifactScreenshot
 	if query.Direction == "out" {
 		outgoing, err := refs.Outgoing(r.Context(), s.deps.Store.Pool, s.requestReader(r), artifact.ID)
 		if err != nil {
@@ -924,8 +937,12 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 				Kind: edge.Kind, ID: edge.ID, IssueKey: edge.IssueKey, Project: edge.Project, Excerpt: edge.Excerpt, RefKey: edge.RefKey,
 			}
 		}
+		if screenshots, err = artifactScreenshots(r.Context(), s.deps.Store.Pool, artifact); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
-	WriteJSON(w, http.StatusOK, pageOf(items, query.pageQuery))
+	WriteJSON(w, http.StatusOK, artifactReferencesV2{page: pageOf(items, query.pageQuery), Screenshots: screenshots})
 }
 
 // citedArtifactV2 is the row of a document an item cites, as refs.Outgoing reads it. That read

@@ -565,9 +565,15 @@ func Node(ctx context.Context, q Queryer, who model.Actor, kind, id string, byRe
 // block of it carries as the post's graph node does (model.GraphNode): EditedAt, the time of its
 // author's last edit, and DeletedAt and DeletedBy, the mark of its author's delete. A target
 // naming a document its delete marked carries that delete's DeletedAt and DeletedBy beside its
-// name, which the delete keeps. All three are nil on a post that stands as first written, a live
-// document and a target of any other kind. Gone is true on the one entry for a target nothing
-// addresses now: a block of a deleted post.
+// name, which the delete keeps. A target naming a file or an image whose delete took its newest
+// version carries that version's mark beside its name, which the delete keeps too, and is Gone,
+// since no byte of it is served. All three are nil on a post that stands as first written, a live
+// document or file and a target of any other kind. Gone is true on the one entry for a target
+// nothing addresses now: a block of a deleted post, and a file or an image a delete took. File is
+// true on a target naming a file or an image, whose versions a delete takes one at a time, so a
+// caller that reads the version a reference pins reads that version's mark (api's
+// pinnedVersionMarks); it is false on a document, whose versions no delete takes, and on every
+// other target.
 //
 // Author is the first maker the target's graph node carries (model.GraphNode.MadeBy), on an ask,
 // a comment or a message and on a block of one (itemTarget): a comment's or a message's author,
@@ -580,6 +586,7 @@ func Node(ctx context.Context, q Queryer, who model.Actor, kind, id string, byRe
 type TargetName struct {
 	Name         string
 	Gone         bool
+	File         bool
 	EditedAt     *time.Time
 	DeletedAt    *time.Time
 	DeletedBy    *model.Actor
@@ -604,17 +611,18 @@ type TargetName struct {
 // One entry per target that resolves for who: a target with no entry is one nothing addresses
 // now — its node was deleted, or its kind is one this build cannot address (resolveNodes) — or
 // one who may not see, which each kind's loader leaves out as it leaves out a node that does not
-// exist (visibility.go). A caller draws either as a reference whose target is gone. A block of a
-// document its delete marked resolves to nothing (loadBlockNodes), and has no entry. A block of a
-// deleted comment or message resolves to nothing too, since the delete indexes the empty body,
-// which takes every block out of its post (api's planEditedItem, in clearDeletedPostBody), but it
-// has an entry: Gone, with no name and its post's marks, the delete's and, where its author
-// edited the post before deleting it, the last edit's time, as a block read of it is refused
-// naming the deletion (api's itemBlockNotFound). That entry is read for who too, so a block of a
-// post who may not see has none. Each kind is read in one statement whatever the number of
-// targets, so a batch costs a statement per kind, not per target; a block of a comment or a
-// message that resolves to nothing, whose post targets does not name too, costs one statement
-// more per kind of post, which reads whether its post was deleted.
+// exist (visibility.go). A caller draws either as a reference whose target is gone. A file or an
+// image a delete took resolves, and has an entry, Gone with its name and its mark (TargetName). A
+// block of a document its delete marked resolves to nothing (loadBlockNodes), and has no entry. A
+// block of a deleted comment or message resolves to nothing too, since the delete indexes the
+// empty body, which takes every block out of its post (api's planEditedItem, in
+// clearDeletedPostBody), but it has an entry: Gone, with no name and its post's marks, the
+// delete's and, where its author edited the post before deleting it, the last edit's time, as a
+// block read of it is refused naming the deletion (api's itemBlockNotFound). That entry is read
+// for who too, so a block of a post who may not see has none. Each kind is read in one statement
+// whatever the number of targets, so a batch costs a statement per kind, not per target; a block
+// of a comment or a message that resolves to nothing, whose post targets does not name too, costs
+// one statement more per kind of post, which reads whether its post was deleted.
 func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
 	rows := make([]edgeRow, len(targets))
 	for index, target := range targets {
@@ -627,7 +635,8 @@ func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Targ
 	names := make(map[Target]TargetName, len(nodes))
 	for key, node := range nodes {
 		name := TargetName{
-			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
+			Name: node.name(origins), Gone: node.file && node.DeletedAt != nil, File: node.file,
+			EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
 			AskPart: node.askPart, DocumentName: node.documentName,
 		}
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
@@ -706,13 +715,16 @@ func deletedPostBlocks(ctx context.Context, q Queryer, who model.Actor, targets 
 // excerpt, already cut. askPart is the type of a part of an ask (AskParts), on that part's node
 // alone, and documentName the name of the project document an ask or a comment is written on
 // (projectDocumentName), on that item's node and on the node of a block of it; each is "" on
-// every other node.
+// every other node. file is true on the node of an artifact that is no document, a file or an
+// image, whose mark is its newest version's and whose versions a delete takes one at a time, and
+// false on every other node.
 type resolvedNode struct {
 	model.GraphNode
 	text         string
 	refKey       string
 	askPart      string
 	documentName string
+	file         bool
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes
@@ -840,7 +852,10 @@ func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _
 // whose conversation owns it, else (a project document) to no node. A document its delete marked
 // still resolves, as a deleted post does, carrying the row's mark (DeletedAt, DeletedBy): every
 // reference to it and from it stays, and the mark is what tells a reader why its text is not
-// shown. Its name is still the words it is named by, which the delete keeps.
+// shown. Its name is still the words it is named by, which the delete keeps. A file or an image
+// whose delete took its newest version resolves too, carrying that version's mark, with every
+// reference to it and its name: the mark is read as every read of an artifact row reads it
+// (model.ArtifactMarkOf), a document's from its own row and a file's from its newest version.
 func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	predicate := `a.id::text = any($1)`
 	if byRefKey {
@@ -848,7 +863,8 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 	}
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, latest.authors, latest.created_at, a.deleted_at, a.deleted_by
+		       a.created_by, a.created_at, latest.authors, latest.created_at,
+		       `+model.ArtifactMarkOf("a", "deleted_at")+`, `+model.ArtifactMarkOf("a", "deleted_by")+`
 		from artifacts a
 		left join lateral (
 			select v.authors, v.created_at from artifact_versions v
@@ -878,7 +894,7 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 			return err
 		}
 		if node.DeletedAt, node.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-			return fmt.Errorf("decode the deleted mark of document %s: %w", id, err)
+			return fmt.Errorf("decode the deleted mark of artifact %s: %w", id, err)
 		}
 		switch {
 		case issueKey != nil:
@@ -886,7 +902,7 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 		case session != nil:
 			node.Parent = &model.NodeParent{Kind: "session", ID: *session}
 		}
-		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey}
+		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey, file: kind != "doc"}
 	}
 	return rows.Err()
 }

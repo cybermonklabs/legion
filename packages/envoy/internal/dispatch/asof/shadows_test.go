@@ -1028,3 +1028,62 @@ func TestAnArtifactRenamedAfterTheCutCarriesItsOldName(t *testing.T) {
 		})
 	}
 }
+
+// A file's delete and a version's delete append artifact.removed, as a document's delete does
+// (api/artifact_removal.go), and no artifact.restored ever clears it: an upload under a deleted
+// file's name makes it live again, and the delete of one version leaves the file live. A file's
+// mark is its newest version's (model.ArtifactMarkOf), which its own row never carries. So at
+// every cut the artifacts shadow gives a file's and an image's row no mark, as the row holds none
+// now, and a document's row the mark of its newest artifact.removed or artifact.restored at the
+// cut.
+func TestFileDeleteTheShadowMarksADocumentAlone(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	made := when(t, "2026-11-10T09:00:00Z")
+	key := "ASOF-1"
+	w.project("ASOF", "carol", made.Add(-time.Hour))
+	issue := newIssue(key, "ASOF", 1, "Files and a document", made.Add(-time.Hour))
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, issue.CreatedAt)
+
+	artifact := func(slug, name, kind string) model.Artifact {
+		var id string
+		if err := w.database.Pool.QueryRow(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+			values ($1, 'ASOF', $2, $3, $4, $5, $6) returning id::text`, key, slug, name, kind, w.encode(alice), made).Scan(&id); err != nil {
+			t.Fatalf("insert the %s %s: %v", kind, slug, err)
+		}
+		return model.Artifact{ID: id, IssueKey: &key, Project: "ASOF", Slug: slug, Name: name, Kind: kind, CreatedBy: alice, CreatedAt: made}
+	}
+	document, file, image := artifact("notes-md", "notes.md", "doc"), artifact("log-txt", "log.txt", "file"), artifact("diagram-png", "diagram.png", "image")
+	documentDeleted := when(t, "2026-11-10T10:00:00Z")
+	w.exec(`update artifacts set deleted_at = $2, deleted_by = $3 where id = $1`, document.ID, documentDeleted, w.encode(alice))
+	w.event(issueOwned(key), "artifact.removed", alice, map[string]any{"artifact": document}, documentDeleted)
+	w.event(issueOwned(key), "artifact.removed", alice, map[string]any{"artifact": file, "version": 1}, when(t, "2026-11-10T10:30:00Z"))
+	w.event(issueOwned(key), "artifact.removed", alice, map[string]any{"artifact": image}, when(t, "2026-11-10T11:00:00Z"))
+
+	for _, row := range []struct {
+		cut      string
+		document *time.Time
+	}{
+		{"2026-11-10T09:30:00Z", nil},
+		{"2026-11-10T12:00:00Z", &documentDeleted},
+	} {
+		t.Run(row.cut, func(t *testing.T) {
+			rows, err := w.database.Pool.Query(atCut(t, row.cut), `select id::text, deleted_at, deleted_by from artifacts where issue_key = $1`, key)
+			marks := map[string]map[string]any{}
+			for _, read := range scanAll(t, rows, err) {
+				marks[read["id"].(string)] = read
+			}
+			at, marked := marks[document.ID]["deleted_at"].(time.Time)
+			if marked != (row.document != nil) || (marked && !at.Equal(*row.document)) || marked != (marks[document.ID]["deleted_by"] != nil) {
+				t.Errorf("the document's mark at the cut is %v by %v, want %v", marks[document.ID]["deleted_at"], marks[document.ID]["deleted_by"], row.document)
+			}
+			for _, kept := range []model.Artifact{file, image} {
+				if read, held := marks[kept.ID]; !held || read["deleted_at"] != nil || read["deleted_by"] != nil {
+					t.Errorf("the %s's row at the cut is %v (held %t), want it with no mark: a file's mark is its newest version's", kept.Kind, read, held)
+				}
+			}
+		})
+	}
+}

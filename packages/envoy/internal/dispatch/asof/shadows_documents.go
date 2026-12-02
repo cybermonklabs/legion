@@ -12,7 +12,15 @@ import "slices"
 //     keys it.
 //   - last_seq: the newest seq of the document's own events at the cut, as the append sets it; 0
 //     for a document whose events are its issue's.
-//   - deleted_at and deleted_by: the document's mark as it stood at the cut (artifactDeletedMark).
+//   - deleted_at and deleted_by: a document's mark as it stood at the cut (artifactDeletedMark),
+//     and null on a file's or an image's row, as that row holds none now. A file's delete and a
+//     version's delete append artifact.removed too (api/artifact_removal.go), and no
+//     artifact.restored ever follows one, since an upload under the file's name makes it live
+//     again and the delete of one version leaves it live: read from those events, a file would
+//     read deleted at every cut after any delete of it. A file's mark is its newest version's
+//     (model.ArtifactMarkOf), which a read at a cut takes from artifact_versions' shadow, the rows
+//     as they stand now (createdByTheCut), so a file or a version deleted after the cut reads
+//     deleted at the cut, as a post deleted after the cut does (decision 14): its bytes are gone.
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id; role is set from the slug, at the insert or at the
 //     first version a release with the column writes (api/artifacts.go).
@@ -41,8 +49,8 @@ func artifactsShadow(cut string) string {
 			order by e.seq desc limit 1), 0) as last_seq,
 		a.session_id as session_id,
 		a.role as role,
-		` + artifactDeletedMark("created_at", cut) + ` as deleted_at,
-		` + artifactDeletedMark("actor", cut) + ` as deleted_by
+		case when a.kind = 'doc' then ` + artifactDeletedMark("created_at", cut) + ` end as deleted_at,
+		case when a.kind = 'doc' then ` + artifactDeletedMark("actor", cut) + ` end as deleted_by
 	from public.artifacts a
 	where a.created_at <= ` + cut
 }
@@ -71,7 +79,10 @@ var artifactDeletedList = sqlList(artifactDeletedTypes)
 // restore clears it in the transaction that appends artifact.restored. A delete and a restore of
 // one document each hold its owner's lock, so their events' ids are in the order they committed.
 // It is a scalar subquery of the shadow's select list, one for each column, as issueClaimAt is,
-// so a statement that reads neither column reads no event of the document.
+// so a statement that reads neither column reads no event of the document. The shadow reads it
+// for a document's row alone: a file's delete and a version's delete append artifact.removed too,
+// which no artifact.restored follows (artifactsShadow), and the events_artifact_deleted index
+// keeps its predicate, the types above, so it serves this read as it did.
 func artifactDeletedMark(column, cut string) string {
 	return `(select case when d.type = 'artifact.removed' then d.` + column + ` end from public.events d
 			where d.payload->'artifact'->>'id' = a.id::text and d.type in ` + artifactDeletedList + `

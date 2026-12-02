@@ -63,6 +63,12 @@ func ShadowedTables() []string {
 //     that its accepted suggestion named (renameAcceptedVersion, api/comment_delete.go). A post
 //     deleted after the cut reads at the cut as deleted, with no part of its body (decision 14),
 //     so the version reads renamed at the cut too, as the present read gives it.
+//   - artifact_versions.content, sha256, deleted_at and deleted_by: the delete of a file or an
+//     image, and of one version of it, clears a version's bytes and its hash and marks it deleted
+//     (queueFileTombstones, api/artifact_removal.go). A deleted file and a deleted version answer
+//     410 at every cut, as a post deleted after the cut reads deleted at the cut, since their
+//     bytes are gone, so the version reads deleted at the cut too, and a file whose newest version
+//     a delete took reads deleted (model.ArtifactMarkOf), as the present read gives it.
 //
 // One writer changes a row with no record of when. The boot fill (docs.FillReviewContentHashes)
 // writes artifact_reviews.content_sha256, and its source backfill, into a review written before

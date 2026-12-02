@@ -1370,19 +1370,36 @@ func nonNilStrings(values []string) []string {
 }
 
 // refuseResultScreenshots holds a result's screenshots to image documents of the recording
-// issue or of the check's issue, named by their dispatch:// reference.
+// issue or of the check's issue, named by their dispatch:// reference (screenshotImage), each
+// read where the result is written, under both issues' owner locks, which a delete of an image
+// holds too. A screenshot that names no such image is 400 RESULT_INPUT. Then, as a live image is
+// taken, one that names an image a delete took is 410 ARTIFACT_DELETED (fileDeletedError), with
+// the mark its newest version holds (model.ArtifactMarkOf), whatever version the reference pins;
+// and one that pins a version of a live image that a delete took (removeArtifactVersion) is 410
+// ARTIFACT_DELETED in that version's words, with its mark and its number
+// (fileVersionDeletedError), since it names bytes the delete removed, which the page draws as
+// Deleted. A pin of a live version, or of a number the image has no version of, is taken as the
+// image stands. So a check result whose screenshot names what a delete took is refused
+// (dispatch://INFRA-4892/spec R7). The image and the version a screenshot pins are read in one
+// statement.
 func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKey, checkIssueKey string, screenshots []string) error {
+	var deleted error
 	for _, screenshot := range screenshots {
-		ref, ok := text.ParseRef(screenshot, text.Origins{})
-		if !ok || ref.Kind != "artifact" || ref.IssueKey == "" ||
-			(ref.IssueKey != issueKey && ref.IssueKey != checkIssueKey) {
+		key, slug, pin, ok := screenshotImage(screenshot)
+		if !ok || (key != issueKey && key != checkIssueKey) {
 			return errorf(apicode.ResultInput,
 				"screenshot %q names no image document of %s or %s", screenshot, issueKey, checkIssueKey)
 		}
-		var found bool
+		image := model.Artifact{Kind: "image"}
+		pinned := model.Version{Number: pin}
+		var deletedBy, pinnedBy []byte
 		err := q.QueryRow(ctx, `
-			select true from artifacts where issue_key = $1 and slug = $2 and kind = 'image'
-		`, ref.IssueKey, ref.ID).Scan(&found)
+			select a.name, `+model.ArtifactMarkOf("a", "deleted_at")+`, `+model.ArtifactMarkOf("a", "deleted_by")+`,
+			       pinned.deleted_at, pinned.deleted_by
+			from artifacts a
+			left join artifact_versions pinned on pinned.artifact_id = a.id and pinned.number = $3
+			where a.issue_key = $1 and a.slug = $2 and a.kind = 'image'
+		`, key, slug, pin).Scan(&image.Name, &image.DeletedAt, &deletedBy, &pinned.DeletedAt, &pinnedBy)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errorf(apicode.ResultInput,
 				"screenshot %q names no image document of %s or %s", screenshot, issueKey, checkIssueKey)
@@ -1390,8 +1407,34 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 		if err != nil {
 			return fmt.Errorf("read screenshot %q: %w", screenshot, err)
 		}
+		if image.DeletedAt, image.DeletedBy, err = model.DeletedPostMark(image.DeletedAt, deletedBy); err != nil {
+			return fmt.Errorf("decode the deleted mark of screenshot %q: %w", screenshot, err)
+		}
+		if pinned.DeletedAt, pinned.DeletedBy, err = model.DeletedPostMark(pinned.DeletedAt, pinnedBy); err != nil {
+			return fmt.Errorf("decode the deleted mark of the version screenshot %q pins: %w", screenshot, err)
+		}
+		if deleted == nil {
+			deleted = fileDeletedError(image)
+		}
+		if deleted == nil {
+			deleted = fileVersionDeletedError(image, pinned)
+		}
 	}
-	return nil
+	return deleted
+}
+
+// screenshotImage is the image document a result's screenshot names: the issue and the slug of
+// its dispatch:// reference, read by text.ParseRef with no origins, so a reference pinned to a
+// version names its image as an unpinned one does, and pin, the version it pins (artifactPin), 0
+// where it pins none. ok is false for a screenshot that names no artifact of an issue. The record
+// holds each screenshot to it (refuseResultScreenshots), and an image's references answer finds
+// the results that name it by it (artifactScreenshots).
+func screenshotImage(screenshot string) (issueKey, slug string, pin int, ok bool) {
+	ref, parsed := text.ParseRef(screenshot, text.Origins{})
+	if !parsed || ref.Kind != "artifact" || ref.IssueKey == "" {
+		return "", "", 0, false
+	}
+	return ref.IssueKey, ref.ID, artifactPin(screenshot, ref), true
 }
 
 // readThroughPullRequests teaches Dispatch the pull requests GitHub names for a result's

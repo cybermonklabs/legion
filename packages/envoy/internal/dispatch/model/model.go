@@ -4675,10 +4675,32 @@ type OutgoingReference struct {
 	Artifact *Artifact `json:"artifact,omitempty"`
 }
 
-// ArtifactReferences describes an artifact's outgoing and incoming reference edges.
+// ArtifactReferences describes an artifact's outgoing and incoming reference edges, and on an image
+// the check results that name it as a screenshot, which no edge records.
 type ArtifactReferences struct {
 	Outgoing     []OutgoingReference `json:"outgoing"`
 	ReferencedBy []ReferencedBy      `json:"referenced_by"`
+	// Screenshots is, on an image, each check result whose screenshots name it
+	// (check_results.screenshots), which the reference graph keeps no edge of: a result recorded
+	// on the image's issue, or one whose check is that issue's, newest first, and [] where none
+	// does, as on a project's image, which no result can name. It is absent on a document and on
+	// a file, which no result names either, so their answer is what it was before this member.
+	Screenshots *[]ArtifactScreenshot `json:"screenshots,omitempty"`
+}
+
+// ArtifactScreenshot is one check result whose screenshots name an image, as the image's
+// references answer lists it (ArtifactReferences.Screenshots), with what a reader links it by:
+// ResultID, the result's id; IssueKey, the issue it is recorded on; CheckIssueKey, the issue whose
+// document holds the check it proves, and CheckBlockID, that check's block id; Ref, the
+// dispatch:// reference of that check block, since a result has no reference of its own; and
+// Screenshot, the reference to the image as the result wrote it, a version it pins included.
+type ArtifactScreenshot struct {
+	ResultID      string `json:"result_id"`
+	IssueKey      string `json:"issue_key"`
+	CheckIssueKey string `json:"check_issue_key"`
+	CheckBlockID  string `json:"check_block_id"`
+	Ref           string `json:"ref"`
+	Screenshot    string `json:"screenshot"`
 }
 
 // GraphNode is one end of a reference-graph edge. IssueKey and Project locate it; an artifact an
@@ -4703,13 +4725,15 @@ type ArtifactReferences struct {
 // DeletedAt and DeletedBy mark a comment or a message its author deleted, as the reads of the
 // post itself carry them (Comment, Message): the body is cleared, so the node carries no text and
 // the edge naming it no excerpt at all, and the mark is what tells a reader why. They mark an
-// artifact node too, a document its delete marked (Artifact's DeletedAt and DeletedBy): the node
-// keeps its name and its references, no block of it resolves until its restore, and the mark is
-// what tells a reader why. Nil on a post that stands, on a live document and on every node of
-// another kind, none of which a delete marks. EditedAt is the time the author of a comment or a
-// message last edited it, nil on a post never edited and on every node of another kind. A block of
-// a comment or a message carries its post's EditedAt and mark too, so a block quoted from a
-// corrected post says so.
+// artifact node too, as every read of the artifact carries its mark (Artifact's DeletedAt and
+// DeletedBy): a document its delete marked, whose node keeps its name and its references, no block
+// of it resolving until its restore, and a file or an image whose delete took its newest version,
+// whose node keeps its name and its references for good, since no restore brings a file back. The
+// mark is what tells a reader why. Nil on a post that stands, on a live document or file and on
+// every node of another kind, none of which a delete marks. EditedAt is the time the author of a
+// comment or a message last edited it, nil on a post never edited and on every node of another
+// kind. A block of a comment or a message carries its post's EditedAt and mark too, so a block
+// quoted from a corrected post says so.
 type GraphNode struct {
 	Kind           string      `json:"kind"`
 	ID             string      `json:"id"`
@@ -4793,9 +4817,12 @@ type GraphReferences struct {
 // reference as the request named it, Kind, the kind of node it names (a GraphNode kind), Name,
 // the words a reader is shown for the target in place of its text (refs.TargetNames), and Gone,
 // whether nothing answers to that reference now. A gone target carries no name: its node was
-// deleted, so there is nothing left to name it by. Ambiguous says why a member is gone when its
-// reference writes a short id that two or more items carry: the read answers that member gone
-// and answers every other member, where GET /api/v1/references refuses such an id with a 409.
+// deleted, so there is nothing left to name it by. A file or an image a delete took is gone too,
+// since no byte of it is served, and so is a version of a live one that the reference pins and a
+// delete took; such a member keeps the file's name, which the delete keeps, beside the delete's
+// mark (DeletedAt, DeletedBy). Ambiguous says why a member is gone when its reference writes a
+// short id that two or more items carry: the read answers that member gone and answers every
+// other member, where GET /api/v1/references refuses such an id with a 409.
 // TextTree is a block's whole text as the tree a reader is shown, every link and dispatch://
 // reference kept and nothing cut, where Name stops at the block's stored excerpt: a typed
 // block's is of its own content, what stands between its opening line and its closing one, read
@@ -4846,7 +4873,11 @@ type ReferenceTarget struct {
 	// block of it is gone, with no name and no tree, since the delete removed every block, and
 	// the mark says why. They mark a member naming a document its delete marked too, which is not
 	// gone and keeps its name; a member naming a block of such a document is gone, with no mark.
-	// Both are absent on a post that stands, on a live document and on every other kind.
+	// They mark a member naming a file or an image whose delete took its newest version, with that
+	// version's mark, and one pinning a version of a live file or image that a delete took
+	// (`@v<N>`, or a dashboard page's ?v= or ?version=), with that version's mark; either is gone
+	// and keeps the file's name. Both are absent on a post that stands, on a live document, on a
+	// live file and a live version a member pins, and on every other kind.
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	DeletedBy *Actor     `json:"deleted_by,omitempty"`
 	// Author is the actor that made the target, on a member naming a comment, a message or an

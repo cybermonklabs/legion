@@ -1238,6 +1238,11 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 	return closure, err
 }
 
+// getArtifactReferences answers GET /api/v1/artifacts/{id}/references: the reference edges out of
+// the artifact (refs.Outgoing) and the items citing it (refs.ReferencedBy), and for an image the
+// check results whose screenshots name it (artifactScreenshots), which no edge records. An
+// artifact a delete took answers as it did live: the delete changes no record that links to it,
+// and the page and dispatch artifact-delete list these before a file's delete.
 func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -1258,7 +1263,73 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, model.ArtifactReferences{Outgoing: outgoing, ReferencedBy: referencedBy})
+	screenshots, err := artifactScreenshots(r.Context(), s.deps.Store.Pool, artifact)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, model.ArtifactReferences{Outgoing: outgoing, ReferencedBy: referencedBy, Screenshots: screenshots})
+}
+
+// artifactScreenshots is the screenshots member of an artifact's references answer (GET
+// /api/v1/artifacts/{id}/references, and /api/v2's with direction=in): nil for an artifact that
+// is no image, which no check result can name, so its answer carries no such member; for an
+// image of a project or of an agent's conversation, which no result can name either
+// (refuseResultScreenshots holds each screenshot to an image of an issue), an empty list read
+// from nothing; and for an image of an issue, each check result whose screenshots name it, newest
+// first. Such a result is recorded on the image's issue or proves a check of that issue, so the
+// read takes only those, through check_results_issue and check_results_check, the index of a
+// check's results keyed by its document's id, over the issue's documents; check_issue_key has no
+// index of its own. A result names the image where one of its screenshots names it as
+// screenshotImage reads it, the reading the record held the screenshot to, so a screenshot pinned
+// to a version names it too. Each entry carries the check's block reference, which the page and
+// dispatch artifact-delete link the result by. One statement.
+func artifactScreenshots(ctx context.Context, q queryer, artifact model.Artifact) (*[]model.ArtifactScreenshot, error) {
+	if artifact.Kind != "image" {
+		return nil, nil
+	}
+	screenshots := []model.ArtifactScreenshot{}
+	if artifact.IssueKey == nil {
+		return &screenshots, nil
+	}
+	rows, err := q.Query(ctx, `
+		select c.id::text, c.issue_key, c.check_issue_key, c.check_block_id, c.screenshots,
+		       d.issue_key, coalesce(d.project_key, ''), d.session_id, d.slug, d.kind, d.is_primary
+		from check_results c
+		join artifacts d on d.id = c.check_artifact_id
+		where (c.issue_key = $1 or c.check_artifact_id = any(array(select a.id from artifacts a where a.issue_key = $1)))
+		  and cardinality(c.screenshots) > 0
+		order by c.created_at desc, c.id
+	`, *artifact.IssueKey)
+	if err != nil {
+		return nil, fmt.Errorf("read the screenshots of %s: %w", artifact.ID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var entry model.ArtifactScreenshot
+		var shots []string
+		var check struct {
+			issueKey, session   *string
+			project, slug, kind string
+			primary             bool
+		}
+		if err := rows.Scan(&entry.ResultID, &entry.IssueKey, &entry.CheckIssueKey, &entry.CheckBlockID, &shots,
+			&check.issueKey, &check.project, &check.session, &check.slug, &check.kind, &check.primary); err != nil {
+			return nil, fmt.Errorf("read a screenshot of %s: %w", artifact.ID, err)
+		}
+		for _, shot := range shots {
+			if key, slug, _, ok := screenshotImage(shot); ok && key == *artifact.IssueKey && slug == artifact.Slug {
+				document := refs.ArtifactRef(check.issueKey, check.project, check.session, check.slug, check.kind, check.primary)
+				entry.Ref, entry.Screenshot = refs.BlockRef(document, entry.CheckBlockID), shot
+				screenshots = append(screenshots, entry)
+				break
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the screenshots of %s: %w", artifact.ID, err)
+	}
+	return &screenshots, nil
 }
 
 // referencesETag is an issue references answer's validator: a hash of the answer's own bytes.
@@ -1294,7 +1365,10 @@ func (s *server) referencesETag(answer []byte, latestOnly, trees bool) string {
 // loadArtifactsByRefKey reads the documents refKeys name, each with every version in number
 // order, or with latestOnly only its latest version. A document with no version is absent. A
 // document its delete marked is read with its mark (DeletedAt, DeletedBy), as its graph node
-// carries it: the reference to it stands, and the mark says why its text is not shown.
+// carries it: the reference to it stands, and the mark says why its text is not shown. So is a
+// file or an image whose delete took its newest version, with that version's mark: the mark is
+// read as every read of an artifact row reads it (model.ArtifactMarkOf), and each version carries
+// its own (versionColumns).
 func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys []string, latestOnly bool) (map[string]*model.Artifact, error) {
 	artifacts := make(map[string]*model.Artifact, len(refKeys))
 	if len(refKeys) == 0 {
@@ -1308,7 +1382,7 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	}
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, a.deleted_at, a.deleted_by,
+		       a.created_by, a.created_at, `+model.ArtifactMarkOf("a", "deleted_at")+`, `+model.ArtifactMarkOf("a", "deleted_by")+`,
 		       `+versionColumns+`
 		from artifacts a
 		`+versions+`
@@ -1365,7 +1439,7 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 				return nil, fmt.Errorf("decode artifact author: %w", err)
 			}
 			if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-				return nil, fmt.Errorf("decode the deleted mark of document %s: %w", artifact.ID, err)
+				return nil, fmt.Errorf("decode the deleted mark of artifact %s: %w", artifact.ID, err)
 			}
 			current = &artifact
 			artifacts[artifact.RefKey] = current

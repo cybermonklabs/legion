@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/artifacts/{id}/references",
 	Auth:        authAny,
-	Description: "Cross-references to and from a document.",
+	Description: "Cross-references to and from a document: outgoing, what it cites, and referenced_by, the items that cite it. An image's answer carries screenshots too: each check result whose screenshots name the image, a result recorded on its issue or one whose check is that issue's, newest first, each {result_id, issue_key, check_issue_key, check_block_id, ref, screenshot}, ref the dispatch:// reference of the check block and screenshot the image as the result names it; [] where none does. It is absent on any other kind, which no result names. A file or an image a delete took is answered as it was live.",
 	Handler:     (*server).getArtifactReferences,
 	Successor:   successorIs(http.MethodGet, "/artifacts/{id}/references"),
 	ID:          &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

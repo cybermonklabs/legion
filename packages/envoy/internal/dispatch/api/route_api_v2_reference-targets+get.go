@@ -17,10 +17,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"ref as the request wrote it, kind the kind of node it names, name the words shown for the target "+
 			"in place of its text (an issue's title, a document's name, an ask's question, a comment's or a message's body, "+
 			"a component's title, a block's text), and gone whether nothing answers to that reference now, once an id it "+
-			"writes short is resolved, which carries no name. A member naming a comment or a message, or a block of "+
+			"writes short is resolved, which carries no name but for a file or an image a delete took. A member naming "+
+			"a comment or a message, or a block of "+
 			"one, also carries edited_at where the post's author edited it, and deleted_at and deleted_by where its "+
 			"author deleted it: a deleted post's member is not gone and its name is \"\", and a member naming a block "+
-			"of it is gone, with no name and no text_tree. A member naming a comment, a message or an ask, a block of "+
+			"of it is gone, with no name and no text_tree. "+deletedArtifactTargetText+" A member naming a comment, a "+
+			"message or an ask, a block of "+
 			"a comment or a message, or a part of an ask also carries author, the actor that made it: a comment's or a "+
 			"message's author, an ask's asker, and for a part of an ask the one that made that part, the answerer for "+
 			"its answer and the asker for its question and each option. A member naming a part of an ask carries "+
