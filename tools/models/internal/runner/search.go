@@ -11,14 +11,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/tools/models/internal/buildjob"
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/report"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
-
-const javaRequired = "exhaustive runs TLC on a Java runtime only with MODELS_JAVA=1"
 
 type search struct {
 	*session
@@ -74,7 +73,7 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 	q.bounds = b
 	q.backend = fmt.Sprintf("TLC (Apalache %s, quint %s)", apalache, s.env["QUINT_VERSION"])
 	q.limits = fmt.Sprintf("workers=%s heap=%s", b.Workers, b.Heap)
-	if !q.unavailable() {
+	if !q.unavailable() && ctx.Err() == nil {
 		config, err := os.CreateTemp(s.work, "tlc-config-*.json")
 		if err != nil {
 			return nil, err
@@ -113,6 +112,9 @@ func (q *search) row(prop, kind string, v verdict.Verdict) report.Row {
 }
 
 func (q *search) capture(ctx context.Context, cwd, file, module string, flags []string, timeout string) (checker.Output, string) {
+	if ctx.Err() != nil {
+		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}, ""
+	}
 	args := slices.Clone(q.args)
 	seed := ""
 	limit := checker.Timeout
@@ -120,7 +122,7 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, flags []
 		limit, _ = time.ParseDuration(timeout)
 		endpoint, release, err := tlcPorts.reserve(ctx)
 		if err != nil {
-			return checker.Output{Code: -1, Problem: err.Error()}, seed
+			return checker.Output{Code: -1, Problem: limitDetail(ctx, err.Error())}, seed
 		}
 		defer release()
 		args = append(args, endpoint)
@@ -133,7 +135,11 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, flags []
 		args = append(args, "--main", module)
 	}
 	args = append(args, flags...)
-	return q.Capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: limit}), seed
+	out := q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: limit})
+	if limitBeforeStart(ctx, out) {
+		seed = ""
+	}
+	return out, seed
 }
 
 func (q *search) run(ctx context.Context, tree string, flags []string, kind string, fault bool) (checker.Output, string) {
@@ -174,15 +180,22 @@ func deferSample(row report.Row) report.Row {
 	return row
 }
 
+func (q *search) javaRequired() verdict.Verdict {
+	if selection.HasFamilyAt(q.model, q.options.Depth) {
+		return familyJavaRequired()
+	}
+	return verdict.Verdict{Status: verdict.NotRun, Detail: buildjob.Instructions(q.model.ID, q.options.Depth)}
+}
+
 func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind, fault string) report.Row {
 	row := q.row(p.Name, kind, verdict.Verdict{})
 	row.Fault = fault
-	if err := ctx.Err(); err != nil {
-		row.Verdict = noResult(err.Error())
+	if ctx.Err() != nil {
+		row.Verdict = noResult(limitDetail(ctx, "interrupted"))
 		return row
 	}
 	if q.unavailable() {
-		row.Verdict = verdict.Verdict{Status: verdict.NotRun, Detail: javaRequired}
+		row.Verdict = q.javaRequired()
 		return row
 	}
 	out, seed := q.run(ctx, tree, flagsFor(p), kind, fault != "")
@@ -205,22 +218,22 @@ func groupedFlags(flags []string, props []manifest.Property) []string {
 }
 
 func (q *search) baseline(ctx context.Context, tree string, props []manifest.Property, follows, backed bool) map[string]report.Row {
-	if ctx.Err() != nil {
+	if interruptErr(ctx) != nil {
 		return nil
 	}
 	var holds, witnesses []manifest.Property
 	for _, p := range props {
-		switch searchKind(p) {
-		case "hold":
+		switch {
+		case selection.FamilyHold(p):
 			holds = append(holds, p)
-		case "witness":
+		case searchKind(p) == "witness":
 			witnesses = append(witnesses, p)
 		}
 	}
 	rows := make(map[string]report.Row, len(props))
-	if len(holds) != 0 && !q.unavailable() {
+	if len(holds) != 0 && !q.unavailable() && limitDetail(ctx, "") == "" {
 		out, seed := q.run(ctx, tree, groupedFlags([]string{"--invariants"}, holds), "hold", false)
-		if ctx.Err() != nil {
+		if interruptErr(ctx) != nil {
 			return nil
 		}
 		verdicts := verdict.QuintHolds(out, holds, q.tlc())
@@ -237,9 +250,9 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 			rows[p.Name] = row
 		}
 	}
-	if len(witnesses) != 0 && !q.tlc() {
+	if len(witnesses) != 0 && !q.tlc() && limitDetail(ctx, "") == "" {
 		out, seed := q.run(ctx, tree, groupedFlags([]string{"--no-invariant", "--witnesses"}, witnesses), "witness", false)
-		if ctx.Err() != nil {
+		if interruptErr(ctx) != nil {
 			return nil
 		}
 		verdicts := verdict.QuintWitnesses(out, witnesses)
@@ -254,13 +267,13 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		}
 	}
 	for _, p := range props {
-		if ctx.Err() != nil {
+		if interruptErr(ctx) != nil {
 			break
 		}
 		row, ok := rows[p.Name]
 		if !ok {
 			row = q.one(ctx, tree, p, searchKind(p), "")
-			if ctx.Err() != nil {
+			if interruptErr(ctx) != nil {
 				break
 			}
 		}
@@ -301,7 +314,7 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	if sim == nil && tlc == nil {
 		return nil, nil
 	}
-	tree, err := s.tree(ctx, m.Model, treeOptions{})
+	tree, err := s.quintTree(ctx, m.Model, treeOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +323,7 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	var simulated, exhaustive map[string]report.Row
 	if sim != nil {
 		simulated = sim.baseline(ctx, tree, slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool { return p.Temporal }), tlc != nil, backed)
-		if err := ctx.Err(); err != nil {
+		if err := interruptErr(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -321,7 +334,7 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 		}
 		checks := slices.DeleteFunc(slices.Clone(props), decidedInSimulation)
 		exhaustive = tlc.baseline(ctx, tree, checks, false, false)
-		if err := ctx.Err(); err != nil {
+		if err := interruptErr(ctx); err != nil {
 			return nil, err
 		}
 		for _, p := range props {
@@ -331,11 +344,15 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 		}
 	} else {
 		for _, p := range props {
-			if err := ctx.Err(); err != nil {
+			if err := interruptErr(ctx); err != nil {
 				return nil, err
 			}
 			if p.Temporal {
-				s.record(report.Row{Model: m.ID, Property: p.Name, Stage: "exhaustive", Backend: report.Pipeline, Verdict: verdict.Verdict{Status: verdict.NotRun, Detail: "temporal properties require exhaustive"}})
+				v := verdict.Verdict{Status: verdict.NotRun, Detail: "temporal properties require exhaustive"}
+				if detail := limitDetail(ctx, ""); detail != "" {
+					v = noResult(detail)
+				}
+				s.record(report.Row{Model: m.ID, Property: p.Name, Stage: "exhaustive", Backend: report.Pipeline, Verdict: v})
 			}
 		}
 	}
