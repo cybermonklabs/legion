@@ -137,9 +137,9 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 
 // fixHoldsBranch says whether a fix of the task of w holds the task's branch: from its opening
 // until its way is taken, that is while the task's latest fix reads its job, runs, or has ended
-// with its way pending (record.TaskFix.Way 0). While a fix holds it, nothing pushes to the branch
-// but the fix's one end push (mergeForward). A fix that a stop, a leave or a new generation ended
-// takes no way (Way 4) and holds nothing.
+// with its way pending (wayPending). While a fix holds it, nothing pushes to the branch but the
+// fix's one end push (mergeForward). A fix that a stop, a leave or a new generation ended takes no
+// way (wayNone) and holds nothing.
 func (e *Engine) fixHoldsBranch(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (bool, error) {
 	if !w.Stored {
 		return false, nil
@@ -148,7 +148,7 @@ func (e *Engine) fixHoldsBranch(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil || fix == nil {
 		return false, err
 	}
-	return fix.Way == 0, nil
+	return fixWay(fix.Way) == wayPending, nil
 }
 
 // mergeForwardAfterFix reads the record's conflict again once the way after a fix is taken

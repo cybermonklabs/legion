@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -36,12 +36,11 @@ type endHold struct {
 //     every task of a run that takes a fix (record.Store.RunFixesCI), which only a run with plan
 //     rows can be: each check that a CI job runs must pass at the head.
 //
-// The hold for CI is the run's to take: a run that takes no fix
-// (record.Store.RunFixesCI) ends its task as it does before this release, with no wait at its
-// end, because nothing opens a fix for a CI failure of such a run and its testing step read
-// those checks itself (judgeStates). A release changes no issue that runs
-// (dispatch://INFRA-3570 R20), and only the first plan of a run started in this release is
-// marked (takeFirstPlan).
+// The hold for CI is the run's to take: a run that takes no fix (record.Store.RunFixesCI) ends its
+// task with no wait at its end, because nothing opens a fix for a CI failure of such a run and its
+// testing step read those checks itself (judgeStates). A release changes no issue that runs
+// (dispatch://INFRA-3570 R20): a run takes a fix only where its tasks are marked
+// (record.Store.MarkRunFixesCI).
 //
 // Each hold stands in place of the retro, from retro (holdBeforeRetro), which keeps no slot
 // (record.KeepsSlot reads record.StandsAt), so the issue holds none of the slots the work it
@@ -112,7 +111,8 @@ func (e *Engine) ciWaits(ctx context.Context, tx pgx.Tx, key string) (head strin
 // retro for its fix or its CI (reason, record.HoldForFix or record.HoldForCI) with detail
 // (retroHold), at the head of pr's: what holds it and what ends the hold, and, for a hold for CI,
 // the owner's acts before then (acts, ciActsOf). A parent held for its children is told by its own
-// notice (retroHeldNotice, tellRetroHeld).
+// notice (retroHeldNotice, tellRetroHeld). Each check it names is quoted, as tellChecks quotes a
+// check's name (strconv.Quote, quotedList).
 func endHoldNotice(issue record.Issue, w Walk, pr *record.PullRequest, reason record.HoldReason, detail []string, acts ciActs) record.Notice {
 	if reason == record.HoldForFix {
 		check, head := "", ""
@@ -120,12 +120,12 @@ func endHoldNotice(issue record.Issue, w Walk, pr *record.PullRequest, reason re
 			check, head = detail[0], detail[1]
 		}
 		return retroHeldFor(fmt.Sprintf("%s passed its last step, and Legion holds it before its retro while a fix of task %s runs (check %s at %s).",
-			issue.Key, w.Task, check, head))
+			issue.Key, w.Task, strconv.Quote(check), head))
 	}
 	_, head := taskHead(pr)
 	return retroHeldFor(fmt.Sprintf("%s passed its last step, and Legion holds it before its retro until each check a CI job runs passes at %s: %s. "+
 		"Nothing is asked of you now: a failure starts a fix where the task has one, else Legion tells you once (ci-failed). ",
-		issue.Key, head, strings.Join(detail, ", ")) + acts.before())
+		issue.Key, head, quotedList(detail)) + acts.before())
 }
 
 // retroHeldFor is the retro-held notice whose reason is reason, naming the retro and the
@@ -403,7 +403,8 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, held record.Issu
 	}
 	// A parent whose plan rows a way back dropped is held by no plan (planHold): it is a plain
 	// hold, which a retry releases, and nothing starts a retro its task cannot stand at. A task's
-	// end held for its CI is every run's, and a run with no plan rows has no place to check.
+	// end is held for its CI or its fix only in a run that takes a fix, which has plan rows
+	// (retroHold), so its place is checked below.
 	if !w.Stored && record.HeldForChildren(held) {
 		return false, nil
 	}

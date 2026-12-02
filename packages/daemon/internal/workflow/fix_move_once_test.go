@@ -64,7 +64,7 @@ func TestNoStartAfterARestartsStartMovesTheCopyAgain(t *testing.T) {
 			r.pushed(headTwo)
 			r.stop()
 			r.todo()
-			if fix := r.latestFix(); fix.Way != wayNone || fix.EndHead != headTwo {
+			if fix := r.latestFix(); fixWay(fix.Way) != wayNone || fix.EndHead != headTwo {
 				t.Fatalf("fix 1 after the stop = %+v, want way %d ended at %s", fix, wayNone, headTwo)
 			}
 			if got := r.moveToOf(claim.RoleImplementer); got != headTwo {
@@ -98,7 +98,7 @@ func TestNoStartAfterTheRetrosStartMovesTheCopyAgain(t *testing.T) {
 			r.assertEndHold(record.HoldForFix)
 			r.fixEnds(headTwo)
 			r.at(headTwo, noCIJob("k-unit"), ciPassing("k-ci2"), ciPassing("k-ci"))
-			if fix := r.latestFix(); fix.Way != wayOn {
+			if fix := r.latestFix(); fixWay(fix.Way) != wayOn {
 				t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, wayOn, fix)
 			}
 			if got := r.assertRetroStarted().MoveTo; got != headTwo {
@@ -130,7 +130,7 @@ func TestTheStartAWay2RunsAgainNamesItsKeptBranchWhateverTheClock(t *testing.T) 
 			r.fails(fixHead, "k-ci")
 			r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
 			r.fixEnds(headTwo)
-			if fix := r.latestFix(); fix.State != record.FixEnded || fix.Way != 0 {
+			if fix := r.latestFix(); fix.State != record.FixEnded || fixWay(fix.Way) != wayPending {
 				t.Fatalf("fix 1 after its end beside the running tester = %+v, want ended with its way pending", fix)
 			}
 			r.recordsPush(claim.RoleTester, pushed)

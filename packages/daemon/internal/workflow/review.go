@@ -936,7 +936,8 @@ const (
 // reviewerSession is "" waits (RefusedWhileNoSession). Two places judge a review - this engine,
 // for the review a webhook delivers, and the daemon's read of GitHub's list of a pull request's
 // reviews (daemon's reviewToApply), which applies only a review this would take - and both ask
-// this one judgement, so neither judges by a narrower rule than the other, and neither asks a
+// this one judgement, each with the commit the review step started at beside a fix
+// (ReviewBesideFix), so neither judges by a narrower rule than the other, and neither asks a
 // second one to learn how long a refusal stands: the answer carries that (RoundRefusal.Lasts).
 func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullRequest, reviewerSession, besideFix string) RoundRefusal {
 	if !e.DecidesRound(review, reviewerSession) {
