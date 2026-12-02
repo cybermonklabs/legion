@@ -28,12 +28,22 @@ Any other row refuses the boot, and nothing applies:
 a database that ran another branch's or an earlier commit's migration, or an edit of one, is reset (dropped, created empty and migrated by the server), and a file edited or renamed on purpose gets the replaces line the refusal names, after the ones it has.
 `../../../cmd/dispatch/README.md` ("A recorded version under another file") has the refusal word for word.
 
-**A table past the census limit still takes a new index.**
-`pgmigrate.CensusTableLimit` is 1 GiB of `pg_total_relation_size`, and the census refuses an ordinary migration that touches a table above it, unless every statement of it that touches the table is a bounded write: an insert of at most `pgmigrate.BoundedWriteRows` (1,000) literal rows, or an update of at most that many rows by their primary key (`../../../cmd/dispatch/README.md`, "Pre-deploy census"), which is how a later migration seeds rows into `graph_tuples` or `graph_nodes`.
-The concurrent mode above is the way through: `pgmigrate/census.go`'s `ConcurrentIndex` flag exempts a marked migration from the size limit by name, so a log that has grown past the limit is indexed by a migration whose whole body is one statement, in the shape `20261102233630_embeddings_window_owner.up.sql` uses:
-a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, non-unique and named.
-`graph_tuples` and `graph_nodes` are unpartitioned for that reason, and a later index on either is one such migration.
-An enabled DDL event trigger voids the exemption, and a UNIQUE build is refused, so a unique key on a table that size needs a stop-the-world migration instead.
+**The census admits three classes of change on a table above 1 GiB.**
+The limit (`pgmigrate.CensusTableLimit`) uses `pg_total_relation_size`, which includes the table, its indexes and its TOAST data.
+
+- A migration made only of statements that change the catalog or session settings or take locks, without reading any existing row, such as a column rename or a `CREATE TRIGGER`.
+
+- One non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` with a named index and `-- pgmigrate:non-transactional` on the first line, as in `20261102233630_embeddings_window_owner.up.sql`.
+
+- Bounded writes: an insert of at most `pgmigrate.BoundedWriteRows` (1,000) literal rows, or an update of at most that many rows by their primary key, when every enabled trigger on the table is on the census's list of reviewed triggers.
+
+An enabled DDL event trigger voids the catalog-only and concurrent index exemptions.
+`graph_tuples` and `graph_nodes` are unpartitioned so either can take a concurrent index.
+See `../../../cmd/dispatch/README.md` ("Pre-deploy census") for the full rules.
+
+For a change the census refuses on size, the migration creates a replacement table, and the release that ships it writes to both tables.
+A background loop fills the replacement table.
+After the fill finishes, move readers to the replacement in a later release, and retire the original only after no running build uses it.
 
 **A migration must leave the release before it able to read and write the schema.**
 A Dispatch release rolls, so the old build and the new build run against this schema at once, and nothing at boot refuses a schema newer than the binary knows.
