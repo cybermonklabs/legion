@@ -22,26 +22,10 @@ package api
 // it leaves out, naming the list it left (`leftAClaimOut`); the issue stays in `issues` and in
 // `admission.active`. The observed view is read from the state that band shaped (shaping.go's
 // observedFor), so such a caller reads an issue at step there as at `implementing` and no
-// `stepRole` either. A claim of such a role that registers from a plugin below this entry's number
-// is answered `409` with a refusal that names both numbers, in place of its registration.
-//
-// The entry adds `step` to the four enumerated fields that take an issue's phase (its
-// enumeratedValues), and the record answer takes it at its own key paths (withValuesAdded). It
-// opens the four enumerated fields that take a claim's role (its openedFields): the `role` of a
-// stranded claim, of a waiting wake, of a pause stop and of a registration takes any role of the
-// role grammar from this entry's number, and Legion's six stay its domain below it (answers.go's
-// claimRoles). So this entry's fixture records each of the four as open from the entry's number,
-// the record of that number holds no domain of any of them, and the shape gate checks none of
-// their values there.
-//
-// deploymentRolesContract is this entry's id. A plugin below the entry's number reads an issue's
-// `phase`, its `heldFrom` and a pending task's `phase` with an enumeration that names no step, and
-// the `role` of a stranded claim, of a waiting wake, of a pause stop and of a registration with an
-// enumeration of the six, and refuses the whole body for another value. So a caller below it is
-// served the state without them (withoutDeploymentRoles, withoutDeploymentRoleClaims), and the
-// daemon logs each claim it left out (leftDeploymentRoles). A registration's `role` is the claim
-// itself and cannot be left out of its answer, so the registration of such a role's claim from a
-// plugin below the entry's number is refused instead (claims.go's register).
+// `stepRole` either. A claim of such a role that registers from a plugin below this entry's number,
+// where no relaunch can move the process onto a newer plugin, is answered `409` before its machine
+// records the registration, with a refusal that names both numbers and the remedy (claims.go's
+// refusedDeploymentRole).
 //
 // It is one band, which follows strip, though it takes values as well as keys, where a value strip
 // follows restore (fieldArrivals.heldBack). The two numbers are one below the entry's number: a

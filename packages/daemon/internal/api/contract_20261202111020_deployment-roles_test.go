@@ -3,6 +3,7 @@ package api
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -27,5 +28,25 @@ func init() {
 func withStrandedChecker(state State) State {
 	state.StrandedClaims = append(slices.Clone(state.StrandedClaims),
 		StrandedClaim{Issue: "LEGION-241", Role: "checker", State: string(supervise.StateFailed)})
+	return state
+}
+
+// withCheckerClaims is withStrandedChecker with the same checker's waiting wake added after the
+// wakes state holds and, where state carries an open pause, the pause's wait on its stop after the
+// stops it waits on. The lists and the pause are copied, so the state handed in is left as it was.
+// The entry's test rows serve the stranded claim alone (withStrandedChecker), so the shape gate's
+// case that takes the band's drop away names one field and leaves these two to the tests that read
+// them.
+func withCheckerClaims(state State) State {
+	const checker = "legion-legion-legion-241-checker"
+	state = withStrandedChecker(state)
+	state.WakesWaiting = append(slices.Clone(state.WakesWaiting), WakeWaiting{Claim: checker, Issue: "LEGION-241",
+		Role: "checker", Kind: "launch", DueAt: time.Date(2026, 9, 22, 9, 18, 20, 0, time.UTC)})
+	if state.Paused != nil {
+		paused := *state.Paused
+		paused.WaitsOn = append(slices.Clone(paused.WaitsOn), PauseStopView{Claim: checker, Issue: "LEGION-241",
+			Role: "checker", AskedAt: time.Date(2026, 9, 22, 9, 18, 30, 0, time.UTC)})
+		state.Paused = &paused
+	}
 	return state
 }

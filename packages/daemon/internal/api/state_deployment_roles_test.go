@@ -122,7 +122,7 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 			older := contract < added
 			step, held := served.Issues["LEGION-240"], served.Issues["LEGION-241"]
 			if step == nil || held == nil {
-				t.Fatalf("the issues served = %v, want LEGION-240 and LEGION-241 among them", issueKeys(served.Issues))
+				t.Fatalf("the issues served = %v, want LEGION-240 and LEGION-241 among them", slices.Sorted(maps.Keys(served.Issues)))
 			}
 			if !slices.Contains(served.Admission.Active, "LEGION-240") {
 				t.Fatalf("admission.active = %v, want LEGION-240 in it", served.Admission.Active)
@@ -246,30 +246,14 @@ func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
 	}
 }
 
-// issueKeys is the keys of m, sorted.
-func issueKeys(m map[string]map[string]any) []string {
-	keys := make([]string, 0, len(m))
-	for key := range m {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	return keys
-}
-
 // Each claim the row leaves out for an older caller is logged, one line each, naming the caller's
 // plugin contract and the claim with the list it left: the checker's stranded claim on LEGION-241,
 // its waiting wake, the open pause's wait on its stop and its worker of LEGION-241 are four lines,
 // and none of the four is served. The pause is the paused state's (pausedState), since the
 // populated state holds none, and the worker is that state's too; the other three claims are added
-// to it here (withStrandedChecker for the stranded one).
+// to it here (withCheckerClaims).
 func TestEachClaimLeftOutForAnOlderCallerIsLogged(t *testing.T) {
-	state := withStrandedChecker(pausedState(t))
-	state.WakesWaiting = append(slices.Clone(state.WakesWaiting), WakeWaiting{Claim: "legion-legion-legion-241-checker", Issue: "LEGION-241", Role: "checker",
-		Kind: "launch", DueAt: time.Date(2026, 9, 22, 9, 18, 20, 0, time.UTC)})
-	paused := *state.Paused
-	paused.WaitsOn = append(slices.Clone(paused.WaitsOn), PauseStopView{Claim: "legion-legion-legion-241-checker", Issue: "LEGION-241", Role: "checker",
-		AskedAt: time.Date(2026, 9, 22, 9, 18, 30, 0, time.UTC)})
-	state.Paused = &paused
+	state := withCheckerClaims(pausedState(t))
 	contract := entryNumber(deploymentRolesContract) - 1
 
 	served, _, left := stateServedWithLog(t, state, contract)
@@ -386,24 +370,11 @@ func withoutDeploymentRoleKeys(t *testing.T, body []byte) []byte {
 func TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt(t *testing.T) {
 	added := entryNumber(deploymentRolesContract)
 	records := recordsByKey(shapeRecordsOfBuild(t, packageEntryFixtures))
-	six := make([]string, len(claim.Roles))
-	for i, role := range claim.Roles {
-		six[i] = string(role)
-	}
-	slices.Sort(six)
+	six := []string{"architect", "implementer", "merger", "planner", "reviewer", "tester"}
 	// The paused state (pausedState) carries claims of the six in each of the three lists, and the
-	// open pause; the checker's stranded claim (withStrandedChecker), its waiting wake and the
-	// pause's wait on its stop are added here, as TestEachClaimLeftOutForAnOlderCallerIsLogged adds
-	// them.
-	const checker = "legion-legion-legion-241-checker"
-	state := withStrandedChecker(pausedState(t))
-	state.WakesWaiting = append(slices.Clone(state.WakesWaiting), WakeWaiting{Claim: checker,
-		Issue: "LEGION-241", Role: "checker", Kind: "launch",
-		DueAt: time.Date(2026, 9, 22, 9, 18, 20, 0, time.UTC)})
-	paused := *state.Paused
-	paused.WaitsOn = append(slices.Clone(paused.WaitsOn), PauseStopView{Claim: checker,
-		Issue: "LEGION-241", Role: "checker", AskedAt: time.Date(2026, 9, 22, 9, 18, 30, 0, time.UTC)})
-	state.Paused = &paused
+	// open pause; the checker's stranded claim, its waiting wake and the pause's wait on its stop
+	// are added here (withCheckerClaims).
+	state := withCheckerClaims(pausedState(t))
 	for _, tc := range []struct {
 		answer  AnswerID
 		keyPath string

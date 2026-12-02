@@ -1264,10 +1264,10 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 }
 
 // strandedWithoutRetired is the `strandedClaims` of a baseline body with its retired entries gone,
-// the report a pod below retiredStrandedContract is served once the entries of the roles of the
-// deployment are gone too (servedWithoutDeploymentRoles), since such a pod is below
-// deploymentRolesContract as well (api's withoutUnadmittedStrandedStates). The key is never null,
-// so a body every entry of which is retired keeps it as an empty array.
+// the report a pod below retiredStrandedContract is served (api's withoutUnadmittedStrandedStates).
+// It drops retired entries only: such a pod is below deploymentRolesContract too, and its callers
+// leave out the entries of the roles of the deployment first (servedWithoutDeploymentRoles). The
+// key is never null, so a body every entry of which is retired keeps it as an empty array.
 func strandedWithoutRetired(t *testing.T, stranded any) []any {
 	t.Helper()
 	rows, ok := stranded.([]any)
