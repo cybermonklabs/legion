@@ -1,6 +1,9 @@
 package raw
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // Send-back cause vocabulary, shared between the reader and the simulator's measures.
 const (
@@ -82,20 +85,21 @@ func measuredPhase(p Phase) bool {
 	return beforeReview(p) || p == PhaseAwaitingChildren
 }
 
+// phaseRole is the role that works a phase, the mapping internal/phase.RoleFor holds: retro is
+// the implementer's second phase, admitted and accepting the architect's, and a phase no role
+// works has none.
 func phaseRole(p Phase) Role {
 	switch p {
 	case PhaseAdmitted, PhaseAccepting:
 		return "architect"
 	case PhasePlanning:
 		return "planner"
-	case PhaseImplementing:
+	case PhaseImplementing, PhaseRetro:
 		return "implementer"
 	case PhaseTesting:
 		return "tester"
 	case PhaseReviewing:
 		return "reviewer"
-	case PhaseRetro:
-		return "retro"
 	case PhaseMerging:
 		return "merger"
 	default:
@@ -116,8 +120,11 @@ func outOfWorkflow(status string) bool {
 	return false
 }
 
+// hasLegionLabel says whether labels hold the label that hands an issue to Legion. Dispatch keeps
+// a label's case as it was typed and holds labels differing only in case as one label, so the
+// match ignores case, as the daemon's dispatch.CarriesLegionLabel does.
 func hasLegionLabel(labels []string) bool {
-	return slices.Contains(labels, "legion")
+	return slices.ContainsFunc(labels, func(label string) bool { return strings.EqualFold(label, "legion") })
 }
 
 // causeOf classifies a backward phase move from its trigger, source phase and whether a merge

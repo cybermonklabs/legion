@@ -1,9 +1,11 @@
 package raw
 
 import (
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -76,8 +78,14 @@ func TestTheInputHoldsEveryFactThatR2Names(t *testing.T) {
 				if !reflect.DeepEqual(iss.Priority, wantPrio) {
 					t.Errorf("Priority = %+v, want %+v", iss.Priority, wantPrio)
 				}
-				if !reflect.DeepEqual(iss.ResolvedPriority, wantPrio) {
-					t.Errorf("ResolvedPriority = %+v, want %+v", iss.ResolvedPriority, wantPrio)
+				// Every event of ACME-1 carries resolved_priority, so each stretch of its
+				// resolved course is Dispatch's own, not one the reader rebuilt.
+				wantResolved := []window.ResolvedAt{
+					{At: mustAt(t, "2001-03-05T10:00:00Z"), Priority: "P1", Recorded: true},
+					{At: mustAt(t, "2001-03-05T10:05:00Z"), Priority: "P0", Recorded: true},
+				}
+				if !reflect.DeepEqual(iss.ResolvedPriority, wantResolved) {
+					t.Errorf("ResolvedPriority = %+v, want %+v", iss.ResolvedPriority, wantResolved)
 				}
 				wantRank := []window.RankAt{
 					{At: mustAt(t, "2001-03-05T10:00:00Z"), Rank: "a0"},
@@ -325,7 +333,8 @@ func TestTheReaderKeepsADownSpanAndEachBoot(t *testing.T) {
 
 // Where Dispatch recorded no resolved_priority on an issue's events, the reader rebuilds its
 // resolved priority from its ancestors' events across projects (P0 parent OTHERA-1 -> P2 later),
-// and lists an ancestor whose history is missing (OTHERA-99) in MissingAncestors and Unreadable.
+// each stretch of the course reading as rebuilt rather than recorded, and lists an ancestor whose
+// history is missing (OTHERA-99) in MissingAncestors and Unreadable.
 func TestTheReaderRebuildsResolvedPriorityFromTheAncestorsEvents(t *testing.T) {
 	t.Parallel()
 	w, err := Build(rawFixture("ancestors"), BuildOptions{})
@@ -336,15 +345,12 @@ func TestTheReaderRebuildsResolvedPriorityFromTheAncestorsEvents(t *testing.T) {
 	if iss1 == nil {
 		t.Fatal("missing ACME-1")
 	}
-	wantResolved := []window.PriorityAt{
+	wantResolved := []window.ResolvedAt{
 		{At: mustAt(t, "2001-03-05T10:00:00Z"), Priority: "P0"},
 		{At: mustAt(t, "2001-03-05T11:00:00Z"), Priority: "P2"},
 	}
 	if !reflect.DeepEqual(iss1.ResolvedPriority, wantResolved) {
 		t.Errorf("ACME-1.ResolvedPriority = %+v, want %+v", iss1.ResolvedPriority, wantResolved)
-	}
-	if iss1.ResolvedFromDispatch {
-		t.Errorf("ACME-1.ResolvedFromDispatch = true, want false (rebuilt from ancestor)")
 	}
 	if !slices.Contains(w.MissingAncestors, "OTHERA-99") {
 		t.Errorf("MissingAncestors = %v, want OTHERA-99", w.MissingAncestors)
@@ -483,6 +489,16 @@ func TestBuildKeepsTheRemovalReasonsApartFromEveryRun(t *testing.T) {
 	if len(forRun.Repositories["acme/repo-1"].PullRequests[0].QueueStays) != 2 {
 		t.Errorf("ForRun dropped QueueStays")
 	}
+	// The reasons file is an input the window was built from, so its sha256 stands in RawFiles
+	// beside the raw directory's own files.
+	reasons, err := os.ReadFile(rawFixture("removals-and-reviews-reasons.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(reasons)
+	if got, want := withReasons.RawFiles[RemovalReasonsInput], hex.EncodeToString(sum[:]); got != want {
+		t.Errorf("RawFiles[%q] = %q, want the reasons file's sha256 %s", RemovalReasonsInput, got, want)
+	}
 
 	// Without --removal-reasons, Validation is nil and both stays come from the classifier.
 	withoutReasons, err := Build(rawFixture("removals-and-reviews"), BuildOptions{})
@@ -491,6 +507,9 @@ func TestBuildKeepsTheRemovalReasonsApartFromEveryRun(t *testing.T) {
 	}
 	if withoutReasons.Validation != nil {
 		t.Errorf("Validation without --removal-reasons = %+v, want nil", withoutReasons.Validation)
+	}
+	if got, held := withoutReasons.RawFiles[RemovalReasonsInput]; held {
+		t.Errorf("RawFiles[%q] = %q without --removal-reasons, want no such input", RemovalReasonsInput, got)
 	}
 	staysNoFile := withoutReasons.Repositories["acme/repo-1"].PullRequests[0].QueueStays
 	if staysNoFile[0].ExitCause != "conflict" || staysNoFile[0].ExitCauseSource != "classifier" {
@@ -541,4 +560,167 @@ func TestBuildListsEachSkippedRepositoryAndEachUnreadInput(t *testing.T) {
 	if !reflect.DeepEqual(w.Unreadable, want) {
 		t.Errorf("Unreadable =\n  %+v\nwant\n  %+v", w.Unreadable, want)
 	}
+}
+
+// A pull request that only another project's issue links is that project's: the window's own
+// project's issues alone claim a pull request, so the entry reads as another project's.
+func TestAPullRequestLinkedFromAnotherProjectIsOfAnotherProject(t *testing.T) {
+	t.Parallel()
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile: jsonLines(bootLine),
+		RawEventsDir + "/OTHERA-5.jsonl": jsonLines(
+			`{"id":501,"seq":1,"issue_key":"OTHERA-5","project":"OTHERA","type":"issue.created","actor":{"kind":"user","id":"person-2"},"created_at":"2001-03-05T10:05:00Z","payload":{"key":"OTHERA-5","project":"OTHERA","status":"in_progress","rank":"a0","priority":1,"labels":[],"parent":null,"blocked_by":[],"external_links":[{"url":"https://github.com/acme/repo-1/pull/20"}],"changed":["status"]}}`,
+		),
+		RawPullsDir + "/acme__repo-1/20.json": `{"number":20,"state":"closed","draft":false,"user":{"login":"person-2"},` +
+			`"head":{"ref":"other/feat","sha":"2222222222222222222222222222222222222222"},` +
+			`"base":{"ref":"main","sha":"0000000000000000000000000000000000000001"},` +
+			`"created_at":"2001-03-05T10:50:00Z","closed_at":"2001-03-05T11:45:00Z","merged_at":"2001-03-05T11:45:00Z",` +
+			`"merge_commit_sha":"4444444444444444444444444444444444444444"}`,
+	})
+
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	pulls := w.Repositories["acme/repo-1"].PullRequests
+	if len(pulls) != 1 {
+		t.Fatalf("PullRequests = %+v, want one", pulls)
+	}
+	if pulls[0].Issue != "" || !pulls[0].OtherProject {
+		t.Errorf("PR #20 = (issue=%q otherProject=%v), want (issue=\"\" otherProject=true)", pulls[0].Issue, pulls[0].OtherProject)
+	}
+}
+
+// An ancestor the window holds no event of is one of the window's missing inputs alone: the
+// filing of a child under it makes it no issue of the window, which holds nothing else of it.
+func TestAMissingAncestorIsNoIssueOfTheWindow(t *testing.T) {
+	t.Parallel()
+	w, err := Build(rawFixture("ancestors"), BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build(ancestors): %v", err)
+	}
+	if iss, held := w.Issues["OTHERA-99"]; held {
+		t.Errorf("Issues[OTHERA-99] = %+v, want no issue: the window holds no event of it", iss)
+	}
+	if !slices.Contains(w.MissingAncestors, "OTHERA-99") {
+		t.Errorf("MissingAncestors = %v, want OTHERA-99", w.MissingAncestors)
+	}
+	// The child whose parent it is stays, with its filing recorded on no issue of the window.
+	if w.Issues["ACME-2"] == nil {
+		t.Error("Issues[ACME-2] is missing; the window holds its events")
+	}
+}
+
+// The window file holds each repository path once, in Window.Paths, and each set of them once, in
+// Window.PathSets, which base commits and pull request heads name by index: no commit, head or
+// verdict of a window Build writes holds a path list. Each path set's indices are sorted, whatever
+// order their paths were first read in, so PathSetSharesPath answers on a written window read back.
+func TestAWindowFileHoldsNoPathList(t *testing.T) {
+	t.Parallel()
+	// pkg/beta.go is read first, in the first base commit, so the second commit's set names it by
+	// the lower index while naming pkg/alpha.go, read later, by the higher one.
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile: jsonLines(bootLine),
+		RawMergesDir + "/acme__repo-1.jsonl": jsonLines(
+			`{"sha":"0000000000000000000000000000000000000001","at":"2001-03-05T09:00:00Z","committed":"2001-03-05T08:59:00Z","branch":"main","pr":5,"event":true}`,
+			`{"sha":"0000000000000000000000000000000000000002","at":"2001-03-05T10:30:00Z","committed":"2001-03-05T10:29:00Z","branch":"main","pr":6,"event":true}`,
+			`{"sha":"0000000000000000000000000000000000000003","at":"2001-03-05T11:30:00Z","committed":"2001-03-05T11:29:00Z","branch":"main","pr":7,"event":true}`,
+		),
+		RawGitDir + "/acme__repo-1.jsonl": jsonLines(
+			`{"kind":"commit","sha":"0000000000000000000000000000000000000001","paths":["pkg/beta.go"]}`,
+			`{"kind":"commit","sha":"0000000000000000000000000000000000000002","paths":["pkg/alpha.go","pkg/beta.go"]}`,
+			`{"kind":"commit","sha":"0000000000000000000000000000000000000003","paths":["pkg/gamma.go"]}`,
+			`{"kind":"done","pr":0}`,
+			`{"kind":"pull","pr":10,"merge":"","base":"main","baseChanges":[],"heads":1}`,
+			`{"kind":"head","pr":10,"sha":"1111111111111111111111111111111111111111","at":"2001-03-05T10:05:00Z","from":"commit"}`,
+			`{"kind":"done","pr":10}`,
+			`{"kind":"reading","pr":10,"sha":"1111111111111111111111111111111111111111","tip":"0000000000000000000000000000000000000003","mergeBase":"0000000000000000000000000000000000000001","paths":["pkg/beta.go"],"verdicts":[{"base":"0000000000000000000000000000000000000002","conflict":true,"pathCount":1}]}`,
+			`{"kind":"done","pr":10}`,
+		),
+	})
+
+	built, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	out := filepath.Join(t.TempDir(), "window.json.gz")
+	sum, _, err := window.Write(out, built)
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	w, _, err := window.Read(out, sum)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+
+	repo := w.Repositories["acme/repo-1"]
+	if len(repo.BaseCommits) != 3 || len(repo.PullRequests) != 1 || len(repo.PullRequests[0].Heads) != 1 {
+		t.Fatalf("repository = %+v", repo)
+	}
+	head := repo.PullRequests[0].Heads[0]
+	for _, row := range []struct {
+		what  string
+		set   int
+		paths []string
+		share bool
+	}{
+		{what: "the first base commit", set: repo.BaseCommits[0].PathSet, paths: []string{"pkg/beta.go"}, share: true},
+		{what: "the second base commit", set: repo.BaseCommits[1].PathSet, paths: []string{"pkg/alpha.go", "pkg/beta.go"}, share: true},
+		{what: "the third base commit", set: repo.BaseCommits[2].PathSet, paths: []string{"pkg/gamma.go"}, share: false},
+	} {
+		if got := w.PathSetPaths(row.set); !reflect.DeepEqual(got, row.paths) {
+			t.Errorf("the paths of %s = %v, want %v", row.what, got, row.paths)
+		}
+		if got := w.PathSetSharesPath(head.PathSet, row.set); got != row.share {
+			t.Errorf("the head shares a path with %s = %v, want %v", row.what, got, row.share)
+		}
+	}
+
+	body := readGzip(t, out)
+	for _, path := range []string{"pkg/alpha.go", "pkg/beta.go", "pkg/gamma.go"} {
+		if n := strings.Count(body, path); n != 1 {
+			t.Errorf("the path %q is written %d times; want once, interned in paths", path, n)
+		}
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+		t.Fatalf("unmarshal the written window: %v", err)
+	}
+	var holdsPaths func(where string, v any)
+	holdsPaths = func(where string, v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for key, val := range x {
+				if key == "paths" {
+					t.Errorf("%s holds a path list; a repository names path sets by index alone", where)
+				}
+				holdsPaths(where+"."+key, val)
+			}
+		case []any:
+			for _, elem := range x {
+				holdsPaths(where, elem)
+			}
+		}
+	}
+	holdsPaths("repositories", decoded["repositories"])
+}
+
+// readGzip is the gzip-compressed file at path, decompressed.
+func readGzip(t *testing.T, path string) string {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	defer file.Close()
+	reader, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatalf("read %s as gzip: %v", path, err)
+	}
+	defer reader.Close()
+	body, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(body)
 }

@@ -1,9 +1,7 @@
 package window
 
 import (
-	"compress/gzip"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -54,22 +52,21 @@ func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 		DefaultAssignees: []AssigneeAt{{At: at(t, "2001-03-05T13:00:00Z"), Assignee: "person-2"}},
 		Issues: map[string]*Issue{
 			"ACME-1": {
-				Key:                  "ACME-1",
-				Project:              "ACME",
-				Repo:                 "acme/repo-1",
-				Priority:             []PriorityAt{{At: at(t, "2001-03-05T10:00:00Z"), Priority: "P1"}},
-				ResolvedPriority:     []PriorityAt{{At: at(t, "2001-03-05T10:00:00Z"), Priority: "P1"}},
-				ResolvedFromDispatch: true,
-				Rank:                 []RankAt{{At: at(t, "2001-03-05T10:00:00Z"), Rank: "a0"}},
-				Status:               []StatusAt{{At: at(t, "2001-03-05T10:00:00Z"), Status: "todo"}, {At: at(t, "2001-03-05T14:00:00Z"), Status: "done"}},
-				Labels:               []LabelsAt{{At: at(t, "2001-03-05T10:00:00Z"), Labels: []string{"legion"}}},
-				Parents:              []ParentLink{{Parent: "OTHERA-1", From: at(t, "2001-03-05T10:00:00Z")}},
-				Children:             []ChildFiling{{Child: "ACME-2", At: at(t, "2001-03-05T10:30:00Z")}},
-				BlockedBy:            []BlockLink{{Blocker: "ACME-9", From: at(t, "2001-03-05T10:05:00Z"), To: at(t, "2001-03-05T10:15:00Z")}},
-				Predecessors:         []PredecessorLink{{Predecessor: "ACME-0", From: at(t, "2001-03-05T10:00:00Z")}},
-				Gates:                []GateEvent{{At: at(t, "2001-03-05T10:01:00Z"), Kind: "registered", Artifact: "art-1", Step: "spec", Version: 1, Open: true}},
-				Holds:                []HoldSpan{{Start: at(t, "2001-03-05T10:20:00Z"), End: at(t, "2001-03-05T10:25:00Z"), EndedBy: "released", From: "implementing", Role: "implementer", Reason: "died"}},
-				Asks:                 []Ask{{ID: "ask-1", Kind: "question", AskedOf: "person-1", Opened: at(t, "2001-03-05T10:02:00Z"), Answered: at(t, "2001-03-05T10:04:00Z"), State: "answered", AnsweredBy: "person-1"}},
+				Key:              "ACME-1",
+				Project:          "ACME",
+				Repo:             "acme/repo-1",
+				Priority:         []PriorityAt{{At: at(t, "2001-03-05T10:00:00Z"), Priority: "P1"}},
+				ResolvedPriority: []ResolvedAt{{At: at(t, "2001-03-05T10:00:00Z"), Priority: "P1", Recorded: true}},
+				Rank:             []RankAt{{At: at(t, "2001-03-05T10:00:00Z"), Rank: "a0"}},
+				Status:           []StatusAt{{At: at(t, "2001-03-05T10:00:00Z"), Status: "todo"}, {At: at(t, "2001-03-05T14:00:00Z"), Status: "done"}},
+				Labels:           []LabelsAt{{At: at(t, "2001-03-05T10:00:00Z"), Labels: []string{"legion"}}},
+				Parents:          []ParentLink{{Parent: "OTHERA-1", From: at(t, "2001-03-05T10:00:00Z")}},
+				Children:         []ChildFiling{{Child: "ACME-2", At: at(t, "2001-03-05T10:30:00Z")}},
+				BlockedBy:        []BlockLink{{Blocker: "ACME-9", From: at(t, "2001-03-05T10:05:00Z"), To: at(t, "2001-03-05T10:15:00Z")}},
+				Predecessors:     []PredecessorLink{{Predecessor: "ACME-0", From: at(t, "2001-03-05T10:00:00Z")}},
+				Gates:            []GateEvent{{At: at(t, "2001-03-05T10:01:00Z"), Kind: "registered", Artifact: "art-1", Step: "spec", Version: 1, Open: true}},
+				Holds:            []HoldSpan{{Start: at(t, "2001-03-05T10:20:00Z"), End: at(t, "2001-03-05T10:25:00Z"), EndedBy: "released", From: "implementing", Role: "implementer", Reason: "died"}},
+				Asks:             []Ask{{ID: "ask-1", Kind: "question", AskedOf: "person-1", Opened: at(t, "2001-03-05T10:02:00Z"), Answered: at(t, "2001-03-05T10:04:00Z"), State: "answered", AnsweredBy: "person-1"}},
 				Timeline: IssueTimeline{
 					Entries:  []Entry{{At: at(t, "2001-03-05T10:00:00Z"), Tree: "ACME-1", Generation: 1}},
 					Slots:    []SlotSpan{{Start: at(t, "2001-03-05T10:00:01Z"), End: at(t, "2001-03-05T13:00:00Z"), Kind: "queued_root", Reason: "past_review"}},
@@ -244,99 +241,4 @@ func TestAWindowFileRefusesAnotherFormatOrAWrongSha256(t *testing.T) {
 	if got.Project != "ACME" || got.Format != Format {
 		t.Fatalf("Read uncompressed got project=%q format=%d", got.Project, got.Format)
 	}
-}
-
-// A written window file interns repeated paths and path sets once at the top level and stores
-// verdicts as integer indices, holding no path list inside any commit, head or verdict.
-func TestAWindowFileHoldsNoPathList(t *testing.T) {
-	t.Parallel()
-	intern := NewPathInterner()
-	setA := intern.Intern([]string{"pkg/alpha.go", "pkg/beta.go"})
-	setB := intern.Intern([]string{"pkg/beta.go", "pkg/alpha.go"})
-	if setA != setB {
-		t.Fatalf("same paths in different order interned to %d and %d; want same index", setA, setB)
-	}
-	setC := intern.Intern([]string{"pkg/beta.go", "pkg/gamma.go"})
-
-	w := Window{
-		Format:       Format,
-		Project:      "ACME",
-		From:         at(t, "2001-03-05T10:00:00Z"),
-		To:           at(t, "2001-03-05T12:00:00Z"),
-		Parts:        []Part{{From: at(t, "2001-03-05T10:00:00Z"), To: at(t, "2001-03-05T12:00:00Z"), Release: "legion-v20.42.5", Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Rule: "legion-v20.42.5"}},
-		Caps:         []CapAt{{At: at(t, "2001-03-05T10:00:00Z"), Cap: 2}},
-		TickInterval: Duration(5 * time.Minute),
-		Issues:       map[string]*Issue{},
-		Paths:        intern.Paths,
-		PathSets:     intern.PathSets,
-		Repositories: map[string]*Repository{
-			"acme/repo-1": {
-				BaseBranch: "main",
-				BaseCommits: []BaseCommit{
-					{SHA: "0000000000000000000000000000000000000001", At: at(t, "2001-03-05T10:00:00Z"), Branch: "main", PathSet: setA},
-					{SHA: "0000000000000000000000000000000000000002", At: at(t, "2001-03-05T10:30:00Z"), Branch: "main", PathSet: setC},
-				},
-				PullRequests: []PullRequest{
-					{
-						Number: 1, Issue: "ACME-1", Base: "main",
-						Heads: []PRHead{
-							{SHA: "1111111111111111111111111111111111111111", At: at(t, "2001-03-05T10:05:00Z"), From: "commit", Tip: "0000000000000000000000000000000000000002", MergeBase: "0000000000000000000000000000000000000001", PathSet: setB,
-								Verdicts: []HeadVerdict{{Base: 1, Conflict: true, PathCount: 1}}},
-						},
-					},
-				},
-			},
-		},
-	}
-
-	out := filepath.Join(t.TempDir(), "compact.json.gz")
-	if _, _, err := Write(out, w); err != nil {
-		t.Fatalf("Write: %v", err)
-	}
-
-	// Decompress and inspect raw JSON structure directly.
-	f, err := os.Open(out)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		t.Fatalf("gzip reader: %v", err)
-	}
-	defer gz.Close()
-	body, err := io.ReadAll(gz)
-	if err != nil {
-		t.Fatalf("read gzip: %v", err)
-	}
-
-	// Each distinct path appears exactly once in the entire serialized JSON.
-	for _, p := range []string{"pkg/alpha.go", "pkg/beta.go", "pkg/gamma.go"} {
-		if n := strings.Count(string(body), p); n != 1 {
-			t.Errorf("path %q appears %d times in written JSON; want 1 (interned once)", p, n)
-		}
-	}
-
-	var decoded map[string]any
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatalf("unmarshal raw JSON: %v", err)
-	}
-	// Inside repositories, no object may carry a "paths" key.
-	var checkNoPaths func(path string, v any)
-	checkNoPaths = func(loc string, v any) {
-		switch x := v.(type) {
-		case map[string]any:
-			for k, val := range x {
-				if k == "paths" {
-					t.Errorf("found path list key %q at %s; repositories must store pathSet indices only", k, loc)
-				}
-				checkNoPaths(loc+"."+k, val)
-			}
-		case []any:
-			for i, elem := range x {
-				checkNoPaths(loc+"["+string(rune('0'+i%10))+"]", elem)
-			}
-		}
-	}
-	checkNoPaths("repositories", decoded["repositories"])
 }

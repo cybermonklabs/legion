@@ -2,6 +2,8 @@ package raw
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
+
+// RemovalReasonsInput is the name Window.RawFiles holds the sha256 of the --removal-reasons file
+// under: an input of the build that is no file of the raw directory, named by its flag.
+const RemovalReasonsInput = "removal-reasons"
 
 // BuildOptions configures how Build reads a raw window directory into a Window.
 type BuildOptions struct {
@@ -30,8 +36,9 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		return window.Window{}, fmt.Errorf("raw.Build: %w", err)
 	}
 	var removalReasons []RemovalReasonEntry
+	var removalReasonsSum string
 	if opts.RemovalReasonsPath != "" {
-		removalReasons, err = readRemovalReasons(opts.RemovalReasonsPath)
+		removalReasons, removalReasonsSum, err = readRemovalReasons(opts.RemovalReasonsPath)
 		if err != nil {
 			return window.Window{}, fmt.Errorf("raw.Build: %w", err)
 		}
@@ -70,6 +77,12 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		Issues:          make(map[string]*window.Issue, len(trace.issues)),
 		RawFiles:        maps.Clone(manifest.Files),
 		Collector:       manifest.Collector,
+	}
+	if removalReasonsSum != "" {
+		if w.RawFiles == nil {
+			w.RawFiles = make(map[string]string, 1)
+		}
+		w.RawFiles[RemovalReasonsInput] = removalReasonsSum
 	}
 
 	// Settings events -> DefaultAssignees course.
@@ -119,26 +132,37 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		}
 	}
 
-	// Build each Issue and collect PR -> Issue attribution and SignalAsks.
+	// Build each Issue and collect PR -> Issue attribution and SignalAsks. An issue the window
+	// holds no fact of its own, which a child's filing named alone, is an ancestor above the
+	// window's reach: it stands among the missing ancestors and is no issue of the window.
 	prToIssue := make(map[prKey]string)
 	var signalAsks []window.SignalAsk
 	for _, key := range slices.Sorted(maps.Keys(trace.issues)) {
 		iss := trace.issues[key]
+		if !iss.inWindow() {
+			continue
+		}
 		wi := buildWindowIssue(iss, priorities)
 		w.Issues[key] = wi
 
-		for repo, prNum := range iss.linkedPullRequests {
-			prToIssue[prKey{repo: strings.ToLower(repo), num: prNum}] = key
-		}
-		for _, read := range iss.mergeStateReads {
-			if read.Repo != "" && read.PullRequest > 0 {
-				prToIssue[prKey{repo: strings.ToLower(read.Repo), num: read.PullRequest}] = key
+		// Only the window's project's issues claim a pull request: one that another project's
+		// issue links is that project's, and the window records it as such (types.go's
+		// PullRequest).
+		if iss.project == manifest.Project {
+			for repo, prNum := range iss.linkedPullRequests {
+				prToIssue[prKey{repo: strings.ToLower(repo), num: prNum}] = key
 			}
-		}
-		for _, attr := range iss.attributions {
-			if attr.Repo != "" && attr.Number > 0 {
+			for _, read := range iss.mergeStateReads {
+				if read.Repo != "" && read.PullRequest > 0 {
+					prToIssue[prKey{repo: strings.ToLower(read.Repo), num: read.PullRequest}] = key
+				}
+			}
+			for _, attr := range iss.attributions {
+				if attr.Repo == "" || attr.Number <= 0 {
+					continue
+				}
 				rk := prKey{repo: strings.ToLower(attr.Repo), num: attr.Number}
-				if attr.To != "" {
+				if to, moved := trace.issues[attr.To]; moved && to.project == manifest.Project {
 					prToIssue[rk] = attr.To
 				} else {
 					delete(prToIssue, rk)
@@ -192,16 +216,19 @@ type prKey struct {
 	num  int
 }
 
-func readRemovalReasons(path string) ([]RemovalReasonEntry, error) {
+// readRemovalReasons reads the JSON array of RemovalReasonEntry objects at path, an input of the
+// build beside the raw directory, and answers its lower-case hex sha256 beside it.
+func readRemovalReasons(path string) ([]RemovalReasonEntry, string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read removal reasons %s: %w", path, err)
+		return nil, "", fmt.Errorf("read removal reasons %s: %w", path, err)
 	}
 	var entries []RemovalReasonEntry
 	if err := json.Unmarshal(b, &entries); err != nil {
-		return nil, fmt.Errorf("decode removal reasons %s: %w", path, err)
+		return nil, "", fmt.Errorf("decode removal reasons %s: %w", path, err)
 	}
-	return entries, nil
+	sum := sha256.Sum256(b)
+	return entries, hex.EncodeToString(sum[:]), nil
 }
 
 // resolveParts snaps each configured RawPart's start to the first `legion daemon started` boot
@@ -274,13 +301,12 @@ func mergeCaps(configCaps, logCaps []window.CapAt) []window.CapAt {
 
 func buildWindowIssue(iss *issueTrace, priorities resolvedPriorities) *window.Issue {
 	wi := &window.Issue{
-		Key:                  iss.key,
-		Project:              iss.project,
-		Repo:                 iss.repo,
-		ResolvedPriority:     priorities.courses[iss.key],
-		ResolvedFromDispatch: priorities.fromDispatch[iss.key],
-		Children:             iss.children,
-		Gates:                iss.gates,
+		Key:              iss.key,
+		Project:          iss.project,
+		Repo:             iss.repo,
+		ResolvedPriority: priorities.courses[iss.key],
+		Children:         iss.children,
+		Gates:            iss.gates,
 		Timeline: window.IssueTimeline{
 			Entries:         iss.entries,
 			Slots:           iss.slots,

@@ -66,8 +66,11 @@ type Window struct {
 	Signals          SignalSeries      `json:"signals,omitempty"`
 	Unreadable       []UnreadableInput `json:"unreadable,omitempty"`
 	MissingAncestors []string          `json:"missingAncestors,omitempty"`
-	RawFiles         map[string]string `json:"rawFiles,omitempty"`
-	Collector        string            `json:"collector,omitempty"`
+	// RawFiles is the sha256 of every input the window was built from: each file of the raw
+	// directory by its slash-separated path in it, and each input beside it by the name of the
+	// flag that gave it (raw.RemovalReasonsInput).
+	RawFiles  map[string]string `json:"rawFiles,omitempty"`
+	Collector string            `json:"collector,omitempty"`
 	// Validation holds ground-truth data (such as GraphQL removal reasons) read only by
 	// validation/forecast reporting, never by a simulation run.
 	Validation *Validation `json:"validation,omitempty"`
@@ -137,6 +140,16 @@ type PauseSpan struct {
 type PriorityAt struct {
 	At       time.Time `json:"at"`
 	Priority string    `json:"priority"`
+}
+
+// ResolvedAt is the priority Dispatch resolves for an issue from At on, and where that value
+// comes from: Recorded where the issue's own Dispatch events carry it, and otherwise the reader's
+// walk of the issue's ancestors (R10). One stretch of a course is of one source, so a value
+// Dispatch begins to record opens a stretch of its own.
+type ResolvedAt struct {
+	At       time.Time `json:"at"`
+	Priority string    `json:"priority"`
+	Recorded bool      `json:"recorded,omitempty"`
 }
 
 // RankAt is a Dispatch fractional rank key from At on.
@@ -225,23 +238,22 @@ type Ask struct {
 
 // Issue holds an issue's Dispatch facts over time and its recorded daemon timeline.
 type Issue struct {
-	Key                  string            `json:"key"`
-	Project              string            `json:"project"`
-	Repo                 string            `json:"repo,omitempty"`
-	Priority             []PriorityAt      `json:"priority,omitempty"`
-	ResolvedPriority     []PriorityAt      `json:"resolvedPriority,omitempty"`
-	ResolvedFromDispatch bool              `json:"resolvedFromDispatch,omitempty"`
-	Rank                 []RankAt          `json:"rank,omitempty"`
-	Status               []StatusAt        `json:"status,omitempty"`
-	Labels               []LabelsAt        `json:"labels,omitempty"`
-	Parents              []ParentLink      `json:"parents,omitempty"`
-	Children             []ChildFiling     `json:"children,omitempty"`
-	BlockedBy            []BlockLink       `json:"blockedBy,omitempty"`
-	Predecessors         []PredecessorLink `json:"predecessors,omitempty"`
-	Gates                []GateEvent       `json:"gates,omitempty"`
-	Holds                []HoldSpan        `json:"holds,omitempty"`
-	Asks                 []Ask             `json:"asks,omitempty"`
-	Timeline             IssueTimeline     `json:"timeline,omitempty"`
+	Key              string            `json:"key"`
+	Project          string            `json:"project"`
+	Repo             string            `json:"repo,omitempty"`
+	Priority         []PriorityAt      `json:"priority,omitempty"`
+	ResolvedPriority []ResolvedAt      `json:"resolvedPriority,omitempty"`
+	Rank             []RankAt          `json:"rank,omitempty"`
+	Status           []StatusAt        `json:"status,omitempty"`
+	Labels           []LabelsAt        `json:"labels,omitempty"`
+	Parents          []ParentLink      `json:"parents,omitempty"`
+	Children         []ChildFiling     `json:"children,omitempty"`
+	BlockedBy        []BlockLink       `json:"blockedBy,omitempty"`
+	Predecessors     []PredecessorLink `json:"predecessors,omitempty"`
+	Gates            []GateEvent       `json:"gates,omitempty"`
+	Holds            []HoldSpan        `json:"holds,omitempty"`
+	Asks             []Ask             `json:"asks,omitempty"`
+	Timeline         IssueTimeline     `json:"timeline,omitempty"`
 }
 
 // IssueTimeline holds the daemon's recorded execution timeline of one issue.
@@ -610,7 +622,8 @@ type ValidationRemovalReason struct {
 	ClassifierClass string    `json:"classifierClass"`
 }
 
-// PathSetPaths expands pathSetIndex into its sorted list of path strings, or nil for -1.
+// PathSetPaths expands pathSetIndex into its sorted list of path strings, or nil for -1. A path
+// set names its paths by index, in index order, so the expansion is sorted again by path.
 func (w Window) PathSetPaths(pathSetIndex int) []string {
 	if pathSetIndex < 0 || pathSetIndex >= len(w.PathSets) {
 		return nil
@@ -622,10 +635,12 @@ func (w Window) PathSetPaths(pathSetIndex int) []string {
 			paths[i] = w.Paths[idx]
 		}
 	}
+	slices.Sort(paths)
 	return paths
 }
 
-// PathSetSharesPath reports whether two interned path sets share at least one path.
+// PathSetSharesPath reports whether two interned path sets share at least one path. Each set's
+// indices stand in increasing order (Intern), which this walks in step.
 func (w Window) PathSetSharesPath(a, b int) bool {
 	if a < 0 || b < 0 || a >= len(w.PathSets) || b >= len(w.PathSets) {
 		return false
@@ -660,7 +675,9 @@ func NewPathInterner() *PathInterner {
 	}
 }
 
-// Intern returns the PathSet index for paths (sorted and deduplicated).
+// Intern returns the PathSet index for paths (deduplicated), as a set of path indices in
+// increasing order, whatever order the paths were first read in: PathSetSharesPath walks two
+// sets in step, and one key names one set.
 // A nil or empty slice returns -1 only if unread; an empty non-nil slice interns as an empty set.
 func (p *PathInterner) Intern(paths []string) int {
 	if paths == nil {
@@ -679,6 +696,7 @@ func (p *PathInterner) Intern(paths []string) int {
 		}
 		indices[i] = idx
 	}
+	slices.Sort(indices)
 	key := encodeIntKey(indices)
 	if idx, ok := p.setIndex[key]; ok {
 		return idx

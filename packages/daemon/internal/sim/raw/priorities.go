@@ -13,9 +13,8 @@ import (
 const ancestorLevels = 32
 
 type resolvedPriorities struct {
-	courses      map[string][]window.PriorityAt
-	fromDispatch map[string]bool
-	lacking      map[string][]string
+	courses map[string][]window.ResolvedAt
+	lacking map[string][]string
 }
 
 type priorityLink struct {
@@ -38,9 +37,10 @@ type priorityWalker struct {
 
 // resolvePriorities rebuilds each issue's resolved priority over time across all projects'
 // Dispatch events. Where an issue event carries resolved_priority (ShowsResolved), that value
-// stands from then on; before an issue's first such event, the walk follows the Dispatch parent
-// chain up to ancestorLevels levels to the nearest ancestor with an own priority. An ancestor on
-// that chain whose events are absent from the raw directory is recorded in lacking.
+// stands from then on and its stretch of the course reads as recorded; before an issue's first
+// such event, the walk follows the Dispatch parent chain up to ancestorLevels levels to the
+// nearest ancestor with an own priority, and those stretches read as rebuilt. An ancestor on that
+// chain whose events are absent from the raw directory is recorded in lacking.
 func resolvePriorities(project string, from, end time.Time, issues map[string]*issueTrace) resolvedPriorities {
 	type change struct {
 		at    time.Time
@@ -58,9 +58,8 @@ func resolvePriorities(project string, from, end time.Time, issues map[string]*i
 		children: make(map[string]map[string]struct{}),
 		started:  make(map[string]bool),
 		p: resolvedPriorities{
-			courses:      make(map[string][]window.PriorityAt),
-			fromDispatch: make(map[string]bool),
-			lacking:      make(map[string][]string),
+			courses: make(map[string][]window.ResolvedAt),
+			lacking: make(map[string][]string),
 		},
 	}
 	for key, iss := range issues {
@@ -114,7 +113,6 @@ func (w *priorityWalker) apply(key string, state *DispatchIssueState) bool {
 	if state.ShowsResolved {
 		link.recorded = true
 		link.resolved = state.Resolved
-		w.p.fromDispatch[key] = true
 	}
 	first := !w.started[key]
 	w.started[key] = true
@@ -157,8 +155,8 @@ func (w *priorityWalker) settle(at time.Time, keys []string) {
 		if !w.started[key] {
 			continue
 		}
-		prio, missing := w.resolve(key)
-		w.p.note(key, at, prio.String())
+		prio, missing, recorded := w.resolve(key)
+		w.p.note(key, at, prio.String(), recorded)
 		if iss := w.issues[key]; !counts || iss == nil || iss.project != w.project {
 			continue
 		}
@@ -168,38 +166,47 @@ func (w *priorityWalker) settle(at time.Time, keys []string) {
 	}
 }
 
-func (w *priorityWalker) resolve(key string) (priority Priority, missing string) {
+// resolve is key's resolved priority as its link stands: the value Dispatch recorded for it,
+// where it recorded one, and recorded says so; else its own priority, else the own priority of
+// the nearest issue above it that has one, up to ancestorLevels levels, which the reader rebuilt;
+// else none. missing is the ancestor the walk reached with no link, whose history the window
+// lacks, which gives none.
+func (w *priorityWalker) resolve(key string) (priority Priority, missing string, recorded bool) {
 	link := w.links[key]
 	if link.recorded {
-		return link.resolved, ""
+		return link.resolved, "", true
 	}
 	for depth := 0; ; depth++ {
 		if link.own != NoPriority {
-			return link.own, ""
+			return link.own, "", false
 		}
 		if link.parent == "" || depth == ancestorLevels {
-			return NoPriority, ""
+			return NoPriority, "", false
 		}
 		above, held := w.links[link.parent]
 		if !held {
-			return NoPriority, link.parent
+			return NoPriority, link.parent, false
 		}
 		link = above
 	}
 }
 
-func (p *resolvedPriorities) note(key string, at time.Time, priority string) {
+// note writes priority into key's course from at on, where it changes what the course already
+// holds: a stretch runs while both the priority and where it came from stand.
+func (p *resolvedPriorities) note(key string, at time.Time, priority string, recorded bool) {
 	course := p.courses[key]
+	stretch := window.ResolvedAt{At: at, Priority: priority, Recorded: recorded}
+	same := func(c window.ResolvedAt) bool { return c.Priority == priority && c.Recorded == recorded }
 	n := len(course)
 	switch {
-	case n > 0 && course[n-1].Priority == priority:
+	case n > 0 && same(course[n-1]):
 	case n > 0 && course[n-1].At.Equal(at):
-		course[n-1].Priority = priority
-		if n > 1 && course[n-2].Priority == priority {
+		course[n-1] = stretch
+		if n > 1 && same(course[n-2]) {
 			course = course[:n-1]
 		}
 	default:
-		course = append(course, window.PriorityAt{At: at, Priority: priority})
+		course = append(course, stretch)
 	}
 	p.courses[key] = course
 }

@@ -61,6 +61,7 @@ func newRoot(stdout, stderr io.Writer, rules *sim.Registry) *cobra.Command {
 		newCollectCommand(stdout),
 		newBuildCommand(stdout),
 	)
+	root.SetOut(stdout)
 	root.SetErr(stderr)
 	// cobra's completion command runs nothing of its own, so a word naming none of its shells
 	// would print its help and exit 0: it is a group like every other. Each shell's own NoArgs

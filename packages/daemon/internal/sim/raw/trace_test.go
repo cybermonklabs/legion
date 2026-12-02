@@ -1,0 +1,294 @@
+package raw
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// writeRawDir writes a raw window directory of its own: every file of files under its
+// slash-separated name, and raw.json holding manifest with the sha256 of each. It answers the
+// directory, which Build reads.
+func writeRawDir(t *testing.T, manifest RawManifest, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	manifest.Format = RawFormat
+	manifest.Files = make(map[string]string, len(files))
+	for name, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256([]byte(content))
+		manifest.Files[name] = hex.EncodeToString(sum[:])
+	}
+	encoded, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, RawManifestFile), encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// jsonLines is one raw input file: each JSON object on a line of its own.
+func jsonLines(line ...string) string { return strings.Join(line, "\n") + "\n" }
+
+// shortWindow is the manifest of a window of 2001-03-05, from 10:00 to 12:00 with an hour of
+// reach before it, under one part the boot line at 09:00:05 starts.
+func shortWindow(t *testing.T) RawManifest {
+	t.Helper()
+	return RawManifest{
+		Project:      "ACME",
+		From:         mustAt(t, "2001-03-05T10:00:00Z"),
+		To:           mustAt(t, "2001-03-05T12:00:00Z"),
+		Before:       window.Duration(time.Hour),
+		TickInterval: window.Duration(5 * time.Minute),
+		Parts: []RawPart{{
+			Start:   mustAt(t, "2001-03-05T09:00:00Z"),
+			Release: "legion-v20.42.5",
+			Commit:  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			Rule:    "legion-v20.42.5",
+		}},
+	}
+}
+
+// bootLine is the `legion daemon started` line every window's first part snaps to.
+const bootLine = `{"time":"2001-03-05T09:00:05Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`
+
+// segmentOf is the work segment of iss's visit to phase, or nil where it has none.
+func segmentOf(iss *window.Issue, phase string) *window.WorkSegment {
+	for i := range iss.Timeline.Segments {
+		if iss.Timeline.Segments[i].Phase == phase {
+			return &iss.Timeline.Segments[i]
+		}
+	}
+	return nil
+}
+
+// Retro is the implementer's phase, as the daemon's own role for it is (internal/phase.RoleFor).
+// So a retro visit's work segment is the implementer's and is no workerless stretch, a claim that
+// fails in retro begins that role's hold, and the operator's retry of that worker with a fresh
+// session, which no hold stood for, is recorded.
+func TestRetroIsTheImplementersPhase(t *testing.T) {
+	t.Parallel()
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile: jsonLines(
+			bootLine,
+			`{"time":"2001-03-05T10:00:10Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+			`{"time":"2001-03-05T10:05:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`,
+			`{"time":"2001-03-05T10:10:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"implementing","to":"testing","trigger":"implementation_ready","status":"in_progress"}`,
+			`{"time":"2001-03-05T10:15:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"testing","to":"reviewing","trigger":"tester_passed","status":"in_progress"}`,
+			`{"time":"2001-03-05T10:20:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"reviewing","to":"accepting","trigger":"review_approved","status":"in_progress"}`,
+			`{"time":"2001-03-05T10:25:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"accepting","to":"retro","trigger":"sign_off","status":"in_progress"}`,
+			`{"time":"2001-03-05T10:26:00Z","level":"INFO","msg":"supervise: launched","claim":"legion-acme-acme-1-implementer","generation":1,"resumed":false}`,
+			`{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":1}`,
+			`{"time":"2001-03-05T10:40:00Z","level":"ERROR","msg":"supervise: claim failed","claim":"legion-acme-acme-1-implementer","cause":"died","why":"deaths with work outstanding ran out"}`,
+			`{"time":"2001-03-05T10:50:00Z","level":"INFO","msg":"workflow: a held phase is released","issue":"ACME-1","phase":"retro","reason":"the operator retried this phase's worker"}`,
+			`{"time":"2001-03-05T10:51:00Z","level":"INFO","msg":"supervise: launched","claim":"legion-acme-acme-1-implementer","generation":1,"resumed":false}`,
+			`{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: a held phase is released","issue":"ACME-1","phase":"retro","reason":"the operator retried this phase's worker"}`,
+		),
+		RawEventsDir + "/ACME-1.jsonl": jsonLines(
+			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:30:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
+		),
+	})
+
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	iss := w.Issues["ACME-1"]
+	if iss == nil {
+		t.Fatal("missing ACME-1")
+	}
+
+	wantSegment := window.WorkSegment{
+		Phase:   "retro",
+		Role:    "implementer",
+		Start:   mustAt(t, "2001-03-05T10:25:00Z"),
+		EndedBy: "open",
+	}
+	got := segmentOf(iss, "retro")
+	if got == nil {
+		t.Fatalf("no retro segment in %+v", iss.Timeline.Segments)
+	}
+	if *got != wantSegment {
+		t.Errorf("retro segment = %+v, want %+v", *got, wantSegment)
+	}
+
+	wantHolds := []window.HoldSpan{{
+		Start:   mustAt(t, "2001-03-05T10:40:00Z"),
+		End:     mustAt(t, "2001-03-05T10:50:00Z"),
+		EndedBy: "released",
+		From:    "retro",
+		Role:    "implementer",
+		Reason:  "died",
+	}}
+	if !reflect.DeepEqual(iss.Holds, wantHolds) {
+		t.Errorf("Holds = %+v, want %+v", iss.Holds, wantHolds)
+	}
+
+	wantRetries := []window.FreshRetry{{At: mustAt(t, "2001-03-05T11:00:00Z"), Phase: "retro", Role: "implementer"}}
+	if !reflect.DeepEqual(iss.Timeline.FreshRetries, wantRetries) {
+		t.Errorf("FreshRetries = %+v, want %+v", iss.Timeline.FreshRetries, wantRetries)
+	}
+}
+
+// An issue that stands at the window's start in a phase its rule keeps a slot in, whose last slot
+// line gave its slot back before the start and whose worker then started again, held a slot at the
+// start by a path no line of the window shows: the reader gives it that slot span, from the end of
+// its last slot until the rule gives it back.
+func TestAnIssueHoldingASlotAtTheStartByNoLineGetsItsSlotSpan(t *testing.T) {
+	t.Parallel()
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile: jsonLines(
+			bootLine,
+			`{"time":"2001-03-05T09:10:00Z","level":"INFO","msg":"admission: a pass moved slots","slots":1,"cap":4,"given":[{"issue":"ACME-1","kind":"queued_root"}],"taken":null,"passed":null}`,
+			`{"time":"2001-03-05T09:12:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+			`{"time":"2001-03-05T09:15:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`,
+			`{"time":"2001-03-05T09:20:00Z","level":"INFO","msg":"admission: a pass moved slots","slots":0,"cap":4,"given":null,"taken":[{"issue":"ACME-1","reason":"waits"}],"passed":null}`,
+			`{"time":"2001-03-05T09:40:00Z","level":"INFO","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":1}`,
+			`{"time":"2001-03-05T09:55:00Z","level":"INFO","msg":"supervise: a turn ended","claim":"legion-acme-acme-1-implementer","generation":1}`,
+			`{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"implementing","to":"testing","trigger":"implementation_ready","status":"in_progress"}`,
+			`{"time":"2001-03-05T10:45:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"testing","to":"reviewing","trigger":"tester_passed","status":"in_progress"}`,
+			`{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"reviewing","to":"accepting","trigger":"review_approved","status":"in_progress"}`,
+		),
+		RawEventsDir + "/ACME-1.jsonl": jsonLines(
+			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:05:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
+		),
+	})
+
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	want := []window.SlotSpan{
+		{Start: mustAt(t, "2001-03-05T09:10:00Z"), End: mustAt(t, "2001-03-05T09:20:00Z"), Kind: "queued_root", Reason: "waits"},
+		{Start: mustAt(t, "2001-03-05T09:20:00Z"), End: mustAt(t, "2001-03-05T11:00:00Z"), Inferred: true},
+	}
+	if got := w.Issues["ACME-1"].Timeline.Slots; !reflect.DeepEqual(got, want) {
+		t.Errorf("Slots =\n  %+v\nwant\n  %+v", got, want)
+	}
+}
+
+// The daemon tells an issue's wait on its children once for a generation of its tree, so a root
+// whose last open child closed, and that its architect files another child under before its own
+// phase starts, waits for that child with no line of its own: the reader gives it that second
+// wait and ends the first one at the child that closed.
+func TestARootThatFilesAnotherChildWaitsForItsChildrenAgain(t *testing.T) {
+	t.Parallel()
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile: jsonLines(
+			bootLine,
+			`{"time":"2001-03-05T10:10:00Z","level":"INFO","msg":"admission: an issue waits for the Dispatch children under it","issue":"ACME-1","tree":"ACME-1","generation":1,"children":1}`,
+		),
+		RawEventsDir + "/ACME-1.jsonl": jsonLines(
+			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T10:00:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
+		),
+		RawEventsDir + "/ACME-2.jsonl": jsonLines(
+			`{"id":201,"seq":1,"issue_key":"ACME-2","project":"ACME","type":"issue.created","actor":{"kind":"session","id":"legion-daemon:ACME"},"created_at":"2001-03-05T10:05:00Z","payload":{"key":"ACME-2","project":"ACME","status":"todo","rank":"b0","priority":1,"labels":["legion"],"parent":"ACME-1","blocked_by":[],"changed":["status"]}}`,
+			`{"id":202,"seq":2,"issue_key":"ACME-2","project":"ACME","type":"issue.closed","actor":{"kind":"session","id":"legion-daemon:ACME"},"created_at":"2001-03-05T10:20:00Z","payload":{"key":"ACME-2","project":"ACME","status":"done","rank":"b0","priority":1,"labels":["legion"],"parent":"ACME-1","blocked_by":[],"changed":["status"]}}`,
+		),
+		RawEventsDir + "/ACME-3.jsonl": jsonLines(
+			`{"id":301,"seq":1,"issue_key":"ACME-3","project":"ACME","type":"issue.created","actor":{"kind":"session","id":"legion-daemon:ACME"},"created_at":"2001-03-05T10:30:00Z","payload":{"key":"ACME-3","project":"ACME","status":"todo","rank":"c0","priority":1,"labels":["legion"],"parent":"ACME-1","blocked_by":[],"changed":["status"]}}`,
+		),
+	})
+
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	want := []window.Wait{
+		{
+			Kind: "children", Start: mustAt(t, "2001-03-05T10:10:00Z"), End: mustAt(t, "2001-03-05T10:20:00Z"),
+			EndedBy: "child_done", On: []string{"ACME-2"}, Told: true,
+		},
+		{Kind: "children", Start: mustAt(t, "2001-03-05T10:30:00Z"), EndedBy: "open", On: []string{"ACME-3"}},
+	}
+	if got := w.Issues["ACME-1"].Timeline.Waits; !reflect.DeepEqual(got, want) {
+		t.Errorf("Waits =\n  %+v\nwant\n  %+v", got, want)
+	}
+}
+
+// A merger's move back out of merging reads as a conflict from the post that names one only where
+// the project's daemon wrote the post: the same words from a person leave the move the send-back
+// the line gives.
+func TestAConflictPostCountsOnlyFromTheDaemonsSession(t *testing.T) {
+	t.Parallel()
+	post := func(id int, key, actorKind, actorID string) string {
+		return fmt.Sprintf(`{"id":%d,"seq":2,"issue_key":%q,"project":"ACME","type":"message.created",`+
+			`"actor":{"kind":%q,"id":%q},"created_at":"2001-03-05T10:15:00Z",`+
+			`"payload":{"body":"Legion moved this issue from merging back to implementing at the merger's request: `+
+			`the base moved and the merge now conflicts."}}`, id, key, actorKind, actorID)
+	}
+	created := func(id int, key string) string {
+		return fmt.Sprintf(`{"id":%d,"seq":1,"issue_key":%q,"project":"ACME","type":"issue.created",`+
+			`"actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T08:30:00Z",`+
+			`"payload":{"key":%q,"project":"ACME","status":"in_progress","rank":"a0","priority":1,`+
+			`"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`, id, key, key)
+	}
+	movedBack := func(key string) string {
+		return fmt.Sprintf(`{"time":"2001-03-05T10:10:00Z","level":"INFO","msg":"workflow: phase changed",`+
+			`"issue":%q,"tree":%q,"from":"merging","to":"implementing","trigger":"backward","status":"in_progress"}`, key, key)
+	}
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile:                     jsonLines(bootLine, movedBack("ACME-1"), movedBack("ACME-2")),
+		RawEventsDir + "/ACME-1.jsonl": jsonLines(created(101, "ACME-1"), post(102, "ACME-1", "session", "legion-daemon:ACME")),
+		RawEventsDir + "/ACME-2.jsonl": jsonLines(created(201, "ACME-2"), post(202, "ACME-2", "user", "person-2")),
+	})
+
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	for _, row := range []struct {
+		key   string
+		cause string
+	}{
+		{key: "ACME-1", cause: "conflict"},
+		{key: "ACME-2", cause: "send_back"},
+	} {
+		moves := w.Issues[row.key].Timeline.Moves
+		if len(moves) != 1 {
+			t.Fatalf("%s Moves = %+v, want one move", row.key, moves)
+		}
+		if moves[0].Cause != row.cause {
+			t.Errorf("%s move cause = %q, want %q", row.key, moves[0].Cause, row.cause)
+		}
+	}
+}
+
+// Dispatch keeps a label's case as it was typed and holds labels differing only in case as one
+// label, so an issue handed to Legion under the label in another case enters the workflow as the
+// root of its own tree, as the daemon reads the label (dispatch.CarriesLegionLabel).
+func TestTheLegionLabelIsReadWithoutCase(t *testing.T) {
+	t.Parallel()
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile: jsonLines(bootLine),
+		RawEventsDir + "/ACME-1.jsonl": jsonLines(
+			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T10:05:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["Legion"],"parent":null,"blocked_by":[],"changed":["status","labels"]}}`,
+		),
+	})
+
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	want := []window.Entry{{At: mustAt(t, "2001-03-05T10:05:00Z"), Tree: "ACME-1", Generation: 1}}
+	if got := w.Issues["ACME-1"].Timeline.Entries; !reflect.DeepEqual(got, want) {
+		t.Errorf("Entries = %+v, want %+v", got, want)
+	}
+}

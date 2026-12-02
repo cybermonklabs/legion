@@ -16,10 +16,12 @@ import (
 )
 
 const (
-	passMovedSlotsMsg   = "admission: a pass moved slots"
-	gateOpenedMsg       = "workflow: design gate opened"
-	gateClosedMsg       = "workflow: design gate closed"
-	operatorRetryReason = "operator_retry"
+	passMovedSlotsMsg = "admission: a pass moved slots"
+	gateOpenedMsg     = "workflow: design gate opened"
+	gateClosedMsg     = "workflow: design gate closed"
+	// operatorRetryReason is the reason the daemon writes when it releases a phase's hold for the
+	// operator's retry of that phase's worker (workflow's retryPhase).
+	operatorRetryReason = "the operator retried this phase's worker"
 	firstBootStage      = "prompts"
 	messageCreatedType  = "message.created"
 )
@@ -400,6 +402,16 @@ func (iss *issueTrace) holdsSlotAt(at time.Time) bool {
 	})
 }
 
+// inWindow says whether the window holds a fact of iss of its own: a Dispatch event of it, or a
+// line of the daemon's about it. An issue it holds nothing of but the filing of a child under it
+// is an ancestor above its reach, which the window lists among its missing ancestors alone.
+func (iss *issueTrace) inWindow() bool {
+	return len(iss.dispatch) > 0 || len(iss.visits) > 0 || len(iss.entries) > 0 || len(iss.slots) > 0 ||
+		len(iss.waits) > 0 || len(iss.turns) > 0 || len(iss.pods) > 0 || len(iss.gates) > 0 ||
+		len(iss.leaves) > 0 || len(iss.lingers) > 0 || len(iss.ready) > 0 || len(iss.queueDrops) > 0 ||
+		len(iss.mergeForwards) > 0 || len(iss.mergeStateReads) > 0 || len(iss.freshRetries) > 0
+}
+
 func (iss *issueTrace) inFlight() [][2]time.Time {
 	var stretches [][2]time.Time
 	for i, e := range iss.entries {
@@ -468,7 +480,7 @@ func (b *traceBuilder) onEvent(read readEvent) {
 		b.maybeEnter(iss, ev)
 	case ev.Attribution != nil:
 		iss.attributions = append(iss.attributions, *ev.Attribution)
-	case ev.Type == messageCreatedType && mergerConflictPost(read.raw):
+	case ev.Type == messageCreatedType && daemonWrote(ev.Actor, ev.Key) && mergerConflictPost(read.raw):
 		b.posts[ev.Key] = append(b.posts[ev.Key], ev.At)
 	case ev.Verdict != nil:
 		kind := "approved"
@@ -536,6 +548,13 @@ func mergerConflictPost(raw json.RawMessage) bool {
 	}
 	m := mergerMoveBackRe.FindStringSubmatch(ev.Payload.Body)
 	return m != nil && conflictWordRe.MatchString(m[2])
+}
+
+// daemonWrote says whether actor is the project's own daemon session, which writes the posts and
+// the status changes the daemon makes of itself (the daemon's dispatch.DaemonSession).
+func daemonWrote(actor Actor, key string) bool {
+	project, _, _ := strings.Cut(key, "-")
+	return actor.Kind == "session" && actor.ID == "legion-daemon:"+project
 }
 
 func (b *traceBuilder) childFiled(iss *issueTrace, ev DispatchEvent) {
@@ -1141,6 +1160,7 @@ func (b *traceBuilder) finish() {
 		b.childrenWaitEnds(iss)
 		b.personWaitEnds(iss)
 	}
+	b.inferStartSlots()
 	for _, key := range keys {
 		iss := b.t.issues[key]
 		slices.SortStableFunc(iss.waits, func(x, y window.Wait) int { return x.Start.Compare(y.Start) })
@@ -1234,6 +1254,137 @@ func (b *traceBuilder) slotKeptUntil(iss *issueTrace, from int) time.Time {
 		}
 	}
 	return end
+}
+
+// inferStartSlots gives each issue that stands at the window's start in a phase its rule keeps a
+// slot in, and that holds none there by the slot lines, the slot it held from its last entry into
+// that run of phases: its last slot went back before the start, or no line names one, and it took
+// one again by a way the window holds no slot line of. The issue holds no slot span that stands
+// at the start; no wait of it stands there that gives the slot back under the rule
+// (waitGivesBackAt); its visit to merging, where it stands in one, holds no merger's ready mark
+// before the start that the rule gave the slot back at (readyMarkAt), since from that mark on the
+// issue keeps no slot in the visit; and a worker of the run started in it after its last slot went
+// back and before the start, which is the record's sight of the slot, since the daemon starts the
+// worker of a phase that keeps a slot only once its issue holds one. An architect's turn starts on
+// no slot, so it gives none. The slot runs from the later of the run's entry and the end of the
+// issue's last slot until the rule gives it back (slotKeptUntil, as inferSlots reads it); a slot
+// line after the start that gives the issue a slot before then shows it held none, and leaves it
+// without. An issue the slot puts in flight at the start has its link waits read again, since they
+// are read in flight alone, and one of them that stands at the start, which would have given the
+// slot back, takes it away again.
+func (b *traceBuilder) inferStartSlots() {
+	from := b.t.from
+	rule := b.t.ruleAt(from)
+	for _, key := range slices.Sorted(maps.Keys(b.t.issues)) {
+		iss := b.t.issues[key]
+		at := slices.IndexFunc(iss.visits, func(v visit) bool { return standsAt(v.enter, v.exit, from) })
+		if at < 0 || !b.t.ruleAt(iss.visits[at].enter).phaseKeepsSlot(iss.visits[at].phase) ||
+			slotStandsAt(iss, from) || waitGivesBackAt(iss, from, rule) {
+			continue
+		}
+		if mark, ready := readyMarkAt(iss, from); ready && b.t.ruleAt(mark).readsReadyMark {
+			continue
+		}
+		first := at
+		for first > 0 {
+			v, before := iss.visits[first], iss.visits[first-1]
+			if v.in == nil || !before.exit.Equal(v.enter) || before.phase == PhaseAdmitted ||
+				!b.t.ruleAt(before.enter).phaseKeepsSlot(before.phase) {
+				break
+			}
+			first--
+		}
+		start := iss.visits[first].enter
+		for _, span := range iss.slots {
+			if !span.End.IsZero() && span.End.Before(from) && span.End.After(start) {
+				start = span.End
+			}
+		}
+		started := slices.ContainsFunc(iss.turns, func(t window.Turn) bool {
+			if t.Start.Before(start) || !t.Start.Before(from) {
+				return false
+			}
+			v := iss.visitAt(t.Start)
+			return v != nil && workerPhase(v.phase) && t.Role == string(phaseRole(v.phase))
+		})
+		if !started {
+			continue
+		}
+		span := window.SlotSpan{Start: start, Inferred: true, End: b.slotKeptUntil(iss, at)}
+		if slices.ContainsFunc(iss.slots, func(given window.SlotSpan) bool {
+			return given.Start.After(from) && (span.End.IsZero() || given.Start.Before(span.End))
+		}) {
+			continue
+		}
+		flying := withinStretches(iss.inFlight(), from)
+		place := len(iss.slots)
+		for place > 0 && iss.slots[place-1].Start.After(span.Start) {
+			place--
+		}
+		iss.slots = slices.Insert(iss.slots, place, span)
+		if flying {
+			continue
+		}
+		b.readLinkWaitsAgain(iss)
+		if waitGivesBackAt(iss, from, rule) {
+			iss.slots = slices.Delete(iss.slots, place, place+1)
+			b.readLinkWaitsAgain(iss)
+		}
+	}
+}
+
+// readyMarkAt is the merger's ready mark (issueTrace.ready) that stands at at in iss's visit to
+// merging, and whether there is one. Under a rule that gives the slot back at that mark
+// (ruleSpec.readsReadyMark) the issue keeps no slot in the visit from the mark on.
+func readyMarkAt(iss *issueTrace, at time.Time) (time.Time, bool) {
+	for _, v := range iss.visits {
+		if v.phase != PhaseMerging || !standsAt(v.enter, v.exit, at) {
+			continue
+		}
+		for _, mark := range iss.ready {
+			if !mark.Before(v.enter) && mark.Before(at) {
+				return mark, true
+			}
+		}
+	}
+	return time.Time{}, false
+}
+
+// slotStandsAt says whether a slot span of iss stands at at: begun at or before it and not ended
+// before it.
+func slotStandsAt(iss *issueTrace, at time.Time) bool {
+	return slices.ContainsFunc(iss.slots, func(s window.SlotSpan) bool {
+		return !s.Start.After(at) && (s.End.IsZero() || !s.End.Before(at))
+	})
+}
+
+// waitGivesBackAt says whether a wait of iss that stands at at gives the issue's slot back under
+// rule: a link or children wait where the rule gives the slot back for it, a wait on a person
+// where the rule keeps no slot awaiting one, a hold where it keeps none held.
+func waitGivesBackAt(iss *issueTrace, at time.Time, rule ruleSpec) bool {
+	return slices.ContainsFunc(iss.waits, func(w window.Wait) bool {
+		if !standsAt(w.Start, w.End, at) {
+			return false
+		}
+		switch w.Kind {
+		case "link":
+			return rule.linkWaitGivesBack
+		case "children":
+			return rule.childrenWaitGivesBack
+		case "person":
+			return !rule.phaseKeepsSlot(PhaseAwaitingPerson)
+		case "held":
+			return !rule.phaseKeepsSlot(PhaseHeld)
+		}
+		return false
+	})
+}
+
+// readLinkWaitsAgain reads iss's link waits again from its slots as they stand (linkWaits), which
+// are read in the stretches it is in flight alone.
+func (b *traceBuilder) readLinkWaitsAgain(iss *issueTrace) {
+	iss.waits = slices.DeleteFunc(iss.waits, func(w window.Wait) bool { return w.Kind == "link" })
+	b.linkWaits(iss)
 }
 
 func (b *traceBuilder) mergerConflicts(iss *issueTrace) {
@@ -1398,64 +1549,172 @@ func (b *traceBuilder) childrenAt(parent string, candidates []string, at time.Ti
 	return open
 }
 
+// childrenWaitEnds ends each of iss's children waits, which its line began. A wait whose children
+// or whose tree's gate ended it begins again where the record's daemon held the issue for its
+// children again with no line of it (childrenWaitAgain), and that wait is ended the same way.
 func (b *traceBuilder) childrenWaitEnds(iss *issueTrace) {
 	candidates := b.childrenOf(iss.key)
+	var again []window.Wait
 	for i := range iss.waits {
-		w := &iss.waits[i]
-		if w.Kind != "children" || w.EndedBy != "" {
+		if iss.waits[i].Kind != "children" || iss.waits[i].EndedBy != "" {
 			continue
 		}
-		w.On = b.childrenAt(iss.key, candidates, w.Start)
-		type change struct {
-			at  time.Time
-			end string
+		since := iss.waits[i].Start
+		b.childrenWaitEnd(iss, candidates, &iss.waits[i])
+		for ended := iss.waits[i]; ; {
+			next, begins := b.childrenWaitAgain(iss, candidates, ended, since)
+			if !begins {
+				break
+			}
+			b.childrenWaitEnd(iss, candidates, &next)
+			again = append(again, next)
+			ended = next
 		}
-		var changes []change
-		for _, key := range candidates {
-			for _, ev := range b.t.issues[key].dispatch {
-				if ev.Issue != nil && ev.At.After(w.Start) {
-					changes = append(changes, change{at: ev.At})
+	}
+	iss.waits = append(iss.waits, again...)
+}
+
+// childrenWaitEnd ends w, a children wait of iss, at the first moment after it began that no open
+// child is left (the last child closed, or moved out from under it), that its tree's design gate
+// closed, that the issue left the workflow or that its phase moved on, or, failing all of those,
+// at the start of the issue's next children wait. candidates is every issue ever shown under iss.
+func (b *traceBuilder) childrenWaitEnd(iss *issueTrace, candidates []string, w *window.Wait) {
+	w.On = b.childrenAt(iss.key, candidates, w.Start)
+	type change struct {
+		at  time.Time
+		end string
+	}
+	var changes []change
+	for _, key := range candidates {
+		for _, ev := range b.t.issues[key].dispatch {
+			if ev.Issue != nil && ev.At.After(w.Start) {
+				changes = append(changes, change{at: ev.At})
+			}
+		}
+	}
+	v := iss.visitAt(w.Start)
+	inAwaitChildren := v != nil && v.phase == PhaseAwaitingChildren
+	if tree, ok := b.t.issues[treeOf(iss, w.Start)]; ok && !inAwaitChildren {
+		for _, g := range tree.gates {
+			if g.Kind == "closed" && g.At.After(w.Start) {
+				changes = append(changes, change{at: g.At, end: "gate_closed"})
+			}
+		}
+	}
+	if exit, left := iss.visitExitAfter(w.Start); !exit.IsZero() {
+		end := "moved_on"
+		if left {
+			end = "left_workflow"
+		}
+		changes = append(changes, change{at: exit, end: end})
+	}
+	if next := iss.nextWaitStart(w); !next.IsZero() {
+		changes = append(changes, change{at: next, end: "moved_on"})
+	}
+	slices.SortStableFunc(changes, func(x, y change) int { return x.at.Compare(y.at) })
+	for _, c := range changes {
+		if c.end == "" {
+			if len(b.childrenAt(iss.key, candidates, c.at)) > 0 {
+				continue
+			}
+			c.end = "child_done"
+			for _, k := range w.On {
+				if st := b.dispatchStateAt(b.t.issues[k], c.at); st != nil && st.Parent != iss.key {
+					c.end = "child_moved_out"
 				}
 			}
 		}
-		treeKey := iss.key
-		if e := iss.entryAt(w.Start); e != nil {
-			treeKey = e.Tree
-		}
-		v := iss.visitAt(w.Start)
-		inAwaitChildren := v != nil && v.phase == PhaseAwaitingChildren
-		if tree, ok := b.t.issues[treeKey]; ok && !inAwaitChildren {
-			for _, g := range tree.gates {
-				if g.Kind == "closed" && g.At.After(w.Start) {
-					changes = append(changes, change{at: g.At, end: "gate_closed"})
-				}
+		w.End, w.EndedBy = c.at, c.end
+		return
+	}
+}
+
+// childrenWaitAgain is the children wait of iss that begins after ended, a children wait its
+// children or its tree's gate ended, and whether one does: at the first moment after ended's end
+// that an open child stands under the issue again with its tree's gate open, while the issue
+// stands in the visit it waited in and before its next children wait's line. The daemon judges the
+// wait afresh at each pass but writes its line once for a generation of the tree, so a root whose
+// last open child closed at a full cap, and that its architect files another child under before
+// its own first phase can start, waits for that child again with no line; read from the line
+// alone, it would stand waiting for a slot alone. The gate stands open where the line began it
+// (since), the daemon judging only an issue of an open gate, and from then as the tree's gate
+// facts leave it, read as gateReader reads them.
+func (b *traceBuilder) childrenWaitAgain(iss *issueTrace, candidates []string, ended window.Wait, since time.Time) (window.Wait, bool) {
+	if ended.EndedBy != "child_done" && ended.EndedBy != "child_moved_out" && ended.EndedBy != "gate_closed" {
+		return window.Wait{}, false
+	}
+	until, _ := iss.visitExitAfter(ended.Start)
+	if next := iss.nextWaitStart(&ended); !next.IsZero() && (until.IsZero() || next.Before(until)) {
+		until = next
+	}
+	before := func(at time.Time) bool { return at.After(ended.End) && (until.IsZero() || at.Before(until)) }
+	var gates []window.GateEvent
+	if tree, ok := b.t.issues[treeOf(iss, ended.Start)]; ok {
+		gates = tree.gates
+	}
+	var moments []time.Time
+	for _, key := range candidates {
+		for _, ev := range b.t.issues[key].dispatch {
+			if ev.Issue != nil && before(ev.At) {
+				moments = append(moments, ev.At)
 			}
 		}
-		if exit, left := iss.visitExitAfter(w.Start); !exit.IsZero() {
-			end := "moved_on"
-			if left {
-				end = "left_workflow"
-			}
-			changes = append(changes, change{at: exit, end: end})
+	}
+	for _, g := range gates {
+		if before(g.At) {
+			moments = append(moments, g.At)
 		}
-		if next := iss.nextWaitStart(w); !next.IsZero() {
-			changes = append(changes, change{at: next, end: "moved_on"})
+	}
+	slices.SortFunc(moments, time.Time.Compare)
+	moments = slices.CompactFunc(moments, time.Time.Equal)
+	gate, read := gateReader{lines: b.t.gateLines}, 0
+	for ; read < len(gates) && !gates[read].At.After(since); read++ {
+		gate.apply(gates[read])
+	}
+	gate.open = true
+	for _, at := range moments {
+		for ; read < len(gates) && !gates[read].At.After(at); read++ {
+			gate.apply(gates[read])
 		}
-		slices.SortStableFunc(changes, func(x, y change) int { return x.at.Compare(y.at) })
-		for _, c := range changes {
-			if c.end == "" {
-				if len(b.childrenAt(iss.key, candidates, c.at)) > 0 {
-					continue
-				}
-				c.end = "child_done"
-				for _, k := range w.On {
-					if st := b.dispatchStateAt(b.t.issues[k], c.at); st != nil && st.Parent != iss.key {
-						c.end = "child_moved_out"
-					}
-				}
-			}
-			w.End, w.EndedBy = c.at, c.end
-			break
+		if gate.open && len(b.childrenAt(iss.key, candidates, at)) > 0 {
+			return window.Wait{Kind: "children", Start: at}, true
+		}
+	}
+	return window.Wait{}, false
+}
+
+// treeOf is the tree iss stood in at at: its latest entry's at or before it, or its own where it
+// had entered none.
+func treeOf(iss *issueTrace, at time.Time) string {
+	if e := iss.entryAt(at); e != nil {
+		return e.Tree
+	}
+	return iss.key
+}
+
+// gateReader is a design gate's openness as its facts leave it, read one fact at a time in time
+// order. A registration leaves the gate open or closed as it was registered, and an opening or a
+// closing line flips it, each naming the document and the version the gate stands at. The daemon
+// writes such a line at every artifact event that flips a gate and at no other, so where the
+// window holds those lines (traceResult.gateLines) a verdict moves nothing the lines do not.
+// Where it holds none, a verdict moves the gate only where it is on the document and at the
+// version the gate stands at: a verdict on another document of the issue, or on an older version,
+// changes no gate state.
+type gateReader struct {
+	lines    bool
+	open     bool
+	artifact string
+	version  int
+}
+
+// apply reads g into the gate, leaving it open or closed as the fact leaves it.
+func (r *gateReader) apply(g window.GateEvent) {
+	switch g.Kind {
+	case "registered", "opened", "closed":
+		r.open, r.artifact, r.version = g.Kind == "opened" || g.Kind == "registered" && g.Open, g.Artifact, g.Version
+	case "approved", "changes_requested":
+		if !r.lines && g.Artifact == r.artifact && g.Version == r.version {
+			r.open = g.Kind == "approved"
 		}
 	}
 }
