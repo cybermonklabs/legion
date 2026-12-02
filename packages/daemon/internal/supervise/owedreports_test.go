@@ -518,11 +518,37 @@ func (s microStore) ReadClaim(ctx context.Context, token claim.Token) (Claim, bo
 	return toMicroseconds(c), found, err
 }
 
+// lostClaimAnswerStore is a microStore whose PutClaim, while lose is set, stores the claim and
+// then answers lose: a claim write whose commit landed although its call returned an error, so the
+// machine records nothing of it landing (claimLanded).
+type lostClaimAnswerStore struct {
+	microStore
+	mu   sync.Mutex
+	lose error
+}
+
+func (s *lostClaimAnswerStore) loseAnswers(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lose = err
+}
+
+func (s *lostClaimAnswerStore) PutClaim(ctx context.Context, c Claim) error {
+	if err := s.microStore.PutClaim(ctx, c); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lose
+}
+
 // A turn's edges are kept and told at the store's precision, the microsecond (claimLanded,
 // Machine.OnTurnEdge), while the clock stamps them with nanoseconds, and a refused claim write
-// takes back no edge a write of its decision landed (rebuild). The start a repair lands, in a
+// takes back no edge the row holds that no decision told (rebuild). The start a repair lands, in a
 // decision whose own write the store then refuses, is told once, as the store holds it, at that
-// decision's end; and an edge told once is not told again when a later rebuild reads its row back.
+// decision's end; so is a start whose write landed although its call failed, at the end of a later
+// decision whose write the store refuses; and an edge told once is not told again when a later
+// rebuild reads its row back.
 func TestATurnEdgeIsToldOnceAtTheStoresPrecisionAcrossARefusedWrite(t *testing.T) {
 	t.Parallel()
 	// nanos moves the clock to a moment whose nanoseconds the store does not keep.
@@ -571,6 +597,47 @@ func TestATurnEdgeIsToldOnceAtTheStoresPrecisionAcrossARefusedWrite(t *testing.T
 		}
 		want := []toldTurnEdge{{start: true, at: rowStart(t, h, started)}}
 		wantEdges(t, "after the repair landed the start and the end's write was refused,", edges(), want)
+
+		// Past the window the refusal opened, an end that lands is told alone.
+		s.refuseWhere(nil)
+		h.advance(testProbe + nanos)
+		ended := h.clock.Now()
+		h.must(StreamTurnEnd{Claim: testToken})
+		want = append(want, toldTurnEdge{start: false, at: ended.Truncate(time.Microsecond)})
+		wantEdges(t, "after the end landed,", edges(), want)
+	})
+
+	t.Run("a start whose write landed although its call failed is told once a refused write rebuilds over its row", func(t *testing.T) {
+		t.Parallel()
+		var lost *lostClaimAnswerStore
+		h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
+			lost = &lostClaimAnswerStore{microStore: microStore{h.deps.Store.(*refusingStore)}}
+			h.deps.Store = lost
+		})
+		h.reach(StateReady)
+		edges := watchTurnEdges(h)
+
+		// The start's write lands in the store and its call answers a broken connection, so the
+		// machine owes the write and records nothing of the row it put there.
+		lost.loseAnswers(brokenConnection())
+		h.advance(nanos)
+		started := h.clock.Now()
+		if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {
+			t.Fatal("the turn start whose write answered a broken connection answered nil")
+		}
+		at := rowStart(t, h, started)
+		wantEdges(t, "after the start whose write landed and answered a broken connection,", edges(), nil)
+
+		// The turn end's decision repairs first, and the store refuses that write: the decision
+		// ends by building the machine over the row, whose start is neither the one the machine
+		// last recorded landing nor the one it last told.
+		lost.loseAnswers(nil)
+		s.refuseCalls("PutClaim")
+		if err := h.handle(StreamTurnEnd{Claim: testToken}); !errors.Is(err, s.err) {
+			t.Fatalf("the turn end answered %v, want the store's refusal of its repair", err)
+		}
+		want := []toldTurnEdge{{start: true, at: at}}
+		wantEdges(t, "after the repair was refused and the machine rebuilt over the row,", edges(), want)
 
 		// Past the window the refusal opened, an end that lands is told alone.
 		s.refuseWhere(nil)
