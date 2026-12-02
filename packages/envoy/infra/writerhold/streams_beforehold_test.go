@@ -30,7 +30,7 @@ func TestAnEmptyDaemonConsumerFilterIsAUsageError(t *testing.T) {
 			args := append([]string{"census", "--reason", "r", "--nats", "nats://127.0.0.1:1", "--minters-job", "m",
 				"--probe-token-file", "/dev/null", "--replicas", "3", "--daemon-consumer", "legion-p=" + filters}, commonArgs...)
 			var stdout, stderr bytes.Buffer
-			code := StreamsCommandOn(context.Background(), args, &stdout, &stderr, deps)
+			code := StreamsCommand(context.Background(), args, &stdout, &stderr, deps)
 			require.Equal(t, 2, code, "a --daemon-consumer with an empty filter: %s%s", stdout.String(), stderr.String())
 			require.Contains(t, stderr.String(), "--daemon-consumer")
 			require.False(t, opened, "the census opened the broker's routes")

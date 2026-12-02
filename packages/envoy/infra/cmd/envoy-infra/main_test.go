@@ -146,6 +146,35 @@ func TestHelpNamesVersion(t *testing.T) {
 	}
 }
 
+// TestStreamsHelpNamesEveryWord: `envoy-infra streams --help` prints the usage of every word streams
+// takes, the measurement job's check and the writer hold's update and census, and exits 0. A word
+// streams does not take prints the same usage and exits 2, and is not echoed, since a seed pasted
+// there must not reach the terminal.
+func TestStreamsHelpNamesEveryWord(t *testing.T) {
+	const canary = "SUCANARYNOTASEED"
+	for _, c := range []struct {
+		word string
+		exit int
+	}{{"--help", 0}, {canary, 2}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(context.Background(), []string{"streams", c.word}, &stdout, &stderr, noStore(t), noHub(t)); code != c.exit {
+			t.Fatalf("envoy-infra streams %s: exit %d, want %d\n%s", c.word, code, c.exit, stderr.String())
+		}
+		for _, line := range []string{
+			"envoy-infra streams check --nats-url <urls>",
+			"usage: envoy-infra streams update [--hold ID] --reason R",
+			"       envoy-infra streams census [--hold ID] --reason R",
+		} {
+			if !strings.Contains(stderr.String(), line) {
+				t.Errorf("envoy-infra streams %s lacks %q: %q", c.word, line, stderr.String())
+			}
+		}
+		if strings.Contains(stdout.String()+stderr.String(), canary) {
+			t.Errorf("envoy-infra streams %s echoes the word given: %q", c.word, stderr.String())
+		}
+	}
+}
+
 func TestTheCommandKnowsBothStores(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, stores, noHub(t))

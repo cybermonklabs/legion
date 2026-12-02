@@ -77,7 +77,7 @@ func TestHoldARestoreRefusedForTheClockOrTheFloorIsUnknown(t *testing.T) {
 				b, d := newRefusingBroker(t, code)
 				var stdout, stderr bytes.Buffer
 				full := append(append([]string{actionRestore}, args...), commonArgs...)
-				exit := run(context.Background(), full, &stdout, &stderr, d)
+				exit := Command(context.Background(), full, &stdout, &stderr, d)
 				require.Equal(t, 2, exit, "restore answered %s: %s%s", code, stdout.String(), stderr.String())
 				require.True(t, strings.Contains(stderr.String(), "UNKNOWN"), "the line is not UNKNOWN: %s", stderr.String())
 				require.Contains(t, stderr.String(), code)

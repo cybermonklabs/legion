@@ -47,7 +47,7 @@ func (h *heldStack) streamsRunReaders(readers CensusReaders, args ...string) (in
 	var stdout, stderr bytes.Buffer
 	d := h.d
 	d.Readers = readers
-	code := StreamsCommandOn(context.Background(), h.streamsArgs(args...), &stdout, &stderr, d)
+	code := StreamsCommand(context.Background(), h.streamsArgs(args...), &stdout, &stderr, d)
 	h.t.Logf("envoy-infra streams %s: exit %d\n%s%s", strings.Join(args, " "), code, stdout.String(), stderr.String())
 	return code, stdout.String(), stderr.String()
 }
@@ -385,34 +385,6 @@ func TestHoldReleaseAfterAStreamsCensus(t *testing.T) {
 	code, _, _ = h.run(actionRelease, "--hold", id, "--reason", "the census is done")
 	require.Zero(t, code, "release after the census")
 	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
-}
-
-// StreamsCommandOn runs the held words on a stack its caller names: `streams update` through it,
-// with the stack's broker client and Operator, prepares and sets a streams-update hold, runs the
-// update and writes its done entry, as StreamsCommand does through the flags. The control is the
-// same run with no Operator to reach, which stops before any hold.
-func TestStreamsCommandOnRunsAHeldWordOnTheCallersStack(t *testing.T) {
-	h := newHeldStack(t)
-	h.seedProtectedStreams()
-	args := append([]string{"update", "--reason", "the seam", "--replicas", "3", "--minters-job", h.mintersJob(),
-		"--nats", h.s.Cluster.URL(), "--probe-token-file", "/dev/null"}, commonArgs...)
-	deps := Deps{
-		Records:  func(context.Context, HubFlags, bool) (*holdrecord.Client, error) { return h.s.Broker.Client(t), nil },
-		Operator: func(context.Context, HubFlags) (*Operator, error) { return h.op, nil },
-	}
-	var stdout, stderr bytes.Buffer
-	require.Zero(t, StreamsCommandOn(context.Background(), args, &stdout, &stderr, deps), "%s%s", stdout.String(), stderr.String())
-	id := h.row().HoldID
-	require.Contains(t, h.journalCommands(id), CommandStreamsUpdate+" done")
-	code, _, _ := h.run(actionRelease, "--hold", id, "--reason", "the seam's update is done")
-	require.Zero(t, code)
-
-	deps.Operator = func(context.Context, HubFlags) (*Operator, error) { return nil, errors.New("no hub here") }
-	stdout.Reset()
-	stderr.Reset()
-	require.Equal(t, 1, StreamsCommandOn(context.Background(), args, &stdout, &stderr, deps), "control")
-	require.Contains(t, stderr.String(), "no hub here")
-	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase, "control: a hold was set with no hub")
 }
 
 // The census reads the recorded fresh consumer names (CensusReaders.FreshNames; t-7's reader,

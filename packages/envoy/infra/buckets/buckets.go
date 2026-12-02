@@ -79,19 +79,6 @@ var backupWorkflows = map[string]holdrecord.Workflow{
 	"restore":  holdrecord.WorkflowBucketsRestore,
 }
 
-// Command runs `envoy-infra buckets` with args, the words after "buckets", and returns its exit
-// code: 0 done, 1 refused or failed, 2 a usage error or an UNKNOWN reading.
-func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return CommandOn(ctx, args, stdout, stderr, writerhold.RealDeps(writerhold.CensusReaders{}))
-}
-
-// CommandOn is Command with deps in place of the broker and hub its flags name: this package's
-// tests run `envoy-infra buckets` with them on a writerhold/holdtest stack. The hold's
-// flags are still required and checked.
-func CommandOn(ctx context.Context, args []string, stdout, stderr io.Writer, deps writerhold.Deps) int {
-	return command(ctx, args, stdout, stderr, deps)
-}
-
 // operatorEnvironment is the environment a break-glass create connects with: the process's own,
 // but for ENVOY_ALLOW_REMOTE_NATS, which it always answers "1". --nats names the server explicitly.
 func operatorEnvironment(name string) (string, bool) {
@@ -148,7 +135,11 @@ type options struct {
 	replicas                                             int
 }
 
-func command(ctx context.Context, args []string, stdout, stderr io.Writer, deps writerhold.Deps) int {
+// Command runs `envoy-infra buckets` with args, the words after "buckets", on deps, and returns its
+// exit code: 0 done, 1 refused or failed, 2 a usage error or an UNKNOWN reading. A real run's deps
+// are writerhold.RealDeps(); this package's tests give their writerhold/holdtest stack's. The
+// hold's flags are required and checked whatever deps a run takes.
+func Command(ctx context.Context, args []string, stdout, stderr io.Writer, deps writerhold.Deps) int {
 	actions := []string{"create", "recreate", "restore", "backup"}
 	if len(args) == 0 || !slices.Contains(actions, args[0]) {
 		fmt.Fprint(stderr, usage)

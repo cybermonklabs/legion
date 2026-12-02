@@ -40,7 +40,7 @@ func noHold(t *testing.T) writerhold.Deps {
 func runCommand(t *testing.T, d writerhold.Deps, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := CommandOn(context.Background(), args, &stdout, &stderr, d)
+	code := Command(context.Background(), args, &stdout, &stderr, d)
 	return code, stdout.String(), stderr.String()
 }
 

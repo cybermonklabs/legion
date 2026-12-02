@@ -126,17 +126,6 @@ func (h HubFlags) RefusedNATSURL(stderr io.Writer, program string) bool {
 	return false
 }
 
-// Records opens the operator's client of the broker's hold routes, with the signing key from
-// Secret Manager when signing.
-func (h HubFlags) Records(ctx context.Context, signing bool) (*holdrecord.Client, error) {
-	return openRecords(ctx, h, signing, openKeys)
-}
-
-// Operator opens the operator's reach of the hub: its Kubernetes objects through the in-cluster
-// configuration (the operator's Job) or KUBECONFIG's, the Compute API for its disks, and its NATS
-// client URLs, with the operator's and the probe's credentials.
-func (h HubFlags) Operator(ctx context.Context) (*Operator, error) { return openOperator(ctx, h) }
-
 // signingKey reads the private half from store's served version of secret.
 func signingKey(ctx context.Context, store KeyStore, secret string) (ed25519.PrivateKey, error) {
 	_, value, err := store.Current(ctx, secret)
@@ -193,7 +182,9 @@ func ConnectOperator(urls []string, tokenFile, name string) (*nats.Conn, error) 
 		nats.Name(name), nats.Timeout(10*time.Second), nats.MaxReconnects(-1))
 }
 
-// openOperator is the real Operator of h.
+// openOperator opens the operator's reach of the hub h names: its Kubernetes objects through the
+// in-cluster configuration (the operator's Job) or KUBECONFIG's, the Compute API for its disks, and
+// its NATS client URLs, with the operator's and the probe's credentials.
 func openOperator(ctx context.Context, h HubFlags) (*Operator, error) {
 	config, err := rest.InClusterConfig()
 	if err != nil {

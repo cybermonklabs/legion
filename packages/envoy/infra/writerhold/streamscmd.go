@@ -298,30 +298,39 @@ var ErrNoFreshNamesReader = errors.New("this build passes the census no reader o
 
 // CensusReaders are the census's readers and writer: the recorded session consumers, the recorded
 // fresh names, and the writer of the daemon stores' stream ids. A census with any of the three nil
-// is UNKNOWN (exit 2) and removes nothing. They are envoy-infra consumer-names' (t-7,
-// cybermonklabs/legion#4945), whose package imports this one, so only cmd/envoy-infra can pass
-// them. This build does not carry that package, and cmd/envoy-infra passes CensusReaders{}: so
-// every `streams census` is UNKNOWN before it sets or takes a hold (censusReady), and a hub-restore
-// abort with daemon stores to reconcile is UNKNOWN (ErrNoStoreWriter), until t-7 passes its readers.
+// is UNKNOWN (exit 2) and removes nothing. They are envoy-infra consumer-names', whose package
+// imports this one, so only cmd/envoy-infra can set them, as Deps.Readers on the Deps RealDeps
+// gives. This build does not carry that package, and cmd/envoy-infra sets none: so every `streams
+// census` is UNKNOWN before it sets or takes a hold (censusReady), and a hub-restore abort with
+// daemon stores to reconcile is UNKNOWN (ErrNoStoreWriter), until a build sets them.
 type CensusReaders struct {
 	Recorded   RecordedSessionConsumers
 	FreshNames FreshNames
 	Stores     StreamIDWriter
 }
 
-// StreamsCommand runs `envoy-infra streams update|census` with args, the words after "streams",
-// and returns its exit code. readers are the census's readers and writer. The census is the final
+// StreamsCommand runs `envoy-infra streams` with args, the words after "streams", on d, and
+// returns its exit code. check is the measurement job's read (streams.Command), which takes no
+// Deps; update and census are the writer hold's held commands, which run inside a hold on d: a real
+// run's is RealDeps(), and d.Readers are the census's readers and writer. The census is the final
 // command of every workflow that can recreate ENVOY_NOTIFICATIONS (the cutover, hub-restore,
-// streams-update's own and streams-census), so its stream-id reconcile covers each.
-func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer, readers CensusReaders) int {
-	return StreamsCommandOn(ctx, args, stdout, stderr, RealDeps(readers))
-}
-
-// StreamsCommandOn is StreamsCommand with deps in place of the broker, Secret Manager and hub its
-// flags name, and deps.Readers as the census's readers and writer.
-func StreamsCommandOn(ctx context.Context, args []string, stdout, stderr io.Writer, d Deps) int {
+// streams-update's own and streams-census), so its stream-id reconcile covers each. With no word,
+// -h, --help or a word it does not take, it prints every word's usage; it does not echo the word,
+// since a seed may have been pasted there.
+func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d Deps) int {
+	if len(args) > 0 && args[0] == "check" {
+		return streams.Command(ctx, args, stdout, stderr)
+	}
 	if len(args) == 0 || (args[0] != "update" && args[0] != "census") {
+		help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
+		if len(args) > 0 && !help {
+			fmt.Fprintln(stderr, "envoy-infra streams: the word is check, update or census (not echoed: a seed may have been pasted there)")
+		}
+		streams.Command(ctx, []string{"--help"}, stdout, stderr)
 		fmt.Fprint(stderr, streamsUsage)
+		if help {
+			return 0
+		}
 		return 2
 	}
 	o := streamsOptions{word: args[0]}
@@ -379,33 +388,82 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 	if err != nil {
 		return 0, err
 	}
-	held := func(ctx context.Context) (natsgrant.OperatorPhase, error) {
-		row, err := records.Row(ctx)
-		return row.Phase, err
-	}
-	// result is the word's report, and reported says it holds one: a run that stops before
-	// streams.Update or streams.Census answered (an unread reader, a refused admission, a failed set
-	// or connect), or one they refused at their phase or convert check, which return a zero report
-	// beside the error, prints no report, since the zero report's last line reads CLEAN.
-	var result streams.Report
-	var reported bool
-	madeReport := func(r streams.Report, err error) bool {
-		return err == nil || len(r.Changes)+len(r.Failures)+len(r.Unknown) > 0
-	}
-	c := HeldCommand{HoldID: o.holdID, Reason: o.reason, MintersJob: o.MintersJob}
+	w := &heldWord{o: o, settings: settings, shapes: shapes, records: records, op: op, readers: d.Readers, stdout: stdout}
+	var c HeldCommand
 	switch o.word {
 	case "update":
-		c.Workflow, c.Command = holdrecord.WorkflowStreamsUpdate, CommandStreamsUpdate
-		c.Absent = ProtectedStreams()
-		c.Change = func(ctx context.Context, nc *nats.Conn, _ string) (map[string]Change, map[string]string, error) {
+		c = w.update()
+	case "census":
+		// What needs no write is checked before the census sets or takes any hold: a census that
+		// fails it leaves no intent, barrier key or stop behind.
+		if err := censusReady(ctx, records, d.Readers, o.families); err != nil {
+			return 0, err
+		}
+		c = w.census()
+	}
+	_, err = RunHeld(ctx, records, op, c, d.Clock(), stdout, stderr)
+	if w.reported {
+		for _, line := range w.result.Lines() {
+			fmt.Fprintln(stdout, line)
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	return w.result.ExitCode(), nil
+}
+
+// heldWord is a streams word's run inside its hold: what its held command's change reads (the
+// word's flags, the deployment's settings, the daemons' consumers, the broker's routes, the hub
+// and the census's readers), and what the change leaves for heldStreams: result, the word's
+// report, and reported, which says it holds one. A run that stops before streams.Update or
+// streams.Census answered (an unread reader, a refused admission, a failed set or connect), or one
+// they refused at their phase or convert check, which return a zero report beside the error,
+// prints no report, since the zero report's last line reads CLEAN.
+type heldWord struct {
+	o        streamsOptions
+	settings streamset.Settings
+	shapes   []streams.ConsumerShape
+	records  *holdrecord.Client
+	op       *Operator
+	readers  CensusReaders
+	stdout   io.Writer
+	result   streams.Report
+	reported bool
+	// reads are what the census read since its intent, which a stop after an UNKNOWN names.
+	reads []string
+}
+
+// phase is the hold row's phase now, which streams.Update and streams.Census check before they
+// change anything.
+func (w *heldWord) phase(ctx context.Context) (natsgrant.OperatorPhase, error) {
+	row, err := w.records.Row(ctx)
+	return row.Phase, err
+}
+
+// take keeps r, the report streams.Update or streams.Census answered beside err, and whether it
+// holds one.
+func (w *heldWord) take(r streams.Report, err error) {
+	w.result = r
+	w.reported = err == nil || len(r.Changes)+len(r.Failures)+len(r.Unknown) > 0
+}
+
+// update is `streams update`'s held command, in a streams-update hold, with every protected stream
+// possibly absent.
+func (w *heldWord) update() HeldCommand {
+	return HeldCommand{
+		Workflow: holdrecord.WorkflowStreamsUpdate, Command: CommandStreamsUpdate,
+		HoldID: w.o.holdID, Reason: w.o.reason, MintersJob: w.o.MintersJob,
+		Absent: ProtectedStreams(),
+		Change: func(ctx context.Context, nc *nats.Conn, _ string) (map[string]Change, map[string]string, error) {
 			// A create or raise JetStream cannot place yet, as for a while after the hold's restart
 			// (code 10005), is sent again (RetryPlacement): each attempt is a whole streams.Update,
 			// which finds in place what an earlier one made, so the run's changes are every attempt's.
 			var r streams.Report
 			var made []streams.Finding
-			err := RetryPlacement(ctx, op.RestartLimit, "streams update", stdout, func() error {
+			err := RetryPlacement(ctx, w.op.RestartLimit, "streams update", w.stdout, func() error {
 				var err error
-				r, err = streams.Update(ctx, nc, settings, held)
+				r, err = streams.Update(ctx, nc, w.settings, w.phase)
 				made = append(made, r.Changes...)
 				if err != nil {
 					return err
@@ -418,134 +476,122 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 			if errors.As(err, &unknown) && PlacementRefused(err) {
 				r.Unknown = append(r.Unknown, unknown.What)
 			}
-			result, reported = r, madeReport(r, err)
+			w.take(r, err)
 			return streamChanges(r), nil, leftBy(r, nil, streamsRefusal(r, err))
+		},
+	}
+}
+
+// census is `streams census`' held command: in the hold --hold names, or with none in a
+// streams-census hold of its own.
+func (w *heldWord) census() HeldCommand {
+	c := HeldCommand{Command: CommandStreamsCensus, HoldID: w.o.holdID, Reason: w.o.reason, MintersJob: w.o.MintersJob,
+		Reads: func() []string { return w.reads }}
+	if w.o.holdID == "" {
+		c.Workflow = holdrecord.WorkflowStreamsCensus
+	}
+	c.Change = func(ctx context.Context, nc *nats.Conn, holdID string) (map[string]Change, map[string]string, error) {
+		js, err := jetstream.New(nc)
+		if err != nil {
+			return nil, nil, err
 		}
-	case "census":
-		// What needs no write is checked before the census sets or takes any hold: a census that
-		// fails it leaves no intent, barrier key or stop behind.
-		if err := censusReady(ctx, records, d.Readers, o.families); err != nil {
-			return 0, err
+		// The families are the cutover rows', checked against any --family value again inside
+		// the hold, before anything is read or removed.
+		families, err := censusFamilies(ctx, w.records, w.o.families)
+		if err != nil {
+			return nil, nil, err
 		}
-		c.Command = CommandStreamsCensus
-		if o.holdID == "" {
-			c.Workflow = holdrecord.WorkflowStreamsCensus
+		// The fresh names are read by streams.Census itself, after its phase and convert checks
+		// and its barrier on the selection bucket, so a record written before the barrier is
+		// read: with a reader that cannot read a store, the census is UNKNOWN and removes
+		// nothing. The daemons' Deployments and the retired projects' entries, which both
+		// readers of the daemon stores check each store's address against, are read with the
+		// hold's own Kubernetes client.
+		deployments := KubeDaemonDeployments(w.op.Hub.Client)
+		// The census's listings run inside the hold's meta barrier on the declared servers, the
+		// StatefulSet's pods as they stand now, on the census's own connection: it decides
+		// nothing on a listing that no one meta leader answered with its barrier.
+		pods, err := w.op.Hub.Pods(ctx)
+		if err != nil {
+			return nil, nil, err
 		}
-		// censusReads are what the census read since its intent, which a stop after an UNKNOWN names.
-		var censusReads []string
-		c.Reads = func() []string { return censusReads }
-		c.Change = func(ctx context.Context, nc *nats.Conn, holdID string) (map[string]Change, map[string]string, error) {
-			js, err := jetstream.New(nc)
-			if err != nil {
-				return nil, nil, err
-			}
-			// The families are the cutover rows', checked against any --family value again inside
-			// the hold, before anything is read or removed.
-			families, err := censusFamilies(ctx, records, o.families)
-			if err != nil {
-				return nil, nil, err
-			}
-			// The fresh names are read by streams.Census itself, after its phase and convert checks
-			// and its barrier on the selection bucket, so a record written before the barrier is
-			// read: with a reader that cannot read a store, the census is UNKNOWN and removes
-			// nothing. The daemons' Deployments and the retired projects' entries, which both
-			// readers of the daemon stores check each store's address against, are read with the
-			// hold's own Kubernetes client.
-			deployments := KubeDaemonDeployments(op.Hub.Client)
-			// The census's listings run inside the hold's meta barrier on the declared servers, the
-			// StatefulSet's pods as they stand now, on the census's own connection: it decides
-			// nothing on a listing that no one meta leader answered with its barrier.
-			pods, err := op.Hub.Pods(ctx)
-			if err != nil {
-				return nil, nil, err
-			}
-			declared := make(Declared, len(pods))
-			for index, pod := range pods {
-				declared[index] = DeclaredServer{Pod: pod}
-			}
-			metaBarrier := MetaBarrier{Hub: op.Hub, Declared: declared, HoldID: holdID}
-			barriers := map[string]uint64{}
-			r, err := streams.Census(ctx, nc, streams.CensusInput{
-				Settings: settings,
-				Phase:    held,
-				Families: families,
-				Cutovers: func(ctx context.Context) (map[string]string, error) {
-					rows, err := records.Cutovers(ctx)
-					if err != nil {
-						return nil, err
-					}
-					censusReads = append(censusReads, "the cutover rows")
-					states := make(map[string]string, len(rows))
-					for _, row := range rows {
-						states[row.Family] = row.State
-					}
-					return states, nil
-				},
-				Barrier: func(ctx context.Context, bucket string) error {
-					// Counted before the put: a put whose answer is lost may have landed, and the
-					// stop names each key the census may have left (leftBy). A put that fails stops
-					// the census before its postcheck, so the postcheck counts only acknowledged puts.
-					barriers[bucket]++
-					return holdrecord.Barrier(ctx, js, bucket, holdID)
-				},
-				MetaBarrier: func(ctx context.Context, listing func(context.Context) error) error {
-					return metaBarrier.Run(ctx, nc, listing)
-				},
-				Consumers: streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: o.machineIDs, Daemons: shapes}),
-				RecordedSessionConsumers: func(ctx context.Context) ([]streams.ConsumerShape, error) {
-					shapes, err := d.Readers.Recorded(ctx, nc)
-					if err == nil {
-						censusReads = append(censusReads, "the recorded session consumers")
-					}
-					return shapes, err
-				},
-				RecordedFreshNames: func(ctx context.Context) (map[string][]string, map[string]string, error) {
-					fresh, err := d.Readers.FreshNames(ctx, nc, deployments, families, o.dispatchDatabaseFile, o.daemonDatabases)
-					if err == nil {
-						censusReads = append(censusReads, "the recorded fresh names")
-					}
-					return fresh.Names, fresh.Gone, err
-				},
-			})
-			result, reported = r, madeReport(r, err)
-			changes := streamChanges(r)
-			write := func(stream string, n uint64) {
-				change := changes[stream]
-				if change.Kind == "" {
-					change.Kind = ChangeKept
+		declared := make(Declared, len(pods))
+		for index, pod := range pods {
+			declared[index] = DeclaredServer{Pod: pod}
+		}
+		metaBarrier := MetaBarrier{Hub: w.op.Hub, Declared: declared, HoldID: holdID}
+		barriers := map[string]uint64{}
+		r, err := streams.Census(ctx, nc, streams.CensusInput{
+			Settings: w.settings,
+			Phase:    w.phase,
+			Families: families,
+			Cutovers: func(ctx context.Context) (map[string]string, error) {
+				rows, err := w.records.Cutovers(ctx)
+				if err != nil {
+					return nil, err
 				}
-				change.Writes += n
-				changes[stream] = change
+				w.reads = append(w.reads, "the cutover rows")
+				states := make(map[string]string, len(rows))
+				for _, row := range rows {
+					states[row.Family] = row.State
+				}
+				return states, nil
+			},
+			Barrier: func(ctx context.Context, bucket string) error {
+				// Counted before the put: a put whose answer is lost may have landed, and the
+				// stop names each key the census may have left (leftBy). A put that fails stops
+				// the census before its postcheck, so the postcheck counts only acknowledged puts.
+				barriers[bucket]++
+				return holdrecord.Barrier(ctx, js, bucket, holdID)
+			},
+			MetaBarrier: func(ctx context.Context, listing func(context.Context) error) error {
+				return metaBarrier.Run(ctx, nc, listing)
+			},
+			Consumers: streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: w.o.machineIDs, Daemons: w.shapes}),
+			RecordedSessionConsumers: func(ctx context.Context) ([]streams.ConsumerShape, error) {
+				shapes, err := w.readers.Recorded(ctx, nc)
+				if err == nil {
+					w.reads = append(w.reads, "the recorded session consumers")
+				}
+				return shapes, err
+			},
+			RecordedFreshNames: func(ctx context.Context) (map[string][]string, map[string]string, error) {
+				fresh, err := w.readers.FreshNames(ctx, nc, deployments, families, w.o.dispatchDatabaseFile, w.o.daemonDatabases)
+				if err == nil {
+					w.reads = append(w.reads, "the recorded fresh names")
+				}
+				return fresh.Names, fresh.Gone, err
+			},
+		})
+		w.take(r, err)
+		changes := streamChanges(r)
+		write := func(stream string, n uint64) {
+			change := changes[stream]
+			if change.Kind == "" {
+				change.Kind = ChangeKept
 			}
-			// Each barrier is one write the census made into its bucket, which the postcheck counts.
-			for bucket, n := range barriers {
-				write(kvStreamPrefix+bucket, n)
-			}
-			if reported {
-				censusReads = append(censusReads, "the streams and consumers the census listed")
-			}
-			if refused := streamsRefusal(r, err); refused != nil {
-				return changes, nil, leftBy(r, barriers, refused)
-			}
-			outputs, err := reconcileStreamIDs(ctx, nc, d.Readers.Stores, deployments, families, o.daemonDatabases, stdout)
-			// A reconcile that is UNKNOWN makes the report read UNKNOWN, as the census's exit does.
-			var unknown *Unknown
-			if errors.As(err, &unknown) {
-				result.Unknown = append(result.Unknown, unknown.What)
-			}
-			return changes, outputs, leftBy(r, barriers, err)
+			change.Writes += n
+			changes[stream] = change
 		}
-	}
-	_, err = RunHeld(ctx, records, op, c, d.Clock(), stdout, stderr)
-	if reported {
-		for _, line := range result.Lines() {
-			fmt.Fprintln(stdout, line)
+		// Each barrier is one write the census made into its bucket, which the postcheck counts.
+		for bucket, n := range barriers {
+			write(kvStreamPrefix+bucket, n)
 		}
+		if w.reported {
+			w.reads = append(w.reads, "the streams and consumers the census listed")
+		}
+		if refused := streamsRefusal(r, err); refused != nil {
+			return changes, nil, leftBy(r, barriers, refused)
+		}
+		outputs, err := reconcileStreamIDs(ctx, nc, w.readers.Stores, deployments, families, w.o.daemonDatabases, w.stdout)
+		// A reconcile that is UNKNOWN makes the report read UNKNOWN, as the census's exit does.
+		var unknown *Unknown
+		if errors.As(err, &unknown) {
+			w.result.Unknown = append(w.result.Unknown, unknown.What)
+		}
+		return changes, outputs, leftBy(r, barriers, err)
 	}
-	if err != nil {
-		return 0, err
-	}
-	return result.ExitCode(), nil
+	return c
 }
 
 // leftBy is err, a streams run's failure after its intent, as the stop's record of what the run

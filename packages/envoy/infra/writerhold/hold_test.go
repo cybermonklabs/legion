@@ -171,7 +171,7 @@ func (h *heldStack) run(args ...string) (int, string, string) {
 		full = append(full, brokerArgs(h.broker)...)
 	}
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), full, &stdout, &stderr, h.d)
+	code := Command(context.Background(), full, &stdout, &stderr, h.d)
 	h.t.Logf("envoy-infra hold %s: exit %d\n%s%s", strings.Join(args, " "), code, stdout.String(), stderr.String())
 	return code, stdout.String(), stderr.String()
 }

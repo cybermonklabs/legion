@@ -123,7 +123,7 @@ func TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible(t *tes
 	t.Cleanup(func() { <-lifted })
 
 	var stderr bytes.Buffer
-	code := StreamsCommandOn(ctx, h.streamsArgs("update", "--hold", id), stdout, &stderr, h.d)
+	code := StreamsCommand(ctx, h.streamsArgs("update", "--hold", id), stdout, &stderr, h.d)
 	t.Logf("envoy-infra streams update: exit %d\n%s%s", code, stdout.String(), stderr.String())
 	require.Zero(t, code, "streams update while placement is refused")
 	require.Contains(t, stdout.String(), "JetStream could not place it yet", "the create was placed at its first attempt, so the refusal was not planted")

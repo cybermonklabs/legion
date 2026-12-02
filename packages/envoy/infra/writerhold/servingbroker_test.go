@@ -163,7 +163,7 @@ func brokerCheck(t *testing.T, read func(context.Context, BrokerSelection) (Brok
 		ServingBroker: read,
 	}
 	var stdout, stderr bytes.Buffer
-	code := CommandOn(context.Background(), append([]string{actionBrokerCheck}, brokerArgs(sel)...), &stdout, &stderr, deps)
+	code := Command(context.Background(), append([]string{actionBrokerCheck}, brokerArgs(sel)...), &stdout, &stderr, deps)
 	t.Logf("envoy-infra hold broker-check %s: exit %d\n%s%s", sel, code, stdout.String(), stderr.String())
 	return code, stdout.String(), stderr.String()
 }
@@ -479,13 +479,13 @@ func TestHoldBrokerCheckAndSetTakeTheSelection(t *testing.T) {
 		ServingBroker: unreached,
 	}
 	args := append([]string{actionBrokerCheck, "--hold", "a-hold"}, brokerArgs(selected(brokerClusterA, oldBroker))...)
-	require.Equal(t, 2, CommandOn(context.Background(), args, &out, &out, deps))
+	require.Equal(t, 2, Command(context.Background(), args, &out, &out, deps))
 	require.Contains(t, out.String(), "--hold is not taken: broker-check reads the serving broker outside any hold")
 
 	out.Reset()
 	args = append([]string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "r", "--minters-job", "j",
 		"--nats", "nats://hub.internal.example:4222", "--probe-token-file", "/dev/null"}, commonArgs...)
-	require.Equal(t, 2, CommandOn(context.Background(), args, &out, &out, deps))
+	require.Equal(t, 2, Command(context.Background(), args, &out, &out, deps))
 	for _, name := range []string{"broker-cluster", "broker-namespace", "broker-deployment", "broker-digest"} {
 		require.Contains(t, out.String(), "--"+name+" is required")
 	}

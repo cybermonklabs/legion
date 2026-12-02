@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"strconv"
 	"strings"
 	"time"
 
@@ -44,10 +43,6 @@ type Operator struct {
 	Wait func(ctx context.Context, d time.Duration) error
 	// RestartLimit is each pod's restart limit, PodRestartLimit when zero.
 	RestartLimit time.Duration
-	// ExpectedAbsent are the protected streams the hold's workflow expects absent at step 1 (a
-	// buckets create's target, the cutover's selection bucket); `hold set` takes those its
-	// workflow names (expectedAbsent).
-	ExpectedAbsent []string
 	// probe is this hold's admitted-probe record, read from its signed journal (useProbeRecord):
 	// what Probe counts a refusal against. Nil until a command reads one.
 	probe *ProbeCredential
@@ -130,9 +125,9 @@ func startHold(ctx context.Context, records *holdrecord.Client, op *Operator, w 
 }
 
 // releasedRow reads the hold row and refuses it unless it is released: a second hold is refused,
-// since a hold is prepared only from released. startHold checks it before its move, and prepare
-// and `hold set --workflow` check it once before the minter auditor's Job too, so a run the row
-// refuses anyway creates no Job.
+// since a hold is prepared only from released. startHold checks it before its move, and
+// prepareHold once before the minter auditor's Job too, so a run the row refuses anyway creates no
+// Job.
 func releasedRow(ctx context.Context, records *holdrecord.Client) (holdrecord.Row, error) {
 	row, err := records.Row(ctx)
 	if err != nil {
@@ -159,25 +154,35 @@ func readStep1(ctx context.Context, op *Operator) (map[string]string, error) {
 	return step1, nil
 }
 
-// prepare is `hold prepare`: the row read, and refused unless released, before anything runs; the
-// minter auditor run and its report checked; then the row moved from released to prepare with a new
-// hold id and the hold's journal inserted for its workflow. Clients are still admitted. It prints
-// the hold id alone on stdout, so a runbook's `id=$(envoy-infra hold prepare …)` takes it, and on
-// stderr each allowance the minter run was given, and each credit, residual and render its report
-// names.
+// prepare is `hold prepare` (prepareHold): the row read, and refused unless released, before
+// anything runs; the minter auditor run and its report checked; then the row moved from released to
+// prepare with a new hold id and the hold's journal inserted for its workflow. Clients are still
+// admitted. It prints the hold id alone on stdout, so a runbook's `id=$(envoy-infra hold prepare …)`
+// takes it, and on stderr each allowance the minter run was given, and each credit, residual and
+// render its report names.
 func prepare(ctx context.Context, records *holdrecord.Client, op *Operator, o options, now func() time.Time, stdout, stderr io.Writer) error {
-	if _, err := releasedRow(ctx, records); err != nil {
-		return err
-	}
-	if _, err := preflightMinters(ctx, op, o.MintersJob, now, stderr); err != nil {
-		return err
-	}
-	id, err := startHold(ctx, records, op, holdrecord.Workflow(o.workflow), o.reason)
+	id, _, err := prepareHold(ctx, records, op, holdrecord.Workflow(o.workflow), o.reason, o.MintersJob, now, stderr)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintln(stdout, id)
 	return nil
+}
+
+// prepareHold prepares a new hold of workflow w, as `hold prepare`, `hold set --workflow` and a
+// held command given no hold (RunHeld) each do: the row read, and refused unless released
+// (releasedRow), before the minter auditor's Job; the minter preflight (preflightMinters), whose
+// reading it returns; then startHold, whose hold id and error it returns.
+func prepareHold(ctx context.Context, records *holdrecord.Client, op *Operator, w holdrecord.Workflow, reason, job string, now func() time.Time, stderr io.Writer) (string, MinterReading, error) {
+	if _, err := releasedRow(ctx, records); err != nil {
+		return "", MinterReading{}, err
+	}
+	minters, err := preflightMinters(ctx, op, job, now, stderr)
+	if err != nil {
+		return "", MinterReading{}, err
+	}
+	id, err := startHold(ctx, records, op, w, reason)
+	return id, minters, err
 }
 
 // preflightMinters is the minter preflight (PreflightMinters), its reading printed on stderr, as
@@ -191,139 +196,6 @@ func preflightMinters(ctx context.Context, op *Operator, job string, now func() 
 	return minters, nil
 }
 
-// abort is `hold abort`. From prepare, and only while the hold's journal holds no `hold set` done
-// entry (a row that reads prepare after it was put back by a database writer, which abort refuses),
-// it deletes the hold's cohort record, then moves the row to released under its hold id; it
-// changes no stream or consumer. A prepared hold with no journal at all, which startHold leaves
-// when its journal insert after the row's move did not land, takes the same path: no journal holds
-// no `hold set` entry. A held row is aborted through the hold's table
-// (holdrecord.Admit): in every workflow once a command has stopped and no intent is pending, the way
-// out of a command that cannot succeed, and refused while a command's intent is pending or before
-// any command has stopped ("no command has stopped"). Its intent carries each stop's record of what
-// its command left, which it prints, so the operator ends the hold knowing the state. In hub-restore
-// it also needs every claim on its expected disk (abortDisks: the newest done prove's, else step
-// 1's), and names a proven disk that is gone: the disks read again, the row moved to released, the
-// disks read once more (a restore that lands between the last check and the move is a restore
-// outside any hold, which it names), then its done entry. On a row already released under this
-// hold id it sends no move: while the journal shows prepare (a row lost in prepare and restored
-// released) it is admitted, deletes the cohort record and writes its done entry, which ends the
-// hold (abortReleasedPrepare); with no journal at all (a row lost in prepare before its journal was
-// written) it deletes the cohort record alone and writes no entry, which the table admits with no
-// journal (holdrecord's ReleasedNoJournalAbort); otherwise it writes the done entry an abort killed
-// after its move left unwritten.
-func abort(ctx context.Context, records *holdrecord.Client, op *Operator, stores StreamIDWriter, o options, stdout io.Writer) error {
-	row, err := records.Row(ctx)
-	if err != nil {
-		return err
-	}
-	if row.HoldID != o.holdID {
-		return refusef(StepPreflight, "the hold row is %s under hold %s, not %s", row.Phase, row.HoldID, o.holdID)
-	}
-	if row.Phase == natsgrant.OperatorPhasePrepare || row.Phase == natsgrant.OperatorPhaseReleased {
-		journaled, err := hasJournal(ctx, records, o.holdID)
-		if err != nil {
-			return err
-		}
-		switch {
-		case journaled:
-		case row.Phase == natsgrant.OperatorPhasePrepare:
-			return abortPrepared(ctx, records, row, o, stdout)
-		default:
-			return abortReleasedNoJournal(ctx, records, row, o, stdout)
-		}
-	}
-	d, _, err := records.Journal(ctx, o.holdID)
-	if err != nil {
-		return err
-	}
-	if row.Phase == natsgrant.OperatorPhaseReleased {
-		// A row restored released with the hold's id while its journal shows prepare (no done hold
-		// set, and not ended): a row lost in prepare, or after an abort from prepare. The table
-		// admits abort on that row alone (holdrecord's Request.RowReleased, which Admit sets from the
-		// row); it deletes the cohort record, which the route deletes on that row too, and its done
-		// entry ends the journal. Its rerun after a crash is admitted on its own pending intent.
-		if !holdEnded(d) && !latestIs(d, holdrecord.CommandSet, holdrecord.StateDone) {
-			return abortReleasedPrepare(ctx, records, row, o, stdout)
-		}
-		// An abort killed between its move and its done entry left its intent pending: the rerun
-		// sends no move and writes the done entry, which completes the record and ends the hold.
-		if latestIs(d, holdrecord.CommandAbort, holdrecord.StateIntent) {
-			if err := records.AppendDone(ctx, o.holdID, holdrecord.CommandAbort, nil); err != nil {
-				return err
-			}
-			fmt.Fprintf(stdout, "hold %s was aborted (row gen %d) and its abort's done entry is now written\n", o.holdID, row.Gen)
-			return nil
-		}
-		fmt.Fprintf(stdout, "hold %s is already released (row gen %d)\n", o.holdID, row.Gen)
-		return nil
-	}
-	if row.Phase == natsgrant.OperatorPhasePrepare {
-		// A row that reads prepare after hold set's done entry was rolled back by a database
-		// writer, not prepared: the journal, not the row, says how far the hold got.
-		if latestIs(d, holdrecord.CommandSet, holdrecord.StateDone) {
-			return refusef(StepPreflight, "the hold row reads prepare at gen %d, and %s is done in hold %s's journal: the row was put back under the set hold, so abort takes no prepare path", row.Gen, holdrecord.CommandSet, o.holdID)
-		}
-		return abortPrepared(ctx, records, row, o, stdout)
-	}
-	if _, err := records.Admit(ctx, o.holdID, holdrecord.Request{Command: holdrecord.CommandAbort}, nil); err != nil {
-		return err
-	}
-	// Every exit after the intent writes abort's stop but the two after the row move: there the
-	// intent stays pending on purpose, since abort's own rerun is admitted on it and, reading the
-	// row released, writes the done entry the move left, and a stop would leave a released row
-	// whose journal no command ends (only an abort of a journal in prepare is admitted on it).
-	stop := func(cause error) error { return appendStop(ctx, records, o.holdID, holdrecord.CommandAbort, cause) }
-	after, _, err := records.Journal(ctx, o.holdID)
-	if err != nil {
-		return stop(err)
-	}
-	printStopRecords(stdout, after)
-	hub := d.Workflow == holdrecord.WorkflowHubRestore
-	var outputs map[string]string
-	if hub {
-		if err := abortDisks(ctx, op, d); err != nil {
-			return stop(err)
-		}
-		if _, proved := holdrecord.Proven(d); proved {
-			if outputs, err = abortReconcile(ctx, records, op, stores, o, stdout); err != nil {
-				return stop(err)
-			}
-		}
-	}
-	moved, err := records.MoveRow(ctx, row.Gen, natsgrant.OperatorPhaseReleased, o.holdID, o.reason)
-	if err != nil {
-		return err
-	}
-	var changed error
-	if hub {
-		changed = abortDisks(ctx, op, d)
-	}
-	if err := records.AppendDone(ctx, o.holdID, holdrecord.CommandAbort, outputs); err != nil {
-		return err
-	}
-	fmt.Fprintf(stdout, "aborted hold %s in %s: row gen %d, released\n", o.holdID, d.Workflow, moved.Gen)
-	return disksAfterMove("abort", changed)
-}
-
-// abortReleasedPrepare ends hold o.holdID, whose row reads released with its hold id and whose
-// journal shows prepare: its admission, the cohort record deleted, then its done entry.
-func abortReleasedPrepare(ctx context.Context, records *holdrecord.Client, row holdrecord.Row, o options, stdout io.Writer) error {
-	if _, err := records.Admit(ctx, o.holdID, holdrecord.Request{Command: holdrecord.CommandAbort}, nil); err != nil {
-		return err
-	}
-	// Every exit after the intent writes abort's stop: its rerun is admitted again on the released
-	// row while the journal shows prepare, and the cohort delete answers nil once the record is gone.
-	stop := func(cause error) error { return appendStop(ctx, records, o.holdID, holdrecord.CommandAbort, cause) }
-	if err := records.DeleteCohort(ctx, o.holdID); err != nil {
-		return stop(err)
-	}
-	if err := records.AppendDone(ctx, o.holdID, holdrecord.CommandAbort, nil); err != nil {
-		return stop(err)
-	}
-	fmt.Fprintf(stdout, "aborted hold %s, whose row reads released (gen %d) and whose journal shows prepare: its cohort record is deleted and the hold has ended\n", o.holdID, row.Gen)
-	return nil
-}
-
 // appendStop writes command's stop entry in hold holdID, cause its reason, and returns cause, joined
 // with the write's own error when the stop was not written.
 func appendStop(ctx context.Context, records *holdrecord.Client, holdID, command string, cause error) error {
@@ -331,81 +203,6 @@ func appendStop(ctx context.Context, records *holdrecord.Client, holdID, command
 		return errors.Join(cause, err)
 	}
 	return cause
-}
-
-// abortReleasedNoJournal ends hold o.holdID, whose row reads released with its hold id and which
-// has no journal (a row lost in prepare before its journal was written, and restored released): the
-// cohort record deleted alone, which the cohort-delete route admits on that row with no journal,
-// and no entry, since there is no journal to write it in. A rerun deletes nothing and answers nil.
-func abortReleasedNoJournal(ctx context.Context, records *holdrecord.Client, row holdrecord.Row, o options, stdout io.Writer) error {
-	if err := records.DeleteCohort(ctx, o.holdID); err != nil {
-		return err
-	}
-	fmt.Fprintf(stdout, "aborted hold %s, whose row reads released (gen %d) and which has no journal: its cohort record is deleted\n", o.holdID, row.Gen)
-	return nil
-}
-
-// abortPrepared is abort's prepare path on row, prepared under o's hold id: the hold's cohort record
-// deleted, then the row moved to released under its hold id.
-func abortPrepared(ctx context.Context, records *holdrecord.Client, row holdrecord.Row, o options, stdout io.Writer) error {
-	if err := records.DeleteCohort(ctx, o.holdID); err != nil {
-		return err
-	}
-	moved, err := records.MoveRow(ctx, row.Gen, natsgrant.OperatorPhaseReleased, o.holdID, o.reason)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(stdout, "aborted hold %s from prepare: row gen %d, released\n", o.holdID, moved.Gen)
-	return nil
-}
-
-// abortReconcile is hub-restore's abort's reconcile of the daemon stores after a done prove: the
-// restore put ENVOY_NOTIFICATIONS back, so each daemon store's recorded stream identity is checked
-// before the release admits the daemons. Its families are the cutover rows' daemon/<P> families;
-// each store is read at the address its one source names (KubeDaemonDeployments, the hold's own
-// Kubernetes client: its daemon's Deployment, or a retired project's entry of
-// RetiredStoresConfigMap), with the operator's own --daemon-database entries, by stores, the
-// writer Deps.Readers.Stores names (none in this build: CensusReaders). The abort goes on only when
-// the writer's result places every daemon family in exactly one list (StreamIDResult.Covers), each
-// store it places at an address exactly one source names, and leaves none unreconciled
-// (reconcileStreamIDs); any other answer, a writer missing among them, is UNKNOWN or a refusal
-// naming each store, and the abort writes its stop, whose reason names each store found gone with
-// the server's answer and its address. Otherwise it returns the abort's done outputs:
-// stream_id.daemon/<P> for each store it rewrote and gone.daemon/<P> for each found gone, as the
-// census records them. A rerun of a crashed abort runs it again from the start, trusting nothing
-// the crashed run wrote.
-func abortReconcile(ctx context.Context, records *holdrecord.Client, op *Operator, stores StreamIDWriter, o options, stdout io.Writer) (map[string]string, error) {
-	cutovers, err := records.Cutovers(ctx)
-	if err != nil {
-		return nil, err
-	}
-	families := daemonFamilies(cutovers)
-	if len(families) == 0 {
-		return nil, nil
-	}
-	nc, err := op.Connect(ctx)
-	if err != nil {
-		return nil, unknownf(StepPreflight, err, "connect to reconcile the daemon stores")
-	}
-	defer nc.Close()
-	return reconcileStreamIDs(ctx, nc, stores, KubeDaemonDeployments(op.Hub.Client), families, o.daemonDatabases, stdout)
-}
-
-// printStopRecords prints what each stopped command left, as abort's latest intent carries it, in
-// the journal's order of the stops (holdrecord's Entry.Left).
-func printStopRecords(stdout io.Writer, d holdrecord.Done) {
-	intent, ok := d.Latest(holdrecord.CommandAbort, holdrecord.StateIntent)
-	if !ok {
-		return
-	}
-	items, _ := intent.Left()
-	for _, item := range items {
-		left := item.Left
-		if left == "" {
-			left = "nothing recorded, so counted as changed"
-		}
-		fmt.Fprintf(stdout, "left by a stopped command: %s: %s\n", item.Command, left)
-	}
 }
 
 // latestIs reports whether command's latest entry in d is in state (holdrecord's Done.Latest).
@@ -466,49 +263,6 @@ type renderFinding struct{ refusal *Refusal }
 func (f *renderFinding) Error() string { return f.refusal.Error() }
 
 func (f *renderFinding) Unwrap() error { return f.refusal }
-
-// abortDisks is hub-restore's abort check: every target on its expected disk (holdrecord.Expected:
-// the newest done prove's for each target it proved, step 1's for every other). A proven target on
-// another disk is read by the proven disk's name (in its current disk's project and location, where
-// a restore puts it): when that name answers 404, or another numeric id than the prove recorded, the
-// proven disk is gone, and the refusal names it, so the stop it writes records the gone disk and the
-// operator restores the target onto another disk and proves it again; when the proven disk is still
-// there, the refusal says to restore the target back onto it. Any other answer is UNKNOWN.
-func abortDisks(ctx context.Context, op *Operator, d holdrecord.Done) error {
-	want, ok := holdrecord.Expected(d)
-	if !ok {
-		return unknownf(StepPreflight, nil, "the hold's journal holds no step-1 map")
-	}
-	read, bindings, err := readDisks(ctx, op)
-	if err != nil {
-		return err
-	}
-	proof, proved := holdrecord.Proven(d)
-	var gone []string
-	for _, t := range sortedKeys(want) {
-		name, recorded := proof.Disks[t]
-		if !proved || !recorded || read[t] == want[t] {
-			continue
-		}
-		ref := bindings[t].Disk
-		ref.Name = name
-		id, err := op.Disks.DiskID(ctx, ref)
-		switch {
-		case errors.Is(err, ErrDiskNotFound):
-			gone = append(gone, fmt.Sprintf("the done prove's disk of %s is gone: %s answers 404", t, ref))
-		case err != nil:
-			return unknownf(StepPreflight, err, "read the done prove's disk %s of %s", ref, t)
-		case strconv.FormatUint(id, 10) != want[t]:
-			gone = append(gone, fmt.Sprintf("the done prove's disk of %s is gone: %s now has id %d, not the proven %s", t, ref, id, want[t]))
-		default:
-			return refusef(StepPreflight, "%s is on disk %s, not the done prove's %s (id %s), which is still there: restore %s back onto it", t, read[t], ref, want[t], t)
-		}
-	}
-	if len(gone) > 0 {
-		return refusef(StepPreflight, "%s; restore each onto another disk and prove it, then abort again", strings.Join(gone, "; "))
-	}
-	return sameDisks(StepPreflight, "the disk the newest done prove, or step 1, records", want, read)
-}
 
 // sameDisks refuses, in step, a target whose disk id read differs from want, and is UNKNOWN when
 // the two do not name the same targets.
@@ -651,9 +405,9 @@ func onExpectedDisks(ctx context.Context, op *Operator, d holdrecord.Done) error
 }
 
 // set is `hold set`: with --workflow, a hold with no prepare step, it first prepares one
-// (startHold) and runs the preflight at once; with --hold, it sets the prepared hold. Before the
-// minter auditor's Job it reads what would refuse the run anyway: the row, released for --workflow
-// (releasedRow), and with --hold the row and the hold's journal (settable). Its steps, each a
+// (prepareHold) and runs the preflight at once; with --hold, it sets the prepared hold (settable).
+// Either reads what would refuse the run anyway before the minter auditor's Job: the row, released
+// for --workflow, and with --hold the row and the hold's journal. Its steps, each a
 // reading of the hub itself (§3a): the preflight under the prepare grant, with the probe's first
 // run, which must be admitted, and, last before its intent, the serving broker's read
 // (servingBroker, of o's selection), its intent with the row still prepare, the row moved to held,
@@ -666,29 +420,16 @@ func onExpectedDisks(ctx context.Context, op *Operator, d holdrecord.Done) error
 func set(ctx context.Context, records *holdrecord.Client, op *Operator, o options, now func() time.Time,
 	servingBroker func(context.Context, BrokerSelection) (BrokerReading, error), stdout, stderr io.Writer) error {
 	id := o.holdID
-	pending := false
+	var minters MinterReading
+	var err error
 	if id == "" {
-		if _, err := releasedRow(ctx, records); err != nil {
+		w := holdrecord.Workflow(o.workflow)
+		if id, minters, err = prepareHold(ctx, records, op, w, o.reason, o.MintersJob, now, stderr); err != nil {
 			return err
 		}
-	} else {
-		var err error
-		if pending, err = settable(ctx, records, id); err != nil {
-			return err
-		}
-	}
-	minters, err := preflightMinters(ctx, op, o.MintersJob, now, stderr)
-	if err != nil {
-		if pending {
-			return appendStop(ctx, records, id, holdrecord.CommandSet, err)
-		}
+		fmt.Fprintf(stdout, "prepared hold %s (%s)\n", id, w)
+	} else if minters, err = settable(ctx, records, op, id, o.MintersJob, now, stderr); err != nil {
 		return err
-	}
-	if id == "" {
-		if id, err = startHold(ctx, records, op, holdrecord.Workflow(o.workflow), o.reason); err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "prepared hold %s\n", id)
 	}
 	broker := func(ctx context.Context) error {
 		reading, err := servingBroker(ctx, o.broker)
@@ -698,7 +439,7 @@ func set(ctx context.Context, records *holdrecord.Client, op *Operator, o option
 		printBrokerReading(stdout, reading)
 		return nil
 	}
-	reading, err := Set(ctx, records, op, id, o.reason, restoreInputs(o), minterOutputs(minters), broker)
+	reading, err := Set(ctx, records, op, id, o.reason, nil, restoreInputs(o), minterOutputs(minters), broker)
 	if err != nil {
 		return err
 	}
@@ -732,42 +473,50 @@ func settableRow(row holdrecord.Row, holdID string) error {
 	return nil
 }
 
-// settable reads the row and hold holdID's journal, refuses what Set would refuse later anyway
-// (a row that is not prepare or held under holdID, or a hold whose set is already done), and
-// reports whether hold set's intent is currently pending. `hold set --hold` checks it before the
-// minter auditor's Job, so a run refused anyway creates no Job and a pending intent gets its stop
-// if the minter preflight fails.
-func settable(ctx context.Context, records *holdrecord.Client, holdID string) (bool, error) {
+// settable reads the row and hold holdID's journal, and refuses what Set would refuse later anyway
+// (a row that is not prepare or held under holdID, or a hold whose set is already done), before
+// the minter auditor's Job, so a run refused anyway creates no Job; then it runs the minter
+// preflight (preflightMinters) and returns its reading. A preflight that fails while hold set's
+// intent is pending (the rerun of a set killed after its intent) writes set's stop, as every exit
+// after an intent does, so `hold abort` is admitted. `hold set --hold` and a held command's set of
+// a hold it did not prepare (RunHeld) each run it.
+func settable(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, job string, now func() time.Time, stderr io.Writer) (MinterReading, error) {
 	row, err := records.Row(ctx)
 	if err != nil {
-		return false, err
+		return MinterReading{}, err
 	}
 	if err := settableRow(row, holdID); err != nil {
-		return false, err
+		return MinterReading{}, err
 	}
 	d, _, err := records.Journal(ctx, holdID)
 	if err != nil {
-		return false, err
+		return MinterReading{}, err
 	}
 	if latestIs(d, holdrecord.CommandSet, holdrecord.StateDone) {
-		return false, refusef(StepPreflight, "hold %s's %s is done, and a hold is set once (%v)", holdID, holdrecord.CommandSet, holdrecord.ErrAlreadyDone)
+		return MinterReading{}, refusef(StepPreflight, "hold %s's %s is done, and a hold is set once (%v)", holdID, holdrecord.CommandSet, holdrecord.ErrAlreadyDone)
 	}
-	return latestIs(d, holdrecord.CommandSet, holdrecord.StateIntent), nil
+	minters, err := preflightMinters(ctx, op, job, now, stderr)
+	if err != nil && latestIs(d, holdrecord.CommandSet, holdrecord.StateIntent) {
+		return MinterReading{}, appendStop(ctx, records, holdID, holdrecord.CommandSet, err)
+	}
+	return minters, err
 }
 
 // Set runs hold set's steps on the hold holdID, prepared already, and returns the report's clean
-// reading. inputs are its intent's (hub-restore's restore inputs), and recorded are entries its done
-// entry records beside the restart's (the preflight's minter allowances and renders,
-// minters_allowance.<i> and minters_render.<i>). broker is `hold set`'s read of the serving broker,
-// which its preflight makes last before its intent, a refusal or UNKNOWN there stopping it as any
-// step-1 reading does; nil for the set of a held command's own hold, which takes no selection.
-// `envoy-infra buckets` and the streams words run it for the hold of their one command. Unless its
-// own intent is pending (the rerun of a set that crashed), it is admitted through holdrecord.Admit
-// before anything changes, whatever the row's phase: the first run with the row prepare, and the
-// rerun after its own stop with the row held, so the rerun takes the one-command lock and writes a
-// new intent before it restarts any server, and its done entry follows that intent. A set already
-// done is refused there.
-func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, reason string, inputs, recorded map[string]string, broker func(context.Context) error) (*ReportReading, error) {
+// reading. absent are the protected streams its one command's targets may be missing (a buckets
+// create's), which step 1 records as expected absence beside those its workflow names
+// (expectedAbsent); nil for `hold set`. inputs are its intent's (hub-restore's restore inputs), and
+// recorded are entries its done entry records beside the restart's (the preflight's minter
+// allowances and renders, minters_allowance.<i> and minters_render.<i>). broker is `hold set`'s
+// read of the serving broker, which its preflight makes last before its intent, a refusal or
+// UNKNOWN there stopping it as any step-1 reading does; nil for the set of a held command's own
+// hold, which takes no selection. `envoy-infra buckets` and the streams words run it for the hold
+// of their one command. Unless its own intent is pending (the rerun of a set that crashed), it is
+// admitted through holdrecord.Admit before anything changes, whatever the row's phase: the first
+// run with the row prepare, and the rerun after its own stop with the row held, so the rerun takes
+// the one-command lock and writes a new intent before it restarts any server, and its done entry
+// follows that intent. A set already done is refused there.
+func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, reason string, absent []string, inputs, recorded map[string]string, broker func(context.Context) error) (*ReportReading, error) {
 	row, err := records.Row(ctx)
 	if err != nil {
 		return nil, err
@@ -830,7 +579,7 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 	if err != nil {
 		return nil, stop(err)
 	}
-	streams, err := ReadProtectedStreams(ctx, nc, expectedAbsent(d.Workflow, op.ExpectedAbsent))
+	streams, err := ReadProtectedStreams(ctx, nc, expectedAbsent(d.Workflow, absent))
 	if err != nil {
 		return nil, stop(err)
 	}
@@ -989,221 +738,4 @@ func printReport(stdout io.Writer, holdID string, reading *ReportReading) {
 			fmt.Fprintf(stdout, "    cid %d name %q user %q\n", c.CID, c.Name, c.AuthorizedUser)
 		}
 	}
-}
-
-// prove is `hold prove` in hub-restore: each target its --restored names is the restored one, on
-// the disk named, and every other target must be on its step-1 disk. It is admitted with Moved's
-// answer for its own reading of every target, writes its intent before its first restart, runs
-// steps 3 to 6 again on the restored servers, and writes its done entry with disk.<target> and
-// disk_id.<target> for each restored target. A restored target still on its step-1 disk is refused
-// (a restore that did not happen ends with hold abort), and a refusal after the intent writes a
-// stop entry, so a corrected prove is admitted. A prove killed after its intent left that intent
-// pending: its rerun's exits before its own admission, the probe check among them, write prove's
-// stop too (every exit after an intent writes its stop), so `hold abort` is admitted.
-func prove(ctx context.Context, records *holdrecord.Client, op *Operator, o options, stdout io.Writer) error {
-	d, _, err := records.Journal(ctx, o.holdID)
-	if err != nil {
-		return err
-	}
-	pending := latestIs(d, holdrecord.CommandProve, holdrecord.StateIntent)
-	stop := func(cause error) error {
-		if !pending {
-			return cause
-		}
-		return appendStop(ctx, records, o.holdID, holdrecord.CommandProve, cause)
-	}
-	// Each restarted server's refusal of the probe counts only through Probe's check against this
-	// hold's admitted-probe record; the prove makes the same check before it writes anything.
-	if err := op.useProbeRecord(d); err != nil {
-		return stop(err)
-	}
-	if err := op.probeProven(ctx); err != nil {
-		return stop(err)
-	}
-	restored := map[string]string{}
-	for _, pair := range o.restored {
-		t, v, _ := strings.Cut(pair, "=")
-		restored[t] = v
-	}
-	read, bindings, err := readDisks(ctx, op)
-	if err != nil {
-		return stop(err)
-	}
-	moved, err := holdrecord.Moved(d, read)
-	if err != nil {
-		return stop(err)
-	}
-	if _, err := records.Admit(ctx, o.holdID, holdrecord.Request{Command: holdrecord.CommandProve, DisksMoved: moved}, restoreInputs(o)); err != nil {
-		return stop(err)
-	}
-	pending = true
-	step1, _ := holdrecord.Step1(d)
-	want := map[string]string{}
-	var findings []string
-	for _, t := range sortedKeys(read) {
-		s1 := step1["step1_disk_id."+t]
-		disk, isRestored := restored[t]
-		switch {
-		case !isRestored:
-			want[t] = s1
-		case read[t] == s1:
-			findings = append(findings, fmt.Sprintf("%s is still on its step-1 disk %s: a restore that did not happen ends with hold abort", t, s1))
-		case bindings[t].Disk.Name != disk && bindings[t].Volume != disk:
-			findings = append(findings, fmt.Sprintf("%s is bound to disk %s (volume %s), not %s", t, bindings[t].Disk.Name, bindings[t].Volume, disk))
-		default:
-			want[t] = read[t]
-		}
-	}
-	findings = append(findings, unclaimedRestored(restored, read)...)
-	if len(findings) > 0 {
-		return stop(refusef(StepProof, "%s", strings.Join(findings, "; ")))
-	}
-	if err := sameDisks(StepProof, "the disk this prove expects", want, read); err != nil {
-		return stop(err)
-	}
-	reading, err := proveServers(ctx, op, o.holdID, bindings)
-	if err != nil {
-		return stop(err)
-	}
-	outputs := map[string]string{}
-	for t := range restored {
-		outputs["disk."+t] = bindings[t].Disk.Name
-		outputs["disk_id."+t] = read[t]
-	}
-	if err := records.AppendDone(ctx, o.holdID, holdrecord.CommandProve, outputs); err != nil {
-		return stop(err)
-	}
-	printReport(stdout, o.holdID, reading)
-	return nil
-}
-
-// unclaimedRestored names each target of restored, prove's --restored, that is no claim of read,
-// the hub's claims as the prove read them, in the targets' sorted order, so the refusal and the stop
-// that records it read the same on every run.
-func unclaimedRestored(restored, read map[string]string) []string {
-	var findings []string
-	for _, t := range sortedKeys(restored) {
-		if _, found := read[t]; !found {
-			findings = append(findings, fmt.Sprintf("--restored names %s, which is no claim of the hub", t))
-		}
-	}
-	return findings
-}
-
-// proveServers runs steps 3 to 6 on the hub's servers, each claim held to bindings, for a prove,
-// and checks that no server reloaded its configuration between its proof and the report.
-func proveServers(ctx context.Context, op *Operator, holdID string, bindings map[string]ClaimBinding) (*ReportReading, error) {
-	nc, err := op.Connect(ctx)
-	if err != nil {
-		return nil, unknownf(StepRestart, err, "connect to the hub as the operator")
-	}
-	defer func() { nc.Close() }()
-	render, err := Precondition(ctx, op.Hub)
-	if err != nil {
-		return nil, err
-	}
-	declared, err := Discover(ctx, op.Hub)
-	if err != nil {
-		return nil, err
-	}
-	restarted, err := restartProveAndBarrier(ctx, op, nc, render, declared, holdID, bindings, nil)
-	if err != nil {
-		return nil, err
-	}
-	reading, err := Report{Hub: op.Hub, Declared: declared, AuthUser: render.AuthUser, Wait: op.Wait}.Run(ctx, nc)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkReportReloads(restarted, reading); err != nil {
-		return nil, err
-	}
-	return reading, nil
-}
-
-// checkReportReloads stops the hold when any server in reading reloaded its configuration
-// (same server_id, different config_digest) after its proof in restarted.
-func checkReportReloads(restarted []Restarted, reading *ReportReading) error {
-	for _, server := range reading.Servers {
-		for _, r := range restarted {
-			if r.Pod == server.Pod {
-				if err := CheckReload(StepReport, r.Pod, r.Varz, server.Varz); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// RestartProveAndBarrier runs §3a's steps 3 to 5 on the hub inside hold holdID: every declared
-// server restarted, one eviction at a time, and proved (a new server id, the probe refused on it,
-// its routes, image, revision and claim on the disk it is bound to now), then the meta barrier. It
-// returns the restarted servers, each with its new /varz. A command that must leave nothing a
-// server accepted before its own step (t-7's `restore --finish`) runs it first. It reads the hold's
-// admitted-probe record from the hold's signed journal on records and checks the probe's token
-// against it before it restarts anything, as Probe does at each dial: without that record, or with
-// another token, it is UNKNOWN and restarts nothing.
-func RestartProveAndBarrier(ctx context.Context, records *holdrecord.Client, op *Operator, holdID string) (Declared, error) {
-	d, _, err := records.Journal(ctx, holdID)
-	if err != nil {
-		return nil, err
-	}
-	if err := op.useProbeRecord(d); err != nil {
-		return nil, err
-	}
-	if err := op.probeProven(ctx); err != nil {
-		return nil, err
-	}
-	nc, err := op.Connect(ctx)
-	if err != nil {
-		return nil, unknownf(StepRestart, err, "connect to the hub as the operator")
-	}
-	defer func() { nc.Close() }()
-	render, err := Precondition(ctx, op.Hub)
-	if err != nil {
-		return nil, err
-	}
-	declared, err := Discover(ctx, op.Hub)
-	if err != nil {
-		return nil, err
-	}
-	claims, err := ReadClaims(ctx, op.Hub, render, op.Disks)
-	if err != nil {
-		return nil, err
-	}
-	restarted, err := restartProveAndBarrier(ctx, op, nc, render, declared, holdID, claims, nil)
-	if err != nil {
-		return nil, err
-	}
-	return restartedDeclared(restarted), nil
-}
-
-// restartProveAndBarrier is steps 3 to 5 on nc, each claim held to bindings: the restart of every
-// declared server with its proof, then the meta barrier, which runs listing inside it (`hold set`'s
-// writer census; nil for none). It returns the restarted servers.
-func restartProveAndBarrier(ctx context.Context, op *Operator, nc *nats.Conn, render *Render, declared Declared, holdID string, bindings map[string]ClaimBinding, listing func(context.Context) error) ([]Restarted, error) {
-	restart := Restart{Hub: op.Hub, Declared: declared, Limit: op.RestartLimit, probe: op.Probe,
-		Bind: func(ctx context.Context, pod string, step1, now Varz) error {
-			if err := CheckReload(StepProof, pod, step1, now); err != nil {
-				return err
-			}
-			return render.ProveBinding(ctx, op.Hub, op.Disks, pod, now, bindings[render.Claim(pod)])
-		}}
-	restarted, err := restart.Run(ctx, nc)
-	if err != nil {
-		return nil, err
-	}
-	if err := (MetaBarrier{Hub: op.Hub, Declared: restartedDeclared(restarted), HoldID: holdID}).Run(ctx, nc, listing); err != nil {
-		return nil, err
-	}
-	return restarted, nil
-}
-
-// restartedDeclared is the restarted servers as declared ones, each with its new /varz.
-func restartedDeclared(restarted []Restarted) Declared {
-	after := make(Declared, len(restarted))
-	for i, r := range restarted {
-		after[i] = DeclaredServer{Pod: r.Pod, Varz: r.Varz}
-	}
-	return after
 }

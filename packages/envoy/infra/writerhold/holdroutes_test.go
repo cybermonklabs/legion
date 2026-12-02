@@ -458,7 +458,7 @@ func TestHoldEveryRowIsSigned(t *testing.T) {
 	t.Run("hold keygen prints only the public half", func(t *testing.T) {
 		store := &memoryKeys{versions: map[string][][]byte{}}
 		var stdout, stderr bytes.Buffer
-		code := CommandOn(ctx, []string{actionKeygen, "--signing-key-secret", secret}, &stdout, &stderr, Deps{
+		code := Command(ctx, []string{actionKeygen, "--signing-key-secret", secret}, &stdout, &stderr, Deps{
 			Keys: func(context.Context) (KeyStore, error) { return store, nil },
 		})
 		require.Zero(t, code, "hold keygen: %s", stderr.String())
@@ -471,7 +471,7 @@ func TestHoldEveryRowIsSigned(t *testing.T) {
 	t.Run("hold keygen prints the public half even when Put fails after writing", func(t *testing.T) {
 		store := &failingAfterWriteKeys{memoryKeys: &memoryKeys{versions: map[string][][]byte{}}, err: errors.New("version 2 was written: overtaken")}
 		var stdout, stderr bytes.Buffer
-		code := CommandOn(ctx, []string{actionKeygen, "--signing-key-secret", secret}, &stdout, &stderr, Deps{
+		code := Command(ctx, []string{actionKeygen, "--signing-key-secret", secret}, &stdout, &stderr, Deps{
 			Keys: func(context.Context) (KeyStore, error) { return store, nil },
 		})
 		require.NotZero(t, code, "hold keygen must exit non-zero when Put fails")
@@ -483,7 +483,7 @@ func TestHoldEveryRowIsSigned(t *testing.T) {
 	t.Run("hold keygen refuses and writes nothing when printing the public half fails", func(t *testing.T) {
 		store := &memoryKeys{versions: map[string][][]byte{}}
 		var stderr bytes.Buffer
-		code := CommandOn(ctx, []string{actionKeygen, "--signing-key-secret", secret}, errWriter{errors.New("broken pipe")}, &stderr, Deps{
+		code := Command(ctx, []string{actionKeygen, "--signing-key-secret", secret}, errWriter{errors.New("broken pipe")}, &stderr, Deps{
 			Keys: func(context.Context) (KeyStore, error) { return store, nil },
 		})
 		require.NotZero(t, code, "hold keygen must exit non-zero when printing stdout fails")

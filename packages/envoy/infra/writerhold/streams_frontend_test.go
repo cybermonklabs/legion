@@ -33,7 +33,7 @@ func TestTheStreamsWordsRefuseASeedAndNameThemselves(t *testing.T) {
 		full := append(append([]string{}, args...), commonArgs...)
 		full = append(full, "--nats", "nats://127.0.0.1:1", "--minters-job", "minters-run", "--probe-token-file", "/dev/null", "--replicas", "3")
 		var stdout, stderr bytes.Buffer
-		code := StreamsCommandOn(context.Background(), full, &stdout, &stderr, unreachable)
+		code := StreamsCommand(context.Background(), full, &stdout, &stderr, unreachable)
 		return code, stderr.String()
 	}
 
@@ -83,9 +83,9 @@ func TestTheHoldAndStreamsWordsRefuseANATSURLTheyCannotReadBeforeAnyDial(t *test
 			run     func(context.Context, []string, io.Writer, io.Writer, Deps) int
 			args    []string
 		}{
-			{"envoy-infra hold set", CommandOn, append([]string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a reason",
+			{"envoy-infra hold set", Command, append([]string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a reason",
 				"--minters-job", "minters-run", "--probe-token-file", "/dev/null"}, brokerArgs(selected(brokerClusterA, oldBroker))...)},
-			{"envoy-infra streams update", StreamsCommandOn, []string{"update", "--family", "session", "--reason", "a reason",
+			{"envoy-infra streams update", StreamsCommand, []string{"update", "--family", "session", "--reason", "a reason",
 				"--minters-job", "minters-run", "--probe-token-file", "/dev/null", "--replicas", "3"}},
 		} {
 			args := append(append(append([]string{}, word.args...), commonArgs...), "--nats", c.url)

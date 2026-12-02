@@ -27,13 +27,13 @@ func TestASeedGivenAsNatsIsRefusedUnechoed(t *testing.T) {
 	seed, _ := testnats.User(t)
 	words := map[string]func(args []string, stdout, stderr *bytes.Buffer) int{
 		"hold set": func(args []string, stdout, stderr *bytes.Buffer) int {
-			return run(context.Background(), append([]string{actionSet}, args...), stdout, stderr, Deps{})
+			return Command(context.Background(), append([]string{actionSet}, args...), stdout, stderr, Deps{})
 		},
 		"streams update": func(args []string, stdout, stderr *bytes.Buffer) int {
-			return StreamsCommandOn(context.Background(), append([]string{"update"}, args...), stdout, stderr, Deps{})
+			return StreamsCommand(context.Background(), append([]string{"update"}, args...), stdout, stderr, Deps{})
 		},
 		"streams census": func(args []string, stdout, stderr *bytes.Buffer) int {
-			return StreamsCommandOn(context.Background(), append([]string{"census"}, args...), stdout, stderr, Deps{})
+			return StreamsCommand(context.Background(), append([]string{"census"}, args...), stdout, stderr, Deps{})
 		},
 	}
 	for word, command := range words {
@@ -65,7 +65,7 @@ func TestHoldAbortTakesNats(t *testing.T) {
 		return nil, errors.New("the broker's routes, which a usage error never opens")
 	}}
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), append([]string{actionAbort, "--hold", "h", "--reason", "r"}, commonArgs...), &stdout, &stderr, deps)
+	code := Command(context.Background(), append([]string{actionAbort, "--hold", "h", "--reason", "r"}, commonArgs...), &stdout, &stderr, deps)
 	require.Equal(t, 2, code, "abort with no --nats: %s%s", stdout.String(), stderr.String())
 	require.Contains(t, stderr.String(), "--nats is required")
 	require.False(t, opened, "abort with no --nats opened the broker's routes")

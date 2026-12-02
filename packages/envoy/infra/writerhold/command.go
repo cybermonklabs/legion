@@ -91,14 +91,11 @@ type KeyStore interface {
 	Current(ctx context.Context, name string) (version string, value []byte, err error)
 }
 
-// Command runs `envoy-infra hold` with args, the words after "hold", and returns its exit code.
-// readers.Stores is the daemon stores' stream-id writer that hub-restore's abort runs (the census's
-// own, CensusReaders); the other readers are the census's alone.
-func Command(ctx context.Context, args []string, stdout, stderr io.Writer, readers CensusReaders) int {
-	return CommandOn(ctx, args, stdout, stderr, RealDeps(readers))
-}
-
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, d Deps) int {
+// Command runs `envoy-infra hold` with args, the words after "hold", on d, and returns its exit
+// code. A real run's d is RealDeps(); d.Readers.Stores is the daemon stores' stream-id writer that
+// hub-restore's abort runs (the census's own, CensusReaders), and the other readers are the
+// census's alone.
+func Command(ctx context.Context, args []string, stdout, stderr io.Writer, d Deps) int {
 	actions := []string{actionStatus, actionPrepare, actionSet, actionAbort, actionRelease, actionRestore, actionProve, actionKeygen, actionBrokerCheck}
 	if len(args) == 0 || !slices.Contains(actions, args[0]) {
 		fmt.Fprint(stderr, usage)
@@ -208,8 +205,6 @@ func (o options) usageProblem() string {
 		if len(o.restored) == 0 {
 			add("--restored is required: a prove names each target it proves")
 		}
-	}
-	if o.action == actionProve {
 		problems = append(problems, o.HubFlags.Problems(o.holdID)...)
 		add(need("probe-token-file", o.ProbeTokenFile))
 	}
@@ -265,40 +260,27 @@ func dispatch(ctx context.Context, o options, stdout, stderr io.Writer, d Deps) 
 	if err != nil {
 		return err
 	}
+	// Every word but status and restore reaches the hub too.
+	var op *Operator
+	if o.action != actionStatus && o.action != actionRestore {
+		if op, err = d.Operator(ctx, o.HubFlags); err != nil {
+			return err
+		}
+	}
 	switch o.action {
 	case actionStatus:
 		return status(ctx, records, o.holdID, stdout)
 	case actionRestore:
 		return restore(ctx, records, o, stdout)
 	case actionPrepare:
-		op, err := d.Operator(ctx, o.HubFlags)
-		if err != nil {
-			return err
-		}
 		return prepare(ctx, records, op, o, d.Clock(), stdout, stderr)
 	case actionAbort:
-		op, err := d.Operator(ctx, o.HubFlags)
-		if err != nil {
-			return err
-		}
 		return abort(ctx, records, op, d.Readers.Stores, o, stdout)
 	case actionRelease:
-		op, err := d.Operator(ctx, o.HubFlags)
-		if err != nil {
-			return err
-		}
 		return release(ctx, records, op, o, stdout)
 	case actionSet:
-		op, err := d.Operator(ctx, o.HubFlags)
-		if err != nil {
-			return err
-		}
 		return set(ctx, records, op, o, d.Clock(), d.servingBroker, stdout, stderr)
 	case actionProve:
-		op, err := d.Operator(ctx, o.HubFlags)
-		if err != nil {
-			return err
-		}
 		return prove(ctx, records, op, o, stdout)
 	}
 	return fmt.Errorf("no action %q", o.action)

@@ -19,7 +19,7 @@ func TestTheUsageNamesEveryFlag(t *testing.T) {
 	flagLine := regexp.MustCompile(`(?m)^\s+-([a-z][a-z-]*)\b`)
 	for _, word := range []string{"create", "recreate", "restore", "backup"} {
 		var stdout, stderr bytes.Buffer
-		if code := CommandOn(context.Background(), []string{word, "--help"}, &stdout, &stderr, writerhold.Deps{}); code != 0 {
+		if code := Command(context.Background(), []string{word, "--help"}, &stdout, &stderr, writerhold.Deps{}); code != 0 {
 			t.Fatalf("buckets %s --help = %d, want 0\n%s", word, code, stderr.String())
 		}
 		names := flagLine.FindAllStringSubmatch(stderr.String(), -1)

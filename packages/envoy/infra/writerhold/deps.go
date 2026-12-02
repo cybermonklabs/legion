@@ -3,7 +3,6 @@ package writerhold
 import (
 	"context"
 	"errors"
-	"io"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/holdrecord"
@@ -15,8 +14,8 @@ var ErrNoKeyStore = errors.New("no key store: Deps.Keys is nil")
 // Deps are what the held commands, `envoy-infra hold`, `envoy-infra streams update|census` and
 // `envoy-infra buckets`, reach outside the process. RealDeps gives a real run's: the broker's
 // routes and the hub that HubFlags names. A test, of this package or of infra/buckets, gives its
-// own and runs the command through CommandOn, StreamsCommandOn or buckets.CommandOn. The hold's
-// flags are required and checked whatever Deps a run takes; a test's functions need not read them.
+// own to Command, StreamsCommand or buckets.Command. The hold's flags are required and checked
+// whatever Deps a run takes; a test's functions need not read them.
 type Deps struct {
 	// Records opens the operator's client of the broker's hold routes h names, with the signing key
 	// when signing.
@@ -30,9 +29,9 @@ type Deps struct {
 	// Now is the clock the minter report is checked by; time.Now when nil.
 	Now func() time.Time
 	// Readers are the census's readers. Readers.Stores is the daemon stores' stream-id writer, which
-	// hub-restore's abort runs too; nil for none. A real run has none in this build: cmd/envoy-infra
-	// passes CensusReaders{}, since their package, t-7's (cybermonklabs/legion#4945), is not in it,
-	// so the census, and a hub-restore abort with daemon stores to reconcile, are UNKNOWN.
+	// hub-restore's abort runs too; nil for none. RealDeps sets none, and cmd/envoy-infra, the one
+	// caller that can set them, since their package imports this one, sets none in this build: so
+	// the census, and a hub-restore abort with daemon stores to reconcile, are UNKNOWN.
 	Readers CensusReaders
 	// ServingBroker is the serving broker's read (BrokerRoute.Read), the one read of it that `hold
 	// set`'s preflight and `hold broker-check` make: a real run's reads through InClusterRoute, the
@@ -41,24 +40,18 @@ type Deps struct {
 }
 
 // RealDeps are a real run's Deps: the broker's routes with the operator's token and the hold key
-// from Secret Manager (HubFlags.Records), the hub through HubFlags.Operator, readers, and the
-// serving broker's read through InClusterRoute.
-func RealDeps(readers CensusReaders) Deps {
+// from Secret Manager (openRecords), the hub (openOperator), and the serving broker's read through
+// InClusterRoute. They hold no census readers: Readers is for cmd/envoy-infra to set.
+func RealDeps() Deps {
 	return Deps{
 		Records: func(ctx context.Context, h HubFlags, signing bool) (*holdrecord.Client, error) {
-			return h.Records(ctx, signing)
+			return openRecords(ctx, h, signing, openKeys)
 		},
-		Operator:      func(ctx context.Context, h HubFlags) (*Operator, error) { return h.Operator(ctx) },
+		Operator:      openOperator,
 		Keys:          openKeys,
 		Now:           time.Now,
-		Readers:       readers,
 		ServingBroker: InClusterRoute().Read,
 	}
-}
-
-// CommandOn is Command with deps in place of the broker, Secret Manager and hub its flags name.
-func CommandOn(ctx context.Context, args []string, stdout, stderr io.Writer, deps Deps) int {
-	return run(ctx, args, stdout, stderr, deps)
 }
 
 // Clock is d.Now, or time.Now when nil.

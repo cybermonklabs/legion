@@ -100,7 +100,7 @@ func TestHoldACreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible(t *testing
 		"--token-file", "/dev/null", "--verify-keys", "AAAA", "--signing-key-secret", "projects/holdtest/secrets/" + writerhold.SigningKeySecret,
 		"--nats", h.s.Cluster.URL(), "--reason", "a create JetStream cannot place yet"}
 	var stderr bytes.Buffer
-	code := CommandOn(ctx, args, stdout, &stderr, h.d)
+	code := Command(ctx, args, stdout, &stderr, h.d)
 	t.Logf("envoy-infra buckets create: exit %d\n%s%s", code, stdout.String(), stderr.String())
 	if code != 0 {
 		t.Fatalf("buckets create while placement is refused = %d, want 0\n%s%s", code, stdout.String(), stderr.String())

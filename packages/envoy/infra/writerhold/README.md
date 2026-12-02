@@ -299,11 +299,11 @@ must be exactly the rows' families, or the census is UNKNOWN, naming each one mi
 before it reads or removes anything.
 
 The census's three readers (the recorded session consumers, the recorded fresh names and the daemon
-stores' stream-id writer) are `envoy-infra consumer-names`' (t-7, cybermonklabs/legion#4945),
-which this build does not carry: `cmd/envoy-infra` passes none (`CensusReaders{}`). So in this
-build every `streams census` ends UNKNOWN (exit 2), naming the reader it lacks, before it sets or
-takes a hold, and a hub-restore abort with daemon stores to reconcile ends UNKNOWN (see "Abort").
-Both stay UNKNOWN until t-7 passes its readers.
+stores' stream-id writer) are `envoy-infra consumer-names`', which this build does not carry:
+`cmd/envoy-infra` sets none (no `Deps.Readers` on the `RealDeps()` it passes). So in this build
+every `streams census` ends UNKNOWN (exit 2), naming the reader it lacks, before it sets or takes a
+hold, and a hub-restore abort with daemon stores to reconcile ends UNKNOWN (see "Abort"). Both stay
+UNKNOWN until a build sets those readers.
 
 ## Abort
 
