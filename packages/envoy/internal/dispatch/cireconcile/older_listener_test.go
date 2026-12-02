@@ -441,10 +441,10 @@ func TestANewProcessBesideAListenerThatMarkedARecordInTheLastHourClearsNoStamp(t
 // first pass runs beside the older listener (listener_marks false) and reads both held heads'
 // check runs, and its pass one Interval on reads each again, as the pass that listed every open
 // pull request read every open head at each pass of its 5-minute Interval; no settlement is
-// published, since neither run has finished. The controls are the server before this change,
-// which keeps the stamp and reads the unmarked head only on the doubling wait, and a window of six
-// hours after the last mark, under which the new process runs beside a listener that marks records
-// and reads the marked head at neither pass.
+// published, since neither run has finished. The controls are a pass that keeps the stamp and
+// reads the unmarked head only on the doubling wait, and a window of six hours after the last
+// mark, under which the new process runs beside a listener that marks records and reads the marked
+// head at neither pass.
 func TestANewProcessBesideABucketWhoseNewestMarkIsOlderThanAnHourReadsEachHeldHeadAtEachPass(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
@@ -511,13 +511,13 @@ func (marksUnread) ReadMarks(context.Context, time.Time, time.Time, cistore.Mark
 // process, beside a listener that marks records, stamped the head whose marked record carries it.
 // A new process whose every read of the marks fails then runs the pass beside a head a listener
 // that writes no mark holds on a run whose completion webhook is lost. Its first pass reads that
-// head's check runs, and so does its pass one Interval on, as the server before this change read
-// every open head at each pass of its 5-minute Interval; the stamped head stays stamped and no
-// pass reads it, no line says the pass reads every open head again, each pass names the failed
-// read at WARN and its line reads listener_marks false and marks_read false; and once the run
-// has ended the next pass's read settles the head green. The controls are a failed read that ends
-// the pass, under which the first pass reads nothing, and a process that clears the stamps with
-// no read of the marks behind it, under which the stamped head is read again.
+// head's check runs, and so does its pass one Interval on, as the pass that listed every open pull
+// request read every open head at each pass of its 5-minute Interval; the stamped head stays
+// stamped and no pass reads it, no line says the pass reads every open head again, each pass
+// names the failed read at WARN and its line reads listener_marks false and marks_read false; and
+// once the run has ended the next pass's read settles the head green. The controls are a failed
+// read that ends the pass, under which the first pass reads nothing, and a process that clears the
+// stamps with no read of the marks behind it, under which the stamped head is read again.
 func TestAProcessWhoseReadOfTheMarksFailsReadsEachHeldHeadAtEachPassAndClearsNoStamp(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
@@ -551,11 +551,11 @@ func TestAProcessWhoseReadOfTheMarksFailsReadsEachHeldHeadAtEachPassAndClearsNoS
 		return marksUnread{writer}, nil
 	}
 	const unstampLine = "ci reconcile reads every open head again: it runs beside a listener that marks no record"
-	wantPass := func(why string, reads int) {
+	wantPass := func(why string, passes int) {
 		t.Helper()
-		if asked := h.github.sincePath(0, checkRunsPath); len(asked) != reads {
+		if asked := h.github.sincePath(0, checkRunsPath); len(asked) != passes {
 			t.Fatalf("%s: the check runs of the held head were read %d times in all, want %d: "+
-				"the server before this change read every open head at each pass of its 5-minute Interval", why, len(asked), reads)
+				"the pass that listed every open pull request read every open head at each pass of its 5-minute Interval", why, len(asked), passes)
 		}
 		if read := h.ciReadSHA(gitHubRepository, stamped.number); read != stamped.sha {
 			t.Fatalf("%s: the head another process stamped is at %q, want it stamped at %q: a pass with no read of the marks cleared the stamp", why, read, stamped.sha)
@@ -569,8 +569,8 @@ func TestAProcessWhoseReadOfTheMarksFailsReadsEachHeldHeadAtEachPassAndClearsNoS
 		if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != false {
 			t.Fatalf("%s: the pass line is %v, want listener_marks false and marks_read false", why, line)
 		}
-		if warned := len(h.lines("ci reconcile did not read the webhook marks of the CI bucket")); warned == 0 {
-			t.Fatalf("%s: no line named the failed read of the marks", why)
+		if warned := len(h.lines("ci reconcile did not read the webhook marks of the CI bucket")); warned != passes {
+			t.Fatalf("%s: %d lines named the failed read of the marks, want one for each of the %d passes", why, warned, passes)
 		}
 	}
 
@@ -601,8 +601,8 @@ func TestAProcessWhoseReadOfTheMarksFailsReadsEachHeldHeadAtEachPassAndClearsNoS
 // before, so its read reads the bucket whole since an hour ago, which owes a clear: its pass runs
 // beside the older listener (listener_marks false), leaves every open head unread again, reads the
 // held head's check runs and the head settles green. The control is a clear owed only after this
-// process's own pass beside a listener that marks records, as at the head this test was written
-// against, under which B clears nothing and no pass reads the held head again.
+// process's own pass beside a listener that marks records, under which B clears nothing and no
+// pass reads the held head again.
 func TestAfterALeaseMoveThePassClearsTheStampsAnotherProcessMadeBesideAMarkingListener(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
@@ -627,7 +627,7 @@ func TestAfterALeaseMoveThePassClearsTheStampsAnotherProcessMadeBesideAMarkingLi
 		t.Fatalf("process A read the check runs of the head whose marked record carries it %d times, want none", len(asked))
 	}
 
-	// The listener is rolled back below the release that marks records; GitHub finishes the run,
+	// The listener is rolled back to one that writes no mark; GitHub finishes the run,
 	// and the completion webhook is lost.
 	h.rewriteAsTheOlderListener()
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
@@ -645,5 +645,43 @@ func TestAfterALeaseMoveThePassClearsTheStampsAnotherProcessMadeBesideAMarkingLi
 	}
 	if settled := h.settlement(settlements, "after process B's pass that found the run ended"); settled.Passed.Count != 1 {
 		t.Fatalf("settlement = %+v, want deploy passed", settled)
+	}
+}
+
+// A mark older than MarkWindow owes no second clear of the stamps. A listener that marks records
+// wrote the record of a head held on a run GitHub has not finished, and was then rolled back; the
+// run ends and its completion webhook is lost. More than an hour later a new process takes the
+// pass over. Its first read reads the bucket whole since an hour ago, which misses the stale marked
+// record and owes a clear, so its first pass clears the stamps once, reads the held head and writes
+// the run's end into the record, which keeps the record's old mark. The next read, past the
+// cursor, finds that old mark, which is newer than any the process knew but more than an hour old:
+// the passes after the first clear nothing again, so the log holds one line that the pass reads
+// every open head again. The control is a read that owes a clear for any mark newer than the
+// process knew, under which the second pass clears the stamps again.
+func TestAStaleMarkThatComesBackOnDispatchsOwnWriteOwesNoSecondClear(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, reviewerAppID)
+	h.listHead()
+	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), "stale-clear-1")
+	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
+	const unstampLine = "ci reconcile reads every open head again: it runs beside a listener that marks no record"
+
+	process, advance := h.successorAt(time.Now().Add(2 * time.Hour))
+	process.Pass(h.ctx)
+	if cleared := len(h.lines(unstampLine)); cleared != 1 {
+		t.Fatalf("the first pass, which reads the bucket whole, cleared the stamps %d times, want once", cleared)
+	}
+	if record := h.stateAt(gitHubRepository, 7, headSHA); record == nil || !record.Webhook || record.Checks["deploy"].Status != "completed" {
+		t.Fatalf("after the first pass the held head's record is %+v, want it still marked and holding the run's end", record)
+	}
+	for i := range 2 {
+		advance(Interval)
+		process.Pass(h.ctx)
+		if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != true {
+			t.Fatalf("pass %d after the first says %v, want it beside a listener that writes no mark, with its read of the marks", i+1, line)
+		}
+	}
+	if cleared := len(h.lines(unstampLine)); cleared != 1 {
+		t.Fatalf("the passes cleared the stamps %d times in all, want once: a mark more than an hour old that Dispatch's own write brought back owed a clear again", cleared)
 	}
 }

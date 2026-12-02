@@ -222,7 +222,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 // nothing and takes up the unread heads by the older listener's rule, which stamps none that a
 // marked record carries.
 func (r *Reconciler) takeUp(ctx context.Context, writer Writer, c *counts) (*stop, string) {
-	if !c.marks && r.marksKnown && r.clearOwed {
+	if !c.marks && r.clearOwed {
 		rows, err := r.unstampOpenHeads(ctx)
 		if err != nil {
 			if !r.cutShort(ctx, c) {
@@ -370,11 +370,15 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 // listener left in the bucket keeps the pass beside a listener that marks records for MarkWindow
 // after that listener's last webhook write and no longer, however often Dispatch writes the record.
 //
-// A read that moves markedAt, and one that had to read the bucket whole, owes a clear of the
-// stamps (clearOwed), which the next pass beside the older listener makes (takeUp): a newer mark
-// shows that a listener that marks records ran, beside which some process may have stamped heads,
-// and a read of the bucket whole shows that this process does not know what ran before it. A pass
-// beside the older listener moves no mark, so its steady round clears nothing again.
+// A read that finds a mark newer than markedAt and less than MarkWindow old, and one that had to
+// read the bucket whole, owes a clear of the stamps (clearOwed), which the next pass beside the
+// older listener makes (takeUp): such a mark shows that a listener that marks records ran, beside
+// which some process may have stamped heads, and a read of the bucket whole shows that this process
+// does not know what ran before it. A mark older than MarkWindow that a read past the cursor finds
+// owes nothing: its webhook write came before the last whole read's window began, and a stamp made
+// beside it came before the clear that read owed. Beside the older listener only such old marks
+// come back, carried by Dispatch's own writes of stale records, so its steady round clears nothing
+// again.
 //
 // A read that fails is named at WARN and changes nothing: the pass goes on with what the reads
 // before it found, so it still takes up the unread heads, and the next pass reads again from where
@@ -389,7 +393,6 @@ func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) {
 		return
 	}
 	c.marksRead = true
-	r.marksKnown = true
 	r.markCursor = marks.Cursor
 	if marks.Whole {
 		r.clearOwed = true
@@ -400,7 +403,9 @@ func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) {
 	}
 	if at.After(r.markedAt) {
 		r.markedAt = at
-		r.clearOwed = true
+		if now.Sub(at) < MarkWindow {
+			r.clearOwed = true
+		}
 	}
 }
 

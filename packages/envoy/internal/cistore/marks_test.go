@@ -128,8 +128,8 @@ func TestAMarksTimeIsItsWebhooksWriteAndNoWriteOfDispatchsMovesIt(t *testing.T) 
 // finds the mark and is no whole read. A read past the same cursor, with since a moment after the
 // mark's write and so after the cursor began, reads the bucket whole since then: it finds no mark,
 // since the marked record was written before since, and it ends at the bucket's newest revision.
-// The control is a read that goes on from any cursor however old, under which the second read
-// finds the mark.
+// The control is a read that goes on from any cursor however old, under which the read past the
+// same cursor since after the mark's write finds the mark.
 func TestAReadPastACursorThatBeganBeforeSinceReadsOnlyTheRecordsWrittenSince(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)

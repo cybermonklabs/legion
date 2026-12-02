@@ -16,13 +16,13 @@ import (
 // of the record drops the mark, and it asks Dispatch for no read of a head it holds. The run's
 // completion webhook is lost. The pass that listed every open pull request read every open head at
 // each pass of its 5-minute Interval, so it brought the run's end to the record within one round of
-// the open heads. R1 lets the server keep the marking listener's wait for the first hour after a
-// rollback and no longer. The test asserts that the passes one hour and one hour and one Interval
-// after the last mark a listener's webhook wrote run beside the older listener again (the line says
+// the open heads. The server keeps the marking listener's wait for the first hour after a rollback
+// and no longer. The test asserts that the passes one hour and one hour and one Interval after the
+// last mark a listener's webhook wrote run beside the older listener again (the line says
 // listener_marks false), read the head's check runs from GitHub, and the head settles green. The
-// control is a pass that takes up only the heads it has not stamped, as an earlier form of this
-// change did: the stamp stays, no pass takes the head up again, and the head stays held on a run
-// GitHub has finished for as long as its pull request stays at that commit.
+// control is a pass that takes up only the heads it has not stamped: the stamp stays, no pass
+// takes the head up again, and the head stays held on a run GitHub has finished for as long as its
+// pull request stays at that commit.
 func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListenerIsReadAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
@@ -70,15 +70,15 @@ func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListener
 // webhook of that head comes after the rollback, so the older listener never writes its record
 // again, and the record keeps its mark for the bucket's TTL while the pass reads the head again on
 // its doubling wait. Beside it the older listener holds another head on a check run whose
-// completion webhook is lost. R1 lets the server keep the marking listener's wait for the first
-// hour after a rollback and no longer, and the pass that listed every open pull request read every
-// open head at each pass of its 5-minute Interval. The test runs a pass every Interval, as the loop
+// completion webhook is lost. The server keeps the marking listener's wait for the first hour
+// after a rollback and no longer, and the pass that listed every open pull request read every open
+// head at each pass of its 5-minute Interval. The test runs a pass every Interval, as the loop
 // does, and asserts that the passes one hour and one hour and one Interval after the last mark any
 // listener wrote read the held head's check runs again, run beside the older listener
 // (listener_marks false), and the head settles green. The control is a pass whose every read of
-// the stale marked record moves the time it last read a mark, as an earlier form of this change
-// did: the pass keeps the marking listener's waits beside the older listener for as long as that
-// record lives, and reads the held head next at its doubling wait, 70 minutes after its first read.
+// the stale marked record moves the time it last read a mark: the pass keeps the marking
+// listener's waits beside the older listener for as long as that record lives, and reads the held
+// head next at its doubling wait, 70 minutes after its first read.
 func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingListener(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
@@ -180,17 +180,17 @@ func (c reconcilerClock) Now() time.Time { return c.now() }
 // Interval past an hour after the last mark a listener wrote, the pass runs beside the older
 // listener, takes the stale head up again and reads its run's end from GitHub. That read writes the
 // record, as Dispatch's reads do, and the write moves the record's last event (State.LastEventAt)
-// to now while the mark stays. R1 lets the server keep the marking listener's wait for the first
-// hour after a rollback and no longer, and the pass that listed every open pull request read every
-// open head at each pass of its 5-minute Interval. The test asserts that once the other head's run
-// has ended, one of the next two passes reads that head's check runs again, that the pass runs
-// beside the older listener (listener_marks false), and that the head's record holds the run's
-// end. It reads the record rather than a settlement: the writer stamps on the pass's clock, hours
-// ahead of the wall clock the harness's listener counts its quiet period on. The control is a pass
-// that takes the time of a marked record from its last event whoever wrote it, as an earlier form
-// of this change did: Dispatch's own read of the stale record looks like a listener that marks
-// records, the pass keeps the marking listener's waits for another hour, and it reads the other
-// head next at its doubling wait, more than an hour on.
+// to now while the mark stays. The server keeps the marking listener's wait for the first hour
+// after a rollback and no longer, and the pass that listed every open pull request read every open
+// head at each pass of its 5-minute Interval. The test asserts that once the other head's run has
+// ended, one of the next two passes reads that head's check runs again, that the pass runs beside
+// the older listener (listener_marks false), and that the head's record holds the run's end. It
+// reads the record rather than a settlement: the writer stamps on the pass's clock, hours ahead of
+// the wall clock the harness's listener counts its quiet period on. The control is a pass that
+// takes the time of a marked record from its last event whoever wrote it: Dispatch's own read of
+// the stale record looks like a listener that marks records, the pass keeps the marking listener's
+// waits for another hour, and it reads the other head next at its doubling wait, more than an hour
+// on.
 func TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBesideAMarkingListener(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)

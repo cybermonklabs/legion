@@ -16,18 +16,18 @@ body: |-
   round is bound by each pass's bound and the request pace, some 200 heads a pass, about what the
   release before spent. As a pass begins beside the older listener while a clear is owed, it
   leaves every open head unread again (`ci reconcile reads every open head again`). A read owes
-  the clear when it finds a mark newer than its process knew, or reads the bucket whole since an
-  hour ago, so after a rollback of the listener below #6376, a restart, or a move of the lease to
-  another process, the pass reads again the heads stamped beside the marking listener; the steady
-  round beside the older listener clears nothing again. A mark the rolled-back listener left in
-  the bucket keeps the pass on #6376's waits for an hour after that listener's last webhook write
-  and no longer, however often Dispatch writes the record. A restart of Dispatch beside a listener
-  that wrote a mark in the last hour begins beside it and clears no stamp. A mark a listener of
-  #6376's release without `webhook_at` wrote reads as the record's last event, and Dispatch's next
-  read written into the record keeps that time. An hour in which no webhook writes a mark makes the
-  next pass make the older listener's round. A pass whose read of the marks fails goes on with what
-  the reads before it found, and a process none of whose reads has succeeded reads every unread
-  head in turn and clears no stamp.
+  the clear when it finds a mark newer than its process knew and less than an hour old, or reads
+  the bucket whole since an hour ago, so after a rollback of the listener below #6376, a restart,
+  or a move of the lease to another process, the pass reads again the heads stamped beside the
+  marking listener; the steady round beside the older listener clears nothing again. A mark the
+  rolled-back listener left in the bucket keeps the pass on #6376's waits for an hour after that
+  listener's last webhook write and no longer, however often Dispatch writes the record. A restart
+  of Dispatch beside a listener that wrote a mark in the last hour begins beside it and clears no
+  stamp. A mark a listener of #6376's release without `webhook_at` wrote reads as the record's last
+  event, and Dispatch's next read written into the record keeps that time. An hour in which no
+  webhook writes a mark makes the next pass make the older listener's round. A pass whose read of
+  the marks fails goes on with what the reads before it found, and a process none of whose reads
+  has succeeded reads every unread head in turn and clears no stamp.
   A GitHub Actions suite that completed `action_required` with no pull request listed, a fork's
   workflow run waiting for a person to approve it, is now written with the status `waiting`, its
   conclusion and `no_pull_request` kept. A listener of the release before keeps a suite's status
