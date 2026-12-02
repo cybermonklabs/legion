@@ -91,7 +91,7 @@ tracer_available() {
     [ -e /sys/fs/cgroup/cgroup.controllers ] &&
     [ -r /sys/kernel/btf/vmlinux ] &&
     command -v bpftrace >/dev/null 2>&1 &&
-    { local v; v=$(bpftrace --version 2>&1) && [[ "$v" =~ 0\.(2[7-9]|[3-9][0-9])\. || "$v" =~ [1-9]\.[0-9]+\. ]]; }
+    { local v; v=$(sudo -n "$(type -P bpftrace)" --version 2>&1) && [[ "$v" =~ 0\.(2[7-9]|[3-9][0-9])\. || "$v" =~ [1-9]\.[0-9]+\. ]]; }
 }
 
 # run_case <case> <event> <command...>: runs the command from the fixture module on a

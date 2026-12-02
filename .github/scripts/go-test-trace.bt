@@ -21,9 +21,9 @@
  *
  * `-B line` keeps the output line-buffered, so the wrapper reads each event whole as it is written.
  *
- * THE EVENTS, and how each covers a read strace's -exec trace covered. The paths are absolute, as
- * the kernel resolved them through its symbolic links (path() on a struct path), so the reader
- * (ci_filter_coverage.py's Trace) needs no working-directory or descriptor tracking.
+ * THE EVENTS, and how each covers a read strace's -exec trace covered. The open, stat, truncate and
+ * exec hooks bear a struct path, so the kernel resolves it with path() and the line holds the
+ * absolute path; the reader (ci_filter_coverage.py's Trace) reads it whole.
  *   security_file_open      an open: the file's bytes are read, or written by its flags (O_WRONLY,
  *                           O_RDWR, O_CREAT, O_TRUNC). path(file->f_path) is the file the kernel
  *                           opened. Covers open, openat, openat2, creat.
@@ -35,15 +35,33 @@
  *   sched_process_fork      a fork: the process tree, so a child that runs none of its own execs is
  *                           named by its parent's program. Covers clone, clone3, fork, vfork.
  *
- * THE READS NOT COVERED, and why. The verifier allows path() only on the struct path of a small
- * allowlist of hooks (the kernel's btf_allowlist_d_path: security_file_open, security_inode_getattr,
- * vfs_truncate and a few more). access, readlink, unlink, rename, link and symlink reach no hook of
- * that allowlist that bears a struct path, so this program cannot render an absolute path for them,
- * and does not emit them. A file a test access()es or readlink()s is in practice opened or stat-ed
- * too, so the open or the stat covers it; a tracked file a test rename()s, link()s or unlink()s is
- * rare, and a write of it through open(O_TRUNC|O_WRONLY|O_CREAT) or truncate() is covered above. The
- * reader keeps its A, L, U, R and H event kinds for a recorded stream and a later decision; this
- * program emits none, and names which call it could not cover and why.
+ * THE DENTRY WALK, for the reads and writes whose hook bears a dentry but no struct path. The
+ * verifier allows path() only on the struct path of a small allowlist of hooks (the kernel's
+ * btf_allowlist_d_path: security_file_open, security_inode_getattr, vfs_truncate and a few more).
+ * access, readlink, unlink, rename, link and symlink reach hooks that bear a dentry but no struct
+ * path of that allowlist, so path() is refused for them. For each, the program walks the dentry's
+ * d_parent chain to the root, up to DEPTH levels (40, set from the deepest checkout path below),
+ * printing each d_name as a `C` line (the component, leaf first) keyed by the thread id (tid), then
+ * a terminator line naming the call, the process (pid) and whether the walk reached the root within
+ * DEPTH (ok). The reader groups a tid's `C` lines, reverses them and joins them into the absolute
+ * path; a walk that did not reach the root (deeper than DEPTH) sets ok=0, and the reader fails that
+ * record closed, naming the path's first components. A tid runs one walk at a time (one thread, one
+ * syscall), so its `C` lines and the terminator that ends them are the one walk's. The terminators:
+ *   security_inode_permission  A  access, where the mask's MAY_ACCESS bit is set (faccessat's own
+ *                              call, not a path-walk component's): a read of the inode's path, got
+ *                              from the inode's first dentry alias. Covers access, faccessat,
+ *                              faccessat2.
+ *   security_inode_readlink    L  readlink: a read of the symbolic link. Covers readlink, readlinkat.
+ *   security_inode_unlink      U  unlink: a write of the path removed. Covers unlink, unlinkat.
+ *   security_inode_rename      R  rename: a write of each of the two paths (two terminators). Covers
+ *                              rename, renameat, renameat2. A rename onto a tracked file marks it
+ *                              written, so a later open of it is its own output, not a read.
+ *   security_inode_link,       H  link and symlink: a write of the new path. Covers link, linkat,
+ *   security_inode_symlink        symlink, symlinkat.
+ * A dentry chain stops at its mount's root. The checkout (/home/runner/work/legion/legion) and the
+ * temporary directories the tests use are on the runner's root mount, so each chain reaches the real
+ * root and the path the reader joins is absolute. DEPTH is set above the deepest such path, with a
+ * wide margin (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary).
  *
  * git's opens and stats are dropped here, in the kernel (comm == "git"), the first of the reader's
  * trace_left_out rules: git reads its index and objects and stats every work-tree file, which the
@@ -102,6 +120,142 @@ tracepoint:sched:sched_process_fork
 /@traced[cgroup]/
 {
 	printf("%lu\tF\t%d\t%d\n", cgroup, args.parent_pid, args.child_pid);
+}
+
+// THE DENTRY WALK. Each probe below walks a dentry's d_parent chain to the root, up to DEPTH (40)
+// levels, printing each component as a `C` line keyed by the thread id, then a terminator naming the
+// call, the pid and whether the root was reached within DEPTH (see this file's header and
+// .github/ci-notes/ci.md#the-trace-of-each-go-test-binary). git is dropped as it is for opens.
+
+fentry:security_inode_permission
+/@traced[cgroup] && comm != "git" && (args.mask & 0x10)/
+{
+	$h = args.inode->i_dentry.first;
+	if ($h != 0) {
+		$d = (struct dentry *)((uint64)$h - (uint64)offsetof(struct dentry, d_u));
+		$i = 0;
+		$ok = 0;
+		while ($i < 40) {
+			$par = $d->d_parent;
+			if ($par == $d) {
+				$ok = 1;
+				break;
+			}
+			printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+			$d = $par;
+			$i++;
+		}
+		printf("%lu\tA\t%d\t%d\t%d\n", cgroup, tid, pid, $ok);
+	}
+}
+
+fentry:security_inode_readlink
+/@traced[cgroup] && comm != "git"/
+{
+	$d = args.dentry;
+	$i = 0;
+	$ok = 0;
+	while ($i < 40) {
+		$par = $d->d_parent;
+		if ($par == $d) {
+			$ok = 1;
+			break;
+		}
+		printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+		$d = $par;
+		$i++;
+	}
+	printf("%lu\tL\t%d\t%d\t%d\n", cgroup, tid, pid, $ok);
+}
+
+fentry:security_inode_unlink
+/@traced[cgroup] && comm != "git"/
+{
+	$d = args.dentry;
+	$i = 0;
+	$ok = 0;
+	while ($i < 40) {
+		$par = $d->d_parent;
+		if ($par == $d) {
+			$ok = 1;
+			break;
+		}
+		printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+		$d = $par;
+		$i++;
+	}
+	printf("%lu\tU\t%d\t%d\t%d\n", cgroup, tid, pid, $ok);
+}
+
+fentry:security_inode_rename
+/@traced[cgroup] && comm != "git"/
+{
+	$d = args.old_dentry;
+	$i = 0;
+	$ok = 0;
+	while ($i < 40) {
+		$par = $d->d_parent;
+		if ($par == $d) {
+			$ok = 1;
+			break;
+		}
+		printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+		$d = $par;
+		$i++;
+	}
+	printf("%lu\tR\t%d\t%d\t%d\n", cgroup, tid, pid, $ok);
+	$d = args.new_dentry;
+	$i = 0;
+	$ok = 0;
+	while ($i < 40) {
+		$par = $d->d_parent;
+		if ($par == $d) {
+			$ok = 1;
+			break;
+		}
+		printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+		$d = $par;
+		$i++;
+	}
+	printf("%lu\tR\t%d\t%d\t%d\n", cgroup, tid, pid, $ok);
+}
+
+fentry:security_inode_link
+/@traced[cgroup] && comm != "git"/
+{
+	$d = args.new_dentry;
+	$i = 0;
+	$ok = 0;
+	while ($i < 40) {
+		$par = $d->d_parent;
+		if ($par == $d) {
+			$ok = 1;
+			break;
+		}
+		printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+		$d = $par;
+		$i++;
+	}
+	printf("%lu\tH\t%d\t%d\t%d\n", cgroup, tid, pid, $ok);
+}
+
+fentry:security_inode_symlink
+/@traced[cgroup] && comm != "git"/
+{
+	$d = args.dentry;
+	$i = 0;
+	$ok = 0;
+	while ($i < 40) {
+		$par = $d->d_parent;
+		if ($par == $d) {
+			$ok = 1;
+			break;
+		}
+		printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+		$d = $par;
+		$i++;
+	}
+	printf("%lu\tH\t%d\t%d\t%d\n", cgroup, tid, pid, $ok);
 }
 
 END

@@ -173,7 +173,7 @@ start_tracer() {
     trace_parent=""
     return 1
   }
-  sudo bpftrace -B line "$here/go-test-trace.bt" "$trace_marker" "$trace_endmarker" >"$trace_stream" 2>"$trace_stderr" &
+  sudo "$(type -P bpftrace)" -B line "$here/go-test-trace.bt" "$trace_marker" "$trace_endmarker" >"$trace_stream" 2>"$trace_stderr" &
   tracer=$!
   local i=0
   until grep -q 'go-test-trace.bt: ready' "$trace_stream" 2>/dev/null; do

@@ -71,6 +71,9 @@ cp "$script_dir/go-test-trace.sh" "$script_dir/go-test-trace.bt" "$script_dir/ci
   "$script_dir/workflow_paths.py" "$script_dir/go-test.sh" "$script_dir/go-test.jq" "$scripts/"
 printf 'module example.com/fixture\n\ngo 1.22\n' >"$repo/go.mod"
 for name in declared undeclared relative written closure gitonly aftergit exec-config; do echo "$name" >"$repo/data/$name.txt"; done
+# A tracked symbolic link, for the readlink case of the wrapper's run: its dentry is the link file,
+# which readlink reads.
+ln -s declared.txt "$repo/data/symlink.txt"
 echo a >"$repo/pkg/a/a.go"
 echo a >"$repo/pkg/a/a_test.go"
 echo b >"$repo/pkg/b/b.go"
@@ -248,11 +251,86 @@ check_reads reads own-but
 check "a line's ! glob leaves its path out of what it declares" \
   "$(contains "$out" 'its tests read data/undeclared.txt (through cat)')"
 
+# walk <tid> <kind> <ok> <abspath>: the lines the tracer prints for one dentry walk, with the cgroup
+# stripped as the wrapper hands them to the reader: a `C` component line per path element, leaf first,
+# then the terminator <kind> for the call (A access, L readlink, U unlink, R rename, H link/symlink),
+# with the pid the tid and ok 1 where the walk reached the root, 0 where the path was deeper.
+walk() {
+  local tid=$1 kind=$2 ok=$3 p=$4
+  while [ -n "$p" ] && [ "$p" != "/" ]; do
+    printf 'C\t%s\t%s\n' "$tid" "${p##*/}"
+    p=${p%/*}
+  done
+  printf '%s\t%s\t%s\t%s\n' "$kind" "$tid" "$tid" "$ok"
+}
+
+echo "case: a read by access and one by readlink are seen, named by the program, and checked"
+{ walk 100 A 1 "$root/data/declared.txt"; walk 100 L 1 "$root/data/relative.txt"; } >"$work/stream-walkreads"
+pstream walkreads "exited 0"
+check "reads-parse exits 0" "$(is "$status" 0)"
+check "the record is complete" "$(is "$(record walkreads .complete)" true)"
+check "the access read is the binary's" "$(is "$(record walkreads '.reads["data/declared.txt"]')" a.test)"
+check "the readlink read is the binary's" "$(is "$(record walkreads '.reads["data/relative.txt"]')" a.test)"
+events walkreads example.com/fixture/pkg/a
+map walk-none '[]'
+check_reads walkreads walk-none
+check "a read by access the map does not attribute fails the check (its //ci:reads line taken out)" \
+  "$(contains "$out" 'read data/declared.txt (through a.test)')"
+check "and a read by readlink too" "$(contains "$out" 'read data/relative.txt (through a.test)')"
+map walk-both '[["data/declared.txt", []], ["data/relative.txt", []]]'
+check_reads walkreads walk-both
+check "both pass once the map attributes them (the //ci:reads lines in place)" "$(is "$status" 0)"
+
+echo "case: a rename onto a tracked file and an unlink and a link mark the files written, not read"
+# The binary renames data/aftergit.txt onto data/declared.txt, unlinks data/gitonly.txt, links a new
+# name at data/undeclared.txt, then opens data/declared.txt: the open is of its own output, so no read.
+{ walk 100 R 1 "$root/data/aftergit.txt"; walk 100 R 1 "$root/data/declared.txt"; \
+  walk 100 U 1 "$root/data/gitonly.txt"; walk 100 H 1 "$root/data/undeclared.txt"; \
+  printf 'O\t100\t0\t%s\n' "$root/data/declared.txt"; } >"$work/stream-walkwrites"
+pstream walkwrites "exited 0"
+check "reads-parse exits 0" "$(is "$status" 0)"
+check "the renamed-onto file is written" "$(is "$(record walkwrites '.written | index("data/declared.txt") != null')" true)"
+check "the rename's old side is written too" "$(is "$(record walkwrites '.written | index("data/aftergit.txt") != null')" true)"
+check "the unlinked file is written" "$(is "$(record walkwrites '.written | index("data/gitonly.txt") != null')" true)"
+check "the link's new path is written" "$(is "$(record walkwrites '.written | index("data/undeclared.txt") != null')" true)"
+check "the later open of the renamed-onto file is no read of the tree" \
+  "$(is "$(record walkwrites '.reads | has("data/declared.txt")')" false)"
+events walkwrites example.com/fixture/pkg/a
+map walk-writes '[]'
+check_reads walkwrites walk-writes
+check "so the check passes with no //ci:reads line for it" "$(is "$status" 0)"
+# Control: without the rename, the same open is a read the map does not attribute, so the check fails.
+printf 'O\t100\t0\t%s\n' "$root/data/declared.txt" >"$work/stream-walkwrites-ctl"
+pstream walkwrites-ctl "exited 0"
+check "control: without the rename, the open of it is the binary's read" \
+  "$(is "$(record walkwrites-ctl '.reads["data/declared.txt"]')" a.test)"
+events walkwrites-ctl example.com/fixture/pkg/a
+check_reads walkwrites-ctl walk-writes
+check "  which the map does not attribute, so the check fails" "$(is "$status" 1)"
+
+echo "case: a path deeper than the depth bound fails the record closed, naming its first components"
+{ walk 100 A 0 "$root/data/declared.txt"; } >"$work/stream-walkdeep"
+pstream walkdeep "exited 0"
+check "reads-parse exits 0" "$(is "$status" 0)"
+check "the record is not complete" "$(is "$(record walkdeep .complete)" false)"
+check "and names the deep path, marked truncated at the top" \
+  "$(contains "$(record walkdeep '.deep | join("|")')" '.../')"
+check "  naming its first components" "$(contains "$(record walkdeep '.deep | join("|")')" 'data/declared.txt')"
+map walk-deep '[]'
+check_reads walkdeep walk-deep
+check "reads-check fails the record closed" "$(is "$status" 1)"
+check "  as a path deeper than the trace's depth bound" "$(contains "$out" 'deeper than the trace')"
+
 echo "case: --preflight names each of sudo, cgroup v2, the pinned bpftrace and BTF where it is missing"
 # No bpftrace on PATH: preflight names it (and names sudo and BTF where this pod lacks them too). The
 # PATH holds the commands the wrapper's shebang and preflight need, but no bpftrace.
 mkdir -p "$work/nobpf" "$work/oldbpf"
 for cmd in bash env dirname; do ln -sf "$(type -P "$cmd")" "$work/nobpf/$cmd"; done
+# The preflight reads bpftrace's version through sudo (the static build exits 127 unprivileged), so a
+# fake sudo on PATH, which drops a leading -n and runs the rest, lets these cases read the fixtures
+# where the pod has no sudo.
+printf '#!/usr/bin/env bash\n[ "$1" = -n ] && shift\nexec "$@"\n' >"$work/nobpf/sudo"
+chmod +x "$work/nobpf/sudo"
 status=0
 out=$(PATH="$work/nobpf" "$wrapper" --preflight 2>&1) || status=$?
 check "--preflight with nothing present exits non-zero" "$([ "$status" -ne 0 ] && echo true || echo false)"
@@ -264,6 +342,13 @@ status=0
 out=$(PATH="$work/oldbpf:$work/nobpf" "$wrapper" --preflight 2>&1) || status=$?
 check "an older bpftrace fails --preflight" "$([ "$status" -ne 0 ] && echo true || echo false)"
 check "naming its version and the pin" "$(contains "$out" 'is `bpftrace v0.20.2`, not the pinned 0.27.1 or later')"
+# A bpftrace whose version the preflight cannot read (as the static build does unprivileged): named.
+printf '#!/usr/bin/env bash\necho "cannot write uid_map: Operation not permitted" >&2\nexit 127\n' >"$work/oldbpf/bpftrace"
+chmod +x "$work/oldbpf/bpftrace"
+status=0
+out=$(PATH="$work/oldbpf:$work/nobpf" "$wrapper" --preflight 2>&1) || status=$?
+check "a bpftrace whose version cannot be read fails --preflight" "$([ "$status" -ne 0 ] && echo true || echo false)"
+check "naming that its version could not be read" "$(contains "$out" 'printed no version this preflight could read')"
 
 echo "case: go-test.sh with the trace on fails before it runs anything where bpftrace is missing"
 status=0
@@ -401,7 +486,7 @@ tracer_available() {
     [ -e /sys/fs/cgroup/cgroup.controllers ] &&
     [ -r /sys/kernel/btf/vmlinux ] &&
     command -v bpftrace >/dev/null 2>&1 &&
-    { local v; v=$(bpftrace --version 2>&1) && [[ "$v" =~ 0\.(2[7-9]|[3-9][0-9])\. || "$v" =~ [1-9]\.[0-9]+\. ]]; }
+    { local v; v=$(sudo -n "$(type -P bpftrace)" --version 2>&1) && [[ "$v" =~ 0\.(2[7-9]|[3-9][0-9])\. || "$v" =~ [1-9]\.[0-9]+\. ]]; }
 }
 
 if tracer_available; then
@@ -431,7 +516,7 @@ endmarker="$tracer_scratch/endmarker"; : >"$endmarker"
 tstream="$tracer_scratch/stream"; : >"$tstream"
 trace_parent="/sys/fs/cgroup/gotest-test-$$"
 sudo mkdir "$trace_parent"
-sudo bpftrace -B line "$scripts/go-test-trace.bt" "$marker" "$endmarker" >"$tstream" 2>"$tracer_scratch/stderr" &
+sudo "$(type -P bpftrace)" -B line "$scripts/go-test-trace.bt" "$marker" "$endmarker" >"$tstream" 2>"$tracer_scratch/stderr" &
 tracer=$!
 i=0
 until grep -q 'go-test-trace.bt: ready' "$tstream" 2>/dev/null; do
@@ -487,6 +572,31 @@ check "a binary that leaves a process running ends the wrapper with its own stat
 check "within seconds, not the minute the process would run" "$([ $((SECONDS - started)) -lt 30 ] && echo true || echo false)"
 check "and says it killed what was left" "$(contains "$out" 'processes it started still ran 1 s later; they were killed with the cgroup')"
 git_ checkout -q -- data/written.txt
+
+echo "case: the real tracer records access and readlink as reads and rename, unlink and link as writes"
+# A binary that checks a tracked file with access (bash's test -r), reads a tracked symlink's target,
+# renames one tracked file onto another and unlinks a third; its interpreter is named whole so the
+# kernel runs it under one exec, as a test binary is.
+{
+  echo "#!$(type -P bash)"
+  cat <<'WALKBIN'
+test -r ../../data/declared.txt
+readlink ../../data/symlink.txt >/dev/null
+mv ../../data/aftergit.txt ../../data/closure.txt
+rm ../../data/gitonly.txt
+eval "${BINARY_END:-exit 0}"
+WALKBIN
+} >"$work/walk.test"
+chmod +x "$work/walk.test"
+wrap walkcalls 'exit 0' "$work/walk.test" -test.v=test2json
+check "the wrapper exits with the binary's status 0" "$(is "$status" 0)"
+check "the record is finished" "$(is "$(record walkcalls .complete)" true)"
+check "the access check is a read, named by the binary" "$(is "$(record walkcalls '.reads["data/declared.txt"]')" walk.test)"
+check "the readlink is a read, named by readlink" "$(is "$(record walkcalls '.reads["data/symlink.txt"]')" readlink)"
+check "the rename's new side is written" "$(is "$(record walkcalls '.written | index("data/closure.txt") != null')" true)"
+check "the rename's old side is written" "$(is "$(record walkcalls '.written | index("data/aftergit.txt") != null')" true)"
+check "the unlinked file is written" "$(is "$(record walkcalls '.written | index("data/gitonly.txt") != null')" true)"
+git_ checkout -q -- data/aftergit.txt data/closure.txt data/gitonly.txt
 else
   echo "skip: the wrapper's run cases need the real tracer (sudo, cgroup v2, the pinned bpftrace and BTF); this machine has none, so CI runs them"
 fi

@@ -248,7 +248,7 @@ Each Go job's own run sees those.
 On a runner, .github/scripts/go-test.sh starts one bpftrace for its run (`.github/scripts/go-test-trace.bt`) before gotestsum,
 and hands go test `-exec go-test-trace.sh`,
 which runs the test binary in a cgroup of its own, keyed to that tracer, stopping no process,
-and records each tracked file the binary or any process under it opened, stat-ed or executed, and the writes that make a path its own output,
+and records each tracked file the binary or any process under it opened, stat-ed, checked with access, read the link of or executed, and the writes that make a path its own output,
 but for the reads that are not the test's (below).
 Where the step's command or GOFLAGS names an -exec program, that program runs behind the wrapper and starts the binary:
 envoy-go's jobs name `.github/scripts/go-cpu-exec.py` in GOFLAGS, so each of their test binaries runs under the trace and writes its CPU row
@@ -325,9 +325,13 @@ The cost is near zero per binary, since bpftrace stops no process:
 a traced test keeps the timing, the signals and the setuid sudo it has untraced,
 which is why this trace replaced the strace one, whose ptrace stop changed what fifteen tests saw.
 One bpftrace runs for the whole run rather than one per binary, so its start cost is paid once.
-The kernel's hooks give absolute paths (path() on a struct path), so the reader resolves no name against a working directory;
-access, readlink, unlink, rename, link and symlink reach no hook that bears a struct path, so the tracer emits none,
-and a file a test access()es or readlink()s is opened or stat-ed too (go-test-trace.bt's header).
+For opens, stats, truncates and execs the kernel's hooks give absolute paths (path() on a struct path), so the reader resolves no name against a working directory.
+access, readlink, unlink, rename, link and symlink reach hooks that bear a dentry but no struct path the kernel's path() allowlist covers,
+so the tracer walks the dentry's d_parent chain to the root, up to a depth bound, and prints each component for the reader to join (go-test-trace.bt's header).
+The deepest path the walk renders is the deepest checkout file joined to the runner's checkout /home/runner/work/legion/legion, 16 path components;
+the temporary directories the tests use are shallower, and both are on the runner's root mount, so the walk crosses no mount and each chain reaches the real root.
+The depth bound is 40, a wide margin over that; a path deeper than it fails the record closed, naming the path's first components.
+The walk is a bounded in-kernel pointer chase per call and starts no process, so the trace's cost stays near zero (what it adds per Go job is measured in the CI proofs).
 git's opens and stats are dropped in the kernel, the first of the left-out rules,
 so git's flood of a tree-wide stat keeps no other event off the ring buffer;
 a lost-event count from bpftrace fails the run closed.

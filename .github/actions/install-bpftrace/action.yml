@@ -31,4 +31,4 @@ runs:
         ci_tools_fetch "$row" "$RUNNER_TEMP/bpftrace/bpftrace"
         chmod +x "$RUNNER_TEMP/bpftrace/bpftrace"
         echo "$RUNNER_TEMP/bpftrace" >> "$GITHUB_PATH"
-        "$RUNNER_TEMP/bpftrace/bpftrace" --version
+        sudo "$RUNNER_TEMP/bpftrace/bpftrace" --version

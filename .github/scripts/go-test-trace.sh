@@ -49,10 +49,8 @@
 #     record from its cgroup's events between the two marks; then it removes the cgroup.
 # go-test.sh stops the tracer after gotestsum and fails the run where the tracer died or lost an event.
 #
-# THE CALLS COVERED, and how. The tracer's hooks give absolute paths the kernel resolved through its
-# symbolic links (path() on a struct path), so this reader needs no working-directory or descriptor
-# tracking. go-test-trace.bt's header says which kernel hook covers each read and which the kernel's
-# path() allowlist leaves uncovered:
+# THE CALLS COVERED, and how. The open, stat, truncate and exec hooks bear a struct path, so the
+# kernel resolves it (path()) and the line holds the absolute path, which this reader reads whole:
 #   open, openat, openat2, creat     security_file_open: the file's bytes are read, or written by its
 #                                    flags (O_WRONLY, O_RDWR, O_CREAT, O_TRUNC).
 #   stat, lstat, statx, newfstatat   security_inode_getattr, which every stat flavour reaches.
@@ -61,12 +59,14 @@
 #   clone, clone3, fork, vfork       sched_process_fork: the process tree, so a child that runs none
 #                                    of its own execs is named by its parent's program.
 #   truncate, truncate64             vfs_truncate: a write of the path.
-# access, readlink, unlink, rename, link and symlink reach no hook of the kernel's path() allowlist
-# that bears a struct path, so the tracer renders no absolute path for them and emits none; a file a
-# test access()es or readlink()s is opened or stat-ed too, and a tracked file it renames, links or
-# unlinks is rare and, where it writes one through open or truncate, covered (go-test-trace.bt's
-# header). git's opens and stats are dropped in the kernel, the first of the
-# reader's trace_left_out rules, so git's flood keeps no event off the ring buffer.
+# access, readlink, unlink, rename, link and symlink reach hooks that bear a dentry but no struct path
+# the kernel's path() allowlist covers, so the tracer walks the dentry's d_parent chain to the root,
+# up to a depth bound, prints each component (leaf first) keyed by the thread id and then a terminator
+# naming the call, and this reader joins the components into the absolute path (access and readlink are
+# reads; unlink, rename, link and symlink are writes; a rename onto a tracked file marks it written).
+# A path deeper than the bound fails the record closed (go-test-trace.bt's header says the hooks, the
+# bound and how the walk crosses no mount). git's opens, stats and these calls are dropped in the
+# kernel, the first of the reader's trace_left_out rules, so git's flood keeps no event off the ring.
 #
 # THE BINARY KEEPS ITS EXIT, ITS SIGNALS AND ITS TIMEOUTS. The launcher writes its own pid and execs
 # the binary in its place, so the binary's pid is this wrapper's own child: it waits on it and exits
@@ -124,11 +124,14 @@ preflight() {
     echo "::error::go-test-trace.sh: bpftrace is not on PATH; .github/actions/install-bpftrace installs the version .github/ci-tools.yaml pins $note" >&2
     bad=1
   else
-    version=$("$bpftrace" --version 2>&1) || true
-    if [[ "$version" =~ ([0-9]+\.[0-9]+\.[0-9]+) ]] && version_ge "${BASH_REMATCH[1]}" "$BPFTRACE_MIN"; then
-      :
+    version=$(sudo -n "$bpftrace" --version 2>&1) || true
+    if [[ "$version" =~ ([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+      if ! version_ge "${BASH_REMATCH[1]}" "$BPFTRACE_MIN"; then
+        echo "::error::go-test-trace.sh: bpftrace at $bpftrace is \`$version\`, not the pinned $BPFTRACE_MIN or later, which path() needs on these kernels $note" >&2
+        bad=1
+      fi
     else
-      echo "::error::go-test-trace.sh: bpftrace at $bpftrace is \`$version\`, not the pinned $BPFTRACE_MIN or later, which path() needs on these kernels $note" >&2
+      echo "::error::go-test-trace.sh: bpftrace at $bpftrace printed no version this preflight could read through sudo (\`$version\`); the tracer runs it as root, and it must report $BPFTRACE_MIN or later $note" >&2
       bad=1
     fi
   fi
