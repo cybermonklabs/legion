@@ -49,7 +49,8 @@ func OwedNewsItems(news TreeNews, root string) []OwedNewsItem {
 
 // NewsHolder is the claim that holds one agent's step of a member now, as the reconcile, the start,
 // the send and the root architect's summary all name it (NewsClaims.HolderOf): the claim of the
-// role of the member's running step that agent works, or, for a member in accepting, the architect
+// role of the member's step that takes work and that agent works (PhaseHolder), or, for a member
+// in accepting, the architect
 // that owns it. Issue is the issue whose role that claim holds, the member itself or the issue the
 // owning architect's token names, and Role and Token are the claim's.
 type NewsHolder struct {
@@ -159,16 +160,16 @@ func (c *NewsClaims) Member(ctx context.Context, tx pgx.Tx, records Store, key s
 // member itself, as the reviewer's approval notice that moved it there was routed and as sign_off
 // accepts it, which ends at its own architect while that claim holds its role, else at the nearest
 // one above it whose claim does, else at the tree root's), told on the record of agent, its
-// accepting step's; for a member in any other phase, the claim of the agent's running step
-// (PhaseHolder). The daemon's reconcile hands an agent's news to it, a start carries the news of
-// the agents it holds, a send tells an agent only while the claim it is held for is it, and the
-// root architect's summary says how it is told.
+// accepting step's; for a member in any other phase, the claim of the role of the agent's step
+// that takes work (PhaseHolder). The daemon's reconcile hands an agent's news to it, a start
+// carries the news of the agents it holds, a send tells an agent only while the claim it is held
+// for is it, and the root architect's summary says how it is told.
 //
-// An agent it names no holder of is held by no claim, in every one of those readers alike: a step
-// no role holds, and a token that cannot be built, the owning architect's among them. No news-only
-// start is queued for such an agent, no start attaches its news, a send drops it, and the summary
-// says that the next start of its phase tells it, as it says of a member whose holder has no
-// claim. The walk is read in the caller's transaction, once.
+// An agent it names no holder of is held by no claim, in every one of those readers alike: an
+// agent that works no step that takes work, and a token that cannot be built, the owning
+// architect's among them. No news-only start is queued for such an agent, no start attaches its
+// news, a send drops it, and the summary says that the next start of its phase tells it, as it
+// says of a member whose holder has no claim. The walk is read in the caller's transaction, once.
 func (c *NewsClaims) HolderOf(ctx context.Context, tx pgx.Tx, records Store, member Issue, agent claim.Agent) (NewsHolder, bool, error) {
 	switch {
 	case c.project == "":
