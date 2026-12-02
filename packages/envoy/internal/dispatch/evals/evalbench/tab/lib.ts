@@ -298,7 +298,10 @@ export interface BrowserContext {
   /** A Chrome DevTools Protocol session attached to one page of the context (Chromium alone). */
   newCDPSession(page: Page): Promise<CDPSession>;
   request: {
-    get(url: string, options: Record<string, unknown>): Promise<{ status(): number }>;
+    get(
+      url: string,
+      options: Record<string, unknown>
+    ): Promise<{ status(): number; json(): Promise<unknown>; dispose(): Promise<void> }>;
   };
   close(): Promise<void>;
 }
@@ -2803,7 +2806,7 @@ function isList(value: unknown): value is unknown[] {
 }
 
 /** The state a snapshot's body is. */
-function stateOf(body: Record<string, unknown>): ViewState {
+export function stateOf(body: Record<string, unknown>): ViewState {
   const state: ViewState = new Map();
   for (const [name, value] of Object.entries(body)) {
     state.set(name, isList(value) ? new Map(value.map((item) => [itemId(item), item])) : value);
@@ -2892,6 +2895,71 @@ export function pathOf(text: string): Step[] {
 /** A path's text as a log line shows it. */
 export function shown(text: string): string {
   return text.replaceAll(SEPARATOR, " / ");
+}
+
+export const isNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+/** Equality for the scalar leaves, with the same roundoff allowance as calibration. */
+export function sameLeafValue(a: unknown, b: unknown): boolean {
+  return isNumber(a) && isNumber(b) ? Math.abs(a - b) < 1e-9 : a === b;
+}
+
+/** The write id and, for a job, its run id and the job's key within that run. */
+export type DroppedWrite = { id: string; run_id?: string; job_id?: string; deploy_id?: string };
+export type RouteEnd = { value: unknown } | { error: string };
+
+export function droppedLeafVerdict(
+  pageEnd: unknown,
+  routeEnd: RouteEnd,
+  expected: number,
+  writes: readonly DroppedWrite[]
+): "stale-view" | "stored-differs" | "steps-differ" | "inconclusive" {
+  if ("error" in routeEnd || sameLeafValue(pageEnd, expected)) return "inconclusive";
+  if (sameLeafValue(routeEnd.value, expected)) return "stale-view";
+  if (!sameLeafValue(routeEnd.value, pageEnd)) return "inconclusive";
+  const runs = new Set<string>();
+  const deploys = new Set<string>();
+  for (const write of writes) {
+    if (write.run_id !== undefined) {
+      if (runs.has(write.run_id)) return "steps-differ";
+      runs.add(write.run_id);
+    }
+    if (write.deploy_id !== undefined) {
+      if (deploys.has(write.deploy_id)) return "steps-differ";
+      deploys.add(write.deploy_id);
+    }
+  }
+  return "stored-differs";
+}
+
+export interface DroppedLeaf {
+  view: string;
+  leaf: string;
+  start: number;
+  pageEnd: unknown;
+  step: number;
+  writes: readonly DroppedWrite[];
+  dayWrites: readonly DroppedWrite[];
+}
+
+/** The dropped-leaf RESULT body, before result adds its prefix and any pair tag. */
+export function droppedLeafLine(
+  phase: string,
+  page: string,
+  { view, leaf, start, pageEnd, step, writes, dayWrites }: DroppedLeaf,
+  routeEnd: RouteEnd
+): string {
+  const expected = start + writes.length * step;
+  const verdict = droppedLeafVerdict(pageEnd, routeEnd, expected, writes);
+  const pageValue = JSON.stringify(pageEnd) ?? "missing";
+  const routeValue = "value" in routeEnd ? (JSON.stringify(routeEnd.value) ?? "missing") : "unread";
+  return (
+    `tab recompute dropped phase=${phase} page=${page} view=${JSON.stringify(view)} leaf=${JSON.stringify(shown(leaf))} ` +
+    `start=${start} page_end=${pageValue} route_end=${routeValue} ` +
+    `writes=${writes.length} step=${step} expected=${expected} verdict=${verdict} write_ids=${JSON.stringify(dayWrites)}` +
+    ("error" in routeEnd ? ` route_error=${JSON.stringify(routeEnd.error)}` : "")
+  );
 }
 
 /** The step an array element of `parent` takes: a series by its name, a day by its date, an item
@@ -3183,6 +3251,42 @@ export async function printServerWarnings(
 /** The query of a view a page subscribed, as URL parameters: none where it names none. */
 export function queryOf(view: View | undefined): URLSearchParams {
   return new URLSearchParams(typeof view?.query === "string" ? view.query : "");
+}
+
+/** The GET that mirrors an Evals tab view, with a preset ending at the sample time. */
+export function viewGetPath(view: View, at: Date): string {
+  if (typeof view.project !== "string") throw new Error("the view has no project");
+  const root = `/api/v1/projects/${encodeURIComponent(view.project)}`;
+  let path: string;
+  switch (view.kind) {
+    case "evals":
+    case "evals-layout":
+      path = `${root}/${view.kind}`;
+      break;
+    case "items":
+      if (typeof view.slug !== "string") throw new Error("the items view has no slug");
+      path = `${root}/evals/${encodeURIComponent(view.slug)}/items`;
+      break;
+    case "project-timeline":
+      path = `${root}/timeline`;
+      break;
+    case "legion-read":
+      return `${root}/legion/read`;
+    default:
+      throw new Error(`no GET for view kind ${view.kind}`);
+  }
+  const query = queryOf(view);
+  const { preset, from, to } = asRecord(view.window);
+  if (isNumber(preset)) {
+    query.set("from", new Date(at.getTime() - preset * 86_400_000).toISOString());
+    query.set("to", at.toISOString());
+  } else if (typeof from === "string" && typeof to === "string") {
+    query.set("from", from);
+    query.set("to", to);
+  } else {
+    throw new Error("the view has no window");
+  }
+  return `${path}?${query}`;
 }
 
 /** Whether a recompute's line (LOGGED.recompute) is one of view's, a view a page subscribed that

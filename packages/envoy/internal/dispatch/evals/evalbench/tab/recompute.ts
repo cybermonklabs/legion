@@ -32,8 +32,15 @@
 // stands k steps from its value at the phase's start, and each of its own leaves (a leaf under the
 // written item's own entry, a run's row on the timeline) differs from it. The delay is that
 // presentation less the write's commit (pg_xact_commit_timestamp, track_commit_timestamp on). A
-// leaf that does not end the phase at its start value plus its writes' steps is dropped and named,
-// and a view with no leaf for a write is not judged for it. Budget (spec R4, R17, R21): every
+// leaf that does not end the phase at its start value plus its writes' steps is dropped.
+// The drive keeps the MARK lines and prints one `RESULT tab recompute dropped` for each dropped
+// leaf. It compares the frozen page value with the view's own GET before any undo, using one
+// GET per affected view across the pages. The line reports the start, step, expected and end
+// values, and the write IDs for the day. The count uses the leaf's own write family.
+// If the GET matches the expectation, the verdict is `stale-view`. If it matches the unexpected
+// page value, the verdict is `steps-differ` for writes that share a run or deploy and
+// `stored-differs` otherwise. An unread GET or a third value gives `inconclusive`.
+// A view with no leaf for a write is not judged for it. Budget (spec R4, R17, R21): every
 // judged write reaches each page within 2 s; a write that never reaches one fails.
 //
 // The trace (item 5 of the architect's ruling on T33's misses,
@@ -95,7 +102,11 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   type Browser,
+  type BrowserContext,
+  type DroppedLeaf,
+  type DroppedWrite,
   database,
+  droppedLeafLine,
   exitStatus,
   type Frame,
   fail,
@@ -103,6 +114,7 @@ import {
   flatten,
   frameKey,
   ioLine,
+  isNumber,
   LiveLog,
   LOGGED,
   type Logged,
@@ -121,6 +133,7 @@ import {
   printServerWarnings,
   queryOf,
   Replay,
+  type RouteEnd,
   rank,
   readDiskStats,
   readerContext,
@@ -130,13 +143,16 @@ import {
   result,
   rewriteText,
   type Step,
+  sameLeafValue,
   sectionsPainted,
   serverLines,
   shown,
   slowPassOf,
   splitOf,
+  stateOf,
   type View,
   type ViewState,
+  viewGetPath,
 } from "./lib";
 
 const given = flags(process.argv.slice(2));
@@ -260,6 +276,7 @@ async function settle(from: number, least = o.settle, cap = o.cap): Promise<numb
 /** One page of the tab: its live socket's views replayed, and what a phase watches of them. */
 interface TabPage {
   name: string;
+  context: BrowserContext;
   page: Page;
   log: LiveLog;
   replay: Replay;
@@ -361,7 +378,7 @@ async function openTab(name: string, browser: Browser): Promise<TabPage> {
   const context = await readerContext(browser, base, login, split);
   const page = await context.newPage();
   const log = new LiveLog(false);
-  const tab: TabPage = { name, page, log, replay: new Replay(log), watch: null };
+  const tab: TabPage = { name, context, page, log, replay: new Replay(log), watch: null };
   log.onFrame = (frame) => onFrame(tab, frame);
   log.listen(page);
   await page.goto(`${base}/projects/${encodeURIComponent(project)}/evals?window=84d`, {
@@ -634,8 +651,6 @@ for (const tab of tabs) {
 type Leaves = Map<string, { count: [string, number][]; own: string[] }>;
 const families = new Map<string, { items: Item[]; leaves: Map<string, Leaves> }>();
 
-const isNumber = (value: unknown): value is number =>
-  typeof value === "number" && Number.isFinite(value);
 const fill = (template: string, values: { day?: string; item?: string }) =>
   template.replace("d:*", `d:${values.day ?? "*"}`).replace("k:*", `k:${values.item ?? "*"}`);
 
@@ -796,6 +811,99 @@ const factsWriteOf = (item: Item, extra: Partial<Write> = {}): Write => ({
 
 let worstOfAll = 0;
 
+/** Checks the calibrated steps against the frozen page, retaining the data for each mismatch. */
+function droppedLeaves(
+  tab: TabPage,
+  watch: Watch,
+  perFamilyDay: Map<string, Write[]>,
+  idsByDay: Map<string | null, DroppedWrite[]>
+): Map<string, DroppedLeaf> {
+  const bad = new Map<string, DroppedLeaf>();
+  for (const [key, writes] of perFamilyDay) {
+    const [family, day] = key.split(" ");
+    const leaves = families.get(family)?.leaves.get(tab.name);
+    if (leaves === undefined) continue;
+    const ids = writes.map(writeIdentity);
+    const dayWrites = idsByDay.get(day) ?? ids;
+    for (const [view, { count }] of leaves) {
+      for (const [template, step] of count) {
+        const leaf = fill(template, { day });
+        const start = watch.start.get(view)?.get(leaf);
+        const pageEnd = watch.now.get(view)?.get(leaf);
+        if (isNumber(start) && !sameLeafValue(pageEnd, start + writes.length * step)) {
+          const name = `${view} ${leaf}`;
+          if (!bad.has(name))
+            bad.set(name, { view, leaf, start, pageEnd, step, writes: ids, dayWrites });
+        }
+      }
+    }
+  }
+  return bad;
+}
+
+function writeIdentity(write: Write): DroppedWrite {
+  // The drive writes one GitHub workflow repository. There a deploy is keyed by its run, and
+  // delivery_run_jobs keys a job within that run by its name, not a numeric job id.
+  return write.family === "job"
+    ? { id: write.id, run_id: write.item, job_id: source.prod }
+    : { id: write.id };
+}
+
+type ViewRouteRead = { state: ViewState } | { error: string };
+
+async function readViewRoute(
+  tab: TabPage,
+  view: View | undefined,
+  at: Date
+): Promise<ViewRouteRead> {
+  if (view === undefined) return { error: "page did not record the view subscription" };
+  try {
+    const path = viewGetPath(view, at);
+    const response = await tab.context.request.get(base + path, {
+      headers: { "Cache-Control": "no-cache" },
+      maxRedirects: 0,
+      timeout: o.timeoutMs,
+    });
+    try {
+      if (response.status() !== 200) return { error: `GET answered ${response.status()}` };
+      const body = await response.json();
+      if (body === null || typeof body !== "object" || Array.isArray(body))
+        return { error: "GET did not answer a JSON object" };
+      return { state: stateOf(body as Record<string, unknown>) };
+    } finally {
+      await response.dispose();
+    }
+  } catch {
+    return { error: "could not read the view's GET" };
+  }
+}
+
+async function reportDroppedLeaves(
+  phase: string,
+  at: Date,
+  drops: readonly { tab: TabPage; bad: Map<string, DroppedLeaf> }[]
+): Promise<void> {
+  const requests = new Map<string, Promise<ViewRouteRead>>();
+  for (const { tab, bad } of drops) {
+    if (bad.size === 0) continue;
+    const subs = subsByView(tab);
+    for (const { view } of bad.values()) {
+      if (!requests.has(view))
+        requests.set(view, readViewRoute(tab, tab.log.views.get(subs.get(view) ?? ""), at));
+    }
+  }
+  for (const { tab, bad } of drops) {
+    for (const leaf of bad.values()) {
+      const read = await requests.get(leaf.view);
+      const end: RouteEnd =
+        read !== undefined && "state" in read
+          ? { value: leafAt(read.state, pathOf(leaf.leaf)) }
+          : { error: read?.error ?? "view's GET was not read" };
+      result(droppedLeafLine(phase, tab.name, leaf, end));
+    }
+  }
+}
+
 async function runPhase(name: string, writes: Write[], note: string): Promise<void> {
   const quietBefore = await gate();
   // What each page watches: each family's leaves for the days and items of the phase's writes.
@@ -853,9 +961,22 @@ async function runPhase(name: string, writes: Write[], note: string): Promise<vo
   polling = false;
   await pollTask;
   result(ioLine(name, rate, "end", readIoPressure(), readDiskStats(pgdata)));
+  const ended = new Date();
   const watches = tabs.map((tab) => tab.watch);
   for (const tab of tabs) tab.watch = null;
+  const usable = writes.filter((write) => ok(write) && write.day !== null);
+  const perFamilyDay = Map.groupBy(usable, (write) => `${write.family} ${write.day}`);
+  const idsByDay = new Map<string | null, DroppedWrite[]>();
+  for (const [day, onDay] of Map.groupBy(usable, (write) => write.day))
+    idsByDay.set(day, onDay.map(writeIdentity));
+  const judgedPages = tabs.flatMap((tab, index) => {
+    const watch = watches[index];
+    if (watch === null || watch === undefined) return [];
+    return [{ tab, watch, bad: droppedLeaves(tab, watch, perFamilyDay, idsByDay) }];
+  });
+  await reportDroppedLeaves(name, ended, judgedPages);
   await commitTimes(writes, tracked);
+  usable.sort((x, y) => (x.commit ?? 0) - (y.commit ?? 0));
   const refused = writes.filter((write) => !ok(write));
   mark(
     `phase ${name}: ${writes.length} writes in ${((last - started) / 1000).toFixed(1)} s (${note}); settled ${settled.toFixed(0)} s after the last; ` +
@@ -883,10 +1004,8 @@ async function runPhase(name: string, writes: Write[], note: string): Promise<vo
   let phaseWorst = 0;
   let phaseUnreflected = 0;
   const slowest = new Map<Write, Slowest & { tab: TabPage }>();
-  for (const [index, tab] of tabs.entries()) {
-    const watch = watches[index];
-    if (watch === null || watch === undefined) continue;
-    const judged = await judge(tab, watch, writes);
+  for (const { tab, watch, bad } of judgedPages) {
+    const judged = await judge(tab, watch, usable, bad);
     const delays = judged.delays;
     const worst = delays.length > 0 ? Math.max(...delays) : null;
     phaseWorst = Math.max(phaseWorst, worst ?? 0);
@@ -898,10 +1017,10 @@ async function runPhase(name: string, writes: Write[], note: string): Promise<vo
     result(
       `tab recompute phase=${name} rate=${rate} page=${tab.name} writes=${writes.length} judged=${judged.judged} ` +
         `median_ms=${ms(rank(delays, 0.5))} p90_ms=${ms(rank(delays, 0.9))} max_ms=${ms(worst)} over_2s=${delays.filter((x) => x > BOUND_MS).length} ` +
-        `unreflected=${judged.unreflected.length} reflected_at_commit=${judged.early} leaves_dropped=${judged.dropped.length} ` +
+        `unreflected=${judged.unreflected.length} reflected_at_commit=${judged.early} leaves_dropped=${bad.size} ` +
         `worst_view=${JSON.stringify(judged.worstView)} budget_ms=${BOUND_MS}`
     );
-    for (const line of judged.dropped.slice(0, 5))
+    for (const line of [...bad.keys()].slice(0, 5))
       mark(`phase ${name} page=${tab.name} dropped leaf ${shown(line)}`);
     for (const write of judged.unreflected.slice(0, 5))
       mark(`phase ${name} page=${tab.name} unreflected ${write}`);
@@ -943,13 +1062,13 @@ interface Slowest {
 async function judge(
   tab: TabPage,
   watch: Watch,
-  writes: Write[]
+  usable: Write[],
+  bad: ReadonlyMap<string, DroppedLeaf>
 ): Promise<{
   judged: number;
   delays: number[];
   unreflected: string[];
   early: number;
-  dropped: string[];
   worstView: string | null;
   slowest: Map<Write, Slowest>;
 }> {
@@ -959,9 +1078,6 @@ async function judge(
   for (const frame of await readFrames(tab.page, moved))
     timings.set(frameKey(frame.socket, frame.index), frame);
   const leaves = (family: string) => families.get(family)?.leaves.get(tab.name);
-  const usable = writes
-    .filter((write) => ok(write) && write.day !== null && leaves(write.family) !== undefined)
-    .sort((x, y) => (x.commit ?? 0) - (y.commit ?? 0));
   const perDay = new Map<string, number>();
   const rankOf = new Map<Write, number>();
   for (const write of usable) {
@@ -970,19 +1086,6 @@ async function judge(
     rankOf.set(write, perDay.get(key) ?? 0);
   }
   const final = watch.now;
-  const bad = new Set<string>();
-  for (const [key, n] of perDay) {
-    const [family, onDay] = key.split(" ");
-    for (const [view, { count }] of leaves(family ?? "") ?? new Map()) {
-      for (const [template, step] of count) {
-        const text = fill(template, { day: onDay });
-        const b0 = watch.start.get(view)?.get(text);
-        const f1 = final.get(view)?.get(text);
-        if (isNumber(b0) && !(isNumber(f1) && Math.abs(f1 - (b0 + n * step)) < 1e-9))
-          bad.add(`${view} ${text}`);
-      }
-    }
-  }
   type Use = { count: [string, number][]; own: string[] };
   const uses = new Map<Write, Map<string, Use>>();
   for (const write of usable) {
@@ -1095,7 +1198,6 @@ async function judge(
     delays,
     unreflected,
     early,
-    dropped: [...bad],
     worstView,
     slowest: slowestOf,
   };

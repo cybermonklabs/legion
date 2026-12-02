@@ -51,11 +51,15 @@ import {
   cpuStatOf,
   cpuThrottled,
   type DomCount,
+  type DroppedLeaf,
+  type DroppedWrite,
   dbTopLines,
   diskStatsOf,
   domAt,
   domLine,
   driverCpuLine,
+  droppedLeafLine,
+  droppedLeafVerdict,
   exitStatus,
   fail,
   framesIn,
@@ -76,6 +80,7 @@ import {
   judgedFields,
   LOGGED,
   type Logged,
+  leafAt,
   lineTagOf,
   type MeasureWire,
   MODULE_CACHE_CHROMIUM,
@@ -89,6 +94,8 @@ import {
   PROFILE_INTERVAL_US,
   partsText,
   passPartsText,
+  pathOf,
+  pathText,
   payloadSplitLines,
   payloadTexts,
   payloadViewOf,
@@ -127,6 +134,7 @@ import {
   speedOf,
   splitPayload,
   startProfile,
+  stateOf,
   stopProfile,
   taggedLine,
   tagLines,
@@ -137,6 +145,7 @@ import {
   timelineRecomputeLines,
   timelineRecomputeSummary,
   type View,
+  viewGetPath,
   type WireBytes,
   wireOf,
 } from "./lib";
@@ -2577,5 +2586,136 @@ describe("the project-timeline recompute summary", () => {
       spy.mockRestore();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the recompute drive's dropped leaves", () => {
+  const first: DroppedWrite = { id: "job:12", run_id: "12", job_id: "release / production" };
+  const second: DroppedWrite = { id: "job:13", run_id: "13", job_id: "release / production" };
+  const distinct = [first, second];
+  const sameRun = [first, { id: "job:12b", run_id: "12", job_id: "release / verify" }];
+  const sameDeploy = [
+    { ...first, deploy_id: "deploy-3" },
+    { ...second, deploy_id: "deploy-3" },
+  ];
+
+  test("a fresh GET at the expectation identifies a stale view even when writes share a run", () => {
+    expect(droppedLeafVerdict(9, { value: 8 + 1e-10 }, 8, sameRun)).toBe("stale-view");
+  });
+
+  test("the GET and page agree at the wrong value for writes on distinct runs", () => {
+    expect(droppedLeafVerdict(9, { value: 9 }, 8, distinct)).toBe("stored-differs");
+  });
+
+  test("the GET and page agree at the wrong value for writes on the same run or deploy", () => {
+    expect(droppedLeafVerdict(9, { value: 9 }, 8, sameRun)).toBe("steps-differ");
+    expect(droppedLeafVerdict(9, { value: 9 }, 8, sameDeploy)).toBe("steps-differ");
+  });
+
+  test("a failed GET or three different values cannot identify one of the three causes", () => {
+    expect(droppedLeafVerdict(9, { value: 7 }, 8, distinct)).toBe("inconclusive");
+    expect(droppedLeafVerdict(undefined, { error: "GET answered 503" }, 8, distinct)).toBe(
+      "inconclusive"
+    );
+    expect(droppedLeafVerdict(undefined, { value: undefined }, 8, distinct)).toBe("stored-differs");
+  });
+
+  const leaf: DroppedLeaf = {
+    view: 'evals  {"preset":84} kind=delivery&limit=200',
+    leaf: pathText([
+      ["f", "items"],
+      ["k", "ACME/deploy-frequency"],
+      ["f", "series"],
+      ["s", "deploys"],
+      ["f", "days"],
+      ["d", "2026-11-16"],
+      ["f", "statistics"],
+      ["f", "deploys"],
+    ]),
+    start: 10,
+    pageEnd: 9,
+    step: -1,
+    writes: distinct,
+    dayWrites: [...distinct, { id: "facts:ACME-9" }],
+  };
+  const prefix =
+    'tab recompute dropped phase=B page=page2 view="evals  {\\"preset\\":84} kind=delivery&limit=200" ' +
+    'leaf="f:items / k:ACME/deploy-frequency / f:series / s:deploys / f:days / d:2026-11-16 / f:statistics / f:deploys"';
+
+  test("the line includes the sampled values, expectation, and every write id on the day", () => {
+    expect(droppedLeafLine("B", "page2", leaf, { value: 8 })).toBe(
+      `${prefix} start=10 page_end=9 route_end=8 writes=2 step=-1 expected=8 verdict=stale-view ` +
+        'write_ids=[{"id":"job:12","run_id":"12","job_id":"release / production"},' +
+        '{"id":"job:13","run_id":"13","job_id":"release / production"},{"id":"facts:ACME-9"}]'
+    );
+    expect(droppedLeafLine("B", "page2", leaf, { value: 9 })).toContain(
+      "route_end=9 writes=2 step=-1 expected=8 verdict=stored-differs"
+    );
+    expect(
+      droppedLeafLine("B", "page2", { ...leaf, writes: sameRun, dayWrites: sameRun }, { value: 9 })
+    ).toContain(
+      "route_end=9 writes=2 step=-1 expected=8 verdict=steps-differ " +
+        'write_ids=[{"id":"job:12","run_id":"12","job_id":"release / production"},' +
+        '{"id":"job:12b","run_id":"12","job_id":"release / verify"}]'
+    );
+    expect(droppedLeafLine("B", "page2", leaf, { error: "GET answered 503" })).toContain(
+      "route_end=unread writes=2 step=-1 expected=8 verdict=inconclusive"
+    );
+  });
+
+  test("a GET body supplies the same keyed series and day path as a live snapshot", () => {
+    const state = stateOf({
+      items: [
+        {
+          id: "ACME/deploy-frequency",
+          series: [
+            {
+              series: "deploys",
+              days: [
+                { day: "2026-11-15", statistics: { deploys: 3 } },
+                { day: "2026-11-16", statistics: { deploys: 8 } },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(leafAt(state, pathOf(leaf.leaf))).toBe(8);
+  });
+});
+
+describe("viewGetPath", () => {
+  const at = new Date("2026-11-17T18:00:00Z");
+
+  test("the evals GET keeps the kind, compare range and limit and resolves the same preset", () => {
+    const path = viewGetPath(
+      {
+        kind: "evals",
+        project: "ACME",
+        window: { preset: 84 },
+        query: "kind=delivery&compare_from=2026-06-02&compare_to=2026-08-25&limit=200",
+      },
+      at
+    );
+    expect(path).toBe(
+      "/api/v1/projects/ACME/evals?kind=delivery&compare_from=2026-06-02&compare_to=2026-08-25&limit=200" +
+        "&from=2026-08-25T18%3A00%3A00.000Z&to=2026-11-17T18%3A00%3A00.000Z"
+    );
+  });
+
+  test("the layout GET keeps both card keys and the explicit window", () => {
+    const path = viewGetPath(
+      {
+        kind: "evals-layout",
+        project: "ACME",
+        window: { from: "2026-10-20T00:00:00Z", to: "2026-11-17T00:00:00Z" },
+        query: "kind=legion&card=work-time&card=rework",
+      },
+      at
+    );
+    expect(path).toBe(
+      "/api/v1/projects/ACME/evals-layout?kind=legion&card=work-time&card=rework" +
+        "&from=2026-10-20T00%3A00%3A00Z&to=2026-11-17T00%3A00%3A00Z"
+    );
   });
 });
