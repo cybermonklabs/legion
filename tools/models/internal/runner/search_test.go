@@ -2,13 +2,13 @@ package runner
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,9 +19,131 @@ import (
 )
 
 const simOK = "[ok] No violation found (3ms).\nChecked invariants: mutex\n"
-const tlcOK = "Model checking completed. No error has been found.\n9 states generated, 5 distinct states found, 0 states left on queue.\n[ok] No violation found (43ms).\n"
-const tlcBad = "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n[violation] Found an issue (40ms).\n"
-const tlcWitness = "Error: Invariant q_noObservation0 is violated.\n[observed] Observed reached (1ms).\n"
+
+// TLC's own output: the exhaustive stage runs TLC itself, so none of quint's summary lines appear.
+const tlcOK = "Model checking completed. No error has been found.\n9 states generated, 5 distinct states found, 0 states left on queue.\n"
+const tlcBad = "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n"
+const tlcWitness = "Error: Invariant q_noObservation0 is violated.\n"
+
+// A transpiled entry, as `quint compile --target=tlaplus` prints it.
+const transpiled = "---- MODULE model ----\nEXTENDS Integers\n====\n"
+
+func isTranspile(c checker.Command) bool { return len(c.Args) > 1 && c.Args[1] == "compile" }
+func isTLC(c checker.Command) bool       { return slices.Contains(c.Args, "tlc2.TLC") }
+
+// timedOut is what Capture returns for a command its own timeout stopped: the problem it writes
+// and the timeout it records.
+func timedOut(c checker.Command) checker.Output {
+	return checker.Output{Code: -1, Problem: checker.TimedOutAfter(c.Timeout), Timeout: c.Timeout, Elapsed: new(c.Timeout)}
+}
+
+// tlcCheckOf reads back the operator a TLC run checks, as "<operator> == <body>".
+func tlcCheckOf(t *testing.T, c checker.Command) string {
+	t.Helper()
+	data, err := os.ReadFile(c.Args[len(c.Args)-1])
+	if err != nil {
+		t.Fatalf("wrapper module: %v", err)
+	}
+	for line := range strings.Lines(string(data)) {
+		if strings.Contains(line, " == ") {
+			return strings.TrimSpace(line)
+		}
+	}
+	t.Fatalf("no operator in %s", data)
+	return ""
+}
+
+// tlcModuleOf reads back the transpiled module a TLC run extends.
+func tlcModuleOf(t *testing.T, c checker.Command) string {
+	t.Helper()
+	data, err := os.ReadFile(c.Args[len(c.Args)-1])
+	if err != nil {
+		t.Fatalf("wrapper module: %v", err)
+	}
+	for line := range strings.Lines(string(data)) {
+		if name, ok := strings.CutPrefix(strings.TrimSpace(line), "EXTENDS "); ok {
+			return name
+		}
+	}
+	t.Fatalf("no EXTENDS in %s", data)
+	return ""
+}
+
+// tlcConfigOf reads back the config TLC was given beside its main file.
+func tlcConfigOf(t *testing.T, c checker.Command) string {
+	t.Helper()
+	data, err := os.ReadFile(strings.TrimSuffix(c.Args[len(c.Args)-1], ".tla") + ".cfg")
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	return string(data)
+}
+
+// transpiledFrom answers a transpile with a module that carries its tree's model text, so that a
+// TLC run on it can be traced back to the tree, patched or not, that it checks.
+func transpiledFrom(t *testing.T, c checker.Command) checker.Output {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
+	if err != nil {
+		t.Fatalf("model file: %v", err)
+	}
+	module := c.Args[slices.Index(c.Args, "--main")+1]
+	return checker.Output{Text: "---- MODULE " + module + " ----\n\\* source: " + strings.TrimSpace(string(data)) + "\n====\n"}
+}
+
+// tlcSourceOf reads back the model text of the tree a TLC run checks.
+func tlcSourceOf(t *testing.T, c checker.Command) string {
+	t.Helper()
+	main := c.Args[len(c.Args)-1]
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(main), tlcModuleOf(t, c)+".tla"))
+	if err != nil {
+		t.Fatalf("transpiled module: %v", err)
+	}
+	for line := range strings.Lines(string(data)) {
+		if source, ok := strings.CutPrefix(strings.TrimSpace(line), "\\* source: "); ok {
+			return source
+		}
+	}
+	return ""
+}
+
+// checkText renders what a command checks: a TLC run names it in its wrapper module, every other
+// checker on its command line.
+func checkText(t *testing.T, c checker.Command) string {
+	t.Helper()
+	if isTLC(c) {
+		return tlcCheckOf(t, c)
+	}
+	return strings.Join(c.Args, " ")
+}
+
+// describe renders a search command as "<checker> <module> <what it checks>": a simulation by its
+// flags, a TLC run by the operator its wrapper module defines, a transpile by its module alone.
+func describe(t *testing.T, c checker.Command) string {
+	t.Helper()
+	switch {
+	case isTLC(c):
+		return "tlc " + tlcModuleOf(t, c) + " " + tlcCheckOf(t, c)
+	case isTranspile(c):
+		return "compile " + c.Args[slices.Index(c.Args, "--main")+1]
+	}
+	at := slices.Index(c.Args, "--main")
+	return c.Args[1] + " " + c.Args[at+1] + " " + strings.Join(c.Args[at+2:], " ")
+}
+
+// sourceOf is the model text a check reads: its tree's file for a simulation, the transpiled
+// module's source for a TLC run.
+func sourceOf(t *testing.T, c checker.Command) string {
+	t.Helper()
+	if isTLC(c) {
+		return tlcSourceOf(t, c)
+	}
+	data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
+	if err != nil {
+		t.Fatalf("model file: %v", err)
+	}
+	return strings.TrimSpace(string(data))
+}
 
 func TestExhaustiveWithoutJavaPrintsBuildJobForBaselineAndFault(t *testing.T) {
 	s, m := searchFixture(t)
@@ -82,22 +204,21 @@ func withSampleMiss(t *testing.T, exhaustive bool) *session {
 		if c.Args[0] == "git" {
 			return checker.Capture(ctx, c)
 		}
-		tlc := c.Args[1] == "verify"
-		if slices.Contains(c.Args, "--no-invariant") {
-			if tlc {
+		if isTranspile(c) {
+			return transpiledFrom(t, c)
+		}
+		if isTLC(c) {
+			op := tlcCheckOf(t, c)
+			switch {
+			case strings.HasPrefix(op, "q_noObservation0 =="):
 				return checker.Output{Text: tlcWitness, Code: 1}
-			}
-			return checker.Output{Text: "[not observed] No trace reached reached (5ms).\n", Code: 1}
-		}
-		data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
-		if err != nil {
-			t.Error(err)
-		}
-		if tlc {
-			if slices.Contains(c.Args, "--invariant=expected") || string(data) == "fault\n" {
+			case op == "q_inv == expected", tlcSourceOf(t, c) == "fault":
 				return checker.Output{Text: tlcBad, Code: 1}
 			}
 			return checker.Output{Text: tlcOK}
+		}
+		if slices.Contains(c.Args, "--no-invariant") {
+			return checker.Output{Text: "[not observed] No trace reached reached (5ms).\n", Code: 1}
 		}
 		return checker.Output{Text: simOK}
 	}
@@ -111,6 +232,16 @@ func selected(m manifest.Model, stages ...string) selection.Model {
 func (s *session) runSearchForTest(t *testing.T, m manifest.Model, stages []string) {
 	t.Helper()
 	s.model(t.Context(), selected(m, stages...), nil)
+}
+
+// searchStages runs a model's simulate and exhaustive stages side by side, as quintChecks does.
+func (s *session) searchStages(ctx context.Context, m selection.Model, d manifest.Depth) error {
+	st, err := s.quintSearch(ctx, m, d)
+	if err != nil || st == nil {
+		return err
+	}
+	defer s.removeTree(st.tree)
+	return s.overlap(func(c *session) error { return st.simulate(ctx, c) }, func(c *session) error { return st.exhaustiveStage(ctx, c) })
 }
 
 func TestSampledSearchTLCDecidesWhatSimulationDidNotFind(t *testing.T) {
@@ -162,12 +293,18 @@ func TestNoopFixtureFaultEscapesAtCI(t *testing.T) {
 		if c.Args[0] == "git" {
 			return checker.Capture(ctx, c)
 		}
+		if isTLC(c) {
+			if source := tlcSourceOf(t, c); source != "module main {}" {
+				t.Errorf("TLC ran on %q", source)
+			}
+			return checker.Output{Text: tlcOK}
+		}
 		data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
 		if err != nil || string(data) != "module main {}\n" {
 			t.Errorf("%q %v", data, err)
 		}
-		if c.Args[1] == "verify" {
-			return checker.Output{Text: tlcOK}
+		if isTranspile(c) {
+			return transpiledFrom(t, c)
 		}
 		return checker.Output{Text: simOK}
 	}
@@ -221,27 +358,29 @@ func TestTLCRerunsCombinedHoldAndUsesKindBounds(t *testing.T) {
 		if c.Args[0] == "git" {
 			return checker.Capture(ctx, c)
 		}
-		flag := strings.Join(c.Args[slices.Index(c.Args, "--main")+2:], " ")
-		calls = append(calls, flag+" "+c.Timeout.String())
-		config, err := os.ReadFile(c.Args[slices.Index(c.Args, "--tlc-config")+1])
-		var settings map[string]any
-		if err != nil || json.Unmarshal(config, &settings) != nil || settings["workers"] != float64(1) || settings["maxHeap"] != "-Xmx2G" {
-			t.Errorf("bad config: %s %v", config, err)
+		if isTranspile(c) {
+			return transpiledFrom(t, c)
 		}
-		switch flag {
-		case "--invariants first second", "--invariant=second", "--invariant=expected":
+		op := tlcCheckOf(t, c)
+		calls = append(calls, op+" "+c.Timeout.String())
+		if want := "-Xmx2G"; !slices.Contains(c.Args, want) || !slices.Contains(c.Args, "-workers") || c.Args[slices.Index(c.Args, "-workers")+1] != "1" {
+			t.Errorf("bad TLC command: %v", c.Args)
+		}
+		switch op {
+		case "q_inv == first /\\ second", "q_inv == second", "q_inv == expected":
 			return checker.Output{Text: tlcBad, Code: 1}
-		case "--invariant=first":
+		case "q_inv == first":
 			if c.Timeout == 5*time.Second {
 				return checker.Output{Text: tlcBad, Code: 1}
 			}
-		case "--no-invariant --observation=reached":
+		case "q_noObservation0 == ~reached":
 			return checker.Output{Text: tlcWitness, Code: 1}
 		}
 		return checker.Output{Text: tlcOK}
 	}
 	s.runSearchForTest(t, *m, []string{"exhaustive"})
-	want := []string{"--invariants first second 1s", "--invariant=first 1s", "--invariant=second 1s", "--invariant=expected 2s", "--no-invariant --temporal=live 3s", "--no-invariant --observation=reached 4s", "--invariant=first 5s"}
+	// The two reruns share the hold bound the combined run left, here all of it.
+	want := []string{"q_inv == first /\\ second 1s", "q_inv == expected 2s", "q_temporalProps == live 3s", "q_noObservation0 == ~reached 4s", "q_inv == first 500ms", "q_inv == second 500ms", "q_inv == first 5s"}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("got %v, want %v", calls, want)
 	}
@@ -249,6 +388,115 @@ func TestTLCRerunsCombinedHoldAndUsesKindBounds(t *testing.T) {
 		if r := s.results.Rows[i]; r.Verdict.Status != status {
 			t.Fatal(r)
 		}
+	}
+}
+
+func TestTLCUsesAPerRunBoundWhereNamedAndTheKindBoundElsewhere(t *testing.T) {
+	s, m := searchFixture(t)
+	m.Properties = []manifest.Property{{Name: "first", Kind: "hold"}, {Name: "expected", Kind: "violate", Timeout: "9s"},
+		{Name: "live", Kind: "hold", Temporal: true, Timeout: "8s"}, {Name: "reached", Kind: "witness"}}
+	m.Depths["ci"].Exhaustive.Timeouts = map[string]string{"hold": "1s", "violate": "2s", "temporal": "3s", "witness": "4s", "fault": "5s"}
+	f := faultPatch(t, s, "fault", "model/model.qnt", "before", "after")
+	f.Violates, f.Timeout = "first", "7s"
+	m.Faults = []manifest.Fault{f}
+	var calls []string
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "git" {
+			return checker.Capture(ctx, c)
+		}
+		if isTranspile(c) {
+			return transpiledFrom(t, c)
+		}
+		op := tlcCheckOf(t, c)
+		calls = append(calls, op+" "+c.Timeout.String())
+		switch op {
+		case "q_inv == expected":
+			return checker.Output{Text: tlcBad, Code: 1}
+		case "q_noObservation0 == ~reached":
+			return checker.Output{Text: tlcWitness, Code: 1}
+		case "q_inv == first":
+			if c.Timeout == 7*time.Second { // The planted fault runs at its own bound.
+				return checker.Output{Text: tlcBad, Code: 1}
+			}
+		}
+		return checker.Output{Text: tlcOK}
+	}
+	s.runSearchForTest(t, *m, []string{"exhaustive"})
+	want := []string{"q_inv == first 1s", "q_inv == expected 9s", "q_temporalProps == live 8s", "q_noObservation0 == ~reached 4s", "q_inv == first 7s"}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("got %v, want %v", calls, want)
+	}
+	bounds := make(map[string]string, len(s.results.Rows))
+	for _, row := range s.results.Rows {
+		if row.Verdict.Status != verdict.Pass {
+			t.Fatalf("row: %s", row.Line())
+		}
+		bounds[row.Property+" "+row.Fault] = row.Bounds
+	}
+	for key, want := range map[string]string{"first ": "timeout=1s", "expected ": "timeout=9s", "live ": "timeout=8s", "reached ": "timeout=4s", "first fault": "timeout=7s"} {
+		if !strings.Contains(bounds[key], want) {
+			t.Fatalf("%q bounds %q, want %s", key, bounds[key], want)
+		}
+	}
+}
+
+// The deep budget and the Job deadline count one hold run, so the holds that a combined violation
+// leaves undecided rerun within what the combined TLC run left of the hold bound, evenly shared,
+// whatever the transpile took.
+func TestTLCHoldRerunsShareWhatTheCombinedRunLeftOfTheHoldBound(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		combined time.Duration
+		calls    []string
+		rows     []string
+	}{
+		{"share", 400 * time.Millisecond,
+			[]string{"q_inv == first /\\ second /\\ third 1s", "q_inv == first 200ms", "q_inv == second 200ms", "q_inv == third 200ms"},
+			[]string{"first PASS no violation of first found timeout=200ms", "second FAIL second was violated timeout=200ms",
+				"third NORESULT after a combined hold violation, timed out after 0.2s timeout=200ms"}},
+		{"none left", time.Second,
+			[]string{"q_inv == first /\\ second /\\ third 1s"},
+			[]string{"first NORESULT after a combined hold violation, no time was left of the hold bound timeout=0s",
+				"second NORESULT after a combined hold violation, no time was left of the hold bound timeout=0s",
+				"third NORESULT after a combined hold violation, no time was left of the hold bound timeout=0s"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			m.Properties = []manifest.Property{{Name: "first", Kind: "hold"}, {Name: "second", Kind: "hold"}, {Name: "third", Kind: "hold"}}
+			m.Depths["ci"].Exhaustive.Timeouts["hold"] = "1s"
+			var calls []string
+			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				if c.Args[0] == "git" {
+					return checker.Capture(ctx, c)
+				}
+				if isTranspile(c) {
+					out := transpiledFrom(t, c)
+					out.Elapsed = new(time.Minute) // Not part of the hold bound.
+					return out
+				}
+				op := tlcCheckOf(t, c)
+				calls = append(calls, op+" "+c.Timeout.String())
+				switch op {
+				case "q_inv == first /\\ second /\\ third":
+					return checker.Output{Text: tlcBad, Code: 12, Elapsed: new(tc.combined)}
+				case "q_inv == second":
+					return checker.Output{Text: tlcBad, Code: 12, Elapsed: new(c.Timeout / 2)}
+				case "q_inv == third":
+					return timedOut(c)
+				}
+				return checker.Output{Text: tlcOK, Elapsed: new(c.Timeout / 2)}
+			}
+			s.runSearchForTest(t, *m, []string{"exhaustive"})
+			var rows []string
+			for _, row := range s.results.Rows {
+				_, bound, _ := strings.Cut(row.Bounds, " timeout=")
+				bound, _, _ = strings.Cut(bound, " ")
+				rows = append(rows, row.Property+" "+row.Verdict.Status+" "+row.Verdict.Detail+" timeout="+bound)
+			}
+			if !slices.Equal(calls, tc.calls) || !slices.Equal(rows, tc.rows) {
+				t.Fatalf("calls %q, want %q\nrows %q, want %q", calls, tc.calls, rows, tc.rows)
+			}
+		})
 	}
 }
 
@@ -342,7 +590,7 @@ func TestCompletedSampleUsesItsTimeInEveryOutput(t *testing.T) {
 		return checker.Output{Text: simOK, Elapsed: new(200 * time.Millisecond)}
 	}
 	s.runSearchForTest(t, *m, []string{"simulate"})
-	for i, want := range []string{"completed=yes; time=0.2s]", "completed=yes; time=0.0s]"} {
+	for i, want := range []string{"completed=yes; samples=100; time=0.2s]", "completed=yes; samples=100; time=0.0s]"} {
 		if r := s.results.Rows[i]; !strings.Contains(r.Line(), want) || !r.Verdict.Searched {
 			t.Fatal(r)
 		}
@@ -355,7 +603,7 @@ func TestCompletedSampleUsesItsTimeInEveryOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{"completed=yes; time=0.2s]", "completed=yes; time=0.0s]", `"Elapsed":0.23`} {
+	for _, text := range []string{"completed=yes; samples=100; time=0.2s]", "completed=yes; samples=100; time=0.0s]", `"Elapsed":0.23`} {
 		if !strings.Contains(string(data), text) {
 			t.Fatal(string(data))
 		}
@@ -382,7 +630,10 @@ func TestOnlySameEntrySimulationBacksTLC(t *testing.T) {
 		bounds.Main, bounds.Module = tc.main, tc.module
 		verified := false
 		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
-			if c.Args[1] == "verify" {
+			if isTranspile(c) {
+				return checker.Output{Text: transpiled}
+			}
+			if isTLC(c) {
 				verified = true
 				return checker.Output{Text: tlcWitness, Code: 1}
 			}
@@ -395,6 +646,8 @@ func TestOnlySameEntrySimulationBacksTLC(t *testing.T) {
 	}
 }
 
+// The simulate and exhaustive stages run side by side, so the simulation may or may not have run when
+// the interrupt lands; either way a witness that another entry's simulation reached ends with no pass.
 func TestInterruptedWitnessTLCRequiresResultFromItsOwnEntry(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "reached", Kind: "witness"}, {Name: "missed", Kind: "witness"}}
@@ -404,28 +657,36 @@ func TestInterruptedWitnessTLCRequiresResultFromItsOwnEntry(t *testing.T) {
 	s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	var mu sync.Mutex
 	var calls []string
 	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
-		flag := strings.Join(c.Args[slices.Index(c.Args, "--main")+2:], " ")
-		calls = append(calls, c.Args[1]+" "+flag)
-		switch calls[len(calls)-1] {
-		case "run --invariants mutex":
+		if isTranspile(c) {
+			return checker.Output{Text: transpiled}
+		}
+		call := describe(t, c)
+		mu.Lock()
+		calls = append(calls, call)
+		mu.Unlock()
+		switch call {
+		case "run main --invariants mutex":
 			return checker.Output{Text: simOK}
-		case "run --no-invariant --witnesses reached missed":
+		case "run main --no-invariant --witnesses reached missed":
 			return checker.Output{Text: simOK + "reached was observed in 1 trace(s) out of 30 explored (3.33%)\n"}
-		case "verify --invariants mutex":
+		case "tlc other q_inv == mutex":
 			return checker.Output{Text: tlcOK}
-		case "verify --no-invariant --observation=reached":
+		case "tlc other q_noObservation0 == ~reached":
 			cancel()
 			return checker.Output{Code: -1, Problem: "interrupted"}
 		default:
-			t.Fatalf("unexpected checker: %v", c.Args)
+			t.Errorf("unexpected checker: %v", c.Args)
 			return checker.Output{}
 		}
 	}
 	path := filepath.Join(s.work, "report.jsonl")
-	status, err := s.Run(ctx, []selection.Model{selected(*m, "simulate", "exhaustive")}, Options{Depth: "ci", Report: path})
-	if status != 1 || err != nil || len(calls) != 4 {
+	// One slot: TLC runs the hold, then the reached witness, whose interrupt leaves the missed one unstarted.
+	status, err := s.Run(ctx, []selection.Model{selected(*m, "simulate", "exhaustive")}, Options{Depth: "ci", Report: path, Jobs: 1})
+	tlc := slices.DeleteFunc(slices.Clone(calls), func(call string) bool { return !strings.HasPrefix(call, "tlc ") })
+	if status != 1 || err != nil || !slices.Equal(tlc, []string{"tlc other q_inv == mutex", "tlc other q_noObservation0 == ~reached"}) {
 		t.Fatalf("status=%d, err=%v, calls=%v", status, err, calls)
 	}
 	var ended []string

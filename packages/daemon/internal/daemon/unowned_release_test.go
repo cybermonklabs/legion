@@ -184,13 +184,15 @@ func (r *idleRig) closedIssuesWithStoppedClaims(t *testing.T, count int) {
 	}
 }
 
-// countedSandboxReads is the rig's runtime with a counter on the one read the pass makes of it
-// before it decides anything. The pass asks the runtime for the issue's Sandbox once per
-// candidate and opens its store.ReleaseIdleIssue transaction only for a candidate whose Sandbox
-// is still there (workflowRuntime.releaseUnownedPod), so this counts the candidates the pass
-// decided. The teardown of a release that suspends no role reads the name once more, for the
-// line it logs (outbox.issueSandboxName); that read belongs to a release already running, and
-// none happens in a pass that releases nothing.
+// countedSandboxReads is the rig's runtime with a counter on its reads of the issue's Sandbox.
+// The pass asks the runtime for it once per candidate before it decides anything, and opens its
+// store.ReleaseIdleIssue transaction only for a candidate whose Sandbox is still there
+// (workflowRuntime.releaseUnownedPod); that transaction asks once more, beside its read of the
+// kept volume, of a candidate the rule would release or hold for a read that failed. So over
+// candidates whose Sandbox is gone, this counts the candidates the pass reached. The teardown of
+// a release that suspends no role reads the name once more, for the line it logs
+// (outbox.issueSandboxName); that read belongs to a release already running, and none happens in
+// a pass that releases nothing.
 type countedSandboxReads struct {
 	issuePods
 	reads int
@@ -467,11 +469,11 @@ func TestThePassDecidesOnlyTheIssuesTheRuleCouldRelease(t *testing.T) {
 	}
 
 	// The second reading, on that one candidate: its Sandbox is gone, so the pass decides it
-	// outside any transaction. The issue is releasable in every other respect, and the rule inside
-	// the transaction takes the Sandbox read as answered — it is handed `true` rather than asking
-	// the runtime again under the transaction's lock — so a transaction opened here would have
-	// marked the release and queued its teardown. No mark, no row and no record is that
-	// transaction never opening, and the counter below is the pass reaching that candidate at all.
+	// outside any transaction. The issue is releasable in every other respect, so a transaction
+	// opened here would have had the rule decide a release and then ask the runtime for the
+	// Sandbox a second time, under the transaction's lock, before it marked nothing. One read is
+	// that transaction never opening, and no mark, no row and no record is the pass writing
+	// nothing for a pod that is gone.
 	reads := &countedSandboxReads{issuePods: rig.rt}
 	rig.w.idleRuntime = reads
 	rig.rt.sandboxGone = true
@@ -491,6 +493,76 @@ func TestThePassDecidesOnlyTheIssuesTheRuleCouldRelease(t *testing.T) {
 	if len(records.Releases) != 0 || len(records.Holds) != 0 {
 		t.Fatalf("records = %+v / %+v, want neither: the pass wrote nothing for a pod that is gone",
 			records.Releases, records.Holds)
+	}
+}
+
+// releasedBetweenReads is the rig's runtime with a teardown of the issue's pod finishing between
+// a pass's two reads of the issue's Sandbox. Its first read answers as the runtime answers, and
+// finish runs before that answer reaches the pass: that is where a release or a close already
+// running on the lane ends while the pass is between its read and its transaction, which waits
+// for the daemon's fact serializer (store.ReleaseIdleIssue). Every later read is the runtime's
+// own, which a test leaves answering the Sandbox absent once finish has run, as the Kubernetes
+// runtime answers a Sandbox it deleted absent at once (sandbox.Runtime.IssueSandbox).
+type releasedBetweenReads struct {
+	issuePods
+	finish func()
+	read   bool
+}
+
+func (s *releasedBetweenReads) IssueSandbox(issue string) (string, bool) {
+	name, present := s.issuePods.IssueSandbox(issue)
+	if !s.read {
+		s.read = true
+		s.finish()
+	}
+	return name, present
+}
+
+// A pass reads the issue's Sandbox before its transaction, and a release of the same pod that was
+// still running on the lane at that read can finish before the transaction reads the view. Its
+// teardown deletes the Sandbox and clears the release's mark, so the view no longer reads the pod
+// as releasing (pods.IdleView.Releasing), and this release changes no claim, so nothing else in
+// the view says the pod is gone. The pass asks the runtime again under the transaction's lock,
+// before it marks anything, and holds the pod as unowned_sandbox_gone.
+//
+// The test marks the release, then runs a second pass whose first read answers present and,
+// before that answer reaches the pass, runs the lane to the end of the release, after which the
+// runtime answers the Sandbox it deleted absent.
+func TestAPodReleasedBetweenThePassReadsIsNotReleasedAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newIdleRig(t)
+	rig.stoppedImplementer(t, false)
+	if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
+		t.Fatalf("queued rows = %v, want the first release's workspace check and teardown", got)
+	}
+
+	rig.w.idleRuntime = &releasedBetweenReads{issuePods: rig.rt, finish: func() {
+		rig.drain(t)
+		leftPodGone(rig)
+		if rig.marked(t) {
+			t.Fatal("the first release's mark stands after its lane ran, want that release finished between the pass's reads")
+		}
+	}}
+	hold, marked := rig.w.releaseUnownedPod(ctx, rig.issue.Key)
+
+	if marked || rig.marked(t) {
+		t.Fatal("a second release was marked for the pod the first release took")
+	}
+	// The drain between the reads ran every row of the issue, so a row standing now is the
+	// second pass's.
+	if left := rig.rows(t); len(left) != 0 {
+		t.Fatalf("rows after the second pass = %v, want none: the pod is gone", left)
+	}
+	if hold != workflow.IdleHoldUnownedSandboxGone {
+		t.Fatalf("the second pass held the pod as %s, want %s", hold, workflow.IdleHoldUnownedSandboxGone)
+	}
+	if holds := rig.records(t).Holds; len(holds) != 0 {
+		t.Fatalf("holds recorded = %+v, want none: a pod that is gone is no pod this rule kept", holds)
+	}
+	rig.drain(t)
+	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) {
+		t.Fatalf("teardowns asked = %v, want the first release's alone", asked)
 	}
 }
 
