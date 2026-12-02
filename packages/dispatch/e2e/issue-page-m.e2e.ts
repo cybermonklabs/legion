@@ -5033,10 +5033,11 @@ test("the address of a short reply under a long agents' turn keeps the reply in 
 
 // Each turn of the history is drawn whole, and a node's words keep a wide block - a table of
 // many columns, a long line of code - scrolling sideways inside itself (`styles.css`, the rule on
-// `[data-node-words] .dispatch-markdown table` and `pre`), so Details' own box never scrolls
-// sideways. Found by the tester on a running build with a copy of a large real issue: an agent's
-// turn holding a table 565 px wide made Details' box 605 px wide in a box of 368 px at 1440 px
-// and of 389 px at 390 px, so the whole of Details, its headings included, moved sideways.
+// `.dispatch-markdown table` and `[data-node-words] .dispatch-markdown pre`), so Details' own box
+// never scrolls sideways. Found by the tester on a running build with a copy of a large real
+// issue: an agent's turn holding a table 565 px wide made Details' box 605 px wide in a box of
+// 368 px at 1440 px and of 389 px at 390 px, so the whole of Details, its headings included,
+// moved sideways.
 test("a wide table or a long line of code in a history turn scrolls inside itself, and Details never scrolls sideways", async ({
   browser,
 }) => {
