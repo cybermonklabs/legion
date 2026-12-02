@@ -35,7 +35,6 @@ func (m *lineMachine) cursorAt(line int) lineCursor {
 	return lineCursor{source: m.source, i: start, end: end}
 }
 
-// at is the byte under the cursor, or 0 at the line's end.
 func (c *lineCursor) at() byte {
 	if c.i >= c.end {
 		return 0
@@ -43,13 +42,11 @@ func (c *lineCursor) at() byte {
 	return c.source[c.i]
 }
 
-// space reports whether the cursor stands on a space or a tab.
 func (c *lineCursor) space() bool {
 	char := c.at()
 	return char == ' ' || char == '\t'
 }
 
-// take consumes one column of whitespace, one column of a tab where a tab stands there.
 func (c *lineCursor) take() {
 	if c.source[c.i] == '\t' {
 		c.col++

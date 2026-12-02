@@ -116,6 +116,8 @@ func TestRowsForTheBuildBeforeB(t *testing.T) {
 		{key, record.IssueWorkspaceCheck{Tree: key, Generation: 1, TreeGeneration: 1, Role: claim.RoleImplementer}},
 		{key, record.IssueRelease{Tree: key, Generation: 1, TreeGeneration: 1}},
 		{"ACME", record.GatedStepsPublish{Project: "ACME", Steps: []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}}},
+		{"ACME", record.ProjectControllerPublish{}},
+		{key, record.TaskBranch{Generation: 1, Task: "default"}},
 		{key, record.ClaimRelease{}},
 		{key, record.DesignGatesPublish{Issue: key, Gates: []record.DesignGateDocument{{Step: record.DesignStepSpec, ArtifactID: "artifact-spec"}}}},
 		{key, record.DesignNewsReconcile{}},

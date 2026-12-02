@@ -159,6 +159,14 @@ export type {
   TypedBlockMenuItem,
 } from './typed-block-commands';
 
+/** How `focusMark` and `focusBlock` bring their target into view. The scroll does not animate:
+ *  a script scroll during a smooth one cuts it short, and the host corrects the landing as the
+ *  page paints under it (a diagram drawing above the target, a block the browser had skipped
+ *  painting at its own height instead of its estimate — `features/doc/refocus-when-settled.ts`
+ *  in Dispatch). Over a document of 400,000 characters an animated scroll was still being cut
+ *  short and restarted when the reader gave up: the link never landed. */
+const FOCUS_SCROLL: ScrollIntoViewOptions = { behavior: 'auto', block: 'center' };
+
 export interface ProofEditorUser {
   name: string;
   color: string;
@@ -201,7 +209,9 @@ export interface CreateProofEditorOptions {
   renderBlock?: HostBlockRenderer;
   /** The open document's unversioned Dispatch reference (`dispatch://<ISSUE>/spec`, or
    *  `dispatch://<ISSUE or PROJECT>/artifact/<slug>`), so the typed-block commands refuse a
-   *  `block[]` pointer to one of its own blocks whose type the attribute does not allow. */
+   *  `block[]` pointer to one of its own blocks whose type the attribute does not allow, and the
+   *  commands and a paste refuse a typed block naming something of another issue than its own
+   *  (`otherIssueRefusal`). */
   documentRef?: string;
   /** The host's Mermaid renderer, which draws each mermaid code block's diagram. Without one a
    *  document's mermaid blocks show their source. */
@@ -461,7 +471,7 @@ export async function createProofEditor(
     // of plugins — is an argument Milkdown accepts but its own signature cannot express.
     .use(codeBlockExtPlugins as unknown as MilkdownPlugin[])
     // Every block carries a stable blockId (see ./editor/schema/block-ids.ts).
-    .use(opts.blockSchema ? (blockSchemaPlugins(opts.blockSchema, opts.renderBlock) as unknown as MilkdownPlugin[]) : [])
+    .use(opts.blockSchema ? (blockSchemaPlugins(opts.blockSchema, opts.renderBlock, opts.documentRef) as unknown as MilkdownPlugin[]) : [])
     .use(blockIdPlugins)
     .use(history)
     .use(listener)
@@ -560,8 +570,8 @@ export async function createProofEditor(
   // mapping is populated.
   editor.action((ctx) => {
     const collabService = ctx.get(collabServiceCtx);
-    // Before the shared document renders: an ask two collaborators left off its content rule
-    // must not be deleted from it (see ./ask-content.ts).
+    // Before the shared document renders: an ask or a decision two collaborators left off its
+    // content rule must not be deleted from it (see ./ask-content.ts).
     relaxAskContentCheck(ctx.get(schemaCtx));
     collabService.bindDoc(opts.ydoc);
     collabService.mergeOptions({
@@ -687,14 +697,22 @@ export async function createProofEditor(
       const escaped = cssEscapeAttrValue(markId);
       const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
       if (elements.length === 0) return;
-      elements[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
+      // The editor's own focus scroll, which does move the box carrying the document: it is the
+      // Proof editor placing its own selection inside its own DOM, and a host that keeps a
+      // reader's place records it as the page's own doing rather than as the reader taking that
+      // box over - Dispatch arms its landing correction around this call and, once the correction
+      // has run, records the box it moved as the page's own (`focusInEditor` in
+      // `features/doc/ProofDocument.tsx`, `thePageLeftIt` after `refocus()` in
+      // `features/doc/refocus-when-settled.ts`).
+      elements[0].scrollIntoView(FOCUS_SCROLL);
       pulseHighlight(view, 'mark', markId);
     },
     focusBlock(blockId: string): void {
       const escaped = cssEscapeAttrValue(blockId);
       const element = view.dom.querySelector<HTMLElement>(`[${BLOCK_ID_DOM_ATTR}="${escaped}"]`);
       if (element === null) return;
-      element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      // The editor's own focus scroll again, for a block.
+      element.scrollIntoView(FOCUS_SCROLL);
       pulseHighlight(view, 'block', blockId);
     },
     setActiveMarks(markIds: readonly string[]): void {

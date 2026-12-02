@@ -1,4 +1,7 @@
-import { IDEMPOTENCY_KEY_TTL_MS, SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts";
+import {
+  IDEMPOTENCY_KEY_TTL_MS,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
+} from "@legion/contracts/dispatch-api-constants";
 import {
   CancelledError,
   type DefaultError,
