@@ -15,9 +15,12 @@
 # detector's GODEBUG on the test binary alone (-exec 'env GODEBUG=…', which prints none) against
 # on the go command (which prints many), three ordered subtests rerun whole, a test
 # database-skips.sh runs and one backend-count.sh runs that each fail once, a TestMain that fails
-# a rerun that runs no test, race_memory.py over its limit with every test passing, and no retry
-# on a pull_request event or where a step turns it off. Beside each, where the retry or the read
-# decides it, a copy of the script with that part taken out runs the same case and must fail it.
+# a rerun that runs no test, a TestMain check that fails after its tests and prints the
+# `TestMain check failed: ` line beside a test that fails once (and a TestMain that prints a line
+# with no such mark on every run, whose test that fails once runs again),
+# race_memory.py over its limit with every test passing, and no retry on a pull_request event or
+# where a step turns it off. Beside each, where the retry or the read decides it, a copy of the
+# script with that part taken out runs the same case and must fail it.
 # Then the split of the command's words: a flag's value is no package, `go -C <dir>` runs from
 # that directory, and what the script refuses.
 #
@@ -63,16 +66,15 @@ fixture=example.com/gotestfixtures
 export GOWORK=off
 
 # run_case <case> <event> <command...>: runs the command from the fixture module on a
-# GITHUB_EVENT_NAME of <event> and a GITHUB_JOB of <case>, with GO_TEST_RETRY,
-# GO_TEST_RERUN_MAX_FAILURES and GO_TEST_JSONFILE unset, the case's own attempt counters and its
-# own events directory (GO_TEST_EVENTS_DIR), and leaves its merged output in $out and its status
-# in $status.
+# GITHUB_EVENT_NAME of <event> and a GITHUB_JOB of <case>, with GO_TEST_RETRY and GO_TEST_JSONFILE
+# unset, the case's own attempt counters and its own events directory (GO_TEST_EVENTS_DIR), and
+# leaves its merged output in $out and its status in $status.
 run_case() {
   local name=$1 event=$2
   shift 2
   mkdir -p "$work/state/$name"
   status=0
-  out=$(cd "$module" && env -u GO_TEST_RETRY -u GO_TEST_RERUN_MAX_FAILURES -u GO_TEST_JSONFILE \
+  out=$(cd "$module" && env -u GO_TEST_RETRY -u GO_TEST_JSONFILE \
     GITHUB_EVENT_NAME="$event" GITHUB_JOB="$name" \
     GO_TEST_FIXTURE_STATE="$work/state/$name" GO_TEST_EVENTS_DIR="$work/reports/$name" "$@" 2>&1) || status=$?
 }
@@ -203,10 +205,6 @@ check "fails its step" "$([ "$status" -ne 0 ] && echo true || echo false)"
 check "ran the first test once" "$(is "$(attempts eleven TestFlake01)" 1)"
 check "ran the eleventh test once" "$(is "$(attempts eleven TestFlake11)" 1)"
 check "says 11 failures pass gotestsum's maximum of 10" "$(contains "$out" 'number of test failures (11) exceeds maximum (10)')"
-run_case eleven-hundred merge_group env GO_TEST_RERUN_MAX_FAILURES=100 "$go_test" go test -count=1 ./eleven/
-check "with GO_TEST_RERUN_MAX_FAILURES=100 the step passes" "$(is "$status" 0)"
-check "with GO_TEST_RERUN_MAX_FAILURES=100 gotestsum is given it" "$(contains "$out" '--rerun-fails-max-failures=100')"
-check "with GO_TEST_RERUN_MAX_FAILURES=100 the eleventh test runs again" "$(is "$(attempts eleven-hundred TestFlake11)" 2)"
 
 echo "case: a package that fails to build fails its step with no second run"
 run_case build merge_group "$go_test" go test -count=1 ./unbuildable/
@@ -325,6 +323,35 @@ capture testmain
 variant no-read go-test.sh 's/no_test_failures\(inputs\)/empty/' "that reads nothing of the jsonfile"
 run_case testmain-no-read merge_group "$work/variants/no-read/go-test.sh" go test -count=1 ./testmain/
 check "a copy that does not read the jsonfile passes the step" "$(is "$status" 0)"
+
+echo "case: a TestMain check that fails after its tests and says so, beside a test that fails once, fails its step with no rerun"
+# The package's TestMain prints why and the `TestMain check failed: ` line, and fails it, whenever
+# TestLeaks ran, and TestFlaky fails its first attempt. A rerun of TestFlaky alone runs no
+# TestLeaks, so its TestMain passes, and the step with it: the first attempt decides, as on a pull
+# request.
+run_case leaks merge_group "$go_test" go test -count=1 ./leaks/
+check "fails its step" "$([ "$status" -ne 0 ] && echo true || echo false)"
+check "ran the test that fails once only once" "$(is "$(attempts leaks flaky)" 1)"
+check "says why, naming the package and the line its TestMain check printed" \
+  "$(contains "$out" "$fixture/leaks failed a test and printed \"TestMain check failed: TestLeaks left its service alive\"")"
+check "says the errors aborted the rerun" "$(contains "$out" 'rerun aborted because previous run had errors')"
+variant rerun-check go-test.sh 's/elif \.failed and /elif false and /' "that reruns a package whose TestMain check failed"
+run_case leaks-rerun-check merge_group "$work/variants/rerun-check/go-test.sh" go test -count=1 ./leaks/
+check "a copy that reruns it passes the step" "$(is "$status" 0)"
+check "a copy that reruns it runs the test that fails once twice" "$(is "$(attempts leaks-rerun-check flaky)" 2)"
+run_case leaks-alone merge_group "$go_test" go test -count=1 -run '^TestLeaks$' ./leaks/
+check "with TestLeaks alone, no test failing, the step fails on the read of the jsonfile" "$(is "$status" 1)"
+check "which names the package and the attempt" "$(contains "$out" "$fixture/leaks failed in attempt 1 with no test failing")"
+run_case leaks-pull-request pull_request "$go_test" go test -count=1 ./leaks/
+check "on a pull_request event the same package fails its step" "$(is "$status" 1)"
+check "and runs the test that fails once only once" "$(is "$(attempts leaks-pull-request flaky)" 1)"
+# A TestMain that prints a line after the tests on every run, as internal/dispatch/docs' count of
+# services, with no `TestMain check failed: ` mark, leaves its failed test the retry.
+run_case countmain merge_group "$go_test" go test -count=1 ./countmain/
+check "the same tests under a TestMain that prints an unmarked line after them pass the step" "$(is "$status" 0)"
+check "their test that fails once running twice" "$(is "$(attempts countmain flaky)" 2)"
+check "the TestMain's line printed in both attempts" "$(is "$(grep -c '^countmain: 0 services still alive after the tests$' <<<"$out")" 2)"
+check "with no === Errors section in gotestsum's summary" "$(is "$(contains "$out" '^=== Errors')" false)"
 
 echo "case: race_memory.py over its limit fails its step although every test passed"
 run_case memory merge_group env RACE_MEM_LIMIT_KB=1 "$go_test" --race-memory go test -count=1 ./memory/

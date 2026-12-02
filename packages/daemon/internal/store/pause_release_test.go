@@ -786,7 +786,7 @@ func TestTheSweepsReadOfTheHoldsCarriesTheLatestLetOutOfTheirPause(t *testing.T)
 	now := resumedAt.Add(30 * time.Minute)
 	read := func(since time.Duration, want map[string]time.Duration) {
 		t.Helper()
-		holds, err := st.PausePodHoldsSince(ctx, "LEGION", resumedAt.Add(since), now)
+		holds, err := st.PausePodHoldsSince(ctx, "LEGION", resumedAt.Add(since), now, nil)
 		if err != nil {
 			t.Fatalf("read the holds since the resume %+v: %v", since, err)
 		}
@@ -931,7 +931,7 @@ func TestTheSweepsReadOfTheHoldsNamesEachRoleItsPauseStillOwesALaunch(t *testing
 		{since: -time.Minute, want: map[string]string{rootIssue: owed, nothingOwed: fmt.Sprint([]claim.Role(nil))}},
 		{since: 10 * time.Minute, want: map[string]string{rootIssue: owed}},
 	} {
-		holds, err := st.PausePodHoldsSince(ctx, "LEGION", resumedAt.Add(tc.since), resumedAt.Add(time.Hour))
+		holds, err := st.PausePodHoldsSince(ctx, "LEGION", resumedAt.Add(tc.since), resumedAt.Add(time.Hour), nil)
 		if err != nil {
 			t.Fatalf("read the holds since the resume %+v: %v", tc.since, err)
 		}

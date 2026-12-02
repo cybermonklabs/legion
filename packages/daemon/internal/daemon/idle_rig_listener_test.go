@@ -34,7 +34,7 @@ import (
 type idleRigListener struct {
 	t   *testing.T
 	url string
-	// ctx bounds every request the rig makes of the listener (idleRigListenerContext).
+	// ctx bounds every request the rig makes of the listener (idleRigRequestContext).
 	ctx context.Context
 	// socket is the test's descriptor of the listening socket on port, which each start inherits
 	// as ENVOY_LISTEN_FD.
@@ -55,22 +55,22 @@ type idleRigListener struct {
 // as the send route's report does.
 const idleRigAgentWait = 10 * time.Second
 
-// idleRigListenerSpare is how long before the test binary's deadline the rig's requests to the
-// listener end: half of testwait's margin. Every wait of the rig gives up at that margin, 30 s
-// before the deadline, and asks its question once more as it does, so a question that is a
-// request of the listener must still be answered then: a request that ended with the waits would
-// fail its parent test as a listener error from inside the wait, and the wait's own failure, which
-// names what it waited for, would never be written. Ending 15 s before the deadline still leaves
-// the failure and the cleanups time to run before Go's alarm.
-const idleRigListenerSpare = 15 * time.Second
+// idleRigRequestSpare is how long before the test binary's deadline the rig's requests to the
+// listener and to the daemon's API end: half of testwait's margin. Every wait of the rig gives up
+// at that margin, 30 s before the deadline, and asks its question once more as it does, so a
+// question that is a request must still be answered then: a request that ended with the waits
+// would fail its parent test as a request error from inside the wait, and the wait's own failure,
+// which names what it waited for, would never be written. Ending 15 s before the deadline still
+// leaves the failure and the cleanups time to run before Go's alarm.
+const idleRigRequestSpare = 15 * time.Second
 
-// idleRigListenerContext is the context of the rig's requests to the listener: cancelled when t
-// ends, and ending idleRigListenerSpare before the test binary's deadline, after every wait of the
-// rig has given up. Under -timeout 0 it has no deadline.
-func idleRigListenerContext(t *testing.T) context.Context {
+// idleRigRequestContext is the context of the rig's requests to the listener and to the daemon's
+// API: cancelled when t ends, and ending idleRigRequestSpare before the test binary's deadline,
+// after every wait of the rig has given up. Under -timeout 0 it has no deadline.
+func idleRigRequestContext(t *testing.T) context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	if deadline, bounded := t.Deadline(); bounded {
-		ctx, cancel = context.WithDeadline(context.Background(), deadline.Add(-idleRigListenerSpare))
+		ctx, cancel = context.WithDeadline(context.Background(), deadline.Add(-idleRigRequestSpare))
 	}
 	t.Cleanup(cancel)
 	return ctx
@@ -142,10 +142,10 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 		defer close(done)
 		_ = cmd.Wait()
 	}()
-	// Every request the rig makes of the listener carries idleRigListenerContext and no timeout of
+	// Every request the rig makes of the listener carries idleRigRequestContext and no timeout of
 	// the rig's own, so a listener a loaded machine answers late is answered, and a wait that asks
 	// the listener as it gives up still has its answer.
-	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), ctx: idleRigListenerContext(t), socket: socket, logs: logs, cmd: cmd, port: port}
+	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), ctx: idleRigRequestContext(t), socket: socket, logs: logs, cmd: cmd, port: port}
 	// The stop kills the process (exec's default Cancel, SIGKILL) and returns only once it has
 	// ended, so its NATS clients are gone before the test's server checks that it holds none
 	// (testnats' leak check). It waited a fixed 15 s before, and on a loaded machine (load5 1,100

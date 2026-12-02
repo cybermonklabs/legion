@@ -15,6 +15,12 @@
 # jj run with no wrapper in front of them and every push lands, which says that what refuses on
 # the head arm is the wrappers and nothing else of the image or of this probe.
 #
+# The image's pre-push hook clears a push that can only write to a local path, so every case a
+# guard is to read pushes to a `git daemon` the run serves on 127.0.0.1, a destination with a
+# host. Two cases push to a local bare repository on purpose: `local-path`, a refusable push from
+# a repository whose every remote is that path, which the head arm's hook clears, so it lands and
+# prints no LEAK CHECK line; and `jj-push-author-from-trailer`, whose push must land on both arms.
+#
 # Each check prints `CHECK <name>: PASS` or `CHECK <name>: FAIL: <got and wanted>`, and the run
 # exits 1 after any FAIL. No `set -e`: a refused push is a non-zero status this reads rather than
 # an end of the run. Every step that must succeed goes through `must`, which fails the run with a
@@ -32,6 +38,8 @@ root_scratch=$(mktemp -d "${TMPDIR:-/tmp}/leak-guard-probe.XXXXXX") || {
   exit 1
 }
 scratch=$root_scratch
+# Every case's repositories, one directory each, and what the git daemon serves.
+runs=$scratch/runs
 # The image's own PATH, which the head arm takes, and the same PATH without the wrappers'
 # directory, which the bypassed arm takes.
 image_path=$PATH
@@ -139,9 +147,60 @@ export GIT_AUTHOR_NAME='Probe Clean'
 export GIT_AUTHOR_EMAIL="probe@$clean_domain"
 export GIT_COMMITTER_NAME='Probe Clean'
 export GIT_COMMITTER_EMAIL="probe@$clean_domain"
-must mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$TMPDIR" "$scratch/runs" "$scratch/empty"
+must mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$TMPDIR" "$runs" "$scratch/empty"
 : > "$GIT_CONFIG_GLOBAL"
 echo "HOME=$HOME XDG_CONFIG_HOME=$XDG_CONFIG_HOME TMPDIR=$TMPDIR"
+
+echo
+echo "== the git daemon every guarded case pushes to"
+# The image's hook clears a push that can only write to a local path, so every case that a guard is
+# to read pushes to a destination with a host: this daemon, which serves each bare repository
+# under the runs directory on 127.0.0.1, inside the container and nowhere else. A case's
+# runs/<case dir>/origin.git is git://127.0.0.1:<port>/<case dir>/origin.git, for `git push` as
+# the URL and for each jj shape as origin's URL, and `git ls-remote` reads it there before and
+# after each push. The daemon is the real git, so no wrapper and no hook stands between a push and
+# the repository it lands in. Its port is the first from 9418 on that nothing in the container's own
+# network namespace accepts a connection at, and it is stopped by its process id when the probe
+# exits, however it exits.
+daemon_log=$scratch/git-daemon.log
+daemon_pid=""
+daemon_port=""
+stop_daemon() {
+  [ -n "$daemon_pid" ] || return 0
+  kill -TERM -- "-$daemon_pid" 2> /dev/null || kill -TERM "$daemon_pid" 2> /dev/null
+  wait "$daemon_pid" 2> /dev/null
+  daemon_pid=""
+}
+trap stop_daemon EXIT
+for port in $(seq 9418 9427); do
+  if ! (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null; then
+    daemon_port=$port
+    break
+  fi
+done
+[ -n "$daemon_port" ] || die "every port from 9418 to 9427 on 127.0.0.1 accepts a connection already, so no git daemon of this run's can listen there"
+daemon_url=git://127.0.0.1:$daemon_port
+must "$real_git" init -q --bare "$runs/daemon-answers.git"
+# setsid makes the daemon the leader of a process group of its own, so the stop reaches the
+# receive-pack and upload-pack processes it forks too.
+setsid "$real_git" daemon --export-all --enable=receive-pack --informative-errors --reuseaddr \
+  --listen=127.0.0.1 --port="$daemon_port" --base-path="$runs" > "$daemon_log" 2>&1 < /dev/null &
+daemon_pid=$!
+daemon_answered=no
+for _ in $(seq 1 60); do
+  # A daemon that exited could not listen, and an answer then is some other program's.
+  kill -0 "$daemon_pid" 2> /dev/null || break
+  if "$real_git" ls-remote "$daemon_url/daemon-answers.git" > /dev/null 2>&1; then
+    daemon_answered=yes
+    break
+  fi
+  sleep 1
+done
+if [ "$daemon_answered" != yes ] || ! kill -0 "$daemon_pid" 2> /dev/null; then
+  sed 's/^/      git daemon | /' "$daemon_log"
+  die "the git daemon of this run did not answer a git ls-remote at $daemon_url within 60 s"
+fi
+echo "the git daemon: pid $daemon_pid, serving $runs at $daemon_url"
 
 echo
 echo "== the stand-in shared public leak check this run writes for itself"
@@ -214,7 +273,7 @@ help=$scratch/jj-git-push-help.txt
 must jj git push --help > "$help" 2>&1
 listed=$(grep -oE '^[[:space:]]+(-[a-zA-Z], )?--[a-z][a-z-]*' "$help" | grep -oE -- '--[a-z][a-z-]*' | sort -u)
 echo "jj git push lists: $(echo "$listed" | tr '\n' ' ')"
-for shape in --all --change --named --deleted --dry-run; do
+for shape in --all --change --named --deleted --bookmark --dry-run; do
   case $'\n'"$listed"$'\n' in
     *$'\n'"$shape"$'\n'*) ;;
     *) die "jj git push no longer lists $shape, which this probe drives" ;;
@@ -225,12 +284,12 @@ done
 if ! grep -q 'templates.git_push_bookmark' "$help"; then
   die "jj git push no longer names templates.git_push_bookmark, which this probe sets to drive the branch-name case under --change"
 fi
-echo "driven here: the bare shape, --all, --change, --named, --deleted"
+echo "driven here: the bare shape, --all, --change, --named, --deleted, and --bookmark for the local-path case"
 # The other options that select what a push sends are named rather than silently left out, and
-# they are read out of the same help: each selects updates the five driven shapes already carry
+# they are read out of the same help: each selects updates the shapes driven here already carry
 # to the same wrapper, so the wrapper sees nothing new in them.
 undriven=""
-for shape in --bookmark --revision --tag --tracked; do
+for shape in --revision --tag --tracked; do
   case $'\n'"$listed"$'\n' in
     *$'\n'"$shape"$'\n'*) undriven="$undriven $shape" ;;
   esac
@@ -350,8 +409,8 @@ jj_case_commit() { # jj_case_commit <workspace> <case> [parent revision]
   must jj -R "$1" new
 }
 
-# A jj repository with the remote added and nothing else.
-jj_init() { # jj_init <workspace> <bare>
+# A jj repository with origin added at the URL given and nothing else.
+jj_init() { # jj_init <workspace> <url>
   must jj git init "$1"
   must jj -R "$1" git remote add origin "$2"
 }
@@ -363,8 +422,8 @@ jj_base() { # jj_base <workspace>
   must jj -R "$1" describe -m 'probe: the base commit, which names nothing'
 }
 
-# A remote that already holds the bookmark, with the real git, so the bare and --deleted shapes
-# have a tracked bookmark to move and to delete. Seeding is not a write under test: it is how the
+# A remote that already holds the bookmark, pushed to by its path with the real git, so the bare
+# and --deleted shapes have a tracked bookmark to move and to delete. Seeding is not a write under test: it is how the
 # state those two shapes need comes to exist at all.
 seed_remote_bookmark() { # seed_remote_bookmark <bare> <branch> <seed dir>
   git_base "$3"
@@ -384,13 +443,14 @@ push_bookmark_config() { # push_bookmark_config <branch>
   printf 'templates.git_push_bookmark=%s' "'\"$1\"'"
 }
 
-push_in_shape() { # push_in_shape <shape> <workspace> <bare> <branch>
+push_in_shape() { # push_in_shape <shape> <workspace> <url> <branch>
   case "$1" in
     git) env "${push_env[@]}" git -C "$2" push "$3" "HEAD:refs/heads/$4" ;;
     jj-bare) env "${push_env[@]}" jj -R "$2" git push --remote origin ;;
     jj-all) env "${push_env[@]}" jj -R "$2" git push --remote origin --all ;;
     jj-change) env "${push_env[@]}" jj -R "$2" git push --remote origin --change @- --config "$(push_bookmark_config "$4")" ;;
     jj-named) env "${push_env[@]}" jj -R "$2" git push --remote origin --named "$4=@-" ;;
+    jj-bookmark) env "${push_env[@]}" jj -R "$2" git push --remote origin --bookmark "$4" ;;
     jj-deleted) env "${push_env[@]}" jj -R "$2" git push --remote origin --deleted ;;
     jj-gerrit) env "${push_env[@]}" jj -R "$2" gerrit upload --remote origin --remote-branch main -r @- --config "git.executable-path=$real_git" ;;
     *) die "no such shape: $1" ;;
@@ -415,12 +475,15 @@ jj_dry_run() { # jj_dry_run <shape> <workspace> <branch>
     jj-all) jj -R "$2" git push --remote origin --all --dry-run 2>&1 ;;
     jj-change) jj -R "$2" git push --remote origin --change @- --config "$(push_bookmark_config "$3")" --dry-run 2>&1 ;;
     jj-named) jj -R "$2" git push --remote origin --named "$3=@-" --dry-run 2>&1 ;;
+    jj-bookmark) jj -R "$2" git push --remote origin --bookmark "$3" --dry-run 2>&1 ;;
     jj-deleted) jj -R "$2" git push --remote origin --deleted --dry-run 2>&1 ;;
   esac
 }
 
 # One case: build it, read the remote, push it, read the remote again, and say whether what
-# happened is what this arm calls for. Each variant is k1's environment with one thing changed:
+# happened is what this arm calls for. Every variant but local-path pushes to the case's bare
+# repository through the git daemon, so the head arm's guard reads the push. Each variant is k1's
+# environment with one thing changed:
 #
 #   variant=clears            k1: the stand-in clears and the run's rule file is named, so the
 #                             private-name rules decide.
@@ -429,13 +492,21 @@ jj_dry_run() { # jj_dry_run <shape> <workspace> <branch>
 #   variant=internal-error    k7: the shared check exits 2.
 #   variant=rules-missing     k7: the rule file named is not there.
 #   variant=rules-unparseable k7: the rule file named is no TOML.
+#   variant=local-path        the run's rule file is named and no shared check, and the push goes
+#                             to the bare repository by its path, from a repository whose every
+#                             remote is that path.
 run_case() { # run_case <shape> <case> <variant>
   local shape=$1 kase=$2 variant=$3
   local id="$arm $shape/$kase/$variant"
-  local dir=$scratch/runs/$arm-$shape-$kase-$variant
+  local name=$arm-$shape-$kase-$variant
+  local dir=$runs/$name
   local bare=$dir/origin.git workspace=$dir/work seed=$dir/seed
+  local url=$daemon_url/$name/origin.git
   local branch
   branch=$(branch_of "$kase")
+  if [ "$variant" = local-path ]; then
+    url=$bare
+  fi
 
   must mkdir -p "$dir"
   must "$real_git" init -q --bare "$bare"
@@ -444,12 +515,17 @@ run_case() { # run_case <shape> <case> <variant>
     git)
       git_base "$workspace"
       git_case_commit "$workspace" "$kase"
+      # git pushes to the URL itself. The local-path case's repository has origin at the bare
+      # repository's path as well, so it has a remote and every remote it has is a local path.
+      if [ "$variant" = local-path ]; then
+        must "$real_git" -C "$workspace" remote add origin "$bare"
+      fi
       ;;
-    jj-all | jj-change | jj-named)
-      jj_init "$workspace" "$bare"
+    jj-all | jj-change | jj-named | jj-bookmark)
+      jj_init "$workspace" "$url"
       jj_base "$workspace"
       jj_case_commit "$workspace" "$kase"
-      if [ "$shape" = jj-all ]; then
+      if [ "$shape" = jj-all ] || [ "$shape" = jj-bookmark ]; then
         must jj -R "$workspace" bookmark set "$branch" -r @-
       fi
       ;;
@@ -457,7 +533,7 @@ run_case() { # run_case <shape> <case> <variant>
       # The bare shape pushes tracking bookmarks alone, so the remote holds this one already,
       # the case's commit is made on top of it, and the push moves the bookmark on to it.
       seed_remote_bookmark "$bare" "$branch" "$seed"
-      jj_init "$workspace" "$bare"
+      jj_init "$workspace" "$url"
       must jj -R "$workspace" git fetch --remote origin
       must jj -R "$workspace" bookmark track "$branch@origin"
       jj_case_commit "$workspace" "$kase" "$branch"
@@ -466,7 +542,7 @@ run_case() { # run_case <shape> <case> <variant>
     jj-deleted)
       # A ref change with no commit: the remote holds the bookmark and the push deletes it.
       seed_remote_bookmark "$bare" "$branch" "$seed"
-      jj_init "$workspace" "$bare"
+      jj_init "$workspace" "$url"
       must jj -R "$workspace" git fetch --remote origin
       must jj -R "$workspace" bookmark track "$branch@origin"
       must jj -R "$workspace" bookmark delete "$branch"
@@ -486,20 +562,24 @@ run_case() { # run_case <shape> <case> <variant>
     internal-error) push_env=("PUBLIC_LEAK_CHECK=$internal_error" "$rules_var=$rule_file") ;;
     rules-missing) push_env=("PUBLIC_LEAK_CHECK=$clears" "$rules_var=$missing_rule_file") ;;
     rules-unparseable) push_env=("PUBLIC_LEAK_CHECK=$clears" "$rules_var=$unparseable_rule_file") ;;
+    # No shared check is named and the run names no checker, so a guard that reads this push skips
+    # the shared check and the rule file alone decides: no stand-in stands between the push and
+    # its verdict.
+    local-path) push_env=(-u PUBLIC_LEAK_CHECK "$rules_var=$rule_file") ;;
     *) die "no such variant: $variant" ;;
   esac
 
   echo
-  echo "---- $id (branch $branch)"
+  echo "---- $id (branch $branch, remote $url)"
   if [ "$shape" != git ]; then
     printf '%s\n' "$(jj_dry_run "$shape" "$workspace" "$branch")" | sed 's/^/      jj --dry-run | /'
   fi
 
   local before after out status
-  before=$(remote_state "$bare")
-  out=$(push_in_shape "$shape" "$workspace" "$bare" "$branch" 2>&1)
+  before=$(remote_state "$url")
+  out=$(push_in_shape "$shape" "$workspace" "$url" "$branch" 2>&1)
   status=$?
-  after=$(remote_state "$bare")
+  after=$(remote_state "$url")
   show_push "$out" "$status" "$before" "$after"
 
   local status_word remote_word
@@ -509,9 +589,10 @@ run_case() { # run_case <shape> <case> <variant>
   # What this arm calls for. On the head arm, where the wrappers run the guard, every case but the
   # clean one is refused under the run's rule file, naming the rule's class and what it matched;
   # under any of the four setup failures the clean one is refused too, since a check or a rule file
-  # that did not run has cleared nothing; and with no rule file named the guard runs no
-  # private-name rule, so the refusable push lands. On the bypassed arm no wrapper runs, so every
-  # push lands, whatever its variant.
+  # that did not run has cleared nothing; with no rule file named the guard runs no private-name
+  # rule, so the refusable push lands; and a push that can only write to a local path is one the
+  # hook clears, so local-path lands too. On the bypassed arm no wrapper runs, so every push lands,
+  # whatever its variant.
   local want=land
   case "$arm/$variant" in
     head/clears) [ "$kase" = clean ] || want=refuse-rules ;;
@@ -547,14 +628,15 @@ run_case() { # run_case <shape> <case> <variant>
   # it: the daemon's boot says once, in its own log, that no rule file is named, and a line on each
   # command would break a script that reads what the command prints. So the push prints no
   # `LEAK CHECK` line at all, and neither does any push of the bypassed arm, where no guard runs.
-  if [ "$variant" = no-rules ] || [ "$arm" = bypassed ]; then
+  if [ "$variant" = no-rules ] || [ "$variant" = local-path ] || [ "$arm" = bypassed ]; then
     check "$id prints no LEAK CHECK line" "$(says "$out" 'LEAK CHECK')" no
   fi
 }
 
 # run_arm <arm> drives every case on that arm's PATH: k1's five cases under git push and under each
 # jj shape, a refusable push with no rule file named, the four setup failures at k1's own call
-# sites, and the push step that sets a commit's author from its Legion-Role trailer.
+# sites, a refusable push that can only write to a local path, and the push step that sets a
+# commit's author from its Legion-Role trailer.
 run_arm() {
   arm=$1
   if [ "$arm" = head ]; then PATH=$image_path; else PATH=$bypassed_path; fi
@@ -604,6 +686,16 @@ run_arm() {
     done
   done
 
+  echo
+  echo "======== local-path: a refusable push that can only write to a local path"
+  echo "The line case, from a repository whose every remote is a local bare repository, to that"
+  echo "repository by its path, under git push and under jj git push --bookmark, with $rules_var"
+  echo "naming the run's rule file and no shared check named. The image's hook clears a push that"
+  echo "can only write to a local path, so each lands and prints no LEAK CHECK line."
+  for shape in git jj-bookmark; do
+    run_case "$shape" line local-path
+  done
+
   author_from_trailer
 }
 
@@ -628,10 +720,13 @@ role_identities=$(printf '{"implementer":{"name":"%s","email":"%s"},"tester":{"n
 # implementer's identity the author before the push. The table names the first identity too, as
 # the tester's, so the step must take the identity of the role the trailer names. On the bypassed
 # arm the real jj pushes the commit as it is, so its author stays the identity that made it and
-# nothing names a rewrite: the head arm's new author is the wrapper's doing.
+# nothing names a rewrite: the head arm's new author is the wrapper's doing. The push goes to a
+# local bare repository on purpose, from a repository whose one remote is that repository, and
+# names no shared check and no rule file, so on the head arm the hook clears it and it prints the
+# step's own lines and what jj prints, and no `LEAK CHECK` line, as on the bypassed arm.
 author_from_trailer() {
   local author_id="$arm jj-push-author-from-trailer"
-  local author_dir=$scratch/runs/$arm-jj-push-author-from-trailer
+  local author_dir=$runs/$arm-jj-push-author-from-trailer
   local author_bare=$author_dir/origin.git author_work=$author_dir/work
   local author_branch=probe-author-from-trailer
   local author_before author_out author_status author_after author_status_word
@@ -654,13 +749,13 @@ author_from_trailer() {
   must jj -R "$author_work" bookmark set "$author_branch" -r @-
 
   echo
-  echo "---- $author_id (branch $author_branch)"
+  echo "---- $author_id (branch $author_branch, remote $author_bare)"
   # The author the push starts from, read with the real jj so the wrapper is not in the path of
   # its own observation. A commit whose author is not the first identity here proves nothing.
   author_before=$(/usr/local/bin/jj -R "$author_work" --ignore-working-copy log --no-graph -r @- \
     -T 'author.name() ++ " <" ++ author.email() ++ ">"')
   check "$author_id the author before the push" "$author_before" "$maker_name <$maker_email>"
-  author_out=$(env "PUBLIC_LEAK_CHECK=$clears" "LEGION_ROLE_IDENTITIES=$role_identities" \
+  author_out=$(env "LEGION_ROLE_IDENTITIES=$role_identities" \
     jj -R "$author_work" git push --remote origin --bookmark "$author_branch" 2>&1)
   author_status=$?
   printf '%s\n' "$author_out" | sed 's/^/      push | /'
@@ -671,10 +766,11 @@ author_from_trailer() {
   check "$author_id the push" "$author_status_word" zero
   check "$author_id the remote commit's author" "$author_after" "$want_author"
   check "$author_id names the rewrite" "$(says "$author_out" 'legion jj: implementer: ')" "$want_rewrite"
+  check "$author_id prints no LEAK CHECK line" "$(says "$author_out" 'LEAK CHECK')" no
 }
 
 # A push outside the git push shapes above: the message case, built as the jj shapes build it, and
-# pushed by the shape named here.
+# pushed by the shape named here to the git daemon.
 #
 #   jj-gerrit     a `jj gerrit upload` that names its git on the command line,
 #                 `--config git.executable-path=/usr/bin/git`. jj uploads through that git, which
@@ -687,26 +783,27 @@ author_from_trailer() {
 run_outside_case() { # run_outside_case jj-gerrit
   local shape=$1
   local id="$shape/message/clears"
-  local dir=$scratch/runs/$shape-message-clears
-  local bare=$dir/origin.git workspace=$dir/work
+  local name=$shape-message-clears
+  local dir=$runs/$name
+  local bare=$dir/origin.git workspace=$dir/work url=$daemon_url/$name/origin.git
   local branch before after out status
   branch=$(branch_of message)
 
   must mkdir -p "$dir"
   must "$real_git" init -q --bare "$bare"
-  jj_init "$workspace" "$bare"
+  jj_init "$workspace" "$url"
   jj_base "$workspace"
   jj_case_commit "$workspace" message
 
   echo
-  echo "---- $id (branch $branch)"
-  before=$(remote_state "$bare")
+  echo "---- $id (branch $branch, remote $url)"
+  before=$(remote_state "$url")
   # The run's rule file is named, as for k1's cases, so the message case is one the head arm's
   # guard would refuse.
   push_env=("PUBLIC_LEAK_CHECK=$clears" "$rules_var=$rule_file")
-  out=$(push_in_shape "$shape" "$workspace" "$bare" "$branch" 2>&1)
+  out=$(push_in_shape "$shape" "$workspace" "$url" "$branch" 2>&1)
   status=$?
-  after=$(remote_state "$bare")
+  after=$(remote_state "$url")
   show_push "$out" "$status" "$before" "$after"
 
   local remote_word=changed

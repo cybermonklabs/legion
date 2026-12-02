@@ -198,14 +198,10 @@ itself, whose tests import its sources by relative path.
   set in a `beforeAll` and cleared in the matching `afterAll`, as `setNatsConnectForTests` and
   `resetNatsConnectForTests` in `packages/pi-envoy/extensions/envoy.ts` are.
 
-- A suite that runs jj or git takes its isolation from `versionControlEnvironment`
-  (`@legion/test-fixtures/version-control-environment`): a home of the suite's own with a jj
-  configuration file in it, no git configuration at all (`GIT_CONFIG_GLOBAL=/dev/null`,
-  `GIT_CONFIG_NOSYSTEM=1`), no credential prompt, and the identity jj commits as. So neither the
-  developer's `~/.jjconfig.toml`, nor their `~/.gitconfig`, nor the system gitconfig decides a
-  result. A suite whose code under test starts jj with the process's own environment puts those
-  names on `process.env` itself, and hands `versionControlNames` to `restoreEnvironment` so the next
-  file finds its own again.
+- A suite that runs jj or git takes its isolation from `versionControlEnvironment` (`@legion/test-fixtures/version-control-environment`): a home of the suite's own with a jj configuration file in it, no git configuration at all (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), no credential prompt, and the identity jj commits as.
+  So neither the developer's `~/.jjconfig.toml`, nor their `~/.gitconfig`, nor the system gitconfig decides a result.
+  In an issue pod the `git` first on `PATH` is Legion's wrapper, whose pre-push hook clears a push that can only write to a local path, such as a row's push to a bare repository under its own directory, so the fixture carries no shared leak check and a suite whose rows push only to such a path names none.
+  A suite whose code under test starts jj with the process's own environment puts those names on `process.env` itself, and hands `versionControlNames` to `restoreEnvironment` so the next file finds its own again.
 
 - Take a port from the kernel: bind port 0, read back the port the listener reports, and hold that
   listener from the moment it binds, so nothing else on the machine can take the port between the
@@ -743,11 +739,12 @@ the limit, as on a dev box whose `TMPDIR` is on a data disk.
   directories a package's `TestMain` owns (the build directories of `internal/daemon`,
   `internal/stream` and `internal/runtime/tmux`, the jj configuration directory of
   `cmd/legion/main_test.go` and the home of `internal/workspace/workspace_test.go` in the daemon
-  module; the sign-in secret directory of `internal/cipher/config`, the certificate directory
-  of `infra/seed/main_test.go` and the counted build directory of
-  `internal/dispatch/pmdoc/heavy_bodies_test.go` in the envoy module) bind no socket, so they need no byte budget,
-  and no `*testing.T` outlives them, so they keep `os.MkdirTemp("", …)` and a removal in that
-  `TestMain`.
+  module; the sign-in secret directory of `internal/cipher/config`, the overlay directory of the
+  exec rows' hooked `agent-secrets` build in `cmd/cipher` (`exec_wait_test.go`), the certificate
+  directory of `infra/seed/main_test.go` and the counted build directory of
+  `internal/dispatch/pmdoc/heavy_bodies_test.go` in the envoy module) bind no socket, so they need
+  no byte budget, and no `*testing.T` outlives them, so they keep `os.MkdirTemp("", …)` and a
+  removal in that `TestMain`.
 - A test changes a process variable, `TMPDIR` above all, only through `t.Setenv`, and a test
   that must unset one calls the module's `fixtureenv.Unset`, which goes through `t.Setenv`,
   never a bare `os.Setenv` or `os.Unsetenv`. `t.Setenv` puts back what the process held when the
@@ -771,8 +768,9 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
 
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
   `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api` and
-  `cmd/cipherd`, and the 20 smaller packages of "A test in Dispatch's smaller packages runs beside
-  the others" below, with `internal/dispatch/refs`;
+  `cmd/cipherd`, the agent-secrets client's `internal/cipherclient`, and the 20 smaller packages
+  of "A test in Dispatch's smaller packages runs beside the others" below, with
+  `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
@@ -1196,6 +1194,7 @@ Set on the go command itself, `GODEBUG` makes the go tool run the detector too, 
 
 The race run prints the test binary's own output (gotestsum's standard-verbose format, over `go test -json`) and so carries a second check Go's detector does not make:
 the package's `TestMain` prints `docs: <built> services built, <alive> still alive after <duration>` once the tests have run, and the line after it names each test that built a service still alive at the end of the run.
+A service still alive fails the run, and the check then prints `TestMain check failed: docs: a service a test built is still alive after the tests` as well; the count line, which it prints on every run, carries no such mark ("A TestMain check marks its failure", below).
 A test that builds a `*Service` registers a cleanup that shuts it down, with `testcleanup.Add`.
 A service a test left running holds its rooms, and their documents, for the rest of the binary's run.
 A service that was shut down is still alive at the end of the run when a callback of one of its stopped timers holds it.
@@ -1205,6 +1204,14 @@ A settlement timer's callback therefore holds the service and the room's state w
 `packages/envoy/internal/dispatch/docs` is the only package of this repository that registers a cleanup today, and no repository-wide check holds that true:
 `grep -rn "runtime.AddCleanup\|runtime.SetFinalizer" --include=*.go .` finds those two sites and nothing else.
 A `runtime.AddCleanup` or `runtime.SetFinalizer` added in another package puts `-exec 'env GODEBUG=checkfinalizers=1'` on the go test line that already runs that package's tests, in the same pull request, rather than a job that runs them again; `.github/scripts/ci_job_reads.py`'s `CLEANUP_DETECTOR` is that text and its `CLEANUP_DETECTOR_PACKAGES` names the packages whose lines carry it.
+
+## A TestMain check marks its failure
+
+A `TestMain` check that fails a package after its tests prints one line that starts with `TestMain check failed: `, then what failed, on the path where it fails, beside the message it prints already.
+In a merge group `.github/scripts/go-test.sh` reruns a failed test once, alone from its root test, and a check that judges what the tests did would then run without the tests it judged and pass: go-test.sh reads the mark in the run's events and reruns no test of that run, so the step fails as it does on a pull request.
+A line a `TestMain` prints on every run, as `internal/dispatch/docs`' count of services, carries no mark, so a failed test of a run whose check passed still runs once more; a check that fails without the mark is rerun as any failed test is, and a rerun of its failed tests alone can pass it.
+The checks that print the mark are, in `packages/envoy`, `internal/dispatch/docs`' report of a service still alive (`reportLeakedServices`), `storetest.Run`'s failed drops (`withDropFails`), `internal/dispatch/store`'s failed template drops, `testnats.MainRun`'s failed cleanup of the shared server, and `cmdtest.Run`'s and `pulumitest.Main`'s failed removals; in `packages/daemon`, `testdb.Template.Main`'s failed drops (under `testpg.Main`), `testnats.Main`'s failed teardown, `testbuild.Main`'s failed removal and `internal/api`'s route census (`withRouteCensus`).
+A new check that can fail a package after `m.Run` prints the mark the same way.
 
 ## The server `LEGION_TEST_PG_DSN` names
 
@@ -1624,7 +1631,9 @@ A test that let git or jj inherit them read and pushed the pod's own work: the s
   Guard unsets every `LEGION_*`, `GIT_*`, `JJ_*`, `GH_*` and `GITHUB_*` variable, `SSH_AUTH_SOCK` and `SSH_ASKPASS`, and the three names that place an Oh My Pi session (`OMP_SESSION_SQL_DSN_FILE`, `OMP_SESSION_STORAGE` and `OMP_SESSION_SQL_DSN`, which carries the same URL by value), keeping the tests' own inputs (`LEGION_TEST_*`, `LEGION_E2E*`, `GITHUB_ACTIONS`, and the names the package passes), and sets `GIT_ALLOW_PROTOCOL=file`, which a repository's own `protocol.<name>.allow` cannot override.
   The session store a pod names holds the conversation of every agent of the deployment, so a test that opened it would read and write what those agents are reading and writing.
   Code under test that names its own transport, as provisioning's `GIT_ALLOW_PROTOCOL=https` does, still uses it.
-  Guard also takes off the process's `PATH` every directory whose `git` is the image's git wrapper (`/opt/legion/bin/git`, or a link to it), which leads a pod's `PATH`: that git puts Legion's leak guard in front of every push, and that jj refuses a push whose git is any other, so a fixture's push to a local bare repository under the test's empty home was refused in a pod and passed on CI, whose `PATH` holds no such directory.
+  Guard also takes off the process's `PATH` every directory whose `git` is the image's git wrapper (`/opt/legion/bin/git`, or a link to it), which leads a pod's `PATH` and is on no `PATH` of CI.
+  That directory's jj refuses a push whose git is any other, and its gh runs `legion gh`, so in a pod a fixture would meet that jj and that gh, and on CI it meets neither.
+  Its git's pre-push hook clears with no check a push that can only write to a local path, and runs Legion's leak guard over every other push.
   It is the process's `PATH` that matters, because `exec.Command` and `exec.LookPath` look a bare name up on it whatever `PATH` the command's `Env` holds.
   Guard does the same under the `e2e` build tag, whose untagged tests are the same fixtures.
   A live proof of that build, which reaches a real cluster and GitHub on purpose, calls `fixtureenv.Live(t)` first in its entry point: that gives the test the process's own values back of everything Guard took out or set, until the test ends.
@@ -1720,6 +1729,8 @@ A reader takes the record as whole only when those two numbers agree, and the wa
 
 The job uploads those files, with each entry's `.name`, `.started`, `.ended` (the exact moment its command returned, `date +%s.%N`), `.seconds`, `.exit` and `.bound` and the wait's `judged` (how many harnesses it judged, which tells a job that queued none from one whose record was lost), as the artifact `harness-times-<job id>` with `.github/actions/harness-times-upload` (`if: always()`, so a failed, timed-out or cancelled job keeps what was stamped).
 The harnesses' own logs are not uploaded: `.lines` carries every line's text beside its time, and the wait step still prints each log into the job's log.
+A job may also keep the runner's load beside them: envoy-go-checks starts `.github/scripts/runner-load.sh` before it queues its first harness and stops it before the upload, which then carries `runner-load.tsv`, one line a second of `/proc/stat`'s processor ticks, context switches, forks and run queue, and the kernel's pressure stall totals for the processors, I/O and memory.
+An entry whose CPU is far below its wall waited, and the lines between its `.started` and `.ended` say on what: the difference of the first and the last gives the processors' busy, iowait and steal shares and the share of the interval in which tasks stalled, and `procs_running` above the processor count in most of them is a wait for a processor.
 The artifact is kept for 90 days, this repository's default: the two artifacts of run 46030298068, made on 2026-11-27, carry `expires_at` 2027-02-25.
 They are small — 193,212 bytes for the test job's 55 harnesses and 77,657 for envoy-go-checks' 26, as GitHub stored them in that run.
 
@@ -1776,7 +1787,7 @@ The file is `$RUNNER_TEMP/go-test-events/<name>.jsonl`: go-test.sh's own `<job>-
 In a merge group a test that failed runs once more from its root test, and go-test.sh writes gotestsum's rerun report, one line `<package>.<test>: <N> runs, <M> failures` per test that failed at least once, beside the file as `<name>.rerun-fails.txt`.
 Both attempts go into the one file, so a test that failed and then passed has a `fail` event and, after it, a `run` and a `pass`: each attempt of a package begins with that package's own `start` event, so the events after the package's second `start` are the rerun's, and the rerun report beside the file names each test that ran again.
 Where a script names the file it reads afterwards, it keeps it there when `RUNNER_TEMP` is set, and in a temporary file that it deletes when it is not.
-`.github/scripts/ci_filter_coverage.py`'s `reduce_line` and `.github/scripts/go_test_steps.py`'s `GO_WRAPPERS` read a step's `go-test.sh go test <its arguments>` as `go test <its arguments>` for every CI tool that reads a step's go test, and `as_go_test` reads gotestsum's own form, `gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/<name>.jsonl" --format standard-quiet|standard-verbose --raw-command -- go test -json <its arguments>`, the same way.
+`.github/scripts/ci_filter_coverage.py`'s `reduce_line` and `.github/scripts/go_test_steps.py`'s `GO_WRAPPERS` read a step's `go-test.sh go test <its arguments>` as `go test <its arguments>` for every CI tool that reads a step's go test.
 The job's step "Upload the go test events" (`.github/actions/go-test-events-upload`) runs after its last go test step, under `if: always()`, or under `always() &&` the conditions of its go test steps where each of them has one, so a failed, timed-out or cancelled job keeps the events written before it ended; it uploads the rerun reports with them, and ci.yaml's ci-ok job reads both to name each test that passed only on its retry (`.github/scripts/ci-ok-retries.sh`).
 A job whose go test ran and that kept no file, or whose upload failed, fails at that step, so a run whose record was lost never reads as green.
 

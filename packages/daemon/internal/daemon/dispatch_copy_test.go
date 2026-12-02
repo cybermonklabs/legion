@@ -74,7 +74,7 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 	t.Run("the answer to the daemon's own status write", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		w := copyRuntime(t, pool, &copyBoard{issues: map[string]map[string]any{key: boardIssue(key, "backlog", 9, labels, rank)}}, 1)
-		read, err := w.dispatch.GetIssue(context.Background(), key)
+		read, err := w.dispatch.IssueRow(context.Background(), key)
 		if err != nil {
 			t.Fatalf("read %s: %v", key, err)
 		}
@@ -289,10 +289,10 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 }
 
 // copyBoard is Dispatch as a copyRuntime reads it, through the daemon's own client: the calls
-// every boot makes (servedBootCall), the project's listing, and each issue it serves by key, to a
-// read of that issue and to the daemon's status write on it, which it answers with the issue as
-// the write leaves it. A test fills it before the runtime reads it and never changes it after.
-// Any other request fails the test.
+// every boot makes (servedBootCall), the project's listing, and each issue it serves by key, to the
+// daemon's read of that issue's row (dispatch.Client.IssueRow) and to the daemon's status write on
+// it, which it answers with the issue as the write leaves it. A test fills it before the runtime
+// reads it and never changes it after. Any other request fails the test.
 type copyBoard struct {
 	listing []map[string]any
 	issues  map[string]map[string]any
@@ -303,14 +303,17 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 		if servedBootCall(t, w, r, "CAPTURE") {
 			return
 		}
-		key := strings.TrimPrefix(r.URL.Path, "/api/v1/issues/")
+		key, v2 := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+		if !v2 {
+			key = strings.TrimPrefix(r.URL.Path, "/api/v1/issues/")
+		}
 		var body any
 		switch issue := b.issues[key]; {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			body = b.listing
-		case r.Method == http.MethodGet && issue != nil:
+		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
 			body = issue
-		case r.Method == http.MethodPatch && issue != nil:
+		case r.Method == http.MethodPatch && !v2 && issue != nil:
 			var write struct {
 				Status string `json:"status"`
 			}

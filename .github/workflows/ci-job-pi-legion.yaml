@@ -144,6 +144,16 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      # scripts/skill-scenarios/visible-world.test.ts walks a real bubblewrap view, which needs bwrap
+      # and an unprivileged user namespace, and refuses on GitHub Actions without bwrap. Ubuntu 24.04
+      # restricts unprivileged user namespaces with an AppArmor sysctl, so the job turns it off on
+      # its throwaway runner, as daemon-go does (`|| true`: a runner image without the key restricts
+      # nothing), and the bwrap after it is the verdict that a view can be made.
+      - name: Install bubblewrap and allow unprivileged user namespaces
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --ro-bind / / true
       - run: bun install --frozen-lockfile
       - name: Build contracts for pi-legion
         run: bun run build

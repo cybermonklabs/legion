@@ -20,7 +20,8 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { priorityTriggerName } from "../web/src/features/priorities/IssuePriorityLine";
-import { buildDispatchReference, buildIssuePath } from "../web/src/features/refs/routes";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { buildDispatchReference } from "../web/src/features/refs/routes";
 import { setLiveSessions } from "./agents";
 import {
   createPriority,

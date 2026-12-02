@@ -61,7 +61,7 @@ summarised under "Evidence" at the end.
 
 ## Decisions carried from the design conversation
 
-Decisions recorded in the spec (2026-10-13 and 2026-10-14):
+Decisions recorded in the spec:
 
 - Go, shipped as an executable plugin; nested module under `packages/envoy`.
 - The preview rule above for every existing deployment that moves.
@@ -1389,7 +1389,7 @@ are gone, they read them from this command.
 
 ### Task 3.4: the empty webhooks list
 
-On 2026-10-14 the coordinator chose the deployment's proof surface: a slot-capable Envoy (the
+The coordinator chose the deployment's proof surface: a slot-capable Envoy (the
 deployment plan's PR 0), in which a standalone slot runs a listener with no webhooks.
 Once that PR has a commit, the coordinator supplies it in the brief:
 

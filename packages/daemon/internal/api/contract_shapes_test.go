@@ -1,5 +1,7 @@
 package api
 
+//ci:reads packages/contracts/fixtures/daemon-api/contract-shapes.json TestContractShapesFixture reads it (readContractShapes, path from apifixture.Path)
+
 import (
 	"encoding/json"
 	"fmt"

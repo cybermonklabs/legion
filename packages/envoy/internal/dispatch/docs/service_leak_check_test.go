@@ -83,6 +83,7 @@ func TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown(t *testing
 			"docs: 1 services built, 1 still alive after",
 			"docs: a service built by docs.TestLeakCheckChild is still alive and was never shut down",
 			"docs: a service still alive fails this run",
+			"TestMain check failed: docs: a service a test built is still alive after the tests",
 		}, reportedWithin: leakWaitBudget + 30*time.Second},
 	} {
 		t.Run(test.child, func(t *testing.T) {

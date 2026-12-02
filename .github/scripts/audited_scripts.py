@@ -229,18 +229,19 @@ AUDITED_SCRIPTS = {
         search_only=True,
     ),
     # forced-order.sh's own test, which envoy-go-race's leg 6 runs from packages/envoy with no
-    # argument. Of its nine cases one runs a go test of this repository's packages: forced-order.sh
+    # argument. Of its ten cases one runs a go test of this repository's packages: forced-order.sh
     # over the fixture package ./internal/testnats/hooktest/skiponly/, whose one forced-order test
     # skips itself, the refusal that case holds; the other four refusals are refused before
-    # anything is built (dispatch://INFRA-3411's test-value-md, row 9.8), the summary case runs
-    # forced-order.sh over a module the test writes under its temporary directory, and the three
-    # stream cases run a stand-in go that compiles nothing. So the step runs that package's tests,
+    # anything is built (dispatch://INFRA-3411's test-value-md, row 9.8), the summary case and the
+    # same in a merge group run forced-order.sh over a module the test writes under its temporary
+    # directory, and the three stream cases run a stand-in go that compiles nothing. Every run has
+    # GO_TEST_RETRY=off, which changes no test a run selects. So the step runs that package's tests,
     # under forced-order.sh's command. The test-reach search alone reads it, as it does that
     # script.
     "packages/envoy/scripts/forced-order.test.sh": AuditedScript(
         module="packages/envoy",
         commands={"": f"{FORCED_ORDER} ./internal/testnats/hooktest/skiponly/"},
-        sha256="56f8a42b4b9217c0304f3fe176eeb78cd308f7697b6dcfd3b3598ef06c8f9472",
+        sha256="83f1bae6609bbf1601639a07623bbb27e3dde91ab58dba1ebbe91352b70a41ff",
         search_only=True,
     ),
 }

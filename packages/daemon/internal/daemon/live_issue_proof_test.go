@@ -376,9 +376,9 @@ func (c *liveSession) completeWith(req api.HandoffCompleteRequest) (int, api.Fai
 	return status, failure
 }
 
-// liveClaimant is a role's claim whose agent the step itself plays: its registered session, and
-// the prompt whose turn is running. Each read of the connection is the step's own, on the step's
-// own goroutine, so nothing answers the daemon between a step's reads.
+// liveClaimant is a role's registered session and the prompt whose turn it is working. The test
+// goroutine reads the worker stream, answers state questions while taking a task, and posts an
+// activity report before ending each turn.
 type liveClaimant struct {
 	*liveSession
 	// turn is the id of the prompt the running turn answers, "" for a turn of the agent's own.
@@ -395,10 +395,9 @@ func (p *liveIssueProof) claimant(role claim.Role, session string) *liveClaimant
 	return c
 }
 
-// takeTask is the agent taking the daemon's next task: it answers each protocol negotiation and
-// pre-adoption get_state probe (not streaming, as Oh My Pi answers out of a turn) that precedes the
-// prompt, reads the prompt the daemon sends, acknowledges it as Oh My Pi does and starts the turn
-// that works it, and returns once the daemon has recorded the claim working on that delivery.
+// takeTask answers negotiations and state questions while reading the next task's prompt. It
+// acknowledges the prompt as Oh My Pi does, starts the turn, and waits for the daemon to record
+// the claim working on that delivery.
 func (c *liveClaimant) takeTask(want string) shimwire.Prompt {
 	t := c.p.t
 	t.Helper()
@@ -444,14 +443,16 @@ func (c *liveClaimant) startTurn(prompt string) {
 	})
 }
 
-// endTurn is the agent finishing its turn: the turn-end activity report (no background work
-// running, as pi-legion posts before ending a turn), the agent_end, and behind it the prompt's own
-// result, which is what names the prompt the turn belonged to (shimwire.PromptResult) and retires
-// the task. It returns once the daemon has recorded the claim out of its turn.
+// endTurn reports that no work is running in the background, then sends agent_end. A turn that
+// answers a prompt also sends its result (shimwire.PromptResult) to retire the task. It waits
+// for the daemon to record the claim idle. It logs a refused report and continues because the
+// plugin reports activity on a best-effort basis.
 func (c *liveClaimant) endTurn() {
 	t := c.p.t
 	t.Helper()
-	c.p.d.reportTurnEnd(c.token, c.session, c.secret)
+	if err := c.p.d.reportActivity(c.token, c.session, c.secret, claim.BackgroundWork{}); err != nil {
+		t.Logf("the %s's turn-end report was not sent: %v", c.role, err)
+	}
 	c.sh.send(shimwire.AgentEnd{})
 	if c.turn != "" {
 		c.sh.send(shimwire.PromptResult{ID: c.turn, AgentInvoked: true})
