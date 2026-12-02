@@ -334,9 +334,20 @@ async function expectRow(body: Locator, question: string, author: string | Locat
       : box.y >= previous.y + previous.height - 1;
     expect(inOrder, "the first line runs out of order").toBe(true);
   }
+  // The body's own box decides, as its container rule does (`@container/ask-body`): the content
+  // box of the root, against 32rem of the root's type.
+  const narrowBody = await body.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const content =
+      node.clientWidth -
+      Number.parseFloat(style.paddingLeft) -
+      Number.parseFloat(style.paddingRight);
+    return content < 32 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+  });
+  if (narrowBody) return;
   expect(
     timeBox.y < authorBox.y + authorBox.height && authorBox.y < timeBox.y + timeBox.height,
-    "the time opens a line of its own"
+    "in a body 32rem wide or wider the time opens a line of its own"
   ).toBe(true);
 }
 
