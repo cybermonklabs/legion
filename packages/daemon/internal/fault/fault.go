@@ -3,6 +3,7 @@
 package fault
 
 import (
+	"cmp"
 	"fmt"
 	"time"
 )
@@ -109,6 +110,68 @@ type Operation struct {
 	Op        Op
 	Recipient Recipient
 	Known     []KnownError
+}
+
+// A rule uses input as its recorded code unless code or codeFrom overrides it.
+// A nil predicate matches any input. Class zero handles a result without reporting a failure.
+type rule[T any] struct {
+	input    string
+	class    Class
+	matches  func(T) bool
+	code     string
+	codeFrom func(T) string
+}
+
+type ruleRow[T any] struct {
+	op        Op
+	recipient Recipient
+	rules     []rule[T]
+}
+
+func matchRule[T any](op Op, rows []ruleRow[T], input T) *rule[T] {
+	for i := range rows {
+		if rows[i].op != op {
+			continue
+		}
+		rules := rows[i].rules
+		for j := range rules {
+			r := &rules[j]
+			if r.matches == nil || r.matches(input) {
+				return r
+			}
+		}
+		break
+	}
+	return nil
+}
+
+func classifyRules[T any](boundary Boundary, op Op, err error, rows []ruleRow[T], input T) *Error {
+	r := matchRule(op, rows, input)
+	if r == nil {
+		return Unknown(boundary, op, err)
+	}
+	if r.class == 0 {
+		return nil
+	}
+	code := cmp.Or(r.code, r.input)
+	if r.codeFrom != nil {
+		code = cmp.Or(r.codeFrom(input), UnknownCode)
+	}
+	return &Error{boundary, op, r.class, code, err}
+}
+
+func ruleOperations[T any](boundary Boundary, rows []ruleRow[T]) []Operation {
+	ops := make([]Operation, len(rows))
+	for i, row := range rows {
+		known := make([]KnownError, 0, len(row.rules))
+		for _, r := range row.rules {
+			if r.class != 0 {
+				known = append(known, KnownError{r.input, r.class})
+			}
+		}
+		ops[i] = Operation{boundary, row.op, row.recipient, known}
+	}
+	return ops
 }
 
 // Operations lists the operations of every boundary. The returned slices belong to the caller.

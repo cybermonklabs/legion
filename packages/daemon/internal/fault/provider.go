@@ -42,42 +42,27 @@ const (
 // Claude Code reports a status only on a result marked api_error; its
 // statusless turns also retry.
 func ProviderTurn(status int, code string, err error) *Error {
-	class, recorded := Transient, UnknownCode
+	in := providerInput{status: status, code: code}
+	if status != 0 && code != CostCap {
+		in.statusText = strconv.Itoa(status)
+	}
+	f := classifyRules(ProviderBoundary, Turn, err, providerRows[:], in)
 	cause := "a provider error"
-	switch code {
+	switch f.Code {
 	case CyberPolicy:
-		class, recorded = Permanent, code
 		cause = "OpenAI's cyber_policy refusal of this session's content"
 	case CostCap:
-		recorded = code
 		cause = "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)"
 	}
-	var statusText string
-	if status != 0 && code != CostCap {
-		statusText = strconv.Itoa(status)
-	}
-	if code != CyberPolicy {
-		switch {
-		case httpoutage.Is(status), status == http.StatusUnauthorized, status == http.StatusForbidden:
-			if recorded == UnknownCode {
-				recorded = statusText
-			}
-		case status >= 400 && status <= 499:
-			class = Permanent
-			if recorded == UnknownCode {
-				recorded = statusText
-			}
-		}
-	}
-	if statusText != "" {
-		cause += " (HTTP " + statusText + ")"
+	if in.statusText != "" {
+		cause += " (HTTP " + in.statusText + ")"
 	}
 	if err == nil {
-		err = errors.New(cause)
+		f.Err = errors.New(cause)
 	} else {
-		err = fmt.Errorf("%s: %w", cause, err)
+		f.Err = fmt.Errorf("%s: %w", cause, err)
 	}
-	return &Error{ProviderBoundary, Turn, class, recorded, err}
+	return f
 }
 
 // ProviderReportStatus normalizes a turn report before it counts toward the
@@ -91,13 +76,47 @@ func ProviderReportStatus(status int) (normalized int, valid bool) {
 	return status, true
 }
 
-// providerOperations lists the known turn refusals, including codes that take
-// precedence over a gateway's HTTP answer.
+type providerInput struct {
+	status     int
+	code       string
+	statusText string
+}
+
+func providerHTTPCode(in providerInput) string {
+	if in.code == CostCap {
+		return CostCap
+	}
+	return in.statusText
+}
+
+var providerRows = [...]ruleRow[providerInput]{
+	{Turn, Architect, []rule[providerInput]{
+		// Retrying through a gateway's 503 would end the session's hold and
+		// send the refused content again.
+		{
+			input: "cyber_policy, any status", class: Permanent, code: CyberPolicy,
+			matches: func(in providerInput) bool { return in.code == CyberPolicy },
+		},
+		// An outage can clear; a credential failure needs a fleet credential
+		// fixed, not a failure against each affected claim.
+		{
+			input: "401, 403, 408, 429, 500 and above (including 529)", class: Transient, codeFrom: providerHTTPCode,
+			matches: func(in providerInput) bool {
+				return httpoutage.Is(in.status) || in.status == http.StatusUnauthorized || in.status == http.StatusForbidden
+			},
+		},
+		{
+			input: "other 4xx, including cost_cap", class: Permanent, codeFrom: providerHTTPCode,
+			matches: func(in providerInput) bool { return in.status >= 400 && in.status <= 499 },
+		},
+		// A cost cap can clear when raised.
+		{
+			input: "cost_cap without a permanent HTTP status", class: Transient, code: CostCap,
+			matches: func(in providerInput) bool { return in.code == CostCap },
+		},
+	}},
+}
+
 func providerOperations() []Operation {
-	return []Operation{{ProviderBoundary, Turn, Architect, []KnownError{
-		{"cyber_policy, any status", Permanent},
-		{"401, 403, 408, 429, 500 and above (including 529)", Transient},
-		{"other 4xx, including cost_cap", Permanent},
-		{"cost_cap without a permanent HTTP status", Transient},
-	}}}
+	return ruleOperations(ProviderBoundary, providerRows[:])
 }

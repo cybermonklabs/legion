@@ -38,8 +38,8 @@ const (
 // zombie's exe. The scan checks the stat for exit or PID reuse before it
 // counts a failed link read, or a smaps failure other than ENOENT, as unread.
 func ProcScanClass(err error) Class {
-	if errors.Is(err, fs.ErrNotExist) {
-		return Gone
+	if r := matchRule(ProcScan, procRows[:], procInput{err: err}); r != nil {
+		return r.class
 	}
 	return Transient
 }
@@ -61,21 +61,14 @@ func ProcError(op Op, err error) *Error {
 	if err == nil {
 		return nil
 	}
-	class, code := Transient, UnknownCode
 	switch op {
-	case ProcAlive, ProcSignal:
-		switch {
-		case op == ProcSignal && errors.Is(err, errors.ErrUnsupported):
-			class, code = Permanent, ProcUnsupported
-		case op == ProcAlive && errors.Is(err, fs.ErrNotExist):
-			class, code = Gone, "ENOENT"
-		case errors.Is(err, syscall.ESRCH):
-			class, code = Gone, "ESRCH"
-		default:
-			return procPermissionError(op, err)
-		}
+	case ProcAlive:
+		return classifyProc(op, procLiveness, err)
+	case ProcSignal:
+		return classifyProc(op, procPidfd, err)
+	default:
+		return Unknown(ProcBoundary, op, err)
 	}
-	return &Error{Boundary: ProcBoundary, Op: op, Class: class, Code: code, Err: err}
 }
 
 // ProcUnsupported is the policy code for a kernel without pidfd support.
@@ -86,18 +79,7 @@ const ProcUnsupported = "unsupported"
 // ESRCH says the process is gone. EINTR leaves this pass to use Wait4's pid
 // result and keep going, just as on success; every other error ends the pass.
 func ProcWaitError(err error) *Error {
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, syscall.ECHILD):
-		return &Error{ProcBoundary, ProcAlive, Gone, "ECHILD", err}
-	case errors.Is(err, syscall.ESRCH):
-		return &Error{ProcBoundary, ProcAlive, Gone, "ESRCH", err}
-	case errors.Is(err, syscall.EINTR):
-		return nil
-	default:
-		return procPermissionError(ProcAlive, err)
-	}
+	return classifyProc(ProcAlive, procWait, err)
 }
 
 // ProcKillError sorts a raw kill, including a signal-zero group probe. Only
@@ -105,33 +87,20 @@ func ProcWaitError(err error) *Error {
 // An exec.Cmd.Cancel maps Gone to os.ErrProcessDone so a command that finished
 // before Cancel ran keeps its own exit rather than a cancellation failure.
 func ProcKillError(err error) *Error {
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, syscall.ESRCH) {
-		return &Error{ProcBoundary, ProcSignal, Gone, "ESRCH", err}
-	}
-	return procPermissionError(ProcSignal, err)
+	return classifyProc(ProcSignal, procKill, err)
 }
 
 // ProcHandleSignalError also treats a reaped os.Process handle as gone. The
 // handle reaches nothing then, while its numeric pid could reach another role.
 func ProcHandleSignalError(err error) *Error {
-	if errors.Is(err, os.ErrProcessDone) {
-		return &Error{ProcBoundary, ProcSignal, Gone, "process_done", err}
-	}
-	return ProcKillError(err)
+	return classifyProc(ProcSignal, procHandle, err)
 }
 
-func procPermissionError(op Op, err error) *Error {
-	switch {
-	case errors.Is(err, syscall.EPERM):
-		return &Error{ProcBoundary, op, Permanent, "EPERM", err}
-	case errors.Is(err, syscall.EACCES):
-		return &Error{ProcBoundary, op, Permanent, "EACCES", err}
-	default:
-		return Unknown(ProcBoundary, op, err)
+func classifyProc(op Op, call procCall, err error) *Error {
+	if err == nil {
+		return nil
 	}
+	return classifyRules(ProcBoundary, op, err, procRows[:], procInput{err: err, call: call})
 }
 
 // ProcProbeExists reports whether a signal-zero probe proves a process exists.
@@ -144,11 +113,7 @@ func ProcProbeExists(err error) bool {
 // kill(-1), the broadcast passes over processes that are gone or that it may
 // not signal, and ends on any other error.
 func ProcSignalEachError(err error) *Error {
-	classified := ProcKillError(err)
-	if classified != nil && classified.Code == "EPERM" {
-		return nil
-	}
-	return classified
+	return classifyProc(ProcSignal, procBroadcast, err)
 }
 
 // ProcStat is the part of /proc/<pid>/stat that the volume guard reads.
@@ -213,11 +178,20 @@ func ProcReadError(dir string, err error, clock ProcReadClock) *Error {
 	if err == nil {
 		return nil
 	}
+	evidence, stat, statErr := observeProcRead(dir, err, clock)
+	f := classifyRules(ProcBoundary, ProcRead, err, procRows[:], procInput{err: err, read: evidence})
+	if f.Class == Permanent {
+		f.Err = procReadRefusal(dir, stat, statErr, err)
+	}
+	return f
+}
+
+func observeProcRead(dir string, err error, clock ProcReadClock) (procReadEvidence, ProcStat, error) {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return &Error{ProcBoundary, ProcRead, Gone, "ENOENT", err}
+		return procEntryMissing, ProcStat{}, nil
 	case errors.Is(err, syscall.ESRCH):
-		return &Error{ProcBoundary, ProcRead, Gone, "ESRCH", err}
+		return procEntryESRCH, ProcStat{}, nil
 	}
 	if clock.Now == nil {
 		clock.Now = time.Now
@@ -233,14 +207,14 @@ func ProcReadError(dir string, err error, clock ProcReadClock) *Error {
 		raw, readErr := os.ReadFile(statPath)
 		if readErr != nil {
 			if _, dirErr := os.Stat(dir); errors.Is(dirErr, fs.ErrNotExist) {
-				return &Error{ProcBoundary, ProcRead, Gone, "ENOENT", err}
+				return procEntryMissing, ProcStat{}, nil
 			}
 			statErr = readErr
 		} else {
 			stat, statErr = ParseProcStat(raw)
 		}
 		if statErr == nil && (stat.State == 'Z' || stat.State == 'X') && stat.Threads == 1 {
-			return &Error{ProcBoundary, ProcRead, Gone, "exited", err}
+			return procSingleDeadThread, stat, nil
 		}
 		if statErr != nil || stat.Flags&pfExiting == 0 || stat.State == 'Z' {
 			break
@@ -251,13 +225,10 @@ func ProcReadError(dir string, err error, clock ProcReadClock) *Error {
 		}
 		clock.Sleep(min(procExitPoll, left))
 	}
-	code := "read_refused"
-	switch {
-	case errors.Is(err, syscall.EACCES):
-		code = "EACCES"
-	case errors.Is(err, syscall.EPERM):
-		code = "EPERM"
-	}
+	return procReadUnproven, stat, statErr
+}
+
+func procReadRefusal(dir string, stat ProcStat, statErr, err error) error {
 	name, state, threads := stat.Name, string(stat.State), strconv.Itoa(stat.Threads)
 	if statErr != nil {
 		if name == "" {
@@ -270,26 +241,108 @@ func ProcReadError(dir string, err error, clock ProcReadClock) *Error {
 			threads = "unknown"
 		}
 	}
-	refusal := fmt.Errorf("process %s %q (state=%s, threads=%s): %w", filepath.Base(dir), name, state, threads, err)
-	return &Error{ProcBoundary, ProcRead, Permanent, code, refusal}
+	return fmt.Errorf("process %s %q (state=%s, threads=%s): %w", filepath.Base(dir), name, state, threads, err)
 }
 
-// procOperations lists the process rules and the recipient of their permanent failures.
+type procCall uint8
+
+const (
+	procLiveness procCall = iota
+	procWait
+	procPidfd
+	procKill
+	procBroadcast
+	procHandle
+)
+
+type procReadEvidence uint8
+
+const (
+	procReadUnproven procReadEvidence = iota
+	procEntryMissing
+	procEntryESRCH
+	procSingleDeadThread
+)
+
+type procInput struct {
+	err  error
+	call procCall
+	read procReadEvidence
+}
+
+func procErrorIs(want error) func(procInput) bool {
+	return func(in procInput) bool { return errors.Is(in.err, want) }
+}
+
+var procRows = [...]ruleRow[procInput]{
+	{ProcRead, Log, []rule[procInput]{
+		{
+			input: "ENOENT on the read or missing process directory", class: Gone, code: "ENOENT",
+			matches: func(in procInput) bool { return in.read == procEntryMissing },
+		},
+		{
+			input: "ESRCH on the read", class: Gone, code: "ESRCH",
+			matches: func(in procInput) bool { return in.read == procEntryESRCH },
+		},
+		// A one-thread zombie or dead task holds no files. An exiting task
+		// or a zombie leader with live siblings can still hold files.
+		{
+			input: "Z or X with one thread", class: Gone, code: "exited",
+			matches: func(in procInput) bool { return in.read == procSingleDeadThread },
+		},
+		{input: "EACCES", class: Permanent, matches: procErrorIs(syscall.EACCES)},
+		{input: "EPERM", class: Permanent, matches: procErrorIs(syscall.EPERM)},
+		{
+			input: "other refused read without proof of exit", class: Permanent, code: "read_refused",
+		},
+	}},
+	{ProcScan, Log, []rule[procInput]{
+		{input: "read error matching fs.ErrNotExist", class: Gone, matches: procErrorIs(fs.ErrNotExist), code: "ENOENT"},
+	}},
+	{ProcAlive, Log, []rule[procInput]{
+		{
+			input: "ENOENT on a /proc liveness read", class: Gone, code: "ENOENT",
+			matches: func(in procInput) bool { return in.call == procLiveness && errors.Is(in.err, fs.ErrNotExist) },
+		},
+		{
+			input: "ECHILD on a wait", class: Gone, code: "ECHILD",
+			matches: func(in procInput) bool { return in.call == procWait && errors.Is(in.err, syscall.ECHILD) },
+		},
+		{input: "ESRCH", class: Gone, matches: procErrorIs(syscall.ESRCH)},
+		// A wait interrupted after neither ECHILD nor ESRCH still uses its pid result.
+		{
+			input:   "EINTR on a wait",
+			matches: func(in procInput) bool { return in.call == procWait && errors.Is(in.err, syscall.EINTR) },
+		},
+		{input: "EPERM", class: Permanent, matches: procErrorIs(syscall.EPERM)},
+		{input: "EACCES", class: Permanent, matches: procErrorIs(syscall.EACCES)},
+	}},
+	{ProcSignal, Log, []rule[procInput]{
+		// A kernel without pidfd support stops the memory guard, even if the
+		// same error also matches ESRCH.
+		{
+			input: "missing pidfd support", class: Permanent, code: ProcUnsupported,
+			matches: func(in procInput) bool { return in.call == procPidfd && errors.Is(in.err, errors.ErrUnsupported) },
+		},
+		{
+			input: "process handle done", class: Gone, code: "process_done",
+			matches: func(in procInput) bool { return in.call == procHandle && errors.Is(in.err, os.ErrProcessDone) },
+		},
+		{input: "ESRCH", class: Gone, matches: procErrorIs(syscall.ESRCH)},
+		// Like kill(-1), a broadcast can pass over a process it may not
+		// signal. An individual signal still reports the permission failure.
+		{
+			input:   "EPERM on a broadcast",
+			matches: func(in procInput) bool { return in.call == procBroadcast && errors.Is(in.err, syscall.EPERM) },
+		},
+		{
+			input: "EPERM", class: Permanent,
+			matches: func(in procInput) bool { return in.call != procBroadcast && errors.Is(in.err, syscall.EPERM) },
+		},
+		{input: "EACCES", class: Permanent, matches: procErrorIs(syscall.EACCES)},
+	}},
+}
+
 func procOperations() []Operation {
-	return []Operation{
-		{ProcBoundary, ProcRead, Log, []KnownError{
-			{"ENOENT or ESRCH on the read, Z or X with one thread, or missing process directory", Gone},
-			{"alive, still exiting after the wait, multiple threads or unreadable stat after a refused read", Permanent},
-		}},
-		{ProcBoundary, ProcScan, Log, []KnownError{
-			{"read error matching fs.ErrNotExist", Gone},
-		}},
-		{ProcBoundary, ProcAlive, Log, []KnownError{
-			{"ENOENT or ESRCH on a read; ECHILD or ESRCH on a wait", Gone},
-			{"permission prevents a read (EPERM or EACCES)", Permanent},
-		}},
-		{ProcBoundary, ProcSignal, Log, []KnownError{
-			{"ESRCH or process handle done", Gone}, {"EPERM, EACCES or missing pidfd support", Permanent},
-		}},
-	}
+	return ruleOperations(ProcBoundary, procRows[:])
 }
