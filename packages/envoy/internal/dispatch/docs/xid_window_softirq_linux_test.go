@@ -52,7 +52,7 @@ func TestXidWindowRigNeverExcusesASleepForSoftirqs(t *testing.T) {
 	report := tracer.Measure(t, database.Pool, func() {
 		runRigTransactionDoing(t, database, func() {
 			loopbackSendsFor(t, xidSleptGapSends)
-			testwait.Span(t, xidSleptGapSends, "INFRA-7382 control: a gap under the bound, "+
+			testwait.Span(t, xidSleptGap, "the span is the gap the code under the rig sleeps, the subject the rig judges, not a wait for a fact, "+
 				"so no state, synctest.Wait or later action stands in for it")
 		})
 	})
