@@ -677,6 +677,13 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 	}
 	closer := repairActor("session-older-closer")
 	closeWithoutWithdrawing(t, f, older.Key, &closer, time.Now().Add(-time.Hour))
+	// The close ended alice's socket, and ygo can run her departure (settleLastPeer) after the
+	// close has returned. A departure that came after the repair below armed the document's
+	// settlement timer would take that timer and settle the document at once, deleting the
+	// pending-settlement row the test waits for below; one that comes before it meets the timer
+	// the close stopped and settles nothing. The server lets the socket go only once the departure
+	// has returned.
+	peer.awaitLetGo(t)
 
 	if first := repairNow(t, f); first.Withdrawn != 1 || first.Swept != 1 || first.Restored != 0 {
 		t.Fatalf("first repair = %+v, want the plain ask withdrawn and the unindexed block swept", first)

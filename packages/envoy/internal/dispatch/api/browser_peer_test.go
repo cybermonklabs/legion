@@ -169,11 +169,20 @@ func (p *syncedPeer) reconnect(t *testing.T) {
 // Its one bound is the test binary's deadline (testwait.Receive).
 func (p *syncedPeer) closeAndWait(t *testing.T) {
 	t.Helper()
+	p.close()
+	p.awaitLetGo(t)
+}
+
+// awaitLetGo returns once the document server has let go of the peer's connection, which is after
+// the room's eviction and last-peer settlement when the peer was the room's last. It ends nothing
+// itself: the peer's close ends the connection (closeAndWait), or the server's, as a close of the
+// room for its issue does. Its one bound is the test binary's deadline (testwait.Receive).
+func (p *syncedPeer) awaitLetGo(t *testing.T) {
+	t.Helper()
 	p.mu.Lock()
 	socketID := p.socketID
 	p.mu.Unlock()
-	p.close()
-	testwait.Receive(t, "the document server to let go of the browser peer's closed connection", p.sockets.done(socketID))
+	testwait.Receive(t, "the document server to let go of the browser peer's connection", p.sockets.done(socketID))
 }
 
 func (p *syncedPeer) close() {
