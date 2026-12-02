@@ -185,6 +185,31 @@ test("the card opens only after the hover delay, loads populated, and closes whe
   }
 });
 
+// The server's statuses are not the client's list: one the client does not know is shown on the
+// card as the server wrote it (`statusText`), never as an empty pill.
+test("the card shows a status the client does not know as the server wrote it", async () => {
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue({
+    ...issue("CORE-1", "Design decision"),
+    status: "parked",
+  });
+  jest.useFakeTimers();
+  const view = render(<Harness />);
+  try {
+    // A `pointerover` carrying its `pointerType`, which is what the preview opens on: user-event
+    // has no form that names the pointer kind.
+    fireEvent.pointerOver(screen.getByRole("link", { name: "first" }), { pointerType: "mouse" });
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    const card = screen.getByRole("tooltip");
+    await act(async () => {});
+    expect(card.textContent).toContain("parked");
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
 test("the issue preview card shows the inherited P0 and reads its source as text", async () => {
   const inherited = {
     ...issue("CORE-2", "Second target"),
