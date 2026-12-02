@@ -240,6 +240,10 @@ func ListenerDurable(machineID string) string {
 // ListenerQueue is the queue group the listener of machine machineID subscribes the role lanes in,
 // so NATS hands each role message to one of the machine's listeners while a rolling deploy runs two:
 // envoy-listener-<machineID> in the listener's spelling (listenerName).
+//
+// A claim's task value (legiontasks.Bucket) is no role message and travels on no role lane: it is
+// the delivered copy of the daemon's record of the claim's task, which the listener relays to the
+// session that holds the claim's role, and the record stays its one keeper.
 func ListenerQueue(machineID string) string {
 	return listenerName("envoy-listener-", machineID)
 }
@@ -329,7 +333,10 @@ const DeliverSubjectPrefix = NotificationTopicPrefix + "envoy.deliver."
 // session publishes each message of its consumer (SessionConsumerName) on, and the session
 // subscribes to. Every message a session on NATS gets travels on it: no session takes a message
 // from a plain NATS subscription of its own (packages/envoy/docs/architecture.md, "Session
-// consumers" under "Runtime shape").
+// consumers" under "Runtime shape"). The same listener publishes a Legion claim's task frame on
+// it too (cmd/listener's taskRelay): that frame is the delivered copy of the Legion daemon's
+// record of the claim's task, not a message of the consumer and not a second keeper of one, so it
+// is no second delivery design beside it.
 func DeliverSubject(sessionID string) string {
 	return DeliverSubjectPrefix + sessionID
 }
@@ -397,11 +404,12 @@ func SessionReplies(sessionID string) string {
 // the plugins, and each stand-in for one in the tests, the load test and the end-to-end scripts -
 // answers a message carrying this header done, when it carries a reply subject, before it decodes
 // anything, and takes nothing else from it: no frame, no envelope, no count. The plugins answer it
-// in their shared consumer delivery (packages/envoy-client/src/consumer-delivery.ts,
-// RelayHeader.probe); one older than the header answers the same bytes, which decode as no frame,
-// done too. A subscriber that is no session and holds the subject only through a wildcard -
-// natstail on notifications.>, an end-to-end capture of every notification - passes it over
-// unanswered and takes nothing from it either: an answer would speak for a session it is not.
+// in their shared consumer delivery (packages/envoy-client/src/consumer-delivery.ts, by
+// RelayHeader.probe of packages/envoy-client/src/relay-frame.ts); one older than the header
+// answers the same bytes, which decode as no frame, done too. A subscriber that is no session and
+// holds the subject only through a wildcard - natstail on notifications.>, an end-to-end capture
+// of every notification - passes it over unanswered and takes nothing from it either: an answer
+// would speak for a session it is not.
 const ConnectionProbeHeader = "Envoy-Probe"
 
 // KeptTopicPrefix begins the listener's kept lane: the role messages it kept because it could not

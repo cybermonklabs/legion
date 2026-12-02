@@ -6,6 +6,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,24 +15,29 @@ import (
 )
 
 var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum", manifest.ToolRows, ".github/scripts/ci-tools.sh",
-	".github/actions/install-model-tools", ".github/actions/install-elan", ".github/actions/go-test-events-upload", ".github/workflows/ci.yaml"}
+	".github/actions/go-test-events-upload", ".github/workflows/ci.yaml", ".github/workflows/ci-job-formal-models.yaml"}
+
+// Git runs git at the repository root and returns its stdout.
+func Git(ctx context.Context, root string, args ...string) (string, error) {
+	out := checker.Capture(ctx, checker.Command{Args: append([]string{"git"}, args...), Dir: root, Timeout: 30 * time.Second, SplitStderr: true})
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if out.Incomplete() {
+		return "", fmt.Errorf("git: %s", out.Problem)
+	}
+	if out.Code != 0 {
+		return "", &Error{"git: " + manifest.OneLine(out.Stderr)}
+	}
+	return out.Text, nil
+}
 
 func ChangedPaths(ctx context.Context, root, rev string) ([]string, error) {
-	git := func(args ...string) (string, error) {
-		out := checker.Capture(ctx, checker.Command{Args: append([]string{"git"}, args...), Dir: root, Timeout: 30 * time.Second, SplitStderr: true})
-		if out.Incomplete() {
-			return "", fmt.Errorf("git: %s", out.Problem)
-		}
-		if out.Code != 0 {
-			return "", &Error{"git: " + manifest.OneLine(out.Stderr)}
-		}
-		return out.Text, nil
-	}
-	base, err := git("rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	base, err := Git(ctx, root, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	if err != nil {
 		return nil, err
 	}
-	diff, err := git("diff", "--name-only", "-z", "--no-renames", strings.TrimSpace(base), "HEAD", "--")
+	diff, err := Git(ctx, root, "diff", "--name-only", "-z", "--no-renames", strings.TrimSpace(base), "HEAD", "--")
 	if err != nil || diff == "" {
 		return nil, err
 	}
@@ -61,17 +67,39 @@ func Changed(ctx context.Context, models []Model, changed []string, list ListPac
 			keys = append(keys, f.Patch)
 		}
 		for _, input := range model.Inputs {
-			keys = append(keys, input.Path)
+			if input.Family == "" {
+				keys = append(keys, input.Path)
+			} else {
+				for _, path := range input.GeneratorFiles {
+					if !strings.Contains(path, manifest.ShardToken) {
+						keys = append(keys, path)
+					}
+				}
+			}
 		}
-		if model.Kind == "lean" {
-			keys = append(keys, model.Lean.AxiomsScript)
+		switch model.Kind {
+		case "lean":
+			keys = append(keys, model.Lean.AxiomsScript, ".github/actions/install-elan")
+		case "quint":
+			keys = append(keys, ".github/actions/install-model-tools")
+		}
+		if model.usesPinnedBun {
+			keys = append(keys, ".bun-version", ".github/actions/setup-bun")
 		}
 		for _, test := range model.GoTests {
 			keys = append(keys, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package))
+			if test.Postgres {
+				keys = append(keys, ".github/scripts/postgres-service-settings.sh")
+			}
 		}
 		matched := slices.ContainsFunc(changed, func(p string) bool {
-			return slices.ContainsFunc(keys, func(key string) bool { return manifest.Within(key, p) || manifest.Within(p, key) })
+			return slices.ContainsFunc(keys, func(key string) bool { return pathsOverlap(key, p) })
 		})
+		if !matched {
+			matched = slices.ContainsFunc(model.Inputs, func(input manifest.Input) bool {
+				return input.Family != "" && familyChanged(input, changed)
+			})
+		}
 		if !matched {
 			matched = slices.ContainsFunc(model.GoTests, func(test manifest.GoTest) bool {
 				if !slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(test.Module, p) }) {
@@ -98,6 +126,49 @@ func Changed(ctx context.Context, models []Model, changed []string, list ListPac
 		}
 	}
 	return selected
+}
+
+func pathsOverlap(a, b string) bool {
+	return manifest.Within(a, b) || manifest.Within(b, a)
+}
+
+func familyChanged(input manifest.Input, changed []string) bool {
+	if shardTemplateChanged(input.Path, input.Shards, changed) {
+		return true
+	}
+	for i := 1; i < len(input.Generate); i++ {
+		if shardTemplateChanged(input.Generate[i], input.Shards, changed) {
+			return true
+		}
+	}
+	return false
+}
+
+func shardTemplateChanged(template string, shards int, changed []string) bool {
+	if !strings.Contains(template, manifest.ShardToken) || !manifest.RelativePath(template) {
+		return false
+	}
+	prefix, suffix, _ := strings.Cut(filepath.Clean(template), manifest.ShardToken)
+	const sep = string(filepath.Separator)
+	ending, tail, _ := strings.Cut(suffix, sep)
+	return slices.ContainsFunc(changed, func(path string) bool {
+		path = filepath.Clean(path)
+		if path == "." || strings.HasPrefix(prefix, path+sep) {
+			return true // An ancestor of the component containing {shard}.
+		}
+		rest, ok := strings.CutPrefix(path, prefix)
+		if !ok {
+			return false
+		}
+		// The shard number can only be in the component that holds the token.
+		component, pathTail, _ := strings.Cut(rest, sep)
+		digits, ok := strings.CutSuffix(component, ending)
+		if !ok || digits == "" || digits[0] < '0' || digits[0] > '9' || (len(digits) > 1 && digits[0] == '0') {
+			return false
+		}
+		n, err := strconv.Atoi(digits)
+		return err == nil && n < shards && pathsOverlap(tail, pathTail)
+	})
 }
 
 type Packages struct {
