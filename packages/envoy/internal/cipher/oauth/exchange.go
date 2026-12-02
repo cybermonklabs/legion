@@ -581,23 +581,36 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 
-	store := func(s *oauthstore.ExchangeSession, projects []string, asked time.Time) error {
-		request.SetSession(s)
-		return p.storeExchange(w, r, request, s, subjectTokenType, read, placeholderTrade, approve, holder, held, projects, asked)
+	store := exchangeStore{
+		w:                w,
+		r:                r,
+		request:          request,
+		subjectTokenType: subjectTokenType,
+		read:             read,
+		placeholderTrade: placeholderTrade,
+		approve:          approve,
+		holder:           holder,
+		held:             held,
 	}
 
 	// When the answers can age, keep the validated session intact for a possible retry.
 	// The first transaction changes the credential claims, expiry and DPoP binding on its own copy.
+	//
+	// Both attempts share the request. Rollback does not undo the person and approve scopes
+	// granted on it. That is safe because GrantScope skips a scope already granted and the
+	// guard in migration 0055 lets a sign-in's approve change only from false to true.
+	// For any other grant whose condition can change between attempts, wait until commit
+	// to grant the scope on the request.
 	attempt := session
 	if !projectsAsked.IsZero() {
 		attempt = session.Clone().(*oauthstore.ExchangeSession)
 	}
-	err = store(attempt, projects, projectsAsked)
+	err = p.storeExchange(&store, attempt, projects, projectsAsked)
 	if err == errProjectAnswerAged {
 		// The first transaction has rolled back. Never ask Dispatch while it holds a lock.
 		projects, projectsAsked, err = p.projectAccess(projectaccess.Fresh(ctx), session)
 		if err == nil {
-			err = store(session, projects, projectsAsked)
+			err = p.storeExchange(&store, session, projects, projectsAsked)
 			if err == errProjectAnswerAged {
 				err = dispatchUnreachable(err)
 			}
@@ -610,14 +623,38 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 
 var errProjectAnswerAged = errors.New("oauth: the oldest project answer reached its age limit at the pre-commit check")
 
-// storeExchange runs the transaction half on a validated request and writes the response only
-// after commit. approve is the trade's ask for approve (approveFlag), which the person's sign-in
-// records in this transaction. errProjectAnswerAged means rollback succeeded and the caller can
-// ask Dispatch again.
-func (p *Provider) storeExchange(w http.ResponseWriter, r *http.Request, request oauth2.AccessRequester, session *oauthstore.ExchangeSession,
-	subjectTokenType string, read, placeholderTrade, approve bool, holder string, held error, projects []string, projectsAsked time.Time,
-) error {
+// exchangeStore holds the validated inputs shared by both store attempts.
+type exchangeStore struct {
+	w                http.ResponseWriter
+	r                *http.Request
+	request          oauth2.AccessRequester
+	subjectTokenType string
+
+	// read marks a trade narrowed to reading.
+	read bool
+	// placeholderTrade asks for a grant instead of an access token.
+	placeholderTrade bool
+	// approve is the trade's ask for approve (approveFlag). personSignIn passes it as
+	// PersonSignIn.AskApprove: a trade that creates the sign-in opens a pending approve
+	// request, and one for a sign-in that opened none is refused (ErrApproveNeedsNewSignIn).
+	// Only a person's decision in Dispatch sets person_signins.approve.
+	approve bool
+	// holder is the proved DPoP key thumbprint to bind the issued token to, if any.
+	holder string
+	// held is the refusal from the Dispatch hold check, applied after the credential checks.
+	held error
+}
+
+// storeExchange installs the attempt's session, runs the transaction half and writes the
+// response only after commit. projectsAsked is the time of the oldest developer-box project
+// answer, or zero if there was no such read. errProjectAnswerAged means rollback succeeded
+// and the caller can ask Dispatch again.
+func (p *Provider) storeExchange(input *exchangeStore, session *oauthstore.ExchangeSession, projects []string, projectsAsked time.Time) error {
+	request := input.request
+	request.SetSession(session)
+	r := input.r
 	ctx := r.Context()
+	subjectTokenType := input.subjectTokenType
 	// A lifetime the decision held the token to counts from here, the last answer of Dispatch that
 	// admitted it, and not from the mint, which waits on the transaction below.
 	session.StartAccessLifetime(time.Now())
@@ -634,7 +671,7 @@ func (p *Provider) storeExchange(w http.ResponseWriter, r *http.Request, request
 			return err
 		}
 	}
-	asked, err := launcherCredentialAsked(request.GetRequestForm(), read)
+	asked, err := launcherCredentialAsked(request.GetRequestForm(), input.read)
 	if err != nil {
 		return err
 	}
@@ -652,20 +689,20 @@ func (p *Provider) storeExchange(w http.ResponseWriter, r *http.Request, request
 		// A sign-in holds its credential: the person's trade is the one trade that may not
 		// decline (personDeclinesNothing), so every token it mints names the credential its
 		// revoke ends. A read trade asks for none and names the one the sign-in holds.
-		if !asked && !read {
+		if !asked && !input.read {
 			return personDeclinesNothing()
 		}
 		// The sign-in first, so a box key the person has revoked is refused before anything is
 		// minted for it, and then the credential that sign-in holds, in this same transaction.
-		signIn, err = p.personSignIn(txCtx, subjectTokenType, session, approve)
+		signIn, err = p.personSignIn(txCtx, subjectTokenType, session, input.approve)
 		if err != nil {
 			return err
 		}
-		if read {
+		if input.read {
 			err = p.signInCredential(txCtx, subjectTokenType, session)
 		} else {
 			credentialID, credential, err = p.personCredential(txCtx, r, subjectTokenType, session)
-			if signIn.Approve && !placeholderTrade {
+			if signIn.Approve && !input.placeholderTrade {
 				request.GrantScope(oauthwire.ScopePerson)
 				request.GrantScope(oauthwire.ScopeApprove)
 			}
@@ -674,8 +711,8 @@ func (p *Provider) storeExchange(w http.ResponseWriter, r *http.Request, request
 			return err
 		}
 	}
-	if held != nil {
-		return held
+	if input.held != nil {
+		return input.held
 	}
 	if err := p.registeredPodSession(txCtx, session); err != nil {
 		return err
@@ -683,20 +720,20 @@ func (p *Provider) storeExchange(w http.ResponseWriter, r *http.Request, request
 	var placeholderAnswer map[string]any
 	var resp oauth2.AccessResponder
 	switch {
-	case placeholderTrade && resultTrade(session):
+	case input.placeholderTrade && resultTrade(session):
 		// A result entry's run, the one decision decide holds to the placeholder:
 		// NewAccessRequest has spent its run token's jti, and the library mints nothing for it.
 		// The result grant is written in this transaction.
 		placeholderAnswer, err = p.grantResult(txCtx, request, session)
-	case placeholderTrade:
+	case input.placeholderTrade:
 		// A person's sign-in alone, on a broker that serves the capability: the grant is written
 		// in this transaction, and the library mints nothing.
 		placeholderAnswer, err = p.grantApprove(txCtx, session, subjectTokenType, credentialID)
 	default:
-		if holder != "" {
+		if input.holder != "" {
 			// The token is the holder's: the library stores the session as it stands, answers its
 			// token type from this binding, and an introspection answers it as the token's jkt.
-			session.SetDPoPJWKThumbprint(holder)
+			session.SetDPoPJWKThumbprint(input.holder)
 		}
 		resp, err = p.oauth.NewAccessResponse(txCtx, request)
 	}
@@ -722,8 +759,8 @@ func (p *Provider) storeExchange(w http.ResponseWriter, r *http.Request, request
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	logSessionTaken(session, taken, fixed)
-	if placeholderTrade {
-		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
+	if input.placeholderTrade {
+		writeOAuthJSON(input.w, http.StatusOK, placeholderAnswer)
 		return nil
 	}
 	if credentialID != "" {
@@ -744,7 +781,7 @@ func (p *Provider) storeExchange(w http.ResponseWriter, r *http.Request, request
 		}
 		resp.SetExtra(oauthwire.ExtraApproveRequest, answer)
 	}
-	p.oauth.WriteAccessResponse(ctx, w, request, resp)
+	p.oauth.WriteAccessResponse(ctx, input.w, request, resp)
 	return nil
 }
 
