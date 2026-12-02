@@ -318,7 +318,7 @@ func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) 
 // into merging (the table's retro row), which is an earlier visit's. w is the walk of issue's run
 // as the caller read it, and the rows of both roles are read once.
 func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, at phase.Phase) (claim.Token, time.Time, error) {
-	worker := issue.RoleAt(at)
+	worker := issue.WorkerAt(at)
 	if worker == claim.RoleArchitect {
 		agent, err := e.startAgent(ctx, tx, issue, at)
 		return agent, time.Time{}, err
@@ -363,7 +363,7 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return "", err
 		}
 	}
-	return stepClaim(issue, issue.Key, issue.RoleAt(at))
+	return stepClaim(issue, issue.Key, issue.WorkerAt(at))
 }
 
 // startNamedStep writes the start of step, the step issue stands in (standingStep), under the agent
