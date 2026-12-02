@@ -10,7 +10,7 @@ import {
 import { type PostDeletion, postDeletion } from "../features/refs/post-marks";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
-import { ApiError, ambiguousItems, type WholeList } from "./client";
+import { ApiError, ambiguousItems } from "./client";
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { replaceQueryData } from "./query-client";
@@ -47,6 +47,7 @@ import type {
   SearchResultsV2,
   Version,
 } from "./types";
+import type { WholeList } from "./whole-list";
 
 /** What a post's correction writes into each copy of the post: the time of an edit, or the mark
  *  of a delete, with whether the comment's anchor quote is empty as the delete left it

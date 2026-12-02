@@ -4,8 +4,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api, type WholeList } from "../../api/client";
+import { api } from "../../api/client";
 import type { Agent, CollaboratorV2 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { CollaboratorsTab, collaboratorSections } from "./CollaboratorsTab";
 
 function legionAgent(

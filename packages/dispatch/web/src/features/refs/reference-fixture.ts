@@ -1,5 +1,4 @@
 import type { GraphNode } from "../../__tests__/graph-fixture";
-import type { WholeList } from "../../api/client";
 import type {
   ArtifactV2,
   AskThread,
@@ -8,6 +7,7 @@ import type {
   GraphEdgeWithTrees,
   IssueReadV2,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 
 /** The names read's answer, every page (`api.getReferenceTargets`). */
 export type ReferenceTargets = WholeList<"/api/v2/reference-targets">;

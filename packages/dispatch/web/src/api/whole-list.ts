@@ -60,6 +60,18 @@ export interface InstantRead<P extends ListPatternAtACut = ListPatternAtACut> {
   readonly route: P;
 }
 
+/** A list route's answer read whole: the first page's members with every row of every page. */
+export type WholeList<P extends ListPattern> = Omit<Json200<Op<P, "get">>, "items"> & {
+  readonly items: ItemOf<P>[];
+};
+
+/** A list route's answer read whole at one instant (`INSTANT_READS`, `DRIVER_INSTANT_READS`): as
+ *  `WholeList` gives it, but each row holds, of the members a read at a past time can leave out,
+ *  only those the read's census entry names (`DrawnRow`). */
+export type WholeListAt<E extends InstantRead> = Omit<Json200<Op<E["route"], "get">>, "items"> & {
+  readonly items: DrawnRow<E["route"], E["drawn"][number]>[];
+};
+
 /** The members of a list route's page that a whole-list read goes by: its rows (`null` where the
  *  route answers none), the limit the page was answered under, and how many rows the route holds
  *  in all (`null` on the one route that counts none). */
@@ -109,6 +121,18 @@ export interface PageRefusal {
   readonly code: string | undefined;
   readonly key: string | undefined;
   readonly status: number;
+}
+
+/** What a refused answer says (`PageRefusal`), read from its status and its body: the `code` and
+ *  the `key` the body names, each undefined where the body is not an object, names none, or names
+ *  one that is no string. The one reader of a refusal that the web client (`ApiError`), the
+ *  browser-test driver (`refusalOf`, `e2e/api.ts`) and the outside-agent probe all read it by. */
+export function readRefusal(status: number, body: unknown): PageRefusal {
+  const member = (name: "code" | "key") => {
+    const value = typeof body === "object" && body !== null ? Reflect.get(body, name) : undefined;
+    return typeof value === "string" ? value : undefined;
+  };
+  return { code: member("code"), key: member("key"), status };
 }
 
 /** The code of the `400` that refuses a query key the route does not declare. A release before this

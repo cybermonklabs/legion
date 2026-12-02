@@ -4,8 +4,9 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
-import { api, type WholeList } from "../../../api/client";
+import { api } from "../../../api/client";
 import type { Actor, ArtifactBlock, Comment, Decision } from "../../../api/types";
+import type { WholeList } from "../../../api/whole-list";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import type { TreeNode } from "../issue-tree";
 import { presetView } from "../presets";

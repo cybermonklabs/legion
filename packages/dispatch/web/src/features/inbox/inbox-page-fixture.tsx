@@ -10,8 +10,9 @@ import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import type { Commits } from "../../__tests__/commits";
-import { api, type WholeList } from "../../api/client";
+import { api } from "../../api/client";
 import type { InboxRow, Issue, IssueDetails, MyReplyRow } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import type { InboxRoute } from "../refs/page-routes";

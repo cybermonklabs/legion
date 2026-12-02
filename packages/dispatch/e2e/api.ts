@@ -9,7 +9,6 @@ import type { Cookie } from "@playwright/test";
 import {
   type Answer,
   type Body,
-  type Json200,
   type Op,
   type PathParams,
   type PathsOf,
@@ -28,6 +27,7 @@ import {
   type AskWithThread,
   type DispatchEvent,
   type GatedStep,
+  type HandoffV2,
   type InboxRow,
   ISSUE_DETAILS,
   type IssueDetails,
@@ -47,8 +47,11 @@ import {
   type PageRefusal,
   pageReadOf,
   questionKey,
+  readRefusal,
   readWhole,
   refusedPage,
+  type WholeList,
+  type WholeListAt,
   type WholeListHow,
   type WholeListReadAs,
   type WholePage,
@@ -404,18 +407,6 @@ function del<P extends PathsOf<"delete">>(
   return send(pattern, "DELETE", args, options);
 }
 
-/** A list route's answer read whole: the first page's members with every row of every page. */
-type WholeList<P extends ListPattern> = Omit<Json200<Op<P, "get">>, "items"> & {
-  items: ItemOf<P>[];
-};
-
-/** A list route's answer read whole at one instant (`DRIVER_INSTANT_READS`): as `WholeList` gives
- *  it, but each row holds, of the members a read at a past time can leave out, only those the
- *  read's census entry names (`DrawnRow`). */
-type WholeListAt<E extends InstantRead> = Omit<Json200<Op<E["route"], "get">>, "items"> & {
-  items: DrawnRow<E["route"], E["drawn"][number]>[];
-};
-
 /** One comment as `listComments` and `listArtifactComments` answer it: the document's row with,
  *  of the members a cut can leave out, those the callers read (`DRIVER_INSTANT_READS`). */
 export type ListedComment = DrawnRow<
@@ -429,6 +420,10 @@ export type ListedAsk = DrawnRow<
   (typeof DRIVER_INSTANT_READS)["listIssueAsks"]["route"],
   (typeof DRIVER_INSTANT_READS)["listIssueAsks"]["drawn"][number]
 >;
+
+/** One handoff as `listHandoffs` answers it: the document's row (`HandoffV2`) with the `body` that
+ *  the route answers only as `include=body` asks for it. */
+export type HandoffWithBody = HandoffV2 & { readonly body: string };
 
 /** One page of a list route, read as `readWhole` asks for it (`PageAt`): the page, the instant its
  *  answer names in `Dispatch-As-Of` and the members it names in `Dispatch-As-Of-Absent`; or that
@@ -495,7 +490,8 @@ async function getWholeListAt<E extends InstantRead>(
 }
 
 /** What an error answer says of its refusal (`PageRefusal`): its status, and the `code` and the
- *  `key` of its JSON body, each undefined where the body is not JSON or names none. */
+ *  `key` of its JSON body (`readRefusal`), each undefined where the body is not JSON or names
+ *  none. */
 export function refusalOf(status: number, body: string): PageRefusal {
   let named: unknown;
   try {
@@ -503,12 +499,7 @@ export function refusalOf(status: number, body: string): PageRefusal {
   } catch {
     // A body that is not JSON names no code and no key.
   }
-  const member = (name: "code" | "key") => {
-    const value =
-      typeof named === "object" && named !== null ? Reflect.get(named, name) : undefined;
-    return typeof value === "string" ? value : undefined;
-  };
-  return { code: member("code"), key: member("key"), status };
+  return readRefusal(status, named);
 }
 
 export function createProject(input: Body<"/api/v2/projects", "post">, options: ApiOptions = {}) {
@@ -1629,6 +1620,20 @@ export function createHandoff(
     },
     { actor, as: "agent" }
   );
+}
+
+/** `GET /api/v2/issues/{key}/handoffs?include=body`, every page: every handoff record of the
+ *  issue, newest first, each with the body Dispatch stores (the exact text its writer sent). The
+ *  route answers the body only as `include` asks for it, so this read names the answer it makes
+ *  present (`HandoffWithBody`). */
+export async function listHandoffs(issue: string, options: ApiOptions = {}) {
+  const handoffs = await getWholeList(
+    "/api/v2/issues/{key}/handoffs",
+    { params: { key: issue }, query: { include: ["body"] } },
+    byId,
+    options
+  );
+  return handoffs.items as HandoffWithBody[];
 }
 
 /** The actor the Legion daemon of `issue`'s project writes as: the session

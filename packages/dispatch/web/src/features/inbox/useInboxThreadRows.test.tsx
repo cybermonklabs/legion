@@ -15,7 +15,7 @@ import { cleanup, render, waitFor } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 
 import { correction, correctionFeed, DELETION } from "../../__tests__/correction-feed";
-import { api, type WholeList } from "../../api/client";
+import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import {
   dismissedThreadsQuery,
@@ -24,6 +24,7 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
 import { rowId } from "./list-row";

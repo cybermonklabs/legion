@@ -12,7 +12,7 @@ import { createElement, type ReactNode } from "react";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api, type WholeList } from "../../api/client";
+import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
@@ -23,6 +23,7 @@ import type {
   EventType,
   IssueReadV2,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { issueProject } from "../../lib/issue-key";
 import { refocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";

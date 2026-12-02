@@ -5,8 +5,9 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { ApiError, api, type WholeList } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { ArtifactText, ArtifactV2, Decision } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import {
   pageFailedText,
   pageHairBorder,

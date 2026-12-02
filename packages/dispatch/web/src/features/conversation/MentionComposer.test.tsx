@@ -24,7 +24,7 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, type WholeList } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type {
   Agent,
   AskWithThread,
@@ -34,6 +34,7 @@ import type {
   ItemBlocks,
   Message,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { useSending } from "../../hooks/useSending";
 import type { AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";

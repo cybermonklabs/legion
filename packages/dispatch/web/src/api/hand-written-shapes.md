@@ -23,23 +23,25 @@ generated.
 
 - **`client.ts`'s transport** — `FetchImplementation`, `UploadImplementation`,
   `UploadProgress`, `RequestBounds`, `WriteMethod`, `WriteRequest<T>`, `WriteBounds`,
-  `ArtifactOwner`, `WriteVerb`, and the list shapes `WholeList<P>` and `WholeListAt<E>` that
-  `readWholeList` and `readWholeListAt` answer. These are the page's rules about how a request is
-  sent and how its answer is kept, not what either carries: the silence deadline, the keepalive
-  bound, the replay shape a kept write is stored as, which of three routes an upload's owner
-  picks, and how the pages of one list are read whole.
+  `ArtifactOwner` and `WriteVerb`. These are the page's rules about how a request is sent and how
+  its answer is kept, not what either carries: the silence deadline, the keepalive bound, the
+  replay shape a kept write is stored as, and which of three routes an upload's owner picks.
 - **`whole-list.ts`'s whole-list read** — `ListPattern`, `ItemOf<P>`, `ListPatternAtACut`,
-  `DocumentItemOf<P>`, `DrawnRow<P, Drawn>`, `InstantRead`, `WholePage<Row>`, `PageAt`,
-  `PageRead<Page>`, `PageRefused`, `PageRefusal`, `WholeListHow<Row>`, `WholeListReadAs<P>`,
-  `WholeRead<Page, Row>` and `Pass<Page, Row>`. How the pages of one list route are read whole,
-  which the web client and the browser-test driver (`e2e/api.ts`) share: which routes answer a
-  page (`ListPattern`) and the row of each (`ItemOf`, `DocumentItemOf`, and `DrawnRow` for a read
-  at a past time, whose rows hold only the members it draws), the members of a page a read goes
-  by (`WholePage`), what one page's request asks beyond the route's query (`PageAt`), what its
-  answer says, or that the route refused a query key (`PageRead`, `PageRefused`, `PageRefusal`),
-  how a read keeps its rows (`WholeListHow`, `WholeListReadAs`, `InstantRead`) and how one read
-  ended (`WholeRead`, `Pass`). Each is a rule for reading pages, and none declares a field the
-  generated row does not.
+  `DocumentItemOf<P>`, `DrawnRow<P, Drawn>`, `InstantRead`, `WholeList<P>`, `WholeListAt<E>`,
+  `WholePage<Row>`, `PageAt`, `PageRead<Page>`, `PageRefused`, `PageRefusal`,
+  `WholeListHow<Row>`, `WholeListReadAs<P>`, `WholeRead<Page, Row>` and `Pass<Page, Row>`. How
+  the pages of one list route are read whole, which the web client, the browser-test driver
+  (`e2e/api.ts`) and the outside-agent probe (`e2e/acceptance/outside-agent-probe.ts`) share, as
+  the module has no DOM and `packages/pi-legion`, which compiles the driver, can take it: which
+  routes answer a page (`ListPattern`) and the row of each (`ItemOf`, `DocumentItemOf`, and
+  `DrawnRow` for a read at a past time, whose rows hold only the members it draws), the members of
+  a page a read goes by (`WholePage`), what one page's request asks beyond the route's query
+  (`PageAt`), what its answer says, or that the route refused a query key (`PageRead`,
+  `PageRefused`, `PageRefusal`, which `readRefusal` reads from a refusal's status and body for the
+  client's `ApiError`, the driver and the probe alike), how a read keeps its rows
+  (`WholeListHow`, `WholeListReadAs`, `InstantRead`), how one read ended (`WholeRead`, `Pass`)
+  and what a read answers once whole (`WholeList`, and `WholeListAt` for a read at an instant).
+  Each is a rule for reading pages, and none declares a field the generated row does not.
 - **`client.ts`'s `ErrorPayload`** — what `ApiError` reads from any refusal's body, whatever
   route gave it: the `{code, error}` every refusal carries, and the members the richer refusals
   add, each typed from the generated document. `state` is `STATE_STALE`'s, `candidates` the
@@ -130,11 +132,13 @@ generated.
   lane's base URL, the dev sign-in's cookie cache, the argument record the typed call seam takes
   and the file an upload carries. `ApprovalRequested` and `CreatedAsk` are the `Result<…>` of
   the approval-request route and the ask-create route the lane posts to, read from the document
-  under the path `e2e/api.ts` names. `WholeList<P>` and `WholeListAt<E>` are the shapes of a list
-  route's answer read whole, as `client.ts` has its own (`e2e/api.ts` is compiled by
-  `packages/pi-legion`, which has no DOM, so it cannot take them from `client.ts`), and
-  `ListedComment` and `ListedAsk` are the `DrawnRow` of the rows its reads answer
-  (`DRIVER_INSTANT_READS`). The driver calls `/api/v2` alone, as the dashboard does.
+  under the path `e2e/api.ts` names. `ListedComment` and `ListedAsk` are the `DrawnRow` of the
+  rows its reads answer (`DRIVER_INSTANT_READS`), and `HandoffWithBody` is the generated
+  `HandoffV2` with the `body` that the handoffs read (`listHandoffs`, `include=body`) makes
+  present, as `IssueDetails` is for the issue read. The shapes of a list route's answer read
+  whole, `WholeList<P>` and `WholeListAt<E>`, are `web/src/api/whole-list.ts`'s, which the driver
+  imports as the client does; `e2e/api.ts` declares none. The driver calls `/api/v2` alone, as
+  the dashboard does.
 - **Every other declaration under `e2e/`** is a fixture or a harness type of the test that holds
   it (`FakeSession`, `Seeded`, `ProbeLine`, the Playwright re-exports). None is a Dispatch
   request or response.

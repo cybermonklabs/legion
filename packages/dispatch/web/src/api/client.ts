@@ -82,8 +82,11 @@ import {
   type PageRead,
   pageReadOf,
   questionKey,
+  readRefusal,
   readWhole,
   refusedPage,
+  type WholeList,
+  type WholeListAt,
   type WholeListHow,
   type WholeListReadAs,
   type WholePage,
@@ -113,18 +116,6 @@ export interface UploadProgress {
   readonly loaded: number;
   readonly total: number;
 }
-
-/** A list route's answer read whole: the first page's members with every row of every page. */
-export type WholeList<P extends ListPattern> = Omit<Json200<Op<P, "get">>, "items"> & {
-  readonly items: ItemOf<P>[];
-};
-
-/** A list route's answer read whole at one instant (`INSTANT_READS`): as `WholeList` gives it, but
- *  each row holds, of the members a read at a past time can leave out, only those the read's
- *  census entry names (`DrawnRow`). */
-type WholeListAt<E extends InstantRead> = Omit<Json200<Op<E["route"], "get">>, "items"> & {
-  readonly items: DrawnRow<E["route"], E["drawn"][number]>[];
-};
 
 /** The largest body a write the page lets finish as it goes (`keepalive`) may carry: the browser
  *  caps every such request's body together at 64 KiB. */
@@ -208,8 +199,9 @@ export class ApiError extends Error {
   constructor(status: number, payload: ErrorPayload, retryAfterMs?: number) {
     super(payload.error ?? `Dispatch request failed (${status})`);
     this.name = "ApiError";
-    this.code = payload.code;
-    this.key = payload.key;
+    const refusal = readRefusal(status, payload);
+    this.code = refusal.code;
+    this.key = refusal.key;
     this.status = status;
     this.state = payload.state;
     this.candidates = payload.candidates;
@@ -457,11 +449,12 @@ export function isFollowerNotFound(error: unknown): boolean {
 }
 
 /**
- * A removal - a `DELETE` - that lands on finding the thing gone already. A `DELETE` sends no key,
- * so Dispatch keeps no answer for one: made again after one that landed - stopped, or its answer
- * lost - it finds nothing to remove, and Dispatch answers the `404` that `gone` names. That is the
- * removal done, which is what the person asked, so it resolves as a `204` does; any other error
- * rejects as `removal` did.
+ * A removal - a `DELETE` - that lands on finding the thing gone already. A `DELETE` goes under its
+ * key as every write does, and Dispatch answers a repeat under that key with what the first one
+ * did; but a removal that finds nothing to remove is answered the `404` that `gone` names when
+ * another actor removed the thing meanwhile, or when the key's 24 hours (`IDEMPOTENCY_KEY_TTL_MS`)
+ * ran out and the repeat is a new removal. That is the removal done, which is what the person
+ * asked, so it resolves as a `204` does; any other error rejects as `removal` did.
  */
 export async function removedEvenIfGone(
   removal: Promise<unknown>,
@@ -475,9 +468,10 @@ export async function removedEvenIfGone(
 }
 
 // A Dispatch with no secrets broker configured (no DISPATCH_AGENT_SECRETS_URL) answers every
-// credential route but the pending list with this 404 — the same class as the architecture-source
-// 404 above it: retrying changes nothing. The pending list, which every page reads, answers `null`
-// instead (`getCredentialPending`).
+// credential route, the pending list included, with this 404 — the same class as the
+// architecture-source 404 above it: retrying changes nothing. The pending list, which every page
+// reads (`GET /api/v2/credential-requests`), is turned to `null` where that 404 answers it
+// (`getCredentialPending`).
 export function isCredentialFeatureOff(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "FEATURE_OFF";
 }

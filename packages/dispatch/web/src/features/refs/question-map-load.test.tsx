@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { api, type WholeList } from "../../api/client";
+import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
   MIN_REFETCH_INTERVAL_MS,
@@ -13,6 +13,7 @@ import {
   trackQueryFetches,
 } from "../../api/query-refresh";
 import type { DispatchEvent, EventType } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { appClient } from "../issue-page/window-focus-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";

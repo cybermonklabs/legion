@@ -3,9 +3,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api, type WholeList } from "../../../api/client";
+import { api } from "../../../api/client";
 import { issueResultsQuery, referenceTargetsQuery } from "../../../api/queries";
 import type { ArtifactBlock, MyReplyRow } from "../../../api/types";
+import type { WholeList } from "../../../api/whole-list";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";

@@ -4,7 +4,8 @@ import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api, type WholeList } from "../../api/client";
+import { ApiError, api } from "../../api/client";
+import type { WholeList } from "../../api/whole-list";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { askRow, askWithThread, questionsRead } from "./reference-fixture";

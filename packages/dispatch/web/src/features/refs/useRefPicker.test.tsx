@@ -8,7 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
-import { AGENT_LIST_REFILLING, ApiError, api, type WholeList } from "../../api/client";
+import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import type {
   Agent,
   ArchitectureTree,
@@ -17,6 +17,7 @@ import type {
   SearchResult,
   SearchResultsV2,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { RefPickerList } from "./RefPickerList";
 import {

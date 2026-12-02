@@ -9,8 +9,9 @@ import {
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { answerRoute } from "../../__tests__/send-answers";
-import { api, type WholeList, type WriteBounds } from "../../api/client";
+import { api, type WriteBounds } from "../../api/client";
 import type { ArtifactBlock, MarkV2, Version } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import { type DocumentFixture, documentRead, serveVersions } from "../artifacts/artifact-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

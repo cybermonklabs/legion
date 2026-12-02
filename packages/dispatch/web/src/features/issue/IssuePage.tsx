@@ -381,7 +381,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   if (issue.isError || state.isError) {
     return (
       <IssueReadFailure
-        error={issue.error}
+        error={issue.error ?? state.error}
         issueKey={route.key}
         onRetry={() => {
           void issue.refetch();

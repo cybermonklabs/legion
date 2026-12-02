@@ -6,9 +6,10 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { graphNode } from "../../../__tests__/graph-fixture";
-import { api, type WholeList } from "../../../api/client";
+import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
 import type { CommentWithTrees, GraphEdgeWithTrees, ReferenceTarget } from "../../../api/types";
+import type { WholeList } from "../../../api/whole-list";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { pageOf, type ReferenceTargets } from "../../refs/reference-fixture";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";

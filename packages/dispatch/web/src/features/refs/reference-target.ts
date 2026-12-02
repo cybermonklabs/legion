@@ -13,7 +13,7 @@ import {
 } from "@tanstack/react-query";
 import { useContext } from "react";
 
-import { ApiError, api, artifactVersionPath, type WholeList } from "../../api/client";
+import { ApiError, api, artifactVersionPath } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
 import type {
@@ -29,6 +29,7 @@ import type {
   MessageReadV2,
   ReferencesV2,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
 import {

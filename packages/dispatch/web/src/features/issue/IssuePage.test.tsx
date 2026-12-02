@@ -31,7 +31,6 @@ import {
   AnswerNotKeptError,
   ApiError,
   api,
-  type WholeList,
 } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import type {
@@ -48,6 +47,7 @@ import type {
   Subscriber,
   Version,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { type MarkFields, markOf, marksOf } from "../agents/marks-fixture";
 import type { ConnectionCallbacks } from "../doc/connection";
 import { DocumentRuntime } from "../doc/runtime";
@@ -3056,6 +3056,28 @@ test("IssuePage says a new release is in progress, not that the issue is missing
     expect(await screen.findByText(NO_ROUTE_ROLLING_RELEASE_MESSAGE)).not.toBeNull();
     expect(screen.queryByRole("heading", { name: "Issue not found" })).toBeNull();
     expect(screen.queryByText(/doesn't exist, or you don't have access to it/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// The page reads the issue and the viewer's marks at once, and either read can fail first. A
+// server before `/api/v2` answers both the same way, so the page says what the marks read says
+// where the issue read has not failed (yet), as it does for the issue read.
+test("IssuePage says a new release is in progress where the read of the marks met no route on every attempt while its issue read is pending", async () => {
+  const restore = stubIssuePage(issue);
+  api.getIssue = () => new Promise<IssueDetails>(() => {});
+  api.getMyState = async () => {
+    throw new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
+  };
+  const view = renderIssuePage();
+
+  try {
+    expect(await screen.findByText(NO_ROUTE_ROLLING_RELEASE_MESSAGE)).not.toBeNull();
+    expect(screen.queryByText("Couldn't load this issue.")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Issue not found" })).toBeNull();
     expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
   } finally {
     view.unmount();

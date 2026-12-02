@@ -7,8 +7,9 @@ import { createRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { issueCollaborators } from "../../__tests__/search-fixture";
-import { api, type WholeList } from "../../api/client";
+import { api } from "../../api/client";
 import type { Agent, CollaboratorV2 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { collaboratorSections } from "../issue/CollaboratorsTab";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { IssueCollaboratorList } from "./IssueCollaboratorList";

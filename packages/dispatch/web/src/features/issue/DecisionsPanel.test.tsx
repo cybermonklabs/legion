@@ -16,7 +16,6 @@ import {
   api,
   NetworkError,
   REFERENCE_TARGETS_MAX,
-  type WholeList,
 } from "../../api/client";
 import type {
   ArtifactText,
@@ -26,6 +25,7 @@ import type {
   DisplayTree,
   ReferenceTarget,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   askRow,

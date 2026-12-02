@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { marksById, type WholeList } from "../../../api/client";
+import { marksById } from "../../../api/client";
 import type { EventPages } from "../../../api/event-feed";
 import type {
   CommentThreadPage,
@@ -11,6 +11,7 @@ import type {
   MessageWithTrees,
   MyThreadsV2,
 } from "../../../api/types";
+import type { WholeList } from "../../../api/whole-list";
 import commentsInBody from "./fixtures/comments-in.json";
 import eventsBody from "./fixtures/events.json";
 import eventsPast200Body from "./fixtures/events-past-200.json";

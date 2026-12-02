@@ -9,7 +9,7 @@ import { realClock, settle } from "../../__tests__/fake-clock";
 import { answerMarksPatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError, type WholeList } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import {
   inboxThreadsQuery,
   myRepliesCountQuery,
@@ -18,6 +18,7 @@ import {
 } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DispatchEvent, MyReplyRow, MyThreadsV2 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";

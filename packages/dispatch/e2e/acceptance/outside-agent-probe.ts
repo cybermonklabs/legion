@@ -85,6 +85,7 @@ import {
   type PageAt,
   type PageRead,
   pageReadOf,
+  readRefusal,
   readWhole,
   refusedPage,
   type WholeListHow,
@@ -240,18 +241,7 @@ function pageReader(path: string, query: Record<string, string>) {
     if (at.after !== undefined) params.set("after", at.after);
     const answer = await call("GET", dispatch(`${path}?${params}`));
     if (answer.ok) return pageReadOf(answer.headers, answer.body as WholePage<unknown>);
-    const named = (member: "code" | "key") => {
-      const value =
-        typeof answer.body === "object" && answer.body !== null
-          ? Reflect.get(answer.body, member)
-          : undefined;
-      return typeof value === "string" ? value : undefined;
-    };
-    const refused = refusedPage(at, {
-      code: named("code"),
-      key: named("key"),
-      status: answer.status,
-    });
+    const refused = refusedPage(at, readRefusal(answer.status, answer.body));
     if (refused !== undefined) return refused;
     throw new Refused(answer);
   };

@@ -13,7 +13,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { ApiError, api, type WholeList } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type {
   AskWithThread,
   Decision,
@@ -22,6 +22,7 @@ import type {
   IssueDetails,
   ReferenceTarget,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import type { StatementWords } from "../decision-card/adapters";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

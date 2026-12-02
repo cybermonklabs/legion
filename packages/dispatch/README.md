@@ -13,7 +13,7 @@ the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events
 feed keep the issue, Inbox, documents, and sidebar current.
 
-From the first `legion-envoy` release that carries pull request #4274 every API request goes to
+Every API request goes to
 `/api/v2`, through the paths and types `@legion/contracts/dispatch-api-v2` generates from
 `packages/contracts/schemas/dispatch-openapi-v2.json`. Every write sends an `Idempotency-Key` and
 retries under it, `PUT` and `DELETE` included, and a list the page shows whole is read page by page
@@ -41,8 +41,7 @@ the `after` that page sent (a first page shorter than its `limit` holds the whol
 no check). A page that fails the check, or whose `after` is refused, makes the read take the whole
 list again by offset at the present, keeping each session once by its key, and that read counts
 toward the three. The census of whole-list reads in `web/src/__tests__/client.test.ts` names each
-read's class. `/api/v1` is
-deprecated from that release and ends at the instant the deployment sets in
+read's class. `/api/v1` is deprecated and ends at the instant a deployment sets in
 `DISPATCH_API_V1_END`. The one `/api/v1` request left replays a write a build before it saved, to
 the path it was first sent to and under its own key; once the deployment has ended `/api/v1`, that
 replay is answered `410`, dropped, and the page says the write was not saved.

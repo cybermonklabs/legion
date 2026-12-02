@@ -27,7 +27,7 @@ import { stripComments } from "../__tests__/strip-comments";
 import { useMarginItems } from "../features/margin/useMarginItems";
 import { documentRow } from "../features/refs/reference-fixture";
 import { replyRow } from "../features/threads/replies-fixture";
-import { ApiError, ambiguousItems, api, type WholeList } from "./client";
+import { ApiError, ambiguousItems, api } from "./client";
 import {
   CORRECTED_POST_FAMILIES,
   markCorrectedPost,
@@ -46,6 +46,7 @@ import type {
   MessageWithTrees,
   ReferenceRowV2,
 } from "./types";
+import type { WholeList } from "./whole-list";
 
 // R2 and R3 of dispatch://INFRA-1523, and the architect's ruling of 2026-11-20 07:46Z and 07:48Z:
 // a correction writes its own facts into every cached family whose answer holds a comment or an

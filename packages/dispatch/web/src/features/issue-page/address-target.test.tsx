@@ -6,8 +6,9 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { answerRequests } from "../../__tests__/network";
-import { api, type WholeList } from "../../api/client";
+import { api } from "../../api/client";
 import type { MessageThreadPage, MessageThreadV2 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { KEY_REPORTS } from "./page-structure";

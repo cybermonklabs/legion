@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import type { WholeList } from "../../../api/client";
 import type { MessageThreadPage, MessageThreadV2 } from "../../../api/types";
+import type { WholeList } from "../../../api/whole-list";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesListBody from "./fixtures/messages-list.json";
 import messagesNoneBody from "./fixtures/messages-none.json";

@@ -1,4 +1,3 @@
-import type { WholeList } from "../../../api/client";
 import type {
   Actor,
   ArtifactV2,
@@ -7,6 +6,7 @@ import type {
   DecisionLink,
   IssueDetails,
 } from "../../../api/types";
+import type { WholeList } from "../../../api/whole-list";
 import { DECISIONS_SLUG, decisionRef, KEY } from "../../decision-card/decision-fixture";
 import type { TreeNode } from "../issue-tree";
 import type { NodeType } from "../page-words";

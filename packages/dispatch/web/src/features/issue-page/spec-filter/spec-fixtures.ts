@@ -1,4 +1,3 @@
-import type { WholeList } from "../../../api/client";
 import type {
   Actor,
   ArtifactV2,
@@ -8,6 +7,7 @@ import type {
   IssueCoverage,
   IssueDetails,
 } from "../../../api/types";
+import type { WholeList } from "../../../api/whole-list";
 import { DECISIONS_SLUG, KEY } from "../../decision-card/decision-fixture";
 import { askRow } from "../../refs/reference-fixture";
 import {

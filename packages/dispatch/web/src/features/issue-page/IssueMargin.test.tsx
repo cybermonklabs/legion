@@ -23,7 +23,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError, type WholeList } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
@@ -40,6 +40,7 @@ import type {
   Marks,
   MessageWithTrees,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { pageFailedText, pageHeaderControl } from "../../theme/classes";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { marksOf } from "../agents/marks-fixture";

@@ -14,10 +14,11 @@ import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
-import { api, type WholeList } from "../../api/client";
+import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { issueQuery, myRepliesKey } from "../../api/queries";
 import type { AskV2, Comment, IssueCoverage, IssueDetails } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import asksOpenBody from "../dashboard/fixtures/asks-open-v2.json";
 import changesBody from "../dashboard/fixtures/changes-v2.json";
 import coverageBody from "../dashboard/fixtures/coverage-v2.json";

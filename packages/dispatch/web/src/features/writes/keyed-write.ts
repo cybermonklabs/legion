@@ -180,8 +180,9 @@ const refusedAfterUnanswered = new WeakSet<ApiError>();
  * write's key (`carried`): a lapse stops a try, and the page takes the write up in a try of its own
  * once the person signs in again. A refusal after such an attempt is no
  * verdict: that attempt may have landed, and the retry Dispatch refused says nothing of it - a
- * snooze is a `PUT`, which sends no key, so its retry runs Dispatch's handler again, which refuses
- * a moment that has passed meanwhile - and its event may still come. An earlier try counts however
+ * snooze is `PATCH /api/v2/me/marks/ask/{id}` and goes under its key, which Dispatch releases
+ * after a `5xx` answer, so a retry after one runs Dispatch's handler again, which refuses a
+ * moment that has passed meanwhile - and its event may still come. An earlier try counts however
  * its attempts were answered, since this try is not told, which errs only toward waiting. So may
  * the event of a write that ended any other way - stopped, interrupted by a reload, its key run
  * out, or an error of the page's own.

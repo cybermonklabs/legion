@@ -4,8 +4,9 @@ import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api, type WholeList } from "../../api/client";
+import { api } from "../../api/client";
 import type { ArtifactApprovalWithTrees, ArtifactBlock, ArtifactV2 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PlanTab } from "./PlanTab";
 

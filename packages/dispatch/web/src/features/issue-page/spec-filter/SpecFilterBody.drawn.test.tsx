@@ -20,7 +20,7 @@ import { nextFrame } from "../../../__tests__/frames";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { emptyPage } from "../../../__tests__/network";
 import { installResizeObserver } from "../../../__tests__/scroll-box";
-import { api, type WholeList } from "../../../api/client";
+import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
@@ -36,6 +36,7 @@ import type {
   IssueCoverage,
   IssueDetails,
 } from "../../../api/types";
+import type { WholeList } from "../../../api/whole-list";
 import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";

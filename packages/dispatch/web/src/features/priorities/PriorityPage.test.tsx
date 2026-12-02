@@ -17,9 +17,10 @@ import {
   PRIORITY_TITLE_CHANGED,
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api, priorityPatchRequest, type WholeList } from "../../api/client";
+import { ApiError, api, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { IssueSummary, PatchPriorityInput, Priority, PriorityRow } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";

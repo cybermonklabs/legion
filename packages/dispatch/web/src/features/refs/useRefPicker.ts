@@ -3,9 +3,10 @@ import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
-import { api, isSourceNotFound, type WholeList } from "../../api/client";
+import { api, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery } from "../../api/queries";
 import type { ArtifactV2, SearchResult } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { useSettled } from "../../hooks/useSettled";
 import { useAgents } from "../conversation/useAgents";
 import { searchResultKind, stepActive } from "../search/search-model";

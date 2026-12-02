@@ -7,7 +7,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
-import { ApiError, api, type WholeList } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import type {
   Actor,
   ArtifactText,
@@ -16,6 +16,7 @@ import type {
   Decision,
   DecisionKeep,
 } from "../../../api/types";
+import type { WholeList } from "../../../api/whole-list";
 import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";

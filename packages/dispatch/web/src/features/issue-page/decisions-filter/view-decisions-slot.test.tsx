@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import type { NavigateFunction } from "react-router-dom";
 
 import { emptyPage } from "../../../__tests__/network";
-import { api, type WholeList } from "../../../api/client";
+import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
@@ -16,6 +16,7 @@ import {
   whoAmIQuery,
 } from "../../../api/queries";
 import type { AskV2, Comment } from "../../../api/types";
+import type { WholeList } from "../../../api/whole-list";
 import { type EventFreshness, useIsHuman } from "../../../hooks/useIsHuman";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";

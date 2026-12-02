@@ -227,6 +227,14 @@ const DRIVER_WHOLE_LIST_CENSUS: Record<string, CensusEntry> = {
       "to one document's; a comment is added, and a write dated by its transaction's start " +
       "can land before the rows already read. The route takes `as_of`",
   },
+  listHandoffs: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/issues/{key}/handoffs?include=body`: newest first (sort=-created_at, then by phase and " +
+      "the newest version); a handoff a session records lands at the front and moves every " +
+      "later row. The route takes no `as_of`",
+  },
   listIssueArtifacts: {
     changes: true,
     how: "instant",

@@ -17,7 +17,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 
-import { marksRequest, type WholeList } from "../../api/client";
+import { marksRequest } from "../../api/client";
 import {
   inboxThreadsQuery,
   myRepliesCountQuery,
@@ -26,6 +26,7 @@ import {
 } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { MarkUpdatesV2, MyReplyRow, MyThreadsV2 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";

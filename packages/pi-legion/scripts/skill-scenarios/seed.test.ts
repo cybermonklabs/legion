@@ -102,9 +102,9 @@ interface Call {
 }
 
 /** The scratch Dispatch seed.ts talks to, held in memory: just the routes seed.ts calls. What it
- * calls through e2e/api.ts is that driver's /api/v2 routes, answered in their shapes: a list is one
- * page, `{items, total, limit, offset}`, an object is flat. What seed-dispatch.ts calls with its
- * own fetch (the handoffs) is /api/v1. */
+ * calls through e2e/api.ts, the handoffs read of seed-dispatch.ts among it, is that driver's
+ * /api/v2 routes, answered in their shapes: a list is one page, `{items, total, limit, offset}`,
+ * an object is flat. */
 class FakeDispatch {
   calls: Call[] = [];
   issues = new Map<
@@ -413,21 +413,16 @@ class FakeDispatch {
         },
       ],
       [
-        /^GET \/api\/v1\/issues\/([^/]+)\/handoffs$/,
+        /^GET \/api\/v2\/issues\/([^/]+)\/handoffs$/,
         (issue) =>
-          json(
+          page(
             this.handoffs
               .filter((h) => h.issue_key === issue)
               .reverse()
-              .map(({ body: _body, ...summary }) => summary)
+              .map(({ body: text, ...summary }) =>
+                included.includes("body") ? { ...summary, body: text } : summary
+              )
           ),
-      ],
-      [
-        /^GET \/api\/v1\/handoffs\/([^/]+)$/,
-        (id) => {
-          const record = this.handoffs.find((h) => h.id === id);
-          return record === undefined ? json({ code: "HANDOFF_NOT_FOUND" }, 404) : json(record);
-        },
       ],
       [
         /^POST \/api\/v2\/issues\/([^/]+)\/artifacts$/,

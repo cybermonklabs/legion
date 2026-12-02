@@ -5,7 +5,6 @@ import { MemoryRouter } from "react-router-dom";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import type { WholeList } from "../../api/client";
 import type {
   Agent,
   ArchitectureTree,
@@ -14,6 +13,7 @@ import type {
   AskV2,
   PriorityRow,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { PAGE_COLORS } from "../../theme/classes";
 import { COLOR_FAMILIES, isRawColorUtility } from "../../theme/raw-color-pattern";
 import { ProofDocument } from "../doc/ProofDocument";

@@ -77,6 +77,9 @@ test("an issue with 250 comments and 450 events shows every one, its comments re
         timeout: 10_000,
       })
       .toBe(true);
+    // Every access line after this one is a request made from here on, by the page or by this
+    // row, to either version of the API.
+    const marked = accessLines().length;
     const before = logged().length;
     const sent: URL[] = [];
     page.on("request", (request) => {
@@ -116,6 +119,26 @@ test("an issue with 250 comments and 450 events shows every one, its comments re
     }
     await expect(events).toHaveCount(EVENTS);
     await expect(older).toHaveCount(0);
+
+    // The Conversation and the Activity tabs have both drawn, and the page read nothing from
+    // `/api/v1` for either: no access line after the marker has a path under it. A GET sent after
+    // those reads has its line in the file after theirs (as for the marker above), so a second
+    // marker is waited for first.
+    const last = "/api/v2/issues/NOSUCH-2";
+    await (await fetchResponse(last, "GET")).text();
+    await expect
+      .poll(() => accessLines().some((line) => line.path === last), {
+        message: `the access line of GET ${last}`,
+        timeout: 10_000,
+      })
+      .toBe(true);
+    expect(
+      accessLines()
+        .slice(marked)
+        .filter((line) => line.path.startsWith("/api/v1"))
+        .map((line) => `${line.method} ${line.path}`),
+      "the requests to /api/v1 after the marker"
+    ).toEqual([]);
   } finally {
     await alice.close();
   }

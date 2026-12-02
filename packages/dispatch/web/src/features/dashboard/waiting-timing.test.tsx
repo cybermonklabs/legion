@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api, type WholeList } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { myRepliesKey } from "../../api/queries";
 import type {
@@ -15,6 +15,7 @@ import type {
   IssueDetails,
   LegionIssueResponse,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { anchorQuote, decisionsDocumentId } from "../decision-card/change-anchor";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";

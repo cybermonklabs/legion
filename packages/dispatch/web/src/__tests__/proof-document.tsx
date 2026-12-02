@@ -4,8 +4,9 @@ import { act, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { api, type WholeList } from "../api/client";
+import { api } from "../api/client";
 import type { ArtifactText, ArtifactV2, AskV2, IssueDecisionsV2, MarkV2 } from "../api/types";
+import type { WholeList } from "../api/whole-list";
 import type { ComposerAnchor } from "../features/conversation/composer-model";
 import { type DocumentToolbar, ProofDocument } from "../features/doc/ProofDocument";
 import { DocumentRuntime } from "../features/doc/runtime";

@@ -1,5 +1,5 @@
-import type { WholeList } from "../api/client";
 import type { Agent, ArchitectureTree, SearchResult, SearchResultsV2 } from "../api/types";
+import type { WholeList } from "../api/whole-list";
 
 /**
  * What `GET /api/v2/search-results` answers for `hits`: one whole page holding all of them, which

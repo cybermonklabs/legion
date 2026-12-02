@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { WholeList } from "../../api/client";
 import type {
   AskV2,
   CheckResult,
@@ -11,6 +10,7 @@ import type {
   IssueCoverage,
   IssueDetails,
 } from "../../api/types";
+import type { WholeList } from "../../api/whole-list";
 import { pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import { pageSegmentDoneBg } from "../../theme/shell-classes";
 import { checkStanding } from "../issue-page/statement-rules";
