@@ -12,7 +12,8 @@ import (
 // /api/v2/issues/{key}/collaborators, read whole, answer the bytes of collaboratorsParityGoldenPath.
 //
 // The golden was recorded at the base commit it names, by the recorder its recorded_by names
-// (TestRecordTheCollaboratorsParityGoldens, deleted once the golden was committed): over each case's
+// (TestRecordTheCollaboratorsParityGoldens, in commit 6d15ed3e7f87 of the issue's branch, directly
+// on that base, and deleted once the golden was committed): over each case's
 // same seed (seedCollaboratorsParityCase), the base's server read the issue's agents from a
 // stand-in listener whose registry served, for that case, the entries the registry would hold,
 // written out by hand by the registry's rules (each role's sessions in succession by their start,

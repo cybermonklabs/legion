@@ -53,7 +53,8 @@ func goldenRecordBase(t *testing.T) string {
 
 // goldenRecordCommand is the command that records, at the commit base, both goldens recorded at the
 // base of dispatch://INFRA-7342, run from the repository's root: the collaborators parity golden,
-// whose recorder (TestRecordTheCollaboratorsParityGoldens) is deleted once its golden is
+// whose recorder (TestRecordTheCollaboratorsParityGoldens, in commit 6d15ed3e7f87 of the issue's
+// branch, on the base 5da5c22c) is deleted once its golden is
 // committed, and the agents list golden, which TestTheAgentsListAnswersTheSameBytes records. The
 // run needs a test database (DISPATCH_TEST_DATABASE_URL), as every test of this package does.
 func goldenRecordCommand(base string) string {
