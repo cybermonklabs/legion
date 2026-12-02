@@ -585,9 +585,11 @@ func TestTheInterestGaugesCountLiveAndStoppedRowsApart(t *testing.T) {
 		}
 	}
 	// The watcher sees the second write only after processing the first.
-	waitFor(t, "the live gauge fixture to reach the copy", func() bool {
-		_, ok := rig.registry.Cached("ses_gauge_live")
-		return ok
+	testwait.Until(t, "the live gauge fixture to reach the copy", func() (string, bool) {
+		if _, ok := rig.registry.Cached("ses_gauge_live"); ok {
+			return "cached", true
+		}
+		return "not cached", false
 	})
 	rig.assertSample(t, "envoy_active_interests", 1)
 	rig.assertSample(t, "envoy_stopped_interests", 1)
