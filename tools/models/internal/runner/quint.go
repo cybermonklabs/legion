@@ -23,6 +23,9 @@ func (s *session) quintStatic(ctx context.Context, selected selection.Model, dep
 			return err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if slices.Contains(selected.Stages, "test") {
 		return s.quintTest(ctx, selected.Model, depth)
 	}
@@ -48,10 +51,16 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 	result := filepath.Join(tree, "typecheck.json")
 	backend := "quint " + s.env["QUINT_VERSION"]
 	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := os.Remove(result); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		out := s.Capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "typecheck", filepath.Join(dir, file), "--out", result}, Dir: dir, Env: s.env})
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		bounds := "main=" + file
 		s.results.Time(m.ID, "typecheck", bounds, out.Elapsed)
 		s.record(report.Row{Model: m.ID, Stage: "typecheck", Verdict: verdict.Typecheck(out, result), Backend: backend, Bounds: bounds, Elapsed: out.Elapsed})
@@ -71,35 +80,50 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 	if len(files) == 0 {
 		return nil
 	}
-	tree, err := s.tree(ctx, m, treeOptions{quintTests: inputs})
+	tree, err := s.tree(ctx, m, treeOptions{extra: inputs})
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tree)
-	backend := "quint " + s.env["QUINT_VERSION"] + " / rust-evaluator " + s.env["QUINT_EVALUATOR_VERSION"]
+	backend := s.rustBackend()
 	seed, samples := "0x51a7", "10000"
 	if depth.Simulate != nil {
 		seed, samples = depth.Simulate.Seed, depth.Simulate.Samples.String()
 	}
 	seen := map[string]bool{}
 	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if seen[file] {
 			continue
 		}
 		seen[file] = true
-		if s.options.Depth == "deep" {
-			var value [8]byte
-			rand.Read(value[:])
-			seed = "0x" + strconv.FormatUint(binary.BigEndian.Uint64(value[:]), 16)
-		}
+		seed = s.simulationSeed(seed)
 		args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=rust", "--seed=" + seed, "--max-samples=" + samples, "--verbosity=3"}
 		if file == filepath.Join(m.Dir, m.Quint.Main) {
 			args = append(args, "--main", m.Quint.Module)
 		}
 		out := s.Capture(ctx, checker.Command{Args: args, Dir: filepath.Join(tree, m.Dir), Env: s.env})
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		bounds := "file=" + file + " samples=" + samples
 		s.results.Time(m.ID, "test", bounds, out.Elapsed)
 		s.record(report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: backend, Bounds: bounds, Seed: seed, Elapsed: out.Elapsed})
 	}
 	return nil
+}
+
+func (s *session) rustBackend() string {
+	return "quint " + s.env["QUINT_VERSION"] + " / rust-evaluator " + s.env["QUINT_EVALUATOR_VERSION"]
+}
+
+func (s *session) simulationSeed(seed string) string {
+	if s.options.Depth != "deep" {
+		return seed
+	}
+	var value [8]byte
+	rand.Read(value[:])
+	return "0x" + strconv.FormatUint(binary.BigEndian.Uint64(value[:]), 16)
 }

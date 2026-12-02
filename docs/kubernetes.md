@@ -5176,6 +5176,11 @@ A rollback that keeps `pod_replacements` can leave the column and the version ro
 The phase-entry rollback leaves both migrations in place.
 For their own steps, see **Rolling back or recovering controller publication** below.
 
+20261201074923_fleet_alert_lines adds the table `fleet_alert_lines`, empty, and touches none of the six.
+The block therefore holds over this migration and leaves the table standing.
+The earlier release names the table in no statement.
+This migration carries no way back.
+
 20261201150000_answer_tool_calls, of dispatch://INFRA-204, adds the table `answer_tool_calls`, empty, one row for each tool call that an answer to a stopped agent's question makes, keyed by the question and the call's place among that answer's calls, and touches none of the six, so the block holds over it and leaves the table standing, which the earlier release names in no statement; it carries no way back.
 20261201150001_agent_conversations, of dispatch://INFRA-204, adds the table `agent_conversations`, empty, one row for each session of an agent of the daemon's claims, with the project, issue, role and role token it ran for, its harness and where its conversation lives, and the index `agent_conversations_token` on it, and touches none of the six, so the block holds over it and leaves the table and its index standing, which the earlier release names in no statement; it carries no way back.
 20261201150002_answer_questions, of dispatch://INFRA-204, adds the tables `answer_questions`, empty, one row for each question put to an agent that is not running and the state of its answer, with the index `answer_questions_open`, and `answer_spend`, empty, the model spend of those answers by project and UTC day, and touches none of the six, so the block holds over it and leaves both tables standing, which the earlier release names in no statement; it carries no way back.
