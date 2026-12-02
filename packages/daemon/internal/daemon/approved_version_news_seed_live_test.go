@@ -10,7 +10,7 @@ package daemon
 // roles (startRoles), the rule a claim's entries are held to (claimEntries, entryRefusal), the read
 // of a told row, in the seed's transaction or in a savepoint of it (heldTold, toldInSavepoint), and
 // the write of a told row by hand, checked against the row the start path writes (seedToldRow).
-// Part one's requests to Dispatch are here too (dispatchAs, dispatchAgent, setDefaultRepository),
+// Part one's requests to Dispatch are here too (dispatchAs, dispatchAgent),
 // which the boot's setup makes before the seed, and the seed and the steps after it, with the one
 // exchange with Dispatch both parts' requests make (dispatchExchange).
 
@@ -81,7 +81,7 @@ func (r *versionNewsLive) standAtTheirEntries() {
 // standingEntry is the entry c stands at, and fails the run unless c stands where the daemon's
 // start path leaves every claim it starts: at an entry of 1 or more of its role's phases row, given
 // that entry. Whether a holder takes its news directly compares those two entries
-// (newsClaimTakes), and a claim at entry 0 drives no such comparison. The FAIL line names the claim
+// (record.NewsClaimTakes), and a claim at entry 0 drives no such comparison. The FAIL line names the claim
 // and both numbers.
 func (r *versionNewsLive) standingEntry(c *versionNewsClaimant) int64 {
 	r.t.Helper()
@@ -97,7 +97,7 @@ func (r *versionNewsLive) standingEntry(c *versionNewsClaimant) int64 {
 
 // claimEntries reads the entry role's phases row on issue names and the entry token's claim was
 // given, each 0 where its row does not exist: the two numbers whose comparison decides whether a
-// holder takes its news directly (newsClaimTakes).
+// holder takes its news directly (record.NewsClaimTakes).
 func claimEntries(ctx context.Context, db *store.Pool, issue string, role claim.Role, token claim.Token) (entry, given int64, err error) {
 	err = db.QueryRow(ctx, `select coalesce((select entry from phases where issue = $1 and role = $2), 0),
 		coalesce((select given_entry from claims where token = $3), 0)`, issue, string(role), string(token)).Scan(&entry, &given)
@@ -451,38 +451,13 @@ func (r *versionNewsLive) dispatchAgent(method, path string, body any, want int,
 	r.dispatchCall(method, path, body, want, into, bearing(r.dispatch.token))
 }
 
-// setDefaultRepository makes repo, an owner/name, the default repository of the Dispatch project
-// project, as the person, and answers the route that set it. It asks PUT
-// /api/v1/projects/{key}/default-repository first. A Dispatch from before #4457, such as the one
-// of the base commit that part one's negative control runs against, serves no such route and
-// answers 404, so it then asks PUT /api/v1/settings/repo-projects/{owner}/{name} to make project
-// the repository's default one, the route that Dispatch serves. Any other answer that is not 2xx
-// fails the run, as dispatchCall fails it, and so does a second route's answer that is not 2xx,
-// whose FAIL line names the first route's 404 and its body after its own.
-func (r *versionNewsLive) setDefaultRepository(project, repo string) string {
-	r.t.Helper()
-	person := dispatchUser(versionNewsPerson)
-	path := "/api/v1/projects/" + project + "/default-repository"
-	status, answer := r.dispatchSend(http.MethodPut, path, map[string]any{"repo": repo}, person)
-	refused := dispatchRefused(http.MethodPut, path, 0, status, answer)
-	if status != http.StatusNotFound {
-		if refused != "" {
-			r.fail("%s", refused)
-		}
-		return http.MethodPut + " " + path
-	}
-	fallback := "/api/v1/settings/repo-projects/" + repo
-	status, answer = r.dispatchSend(http.MethodPut, fallback, map[string]any{"project": project, "default": true}, person)
-	if again := dispatchRefused(http.MethodPut, fallback, 0, status, answer); again != "" {
-		r.fail("%s, after %s", again, refused)
-	}
-	return http.MethodPut + " " + fallback
-}
-
 // dispatchCall is one request to Dispatch: want 0 takes any 2xx answer (dispatchRefused).
 func (r *versionNewsLive) dispatchCall(method, path string, body any, want int, into any, identify func(*http.Request)) {
 	r.t.Helper()
-	status, answer := r.dispatchSend(method, path, body, identify)
+	status, answer, err := dispatchExchange(r.client, r.dispatch.base, method, path, body, identify)
+	if err != nil {
+		r.fail("%s", err)
+	}
 	if refused := dispatchRefused(method, path, want, status, answer); refused != "" {
 		r.fail("%s", refused)
 	}
@@ -493,22 +468,11 @@ func (r *versionNewsLive) dispatchCall(method, path string, body any, want int, 
 	}
 }
 
-// dispatchSend sends one request to Dispatch, identified by identify, and answers its status and
-// its body, whatever the status (dispatchExchange). A failure before the answer fails the run.
-func (r *versionNewsLive) dispatchSend(method, path string, body any, identify func(*http.Request)) (int, []byte) {
-	r.t.Helper()
-	status, answer, err := dispatchExchange(r.client, r.dispatch.base, method, path, body, identify)
-	if err != nil {
-		r.fail("%s", err)
-	}
-	return status, answer
-}
-
 // dispatchExchange sends one request to Dispatch at base through client, identified by identify,
 // and answers its status and its body, whatever the status. Its error is a failure before the
 // answer, in the words each caller's failure line prints: the encoding of body, the request's
 // own, the send ("Dispatch <method> <path>: …") or the read of the answer ("read Dispatch's
-// answer to <method> <path>: …"). Part one's runs (dispatchSend) and part two's
+// answer to <method> <path>: …"). Part one's runs (dispatchCall) and part two's
 // (sessionsRun.dispatchCall) each fail their own way on it; it lives here, beside part one's
 // requests, since part one's control builds this file into its base commit.
 func dispatchExchange(client *http.Client, base, method, path string, body any, identify func(*http.Request)) (int, []byte, error) {

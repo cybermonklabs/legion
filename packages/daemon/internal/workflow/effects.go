@@ -185,24 +185,17 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 // PhaseWorkerOwedTurn is whether role's worker of issue's phase is still owed a turn, the half of
 // a silence only the store can answer: false for a phase its terminating fact has met
 // (PhaseFinished) and for a role whose completion of this phase entry the workflow accepted (the
-// phase row's CompletedAt, which the next phase's start clears in clearHandoff). It answers the
-// role's phase row too, an empty row naming the issue and role where the record holds none, so
-// the silence repair reads it once.
+// phase row's CompletedAt, which the next phase's start clears in clearHandoff). The row is the
+// role's row now (phaseRowIn). It answers that row too, an empty row naming the issue and role
+// where the record holds none, so the silence repair reads it once.
 func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, bool, error) {
 	finished, err := PhaseFinished(ctx, store, tx, issue)
 	if err != nil || finished {
 		return record.PhaseRow{}, false, err
 	}
-	rows, err := store.Phases(ctx, tx, issue.Key)
+	row, err := phaseRowIn(ctx, store, tx, issue.Key, role)
 	if err != nil {
 		return record.PhaseRow{}, false, err
-	}
-	row := record.PhaseRow{Issue: issue.Key, Role: role}
-	for _, r := range rows {
-		if r.Role == role {
-			row = r
-			break
-		}
 	}
 	return row, row.CompletedAt.IsZero(), nil
 }
@@ -932,7 +925,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 	if marks.reasserts {
 		move = reassertion
 	}
-	return startOrOwe(ctx, tx, e.store, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task,
+	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task,
 		Generation: issue.Generation, Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend, Decided: marks.decided,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.stored && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession}, e.now(), move)
@@ -984,10 +977,11 @@ const (
 // `awaiting_merge` cutover left released (cutoverMergerRepair) all come through here, and all five
 // come through Engine.started, so each of them waits where the phase it starts holds a row. The mark
 // is this function's and not the caller's: it is the one reading of the phase the start carries
-// (record.PhaseKeepsSlot), never a decision of one request. Every caller writes the phase on the
-// record before it calls, so the payload's phase is the phase the issue stands in. The row
-// carries its task while it waits, so the delivery is made as soon as the slot comes and the
-// worker is up.
+// under a slot rule (record.SlotRule.PhaseKeepsSlot) — the daemon's own here, and the engine's
+// own for every start Engine.started writes (Config.SlotRule) — never a decision of one request.
+// Every caller writes the phase on the record before it calls, so the payload's phase is the
+// phase the issue stands in. The row carries its task while it waits, so the delivery is made as
+// soon as the slot comes and the worker is up.
 //
 // A start the rule leaves unmarked stands in no waiting line — Store.OwedStarts lists a marked
 // row alone, since that line is about slot-waiting — and it is coalesced like every other start
@@ -1047,21 +1041,24 @@ const (
 // for in any case. The work of an entry that same ready worker stands below is sent through
 // SendOwedEntry, and that start comes through here with the rest.
 func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.SuperviseRequest, at time.Time) error {
-	return startOrOwe(ctx, tx, store, issue, payload, at, newsOfTheIssue)
+	return startOrOwe(ctx, tx, store, record.MainRule, issue, payload, at, newsOfTheIssue)
 }
 
-// startOrOwe is StartOrOwe told whether the start is news of its issue (movement). The starts
-// that are not are written through here all the same, so they take the slot mark, the one
-// statement that writes a start and the refusal of a start with no task or no phase from the one
-// implementation rather than from a second start path that would have to keep in step with this
-// one.
-func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.SuperviseRequest, at time.Time,
-	move movement,
+// startOrOwe is StartOrOwe under rule, told whether the start is news of its issue (movement).
+// The starts that are not are written through here all the same, so they take the slot mark, the
+// one statement that writes a start and the refusal of a start with no task or no phase from the
+// one implementation rather than from a second start path that would have to keep in step with
+// this one. rule is the slot rule whose phases mark the start (record.SlotRule.PhaseKeepsSlot):
+// the engine's own for every start it writes (Engine.started, Config.SlotRule), so an engine under
+// a rule that keeps a slot in another phase writes the start of that phase waiting for one, and
+// the daemon's own for the exported StartOrOwe its tests call.
+func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.SlotRule, issue string, payload record.SuperviseRequest,
+	at time.Time, move movement,
 ) error {
 	if payload.Task == "" || payload.Phase == "" {
 		return fmt.Errorf("the start of a phase worker on %s requires a task and a phase", issue)
 	}
-	payload.NeedsSlot = record.PhaseKeepsSlot(payload.Phase)
+	payload.NeedsSlot = rule.PhaseKeepsSlot(payload.Phase)
 	row, err := queuedRow(ctx, tx, store, issue, payload, at)
 	if err != nil {
 		return err

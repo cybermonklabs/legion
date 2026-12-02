@@ -501,6 +501,24 @@ func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 	return c
 }
 
+// claimAt is claimAs with the claim's row then dated at at: the moment the claim's machine last
+// persisted it (updated_at), and, for a claim the write left suspended or retired, the moment it
+// stopped (the claim store's stopped_at, which the write stamps with Postgres's now()), which the
+// state dates a slot holder's `stopped` by (record.Store.HolderClaims). A zero at leaves the row as
+// claimAs wrote it, at the wall clock.
+func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
+	s.t.Helper()
+	c = s.claimAs(c)
+	if at.IsZero() {
+		return c
+	}
+	if _, err := s.st.Pool().Exec(s.ctx, `update claims set updated_at = $2::timestamptz,
+		stopped_at = case when stopped_at is null then null else $2::timestamptz end where token = $1`, string(c.Token), at); err != nil {
+		s.t.Fatalf("date the claim %s at %s: %v", c.Token, at, err)
+	}
+	return c
+}
+
 // enqueue queues payload for issue due at nextAt (record.Store.Enqueue), as the writer of that
 // row does, and answers the row's id.
 func (s *seeding) enqueue(issue string, payload record.OutboxPayload, nextAt time.Time) int64 {
