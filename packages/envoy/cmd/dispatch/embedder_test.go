@@ -404,9 +404,11 @@ func TestResolveEmbedderReadsEveryRowOfTheSpecTable(t *testing.T) {
 		want vectorsets.Key
 	}{
 		{"current", vectorSetKey(boot.Embedder, currentClient), vectorsets.Key{
-			Identity: "azure:embed.example/embed-v-5-pro", TextVersion: itemblocks.TextTwo, Dimension: 1024, Embedder: currentClient, Floor: 0.31}},
+			Identity: "azure:embed.example/embed-v-5-pro", QueryDeployment: "embed-v-5-fast",
+			TextVersion: itemblocks.TextTwo, Dimension: 1024, Embedder: currentClient, Floor: 0.31}},
 		{"next", vectorSetKey(*boot.NextEmbedder, nextClient), vectorsets.Key{
-			Identity: "azure:next-embed.example/embed-v-5-large", TextVersion: itemblocks.TextTwo, Dimension: 768, Embedder: nextClient, Floor: 0.29}},
+			Identity: "azure:next-embed.example/embed-v-5-large", QueryDeployment: "embed-v-5-large-fast",
+			TextVersion: itemblocks.TextTwo, Dimension: 768, Embedder: nextClient, Floor: 0.29}},
 	} {
 		if *key.got != key.want {
 			t.Errorf("the %s embedder's vector set key = %+v, want %+v", key.name, *key.got, key.want)

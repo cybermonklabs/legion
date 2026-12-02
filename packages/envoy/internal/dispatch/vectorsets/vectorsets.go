@@ -108,12 +108,18 @@ func (s Set) String() string {
 }
 
 // Key is one configured embedder: its identity, the text version it embeds and its size, which
-// registration reads, and the client that embeds a search's query and the floor of its set, which
-// a search of its set reads with (Snapshot).
+// registration reads, and the client that embeds a search's query, the deployment that client
+// sends a query to and the floor of its set, which a search of its set reads with (Snapshot).
 type Key struct {
 	Identity    string
 	TextVersion itemblocks.TextVersion
 	Dimension   int
+	// QueryDeployment is the deployment Embedder sends a query to, where the embedder serves
+	// queries from a deployment of its own (embed.AzureConfig.QueryDeployment); "" where a query
+	// goes to the deployment the passages go to. It is a setting search reads, so a search's
+	// pipeline version names it (api's searchPipelineInputs); nothing of the catalog reads it,
+	// since the two deployments serve one model's space and so one set.
+	QueryDeployment string
 	// Embedder embeds the query of a search that reads the key's set, under Identity. Nil where
 	// nothing searches the set with the key: search then answers by keywords alone.
 	Embedder embed.Embedder
@@ -193,6 +199,24 @@ func (s *Sets) Snapshot() Snapshot {
 // CurrentIdentity is the identity of the current embedder the process registered, "" with none:
 // the identity its current set's vectors are of, the embeddings store's set's among them.
 func (s *Sets) CurrentIdentity() string { return s.current.Identity }
+
+// Keys is the embedders the process registered (Register): the current embedder's key and the
+// next one's, each nil where it registered none. They are copies, so a reader changes nothing a
+// search reads. A search's pipeline version is taken from them (api's searchPipelineInputs):
+// they hold every setting search reads of either embedder, its identity, its query deployment,
+// its size, its text version and its floor.
+func (s *Sets) Keys() Setup {
+	var setup Setup
+	if s.currentID != 0 {
+		current := s.current
+		setup.Current = &current
+	}
+	if s.nextID != 0 {
+		next := s.next
+		setup.Next = &next
+	}
+	return setup
+}
 
 // IDs is the ids of the sets the process names, the current set's first, as
 // server_processes.vector_set_ids records them (processes.Instance.VectorSetIDs): empty, never

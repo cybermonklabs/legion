@@ -14,10 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -389,11 +389,14 @@ func (t *searchTrace) noteNoEmbedder() {
 	}
 }
 
-// noteVectorSet records the vector set the meaning statement reads: the embedder's identity and
-// the version of the text it embedded (refs.EmbeddedTextVersion).
-func (t *searchTrace) noteVectorSet(identity string) {
+// noteVectorSet records the vector set the meaning statement reads, from the request's snapshot
+// of the process's sets (searchSnapshot): the identity its vectors are of, which is the
+// embedder's own, the embeddings store's set, whose catalog row names none, included; and the
+// version of the text they embed. Before a move of search to the next set that is the current
+// set, and after it the moved set (RC4 of dispatch://INFRA-5538).
+func (t *searchTrace) noteVectorSet(read vectorsets.Snapshot) {
 	if t != nil {
-		t.embedder, t.textVersion = identity, refs.EmbeddedTextVersion
+		t.embedder, t.textVersion = read.Embedder.Identity(), read.Set.TextVersion.Number()
 	}
 }
 

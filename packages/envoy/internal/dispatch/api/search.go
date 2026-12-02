@@ -2010,7 +2010,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		if err != nil {
 			slog.Warn("dispatch search: query embedding unavailable, answering keyword-only", "error", err)
 		} else {
-			trace.noteVectorSet(read.Embedder.Identity())
+			trace.noteVectorSet(read)
 			run = func(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
 				return s.runMeaningSearchWithFallback(ctx, parameters, read, vector)
 			}

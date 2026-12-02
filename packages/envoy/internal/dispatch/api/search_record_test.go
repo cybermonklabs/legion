@@ -33,9 +33,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -825,7 +825,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		trace.start(step).end(searchOutcomeTimedOut)
 	}
 	trace.noteShape(searchShapeKeywordDegraded + searchShapeBroadened)
-	trace.noteVectorSet(embed.BedrockModel)
+	trace.noteVectorSet(vectorsets.Snapshot{Set: searchEmbeddingsStore, Embedder: &fakeEmbedder{}})
 	trace.settle(context.Background(), answered, nil)
 	status503 := http.StatusServiceUnavailable
 	trace.httpStatus, trace.totalUS = &status503, math.MaxInt64
@@ -1484,10 +1484,11 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 	}
 }
 
-// A search names its vector set, the embedder's identity and the version of the embedded text, on
-// a meaning search alone: a full search that did not fall back names fakeEmbedder's identity and
-// refs.EmbeddedTextVersion, and a keyword-only search, one that fell back and a query of no lexeme
-// name none.
+// A search names its vector set, the identity its vectors are of and the version of the text
+// they embed, on a meaning search alone: a full search that did not fall back names
+// fakeEmbedder's identity and the text version of the set the test server registered (main's,
+// text version 1), and a keyword-only search, one that fell back and a query of no lexeme name
+// none.
 func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 	t.Parallel()
 	embedder := &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){
@@ -1496,6 +1497,8 @@ func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 	}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	createInteractionIssue(t, handler, "VECTOR", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
+	// The text version of the set the server registered (mainVectorSets): main's, version 1.
+	mainVersion := itemblocks.TextOne.Number()
 	for _, row := range []struct {
 		name, agent string
 		query       url.Values
@@ -1518,8 +1521,8 @@ func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 		want.ResultKinds, want.ResultIDs = answeredResults(t, target, response)
 		requireSearchRecordFields(t, row.name, record, want, before, after)
 		named := record.Embedder != nil || record.TextVersion != nil
-		if row.meaning && (deref(record.Embedder) != embed.BedrockModel || record.TextVersion == nil || *record.TextVersion != refs.EmbeddedTextVersion) {
-			t.Errorf("%s names the vector set %v, %v, want %q and %d", row.name, record.Embedder, record.TextVersion, embed.BedrockModel, refs.EmbeddedTextVersion)
+		if row.meaning && (deref(record.Embedder) != embed.BedrockModel || record.TextVersion == nil || *record.TextVersion != mainVersion) {
+			t.Errorf("%s names the vector set %v, %v, want %q and %d", row.name, record.Embedder, record.TextVersion, embed.BedrockModel, mainVersion)
 		}
 		if !row.meaning && named {
 			t.Errorf("%s names the vector set %q, %v, want none", row.name, deref(record.Embedder), record.TextVersion)

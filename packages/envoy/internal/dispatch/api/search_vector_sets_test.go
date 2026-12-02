@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -849,6 +851,86 @@ func TestTheMoveSwitchesSearchAndTheRelatedCheckToTheNextSetAtItsFloor(t *testin
 	if state := commentBlocksEmbedding(t, w.handler, comment.ID); state != model.BlockEmbeddingPending {
 		t.Errorf("after the move the comment's block reads %q, want %q, the next set having not embedded it", state, model.BlockEmbeddingPending)
 	}
+}
+
+// refusingQueries is an embedder whose every call fails, under the identity of the embedder it
+// stands in for: a search of its set falls back to keywords for searchFallbackEmbedFailed, and
+// no meaning statement runs.
+type refusingQueries struct{ embed.Embedder }
+
+func (refusingQueries) Embed(context.Context, []string, embed.InputType) ([][]float32, error) {
+	return nil, errors.New("the model service refused the query")
+}
+
+// recordOfASearch is the record of one search of target on the world's server, read from
+// search_records once the server's background work has stored it (search_record_test.go).
+func (w *setSearchWorld) recordOfASearch(t *testing.T, what, target string) storedSearchRecord {
+	t.Helper()
+	id := searchIDOf(t, what, serveSearch(w.handler, searchAs(target, "alice", "dispatch/1.4.0 (vector-set-record)")))
+	w.served.detached.wait()
+	return oneSearchRecord(t, w.database, "id = $1::uuid", id)
+}
+
+// namedSet is the vector set record names, as a failure reads it.
+func namedSet(record storedSearchRecord) string {
+	if record.Embedder == nil && record.TextVersion == nil {
+		return "no vector set"
+	}
+	version := "no text version"
+	if record.TextVersion != nil {
+		version = "text version " + strconv.Itoa(*record.TextVersion)
+	}
+	return fmt.Sprintf("%q at %s", deref(record.Embedder), version)
+}
+
+// requireRecordNamesTheSet fails the test unless record names identity at version.
+func requireRecordNamesTheSet(t *testing.T, what string, record storedSearchRecord, identity string, version itemblocks.TextVersion) {
+	t.Helper()
+	if record.Embedder == nil || *record.Embedder != identity || record.TextVersion == nil || *record.TextVersion != version.Number() {
+		t.Errorf("%s names %s, want %q at text version %d", what, namedSet(record), identity, version.Number())
+	}
+}
+
+// requireRecordNamesNoSet fails the test unless record names no vector set at all.
+func requireRecordNamesNoSet(t *testing.T, what string, record storedSearchRecord) {
+	t.Helper()
+	if record.Embedder != nil || record.TextVersion != nil {
+		t.Errorf("%s names %s, want none: its answer read no vector set", what, namedSet(record))
+	}
+}
+
+// RC4's record of the set that answered (dispatch://INFRA-5536/spec#b-ra2-1-record): a search
+// whose meaning statement ran names the set it read, the identity its vectors are of and the
+// version of the text they embed - the current set, the embeddings store's, before the move, and
+// the moved set, at its own identity and text version, after it. A search that read no set names
+// none: a keyword-only one, and one that fell back because its query embedding failed, whose
+// embedder is the set's own.
+func TestTheRecordNamesTheSetTheMeaningStatementRead(t *testing.T) {
+	t.Parallel()
+	w := newSetSearchWorld(t, nextSetEmbedder{markers: nextSetMarkers})
+	w.fillNext(t, w.next, 0)
+
+	before := w.recordOfASearch(t, "a search before the move", setSearchTarget)
+	requireRecordNamesTheSet(t, "before the move a search's record", before, embed.BedrockModel, itemblocks.TextOne)
+
+	keywords := w.recordOfASearch(t, "a keyword-only search", setSearchTarget+"&keywords_only=true")
+	if !keywords.KeywordsOnly {
+		t.Errorf("the record of the search asked for keywords only does not hold keywords_only")
+	}
+	requireRecordNamesNoSet(t, "a keyword-only search's record", keywords)
+
+	w.move(t)
+	after := w.recordOfASearch(t, "a search after the move", setSearchTarget)
+	requireRecordNamesTheSet(t, "after the move a search's record", after, nextSetIdentity, itemblocks.TextTwo)
+
+	// The next set's embedder refuses from here, and nothing else searches this world, so the
+	// search below is the only call that meets it.
+	w.next.Embedder = refusingQueries{w.next.Embedder}
+	fellBack := w.recordOfASearch(t, "a search whose query embedding failed", setSearchTarget)
+	if deref(fellBack.FallbackReason) != searchFallbackEmbedFailed {
+		t.Errorf("the search whose query embedding failed fell back for %q, want %q", deref(fellBack.FallbackReason), searchFallbackEmbedFailed)
+	}
+	requireRecordNamesNoSet(t, "the record of a search that fell back", fellBack)
 }
 
 // RC4's "never mixes two sets in one search": a search and a related-item check whose query the
