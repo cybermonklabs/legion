@@ -4419,7 +4419,6 @@ It refuses:
     A `set local` ends with its migration's transaction, so the later migrations still read the catalog.
 
   - a migration that holds a statement that is not on the list below, and every migration after it.
-    A table rename is the exception: the census can read the catalog for the rename and the statements before it, if the reads are still on, but the rename turns the reads off for the rest of that migration and every later one.
     The census reads the catalog as it stands before any pending migration applies.
     So the catalog that a later migration meets is the catalog the census reads only while each earlier statement leaves type and function names as they are.
     The list holds the statements that this repository's migrations write and that are known to leave these names as they are:
@@ -4462,12 +4461,12 @@ It refuses:
     A `select` of a view runs the view's query, and an `insert`, `update` or `delete` runs the rules of its table.
     The census counts every rule of such a relation, whatever the statement does, which only refuses more.
 
-    Every other statement stops the reads, for its own migration and for every later one, and it also takes the exemption from every later migration (below).
+    Every other statement stops the reads, for its own migration and for every later one, and, but for a table rename, takes the exemption from every later migration (below).
     A `do` block, a `call`, an `alter function`, an `alter role … set` and an `alter database … set` stop them.
     So do `create table … as`, `select … into`, `create materialized view`, a drop with `cascade` and a function in another language.
     So do `create event trigger` and `alter event trigger`.
     So does every statement that creates, alters, renames or drops a type, a domain, a cast, a schema, an extension or a role.
-    A rename of a table, a view, a materialized view or a foreign table stops the reads for every later migration, because the relation's row type keeps the casts that target it under its new name.
+    A rename of a table, a view, a materialized view or a foreign table stops the reads, a table's from the statement after it, as its row type keeps the casts that target it under its new name.
     After such a rename, a later migration's type name can resolve to that row type in an earlier schema of the `search_path`, through a cast that the census did not read.
     `create table`, `create view`, `drop table` and `drop view` do not stop the reads, because they are on the list.
     The census lists the statements that keep the reads on, and not the statements that stop them.
