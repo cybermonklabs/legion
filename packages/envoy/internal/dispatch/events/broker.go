@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -24,6 +25,9 @@ import (
 // stream (api/event_stream_relay.go), which carries the other process's events too.
 type Broker struct {
 	stream *Stream[model.Event]
+	// delivery is the process's timer of live deliveries (TimeDelivery), nil until one is given:
+	// a broker a test builds times nothing.
+	delivery atomic.Pointer[LiveDelivery]
 }
 
 // brokerBuffer is how far behind a Broker subscriber may fall before the stream drops it: 64
@@ -658,10 +662,37 @@ func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subs
 // SubscriberCount reports the active local fan-out subscriptions.
 func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
 
-// Publish fans a committed event out to local subscribers, which the caller does only once the
-// appending transaction has committed. An overflowed subscriber is dropped and its channel
-// closed (Stream.Publish).
-func (b *Broker) Publish(e model.Event) { b.stream.Publish(e) }
+// TimeDelivery has the broker stamp every commit it is handed (Publish) on delivery, the process's
+// one timer of live deliveries, which every reader of the broker then observes its deliveries on
+// (Delivery). cmd/dispatch gives it one before the process serves.
+func (b *Broker) TimeDelivery(delivery *LiveDelivery) { b.delivery.Store(delivery) }
+
+// Delivery is the timer of live deliveries TimeDelivery gave the broker, nil when none was given
+// or the broker is nil, on which every method does nothing.
+func (b *Broker) Delivery() *LiveDelivery {
+	if b == nil {
+		return nil
+	}
+	return b.delivery.Load()
+}
+
+// Publish fans committed events out to local subscribers, which the caller does only once the
+// appending transaction has committed: a caller hands every event of one transaction to one call,
+// right after its Commit returned, and that moment is the events' commit time, which the broker
+// stamps and sends to every process (LiveDelivery) when it times deliveries. An overflowed
+// subscriber is dropped and its channel closed (Stream.Publish).
+func (b *Broker) Publish(committed ...model.Event) {
+	if delivery := b.delivery.Load(); delivery != nil && len(committed) > 0 {
+		ids := make([]int64, len(committed))
+		for index, event := range committed {
+			ids[index] = event.ID
+		}
+		delivery.committed(ids)
+	}
+	for _, event := range committed {
+		b.stream.Publish(event)
+	}
+}
 
 // CloseAll disconnects every active local subscriber. Test-only.
 func (b *Broker) CloseAll() { b.stream.CloseAll() }

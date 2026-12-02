@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -140,6 +141,10 @@ type liveSocket struct {
 	// test holds the writer there to put a frame on each queue while it waits
 	// (server.liveWriterBeforePick).
 	beforePick func(socket *liveSocket, takesStream bool)
+	// delivery times each fresh event frame the socket writes (liveDeliveredFrame), from its
+	// event's commit (events.LiveDelivery): the server's broker's, nil where the broker was given
+	// none, which times nothing.
+	delivery *events.LiveDelivery
 }
 
 func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *liveSocket {
@@ -411,8 +416,14 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 }
 
 // writeFrame writes frame to the page, and answers false once the socket is done: a frame that did
-// not encode closes it, and a failed write ends its reads.
+// not encode closes it, and a failed write ends its reads. A fresh frame of an event
+// (liveDeliveredFrame) that was written is observed as that event's delivery on the socket path
+// (events.DeliveredSocket), at the moment its write returned; one whose write failed is not.
 func (socket *liveSocket) writeFrame(frame any) bool {
+	var delivered int64
+	if fresh, ok := frame.(liveDeliveredFrame); ok {
+		frame, delivered = fresh.frame, fresh.event
+	}
 	data, err := json.Marshal(frame)
 	if err != nil {
 		slog.Error("dispatch: live socket closed: a frame did not encode", "frame", fmt.Sprintf("%T", frame), "error", err)
@@ -423,6 +434,9 @@ func (socket *liveSocket) writeFrame(frame any) bool {
 	if err := socket.conn.WriteMessage(gws.TextMessage, data); err != nil {
 		socket.endReads(0)
 		return false
+	}
+	if delivered != 0 {
+		socket.delivery.Delivered(events.DeliveredSocket, delivered, socket.delivery.Now())
 	}
 	return true
 }
@@ -452,6 +466,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
 	socket.beforePick = s.liveWriterBeforePick
+	socket.delivery = s.deps.Events.Delivery()
 	if retired {
 		// The request's own line names the page's build (web_build).
 		slog.Info("dispatch: live socket closed: its page's build is retired", "live_entry", live)
