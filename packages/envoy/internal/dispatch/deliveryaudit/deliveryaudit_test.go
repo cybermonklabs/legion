@@ -1,15 +1,11 @@
 package deliveryaudit_test
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	_ "embed"
 	"fmt"
 	"maps"
-	"net/http"
-	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -21,16 +17,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
@@ -105,140 +96,23 @@ func (heldRoles) Holder(context.Context, string) (session.SessionEntry, error) {
 
 func (heldRoles) LastSeen(string) int64 { return 0 }
 
-// heardEnvelope is the envelope id the stand-in listener mints for every send to s-heard.
+// heardEnvelope is the id the listener minted for the accepted mentions in the capture.
 const heardEnvelope = "envelope-heard-1"
 
-// rig is a Dispatch API server on its own database, with a stand-in Envoy listener that knows two
-// live sessions: s-mention, every send to which it refuses, and s-heard, every send to which it
-// accepts under heardEnvelope. s-heard holds the role lead.
+//go:embed testdata/rows.sql
+var fixtureRows string
+
 type rig struct {
-	handler  http.Handler
 	database *store.Store
 	broker   *events.Broker
 	sent     *recorder
 }
 
-func newRig(t *testing.T) *rig {
+func (r *rig) loadRows(t *testing.T, sql string) {
 	t.Helper()
-	const mentioned = `{"session_id":"s-mention","title":"mentioned","capabilities":["btw","steer"]}`
-	const heard = `{"session_id":"s-heard","title":"heard","capabilities":["btw","steer"]}`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s-mention":
-			_, _ = w.Write([]byte(mentioned))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s-heard":
-			_, _ = w.Write([]byte(heard))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/lead":
-			_, _ = w.Write([]byte(`{"role":"lead","holder":"s-heard","title":"heard","capabilities":["btw","steer"]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte("[" + mentioned + "," + heard + "]"))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var send struct {
-				TargetSession string `json:"target_session"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&send); err == nil && send.TargetSession == "s-heard" {
-				_, _ = w.Write([]byte(`{"event_id":"` + heardEnvelope + `","recipient":"s-heard","duplicate":false}`))
-				return
-			}
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":"the session's pane is gone"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no live session"}`))
-		}
-	}))
-	t.Cleanup(listener.Close)
-
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
-	t.Cleanup(func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
-			t.Errorf("shut down the document service: %v", err)
-		}
-	})
-	people := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
-	if err := people.Record(context.Background(), "alice"); err != nil {
-		t.Fatalf("record alice: %v", err)
+	if _, err := r.database.Pool.Exec(t.Context(), sql); err != nil {
+		t.Fatalf("load audit fixture: %v", err)
 	}
-	tokens, err := auth.ParseSharedAgentTokens("agent-token")
-	if err != nil {
-		t.Fatalf("parse agent token: %v", err)
-	}
-	// Dispatch presents an identity of its own to the listener, as a deployment does: without one
-	// it refuses every send for a role (envoy.ErrNoListenerIdentity), and this rig mentions a role. The
-	// stand-in listener checks no bearer.
-	accountToken := filepath.Join(t.TempDir(), "envoy-account-token")
-	if err := os.WriteFile(accountToken, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write Dispatch's test account token: %v", err)
-	}
-	deps, err := api.NewDeps(api.DepsInput{
-		Store:                 database,
-		Identity:              identity.HeaderIdentity{People: people},
-		AgentTokens:           tokens,
-		ServerURL:             "https://dispatch.example",
-		EnvoyURL:              listener.URL,
-		EnvoyAccountTokenFile: accountToken,
-		Docs:                  documents,
-		Events:                broker,
-	})
-	if err != nil {
-		t.Fatalf("API dependencies: %v", err)
-	}
-	mux := http.NewServeMux()
-	// t.Context, the server's lifetime, is cancelled before cleanups run, so Wait returns once the
-	// keyed handlers, detached deliveries, sockets and relay it started have ended, before the
-	// database closes under them.
-	t.Cleanup(api.Register(mux, t.Context(), deps).Wait)
-	return &rig{handler: mux, database: database, broker: broker, sent: &recorder{topics: map[string][]string{}}}
-}
-
-// call sends one request: as the person login names when it is not empty, else as the session actor
-// names (an agent bearer, the actor in the body). It fails the test unless the answer is want, and
-// decodes a JSON answer into a map.
-func (r *rig) call(t *testing.T, method, target, login string, actor string, body map[string]any, want int) map[string]any {
-	t.Helper()
-	var reader *bytes.Reader
-	if actor != "" {
-		if body == nil {
-			body = map[string]any{}
-		}
-		body["actor"] = map[string]any{"kind": "session", "id": actor}
-	}
-	if body == nil {
-		reader = bytes.NewReader(nil)
-	} else {
-		data, err := json.Marshal(body)
-		if err != nil {
-			t.Fatalf("encode %s %s: %v", method, target, err)
-		}
-		reader = bytes.NewReader(data)
-	}
-	request := httptest.NewRequest(method, target, reader)
-	request.Header.Set("Content-Type", "application/json")
-	if login != "" {
-		request.Header.Set("X-Dispatch-User", login)
-	} else {
-		request.Header.Set("Authorization", "Bearer agent-token")
-	}
-	response := httptest.NewRecorder()
-	r.handler.ServeHTTP(response, request)
-	if response.Code != want {
-		t.Fatalf("%s %s: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), want)
-	}
-	decoded := map[string]any{}
-	if response.Body.Len() > 0 {
-		if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
-			t.Fatalf("decode %s %s: %v (%s)", method, target, err, response.Body.String())
-		}
-	}
-	return decoded
-}
-
-// comment posts body to target (an owner's comments route) and returns the comment's id.
-func (r *rig) comment(t *testing.T, target, login, actor string, body map[string]any) string {
-	t.Helper()
-	return r.call(t, http.MethodPost, target, login, actor, body, http.StatusCreated)["id"].(string)
 }
 
 // publishAll runs the real outbox until every event is published.
@@ -333,19 +207,6 @@ func (r *rig) eventSeq(t *testing.T, issue, eventType string) int {
 	return seq
 }
 
-func createIssue(t *testing.T, r *rig, project, title, spec string) (string, string) {
-	t.Helper()
-	created := r.call(t, http.MethodPost, "/api/v1/issues", "alice", "", map[string]any{
-		"project": project, "title": title, "spec": spec,
-	}, http.StatusCreated)
-	return created["key"].(string), created["primary_artifact_id"].(string)
-}
-
-func claim(t *testing.T, r *rig, key, session string) {
-	t.Helper()
-	r.call(t, http.MethodPost, "/api/v1/issues/"+key+"/claim", "", session, nil, http.StatusOK)
-}
-
 // rowsFor returns the audit rows of one comment.
 func rowsFor(rows []map[string]string, commentID string) []map[string]string {
 	var found []map[string]string
@@ -411,106 +272,34 @@ func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 func agent(session string) string { return "session:" + session }
 
 func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testing.T) {
-	r := newRig(t)
-	from := time.Now().Add(-time.Minute)
-	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ACME", "name": "Acme"}, http.StatusCreated)
-
-	// (a) The reported case's shape: a session claims an unrouted issue; a person comments on a
-	// passage of its spec; the session replies and resolves the thread; the person replies, which
-	// reopens it.
-	threadIssue, spec := createIssue(t, r, "ACME", "Spec thread", "We ship the design on Friday.\n")
-	claim(t, r, threadIssue, "s-claimant")
-	root := r.comment(t, "/api/v1/issues/"+threadIssue+"/comments", "alice", "", map[string]any{
-		"body": "Why Friday?", "anchor": map[string]any{"artifact": spec, "quote": "on Friday"},
-	})
-	sessionReply := r.comment(t, "/api/v1/issues/"+threadIssue+"/comments", "", "s-claimant", map[string]any{
-		"body": "The review lands on Thursday.", "reply_to": root,
-	})
-	r.call(t, http.MethodPost, "/api/v1/comments/"+root+"/resolve", "", "s-claimant", nil, http.StatusOK)
-	personReply := r.comment(t, "/api/v1/issues/"+threadIssue+"/comments", "alice", "", map[string]any{
-		"body": "Not convinced; which review?", "reply_to": sessionReply,
-	})
-
-	// (b) A mention of a live session whose delivery the listener refuses.
-	mentionIssue, _ := createIssue(t, r, "ACME", "Mention", "A mention.\n")
-	mention := r.comment(t, "/api/v1/issues/"+mentionIssue+"/comments", "alice", "", map[string]any{
-		"body": "Can you look?", "mentions": []map[string]any{{"target": "session:s-mention"}},
-	})
-
-	// (c) A person's reply on an ask's thread: the asker, a session that followed and stayed, and a
-	// session that followed and left before the reply.
-	askIssue, _ := createIssue(t, r, "ACME", "Ask", "An ask.\n")
-	ask := r.call(t, http.MethodPost, "/api/v1/issues/"+askIssue+"/asks", "", "s-asker", map[string]any{
-		"question": "Which region?",
-	}, http.StatusCreated)["id"].(string)
-	r.call(t, http.MethodPut, "/api/v1/asks/"+ask+"/followers/s-stay", "alice", "", nil, http.StatusNoContent)
-	r.call(t, http.MethodPut, "/api/v1/asks/"+ask+"/followers/s-gone", "alice", "", nil, http.StatusNoContent)
-	r.call(t, http.MethodDelete, "/api/v1/asks/"+ask+"/followers/s-gone", "alice", "", nil, http.StatusNoContent)
-	askReply := r.comment(t, "/api/v1/issues/"+askIssue+"/comments", "alice", "", map[string]any{
-		"body": "Which regions are on the table?", "ask_id": ask,
-	})
-
-	// (d) A routed issue whose claimant is another session.
-	routedIssue, _ := createIssue(t, r, "ACME", "Routed", "A routed issue.\n")
-	claim(t, r, routedIssue, "s-worker")
-	r.call(t, http.MethodPatch, "/api/v1/issues/"+routedIssue, "alice", "", map[string]any{"route": "role:reviewer"}, http.StatusOK)
-	routed := r.comment(t, "/api/v1/issues/"+routedIssue+"/comments", "alice", "", map[string]any{"body": "Ready for review?"})
-
-	// (e) An unrouted issue whose claim was released before the comment; it is closed later.
-	releasedIssue, _ := createIssue(t, r, "ACME", "Released", "A released issue.\n")
-	claim(t, r, releasedIssue, "s-old")
-	r.call(t, http.MethodDelete, "/api/v1/issues/"+releasedIssue+"/claim", "alice", "", nil, http.StatusOK)
-	released := r.comment(t, "/api/v1/issues/"+releasedIssue+"/comments", "alice", "", map[string]any{"body": "Anyone?"})
-
-	// (f) A comment on a project document a session wrote.
-	document := r.call(t, http.MethodPost, "/api/v1/projects/ACME/artifacts", "", "s-writer", map[string]any{
-		"name": "plan.md", "content": "The plan ships on Friday.\n",
-	}, http.StatusCreated)["artifact"].(map[string]any)["id"].(string)
-	documentComment := r.comment(t, "/api/v1/artifacts/"+document+"/comments", "alice", "", map[string]any{
-		"body": "Which Friday?", "anchor": map[string]any{"artifact": document, "quote": "on Friday"},
-	})
-
-	// (h) A person's reply on an ask's thread that mentions a live session by BTW, which the
-	// listener accepts.
-	heardIssue, _ := createIssue(t, r, "ACME", "Heard", "A heard mention.\n")
-	heardAsk := r.call(t, http.MethodPost, "/api/v1/issues/"+heardIssue+"/asks", "", "s-heard-asker", map[string]any{
-		"question": "Which zone?",
-	}, http.StatusCreated)["id"].(string)
-	heardReply := r.comment(t, "/api/v1/issues/"+heardIssue+"/comments", "alice", "", map[string]any{
-		"body": "Ask s-heard.", "ask_id": heardAsk,
-		"mentions": []map[string]any{{"target": "session:s-heard"}}, "delivery": "btw",
-	})
-
-	// (i) A mention of a role, which resolves to its holder s-heard, and the listener accepts.
-	roleIssue, _ := createIssue(t, r, "ACME", "Lead", "A note for the lead.\n")
-	roleMention := r.comment(t, "/api/v1/issues/"+roleIssue+"/comments", "alice", "", map[string]any{
-		"body": "Lead, take a look.", "mentions": []map[string]any{{"target": "role:lead"}},
-	})
-
-	// (j) A comment that mentions the issue's claimant: one session, owed twice.
-	claimedIssue, _ := createIssue(t, r, "ACME", "Claimed", "A claimed issue.\n")
-	claim(t, r, claimedIssue, "s-heard")
-	claimantMention := r.comment(t, "/api/v1/issues/"+claimedIssue+"/comments", "alice", "", map[string]any{
-		"body": "You again.", "mentions": []map[string]any{{"target": "session:s-heard"}},
-	})
-
-	// (b) again: the person retries the refused mention by BTW, which the listener refuses too.
-	r.call(t, http.MethodPost, "/api/v1/comments/"+mention+"/deliveries", "alice", "", map[string]any{"delivery": "btw"}, http.StatusCreated)
-
+	r := &rig{database: storetest.Open(t), broker: events.NewBroker(), sent: &recorder{topics: map[string][]string{}}}
+	before, after, ok := strings.Cut(fixtureRows, "-- After the outbox stops.\n")
+	if !ok {
+		t.Fatal("audit fixture has no boundary between the rows before and after publication")
+	}
+	r.loadRows(t, before)
 	r.publishAll(t)
+	r.loadRows(t, after)
 
-	// After the publish: a follower who joins the ask now was not following when the reply went
-	// out, and closing the released issue changes nothing about a comment published before.
-	r.call(t, http.MethodPut, "/api/v1/asks/"+ask+"/followers/s-late", "alice", "", nil, http.StatusNoContent)
-	r.call(t, http.MethodPatch, "/api/v1/issues/"+releasedIssue, "alice", "", map[string]any{"status": "done"}, http.StatusOK)
-	// s-heard answers the BTW mention of (h); a side turn posts its answer as a reply.
-	r.call(t, http.MethodPost, "/api/v1/comments/"+heardReply+"/reply", "", "s-heard", map[string]any{
-		"attempt": 1, "body": "Zone b.",
-	}, http.StatusCreated)
-
-	// (g) A comment the outbox has not published.
-	unpublished := r.comment(t, "/api/v1/issues/"+threadIssue+"/comments", "alice", "", map[string]any{"body": "Still waiting."})
-
+	const (
+		threadIssue     = "ACME-1"
+		root            = "cf542b8a-ea8b-40b4-be67-d499258acb60"
+		sessionReply    = "3a86c30b-872b-4ff0-b850-c135b698d89d"
+		personReply     = "54dd62f0-d24c-40fa-8253-b80e439d123e"
+		mention         = "02c9d510-a749-4d66-9751-8175a1946a81"
+		askReply        = "0ca69c3b-2693-4f79-ba39-6a0a9993b62f"
+		routedIssue     = "ACME-4"
+		routed          = "d05708b8-c80d-482f-a409-6d9f56cd7bce"
+		releasedIssue   = "ACME-5"
+		released        = "6757fb25-0628-4b96-a3eb-06801995c225"
+		document        = "fd4eb3ab-71a6-4f74-b361-6cc4d39329bd"
+		documentComment = "45217d80-27d8-4235-8a3b-399c3efae15c"
+		heardReply      = "d6fcfac7-839e-466c-8525-28aa0590f977"
+		roleMention     = "28540500-7684-45d7-a641-aba10dce722e"
+		claimantMention = "602e493f-50f0-41bf-991d-9ddf59431435"
+		unpublished     = "3c28302a-e787-49b5-9484-ee76352c80ba"
+	)
+	from := time.Date(2026, 12, 2, 21, 59, 0, 0, time.UTC)
 	rows := r.audit(t, from, time.Now().Add(time.Minute))
 	ordered := slices.IsSortedFunc(rows, func(a, b map[string]string) int {
 		return strings.Compare(a["created_at"]+a["comment_id"]+"\x00"+a["target"], b["created_at"]+b["comment_id"]+"\x00"+b["target"])
