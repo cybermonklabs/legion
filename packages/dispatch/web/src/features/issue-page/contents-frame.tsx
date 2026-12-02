@@ -72,7 +72,11 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
  * head down, `tools` - the controls the view row moves here on a phone, which a later part
  * hands it - and `slots/contents.tsx`, whose list closes the sheet once an entry is chosen or
  * Focus branch is pressed (`contents-chosen.ts`'s `useContentsChosen`). Escape and its Close
- * close it, and so does a press on the page outside it, which goes on to what it pressed.
+ * close it; so does a press on the Outline control while the sheet is open, as a disclosure
+ * toggle; and so does a press on the page outside it, which goes on to what it pressed. The
+ * toggle leaves the focus on the control, so the next Tab goes on from the control in the page:
+ * the dialog gives the focus back to the element that held it as the sheet opened, and a press
+ * does not focus a button in every browser (WebKit), so that element is not always the control.
  *
  * The sheet is open at the place it was opened at, the address's path and fragment, and only
  * there: a move to another view, a document or another node closes it in the render that draws
@@ -130,9 +134,10 @@ export function OutlineSheet({
   // a control that stops its press on the way to it cannot keep the sheet open; React draws the
   // close in the microtask after this listener, with the dialog's focus back on the Outline control
   // there, before the press focuses its control and that control opens its layer, so the close
-  // takes no focus from the layer. A press in the sheet, on the Outline control itself, whose own
-  // press keeps the sheet open, or in a layer a control in the sheet opened (`inSheetOrItsLayer`)
-  // keeps the sheet open.
+  // takes no focus from the layer. A press in the sheet, or in a layer a control in the sheet
+  // opened (`inSheetOrItsLayer`), keeps the sheet open. A press on the Outline control is left to
+  // the control's click, which closes the open sheet as a toggle: closed here, the sheet would be
+  // shut by the time the click came, and the click would open it again.
   useEffect(() => {
     if (!open) return;
     const pressed = (event: PointerEvent) => {
@@ -153,7 +158,10 @@ export function OutlineSheet({
         aria-expanded={open}
         aria-haspopup="dialog"
         className={`shrink-0 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
-        onClick={() => setOpenAt(place)}
+        onClick={() => {
+          if (open) close(() => control.current?.focus());
+          else setOpenAt(place);
+        }}
         ref={control}
         type="button"
         {...pageChrome}

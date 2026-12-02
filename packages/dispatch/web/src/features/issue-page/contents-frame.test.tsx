@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { type RenderResult, render, screen, within } from "@testing-library/react";
+import { act, type RenderResult, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -227,5 +227,43 @@ test("a brief row of the Outline sheet opens its view and closes the sheet, with
     } finally {
       view.unmount();
     }
+  }
+});
+
+test("a press on the Outline control with the sheet open closes the sheet and leaves the focus on the control", async () => {
+  const user = userEvent.setup();
+  const view = drawPage(CONVERSATION);
+  try {
+    await openSheet(user);
+    await user.click(outlineControl());
+    expect(sheet(), "a press on the Outline control left the Outline sheet open").toBeNull();
+    expect(outlineControl()).toHaveAttribute("aria-expanded", "false");
+    // The dialog gives the focus back in a passive effect of the commit that shut the sheet.
+    await nextFrame();
+    expect(document.activeElement, "the press left the focus off the Outline control").toBe(
+      outlineControl()
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+// WebKit's press focuses no button, so the focus the dialog gives back as the sheet shuts is the
+// one that held it as the sheet opened, here the page's body: the toggle itself must leave the
+// focus on the control. The element's own `click()`, which moves no focus, is that press.
+test("a press that focuses no button on the Outline control with the sheet open leaves the focus on the control", async () => {
+  const view = drawPage(CONVERSATION);
+  try {
+    act(() => outlineControl().click());
+    await screen.findByTestId("issue-outline-sheet");
+    await nextFrame();
+    act(() => outlineControl().click());
+    expect(sheet(), "a press on the Outline control left the Outline sheet open").toBeNull();
+    await nextFrame();
+    expect(document.activeElement, "the press left the focus off the Outline control").toBe(
+      outlineControl()
+    );
+  } finally {
+    view.unmount();
   }
 });
