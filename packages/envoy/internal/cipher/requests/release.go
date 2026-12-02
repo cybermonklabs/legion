@@ -235,10 +235,9 @@ type releasedName struct {
 	// what it mints again before, the second what says how to spend them.
 	expires    time.Time
 	secretType string
-	// gitHubValue is the github.value of the GitHub profile the name is served as
-	// (githubname.ValueInstallations or githubname.ValueToken), "" for any other name: with the
-	// type, what says how the value takes apart into slots (airlockSplitOf), and what the value
-	// is to a give-back (GiveBack).
+	// gitHubValue is the GitHub profile's value form (installations, token or app), empty for
+	// any other name. It tells the airlock how to split and spend the value and GiveBack
+	// whether there are installation tokens to revoke.
 	gitHubValue string
 	// leftOut is, for a github-app profile, each entry the cut of its permissions to what an
 	// installation holds left out, by account (secrets.Minted.LeftOut); nil for any other name
@@ -322,8 +321,8 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 	return read, nil
 }
 
-// gitHubValueOf is the github.value of the GitHub profile served is, "" for a name that is no
-// GitHub profile.
+// gitHubValueOf is the served profile's github.value, including app, or empty for a name
+// with no GitHub profile.
 func gitHubValueOf(served policy.Secret) string {
 	if served.Profile == nil || served.Profile.GitHub == nil {
 		return ""

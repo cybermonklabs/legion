@@ -78,8 +78,9 @@ type GitHubScope struct {
 	Repositories []string
 	// Permissions are the profile's, before the cut: each GitHub App permission and its level.
 	Permissions map[string]string
-	// Value is githubname.ValueInstallations or githubname.ValueToken: today's JSON of one entry
-	// per account, or the bare token of the one account in effect.
+	// Value is githubname.ValueInstallations (a JSON entry per account), githubname.ValueToken
+	// (the bare token of the one account in effect), or githubname.ValueApp (the App's own
+	// JSON Web Token, which is not scoped to an installation).
 	Value string
 }
 

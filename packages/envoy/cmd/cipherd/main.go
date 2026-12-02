@@ -898,7 +898,8 @@ func main() {
 			// The local stack's settings for the proxy, every one of them refused on a
 			// production start (refuseAirlockTestSettingsInProduction): where a name is, the
 			// addresses it may dial anyway, the roots it trusts upstream, the two negative
-			// controls, and the stand-in token authority the azure exchange is held to.
+			// controls, the stand-in token authority for the azure exchange, and the GitHub
+			// API host for the App's JSON Web Token.
 			Resolve:        airlockTestResolver(cfg.AirlockTestResolve),
 			Dial:           proxyTestDial(cfg.ProxyTestDialPorts),
 			UpstreamRoots:  airlockTestUpstreamRoots,
@@ -906,6 +907,7 @@ func main() {
 			KeepValues:     cfg.AirlockTestKeepValues,
 			NoKind:         cfg.AirlockTestNoKind,
 			AzureAuthority: cfg.AirlockTestAzureAuthority,
+			GitHubAPIHost:  cfg.AirlockTestGitHubAPIHost,
 		})
 		airlockProxy.Store(proxyServer)
 	}
@@ -1222,7 +1224,7 @@ func publicURLPortZero(publicURL string) bool {
 }
 
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the ten BROKER_AIRLOCK_TEST_* ones, the result grant's one, the lease's one, the proxy chain's
+// the eleven BROKER_AIRLOCK_TEST_* ones, the result grant's one, the lease's one, the proxy chain's
 // three and the judge's one, unless the store is a development store and so this is a local run,
 // as the port-0 refusal above does and for the same reason: each points the broker at a stand-in,
 // lets it dial an address no production proxy may dial, shortens a grant below what production
@@ -1250,6 +1252,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_AIRLOCK_TEST_KEEP_VALUES", cfg.AirlockTestKeepValues},
 		{"BROKER_AIRLOCK_TEST_NO_KIND", cfg.AirlockTestNoKind},
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", cfg.AirlockTestAzureAuthority != ""},
+		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", cfg.AirlockTestGitHubAPIHost != ""},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", cfg.ResultGrantTestSeconds != 0},
 		{"BROKER_LEASE_TEST_SECONDS", cfg.LeaseTestSeconds != 0},
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL != ""},

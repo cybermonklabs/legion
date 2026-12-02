@@ -118,7 +118,8 @@ type GitHubBlock struct {
 	Repositories []string `json:"repositories,omitempty"`
 	// Permissions maps each GitHub App permission to its level: read, write or admin.
 	Permissions map[string]string `json:"permissions"`
-	// Value is githubname.ValueInstallations, the default, or githubname.ValueToken.
+	// Value is githubname.ValueInstallations, the default, githubname.ValueToken, or
+	// githubname.ValueApp, the App's own JSON Web Token.
 	Value string `json:"value"`
 }
 
@@ -597,8 +598,10 @@ func (e profileEntry) checkRequesters(refuse func(field, why string) error) erro
 // check holds a github block to its shape: accounts that are GitHub logins, each once whatever
 // its case; repositories, when present, at least one and at most
 // githubname.MaxNarrowedRepositories, each account/name of an account the block names, and at
-// least one of each account it names; and permissions, at least one, each a permission's name at
-// a level GitHub gives it, and metadata at read among them (githubname.MetadataPermission).
+// least one of each account it names; permissions, at least one, each a permission's name at a
+// level GitHub gives it, and metadata at read among them (githubname.MetadataPermission); and a
+// value of one of the three forms, where an app value names no repositories, since the App's JSON
+// Web Token is the whole App's and reaches no repository of its own.
 func (b *GitHubBlock) check(refuse func(field, why string) error) error {
 	if b == nil {
 		return nil
@@ -642,8 +645,14 @@ func (b *GitHubBlock) check(refuse func(field, why string) error) error {
 	case level != "read":
 		return refuse("github.permissions."+githubname.MetadataPermission, fmt.Sprintf("is %q, but metadata is read alone: every endpoint it covers needs read, and GitHub grants it at read with every installation token", level))
 	}
-	if b.Value != "" && b.Value != githubname.ValueInstallations && b.Value != githubname.ValueToken {
-		return refuse("github.value", fmt.Sprintf("%q is neither %s nor %s", b.Value, githubname.ValueInstallations, githubname.ValueToken))
+	switch b.Value {
+	case "", githubname.ValueInstallations, githubname.ValueToken:
+	case githubname.ValueApp:
+		if b.Repositories != nil {
+			return refuse("github.repositories", "is refused beside the value app: the App's JSON Web Token is the whole App's and reaches no repository of its own")
+		}
+	default:
+		return refuse("github.value", fmt.Sprintf("%q is none of %s, %s and %s", b.Value, githubname.ValueInstallations, githubname.ValueToken, githubname.ValueApp))
 	}
 	return nil
 }

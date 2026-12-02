@@ -135,6 +135,35 @@ func TestATargetNeverWidensAWord(t *testing.T) {
 	}
 }
 
+// TestATargetOfAnAppProfileIsRefused: an app profile's release is the App's own JSON Web Token,
+// which is the whole App's, so no target narrows it: a request naming an account or a repository
+// is refused ErrTargetRefused at Create, saying so, and the minter is never asked. The control:
+// the same profile with no target is granted.
+func TestATargetOfAnAppProfileIsRefused(t *testing.T) {
+	t.Parallel()
+	m, enrollmentID, key := targetFixture(t, policy.TierAgent, policytest.KindsFile(
+		`{"name": "APP_JWT", "source": "APP_KEY", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}, "proxy": "github"}`,
+	))
+	asked := 0
+	m.Minters = map[string]Minter{
+		policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+			asked++
+			return secrets.Minted{Value: "not-a-secret"}, nil
+		},
+	}
+	for _, location := range []string{"https://github.com/acme", "https://github.com/acme/widgets"} {
+		if _, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_JWT", location), ""); !errors.Is(err, ErrTargetRefused) || !strings.Contains(err.Error(), "no target narrows it") {
+			t.Errorf("Create(APP_JWT --target %s) = %v; want ErrTargetRefused saying no target narrows the App's JSON Web Token", location, err)
+		}
+	}
+	if asked != 0 {
+		t.Fatalf("the minter was asked %d times for an app profile with a target; want never", asked)
+	}
+	if request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_JWT"), ""); err != nil || request.GrantID == nil {
+		t.Fatalf("Create(APP_JWT) with no target = %+v, %v; want a grant at once", request, err)
+	}
+}
+
 // signTargetRequest signs a request object for the one name, whose locations are locations (none
 // for a request that names no target), ready for Machine.Create.
 func signTargetRequest(t *testing.T, m *Machine, key *ecdsa.PrivateKey, name string, locations ...string) string {

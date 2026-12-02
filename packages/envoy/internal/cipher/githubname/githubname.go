@@ -1,9 +1,9 @@
 // Package githubname is the shape of GitHub's own words, written once for the broker: a login, a
-// repository's name, a permission's name and level, the two forms a GitHub profile's value takes,
-// and the most repositories one token names. It imports nothing but the standard library, so every
-// holder of these rules can import it without what it holds: the profiles file's parser (policy),
-// the request object's locations (record), and the minter (secrets), and record does not link the
-// minters through it. Each caller keeps its own refusal's words; only the rule is here.
+// repository's name, a permission's name and level, the three forms a GitHub profile's value
+// takes, and the most repositories one token names. It imports nothing but the standard library,
+// so every holder of these rules can import it without what it holds: the profiles file's parser
+// (policy), the request object's locations (record), and the minter (secrets), and record does not
+// link the minters through it. Each caller keeps its own refusal's words; only the rule is here.
 package githubname
 
 import (
@@ -12,12 +12,15 @@ import (
 	"strings"
 )
 
-// The two forms a GitHub profile's value takes (secrets.GitHubScope.Value, and policy's
+// The three forms a GitHub profile's value takes (secrets.GitHubScope.Value, and policy's
 // GitHubBlock.Value): the JSON of one entry per account, with its installation_id, token and
-// expires_at, which is the default, or the bare token of the one account in effect.
+// expires_at, which is the default; the bare token of the one account in effect; or the App's own
+// JSON Web Token, which GitHub takes under /app alone and which only Cipher's proxy puts into a
+// call.
 const (
 	ValueInstallations = "installations"
 	ValueToken         = "token"
+	ValueApp           = "app"
 )
 
 // MaxNarrowedRepositories is the most repositories one token names: a GitHub profile's

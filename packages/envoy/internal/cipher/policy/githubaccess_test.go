@@ -1,6 +1,7 @@
 package policy_test
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -401,4 +402,82 @@ func TestAnUppercaseAppKeepsTodaysRule(t *testing.T) {
 			t.Errorf("Refused[github.alice.tokens] = %+v; want %s", refusal, policy.ReasonGitHubInstallationsNoProfile)
 		}
 	})
+}
+
+// legionApp is github.legion, Legion's own App as the test file of Legion's profiles serves it: a
+// shared, agent-tier github-app secret of the account acme behind the github kind, which Legion's
+// two services may ask for. Its namespace, legion, is one that file declares (legionFile), since
+// a shared owner holds no person's namespace.
+func legionApp() memory.Secret {
+	app := policytest.Proxied(policytest.TypeSecret("github.legion", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github")
+	app.Tags[policy.TagGitHubOwners] = "acme"
+	app.Tags[policy.TagRequesters] = "legion-daemon legion-worker"
+	return app
+}
+
+// legionFile is the test file of Legion's profiles: the kinds of policytest.Kinds, the namespace
+// legion, and three profiles of github.legion. github.legion.verdict and github.legion.app go to
+// the daemon alone: the first writes the verdict's check run with a bare token, and the second is
+// the App's own JSON Web Token. github.legion.merge goes to both services, with the permissions of
+// the write word and no allow. It holds no github.perRepository, which is not on Cipher's main.
+func legionFile(t *testing.T) string {
+	t.Helper()
+	write, _ := policy.AccessWord("write")
+	permissions, err := json.Marshal(write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return declaring(policytest.KindsFile(
+		`{"name": "github.legion.verdict", "source": "github.legion", "requesters": ["legion-daemon"], "github": {"accounts": ["acme"], "permissions": {"checks": "write", "metadata": "read"}, "value": "token"}}`,
+		`{"name": "github.legion.app", "source": "github.legion", "requesters": ["legion-daemon"], "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}}`,
+		`{"name": "github.legion.merge", "source": "github.legion", "requesters": ["legion-daemon", "legion-worker"], "github": {"accounts": ["acme"], "permissions": `+string(permissions)+`, "value": "token"}}`,
+	), "legion")
+}
+
+// legionSet is the live policy of a store holding github.legion under legionFile, with the three
+// services of Legion's deployment registered.
+func legionSet(t *testing.T) *policy.Set {
+	t.Helper()
+	return policytest.ProfiledCurrent(t, memory.New(legionApp()), legionFile(t), accessTestServices...).Get()
+}
+
+// TestTheVerdictAndAppProfilesGoToTheDaemonAlone: github.legion.verdict and github.legion.app, the
+// second the App's own JSON Web Token behind the github kind, are served to legion-daemon with no
+// approval, and denied to legion-worker and agent-session with requester-not-listed.
+func TestTheVerdictAndAppProfilesGoToTheDaemonAlone(t *testing.T) {
+	set := legionSet(t)
+	for name, value := range map[string]string{"github.legion.verdict": githubname.ValueToken, "github.legion.app": githubname.ValueApp} {
+		t.Run(name, func(t *testing.T) {
+			if got := servedProfile(t, set, name); got.Profile.GitHub == nil || got.Profile.GitHub.Value != value || got.Proxy != "github" {
+				t.Errorf("%s is served as %+v (github %+v); want value %s behind the github kind", name, got, got.Profile.GitHub, value)
+			}
+			if d, err := set.Evaluate(name, policy.Requester{Service: "legion-daemon"}); err != nil || d.Outcome != policy.Automatic {
+				t.Errorf("Evaluate(%s, legion-daemon) = %+v, %v; want Automatic", name, d, err)
+			}
+			for _, service := range []string{"legion-worker", "agent-session"} {
+				if d, err := set.Evaluate(name, policy.Requester{Service: service}); err != nil || d.Outcome != policy.Deny || d.Reason != policy.ReasonRequesterNotListed {
+					t.Errorf("Evaluate(%s, %s) = %+v, %v; want Deny %s", name, service, d, err, policy.ReasonRequesterNotListed)
+				}
+			}
+		})
+	}
+}
+
+// TestTheMergeProfileGoesToLegionsServices: github.legion.merge, with the permissions of the write
+// word and no allow, is served to legion-daemon and legion-worker with no approval, and denied to
+// agent-session with requester-not-listed.
+func TestTheMergeProfileGoesToLegionsServices(t *testing.T) {
+	set := legionSet(t)
+	merge := servedProfile(t, set, "github.legion.merge")
+	if want, _ := policy.AccessWord("write"); merge.Profile.GitHub == nil || !maps.Equal(merge.Profile.GitHub.Permissions, want) || merge.Profile.Allow != nil {
+		t.Errorf("github.legion.merge is served as %+v (github %+v); want the write word's permissions and no allow", merge.Profile, merge.Profile.GitHub)
+	}
+	for _, service := range []string{"legion-daemon", "legion-worker"} {
+		if d, err := set.Evaluate("github.legion.merge", policy.Requester{Service: service}); err != nil || d.Outcome != policy.Automatic {
+			t.Errorf("Evaluate(github.legion.merge, %s) = %+v, %v; want Automatic", service, d, err)
+		}
+	}
+	if d, err := set.Evaluate("github.legion.merge", policy.Requester{Service: "agent-session"}); err != nil || d.Outcome != policy.Deny || d.Reason != policy.ReasonRequesterNotListed {
+		t.Errorf("Evaluate(github.legion.merge, agent-session) = %+v, %v; want Deny %s", d, err, policy.ReasonRequesterNotListed)
+	}
 }

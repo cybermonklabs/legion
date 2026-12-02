@@ -434,6 +434,10 @@ type Config struct {
 	// stack alone: a production start, one whose store (BROKER_SECRETS_STORE) is no development
 	// store, is refused naming it.
 	AirlockTestGitHubAPIBase string
+	// BROKER_AIRLOCK_TEST_GITHUB_API_HOST: the host the proxy may put the App's JSON Web Token
+	// into calls to, in place of api.github.com. It is a lower-case host name with no wildcard
+	// or port. For the broker's local stack alone: a production start refuses this setting.
+	AirlockTestGitHubAPIHost string
 	// BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL: the token endpoint a google-login secret is
 	// refreshed at, in place of https://oauth2.googleapis.com/token, so a release of one mints
 	// at a stand-in Google. For the broker's local stack alone: a production start, one whose
@@ -2869,15 +2873,10 @@ func MintedEntryDigest(profileDigest string, upstream PrivateUpstream) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// parseAirlockTestAzureAuthority reads BROKER_AIRLOCK_TEST_AZURE_AUTHORITY, the host the proxy
-// holds every exchange to and compares the ASCII lower-cased host of a token request's
-// connection with, exactly. It refuses, naming the value and the reason, a host rulehost.Refusal
-// refuses, since a token request reaches the proxy only at a host an entry binds. On top of that
-// grammar it refuses two hosts a rules entry may hold: a "*." suffix, which is no one host, and a
-// capital letter, since the proxy compares the value as it is written with a lower-cased host. A
-// value of any of those would refuse every exchange.
-func parseAirlockTestAzureAuthority(value string) (string, error) {
-	const setting = "BROKER_AIRLOCK_TEST_AZURE_AUTHORITY"
+// parseAirlockTestHost reads a test-only host the proxy compares exactly against a request's
+// lower-case connection host. It refuses names an airlock rule cannot bind, wildcard names
+// that are not one host, and names with capital letters that would never compare equal.
+func parseAirlockTestHost(setting, value string) (string, error) {
 	host := strings.TrimSpace(value)
 	if host == "" {
 		return "", nil
@@ -3282,7 +3281,10 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.AirlockTestNoKind, testSwitchErr = onOffSetting("BROKER_AIRLOCK_TEST_NO_KIND", getenv("BROKER_AIRLOCK_TEST_NO_KIND")); testSwitchErr != nil {
 		return Config{}, testSwitchErr
 	}
-	if cfg.AirlockTestAzureAuthority, testSwitchErr = parseAirlockTestAzureAuthority(getenv("BROKER_AIRLOCK_TEST_AZURE_AUTHORITY")); testSwitchErr != nil {
+	if cfg.AirlockTestAzureAuthority, testSwitchErr = parseAirlockTestHost("BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", getenv("BROKER_AIRLOCK_TEST_AZURE_AUTHORITY")); testSwitchErr != nil {
+		return Config{}, testSwitchErr
+	}
+	if cfg.AirlockTestGitHubAPIHost, testSwitchErr = parseAirlockTestHost("BROKER_AIRLOCK_TEST_GITHUB_API_HOST", getenv("BROKER_AIRLOCK_TEST_GITHUB_API_HOST")); testSwitchErr != nil {
 		return Config{}, testSwitchErr
 	}
 	if cfg.JudgeTestSkipChecks, testSwitchErr = onOffSetting("BROKER_JUDGE_TEST_SKIP_CHECKS", getenv("BROKER_JUDGE_TEST_SKIP_CHECKS")); testSwitchErr != nil {

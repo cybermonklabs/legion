@@ -150,6 +150,40 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 	})
 }
 
+// TestParseProfilesTakesTheAppValue: a github block's value takes app, the App's own JSON Web
+// Token, beside installations and token, and the profile is read with that value. A value of none
+// of the three is refused naming all three, and an app value beside repositories is refused naming
+// them, since the App's token is the whole App's and reaches no repository of its own.
+func TestParseProfilesTakesTheAppValue(t *testing.T) {
+	const app = `{"name": "github.legion.app", "source": "github.legion", "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app"}, "proxy": "github"}`
+	profiles, err := policy.ParseProfiles([]byte(profilesFile(githubRead, app)))
+	if err != nil {
+		t.Fatalf("ParseProfiles of a profile whose value is app: %v", err)
+	}
+	if got := profiles.Lookup("github.legion.app"); got == nil || got.GitHub == nil || got.GitHub.Value != githubname.ValueApp {
+		t.Fatalf("github.legion.app is read as %+v; want a github block whose value is %s", got, githubname.ValueApp)
+	}
+	for _, c := range []struct {
+		name, block, field string
+		want               []string
+	}{
+		{"a value of none of the three", `{"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "jwt"}`, "github.value", []string{`"jwt"`, "installations, token and app"}},
+		{"an app value beside repositories", `{"accounts": ["example-org"], "repositories": ["example-org/legion"], "permissions": {"metadata": "read"}, "value": "app"}`, "github.repositories", []string{"value app", "no repository of its own"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := policy.ParseProfiles([]byte(profilesFile(githubRead, githubWrite(c.block))))
+			if err == nil {
+				t.Fatalf("ParseProfiles served a file with %s", c.name)
+			}
+			for _, want := range append([]string{"profiles[1]", c.field}, c.want...) {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the refusal %q does not say %q", err, want)
+				}
+			}
+		})
+	}
+}
+
 // resultsProxy is the proxy block of the results capability, oauthwire.AirlockResultsName: one
 // exact host, Authorization alone, the results routes and kind dpop.
 const resultsProxy = `"proxy": {"hosts": ["dispatch.example.test"], "headers": ["Authorization"], "kind": "dpop",

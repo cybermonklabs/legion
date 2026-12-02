@@ -160,7 +160,8 @@ func TestAPassingProfileIsServedByItsName(t *testing.T) {
 
 // TestAFailedProfileIsRefusedAloneAndTheOthersServe holds one row for each way a profile fails
 // against its source (R2): the profile is not served, the policy's refusals name it with the row's
-// reason, and GITHUB_READ, the passing profile in the same file, is still served.
+// reason, and GITHUB_READ, the passing profile in the same file, is still served. The store holds
+// every source (everySource) and a github-installations one (tokensSource).
 func TestAFailedProfileIsRefusedAloneAndTheOthersServe(t *testing.T) {
 	for _, row := range []struct {
 		name, profile, reason string
@@ -180,9 +181,11 @@ func TestAFailedProfileIsRefusedAloneAndTheOthersServe(t *testing.T) {
 		{"no proxy on a google-login source", `{"name": "LOGIN_READ", "source": "LOGIN_KEY"}`, policy.ReasonProfileSourceNotProxied},
 		{"no proxy on an azure-login source", `{"name": "AZURE_READ", "source": "AZURE_KEY"}`, policy.ReasonProfileSourceNotProxied},
 		{"an allow of its own and no proxy", `{"name": "ALLOWED_READ", "source": "LEGION_IMPLEMENT_APP", ` + acmeRead + `, "allow": []}`, policy.ReasonProfileSourceNotProxied},
+		{"an app value behind no kind", `{"name": "APP_JWT", "source": "LEGION_IMPLEMENT_APP", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}}`, policy.ReasonProfileSourceNotProxied},
+		{"an app value on a github-installations source", `{"name": "TOKENS_JWT", "source": "APP_TOKENS", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}, ` + apiProxy + `}`, policy.ReasonProfileBlockMismatch},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			cur, _ := profiled(t, everySource(), readProfile, row.profile)
+			cur, _ := profiled(t, append(everySource(), tokensSource()), readProfile, row.profile)
 			set := cur.Get()
 			name := policytest.Profiles(t, policytest.KindsFile(row.profile), daemonService).Names()[0]
 			if refusal := refusedProfile(t, set, name, row.reason); refusal.Detail == "" {

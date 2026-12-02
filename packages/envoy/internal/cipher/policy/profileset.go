@@ -519,8 +519,10 @@ func ProfileKind(p *Profile, sourceTag string) string {
 //   - its proxy string names another kind than its source's proxy tag (ReasonProxyKindConflict);
 //     the rest are weighed under the tag's kind, which the load serves it behind when the two agree;
 //   - it is behind no kind (ProfileKind), and its source's credential is one only the proxy scopes
-//     (a stored token, a google-login, an azure-login or an anthropic-federation secret), or it has
-//     an allow, which narrows only at the proxy (ReasonProfileSourceNotProxied); no fault follows;
+//     (a stored token, a google-login, an azure-login or an anthropic-federation secret), it is
+//     the App's own JSON Web Token (github.value app), which only the proxy puts into a call, or it
+//     has an allow, which narrows only at the proxy (ReasonProfileSourceNotProxied); no fault
+//     follows;
 //   - the kind it is behind is no kind of p (ReasonProxyKindUnknown); no fault follows. The load
 //     never meets it: ParseProfiles holds a proxy string to the file's kinds, and the load refuses
 //     a source whose tag names none (SecretOfTags);
@@ -557,6 +559,8 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 		case source == nil:
 		case scopedOnlyByProxy(source.Type()):
 			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("a %s source's credential is scoped only by Cipher's proxy, and neither its source %s's %s tag nor the profile's proxy string names a kind", kindOf(source.Type()), profile.Source, TagProxy))
+		case profile.GitHub != nil && profile.GitHub.Value == githubname.ValueApp:
+			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("only Cipher's proxy puts the App's JSON Web Token into a call, and neither its source %s's %s tag nor the profile's proxy string names a kind", profile.Source, TagProxy))
 		case profile.Allow != nil:
 			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("its allow narrows its source's credential only at Cipher's proxy, and neither its source %s's %s tag nor the profile's proxy string names a kind", profile.Source, TagProxy))
 		}
@@ -697,14 +701,17 @@ func supersededBy(set *Set, profile *Profile, prefix string) bool {
 
 // blockMismatch says how profile's github or google block does not fit source, and is "" when
 // it fits: a github block is the block of a source released as GitHub installation tokens
-// (ServesGitHubTokens), which must have one, on accounts the source's github-owners names; a
-// google block is a google-service-account source's, on scopes the source's scopes tag names, so
-// a profile narrows the account's scopes and never widens them.
+// (ServesGitHubTokens), which must have one, on accounts the source's github-owners names, and its
+// value app is a github-app source's alone, since only an App's key signs the App's JSON Web
+// Token; a google block is a google-service-account source's, on scopes the source's scopes tag
+// names, so a profile narrows the account's scopes and never widens them.
 func blockMismatch(profile *Profile, source Secret) string {
 	sourceType := source.Type()
 	switch {
 	case profile.GitHub != nil && !ServesGitHubTokens(sourceType):
 		return "a github block on a " + kindOf(sourceType) + " source"
+	case profile.GitHub != nil && profile.GitHub.Value == githubname.ValueApp && sourceType != TypeGitHubApp:
+		return "github.value app on a " + sourceType + " source, which holds no App key to sign the App's JSON Web Token with"
 	case profile.GitHub != nil:
 		owners := source.GitHubOwnerLogins()
 		for _, account := range profile.GitHub.Accounts {
