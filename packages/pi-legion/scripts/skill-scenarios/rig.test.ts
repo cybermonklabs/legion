@@ -6037,29 +6037,9 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
         log,
         `${stored}scored-job controller-p0 pair gpt, label base-step3: ${launches} runs, 1 scored, 0 rig errors, count 1; verdict pass\n`
       );
-      return bash(
-        [
-          "set -euo pipefail",
-          defs(
-            "fail",
-            "cmd_check_stored",
-            "stored_run_fields",
-            "pack_problem",
-            "same_row",
-            "sorted_counts"
-          ),
-          "here=$1 planted=$2/maps/runs",
-          // Use the original contents in place of tar extraction, which needs openat2 on gVisor.
-          String.raw`unpack_fresh() {
-  local fresh
-  fresh=$(mktemp -d "$3/.unpack.XXXXXX")
-  cp -R "$planted/$2" "$fresh/"
-  printf '%s\n' "$fresh"
-}`,
-          'cmd_check_stored "$3" "$4"',
-        ].join("\n"),
-        [scenarios, work, store.bucket, log]
-      );
+      return bash('bash "$1/rig.sh" check-stored "$2" "$3"', [scenarios, store.bucket, log], {
+        SKILL_SCENARIOS_WORK: work,
+      });
     };
     const checked = check(stored, names.length);
     expect({
@@ -6067,9 +6047,9 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       stderr: checked.stderr,
       failure: checked.code === 0 ? "" : checked.stdout,
     }).toEqual({ code: 0, stderr: "", failure: "" });
-    const lines = checked.stdout.trim().split("\n");
-    expect(lines.slice(0, 2)).toEqual(names.map((name) => `checked ${name}: as stored`));
-    expect(JSON.parse(lines[2] ?? "")).toMatchObject({
+    expect(readdirSync(path.join(store.bucket, "checked")).sort()).toEqual(names);
+    const cell = checked.stdout.trim().split("\n").at(-1);
+    expect(JSON.parse(cell ?? "")).toMatchObject({
       label: "base-step3",
       count: 1,
       scored: 1,
