@@ -593,8 +593,9 @@ func main() {
 	// alive, the next drain of any process moves them (delivery.DrainPending states the bound);
 	// this boot is what moves them when none was alive, and its drain's notification wakes every
 	// hub listening by then. A drain that fails is logged and the boot goes on: the hub drains
-	// before each read, and each Legion facts pass after its commit.
-	if moved, err := delivery.DrainPending(ctx, database.Pool); err != nil {
+	// before each read, and each Legion facts pass after its commit. It runs on the background
+	// pool, as the boot's other passes before serving do.
+	if moved, err := delivery.DrainPending(ctx, background); err != nil {
 		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's drains move them", "error", err)
 	} else if moved > 0 {
 		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved)
