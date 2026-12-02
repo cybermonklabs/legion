@@ -66,12 +66,13 @@
 -- write, a comment's delivered_to into a session or a role among them: the cost 20261109013400
 -- names when it leaves an index keyed on the far end and then the near end out.
 --
--- Measured on a copy of Dispatch at production's size with `to_kind <> 'value'` for the whole
--- predicate, the index cut the edge read's cold reads by about a quarter and its p95 by more than
--- half for a document's in-edges (cold p95 242-320 ms to 85.5 ms, and 77-79 ms to 49.3 ms for an
--- issue's), with no family of reads slower beyond the spread between two runs of the base, and
--- was 1,082,712,064 bytes over 13,788,120 tuples, 78.5 bytes a tuple. The two lists take rows
--- out of it and none the edge read reads.
+-- Measured on a copy of Dispatch at production's size (dispatch://INFRA-7284/comment/f5045d40-0c22-4773-ba4b-e3d7b550b3de),
+-- with `to_kind <> 'value'` for the whole predicate, the index took the cold p95 of the edge read
+-- into a document from 242-320 ms to 85.5 ms and of the one into an issue from 77-79 ms to
+-- 49.3 ms, and the whole cold pass of the measurement read 26% fewer buffers from disk. With the
+-- two lists it is 1,082,703,872 bytes on that copy, over 6,034,176 of its 13,788,120 tuples:
+-- 179.4 bytes for each tuple it holds, 78.5 for each tuple of the log. The lists leave out 37
+-- tuples there, each from an attribute into a supertag, which no edge read reads.
 --
 -- It is built `concurrently`, outside the runner's transaction, because graph_tuples is written
 -- by every write that states a node or an edge, and a table past the census limit takes a new
