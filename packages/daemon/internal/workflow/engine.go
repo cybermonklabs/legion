@@ -3590,10 +3590,8 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // its step ending as end says, with the reason that names the step and the role, and the task's
 // owner is told once, in a task-stopped notice that names the lost role. The owner's next version
 // of the plan, or a person who defines the role again and sets the root back to todo, starts the
-// task again. Each caller stops the task where a hold stands: a move (transition) in the phase it
-// leaves, a return out of awaiting_children (ReturnFromChildren) in the phase it takes the issue
-// to, and the boot (stopLostRoles) only where its own read of the stop's refusal (stopRefusal)
-// finds none. So a refusal of the stop is an error, as stopUnreturned's is.
+// task again. issue stands where a hold can stand (stopRefusal answers nothing for it), so a
+// refusal of the stop is an error, as stopUnreturned's is.
 func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, lost record.TaskPlace, end StepEnd) error {
 	why, told := lostStop(issue, w, lost)
 	refusal, err := e.stopTask(ctx, tx, issue, w, why, told.Reason, end)
