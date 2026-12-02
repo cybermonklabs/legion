@@ -76,7 +76,9 @@ interface Planted {
   /** The models the world's guidance names. */
   models?: { claude: string; gpt: string };
   judgment?: { item: string; verdict: "pass" | "fail"; why: string }[];
-  /** The run's own files for score.ts runs: dispatch.json, built-from. */
+  /** What score.ts runs reads of the run besides its world: its dispatch.json, and its label's
+   * built-from, which rig.sh keeps beside the runs directory (<runs>/../built-from/<run>), never
+   * in the run's own. */
   forScore?: { database: string; model: string };
   /** The recorded plans answer, in place of `recorded`. */
   recorded?: typeof recorded;
@@ -278,7 +280,12 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
         url: "http://127.0.0.1:20000",
       })
     );
-    write("built-from", `checkout /checkouts/head\nmodel ${planted.forScore.model}\n`);
+    const builtFrom = path.join(path.dirname(runs), "built-from");
+    mkdirSync(builtFrom, { recursive: true });
+    writeFileSync(
+      path.join(builtFrom, name),
+      `checkout /checkouts/head\nmodel ${planted.forScore.model}\n`
+    );
   }
   let call = 0;
   const toolCall = (tool: string, args: object) => {

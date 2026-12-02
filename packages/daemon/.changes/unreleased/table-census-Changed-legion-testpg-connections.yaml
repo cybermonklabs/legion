@@ -1,0 +1,5 @@
+kind: Changed
+body: '`legion-testpg` starts PostgreSQL with `max_connections` 1007, up from 999, because a Dispatch server now opens up to 123 connections, one more for the daily table census.'
+time: 2026-12-02T17:30:00Z
+custom:
+    Issue: INFRA-7320

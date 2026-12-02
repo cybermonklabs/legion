@@ -4143,7 +4143,7 @@ const (
 // by a table lock this test takes, or by the GitHub listing the fake holds - which is the only way
 // two processes' passes are made to overlap on purpose rather than by luck.
 //
-// Five of the sixteen leases are observable here inside a window a test can wait out, and they
+// Five of the seventeen leases are observable here inside a window a test can wait out, and they
 // keep different rules once the hold lets go. webhook-redelivery, block-index and
 // search-term-stats are timer loops whose first pass is immediate, and what this row holds them
 // to is per period: at least one pass across the two processes, and no period served twice.
@@ -4155,7 +4155,7 @@ const (
 // pglisten.Hub wake after its first LISTEN: the process that found the lease held retries (every
 // two seconds, its MinGap) until it runs a pass of its own, because the other's pass may have
 // read before whatever woke it, so after the release each process runs at least one pass and no
-// count is held to one. The other eleven are not observable, and this row says so rather than
+// count is held to one. The other twelve are not observable, and this row says so rather than
 // pretending: refs-forms is a timer loop whose passes, on a database owing nothing, are one read
 // of refs_forms_owed and one count, so whether the two processes' passes meet is luck;
 // issue-ask-repair's first leased pass is one IssueAskRepairInterval (10 min) in, the
@@ -4171,7 +4171,9 @@ const (
 // pass served, where it is refused, or in the next, where it runs; edit-notices is a woken loop
 // whose passes here, with nothing due, take milliseconds, so whether the two processes' boot
 // passes meet is luck too (docs.TestEditNoticeSweepRetriesAHeldLease holds its retry, and
-// docs.TestEditNoticeSweepOfTwoServicesSendsEachNoticeOnce what its lease is for);
+// docs.TestEditNoticeSweepOfTwoServicesSendsEachNoticeOnce what its lease is for); legion-facts is
+// a woken loop too (legionfacts.Run), and its boot passes here, on a database that holds no
+// Legion state, take milliseconds, so whether they meet is luck as well;
 // settlement-resumption's period is SettlementResumeInterval (1 min) and each pass is over in
 // milliseconds, so this window holds several of its periods, each served once;
 // server-processes' prune is one delete on server_processes, the table every process's heartbeat
@@ -4274,6 +4276,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},
 		{"delivery-reconcile", "its first pass is jittered over ReconcileInterval (5 min) and each process draws its own"},
 		{"edit-notices", "a woken loop whose passes take milliseconds here, so its boot passes meet by luck"},
+		{"legion-facts", "a woken loop whose boot passes, on a database that holds no Legion state, take milliseconds here, so whether they meet is luck"},
 		{"settlement-resumption", "its period is SettlementResumeInterval (1 min), so the window holds several periods, each served once"},
 		{"server-processes", "its pass is one delete on server_processes, which every process's heartbeat writes, so holding it would hold the heartbeats too"},
 		{"text-tree-fill", "its first pass is at each process's start, and on a database whose stored texts already carry their trees it takes one candidate scan and ends done"},
