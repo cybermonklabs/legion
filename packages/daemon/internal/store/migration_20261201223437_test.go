@@ -479,13 +479,15 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	})
 }
 
-// A database main migrated, upgraded with this release, ends at the schema a fresh database of
-// this release holds: each column, constraint, function, index and version recorded. This
-// migration, the merged-new-work one above it and the task copies' above both are the versions
-// main lacks, all three stand above every migration main carries, so the upgrade applies them
-// last, in version order, as a fresh database does. Were one below a migration of main that writes
-// one of the same objects, the fresh database would end at main's text and the upgraded one at
-// that migration's, and the two lines are what this test prints.
+// A database main migrated before the three, upgraded with this release, ends at the schema a
+// fresh database of this release holds: each column, constraint, function, index and version
+// recorded. The three are this migration, the merged-new-work one above it and the task copies'
+// above both, and the test builds that database with every migration but them. They stand above
+// every other migration, so the upgrade applies them last, in version order, as a fresh database
+// does. Were one below a migration of main that writes one of the same objects, the fresh database
+// would end at main's text and the upgraded one at that migration's, and the two lines are what
+// this test prints. The database main migrates now, which lacks the task copies alone, is compared
+// in migration_20261202072600_test.go.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)
