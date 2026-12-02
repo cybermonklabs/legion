@@ -412,8 +412,7 @@ describe.skipIf(skipWithout("bash", "bun"))(
     // leg never ends by itself and its bound must say where it stood: the T5 window and the
     // processes still running. The publicT5Diagnostic bound counts from the leg's T5 line, the
     // event this row asserts, and the leg's start to that line is held to the public leg's own
-    // bound: a bound counted from the start failed the row where a loaded runner had not reached
-    // the line in 30 s (CI run 46924808472).
+    // bound.
     test(
       "a T5 relay hold that never closes leaves a named timeout diagnostic",
       async () => {

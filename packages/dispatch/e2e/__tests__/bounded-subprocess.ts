@@ -127,11 +127,7 @@
  *   to` that the public leg writes as it opens its T5 window (`runBounded`'s `boundFrom`); until
  *   that line the leg is held to `publicRun`. After the line the leg trades every 10 s and holds its
  *   relay socket for the whole 1,200 s window, so it still runs at any short bound, and 5 s keeps
- *   the row short, as `stuckOnPurpose` does. Before, the bound was 30 s counted from the child's
- *   spawn: three times the largest of 150 starts from the spawn to the T5 relay hold (9.905 s, in
- *   30 runs on a three-CPU gVisor build pod beside eight busy loops on 2026-11-26). In CI run
- *   46924808472 (job 143618571653) the leg had not written its T5 line when 30,354 ms had passed,
- *   so the row failed on the runner's load and not on the leg.
+ *   the row short, as `stuckOnPurpose` does.
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
  * laptop as in CI: a `short` child after 60 s, a public T5 diagnostic child 5 s after its T5 line
