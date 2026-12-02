@@ -540,26 +540,31 @@ func TokenOf(environ []string) TokenSource {
 //     proxy URL's user name (cipheraddr.NamesAirlockProxy), so a caller that names
 //     http://agent-secrets@<its own proxy> in HTTPS_PROXY and its own CA in SSL_CERT_FILE keeps
 //     both here. That proxy can then answer the guard's visibility read, which decides whether a
-//     push's target is public: gh's read first (the guard's GhRead, cmd/legion's ghGuardRead, whose
-//     gh ghChildEnviron runs under this rule), and curl's (CurlGet) where gh's read does not reach
-//     GitHub. The guard keeps a private or internal answer for privateVisibilityBound in
-//     RoleStateBase, keyed by the repository alone, and the kept answer answers every later read of
-//     that repository on that volume before any read is made, whatever the reader's token. In a
-//     pod, the Claude Code test deployment's daemon and panes run as the role that starts them,
-//     with no namespace of their own, so a forged private answer also answers that role's own
-//     guards (`legion gh`, `legion leak-check`) for that bound, and a guard that reads a target as
-//     private scans none of its push (Guard.scanThrough). That is accepted. Only a gh directory
-//     whose token opens with cipheraddr.PlaceholderPrefix reaches it, and only a daemon run inside
-//     an `agent-secrets` run, as a test deployment runs one, writes such directories
-//     (DirectoryToken): every other deployment's token_command prints real installation tokens
-//     (internal/appauth's token mode). Such a caller also gains nothing it does not have already:
-//     it runs as the user that owns RoleStateBase, and a kept answer is trusted for its owner and
-//     its mode alone (openedPrivateAs, privateToUser), so it can write that answer's file itself.
-//     The program itself sends only the placeholder, which GitHub refuses with 401 unless the
-//     airlock swaps it, and the airlock swaps it for an installation token cut to its grant's
-//     target alone (docs/site/src/content/docs/broker/concepts.md: "cut to the profile's
-//     repositories or the target's"), which the Claude Code test deployment's token_command names
-//     as its one smoke repository (scripts/e2e/lib/github-apps.sh, app_proxy_token_command).
+//     write's target is public (Guard.scanThrough): gh's read (Guard.readVisibility, through the
+//     guard's GhRead, cmd/legion's ghGuardRead, whose gh ghChildEnviron runs under this rule), and
+//     curl's (CurlGet) where gh's read does not reach GitHub (Guard.readWithoutGh). The guard keeps
+//     a private or internal answer for privateVisibilityBound in RoleStateBase, keyed by the
+//     repository alone (Guard.keepVisibility), and the kept answer answers every later
+//     Guard.Visibility of that repository on that volume before any read is made, whatever the
+//     reader's token (Guard.FreshVisibility, which answers the shared check's own read, trusts
+//     none). In a pod, the Claude Code test deployment's daemon and panes run as children of the
+//     role that starts them (scripts/e2e/claude-backend-tmux.sh, start_daemon), on the same
+//     RoleStateBase, so a forged private answer also answers that role's own guards (`legion gh`,
+//     `legion leak-check`) for that bound, and a guard that reads a target as private runs none of
+//     the role's private-name rules on the write (Guard.scanThrough); the shared check still runs,
+//     before scanThrough, and reads its own target fresh (Guard.Push, Guard.GhCall and Guard.Text).
+//     That is accepted. Only a gh directory whose token opens with cipheraddr.PlaceholderPrefix
+//     reaches it, and only a daemon run inside an `agent-secrets` run writes such directories
+//     (DirectoryToken): today that is the Claude Code test deployment alone
+//     (scripts/e2e/lib/github-apps.sh, app_proxy_token_command). Such a caller also gains nothing
+//     it does not have already: it runs as the guard's own user, under a RoleStateBase it can
+//     write, and a kept answer is trusted for its owner and its mode alone (openedPrivateAs,
+//     privateToUser), so it can write that answer's file itself. The program itself sends only the
+//     placeholder, which GitHub refuses with 401 unless the airlock swaps it, and the airlock swaps
+//     it for an installation token cut to its grant's target alone
+//     (docs/site/src/content/docs/broker/concepts.md: "cut to the profile's repositories or the
+//     target's"), which the Claude Code test deployment's token_command names as its one smoke
+//     repository.
 //     ALL_PROXY and all_proxy are kept, as for the caller's own token: with the airlock in an https
 //     proxy variable, curl reads ALL_PROXY for no https URL, and gh never reads it, so it routes
 //     none of these programs' requests. Where no proxy variable names the airlock, a placeholder
