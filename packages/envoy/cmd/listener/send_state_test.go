@@ -889,9 +889,9 @@ func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 // The routes run on a clock nothing moves (unmovedClock), so the probe's bound
 // (connectionProbeTimeout) never ends on its own and the probe-stopped send reads the
 // no-responders answer however late it comes: a probe whose bound ended first would read
-// connected. No other bound the routes arm on that clock needs to end for any answer here, and
-// the probe's request reads the send route's budget (sendRequestBudget, on the wall clock) as its
-// deadline.
+// connected. No other bound the routes arm on that clock needs to end for any answer here, the
+// send route's budget (listenerSendRequestBudget) among them, so each answer is the route's own
+// and no bound of the route's ends it.
 func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))

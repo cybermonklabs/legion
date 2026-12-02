@@ -361,8 +361,9 @@ func (rig *senderLimitRig) start(request *http.Request) pendingAnswer {
 // caller's deadline ends one, when the row calls end, and at no moment of the wall clock: its
 // deadline is on a fake clock of the row's own, which end moves past it. A route derives its own
 // budget from the request's context, so the request's end ends the route's work as the budget's
-// end would. A row stands it in for a route budget that runs on the wall clock where the row's
-// verdict is the same wherever the request ends, or ends it only once the fact it reads is in.
+// end would. A row stands it in for a route budget (listenerSendRequestBudget, on the routes'
+// clock) that nothing else ends in time where the row's verdict is the same wherever the request
+// ends, or ends it only once the fact it reads is in.
 func endableRequest(t *testing.T) (ctx context.Context, end func()) {
 	t.Helper()
 	clock := clocktest.New(senderLimitStart)
@@ -854,8 +855,8 @@ func TestSenderLimitCost(t *testing.T) {
 		testwait.Eventually(t, "the listener's connection to reconnect after its server stopped", func() bool {
 			return !client.Connected() && client.Connection().IsReconnecting()
 		})
-		// The request's end stands in for the route's budget (sendRequestBudget, on the wall clock):
-		// the same 503 that sent nothing wherever it lands.
+		// The request's end stands in for the route's budget (listenerSendRequestBudget, on the
+		// routes' clock, the real one in this row): the same 503 that sent nothing wherever it lands.
 		ctx, end := endableRequest(t)
 		armed := len(acks.Armed())
 		pending := down.start(down.publishRequestFrom(t, sender, "notifications.team.sender-limit-reconnecting-"+id.New(), nil).WithContext(ctx))
@@ -1176,8 +1177,8 @@ func TestSenderLimitCost(t *testing.T) {
 		topic := "notifications.team.sender-limit-unacknowledged-" + id.New()
 		thaw := server.FreezeReplies(t)
 		t.Cleanup(thaw)
-		// The request's end stands in for the route's budget (sendRequestBudget, on the wall clock):
-		// the same 503 wherever it lands after the send.
+		// The request's end stands in for the route's budget (listenerSendRequestBudget, on the
+		// routes' clock, the real one in this row): the same 503 wherever it lands after the send.
 		ctx, end := endableRequest(t)
 		pending := lost.start(lost.publishRequestFrom(t, sender, topic, nil).WithContext(ctx))
 		pending.awaitServerStored(t, server, topic)
@@ -1204,11 +1205,12 @@ func TestSenderLimitCost(t *testing.T) {
 	// flush in the same step as its request, and the stand-in writes its own only once that request
 	// has crossed the server to it, so the probe's flush is answered first. A probe paused between
 	// its publish and its flush for longer than that crossing would find its flush held, and the
-	// row would then fail on the route's wall-clock budget. The routes run on a fake clock, on which
-	// the probe armed its bound (connectionProbeTimeout) before it sent the request the stand-in
-	// heard. The row moves that clock past the bound, so the probe reads the silence as connected
-	// and the send publishes to the server whose answers are held: the server stores the message and
-	// its acknowledgement waits in the relay.
+	// row would then fail. The routes run on a fake clock, on which the probe armed its bound
+	// (connectionProbeTimeout) before it sent the request the stand-in heard, and on which the route
+	// arms its budget too, which is not due by the probe's bound. The row moves that clock past the
+	// probe's bound, so the probe reads the silence as connected and the send publishes to the
+	// server whose answers are held: the server stores the message and its acknowledgement waits in
+	// the relay.
 	t.Run("send to a live target answered 503 after the listener sent it, its acknowledgement lost, costs one", func(t *testing.T) {
 		lost, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t))
 		lost.limit(4, 1)
@@ -1254,8 +1256,8 @@ func TestSenderLimitCost(t *testing.T) {
 			t.Fatalf("flush the relay subscription: %v", err)
 		}
 		probeEnds := routes.Now().Add(connectionProbeTimeout)
-		// The request's end stands in for the route's budget (sendRequestBudget, on the wall clock):
-		// the same 503 wherever it lands after the send.
+		// The request's end stands in for the route's budget (listenerSendRequestBudget, armed on
+		// routes and not due by probeEnds): the same 503 wherever it lands after the send.
 		ctx, end := endableRequest(t)
 		pending := lost.start(lost.sendRequestFrom(t, sender, target, nil).WithContext(ctx))
 		probe := testwait.Until(t, "the stand-in for "+target+"'s plugin to hear the send's connection probe", func() (probeHeard, bool) {
