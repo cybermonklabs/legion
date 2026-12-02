@@ -163,6 +163,7 @@ temporary_dir="$test_root"
 readonly fake_bin="$test_root/bin"
 # world is the world the current row plants in; a row run beside others has one of its own.
 world="$temporary_dir/world"
+mkdir -p "$fake_bin"
 # Every row asks the reviews in one kubectl call, so a world that answers the nth call its own way
 # (the fake's review-follow-* markers) names a round, not a worker's share of one; row (cy)'s
 # chunked item sets REVIEW_WORKERS itself and wants the same finding.
@@ -206,7 +207,7 @@ readonly ci_uid2=8c4a2e6f-1d3b-4f5a-a7c9-2e4f6a8c0b12
 readonly runner_uid=2b7d9f1c-3e5a-4c6b-8d0f-a1c3e5f7b9d2
 readonly unlisted_uid=9e8d7c6b-5a4f-4e3d-b2c1-0f9e8d7c6b5a
 
-# The fakes, written into $fake_bin, which test-fakes.sh makes (mkdir -p of its branch directory).
+# The fakes, written into $fake_bin.
 # shellcheck source=packages/envoy/infra/scripts/operator-token-minters/test-fakes.sh
 . "$script_dir/operator-token-minters/test-fakes.sh"
 
