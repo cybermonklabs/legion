@@ -438,8 +438,7 @@ const fixCopyMark = "legion-fix"
 
 // fixOfCopy is the fix the copy at fix is of, by the branch that is one fix's own name
 // (bindCopyToFix), and "" where the copy names none: a copy made or adopted only by requests that
-// named no branch of a fix, which bind nothing. Such a copy is taken as this fix's, as every
-// request took the copy before a copy was bound to anything (boundToFix).
+// named no branch of a fix, which bind nothing. Such a copy is taken as this fix's (boundToFix).
 func fixOfCopy(fix string) (string, error) {
 	named, err := os.ReadFile(filepath.Join(fix, ".jj", fixCopyMark))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -467,5 +466,5 @@ func bindCopyToFix(fix, branch string) error {
 
 // boundToFix is whether a copy bound to bound is the copy of the fix whose branch is branch: its
 // own, or one bound to no fix (fixOfCopy). A request with no branch of a fix takes the copy as it
-// finds it, as every such request did before a copy was bound to anything.
+// finds it.
 func boundToFix(bound, branch string) bool { return bound == "" || branch == "" || bound == branch }

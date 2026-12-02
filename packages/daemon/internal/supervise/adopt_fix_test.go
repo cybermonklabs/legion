@@ -244,8 +244,8 @@ func TestADeliveryWithNoFixAdoptsAsToday(t *testing.T) {
 // A shim of this release echoes the fix's working copy for the fix's commit alone, which the fix's
 // own branch only rides with (shim's runAdoption, fake.Echo), so an adoption that names the branch
 // and no commit is answered with no echo, and that answer is no older shim's: the task is sent at
-// once, charged nothing, and no WARN line is written. No start queues such a task today; the rule
-// reads the members the shim echoes, so a task naming one is never held for an echo no shim gives.
+// once, charged nothing, and no WARN line is written. The rule reads the members the shim
+// echoes, so a task naming one is never held for an echo no shim gives.
 // Its red is the echo asked for the branch too: the task is then held as for an older shim.
 func TestAFixBranchAloneAsksNoEchoOfTheFixsCopy(t *testing.T) {
 	h, _ := fixAdoptingHarness(t)
