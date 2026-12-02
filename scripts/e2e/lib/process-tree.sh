@@ -195,6 +195,16 @@ record_pid_file() {
   printf -v "$2" '%s' "$pid"
 }
 
+# own_session PIDFILE COMMAND… runs COMMAND in a session of its own (`setsid --fork`), and writes
+# its pid and its start time to PIDFILE through record_pid_sh before it execs COMMAND, so both are
+# COMMAND's own. The pid comes back through a file because `setsid --fork` returns at once and `$!`
+# is the pid of a process that has already gone.
+own_session() {
+  local pidfile=$1
+  shift
+  setsid --fork sh -c "$record_pid_sh" record-pid "$pidfile" "$@"
+}
+
 # stop_pid PID ends PID, which the proof recorded with record_start (start_process records each
 # service): SIGTERM, then up to 10 s for it to exit, then SIGKILL, each sent through freeze_if held to
 # the recorded start, so a pid whose process ended, was reaped and passed to another process since,

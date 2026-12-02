@@ -21300,8 +21300,9 @@ console.log(JSON.stringify(args));
   // Actions, named; on GitHub Actions they fail, naming the port, since CI's pi-envoy job publishes
   // its NATS service on another port and leaves 4222 to this listener.
   const dialProbe = listenCountingDials(NATS_DEFAULT_PORT);
-  const dialProbeOnActions = process.env.GITHUB_ACTIONS === "true";
-  if (dialProbe === null && !dialProbeOnActions) {
+  const onActions = process.env.GITHUB_ACTIONS === "true";
+  const skipDialRows = dialProbe === null && !onActions;
+  if (skipDialRows) {
     console.warn(
       `127.0.0.1:${NATS_DEFAULT_PORT} is already in use: the rows that count what dials nats.js's ` +
         "default port are skipped. Every other row of this file still runs."
@@ -21369,7 +21370,7 @@ console.log(JSON.stringify(args));
       await bothSubscribesRefuse("refusals");
     });
 
-    test.skipIf(dialProbe === null && !dialProbeOnActions)(
+    test.skipIf(skipDialRows)(
       `with ${name}, nothing dials nats.js's default 127.0.0.1:${NATS_DEFAULT_PORT}`,
       async () => {
         if (dialProbe === null) {

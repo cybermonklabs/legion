@@ -51,8 +51,7 @@ jobs:
     timeout-minutes: 10 # 102 s, the slowest of eleven measured jobs, up to 2 whole minutes, five times
     env:
       # The directory the upload step takes: the script keeps its transcript, its compile and apt
-      # logs and every file its verdict reads there, and the run step writes the script's whole
-      # output beside them as output.log.
+      # logs and every file its verdict reads there.
       TAR_PIN_EVIDENCE_DIR: ${{ github.workspace }}/tar-pin-evidence
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,10 +59,7 @@ jobs:
           persist-credentials: false
 
       - name: Run the tar pin report
-        run: |
-          set -o pipefail
-          mkdir -p "$TAR_PIN_EVIDENCE_DIR"
-          bash scripts/e2e/tar-pin.sh 2>&1 | tee "$TAR_PIN_EVIDENCE_DIR/output.log"
+        run: bash scripts/e2e/tar-pin.sh
 
       # `always()`: a red run is the one whose evidence a reader wants most.
       - name: Upload the evidence

@@ -169,10 +169,11 @@ runs:
 
     # The rig the daemon's live proofs run on, with the listener production pins built from its own
     # commit, driven by internal/daemon's -tags e2e driver. The step names no model key, so every
-    # pane's turns go to the driver's own stand-in. The driver's -test.timeout ends it with 8 of the
-    # leg's 18 minutes left, so the script's teardown still reads and ends what it left running. The
-    # run: is the script's path alone, the form .github/scripts/audited_scripts.py's entry for it
-    # reads, so its variables are the step's env:.
+    # pane's turns go to the driver's own stand-in. The driver's 10-minute -test.timeout leaves 8 of
+    # the leg's 18 minutes for the leg's installs, the script's fetches and builds before the driver,
+    # and its teardown after it, so the teardown still reads and ends what the driver left running.
+    # The run: is the script's path alone, the form .github/scripts/audited_scripts.py's entry for
+    # it reads, so its variables are the step's env:.
     - name: The live-proof rig boots and its parts work together
       if: inputs.leg == 'live-rig-smoke'
       shell: bash

@@ -518,24 +518,15 @@ kill_the_agent() {
 # Its own way to gone, past the horizon, is packages/envoy-client/test/session-stall.ts's (the
 # header says so), so the run neither waits for it nor records a latency for it.
 
-# own_session PIDFILE COMMAND… runs COMMAND in a session of its own and writes its pid and its start
-# time to PIDFILE (record_pid_sh, lib/process-tree.sh, before it execs COMMAND, so both are
-# COMMAND's own). The control session needs one: it is killed by pid, and a process in the run's own
-# process group would take this script's group signals with it. The pid comes back through a file
-# because `setsid --fork` returns at once and `$!` is the pid of a process that has already gone.
-own_session() {
-  local pidfile=$1
-  shift
-  setsid --fork sh -c "$record_pid_sh" record-pid "$pidfile" "$@"
-}
-
 # start_control starts the control session and returns once the session has written its pid, read
 # into control_pid with its start (record_pid_file, lib/process-tree.sh). The session is the Oh My
 # Pi every pane runs, with the pi-envoy this checkout packed (install_plugin) as its one extension,
 # under a HOME and an agent directory of its own that hold the panes' model route (write_omp_route),
-# on the run's listener and NATS, launched by no daemon and under no shim. Its stdin is a FIFO,
-# opened read-write here because a writer's own open waits for a reader, and an Oh My Pi that failed
-# to start never is one. control_live, in the check, waits for it to register.
+# on the run's listener and NATS, launched by no daemon and under no shim. It runs in a session of
+# its own (own_session, lib/process-tree.sh): it is killed by pid, and a process in the run's own
+# process group would take this script's group signals with it. Its stdin is a FIFO, opened
+# read-write here because a writer's own open waits for a reader, and an Oh My Pi that failed to
+# start never is one. control_live, in the check, waits for it to register.
 start_control() {
   mkdir -p "$work/control-home/.omp" "$work/control-agent"
   ln -sfT "$natives" "$work/control-home/.omp/natives"
@@ -579,8 +570,9 @@ kill_the_control() {
 # by which the launched session must read gone, and reads the control session there: it must not
 # read gone. It says what it read either way.
 control_at_the_mark() {
-  local killed=$1 elapsed
-  while [ "$(date +%s%3N)" -lt "$((killed + clean_stop_limit_seconds * 1000))" ]; do sleep 0.1; done
+  local killed=$1 elapsed wait_ms
+  wait_ms=$((killed + clean_stop_limit_seconds * 1000 - $(date +%s%3N)))
+  [ "$wait_ms" -le 0 ] || sleep "$((wait_ms / 1000)).$(printf '%03d' $((wait_ms % 1000)))"
   session_state "$control_session" ||
     refuse "the listener would not answer for the control session at the mark: it answered $api_status" || return 1
   elapsed=$(($(date +%s%3N) - killed))

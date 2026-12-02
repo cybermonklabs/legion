@@ -566,11 +566,11 @@ echo "cleanup, the helper itself: $(state ${stranger.pid})"`);
 // The sweep reads a proc root of the row's two processes (proc-root.ts's, made in the shell), so
 // its time is the row's and not the host's process count.
 const states = scriptFunctions(join(e2e, "envoy-session-states.sh"));
-// memberRig starts an agent as the rigs do (own_session, agent_pid) whose child ignores TERM, gives
-// the walks a proc root of the two, runs STOP_AGENT's stop_agent, and then THEN.
+// memberRig starts an agent as the rigs do (own_session, which lib/rig.sh brings from
+// lib/process-tree.sh, and the script's agent_pid) whose child ignores TERM, gives the walks a proc
+// root of the two, runs STOP_AGENT's stop_agent, and then THEN.
 const memberRig = (stopAgent: string, then: string) => `${goneOrRunning}
 export LEGION_E2E_RUN=$work
-${states("own_session")}
 ${states("agent_pid")}
 ${stopAgent}
 printf '%s\\n' "trap '' TERM" 'echo $$ >"$1"' 'exec sleep 300' >"$work/member.sh"

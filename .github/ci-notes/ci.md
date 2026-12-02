@@ -3403,8 +3403,9 @@ it read, and a leg whose install failed runs none of them.
   every pane's turns go to the driver's own stand-in. The script installs nats-server at its pin
   with `go install`, and fetches the two commits packages/daemon/internal/testenvoy/pinned.go pins
   from the public repository with no credential, since the checkout is one commit deep. It needs
-  jj, Oh My Pi, Bun and the frozen install, and no apt package. On the old hosted runner its whole
-  job took 458 s (run 46823520122) and 386 s (run 46806803358).
+  jj, Oh My Pi, Bun and the frozen install, and no apt package. In two dispatched runs on a
+  GitHub-hosted ubuntu-24.04 runner, before this leg existed, its whole job took 458 s (run
+  46823520122) and 386 s (run 46806803358).
 
 Each test and script refuses on GitHub Actions without a host it runs (testprereq.Require in the
 Go tests, each script's prerequisites check), and each host comes from its pin: .omp-pin,

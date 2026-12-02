@@ -2659,7 +2659,7 @@ gh workflow run tar-pin.yaml --repo cybermonklabs/legion --ref <branch>     # th
 The report that keeps the worker image's GNU tar on Ubuntu's newest security fix, and says when the custom tar can go.
 `packages/daemon/docker/worker.Dockerfile` builds the image's `/usr/bin/tar` from Ubuntu's tar source package at the version its three lines `ARG TAR_VERSION`, `ARG TAR_ORIG_SHA256` and `ARG TAR_DEBIAN_SHA256` pin, and a tar this repository builds takes no security update by itself.
 So `.github/workflows/tar-pin.yaml` runs this proof each day on `main`, and a failed run is the report: the archive it reads changes by itself, which no pull request or merge group sees, so it runs on a schedule of its own, and a dispatch runs it at a branch's head.
-Each run uploads the evidence directory, with the script's whole output beside it as `output.log`, as the artifact `tar-pin-<run id>-<attempt>`, whether the run passed or failed, and `gh run download <run id> --repo cybermonklabs/legion` fetches it.
+Each run uploads the evidence directory as the artifact `tar-pin-<run id>-<attempt>`, whether the run passed or failed, and `gh run download <run id> --repo cybermonklabs/legion` fetches it.
 It runs on an amd64 (x86_64) Linux host with `docker`, the GitHub-hosted `ubuntu-24.04` runner among them, and needs no Go, no PostgreSQL, no secret and no image of the checkout's own commit.
 
 Its three containers are copies `.github/ci-images.yaml` makes, named by digest, each with `--cpus` and `--memory` inline and `--rm`, and each mounts the checkout read-only:
@@ -4873,11 +4873,21 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
   Every stage proof's sweep is this one, and a start that clears its environment (`env -i`) names `LEGION_E2E_RUN` itself.
   A fork of the driver that execs nothing, a background subshell or function such as a `pod_shape_watcher`, carries the driver's environment from the driver's own exec, without the mark, so no sweep sees it: each is stopped by the pid it had when it started (the list is in `run_marks`'s comment)
 
+- `proc_describe PID…`
+
+  prints one line for each PID that runs, with its parent, process group, session, start time (from `/proc/stat`'s `btime`) and command line, the fields of `ps -o pid,ppid,pgid,sid,lstart,args -p`, and nothing for one that has ended.
+  [`lib/live-rig.sh`](#liblive-rigsh)'s teardown names each process the run left with it (`live_rig_leftovers`)
+
 - `record_pid_sh`
 
   the POSIX sh a tmux pane's command runs as `sh -c "$record_pid_sh" record-pid FILE COMMAND…`:
   it writes its own pid and start time to FILE through a rename and execs COMMAND, so FILE names COMMAND's own process.
   Stage 4b starts its `legion controller start` this way, `envoy-session-states.sh` each agent it stalls, and the docs site's broker recorder its agent machine's helper
+
+- `own_session PIDFILE COMMAND…`
+
+  runs COMMAND in a session of its own (`setsid --fork`) and writes its pid and start time to PIDFILE through `record_pid_sh` before it execs COMMAND, so PIDFILE names COMMAND's own process: `setsid --fork` returns at once, and `$!` is the pid of a process that has already gone.
+  `clean-session-stop-tmux.sh` starts its control session this way, and `envoy-session-states.sh` each of its agents
 
 - `recorded_pid FILE EXE`
 
@@ -4899,8 +4909,8 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
 the pid file names the process the command execs into and nothing once it ends; a pid running another program, and one of the same program with another start time, are refused;
 `launched` finds a program below `bash` and `sh -c`, and beside a helper child of its parent, and refuses two matches, none, and a tree where only another program runs;
 and the processes of the rows that start a line or a helper are gone when they end.
-Its process-scan rows put a `ps`, `pgrep` and `pkill` on `PATH` that log each call and run nothing: `signalable` refuses the calling shell and, asked from a child shell that does not lead its group, that group's leader, `stop_tree` leaves a process whose parent is not the one it is given and then ends a parent and its two children, `proc_parent`, `proc_group` and `proc_children` print nothing for a pid that runs nothing, and none of them starts any of the three.
-Where `strace` is on the host, a traced row holds that they open no other process's `/proc` entry, list no directory but the asked processes' `task` directories, and read no other `/proc` file than bash's own `/proc/self/maps`; against the helpers before them each row fails.
+Its process-scan rows put a `ps`, `pgrep` and `pkill` on `PATH` that log each call and run nothing: `signalable` refuses the calling shell and, asked from a child shell that does not lead its group, that group's leader, `stop_tree` leaves a process whose parent is not the one it is given and then ends a parent and its two children, `proc_parent`, `proc_group`, `proc_children` and `proc_describe` print nothing for a pid that runs nothing, and none of them starts any of the three.
+Where `strace` is on the host, a traced row holds that they open no other process's `/proc` entry, list no directory but the asked processes' `task` directories, and read no other `/proc` file than `/proc/stat` and bash's own `/proc/self/maps`; against the helpers before them each row fails.
 
 ## lib/nats-image.sh
 
@@ -5489,9 +5499,9 @@ It fails, through `fail` (exit 1), when it can install none or `nats_bin` names 
 
 ## lib/live-rig.sh
 
-The run a live proof on the daemon's rig ([`RIG.md`](../../packages/daemon/internal/daemon/RIG.md)) makes around its driver: the run [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) makes, but with the Envoy listener release production pins, built from its own commit, the NATS grants production renders, and the panes' model the proof asks for.
+The run a live proof on the daemon's rig ([`RIG.md`](../../packages/daemon/internal/daemon/RIG.md)) makes around its driver: the whole daemon and its driver, with the Envoy listener release production pins, built from its own commit, the NATS grants production renders, and the panes' model the proof asks for.
 [`live-rig-smoke.sh`](#live-rig-smokesh) makes it.
-It sources `lib/live-daemon-proof.sh`, for `begin`, `note`, `pass`, `refuse`, `fail`, `build_daemon_driver`, the two parts of its `prerequisites` (`require_test_pg_dsn` and `require_nats_server`), and `go_tests_passed`, which that file sources, and [`lib/process-tree.sh`](#libprocess-treesh), for `marked_processes`, `stop_marked_processes` and `proc_describe`.
+It sources `lib/live-daemon-proof.sh`, for `begin`, `note`, `pass`, `refuse`, `fail`, `build_daemon_driver`, the two parts of its `prerequisites` (`require_test_pg_dsn` and `require_nats_server`), and `transcript_to`, `run_verdict`, `run_end` and `go_tests_passed`, which that file sources ([`lib/transcript.sh`](#libtranscriptsh), [`lib/run-verdict.sh`](#librun-verdictsh) and [`lib/go-tests-passed.sh`](#libgo-tests-passedsh)), and [`lib/process-tree.sh`](#libprocess-treesh), for `marked_processes`, `stop_marked_processes` and `proc_describe`.
 
 ```sh
 . "$root/scripts/e2e/lib/live-rig.sh"     # sourced, never run
