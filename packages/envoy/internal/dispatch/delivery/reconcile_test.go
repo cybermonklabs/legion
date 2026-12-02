@@ -58,7 +58,7 @@ func TestReconcileCatchesAMissedPullRequest(t *testing.T) {
 	})
 	client := fake.newTestClient()
 
-	reconcile := NewReconcile(pool, client, events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 	reconcile.runOnce(ctx)
 
 	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 50))
@@ -127,7 +127,7 @@ func TestReconcileCatchesAMissedDeployRun(t *testing.T) {
 	})
 	client := fake.newTestClient()
 
-	reconcile := NewReconcile(pool, client, events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 	reconcile.runOnce(ctx)
 
 	run, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = $1 and run_id = $2`, "acme/widgets", int64(900)))
@@ -169,7 +169,7 @@ func TestReconcileRecordsAMissingPermissionByNameAndDoesNotAdvanceLastReconcileA
 	fake.permissions = map[string]string{"contents": "read", "pull_requests": "read"}
 	client := fake.newTestClient()
 
-	reconcile := NewReconcile(pool, client, events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 	reconcile.runOnce(ctx)
 
 	after, err := GetSettings(ctx, pool)
@@ -219,7 +219,7 @@ func TestReconcileNeverWipesACompletePullRequestsAttribution(t *testing.T) {
 	})
 	client := fake.newTestClient()
 
-	reconcile := NewReconcile(pool, client, events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 	reconcile.runOnce(ctx)
 
 	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 60))
@@ -258,7 +258,7 @@ func TestReconcileClearsLastErrorOnceItSucceedsAgain(t *testing.T) {
 	})
 	client := fake.newTestClient()
 
-	reconcile := NewReconcile(pool, client, events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 	reconcile.runOnce(ctx)
 
 	after, err := GetSettings(ctx, pool)
@@ -306,7 +306,7 @@ func TestReconcileMarksA404PullRequestUnfetchableAndSkipsItUntilItRecovers(t *te
 		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	})
 	client := fake.newTestClient()
-	reconcile := NewReconcile(pool, client, events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 
 	reconcile.runOnce(ctx)
 	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 70))
@@ -389,7 +389,7 @@ func TestReconcileWorkflowFailureStopsThePassFromReportingSuccess(t *testing.T) 
 	})
 	client := fake.newTestClient()
 
-	reconcile := NewReconcile(pool, client, events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 	reconcile.runOnce(ctx)
 
 	run, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = $1 and run_id = $2`, "acme/widgets", int64(900)))
@@ -458,7 +458,7 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 		_, _ = w.Write([]byte(`{"message":"Not Found"}`))
 	})
 	client := fake.newTestClient()
-	reconcile := NewReconcile(pool, client, events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 
 	reconcile.runOnce(ctx)
 	after, err := GetSettings(ctx, pool)
@@ -552,7 +552,7 @@ func TestReconcilePartialPullRequestsStopsOnRateLimitInsteadOfRetryingAtFullConc
 	})
 	client := fake.newTestClient()
 
-	reconcile := NewReconcile(pool, client, events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 	reconcile.runOnce(ctx)
 
 	got := attempts.Load()
@@ -638,7 +638,7 @@ func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T)
 		mustEncode(t, w, map[string]any{"jobs": []any{}})
 	})
 	client := fake.newTestClient()
-	reconcile := NewReconcile(pool, client, events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 
 	until := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
 	err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", ".github/workflows/deploy.yml", DeliveryRunKindDeploy, Production{}, until)
@@ -715,19 +715,19 @@ func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) 
 		t.Fatalf("store the unread head: %v", err)
 	}
 
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()).runOnce(ctx)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
 
 	head := readHead(t, ctx, pool, "acme/widgets", 55)
 	if head.HeadSHA != headNow {
 		t.Fatalf("the head after a pass with no delivery settings = %q, want %q: the head pass reads no setting",
 			head.HeadSHA, headNow)
 	}
-	atOld, err := unrenamed().HeadAttributedTo(ctx, pool, key, headWas)
+	atOld, err := NewAttributor().HeadAttributedTo(ctx, pool, key, headWas)
 	if err != nil || atOld {
 		t.Fatalf("HeadAttributedTo(%s, the head it left) = %v, %v; want false: that commit is no basis",
 			key, atOld, err)
 	}
-	atNew, err := unrenamed().HeadAttributedTo(ctx, pool, key, headNow)
+	atNew, err := NewAttributor().HeadAttributedTo(ctx, pool, key, headNow)
 	if err != nil || !atNew {
 		t.Fatalf("HeadAttributedTo(%s, the head it moved to) = %v, %v; want true", key, atNew, err)
 	}
@@ -795,14 +795,14 @@ func TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody(t *test
 	// older rule left is written and then stamped with that rule's number.
 	stampLegacyAttributionRule(t, ctx, pool, "acme/gadgets", 60)
 
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()).runOnce(ctx)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
 
 	head := readHead(t, ctx, pool, "acme/gadgets", 60)
 	if head.IssueKey == nil || *head.IssueKey != own {
 		t.Fatalf("the merged head after a pass = %v, want %s: %s resolves to acme/widgets, %s to this repository",
 			head.IssueKey, own, foreign, own)
 	}
-	attributed, err := unrenamed().HeadAttributedTo(ctx, pool, own, sha)
+	attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, own, sha)
 	if err != nil || !attributed {
 		t.Fatalf("HeadAttributedTo(%s, its merged head) = %v, %v; want true: a result stands at it",
 			own, attributed, err)
@@ -863,7 +863,7 @@ func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 	}
 	stampLegacyAttributionRule(t, ctx, pool, "acme/gadgets", 61)
 
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.runOnce(ctx)
 	head := readHead(t, ctx, pool, "acme/gadgets", 61)
 	if head.IssueKey != nil {
@@ -974,7 +974,7 @@ func TestEachLeasedReconcilePassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()))
+	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()))
 
 	pass()
 	if got := reads.take(); len(got) != 0 {
@@ -1250,7 +1250,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 				}
 				options = append(options, githubapp.WithLimits(limits))
 			}
-			pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(options...), events.NewBroker(), unrenamed()))
+			pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(options...), events.NewBroker(), NewAttributor()))
 
 			pass()
 
@@ -1307,7 +1307,7 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 			encodeCommitPage(t, w, []string{"fix: the last step\n\nOmp-Session: ses-last"})
 		},
 	})
-	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()))
+	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()))
 
 	pass()
 
@@ -1343,7 +1343,7 @@ func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *
 			encodeCommitPage(t, w, []string{"fix: a step\n\nOmp-Session: ses-23"})
 		},
 	})
-	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()))
+	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()))
 
 	pass()
 

@@ -32,10 +32,6 @@ func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
 
 // resolveIssueRef resolves an existing native key or external GitHub link.
 // Creating a missing external issue is the responsibility of POST /issues.
-//
-// An external reference finds a link stored under either name of its repository's rename pair
-// (refs.Renames.URLSpellings), so `sjawhar/legion#1955` and `cybermonklabs/legion#1955` reach
-// the same issue, whichever name its link was stored under.
 func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error) {
 	keys, err := s.issueRefKeys(ctx, ref)
 	if err != nil {
@@ -78,13 +74,9 @@ func (s *server) issueRefKeys(ctx context.Context, ref string) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	var urls []string
-	for _, link := range externalURLs(repo, number) {
-		urls = append(urls, s.deps.Renames.URLSpellings(link)...)
-	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select distinct issue_key from issue_external_links where url = any($1) order by issue_key
-	`, urls)
+	`, externalURLs(repo, number))
 	if err != nil {
 		return nil, err
 	}

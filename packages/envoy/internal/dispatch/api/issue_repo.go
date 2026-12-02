@@ -49,18 +49,6 @@ func parseIssueRepo(raw json.RawMessage, member string, code apicode.Code) (repo
 	return &canonical, true, nil
 }
 
-// renamedRepo is repo under its new name where a rename pair renames it away
-// (refs.Renames.Canonical). nil, no repository, stays nil. An issue's create and patch and a
-// project's default repository write take it, so no write stores an old name, and the results
-// read takes it for the repository a check's issue resolves to (checkIssueRepository).
-func (s *server) renamedRepo(repo *string) *string {
-	if repo == nil {
-		return nil
-	}
-	canonical := s.deps.Renames.Canonical(*repo)
-	return &canonical
-}
-
 // repoScan receives refs.IssueRepoColumns for one issue, the repository-resolution rule the
 // server keeps in one place: refs.IssueRepository reads the same terms for a single key, for
 // the results read and the pull-request head attribution, so an issue read and those two
@@ -83,8 +71,7 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 }
 
 // checkIssueRepository is the repository a check's issue resolves to: its own, the nearest one
-// above it, or its project's default (refs.IssueRepository), under the canonical name that
-// repository is called today (refs.Renames.Canonical over Deps.Renames). It answers three
+// above it, or its project's default (refs.IssueRepository). It answers three
 // states, and every caller says which it has: a repository; nil answered, the issue that
 // resolves to none; and nil unanswered, the read having failed, where Dispatch cannot say which
 // of the two the issue is. q is the pool or transaction the read is made on.
@@ -96,18 +83,9 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 // Dispatch's own that did not answer is model.ReasonReadFailed, and a database hiccup must not
 // make a reviewer refuse an approval.
 //
-// The canonical name is taken here, before anything asks GitHub, because everything downstream
-// takes this answer: the results read's default branch and onBranch, and the record route's
-// refusal of a commit the repository does not hold and its read-through of the pull requests
-// GitHub names for that commit (results_linked.go's refuseUnknownCommit, results.go's
-// readThroughPullRequests).
-// An issue recorded under a name that was renamed away would otherwise have the App asked
-// about that name, which GitHub answers 404 for, and every result of that issue would read
-// unknown. The pairs were read once at boot, so the canonical name costs no read, and a
-// repository with no pair is its own canonical name.
-//
-// Both routes resolve through this one function: two hand-kept copies of this resolve are how
-// a refusal and a result's answer come to name different repositories.
+// The results read and the record route both resolve through this one function: two hand-kept
+// copies of this resolve are how a refusal and a result's answer come to name different
+// repositories.
 //
 // It answers a repository whether or not Dispatch can read it — the deployment holding no App
 // key, the App having lost the repository — because the results read needs it for an answer
@@ -131,5 +109,5 @@ func (s *server) checkIssueRepository(ctx context.Context, q refs.Queryer, issue
 		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", issueKey, "error", err)
 		return nil, false
 	}
-	return s.renamedRepo(repo), true
+	return repo, true
 }

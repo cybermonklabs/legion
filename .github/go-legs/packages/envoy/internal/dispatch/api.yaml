@@ -200,7 +200,6 @@
   - TestARequestKeysRowIsOneOfItsStates  # 0.2 s
   - TestARestoredBlockAnsweredBeforeTheApprovalCarriesNothing  # 1.5 s
   - TestARestoredTextAroundTheApproversOwnAnswerCarriesByTheAnswerCarry  # 1.7 s
-  - TestAResultOfAnIssueRecordedUnderARepositorysOldNameStandsAtItsHead  # 1.1 s
   - TestAResultsDryRunJudgesALinkedCommitAsTheRecordDoes  # 4.6 s
   - TestAResultsReadResolvesTheProjectsDefaultRepository  # 1.1 s
   - TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree  # 1.1 s
@@ -306,7 +305,6 @@
   - TestAnAnswerTheDocumentHasNoRoomForIsKeptOnItsAskAndLeftOutOfItsBlock  # 29.7 s
   - TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk  # 1.4 s
   - TestAnAnsweredAskAloneIsADecisionOnlyChange  # 1.3 s
-  - TestAnArchitectureSourceUnderARenamedNameIsSavedUnderItsNewName  # 0.6 s
   - TestAnArchitectureSyncReachesEveryView  # 1.1 s
   - TestAnAskEventCarriesEveryAskTextUnderItsPath  # 0.0 s
   - TestAnAskEventPayloadNamesOnlyThePartsItsOwnOptionsStandFor  # 0.8 s
@@ -760,7 +758,6 @@
   - TestResultAtACommitTheRepositoryDoesNotHoldIsRefused  # 1.0 s
   - TestResultAtAnUnreadableRepositoryIsStoredAndComparesWithNothing  # 0.9 s
   - TestResultIsRetractedByItsRecorderByTheClaimantAndByAPerson  # 0.9 s
-  - TestResultOfAnIssueUnderARepositorysOldNameIsRefusedAtTheCanonicalName  # 1.4 s
   - TestResultRefusesAPassThatCountsASkippedCase  # 0.9 s
   - TestResultRetractionRefusesEveryOtherCallerAndASecondRetraction  # 0.8 s
   - TestResumeWithRevsGetsOnlyWhatChanged  # 0.8 s
@@ -994,7 +991,6 @@
   - TestADecisionKeptBeforeItMovedIntoAListItemWaitsBesideADecisionOfItsName  # 0.3 s
   - TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved  # 1.6 s
   - TestADecisionsViewParsesEachStoredVersionOnce  # 0.4 s
-  - TestADefaultRepositoryUnderARenamedNameIsStoredUnderItsNewName  # 0.3 s
   - TestADeleteFindsAnAcceptedVersionNoLinkNamesByTheAcceptsTime  # 0.9 s
   - TestADeleteSettlesAHeldCopyOfTheCommentWithNothingPublished  # 1.0 s
   - TestADeletedAcceptedSuggestionLeavesNoPartOfItsBodyInTheDocumentRead  # 1.3 s
@@ -1260,7 +1256,6 @@
   - TestAnEventAnotherTaskCommittedReachesThisHub  # 1.2 s
   - TestAnEventsSubscriptionOnARelayStillOnAReplacedLogWaitsForItsReset  # 7.3 s
   - TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID  # 0.7 s
-  - TestAnExternalReferenceResolvesUnderEitherNameOfARenamePair  # 0.7 s
   - TestAnIndexedExcerptIsTheBlockTheRouteServedForEachBlockKind  # 1.4 s
   - TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass  # 1.6 s
   - TestAnIssueCreateStoresItsNodeBeforeItsRow  # 1.2 s
@@ -1636,7 +1631,6 @@
   - TestPutDeliverySettingsRefusesABadProductionJobList  # 1.5 s
   - TestPutDeliverySettingsRefusesWithoutGitHubAccess  # 0.4 s
   - TestPutDeliverySettingsRoundTripsThePipelineJobNames  # 0.4 s
-  - TestPutDeliverySettingsStoresARenamedRepositoryUnderItsNewName  # 0.5 s
   - TestPutDeliverySettingsTrimsTheProductionJobNamesAndApplyStep  # 0.4 s
   - TestPutProjectDefaultAssigneeSetsChangesAndRefusesClearing  # 0.2 s
   - TestRacingReparentsAcrossProjectsCommitNoRing  # 0.6 s
@@ -2226,7 +2220,6 @@
   - TestAnInFlightRepeatIsJudgedWithoutSpoolingItsBody  # 0.1 s
   - TestAnIssueResolvesToItsProjectsDefaultRepository  # 1.9 s
   - TestAnIssueThatLeftTheDaemonsStateStaysTheTopOfItsTree  # 0.2 s
-  - TestAnIssueWriteStoresARenamedRepositoryUnderItsNewName  # 1.0 s
   - TestAnIssuesRepositoryIsRefusedUnlessGitHubCouldHoldIt  # 0.0 s
   - TestAnOlderEditedCommentsFirstItemBlockIndexHasNoMakingTime  # 0.8 s
   - TestAnOpenApprovalRequestIsAnsweredByTheVersionRestoringTheApprovedText  # 1.2 s

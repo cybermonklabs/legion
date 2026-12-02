@@ -62,7 +62,7 @@ func (s *server) deployRepository(value string) (string, error) {
 	if err != nil {
 		return "", errorf(apicode.DeployInput, "repo must be owner/repo")
 	}
-	return s.deps.Renames.Canonical(strings.ToLower(owner + "/" + repo)), nil
+	return strings.ToLower(owner + "/" + repo), nil
 }
 
 // createDeploy is POST /api/v1/deploys: the record recordDeploy makes of the body, answered

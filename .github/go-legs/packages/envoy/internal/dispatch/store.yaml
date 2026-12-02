@@ -15,7 +15,6 @@
   - TestAFailedBuildEndsThePartAtItsStatement  # 0.0 s
   - TestAMultiVersionInsertReVectorsItsIssueOnce  # 4.7 s
   - TestARowInsertedAsTheReleaseBeforeThisOneInsertsItCarriesItsProject  # 10.9 s
-  - TestASecondRenamePassOnAWrittenDatabaseRunsNoLine  # 4.5 s
   - TestATextCutToFitIsIndexedByWholeWords  # 0.7 s
   - TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder  # 0.5 s
   - TestAWriteThatClearsTheOwnerIsRefused  # 4.6 s
@@ -94,8 +93,6 @@
   - TestPgPeopleStoreSealsTheRefreshTokenAtRest  # 1.7 s
   - TestPoolRefusesASecondConnectionInsideATransaction  # 1.7 s
   - TestPoolRefusesASecondConnectionWhileOneIsHeld  # 0.0 s
-  - TestReadRepoRenamesAnswersOneLowerCasePairForEachOldName  # 10.7 s
-  - TestReadRepoRenamesReadsNothingOnceRepoProjectsIsDropped  # 12.6 s
   - TestReadSideBySideAnswersTheFirstErrorAndEndsTheOtherReads  # 0.0 s
   - TestReadSideBySideGivesEachReadAMarkOfItsOwn  # 0.0 s
   - TestRefreshTokenSealDrawsAFreshNonce  # 0.0 s
@@ -145,8 +142,6 @@
   - TestTheRefsFormsDrainReadsItsIndexInOrder  # 4.5 s
   - TestTheRefsFormsSeedOwesTextStoredBeforeIt  # 5.5 s
   - TestTheRefsGrammarTriggersOweWhatAnyBuildWrites  # 0.5 s
-  - TestTheRenamePassKeepsTheNewNameRowOfEachCollision  # 4.6 s
-  - TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing  # 4.4 s
   - TestTheSearchTermQueueMigrationsTouchOnlyWhatTheyMustLock  # 0.0 s
   - TestTheSearchTermQueueTriggersLockTheirTablesInOneOrder  # 0.0 s
   - TestTheShippedSetMatchesADatabaseAnEarlierRunnerMigrated  # 25.6 s
@@ -169,9 +164,6 @@
   - TestARecordOfAMachineLoginRevocationTakesThePersonsApprovalLock  # 4.6 s
   - TestAReleasedConnectionKeepsNoLargeArguments  # 0.4 s
   - TestARemovalRecordedAgainIsNotSettledByAnEarlierClaim  # 4.6 s
-  - TestARenamePassLineThatFailsLeavesTheOthersWritten  # 4.4 s
-  - TestARenamePassOutOfTimeStillCountsWhatItLeft  # 11.6 s
-  - TestARenamePassWhoseCountFailsSaysTheRowsLeftAreUnknown  # 11.6 s
   - TestARowWhoseOwnerIsGoneIsInsertedWithNoProject  # 10.5 s
   - TestARunWrittenAfterTheMigrationStartsIncomplete  # 2.9 s
   - TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild  # 9.8 s
@@ -289,7 +281,6 @@
   - TestTheRefsFormsTriggersOweWhatAnyBuildWrites  # 4.5 s
   - TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed  # 12.1 s
   - TestTheRefsGrammarSeedOwesTextStoredBeforeIt  # 11.7 s
-  - TestTheRenamePassWritesNothingOnceRepoProjectsIsDropped  # 10.9 s
   - TestTheReviewedTriggersAreTheOnesTheStoreHolds  # 4.5 s
   - TestTheRoleHolderMarksMigrationMarksEachProjectThatHasARoleHolder  # 5.5 s
   - TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock  # 0.0 s

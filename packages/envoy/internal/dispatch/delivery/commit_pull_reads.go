@@ -72,8 +72,8 @@ type CommitPullReads struct {
 // many issues for weeks would otherwise hold one entry per commit it ever asked about.
 const commitPullReadSweepAt = 1024
 
-// commitPullKey is the pair one read-through is spent on: a repository, under the canonical name
-// its caller resolved (refs.Renames.Canonical), and a commit.
+// commitPullKey is the pair one read-through is spent on: a repository, under the name its
+// caller resolved, and a commit.
 type commitPullKey struct {
 	repo string
 	sha  string

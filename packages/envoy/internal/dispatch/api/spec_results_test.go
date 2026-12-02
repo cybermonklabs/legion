@@ -354,16 +354,10 @@ type specResultsRig struct {
 	tokens int
 }
 
-func newSpecResultsRig(t *testing.T) *specResultsRig {
-	t.Helper()
-	return newSpecResultsRigOn(t, testServerOptions{})
-}
-
-// newSpecResultsRigOn is newSpecResultsRig on a server built from serving, for a test that gives
-// the server a store of its own and the rename pairs read from it (renamedRepositoryStore). The
+// newSpecResultsRig is a server whose GitHub App answers specGitHub's run, files and workflow. The
 // project's default repository is set as a person sets it, through PUT
 // /api/v1/projects/{key}/default-repository.
-func newSpecResultsRigOn(t *testing.T, serving testServerOptions) *specResultsRig {
+func newSpecResultsRig(t *testing.T) *specResultsRig {
 	t.Helper()
 	github := &specGitHub{
 		checkRuns: map[int64]specCheckRunAnswer{specResultsCheckRun: {name: "go-checks", headSHA: specResultsCommit}},
@@ -371,9 +365,10 @@ func newSpecResultsRigOn(t *testing.T, serving testServerOptions) *specResultsRi
 		workflows: map[string]map[string]string{specResultsCommit: {specResultsWorkflowPath: specResultsWorkflow}},
 	}
 	_, pemText := githubapptest.Key(t)
-	serving.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
-	serving.githubAPIBase = github.serve(t)
-	rig := newBrokerTokenRigOn(t, serving)
+	rig := newBrokerTokenRigOn(t, testServerOptions{
+		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
+		githubAPIBase: github.serve(t),
+	})
 	for _, project := range []string{specResultsProject, "OTHER"} {
 		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
@@ -1164,11 +1159,7 @@ func TestAProjectNotTheTokensIsRefused(t *testing.T) {
 // repository takes the result of no run, and the refusal says the run's repository is not the
 // project's default. The run's repository being another project's default makes it no repository
 // of the token's project: OTHER's default is the run's repository, ACME's is another, and the
-// token names ACME. A run named by the name the project's default was renamed away from is a run
-// of a repository made under that name since, as GitHub names a renamed repository's runs by the
-// new name: with the pair old-repo → new-repo and the default new-repo, a run of old-repo, in any
-// case, is refused (the rename row of TestARepositorySpelledWithCapitalsIsTheProjectsRepository,
-// a default stored under the old name and a run of the new, is its control).
+// token names ACME.
 func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 	t.Parallel()
 	t.Run("another repository", func(t *testing.T) {
@@ -1201,59 +1192,23 @@ func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 			t.Fatalf("the refusal reads %q, want it to say %q", refusal.Error, want)
 		}
 	})
-	t.Run("the name the project's default repository was renamed away from", func(t *testing.T) {
-		for _, repository := range []string{"example-org/old-repo", "Example-Org/OLD-REPO"} {
-			t.Run(repository, func(t *testing.T) {
-				database, renames := renamedRepositoryStore(t, "RENM", "example-org/old-repo", "example-org/new-repo")
-				rig := newSpecResultsRigOn(t, testServerOptions{store: database, renames: renames})
-				if written := rig.asPerson(t, http.MethodPut, "/api/v1/projects/"+specResultsProject+"/default-repository", map[string]any{"repo": "example-org/new-repo"}); written.Code != http.StatusOK {
-					t.Fatalf("set %s's default repository to example-org/new-repo: status=%d body=%s", specResultsProject, written.Code, written.Body.String())
-				}
-				token := rig.token(func(answer *ciphertoken.Introspection) {
-					answer.Session = "ci-results:" + repository + "/.github/workflows/ci-results.yaml"
-					answer.CI.Repository = repository
-					answer.CI.WorkflowRef = repository + "/.github/workflows/ci-results.yaml@refs/heads/topic"
-				})
-				refusal := rig.refusedWith(t, rig.post(t, specResultsProject, token, passOf(probeCheck)), http.StatusForbidden, "REPOSITORY_NOT_THE_PROJECTS")
-				if want := repository + ", the repository of this token's run, is not the default repository of project " + specResultsProject; !strings.Contains(refusal.Error, want) {
-					t.Fatalf("the refusal reads %q, want it to say %q", refusal.Error, want)
-				}
-			})
-		}
-	})
 }
 
 // TestARepositorySpelledWithCapitalsIsTheProjectsRepository: GitHub spells a run's repository as
 // its owner does (`Example-Org/Example-Repo`), and Dispatch stores a project's default repository
 // lowercased (parseIssueRepo). The check reads both sides lowercased, as every comparison of a
-// repository does (refs.CanonicalRepoSQL), so the run of the project's default repository writes
-// its result whatever the case of its name. A default stored under the name its repository was
-// renamed away from is read under the new name, the name GitHub names the run's repository by
-// (refs.Renames, over the pairs the server was given). The pair is seeded by SQL and handed to the
-// server, as no route writes one (renamedRepositoryStore). The default is written under the old
-// name by SQL, as a build before this one writes it during a roll: PUT
-// /api/v1/projects/{key}/default-repository stores the new name, and the next boot's rename pass
-// rewrites the old one (store.RewriteRenamedRepositories). The row is stored under the repository
-// as the run names it. The lowercase run of every other test is the control.
+// repository does, so the run of the project's default repository writes its result whatever the
+// case of its name. The row is stored under the repository as the run names it. The lowercase run
+// of every other test is the control.
 func TestARepositorySpelledWithCapitalsIsTheProjectsRepository(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, repository string
-		// storedDefault, where set, is the project's default as the row holds it, written by SQL.
-		storedDefault string
 	}{
 		{name: "the project's default repository", repository: "Example-Org/Example-Repo"},
-		{name: "the name the project's default repository was renamed to", repository: "Example-Org/New-Repo", storedDefault: "example-org/old-repo"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			database, renames := renamedRepositoryStore(t, "RENM", "example-org/old-repo", "example-org/new-repo")
-			rig := newSpecResultsRigOn(t, testServerOptions{store: database, renames: renames})
-			if row.storedDefault != "" {
-				if tag, err := rig.database.Pool.Exec(context.Background(),
-					`update projects set default_repo = $2 where key = $1`, specResultsProject, row.storedDefault); err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("store %s's default repository as %s, as a build before this one would: %v (%d rows)", specResultsProject, row.storedDefault, err, tag.RowsAffected())
-				}
-			}
+			rig := newSpecResultsRig(t)
 			token := rig.token(func(answer *ciphertoken.Introspection) {
 				answer.Session = "ci-results:" + row.repository + "/.github/workflows/ci-results.yaml"
 				answer.CI.Repository = row.repository

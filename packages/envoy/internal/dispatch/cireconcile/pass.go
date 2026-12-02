@@ -13,9 +13,11 @@ import (
 
 // unreadHead is one open pull request's head an event left unread for CI, as pull_request_heads
 // stores it: the repository under the row's name, the pull request's number, and the head commit.
-// The row's name is canonical but lower-cased where a rename pair maps it, while every CI record
-// is keyed by the name GitHub gives the repository, in GitHub's case (cistore.Key does not
-// lower-case); so the pass keys records by GitHub's name, which a head's read answers (githubName).
+// The row's name is the one its writer keyed it by, which can be lower-cased (a read-through keys
+// its rows by the repository a check's issue resolves to, which Dispatch stores lowercased), while
+// every CI record is keyed by the name GitHub gives the repository, in GitHub's case (cistore.Key
+// does not lower-case); so the pass keys records by GitHub's name, which a head's read answers
+// (githubName).
 type unreadHead struct {
 	repo   string
 	number int

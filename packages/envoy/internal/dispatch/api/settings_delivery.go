@@ -75,14 +75,9 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The deploy repository and each excluded one are stored under their new name where a rename
-	// pair renames them away (refs.Renames.Canonical), so no write stores an old name. The access
-	// check below reads the deploy repository by that name, the one GitHub answers for.
-	repoOwner, repoName = s.renamedOwnerName(repoOwner, repoName)
+	// Made, never nil, so a request that names no excluded repository stores an empty list.
 	excludedRepos := make([]string, len(input.ExcludedRepos))
-	for i, excluded := range input.ExcludedRepos {
-		excludedRepos[i] = s.deps.Renames.Canonical(excluded)
-	}
+	copy(excludedRepos, input.ExcludedRepos)
 	for name, value := range map[string]string{
 		"deploy_workflow_path":    input.DeployWorkflowPath,
 		"pr_checks_workflow_path": input.PRChecksWorkflowPath,

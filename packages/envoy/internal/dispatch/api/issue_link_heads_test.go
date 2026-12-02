@@ -14,17 +14,19 @@ import (
 // head row unread, so the delivery reconcile's next pass reads it once and the link reaches the
 // pull request's attribution, whose first source it is (delivery.Attributor.LeaveLinkedHeadsUnread).
 // No GitHub event reports a link, and the reconcile reads no open row a read has stamped. A write
-// that keeps the link, and one that leaves the links alone, leaves the row read. The link a person
-// types under a repository's old name is stored under the new one, which is the name the row is
-// keyed by.
+// that keeps the link, and one that leaves the links alone, leaves the row read.
 //
 // The negative control is the patch without that write: the row stays read after the link is
 // added.
 func TestAnIssueLinkChangeLeavesThePullRequestsHeadUnread(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database, renames := renamedRepositoryStore(t, "WIDG", "oldco/widgets", "acme/widgets")
-	handler, _, _ := newTestServer(t, testServerOptions{store: database, renames: renames})
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	if _, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('WIDG', 'WIDG', 'alice')
+	`); err != nil {
+		t.Fatalf("seed project WIDG: %v", err)
+	}
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "WIDG", "title": "Link the pull request", "force": true,
 	}, "alice")
@@ -66,8 +68,8 @@ func TestAnIssueLinkChangeLeavesThePullRequestsHeadUnread(t *testing.T) {
 		}
 	}
 
-	patch("link the pull request under the old name", map[string]any{
-		"external_links": []map[string]string{{"url": "https://github.com/oldco/widgets/pull/7"}},
+	patch("link the pull request", map[string]any{
+		"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/7"}},
 	})
 	if !unread() {
 		t.Fatalf("the head is read after %s linked the pull request, want unread", key)

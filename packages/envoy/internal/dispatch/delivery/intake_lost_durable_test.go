@@ -29,7 +29,7 @@ func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *t
 	key := seedHeadIssue(t, ctx, pool, 61)
 	natsClient := intakeTestClient(t)
 	leases := deliveryTestLeases(t, pool)
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	bound := awaitPushBound(t, natsClient, "", "the intake never bound its durable")
 
 	const firstBefore, secondBefore, firstAfter, secondAfter = 6101, 6102, 6103, 6104

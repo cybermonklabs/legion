@@ -11,8 +11,7 @@ import (
 // linkedPullRequestTerms are the `with recursive` terms of the pull requests the external links
 // of the issue $1 name in a repository the issue does not resolve to: linked_pulls (repo,
 // number, url), one row per link of the form https://github.com/<owner>/<repo>/pull/<n>, the
-// repository lowercased, as refs.ExternalRepo spells an issue's own repository, and under the
-// canonical name it is called today (refs.CanonicalRepoSQL over renames).
+// repository lowercased, as refs.ExternalRepo spells an issue's own repository.
 //
 // Such a pull request is one of the issue's heads when the results are read, as a pull request
 // attributed to the issue is (Attributor.HeadAttributedTo, Attributor.HeadsAttributedTo). An
@@ -22,8 +21,8 @@ import (
 // the attribution there, and only there. A link to a pull request of the repository the issue
 // resolves to adds nothing, since the attribution, of which that link is the first source,
 // alone decides which of that repository's pull requests are the issue's. The terms hold the
-// issue to a repository by the attribution's own rule, over the same rename pairs, so the two
-// cannot disagree about which repository is the issue's.
+// issue to a repository by the attribution's own rule, so the two cannot disagree about which
+// repository is the issue's.
 //
 // The link names the pull request and not its head: the head is the stored row's, matched by the
 // repository and the number, so a push that moves the head moves the basis with it, as it does
@@ -47,12 +46,12 @@ import (
 //
 // linked_pulls is materialized: it is the handful of pull requests one issue links, read once,
 // so a join of it to the heads compares each head with a stored name and number, rather than
-// evaluating the link's pattern and the canonical name's expression again for every head it
-// meets, as it would for the laid heads of a read-only caller's read (answeredHeadsRelation).
-func linkedPullRequestTerms(renames refs.Renames) string {
+// evaluating the link's pattern again for every head it meets, as it would for the laid heads of
+// a read-only caller's read (answeredHeadsRelation).
+func linkedPullRequestTerms() string {
 	return `subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `,
 	linked_pulls as materialized (
-		select ` + refs.CanonicalRepoSQL(renames, "link.repo") + ` as repo, link.number, link.url
+		select link.repo as repo, link.number, link.url
 		from (
 			select parsed.url, lower(parsed.part[1] || '/' || parsed.part[2]) as repo, parsed.part[3]::int as number
 			from (
@@ -63,7 +62,7 @@ func linkedPullRequestTerms(renames refs.Renames) string {
 		) link
 		join issues i on i.key = $1
 		` + refs.IssueRepoJoin + `
-		where not ` + attributionHeld(renames, "link.repo") + `
+		where not ` + attributionHeld("link.repo") + `
 	)`
 }
 
@@ -93,9 +92,9 @@ type LinkedPullRequest struct {
 }
 
 // linkedPullRequestsQuery reads linkedPullRequestTerms in the order the links are listed in.
-// NewAttributor builds it once, as it builds every statement of the rename pairs.
-func linkedPullRequestsQuery(renames refs.Renames) string {
-	return `with recursive ` + linkedPullRequestTerms(renames) + `
+// NewAttributor builds it once, as it builds every statement of the Attributor.
+func linkedPullRequestsQuery() string {
+	return `with recursive ` + linkedPullRequestTerms() + `
 	select repo, number from linked_pulls order by url`
 }
 
@@ -126,8 +125,8 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q refs.Queryer, iss
 // headAttributedQuery is HeadAttributedTo's statement: its first arm the attributed rows, read
 // through pull_request_heads_issue_head, and its second the linked ones, read through
 // pull_request_heads_repo_head (`lower(repo), head_sha`).
-func headAttributedQuery(renames refs.Renames) string {
-	return `with recursive ` + linkedPullRequestTerms(renames) + `
+func headAttributedQuery() string {
+	return `with recursive ` + linkedPullRequestTerms() + `
 	select exists (
 		select 1 from pull_request_heads
 		where issue_key = $1 and head_sha = $2 and state in ('open', 'merged')
@@ -154,8 +153,8 @@ func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, iss
 }
 
 // mergeInRead lists linked merged pull requests over the same stored or request-local heads.
-func mergeInRead(renames refs.Renames) headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(renames), mergeInQuery, 2, "")
+func mergeInRead() headsStatement {
+	return newHeadsStatement(linkedPullRequestTerms(), mergeInQuery, 2, "")
 }
 
 var mergeInQuery = `

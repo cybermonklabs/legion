@@ -376,9 +376,8 @@ func nonNil(list []string) []string {
 // seen, voids this store, and the row stays listed for a later pass, whose read begins after it.
 // A new writer of the stale mark, or of inputs read from the text, must move updated_at the same
 // way. No other write of the row writes either, and updated_at is no version of the whole row:
-// MarkPullRequestUnfetchable, RecordDeployedEvents and the rename pass leave it as it is (the
-// rename pass rewrites the stored cited issues to a repository's new name, which is no read of
-// the text), and AttributePullRequests moves it only where it moves the issue.
+// MarkPullRequestUnfetchable and RecordDeployedEvents leave it as it is, and AttributePullRequests
+// moves it only where it moves the issue.
 //
 // The backfill also stores a row's own inputs back where GitHub answers its pull request or
 // repository gone (readAttributionInputs): the row keeps the inputs, sessions and issue it has, a

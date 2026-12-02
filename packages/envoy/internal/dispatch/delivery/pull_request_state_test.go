@@ -56,7 +56,7 @@ func newStateIntake(t *testing.T) stateIntake {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	return stateIntake{t: t, ctx: ctx, pool: pool,
-		inner: newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, unrenamed())}
+		inner: newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, NewAttributor())}
 }
 
 // deliver records the head of the envelope the listener's normalizer makes of body.
@@ -77,7 +77,7 @@ func (s stateIntake) deliverPayload(number int, payload map[string]string) {
 // route reads): the subjects of its `before_merge` checks.
 func (s stateIntake) subjects(issue string) []int {
 	s.t.Helper()
-	heads, err := unrenamed().HeadsAttributedTo(s.ctx, s.pool, issue, HeadAnswers{})
+	heads, err := NewAttributor().HeadsAttributedTo(s.ctx, s.pool, issue, HeadAnswers{})
 	if err != nil {
 		s.t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
 	}
@@ -104,7 +104,7 @@ func (s stateIntake) reconcileAnswering(issue, state, updatedAt string) int32 {
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(s.t, w, []any{})
 	})
-	if err := NewReconcile(s.pool, fake.newTestClient(), nil, unrenamed()).reconcilePullRequestHeads(s.ctx, time.Now()); err != nil {
+	if err := NewReconcile(s.pool, fake.newTestClient(), nil, NewAttributor()).reconcilePullRequestHeads(s.ctx, time.Now()); err != nil {
 		s.t.Fatalf("reconcile the pull request heads: %v", err)
 	}
 	return reads.Load()
@@ -540,12 +540,12 @@ func TestTheIntakesStoreNoEventWithoutTheAppTheReconcileReadsWith(t *testing.T) 
 	stop, err := startIntakes(t.Context(), tuningFor(t), func(string) (*bus.Client, error) {
 		connected = true
 		return nil, errors.New("an intake connected with no GitHub App client")
-	}, nil, IntakeLeases{}, nil, nil, nil, nil, unrenamed(), nil)
+	}, nil, IntakeLeases{}, nil, nil, nil, nil, NewAttributor(), nil)
 	if err != nil || connected {
 		t.Fatalf("startIntakes with no GitHub App client: connected %v, error %v; want it idle", connected, err)
 	}
 	stop()
-	if NewReconcile(nil, nil, nil, unrenamed()).HasApp() {
+	if NewReconcile(nil, nil, nil, NewAttributor()).HasApp() {
 		t.Fatalf("a reconcile with no GitHub App client says it has the App")
 	}
 }

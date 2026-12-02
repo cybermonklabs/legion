@@ -543,21 +543,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	// The rename pairs are read once, here, before any part that reads them is built: the API,
-	// the delivery reconcile and intakes and the CI reconcile are each given this one value
-	// (refs.Renames). The delivery reconcile and the intakes share the one Attributor built of it
-	// here (delivery.NewAttributor), and the API builds its own of the same pairs (api.NewDeps).
-	// A read that fails does not stop the boot: it is logged, it is one failure in the rename
-	// pass's summary below (renameRepositories), and the process serves with no pairs, so an old
-	// name reads as a repository of its own until a later boot reads the pairs.
-	renamesCtx, cancelRenames := context.WithTimeout(ctx, repoRenamesReadTimeout)
-	renamePairs, renamesErr := store.ReadRepoRenames(renamesCtx, database.Pool)
-	cancelRenames()
-	if renamesErr != nil {
-		slog.Error("dispatch: read the renamed repositories' pairs; serving with none", "error", renamesErr)
-	}
-	renames := refs.NewRenames(renamePairs)
-	attributor := delivery.NewAttributor(renames)
+	// The delivery reconcile and the intakes share the one Attributor built here
+	// (delivery.NewAttributor), and the API builds its own (api.NewDeps).
+	attributor := delivery.NewAttributor()
 
 	// document_search (migration 20261101182447) holds each document's latest search vector,
 	// 20261101182454's trigger keeps it in step from the deploy on, and this fills it for the
@@ -699,7 +687,6 @@ func main() {
 	publishRoomFigures(documentService)
 	restoreDecidedWordings(ctx, documentService, decidedWordingRestoreTimeout)
 	fillReviewContentHashes(ctx, database.Pool, reviewContentHashFillTimeout)
-	renameRepositories(ctx, database.Pool, renamePairs, renamesErr, repoRenamePassTimeout)
 
 	serviceTokens := serviceTokenVerifier(boot)
 	if serviceTokens != nil {
@@ -760,7 +747,6 @@ func main() {
 		SpecForm:       &specForm,
 		Embedder:       embedder,
 		Events:         broker,
-		Renames:        renames,
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
@@ -893,7 +879,7 @@ func main() {
 	//     (runRateReading: the own calls it reports are this process's, and its lines name the
 	//     process).
 	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
-	//     retirePlainRefreshTokens, restoreDecidedWordings and renameRepositories above,
+	//     retirePlainRefreshTokens and restoreDecidedWordings above,
 	//     repairIssueAsks after the parent status fix below, and the embedding coverage pass (two
 	//     processes' passes at once leave what one leaves).
 	leaseCallers, err := database.Pool.Leases()
@@ -2400,11 +2386,6 @@ func publishDashboard(ctx context.Context, pool *store.Pool, webDistDir string, 
 // documents it leaves owed took 0.17-0.77 s.
 const decidedWordingRestoreTimeout = 30 * time.Second
 
-// repoRenamesReadTimeout bounds the boot's read of the rename pairs (store.ReadRepoRenames).
-// The read is of a table of tens of rows, so the bound is reached only when another session
-// holds a lock on that table, and a boot that waited for it would not serve.
-const repoRenamesReadTimeout = 30 * time.Second
-
 // restoreDecidedWordings is the boot's restoration of the wording each decided ask was decided on,
 // where a task of an earlier release reworded it, and its marking owed of each such block ask's own
 // document and copies (docs.Service.RestoreDecidedWordings), bounded by timeout. Each ask it
@@ -2431,32 +2412,6 @@ func fillReviewContentHashes(ctx context.Context, pool *store.Pool, timeout time
 			result, err := docs.FillReviewContentHashes(ctx, pool)
 			return []any{"filled", result.Filled, "unhashable", result.Unhashable}, err
 		})
-}
-
-// repoRenamePassTimeout bounds the boot's repository rename pass: one short transaction for each
-// line of fields (store.repoRenameLines). A pass that reaches the bound fails the transaction in
-// flight and the lines after it, and the next boot writes what is left. The pass's count of the
-// rows left has a bound of its own after this one, so the summary says what the bound left.
-const repoRenamePassTimeout = 30 * time.Second
-
-// renameRepositories is the boot's pass that writes, in every stored repository field, the new
-// name of each rename pair in place of its old name (store.RewriteRenamedRepositories), bounded by
-// timeout. pairs and readErr are what the boot's read of the pairs answered. A read that failed is
-// one failure of the pass, which then has no pairs and writes nothing, and the rows left on an old
-// name are unknown, since the pairs are. The pass logs its own lines; this logs its summary at
-// every boot, at INFO when nothing failed and no old name is known to be left, and at ERROR
-// otherwise, with left=unknown where nothing counted it. Either way the start goes on, and the
-// next boot tries again.
-func renameRepositories(ctx context.Context, pool *store.Pool, pairs []store.RepoRename, readErr error, timeout time.Duration) {
-	const summary = "dispatch: rewrote renamed repositories' old names"
-	bootTask(ctx, clock.Real(), timeout, summary, summary, func(ctx context.Context) ([]any, error) {
-		pass := store.RewriteRenamedRepositories(ctx, pool, pairs)
-		if readErr != nil {
-			pass.Failures++
-			pass.Left = store.RepoRenamesLeft{}
-		}
-		return pass.LogArgs(), pass.Err()
-	})
 }
 
 // issueAskRepairBootTimeout bounds the boot's repair of the asks of closed and reopened issues.

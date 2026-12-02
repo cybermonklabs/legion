@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -631,38 +630,6 @@ func issueInRepository(t *testing.T, handler http.Handler, project, repo, title 
 	return decodeBody[model.Issue](t, response)
 }
 
-// renamedRepositoryStore is a database holding project and one rename pair, oldName renamed to
-// newName, both seeded by SQL as a release before this one left them, and the Renames a boot
-// reads from it after the seed. A test builds its server on both (testServerOptions.store and
-// renames), since a server reads the pairs once, as it is built.
-func renamedRepositoryStore(t *testing.T, project, oldName, newName string) (*store.Store, refs.Renames) {
-	t.Helper()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into projects (key, name, default_assignee) values ($1, $1, 'alice');
-	`, project); err != nil {
-		t.Fatalf("seed project %s: %v", project, err)
-	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into repo_projects (repo, project, created_by, renamed_to)
-		values ($1, $2, '{"kind":"user","id":"alice"}', $3)
-	`, oldName, project, newName); err != nil {
-		t.Fatalf("seed the pair %s -> %s: %v", oldName, newName, err)
-	}
-	return database, readRenames(t, database)
-}
-
-// readRenames is the rename pairs database holds, read as the boot reads them
-// (store.ReadRepoRenames).
-func readRenames(t *testing.T, database *store.Store) refs.Renames {
-	t.Helper()
-	pairs, err := store.ReadRepoRenames(context.Background(), database.Pool)
-	if err != nil {
-		t.Fatalf("read the rename pairs: %v", err)
-	}
-	return refs.NewRenames(pairs)
-}
-
 // resultsGitHub is a Dispatch holding an App key whose GitHub answers `handler`, with the
 // installation lookup and token mint every read needs already served. Its GitHub holds every
 // commit asked about: resultsGitHubHolding is the same fixture with the commits named.
@@ -782,8 +749,7 @@ type gitHubRoute struct {
 }
 
 // resultsGitHubOptions is the server resultsGitHubServed builds, as options a test can add to
-// before it builds the server itself: its own store and the rename pairs read from it
-// (renamedRepositoryStore).
+// before it builds the server itself.
 func resultsGitHubOptions(
 	t *testing.T,
 	repos, held map[string]bool,
@@ -966,38 +932,6 @@ func TestResultAtAnUnreadableRepositoryIsStoredAndComparesWithNothing(t *testing
 	}
 	if events := resultEventsOn(t, database, hidden.Key); events != 1 {
 		t.Fatalf("the check's issue holds %d result.recorded events, want one", events)
-	}
-}
-
-// The same refusal for an issue recorded under the name its repository was renamed away from.
-// GitHub answers 404 for the old name's installation and knows only the canonical one, so the
-// commit is asked about under the name the repository is called today, as the results read
-// asks (refs.Renames.Canonical, over the pairs the server was built with): the commit the
-// repository holds is stored, and the one it does not is refused, naming the canonical
-// repository. Asked under the old name, every such result would be stored instead, since an
-// unreadable repository refuses nothing. The pair is seeded by SQL before the server is built.
-func TestResultOfAnIssueUnderARepositorysOldNameIsRefusedAtTheCanonicalName(t *testing.T) {
-	t.Parallel()
-	options := resultsGitHubOptions(t, map[string]bool{"acme/gadgets": true}, map[string]bool{headCommit: true}, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
-	options.store, options.renames = renamedRepositoryStore(t, "RESN", "oldco/gadgets", "acme/gadgets")
-	handler, _, _ := newTestServer(t, options)
-	issue := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "RESN", "title": "Recorded under the old name", "spec": "A spec\n",
-			"repo": "oldco/gadgets"}, "alice"))
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
-
-	refused := recordResult(t, handler, issue.Key, resultBody("k1", "pass", nearHeadCommit, nil))
-	code, text := refusalOf(t, refused)
-	if refused.Code != http.StatusBadRequest || code != "RESULT_COMMIT_UNKNOWN" {
-		t.Fatalf("a result of an issue under oldco/gadgets at a commit acme/gadgets does not hold: status=%d body=%s",
-			refused.Code, refused.Body.String())
-	}
-	if !strings.Contains(text, "acme/gadgets") {
-		t.Fatalf("the refusal reads %q, want the canonical repository acme/gadgets named", text)
-	}
-	if recorded := recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil)); recorded.Code != http.StatusCreated {
-		t.Fatalf("a result at a commit acme/gadgets holds: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
 }
 
@@ -2419,75 +2353,6 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 	recorded := decodeBody[recordedResult](t, recordResult(t, handler, own.Key, resultBody("k1", "pass", headCommit, nil)))
 	standsAt(t, readResults(t, handler, own.Key), "k1", recorded.Result.ID,
 		"a result at the head of "+own.Key+"'s own pull request, whose title names "+elsewhere.Key+" first",
-		model.CommitAtBasis, false)
-}
-
-// The same surface for a repository under two names. An issue's row names the old name of a
-// renamed repository, and its pull request is on the new name, the one GitHub knows. This build
-// stores the new name on every write (TestAnIssueWriteStoresARenamedRepositoryUnderItsNewName),
-// so the create stores acme/gadgets. The test then writes oldco/gadgets into the row by SQL, as a
-// build before this one writes it during a roll. The next boot's rename pass rewrites such a row.
-// The results route asks the App about the canonical name (refs.Renames.Canonical). The
-// Attributor that api.NewDeps builds of the same rename pairs holds the issue to its pull request
-// on the new name, so the result stands at its head. Before the route read the pairs, it asked
-// the App about the old name, whose installation GitHub answers 404 for: the read-through learned
-// no pull request, and the result was unknown rather than placed at a head.
-func TestAResultOfAnIssueRecordedUnderARepositorysOldNameStandsAtItsHead(t *testing.T) {
-	t.Parallel()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-	mux := http.NewServeMux()
-	// GitHub knows acme/gadgets and nothing of the name it was renamed away from, which is why
-	// Dispatch cannot resolve a rename by asking and is told it instead.
-	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
-		if r.PathValue("owner")+"/"+r.PathValue("repo") != "acme/gadgets" {
-			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprint(w, `{"message":"Not Found"}`)
-			return
-		}
-		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
-	})
-	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusCreated)
-		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
-	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
-	})
-	var title string
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `[{"number":44,"title":%q,"body":"","html_url":"https://github.com/acme/gadgets/pull/44",
-			"state":"open","merged":false,"updated_at":"2026-03-01T00:00:00Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/gadgets"}},"base":{"ref":"main"}}]`, title, headCommit)
-	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
-	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
-	database, renames := renamedRepositoryStore(t, "RENM", "oldco/gadgets", "acme/gadgets")
-	handler, _, _ := newTestServer(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: upstream.URL,
-		store:         database,
-		renames:       renames,
-	})
-
-	issue := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "RENM", "title": "Recorded under the old name", "spec": "A spec\n", "repo": "oldco/gadgets"}, "alice"))
-	if tag, err := database.Pool.Exec(context.Background(),
-		`update issues set repo = $2 where key = $1`, issue.Key, "oldco/gadgets"); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("store %s under oldco/gadgets as a build before this one would: %v (%d rows)", issue.Key, err, tag.RowsAffected())
-	}
-	title = issue.Key + ": the work, on the new name"
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
-
-	recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil)))
-	standsAt(t, readResults(t, handler, issue.Key), "k1", recorded.Result.ID,
-		"a result of "+issue.Key+", recorded under oldco/gadgets, at the head of its pull request on acme/gadgets",
 		model.CommitAtBasis, false)
 }
 

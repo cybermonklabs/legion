@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
@@ -200,19 +199,13 @@ func validSpecCheckResultInput(input specCheckResultInput, body []byte) error {
 // isProjectsDefaultRepository answers whether repository, the repository GitHub names a run by,
 // is the default repository of project (projects.default_repo), the one repository Dispatch gives
 // a project: a project has one or none (project_default_repository.go), so a project with none is
-// the project of no run. The stored default is read under the name its repository is called today
-// (refs.CanonicalRepoSQL over the column and Deps.Renames), as PUT
-// /api/v1/projects/{key}/default-repository stores the default, so a default that a build before
-// this one stored under a name its repository was renamed away from is still the run's
-// repository. The run's repository is compared as the broker authenticated it and never renamed:
-// GitHub names a renamed repository's runs by its new name, so a run named by an old name is a run
-// of a repository made under that name since the rename, which is not the project's. GitHub spells
-// a repository as its owner does and Dispatch stores the default lowercased (parseIssueRepo), so
-// both sides are compared lowercased, as every comparison of a repository is.
+// the project of no run. GitHub spells a repository as its owner does and Dispatch stores the
+// default lowercased (parseIssueRepo), so both sides are compared lowercased, as every comparison
+// of a repository is.
 func (s *server) isProjectsDefaultRepository(ctx context.Context, project, repository string) (bool, error) {
 	var isDefault bool
 	if err := s.deps.Store.Pool.QueryRow(ctx, `
-		select exists (select 1 from projects where key = $1 and lower(`+refs.CanonicalRepoSQL(s.deps.Renames, "default_repo")+`) = lower($2))`,
+		select exists (select 1 from projects where key = $1 and lower(default_repo) = lower($2))`,
 		project, repository).Scan(&isDefault); err != nil {
 		return false, fmt.Errorf("read whether %s is the default repository of %s: %w", repository, project, err)
 	}

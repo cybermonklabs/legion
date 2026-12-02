@@ -757,8 +757,10 @@ func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
 	}
 }
 
-// A row a rename pair maps is stored lower-cased, while the listener keys a webhook's record by
-// GitHub's own case. The pass keys by the name the head's read answers -- each check suite carries
+// A row can be stored under a lower-cased name (a read-through keys its rows by the repository a
+// check's issue resolves to, which Dispatch stores lowercased), while the listener keys a
+// webhook's record by GitHub's own case. The pass keys by the name the head's read answers -- each
+// check suite carries
 // its repository's full_name -- so the head's webhook record is the one it finds and writes, and
 // it stamps the head; it remembers the name, so the row's next head is found with no GitHub read.
 // The control is a pass keyed by the row's name, which writes a second record under the

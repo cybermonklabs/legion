@@ -69,8 +69,7 @@ type Intake struct {
 	// settings is the delivery settings every message is routed by, shared with the job intake
 	// (StartIntakes).
 	settings *SettingsCache
-	// attributor attributes each pull request an envelope reports and keys its head row, by the
-	// rename pairs the process read at boot.
+	// attributor attributes each pull request an envelope reports and keys its head row.
 	attributor *Attributor
 	// heldDurable is this intake's delivery from bus.DispatchDeliveryDurable under the durable's
 	// hold: the subscription, StopDelivering and the take-over.
@@ -611,7 +610,7 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // repairs a head row that write did not reach, since the reconcile's passes read only the rows a
 // write left unread, and both statements behind that write are `on conflict … do update`, so the
 // redelivery writes the same pair. That covers the write itself and the read of Postgres before
-// it, the attribution; the repository's canonical name is no read.
+// it, the attribution.
 // One other failure of it is logged here and the merge handling goes on from it: a repository
 // name that is not `owner/repo` is malformed in the envelope itself, so the same envelope
 // delivered again fails on the same name. A read of GitHub the App refused, a rate limit
@@ -629,17 +628,13 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // delivery row: a head write is not one, and neither is a row it deleted or a pull request
 // outside the population, so neither ships with anything.
 //
-// The forget and the merge key the delivery row by the repository's canonical name
-// (refs.Renames.Canonical), as the head write keys the head row: an envelope a publisher keyed by
-// a name the repository was renamed away from would otherwise forget nothing, since the boot's
-// rename pass moved the stored row to the new name, and the merge would write a row under the
-// old one. The rename pass moves the excluded repositories and the deploy repository of the
-// settings to the new name as well, so the population checks compare like with like.
+// The forget and the merge key the delivery row by the envelope's own `repo`, as the head write
+// keys the head row.
 func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (wrote bool, err error) {
 	if payload["kind"] != "pr" {
 		return false, nil
 	}
-	repoFull := in.attributor.canonical(payload["repo"])
+	repoFull := payload["repo"]
 	number, err := strconv.Atoi(payload["number"])
 	if err != nil {
 		return false, fmt.Errorf("pull-request envelope: malformed number %q: %w", payload["number"], err)

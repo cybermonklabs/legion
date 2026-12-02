@@ -269,7 +269,7 @@ func (a *Attributor) attributionInputsFrom(facts attributionFacts) AttributionIn
 	commits := strings.Join(facts.CommitMessages, "\n")
 	return AttributionInputs{
 		TitleKeys:         uniqueKeys(facts.Title + "\n" + facts.Body),
-		CitedIssues:       citedIssues(a.renames, facts.Repo, citebody.New(facts.Body, nil)),
+		CitedIssues:       citedIssues(facts.Repo, citebody.New(facts.Body, nil)),
 		BranchKeys:        uniqueKeys(strings.ToUpper(facts.HeadRef)),
 		CommitKeys:        uniqueKeys(commits),
 		BodyTrailerKeys:   trailerKeys(facts.Body),
@@ -291,15 +291,13 @@ func appendUnique(list []string, values ...string) []string {
 }
 
 // citedIssues is every GitHub issue body cites, as https://github.com/<owner>/<repo>/issues/<n>,
-// in the order the citations appear; a bare #N names an issue of repo. Each URL is under its
-// repository's new name where a rename pair renames it away (refs.Renames.CanonicalURL), as every
-// stored URL is, so a citation of an old name and one of the new name are one URL here, kept once.
-// It reaches the body only through citebody's counted reads, so the cost tests can count every
-// byte it reads (citebody.Reads); its production caller wraps the body with no counter, which
-// counts nothing. Each path's decision gets the body from citationReach bytes before the path to
-// the path's end, the most it reads, so its cost is bounded per path whatever the body holds
-// before it.
-func citedIssues(renames refs.Renames, repo string, body citebody.Body) []string {
+// in the order the citations appear; a bare #N names an issue of repo. A URL cited twice is kept
+// once. It reaches the body only through citebody's counted reads, so the cost tests can count
+// every byte it reads (citebody.Reads); its production caller wraps the body with no counter,
+// which counts nothing. Each path's decision gets the body from citationReach bytes before the
+// path to the path's end, the most it reads, so its cost is bounded per path whatever the body
+// holds before it.
+func citedIssues(repo string, body citebody.Body) []string {
 	type citation struct {
 		at  int
 		url string
@@ -318,7 +316,7 @@ func citedIssues(renames refs.Renames, repo string, body citebody.Body) []string
 	slices.SortStableFunc(citations, func(a, b citation) int { return cmp.Compare(a.at, b.at) })
 	urls := []string{}
 	for _, c := range citations {
-		urls = appendUnique(urls, renames.CanonicalURL(c.url))
+		urls = appendUnique(urls, c.url)
 	}
 	return urls
 }
@@ -368,22 +366,20 @@ const attributionCandidateBound = 25
 // stores an issue's GitHub link lowercased (refs.ExternalRepo) or as a person typed it
 // (issue_external_links_url_lower serves the comparison).
 //
-// The link source compares a link with every spelling of the URL it looks for: the URL itself,
-// and the URL under the other name of each rename pair that names it (refs.URLSpellingsSQL). So
-// a link stored under a repository's old name still credits a pull request on the new name, and
-// a link stored under the new name credits one Dispatch stored under the old name. The
-// comparison is `lower(l.url) = any(…)`, which issue_external_links_url_lower still serves. The
-// citations' term compares the same spellings, each as a row of its own (attributionCitedHeld).
+// The link source compares a link with the URL it looks for in lower case, as
+// `lower(l.url) = any(array[lower(…)])`, which issue_external_links_url_lower serves. The
+// citations' term compares each cited URL the same way, as a row of its own
+// (attributionCitedHeld).
 //
 // The citations' arm reads only the issues the term cited_held holds to the pull request's
 // repository (attributionCitedHeld, which the enclosing statement defines before this), as the
 // pull request's two arrays CitedKeys and CitedNs, so a citation of any other issue names nothing
 // and the walk goes on to the next source.
-func attributionCandidates(renames refs.Renames, c attributionColumns) string {
+func attributionCandidates(c attributionColumns) string {
 	return `select s.key, s.source, s.n from (
 	select u.key, u.source, u.n, u.rank = min(u.rank) over () as first_source from (
 		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, 0 as rank, 0 as n
-			from issue_external_links l where lower(l.url) = any(` + refs.URLSpellingsSQL(renames, c.URL) + `)
+			from issue_external_links l where lower(l.url) = any(array[lower(` + c.URL + `)])
 		union all
 		select k.key, '` + string(sourceGitHubIssueLink) + `', 1, k.n
 			from unnest(` + c.CitedKeys + `, ` + c.CitedNs + `) k(key, n)
@@ -421,16 +417,16 @@ func attributionCandidates(renames refs.Renames, c attributionColumns) string {
 // arm reads only its own two arrays: the statements over stored rows join the term to the batch
 // by the pull request (attributionRowTerms), and the statement of one pull request reads the
 // term's one row. An arm that joined the term itself read every row of it for each pull request,
-// a cost that grew with the batch times the issues the term held. Each spelling of a cited URL
+// a cost that grew with the batch times the issues the term held. Each cited URL, in lower case,
 // is a row of its own (s), so the lookup of the links is an equality, which the planner can hash
 // or serve from issue_external_links_url_lower; over a small table it compared every link with
 // every citation for `lower(l.url) = any(…)`.
-func attributionCitedHeld(renames refs.Renames, c attributionColumns) string {
+func attributionCitedHeld(c attributionColumns) string {
 	return `cited_held as materialized (
 		with recursive cited as (
 			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, u.n, l.issue_key as key
 			from ` + c.From + ` unnest(` + c.CitedIssues + `) with ordinality u(url, n)
-				cross join lateral unnest(` + refs.URLSpellingsSQL(renames, "u.url") + `) s(spelling)
+				cross join lateral unnest(array[lower(u.url)]) s(spelling)
 				join issue_external_links l on lower(l.url) = s.spelling
 		), subjects as (select distinct key from cited), ` + refs.IssueRepoTerms + `
 		select c.pr_repo, c.pr_number,
@@ -439,7 +435,7 @@ func attributionCitedHeld(renames refs.Renames, c attributionColumns) string {
 		from cited c
 			left join issues i on i.key = c.key
 			` + refs.IssueRepoJoin + `
-		where ` + attributionHeld(renames, "c.pr_repo") + `
+		where ` + attributionHeld("c.pr_repo") + `
 		group by c.pr_repo, c.pr_number
 	)`
 }
@@ -452,16 +448,9 @@ func attributionCitedHeld(renames refs.Renames, c attributionColumns) string {
 // it as a plain boolean and a `where` over it drops exactly the candidates that are not held. The
 // comparison is lowercased on both sides because GitHub spells an owner and a repository as their
 // owners do (`Acme/Widgets`), and a stored repository may be spelled either way.
-//
-// Both sides go through the server's one repository-renaming rule first
-// (refs.CanonicalRepoSQL over renames), so one repository under two names is one repository
-// here: an issue recorded under a name that was renamed away is held to a pull request on the
-// new name, and an issue recorded under the new name to a pull request Dispatch stored under the
-// old one. A repository with no rename pair is its own canonical name, so it is compared by that
-// name alone.
-func attributionHeld(renames refs.Renames, repo string) string {
+func attributionHeld(repo string) string {
 	return `coalesce(not ` + refs.IssueRepoTooDeep +
-		` and lower(` + refs.CanonicalRepoSQL(renames, refs.IssueRepoResolved) + `) = lower(` + refs.CanonicalRepoSQL(renames, repo) + `), false)`
+		` and lower(` + refs.IssueRepoResolved + `) = lower(` + repo + `), false)`
 }
 
 // attributionOneColumns are the bound parameters one pull request's candidates are read from:
@@ -498,11 +487,11 @@ const attributionSubjects = `subjects as (
 // NewAttributor builds the text once, rather than each read: the concatenation is work a read
 // would repeat for a statement that never differs within a process, and pgx caches a prepared
 // plan per statement text.
-func attributionCandidatesQuery(renames refs.Renames) string {
-	return `with recursive ` + attributionCitedHeld(renames, attributionOneColumns) + `, candidates as (
-	` + attributionCandidates(renames, attributionOneColumns) + `
+func attributionCandidatesQuery() string {
+	return `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, candidates as (
+	` + attributionCandidates(attributionOneColumns) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
-select c.key, c.source, ` + attributionHeld(renames, attributionOneRepo) + ` as held
+select c.key, c.source, ` + attributionHeld(attributionOneRepo) + ` as held
 from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
@@ -526,12 +515,12 @@ var attributionRowColumns = attributionColumns{
 // (pr_repo, pr_number); then attributionSubjects and the repository walk over their keys
 // (refs.IssueRepoTerms). One text, for attributionSubjects' reason: the two statements must
 // resolve the same candidates alike.
-func attributionRowTerms(renames refs.Renames) string {
-	return attributionCitedHeld(renames, attributionRowColumns) + `, candidates as (
+func attributionRowTerms() string {
+	return attributionCitedHeld(attributionRowColumns) + `, candidates as (
 			select src.repo as pr_repo, src.number as pr_number, f.key, f.n
 			from batch src
 			left join cited_held h on h.pr_repo = src.repo and h.pr_number = src.number
-			left join lateral (` + attributionCandidates(renames, attributionRowColumns) + `) f on true
+			left join lateral (` + attributionCandidates(attributionRowColumns) + `) f on true
 		), ` + attributionSubjects + `, ` + refs.IssueRepoTerms
 }
 
@@ -541,7 +530,7 @@ func attributionRowTerms(renames refs.Renames) string {
 // parameters, with the batch's size the one parameter. NewAttributor builds it once, for that
 // statement's reason: the concatenation never differs between passes, and pgx caches a prepared
 // plan per statement text.
-func attributionBatchQuery(renames refs.Renames) string {
+func attributionBatchQuery() string {
 	return `
 		with recursive batch as (
 			select repo, number, url, issue_key, attribution_title_keys, attribution_cited_issues,
@@ -551,12 +540,12 @@ func attributionBatchQuery(renames refs.Renames) string {
 			where attribution_title_keys is not null
 			order by attribution_checked_at nulls first, repo, number
 			limit $1
-		), ` + attributionRowTerms(renames) + `, held as (
+		), ` + attributionRowTerms() + `, held as (
 			select c.pr_repo, c.pr_number, c.key, c.n
 			from candidates c
 				left join issues i on i.key = c.key
 				` + refs.IssueRepoJoin + `
-			where ` + attributionHeld(renames, "c.pr_repo") + `
+			where ` + attributionHeld("c.pr_repo") + `
 		), picked as (
 			select distinct on (pr_repo, pr_number) pr_repo, pr_number, key
 			from held order by pr_repo, pr_number, n, key collate "C"
@@ -584,13 +573,12 @@ func attributionBatchQuery(renames refs.Renames) string {
 // candidate to the live default of its issue's project, this answers what that holding is made
 // of, so a reader can hold the candidates to the defaults it reads by: for each candidate, best
 // first, its issue's project, the repository its own chain names (repo.owned of
-// refs.IssueRepoTerms) under its canonical name, whether that repository is the pull request's,
-// compared as attributionHeld compares them (both canonical, without case), and whether the walk
-// ran out of depth. A row whose five sources name nothing answers one row of no key, the
-// lateral's null row, so a reader can tell a row whose inputs name no issue from one whose inputs
-// are not stored, which answers no row. NewAttributor builds it once, for the batch's reason.
-func resolvedCandidatesQuery(renames refs.Renames) string {
-	owned := refs.CanonicalRepoSQL(renames, "repo.owned")
+// refs.IssueRepoTerms), whether that repository is the pull request's, compared as
+// attributionHeld compares them (without case), and whether the walk ran out of depth. A row
+// whose five sources name nothing answers one row of no key, the lateral's null row, so a reader
+// can tell a row whose inputs name no issue from one whose inputs are not stored, which answers
+// no row. NewAttributor builds it once, for the batch's reason.
+func resolvedCandidatesQuery() string {
 	return `
 		with recursive batch as (
 			select pr.repo, pr.number, pr.url, pr.attribution_title_keys, pr.attribution_cited_issues,
@@ -599,9 +587,9 @@ func resolvedCandidatesQuery(renames refs.Renames) string {
 			from unnest($1::text[], $2::int[]) as given(repo, number)
 			join delivery_pull_requests pr on pr.repo = given.repo and pr.number = given.number
 			where pr.attribution_title_keys is not null
-		), ` + attributionRowTerms(renames) + `
-		select c.pr_repo, c.pr_number, c.key, i.project_key, coalesce(` + owned + `, ''),
-			coalesce(lower(` + owned + `) = lower(` + refs.CanonicalRepoSQL(renames, "c.pr_repo") + `), false),
+		), ` + attributionRowTerms() + `
+		select c.pr_repo, c.pr_number, c.key, i.project_key, coalesce(repo.owned, ''),
+			coalesce(lower(repo.owned) = lower(c.pr_repo), false),
 			` + refs.IssueRepoTooDeep + `
 		from candidates c
 			left join issues i on i.key = c.key
@@ -609,16 +597,12 @@ func resolvedCandidatesQuery(renames refs.Renames) string {
 		order by c.pr_repo, c.pr_number, c.n, c.key collate "C"`
 }
 
-// Attributor attributes pull requests to issues by the rename pairs this process read at boot
-// (refs.Renames), keys every pull_request_heads row it writes by the canonical name of the row's
-// repository (canonical), and reads the heads an issue's results are compared with, its linked
-// pull requests' included (linked_pull_requests.go), by the same pairs. NewAttributor builds its
-// statements once from those pairs. cmd/dispatch's main builds one Attributor and gives it to
-// the delivery reconcile (NewReconcile) and the intakes (StartIntakes). The API builds its own
-// from the same pairs (api.NewDeps). No package variable holds the pairs, so a test builds an
-// Attributor from pairs of its own.
+// Attributor attributes pull requests to issues, writes the pull_request_heads rows, and reads
+// the heads an issue's results are compared with, its linked pull requests' included
+// (linked_pull_requests.go). NewAttributor builds its statements once. cmd/dispatch's main builds
+// one Attributor and gives it to the delivery reconcile (NewReconcile) and the intakes
+// (StartIntakes). The API builds its own (api.NewDeps).
 type Attributor struct {
-	renames         refs.Renames
 	candidatesQuery string
 	batchQuery      string
 	resolvedQuery   string
@@ -628,23 +612,17 @@ type Attributor struct {
 	mergeInRead     headsStatement
 }
 
-// NewAttributor is the Attributor of renames.
-func NewAttributor(renames refs.Renames) *Attributor {
+// NewAttributor is an Attributor with its statements built.
+func NewAttributor() *Attributor {
 	return &Attributor{
-		renames:         renames,
-		candidatesQuery: attributionCandidatesQuery(renames),
-		batchQuery:      attributionBatchQuery(renames),
-		resolvedQuery:   resolvedCandidatesQuery(renames),
-		linkedQuery:     linkedPullRequestsQuery(renames),
-		headQuery:       headAttributedQuery(renames),
-		headsRead:       headsAttributedRead(renames),
-		mergeInRead:     mergeInRead(renames),
+		candidatesQuery: attributionCandidatesQuery(),
+		batchQuery:      attributionBatchQuery(),
+		resolvedQuery:   resolvedCandidatesQuery(),
+		linkedQuery:     linkedPullRequestsQuery(),
+		headQuery:       headAttributedQuery(),
+		headsRead:       headsAttributedRead(),
+		mergeInRead:     mergeInRead(),
 	}
-}
-
-// canonical is repo under the name it is called today (refs.Renames.Canonical).
-func (a *Attributor) canonical(repo string) string {
-	return a.renames.Canonical(repo)
 }
 
 // attributionCandidate is one issue the first source that names an issue names: the key, the
@@ -754,7 +732,7 @@ type PullRequestKey struct {
 // ResolvedCandidate is one issue a stored pull request's sources name, as ResolvedCandidates
 // answers it: the issue's key and its project ("" where no issue row holds the key); the
 // repository the issue's own chain names (repo.owned of refs.IssueRepoTerms: itself or the
-// nearest ancestor of its project that names one), under its canonical name, "" where none does,
+// nearest ancestor of its project that names one), as it is stored, "" where none does,
 // so the issue resolves to its project's default repository; whether that repository is the pull
 // request's, as attributionHeld compares them; and whether the chain's walk ran out of depth,
 // which every reader of a resolved repository refuses.

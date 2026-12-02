@@ -64,12 +64,12 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Eighteen entries take no owner lock - seven exceptions, since cmd/dispatch-seed's three loaders
-// share one, the boot rename pass's three statement builders share another, the migration
-// runners' four writers of their version tables share a third and the broker's hold store's five
-// writers share a fourth - and each says why. Everything else on the list holds the item's owner,
-// which is what makes the advisory lock at refs.LockItemOwner enough: those that take it in a
-// transaction they open are rows of the lock table, which proves it by holding it
+// Fifteen entries take no owner lock - six exceptions, since cmd/dispatch-seed's three loaders
+// share one, the migration runners' four writers of their version tables share another and the
+// broker's hold store's five writers share a third - and each says why. Everything else on the
+// list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
+// those that take it in a transaction they open are rows of the lock table, which proves it by
+// holding it
 // (item_row_owner_lock_test.go), and those that write inside a transaction their caller opened
 // rest on the lock that caller took, which no test here or there drives; the gap map
 // (itemRowLockNoRow) names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames
@@ -217,11 +217,6 @@ var itemRowWriters = map[string]map[string]string{
 		"queueStamp": "the source's owner lock, which every caller holds before its write phase; " +
 			"its tables are refs and the item block-ref tables, no item row",
 	},
-	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisions": repoRenamePassException,
-		"nameWrite":  repoRenamePassException,
-		"urlWrite":   repoRenamePassException,
-	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     versionTableException,
 		"writeFixes": versionTableException,
@@ -244,18 +239,6 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"shell, filling an empty database before any server is started on it, so while it writes " +
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
-
-// repoRenamePassException is why the boot rename pass's three statement builders are on the
-// census with no lock. They build the statements of store.RewriteRenamedRepositories from a table
-// name, which is the shape this scan cannot read (unspelledTableWrites), and every table they are
-// given holds one of the stored repository fields repoRenameLines lists, none of them an item
-// row: the pass writes no comment, message or ask and no block-state row of one, so there is no
-// owner lock for it to take. The only advisory lock it takes is its own, one line at a time
-// (repoRenameLockNamespace), and cmd/dispatch runs it once at boot, before the process serves.
-const repoRenamePassException = "none, and none to take: these build the statements of the boot " +
-	"rename pass (store.RewriteRenamedRepositories), whose tables are those of the stored " +
-	"repository fields repoRenameLines lists, no item row. It runs once at boot, before " +
-	"the process serves (cmd/dispatch's renameRepositories boot task)"
 
 // versionTableException is why the migration runners' writers of their version tables are on the
 // census with no lock. The table is the one each store's runner names at run time, Dispatch's
@@ -475,11 +458,6 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"RebuildAll": itemRowNoOwnerLock,
 		// The drain's settle runs under the owner lock the drain took for the row it settles.
 		"settleOwedStatement": itemRowCallersTransaction,
-	},
-	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisions": itemRowNoOwnerLock,
-		"nameWrite":  itemRowNoOwnerLock,
-		"urlWrite":   itemRowNoOwnerLock,
 	},
 }
 
