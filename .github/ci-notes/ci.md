@@ -323,7 +323,7 @@ stats, the GitHub App helper
 docs its tests hold to the code (`packages/daemon/cmd/legion/config_example_test.go#stageShippedExample`,
 `packages/daemon/internal/config/controller_test.go#TestLoadControllerReadsTheShippedExample`,
 `packages/daemon/internal/config/kubernetes_test.go#operatorRoutePod`).
-It also names the forced-order step's script, packages/envoy/scripts/forced-order.sh,
+It also names the forced-order steps' script, packages/envoy/scripts/forced-order.sh,
 and the hooks under packages/envoy/internal/testnats/testdata/hooked that the script
 patches nats-server with.
 No bun_install and no skills/** - this job reads no page of skills/: the tests of this
@@ -3587,7 +3587,11 @@ corpus of production's counts (15,771 issues, 699,947 events), whose seed is hea
 bound's test prints read times, which the detector stretches; and the documents package measures the
 heap a room keeps, which the detector's shadow memory and instrumentation move. Those are out of the
 race build altogether (//go:build !race), and the two render-reuse storms run fewer seeds and fewer
-edits under it (raceEnabled), so this is their full-size run. The API's line runs the four on the
+edits under it (raceEnabled), so this is their full-size run. The API's two tests of the work of the
+walks of the list of terms read raceEnabled too: the race build walks each of their sizes and holds
+what each walk found, and the API's first line in the step counts each walk's statements in a build
+of the package's tests with coverage counters (spec_form_terms_counted_test.go), on the service's
+Postgres. The API's second line runs the four on the
 Postgres the job's step "Start a Postgres that preloads pg_stat_statements" starts
 (DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
 pg_stat_statements, which a server loads only at its start, and the service starts on the one
@@ -3691,7 +3695,7 @@ too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok r
 and once on each CPU, and its `continue-on-error: true` keeps a start that runs past that minute
 from failing the job or its tests, since no test result may depend on the record. Each job's
 `timeout-minutes` and `JOB_TIMEOUT_MINUTES` grew by those 3: the
-legs, envoy-go-race-impossible and envoy-go-skips from 35 to 38, envoy-go-natslive from 50 to 53 and
+legs and envoy-go-skips from 35 to 38, envoy-go-race-impossible from 45 to 48, envoy-go-natslive from 50 to 53 and
 envoy-go-alone from 175 to 178. envoy-go-checks, which runs no go test, runs the same two steps, its
 report printing the usage line alone (`rows: "false"`, with no Postgres and no upload), and its
 limit went from 30 to 33.
