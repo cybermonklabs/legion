@@ -136,19 +136,25 @@ jobs:
       # suite starts once the pool gives it a slot, so its start is its step's start,
       # from the job's start, plus the seconds it waited for a slot, which the wait step prints for
       # each suite. Each comment takes its own suite's slowest start over the green
-      # envoy-session-stall jobs that ran the suites in the pool, of the green ci.yaml runs created
-      # from 2026-11-28T12:04Z to 2026-11-29T07:42Z: 67 jobs of the 101 merge-group runs (runs
+      # envoy-session-stall jobs that ran the suites in the pool. The comments of this step, the
+      # session state rig's and claude-envoy's read the green ci.yaml runs created from
+      # 2026-11-28T12:04Z to 2026-11-29T07:42Z: 67 jobs of the 101 merge-group runs (runs
       # 46142853375 to 46234424303; the other 34 ran no such job) and 726 jobs of the 888 pull-request
       # runs (runs 46142888400 to 46239239431; 19 more ran these steps one after another, on a
-      # branch whose base predates the pool, and are left out). The runs are `gh run
+      # branch whose base predates the pool, and are left out). Those runs are `gh run
       # list -R cybermonklabs/legion --workflow ci.yaml --event <merge_group|pull_request> --status
-      # success --created '>2026-11-28T12:04:00Z'`, the step times are from
+      # success --created '>2026-11-28T12:04:00Z'`. The pi-envoy freeze step's comment reads a newer
+      # record, where its suite's slowest start is later: the 395 green envoy-session-stall jobs that
+      # ran the ci-report suite, of 312 pull-request, 80 merge-group and 3 workflow_dispatch ci.yaml
+      # runs created from 2026-12-01T15:48Z to 2026-12-02T01:40Z (16 runs whose jobs GitHub would
+      # not list are left out). The step times are from
       # `gh api repos/cybermonklabs/legion/actions/runs/<run>/jobs`, and the slot waits are from each
-      # job's log (`gh run view <run> --log --job <job>`). Those jobs ran no step "Build natsd and
-      # the listener the Envoy stacks start", so each start adds that step's slowest time on record,
-      # 2 s (job 141381005392 of pull-request run 46272876577). The steps after the wait step, which
-      # run too once it has failed (the two uploads, the ci-ok report and the post steps), took at
-      # most 7 s in those jobs, from the wait step's end to the end of the job's last step. A suite's
+      # job's log (`gh run view <run> --log --job <job>`). The older record's jobs, and job
+      # 142852885786 of the newer one, ran no step "Build natsd and the listener the Envoy stacks
+      # start", so each start adds that step's slowest time on record, 2 s (job 141381005392 of
+      # pull-request run 46272876577). The steps after the wait step, which run too once it has
+      # failed (the two uploads, the ci-ok report and the post steps), took at most 7 s in the older
+      # record's jobs, from the wait step's end to the end of the job's last step. A suite's
       # hooks are read with Bun's own start, as the most a run spent outside its rows (the run's
       # time less its rows' times, from the Jobs' junit reports). The readings are at the
       # calibrated load: the 96 rung, in Jobs of the cluster's `builds` namespace, two CPUs, 8 GiB.
