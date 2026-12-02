@@ -961,22 +961,28 @@ type gitCall struct {
 	stdin string
 }
 
-// recordingGit writes into dir a git that appends to log the arguments it was started with and
-// what it read on its standard input, and then runs real with those arguments and that input: a
-// stand-in a test puts first on a guard's PATH to read every git the guard starts (gitCalls). A
-// record is the count of the arguments, the arguments and the length of the input, each ended by
-// a zero byte, and then the input, so arguments and an input of any bytes read back as they were.
+// recordingGit writes into dir a git that runs real with the arguments it was started with,
+// handing real its standard input as real reads it, and once real has exited appends to log those
+// arguments and the input real was handed: a stand-in a test puts first on a guard's PATH to read
+// every git the guard starts (gitCalls). The input goes through tee rather than being read whole
+// first, because a git that answers each line before it reads the next, as cat-file --batch does,
+// would otherwise wait for an end of input its caller sends only after the answers. A record is
+// the count of the arguments, the arguments and the length of the input, each ended by a zero
+// byte, and then the input, so arguments and an input of any bytes read back as they were; it is
+// built in a file of its own and appended by one write, so two gits that run at once each leave a
+// whole record. The stand-in exits with real's status.
 func recordingGit(t *testing.T, dir, real, log string) {
 	t.Helper()
 	writeProgram(t, dir, "git", "in="+shQuote(log+".")+`$$
-cat >"$in" || exit 125
-{ printf '%s\0' "$#" "$@" && printf '%s\0' "$(wc -c <"$in")" && cat "$in"; } >>`+shQuote(log)+` || exit 125
-exec <"$in" && rm -f -- "$in" || exit 125
-exec `+shQuote(real)+` "$@"
+tee -- "$in" | `+shQuote(real)+` "$@"
+status=$?
+{ printf '%s\0' "$#" "$@" && printf '%s\0' "$(wc -c <"$in")" && cat "$in"; } >"$in.record" || exit 125
+cat "$in.record" >>`+shQuote(log)+` && rm -f -- "$in" "$in.record" || exit 125
+exit "$status"
 `)
 }
 
-// gitCalls are the gits recorded in log (recordingGit), in the order they started.
+// gitCalls are the gits recorded in log (recordingGit), in the order they ended.
 func gitCalls(t *testing.T, log string) []gitCall {
 	t.Helper()
 	data, err := os.ReadFile(log)
