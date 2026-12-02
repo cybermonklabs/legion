@@ -3851,6 +3851,7 @@ It decodes a `notice`, a `controller_notice`, a `supervise` row, an `update_ask`
 This release queues such rows: the `ci-failed` notice, a fix's start with `fix`, `fixFrom` and `fixBranch`, a start with `moveTo`, an update round's ask with `branch`, `ownFix` and `fixReads`, and a step record with `startCommit`, `endCommit` and `fixCheck`.
 It also records the fix that owns a merge forward under `fix` on the pull request's `merge_forward` and on each landing in its `earlier`, which the earlier release does not know.
 It also writes two new reasons of a hold on `issues.hold_reason`: `fix`, an issue held while its fix runs, and `ci`, an issue held until each check a CI job runs passes at its head.
+Its message of a CI settlement and the implementer's message of a failed CI job are `role_message` rows that carry `pull_request`, `head`, `check`, `ci_case`, `checks` and `statuses` beside their `role` and `body` (`record.RoleMessage`), and a release before those fields decodes a role message strictly too.
 
 At the rollback, with every daemon of the database stopped and before the earlier image is pinned, run the way back below in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with `<PROJECT>` the key of the project whose daemon rolls back.
 The outbox and `pending_task_deliveries` hold the rows of every project that shares the database, and the tables and the columns are the database's, so every daemon of one database moves back together.
@@ -3865,6 +3866,7 @@ update outbox set payload = payload - 'branch' - 'ownFix' - 'fixReads' where kin
 delete from outbox where kind = 'supervise' and (payload ? 'fix' or payload ? 'fixFrom') and split_part(issue, '-', 1) = '<PROJECT>';
 update outbox set payload = payload - 'moveTo' where kind = 'supervise' and payload ? 'moveTo' and split_part(issue, '-', 1) = '<PROJECT>';
 update outbox set payload = payload - 'startCommit' - 'endCommit' - 'fixCheck' where kind = 'step_record' and payload ?| array['startCommit', 'endCommit', 'fixCheck'] and split_part(issue, '-', 1) = '<PROJECT>';
+update outbox set payload = payload - 'pull_request' - 'head' - 'check' - 'ci_case' - 'checks' - 'statuses' where kind = 'role_message' and payload ?| array['pull_request', 'head', 'check', 'ci_case', 'checks', 'statuses'] and split_part(issue, '-', 1) = '<PROJECT>';
 update step_starts set record = record - 'startCommit' - 'endCommit' - 'fixCheck' where record ?| array['startCommit', 'endCommit', 'fixCheck'] and split_part(issue, '-', 1) = '<PROJECT>';
 update pull_requests set merge_forward = (merge_forward - 'fix') || case when jsonb_typeof(merge_forward->'earlier') = 'array' then jsonb_build_object('earlier', (select coalesce(jsonb_agg(landed - 'fix' order by at), '[]'::jsonb) from jsonb_array_elements(merge_forward->'earlier') with ordinality as earlier(landed, at))) else '{}'::jsonb end where (merge_forward ? 'fix' or jsonb_path_exists(merge_forward, '$.earlier[*].fix')) and split_part(issue, '-', 1) = '<PROJECT>';
 delete from pending_task_deliveries delivery where (to_jsonb(delivery) ->> 'fix')::int > 0;
@@ -3888,6 +3890,7 @@ The header of `20261130205630_fix_beside_steps.up.sql` carries this same block.
 The deletes and the updates of the outbox, the update of `step_starts.record` and the update of `pull_requests.merge_forward` are owed to the earlier release.
 The record a step's start keeps is copied into a step record by the roll forward of a rollback below the release that records each step, so its three members go too.
 The update of the merge forward takes `fix` off the ask and off each earlier landing, and leaves every other member and the landings in their order.
+The update of the role messages takes the six keys off each queued `role_message`, and leaves its `role` and its `body`, whose sentence names what they held.
 Three statements take the rows of every project, not only of `<PROJECT>`: the kind check the block writes again without the release's three kinds refuses a `fix_job_read`, a `ci_news` and a `beside_branches_delete` row of any project, and a pending delivery of a fix goes with the columns that name it.
 That delete reads the column through the row's JSON, so a later run, which finds the column dropped, deletes nothing.
 The block takes those three kinds out of the list the check holds and keeps every other kind in it, so a kind a later migration added stays taken after the way back.

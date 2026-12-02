@@ -10,8 +10,9 @@ import (
 // settlementMessage is the message a settlement of pr tells the role holder token: its body is
 // settledChecks' sentence and that nothing moved on it, and its fields are the values that
 // sentence is written from (settledViewOf): the pull request, the checked head, each check as
-// name=word in name order, and each commit status as context=state in context order. A role reads
-// each as a value and not only inside a sentence.
+// name=word in name order, and each commit status as context=state in context order. The outbox
+// publishes the body alone, so the fields are for the queued row's readers and not for the role
+// (record.RoleMessage).
 func settlementMessage(token string, pr record.PullRequest) record.RoleMessage {
 	view := settledViewOf(pr)
 	names := make([]string, 0, len(view.shown))
