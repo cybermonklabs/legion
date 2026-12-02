@@ -337,7 +337,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 // both the count of lanes and the count of kinds.
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	every := []OutboxKind{OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
-		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch,
+		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
@@ -418,6 +418,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindIssueSuspend:             "",
 		OutboxKindWorkspaceRemove:          "",
 		OutboxKindIssueBranch:              "",
+		OutboxKindTaskBranch:               "",
 		OutboxKindIssueBundle:              "",
 		OutboxKindIssueRelease:             "",
 		OutboxKindGatedStepsPublish:        "",
@@ -543,6 +544,9 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		// The project's controller session, written to Dispatch's project record
 		// (the daemon's publishProjectController), publishes to no role.
 		OutboxKindProjectControllerPublish: false,
+		// A task's branch, made on GitHub from the plan's task (the daemon's taskBranch), publishes to
+		// no role.
+		OutboxKindTaskBranch: false,
 	}
 	run := map[OutboxKind]bool{}
 	for _, lane := range OutboxLanes() {
