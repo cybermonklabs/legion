@@ -432,7 +432,7 @@ func (sites blockPathVisitSites) profileVisits(t *testing.T, profile string) int
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }() // Read only: a close error loses nothing.
 	lines := bufio.NewScanner(file)
 	if !lines.Scan() || lines.Text() != "mode: count" {
 		t.Fatalf("%s: want count-mode coverage profile, got %q (%v)", profile, lines.Text(), lines.Err())

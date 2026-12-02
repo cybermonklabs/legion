@@ -247,7 +247,8 @@ func rollbackResidentEdit(t *testing.T, peer *roomPeer, target string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	// The explicit rollback below reports its error; this one only ends a transaction a failure left open.
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := peer.service.Join(ctx, tx)
 	defer ledger.Discard()
 	outcome, err := peer.service.ApplyOps(joined, peer.artifactID,
