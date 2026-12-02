@@ -170,7 +170,7 @@ func (r cutRow) Scan(dest ...any) error {
 // whatever context the statement's call names, and so does each savepoint that it opens. The pool
 // opens it read-only (Pool.begin), so its savepoints are read-only too. It refuses each way to
 // send SQL that it cannot bind (RefusedAtCutError). Commit and Rollback are the transaction's
-// own, so a trackedTx inside it still clears its hold mark and takes its BeforeCommit step.
+// own, so a trackedTx inside it still clears its hold mark and takes its BeforeCommit steps.
 type cutTx struct {
 	pgx.Tx
 	cut asof.Cut

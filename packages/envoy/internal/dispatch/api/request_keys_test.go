@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -770,7 +771,8 @@ func TestAFailureAfterACommittedWriteIsAnsweredCommitted(t *testing.T) {
 
 // A holder that was only slow - its lease lapsed while it held its write open - loses its key to
 // the repeat past the lease, which runs the request and commits its write. The slow holder's commit
-// is then refused and its write rolls back, so the request is written once.
+// is then refused and its write rolls back before its COMMIT (store.RolledBackBeforeCommit), so the
+// request is written once.
 func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 	t.Parallel()
 	holding := make(chan struct{})
@@ -808,8 +810,9 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 		t.Fatalf("the repeat past the lease: status=%d body=%s, want run 2", takeover.Code, takeover.Body.String())
 	}
 	releaseOnce()
-	if err := testwait.Receive(t, "the old holder's commit result", slow); err != errRequestKeyTakenOver {
-		t.Fatalf("the slow holder's commit = %v, want %v", err, errRequestKeyTakenOver)
+	var rolledBack *store.RolledBackBeforeCommit
+	if err := testwait.Receive(t, "the old holder's commit result", slow); !errors.As(err, &rolledBack) || rolledBack.Err != errRequestKeyTakenOver {
+		t.Fatalf("the slow holder's commit = %v, want %v rolled back before its COMMIT", err, errRequestKeyTakenOver)
 	}
 	if first := awaitResponse(t, answered); first.Code != http.StatusConflict {
 		t.Fatalf("the slow holder's answer: status=%d body=%s, want 409", first.Code, first.Body.String())

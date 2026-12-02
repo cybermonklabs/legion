@@ -1116,9 +1116,10 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 // begin is the guarded body both transaction entry points share: guard runs in the exported
 // method, as it does in every exported method that hands out one of this pool's connections,
 // so a refusal records the caller that asked for the transaction rather than one of this
-// pool's own frames. A transaction with nothing to do at either end - no hold mark to clear and no
-// BeforeCommit step to take - is handed on as pgx opened it: a trackedTx around it would only
-// forward its Commit and Rollback. A transaction opened under a cut is read-only, whatever access
+// pool's own frames. A transaction with nothing to do at either end - no hold mark to clear, and
+// neither the fence's step (WithFenceStep) nor the commit mark (WithBeforeCommit) to take - is
+// handed on as pgx opened it: a trackedTx around it would only forward its Commit and Rollback.
+// Either step alone has it wrapped. A transaction opened under a cut is read-only, whatever access
 // mode options name, and binds its statements to that cut (cutTx), around whatever begin would
 // hand on without one. A begin query that options name (pgx.TxOptions.BeginQuery) sets its own
 // access mode, so under a cut the pool refuses it.
@@ -1135,9 +1136,10 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 		return nil, err
 	}
 	release := hold(ctx)
-	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	if release != nil || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit}
+	fence, _ := ctx.Value(fenceStepKey{}).(BeforeCommit)
+	commitMark, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	if release != nil || fence != nil || commitMark != nil {
+		tx = &trackedTx{Tx: tx, release: release, fence: fence, commitMark: commitMark}
 	}
 	if atCut {
 		tx = &cutTx{Tx: tx, cut: cut}
@@ -1146,46 +1148,93 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
 
 // BeforeCommit is a step every transaction a request opens takes just before its COMMIT, inside
-// that transaction, so what it writes commits with the request's own write or not at all. An
-// error from it rolls the transaction back, and Commit returns that error.
+// that transaction, so what it writes commits with the request's own write or not at all. A
+// request's context holds two of them, each in a slot of its own: the Legion fence's
+// (WithFenceStep), which the transaction takes first, and the keyed layer's commit mark
+// (WithBeforeCommit), which it takes second. An error from either rolls the transaction back
+// before any COMMIT is sent, no step after it runs, and Commit returns it wrapped in a
+// *RolledBackBeforeCommit.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
-type beforeCommitKey struct{}
+// beforeCommitKey holds the commit mark's slot (WithBeforeCommit), and fenceStepKey the Legion
+// fence's (WithFenceStep).
+type (
+	beforeCommitKey struct{}
+	fenceStepKey    struct{}
+)
 
-// WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
-// or a context derived from it, takes before it commits (BeforeCommit). A keyed write marks its
-// Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go).
-// A transaction already failed when its caller commits it skips the step: pgx answers that commit
-// with its own rollback error, as it would without one.
+// WithBeforeCommit returns ctx carrying step in the commit mark's slot, which every transaction
+// this pool opens under ctx, or a context derived from it, takes before it commits (BeforeCommit),
+// after the fence's step (WithFenceStep). A keyed write marks its Idempotency-Key committed this
+// way, in the transaction of the write itself (api/request_keys.go). A second call replaces the
+// step of the first, and leaves the fence's slot as it is. A transaction already failed when its
+// caller commits it skips both steps: pgx answers that commit with its own rollback error, as it
+// would without one.
 func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, step)
 }
 
-// WithoutBeforeCommit returns ctx with the step taken off, for a transaction of a request's that
-// writes none of the request's own work: the document rooms' conditional-edit queue takes its
-// bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
-// the request's write and a crash between the two must leave the key for the repeat to run rather
-// than answer it KEY_COMMITTED for a write nobody made.
+// WithoutBeforeCommit returns ctx with the commit mark's step taken off, for a transaction of a
+// request's that writes none of the request's own work: the document rooms' conditional-edit queue
+// takes its bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits
+// before the request's write and a crash between the two must leave the key for the repeat to run
+// rather than answer it KEY_COMMITTED for a write nobody made, and so does the record of a
+// write's related checks (api's insertRelatedChecks). It leaves the fence's step (WithFenceStep):
+// such a transaction still commits for the request, so a daemon write's transaction of either
+// kind checks the Legion fence before it commits.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 
-// trackedTx clears the caller's mark however the transaction ends, and takes the caller's
-// BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
-// release absorbs that second call. Either part may be absent: a context the pool does not track
-// has no mark, and one with no step commits as it is.
-type trackedTx struct {
-	pgx.Tx
-	release      func()
-	beforeCommit BeforeCommit
+// WithFenceStep returns ctx carrying step in the Legion fence's slot, which every transaction this
+// pool opens under ctx, or a context derived from it, takes before it commits (BeforeCommit), ahead
+// of the commit mark (WithBeforeCommit), so a transaction the fence refuses marks no key committed.
+// The API puts the step of a Legion daemon's write here (legion.TransactionStep); WithBeforeCommit
+// and WithoutBeforeCommit leave it as it is. A second call replaces the step of the first.
+func WithFenceStep(ctx context.Context, step BeforeCommit) context.Context {
+	return context.WithValue(ctx, fenceStepKey{}, step)
 }
 
+// RolledBackBeforeCommit is what Commit returns when a BeforeCommit step refused the transaction:
+// the transaction was rolled back and no COMMIT was sent, so nothing it wrote committed, and the
+// caller knows that, as it does not for a COMMIT that failed. Err is the step's own error, and
+// Unwrap returns it, so errors.Is and errors.As find the step's error through it (the keyed layer's
+// own refusals, the fence's legion.StaleEpochError).
+type RolledBackBeforeCommit struct {
+	Err error
+}
+
+func (e *RolledBackBeforeCommit) Error() string {
+	return "the transaction was rolled back before its COMMIT: " + e.Err.Error()
+}
+
+func (e *RolledBackBeforeCommit) Unwrap() error { return e.Err }
+
+// trackedTx clears the caller's hold mark however the transaction ends, and takes the caller's two
+// BeforeCommit steps before it commits: the fence's, then the commit mark. Callers commit and then
+// run a deferred rollback; the release absorbs that second call. Each part may be absent: a context
+// the pool does not track has no hold mark, and one with neither step commits as it is.
+type trackedTx struct {
+	pgx.Tx
+	release    func()
+	fence      BeforeCommit
+	commitMark BeforeCommit
+}
+
+// Commit takes the fence's step and then the commit mark, while the transaction is in its block
+// and not failed (TxStatus 'T'), and then commits. A step's error rolls the transaction back,
+// stops the steps after it, and is returned as a *RolledBackBeforeCommit.
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
-	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
-		if err := t.beforeCommit(ctx, t.Tx); err != nil {
-			_ = t.Tx.Rollback(ctx)
-			return err
+	if (t.fence != nil || t.commitMark != nil) && t.Tx.Conn().PgConn().TxStatus() == 'T' {
+		for _, step := range [...]BeforeCommit{t.fence, t.commitMark} {
+			if step == nil {
+				continue
+			}
+			if err := step(ctx, t.Tx); err != nil {
+				_ = t.Tx.Rollback(ctx)
+				return &RolledBackBeforeCommit{Err: err}
+			}
 		}
 	}
 	return t.Tx.Commit(ctx)

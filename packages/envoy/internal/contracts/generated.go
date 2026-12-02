@@ -752,6 +752,23 @@ const BusUnansweredPrefix = "envoy: the message bus did not answer"
 const DispatchLoginHeader = "Dispatch-Login"
 const DispatchLoginChanged = "LOGIN_CHANGED"
 
+// LegionEpochHeader is the request header a Legion daemon puts on each write, naming its project
+// and its epoch (<project>/<epoch>), which Dispatch compares with the project's fence. The codes
+// beside it are the refusals the daemon acts on: StaleEpochCode, a write below the fence or with no
+// header above 0; EpochNotRaisedCode, a write above the fence; FenceBusyCode and
+// FenceNotCheckedCode, a raise of the fence to send again after its Retry-After; and
+// RoleHoldersChangedCode, a write of an issue's role-holder set whose expected_revision is not the
+// stored set's. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
+// packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
+const (
+	LegionEpochHeader      = "Legion-Epoch"
+	StaleEpochCode         = "STALE_EPOCH"
+	EpochNotRaisedCode     = "EPOCH_NOT_RAISED"
+	FenceBusyCode          = "FENCE_BUSY"
+	FenceNotCheckedCode    = "FENCE_NOT_CHECKED"
+	RoleHoldersChangedCode = "ROLE_HOLDERS_CHANGED"
+)
+
 // DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
 // with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should
 // be served markdown with none of an ask block's eight server-owned attributes. Generated from

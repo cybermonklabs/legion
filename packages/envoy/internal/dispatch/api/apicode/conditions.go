@@ -458,6 +458,25 @@ var (
 	PlanOfAnotherIssue     = Condition{"plan of another issue"}
 )
 
+// The conditions of a raise of a project's Legion fence, and of a write of an issue's role-holder
+// set that names the revision it replaces.
+var (
+	// FenceRaisedByAnother is a raise of a project's fence by a caller that is not the project's
+	// daemon (FenceWriter).
+	FenceRaisedByAnother = Condition{"fence raised by another than the project's daemon"}
+	// FenceEpochInvalid is a raise whose epoch is no whole number from 1 (FenceInput).
+	FenceEpochInvalid = Condition{"fence epoch invalid"}
+	// FenceGateHeld is a raise whose wait for the transactions of an older epoch outlasted its
+	// bound (FenceBusy).
+	FenceGateHeld = Condition{"fence gate held past the raise's bound"}
+	// FenceUncheckedBuildServes is a raise while a server process of a build that does not check
+	// the fence may still serve (FenceNotChecked).
+	FenceUncheckedBuildServes = Condition{"a build that does not check the fence may serve"}
+	// RoleHoldersRevised is a write of an issue's role-holder set whose expected_revision is not
+	// the stored set's revision (RoleHoldersChanged).
+	RoleHoldersRevised = Condition{"role holders revised since the expected revision"}
+)
+
 // The conditions of an ask's write: its reword, its answer, its decline and resolution, its
 // followers.
 var (

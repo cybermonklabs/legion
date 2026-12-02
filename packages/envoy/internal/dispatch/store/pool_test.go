@@ -676,3 +676,115 @@ func beginFromOneSite(ctx context.Context, pool *Pool) (pgx.Tx, error) {
 func beginFromAnotherSite(ctx context.Context, pool *Pool) (pgx.Tx, error) {
 	return pool.Begin(ctx)
 }
+
+// stepRefusal is a BeforeCommit step's own error, which a caller of Commit looks for by its type.
+type stepRefusal struct{ step string }
+
+func (r *stepRefusal) Error() string { return r.step + " refused the commit" }
+
+// A transaction a request opens takes two steps before its COMMIT (BeforeCommit): the Legion
+// fence's (WithFenceStep), then the keyed layer's commit mark (WithBeforeCommit), in that order
+// whichever was set first. WithoutBeforeCommit takes the mark off and leaves the fence's step, so
+// a request's bookkeeping transaction (docs.Service.admitConditionalEdit, api's
+// insertRelatedChecks) is still fenced, and the fence's step alone has the transaction wrapped. A
+// step's refusal rolls the transaction back before any COMMIT is sent: nothing it wrote is stored,
+// no step after it runs, the caller's hold mark is cleared, and Commit answers a
+// *RolledBackBeforeCommit through which errors.Is and errors.As find the step's own error. A
+// transaction that has already failed takes neither step, and Commit answers pgx's rollback.
+func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
+	database := openEmptyTestStore(t)
+	if _, err := database.Pool.Exec(context.Background(), `create table seam_writes (n integer primary key)`); err != nil {
+		t.Fatalf("create the table the transactions write: %v", err)
+	}
+	var ran []string
+	step := func(name string, refusal error) BeforeCommit {
+		return func(_ context.Context, tx pgx.Tx) error {
+			if status := tx.Conn().PgConn().TxStatus(); status != 'T' {
+				t.Errorf("the %s step ran in a transaction whose status is %q, want T", name, status)
+			}
+			ran = append(ran, name)
+			return refusal
+		}
+	}
+	fenceRefusal, markRefusal := &stepRefusal{step: "the fence"}, &stepRefusal{step: "the mark"}
+	both := func(ctx context.Context, fence, mark error) context.Context {
+		return WithBeforeCommit(WithFenceStep(ctx, step("fence", fence)), step("mark", mark))
+	}
+	tracked := WithTransactionTracking(context.Background())
+	for n, row := range []struct {
+		name string
+		ctx  context.Context
+		// failed is a transaction whose last statement failed before its commit.
+		failed bool
+		ran    []string
+		// refusal is the step's error Commit answers through *RolledBackBeforeCommit, nil where the
+		// transaction commits; failed answers pgx's own rollback.
+		refusal error
+	}{
+		{name: "both steps", ctx: both(context.Background(), nil, nil), ran: []string{"fence", "mark"}},
+		{name: "both steps on a tracked request", ctx: both(tracked, nil, nil), ran: []string{"fence", "mark"}},
+		{
+			name: "the mark set before the fence's step",
+			ctx:  WithFenceStep(WithBeforeCommit(context.Background(), step("mark", nil)), step("fence", nil)),
+			ran:  []string{"fence", "mark"},
+		},
+		{name: "the mark taken off", ctx: WithoutBeforeCommit(both(context.Background(), nil, nil)), ran: []string{"fence"}},
+		{name: "the fence's step refuses", ctx: both(tracked, fenceRefusal, nil), ran: []string{"fence"}, refusal: fenceRefusal},
+		{
+			name: "the fence's step refuses with the mark taken off",
+			ctx:  WithoutBeforeCommit(both(context.Background(), fenceRefusal, nil)), ran: []string{"fence"}, refusal: fenceRefusal,
+		},
+		{name: "the mark refuses", ctx: both(tracked, nil, markRefusal), ran: []string{"fence", "mark"}, refusal: markRefusal},
+		{name: "a transaction already failed", ctx: both(tracked, nil, nil), failed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ran = nil
+			tx, err := database.Pool.Begin(row.ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if _, err := tx.Exec(row.ctx, `insert into seam_writes (n) values ($1)`, n); err != nil {
+				t.Fatalf("write row %d: %v", n, err)
+			}
+			if row.failed {
+				if _, err := tx.Exec(row.ctx, `insert into seam_writes (n) values ($1)`, n); err == nil {
+					t.Fatalf("write row %d twice: no error, want the primary key's", n)
+				}
+			}
+			err = tx.Commit(row.ctx)
+			if !slices.Equal(ran, row.ran) {
+				t.Errorf("the steps run before the commit: %q, want %q", ran, row.ran)
+			}
+			var rolledBack *RolledBackBeforeCommit
+			switch {
+			case row.failed:
+				if !errors.Is(err, pgx.ErrTxCommitRollback) || errors.As(err, &rolledBack) {
+					t.Errorf("the commit of a failed transaction answered %v, want pgx's rollback and no step's", err)
+				}
+			case row.refusal == nil:
+				if err != nil {
+					t.Errorf("the commit answered %v, want nil", err)
+				}
+			default:
+				var refused *stepRefusal
+				if !errors.As(err, &rolledBack) || rolledBack.Err != row.refusal {
+					t.Errorf("the commit answered %#v, want a *RolledBackBeforeCommit holding %v", err, row.refusal)
+				}
+				if !errors.Is(err, row.refusal) || !errors.As(err, &refused) || refused != row.refusal {
+					t.Errorf("the commit answered %v, through which errors.Is and errors.As do not find %v", err, row.refusal)
+				}
+				if err != nil && !strings.Contains(err.Error(), row.refusal.Error()) {
+					t.Errorf("the commit's error reads %q, which does not name the step's %q", err, row.refusal)
+				}
+			}
+			var stored bool
+			if err := database.Pool.QueryRow(row.ctx, `select exists (select from seam_writes where n = $1)`, n).Scan(&stored); err != nil {
+				t.Fatalf("read whether row %d is stored, after the transaction ended on the same context: %v", n, err)
+			}
+			if want := row.refusal == nil && !row.failed; stored != want {
+				t.Errorf("row %d stored %v, want %v", n, stored, want)
+			}
+		})
+	}
+}

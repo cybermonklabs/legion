@@ -243,10 +243,11 @@ const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
 // duty's leases (duty.leaseNamespace, "LOOP"), a conditional edit's admission
 // (conditionalEditQueueLockNamespace), the test hooks (the api package's
 // testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS), a person's marks (the
-// api package's personMarksLockNamespace, "MARK") and the boot's repository rename pass
-// (store.repoRenameLockNamespace, "RNAM"), and with the hashtext of a name by the
-// issue-dependency locks (api's lockProjectIssueDependencies and the deployment's own,
-// lockDeploymentIssueDependencies); no two of those first keys are equal.
+// api package's personMarksLockNamespace, "MARK"), the boot's repository rename pass
+// (store.repoRenameLockNamespace, "RNAM") and the Legion fence's gate and activation lock
+// (legion.FenceGateNamespace, "FENC", and legion.FenceActivationNamespace, "FENA"), and with the
+// hashtext of a name by the issue-dependency locks (api's lockProjectIssueDependencies and the
+// deployment's own, lockDeploymentIssueDependencies); no two of those first keys are equal.
 const copiedAsksLockNamespace int32 = 0x434F5059
 
 // lockProjectCopies serialises, for a project document, its project's copy bookkeeping: a

@@ -3007,6 +3007,15 @@ The column is a plain nullable add, a catalog change that rewrites no row, and `
 it refuses and rewrites no row, and its census answers `0`.
 The release before it names its columns in every statement on `dashboard_builds` and never reads the new one, and the trigger stamps that release's builds too as their processes leave, so the two roll side by side; rolling back past it is an image rollback alone.
 
+Migration `20261202165325_legion_fences` creates `legion_fences`, one row for each Legion daemon project whose fence a raise set (`legion.RaiseFence`, its only writer): the epoch from 1, when the raise committed and the session that raised it; no row is a fence of 0.
+It adds `server_processes.fence_protocol`, `smallint not null default 0`: this build registers 1 (`processes.FenceProtocol`), and a row of the release before it, which names its columns in every statement on the table, reads 0.
+A raise of a fence answers `503 FENCE_NOT_CHECKED` while any row reads 0, live or not yet pruned (`processes.EarlierFenceBuilds`).
+The trigger `server_processes_legion_fence_activation` runs the function `legion_fence_activation` before the insert of a row at 0, which Postgres fires for `insert … on conflict … do update` too, so it covers an earlier build's registration and each return of its lapsed or pruned row.
+It refuses an insert in a transaction at another level than read committed with SQLSTATE `LF001` (`legion.SQLStateActivationIsolation`), and otherwise takes the fence's activation lock exclusively (`legion.FenceActivationNamespace`, which a raise takes shared) and refuses the insert with SQLSTATE `LF002` (`legion.SQLStateActivationBesideAFence`), its message naming the fence, while `legion_fences` holds any row.
+So a build that does not check the fence registers and serves beside this one until the first raise, and its boot fails at its registration from then on.
+The table is new, the column's constant default rewrites no row, the new table's foreign key takes `projects` `SHARE ROW EXCLUSIVE` and the `alter table` and `create trigger` take `server_processes` for the migration's short transaction; it refuses and rewrites no row, and its census answers `0`.
+Rolling back past it with a fence standing stops the release before at its registration: delete every row of `legion_fences` first.
+
 Migration `0137_request_keys` creates `request_keys`, the one record of every keyed write (Keyed writes, below), and its two indexes:
 `request_keys_created_at`, for the sweep that deletes a key past its 24 hours, and the partial `request_keys_owed_sends` (`created_at`, over rows with no answer yet whose recovery point names a message), for the delivery sweep's read of a keyed send whose process died before its first attempt.
 It is a new table that touches no row, which the release before it neither reads nor writes; its census answers `0`.

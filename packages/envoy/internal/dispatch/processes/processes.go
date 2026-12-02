@@ -23,7 +23,9 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake).
+// before it takes a project's starting point (EarlierLegionIntake), and whether it checks the Legion
+// fence (FenceProtocol, migration 20261202165325), which a raise of a fence reads first
+// (EarlierFenceBuilds, legion.RaiseFence).
 package processes
 
 import (
@@ -151,11 +153,14 @@ type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
+// processColumns is the select list of a Process, in scanProcesses' order.
+const processColumns = `instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
+		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false)`
+
 // selectLive reads every row whose heartbeat is within the live window of the database's now(),
 // the oldest process first.
 const selectLive = `
-	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
-		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false)
+	select ` + processColumns + `
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -190,6 +195,40 @@ func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 	return earlier, nil
 }
 
+// FenceProtocol is the Legion fence protocol this build registers in server_processes
+// (fence_protocol, migration 20261202165325_legion_fences; admit): 1, a build that checks the
+// Legion fence of each daemon write (legion.TransactionStep). A row at 0, the column's default, is
+// written by a build before this one, which writes a deposed daemon's writes unchecked: a raise of
+// a fence answers 503 FENCE_NOT_CHECKED while one is in the registry (EarlierFenceBuilds), and the
+// database refuses its insert once a fence stands (the migration's trigger).
+const FenceProtocol = 1
+
+// selectEarlierFenceBuilds reads every row at fence_protocol 0, live or not, the oldest process
+// first.
+const selectEarlierFenceBuilds = `
+	select ` + processColumns + `
+	from server_processes
+	where fence_protocol = 0
+	order by started_at, instance`
+
+// EarlierFenceBuilds returns every process of a build before FenceProtocol in the registry: each
+// server_processes row at fence_protocol 0, live or lapsed, until it is deregistered or pruned
+// (PruneAge), the oldest first. A lapsed process may still serve, its registry's one connection
+// cut while its request pool commits, so a raise of a fence counts it until its row is gone
+// (legion.RaiseFence, which reads this through its own transaction after the fence's activation
+// lock).
+func EarlierFenceBuilds(ctx context.Context, db Querier) ([]Process, error) {
+	rows, err := db.Query(ctx, selectEarlierFenceBuilds)
+	if err != nil {
+		return nil, fmt.Errorf("read the server processes of a build that does not check the Legion fence: %w", err)
+	}
+	earlier, err := scanProcesses(rows)
+	if err != nil {
+		return nil, fmt.Errorf("read the server processes of a build that does not check the Legion fence: %w", err)
+	}
+	return earlier, nil
+}
+
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
 // database's now(), the oldest first.
 func Live(ctx context.Context, db Querier) ([]Process, error) {
@@ -197,20 +236,26 @@ func Live(ctx context.Context, db Querier) ([]Process, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the live server processes: %w", err)
 	}
+	live, err := scanProcesses(rows)
+	if err != nil {
+		return nil, fmt.Errorf("read the live server processes: %w", err)
+	}
+	return live, nil
+}
+
+// scanProcesses reads rows, each processColumns, to their end and closes them.
+func scanProcesses(rows pgx.Rows) ([]Process, error) {
 	defer rows.Close()
-	var live []Process
+	var found []Process
 	for rows.Next() {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
 			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore); err != nil {
-			return nil, fmt.Errorf("read the live server processes: %w", err)
+			return nil, err
 		}
-		live = append(live, p)
+		found = append(found, p)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the live server processes: %w", err)
-	}
-	return live, nil
+	return found, rows.Err()
 }
 
 // Bucketless returns the live processes (Live) with no bucket: each one started without
@@ -379,7 +424,12 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // and stamps the earlier build's mark (migration 20261115200014), which a registration of this
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake).
+// (EarlierLegionIntake). And it names this build's Legion fence protocol, FenceProtocol, on its
+// insert and on its conflict's update: the column's default, 0, is a build's that does not check
+// the fence, whose insert the database refuses once a fence stands (migration 20261202165325) and
+// whose row holds every raise of a fence at FENCE_NOT_CHECKED (EarlierFenceBuilds). The insert
+// proposes 1, so the migration's BEFORE INSERT trigger, which fires for a row at 0 alone, does not
+// fire for it, whether the row is new or the conflict's update takes it.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -397,12 +447,12 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 	if _, err := tx.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		on conflict (instance) do update set heartbeat_at = now()`,
+			legion_state_intake, fence_protocol)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		on conflict (instance) do update set heartbeat_at = now(), fence_protocol = excluded.fence_protocol`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, FenceProtocol); err != nil {
 		return nil, err
 	}
 	return nil, nil

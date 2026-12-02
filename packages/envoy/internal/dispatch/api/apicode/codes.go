@@ -474,11 +474,38 @@ var (
 	// Legion daemon reads to end a row on.
 	PlanInput      = both(contracts.PlanInputCode, http.StatusBadRequest)
 	PlanOtherIssue = both(contracts.PlanOtherIssueCode, http.StatusConflict)
+	// The refusals of the Legion fence that the Legion daemon acts on (legion.TransactionStep,
+	// legion.RaiseFence): a daemon write whose epoch is below its project's fence, or that names
+	// none once the fence is above 0, and one whose epoch is above it; a raise of the fence whose
+	// wait for an older epoch's transactions outlasted its bound, and one beside a server process of
+	// a build that does not check the fence.
+	StaleEpoch      = both(contracts.StaleEpochCode, http.StatusConflict)
+	EpochNotRaised  = both(contracts.EpochNotRaisedCode, http.StatusConflict)
+	FenceBusy       = both(contracts.FenceBusyCode, http.StatusServiceUnavailable)
+	FenceNotChecked = both(contracts.FenceNotCheckedCode, http.StatusServiceUnavailable)
+	// RoleHoldersChanged refuses a write of an issue's role-holder set whose expected_revision is
+	// not the stored set's revision, also where its pairs are the stored ones.
+	RoleHoldersChanged = both(contracts.RoleHoldersChangedCode, http.StatusConflict)
 
 	// AnswerNotKept answers a repeat of a keyed write whose first answer could not be kept, with
 	// the status that first answer had (request_keys.go): its status is the call's, so
 	// writeErrorAt writes it.
 	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept)
+)
+
+// The Legion fence's refusals that name a fault of the caller's own build or credential, which no
+// client acts on, so the contracts package names none of them, beside the fence's refusals above
+// that the Legion daemon acts on.
+var (
+	// EpochInput refuses a Legion daemon's write whose Legion-Epoch does not parse, is sent twice,
+	// or names another project than the daemon's own.
+	EpochInput = both("EPOCH_INPUT", http.StatusBadRequest)
+	// FenceInput refuses a raise of a project's Legion fence whose epoch is no whole number from 1.
+	FenceInput = both("FENCE_INPUT", http.StatusBadRequest)
+	// FenceWriter refuses a raise of a project's Legion fence by a caller that is not that
+	// project's daemon: a credential that proves no session legion-daemon:{key}, holds no
+	// legion-status, or holds person.
+	FenceWriter = both("FENCE_WRITER", http.StatusForbidden)
 )
 
 // The identity layer's codes, which an authenticated route answers a caller that does not
