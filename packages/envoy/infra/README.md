@@ -4657,7 +4657,7 @@ A deployment watches the count instead, with an alert below the cap on the hub e
 That series is each server's own count, of the consumers with a copy on it, while the cap counts every consumer once across the cluster.
 A consumer with fewer copies than the stream, such as one created with `Replicas: 1`, adds to some servers' counts and not others, so the highest server's count can stay below the cap's count: an alert on it opens late when such consumers spread over the servers.
 Only the hub's own exporters count, matched by project, cluster and namespace, since another NATS deployment in the same metrics scope can serve a stream of the same name.
-The reference deployment's alert is its policy `hub-stream-consumers` (`envoy-cluster/hubalerts.go`, from its pull request 5890): the highest count a hub server reports for `ENVOY_NOTIFICATIONS`, above a line set well below the cap, for 5 minutes, with that file's own reasoning for the line and for the one-copy consumers it leaves open.
+The deployment's alert reads the highest count one hub server reports for `ENVOY_NOTIFICATIONS`, above a line set well below the cap, for 5 minutes.
 No deployment lists a daemon entry with `-` until such an alert is applied (`scopeGrant`'s precondition, `internal/cipher/natscallout/scope.go`).
 
 #### What stays outside the hold

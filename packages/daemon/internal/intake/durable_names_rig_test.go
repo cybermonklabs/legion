@@ -217,7 +217,8 @@ func tableConsumerOf(t testing.TB, consumers *Consumers, name string) *tableCons
 	return nil
 }
 
-// isFresh reports whether physical is a fresh name of logical: logical, '~' and a NUID.
+// isFresh reports whether physical is a fresh name of logical: logical, '~' and a
+// consumernames.FreshName suffix.
 func isFresh(logical, physical string) bool {
 	rest, ok := strings.CutPrefix(physical, logical+"~")
 	return ok && len("~"+rest) == len(consumernames.FreshName(""))

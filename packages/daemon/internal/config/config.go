@@ -338,13 +338,13 @@ type Config struct {
 	// (leakguard.Manifest). The zero Setting is a deployment that runs no shared leak check of its
 	// own (resolveLeakCheck).
 	LeakCheck leakguard.Setting
-	// ConsumerNames is `consumer_names`: how the daemon names its durable consumers. Absent or
-	// `fixed` is the fixed names legion-go-<project>-<kind> the daemon has always used, and `fresh`
-	// a fresh physical name at each creation behind the selection record of intake_consumers
-	// (intake.ConsumerSpec.Names). Any other value refuses the load, naming it, an empty value
-	// included: only an absent key is the default. The listener reads its own choice from
-	// ENVOY_CONSUMER_NAMES; the daemon reads its settings from this file alone, and never that
-	// variable.
+	// ConsumerNames is `consumer_names`: how the daemon names its durable consumers. An absent key,
+	// one with no value (null) and `fixed` are the fixed names legion-go-<project>-<kind> the daemon
+	// has always used, and `fresh` a fresh physical name at each creation behind the selection
+	// record of intake_consumers (intake.ConsumerSpec.Names). Any other value refuses the load,
+	// naming it, an empty string included: only an absent key or one with no value is the default.
+	// The listener reads its own choice from ENVOY_CONSUMER_NAMES; the daemon reads its settings
+	// from this file alone, and never that variable.
 	ConsumerNames consumernames.Mode
 	// Hooks is `hooks`: the deployment's own prompts, each put in front of named roles every
 	// Every moves back of the moves it selects. DefaultHooks() while the file names no key, and
@@ -1753,10 +1753,11 @@ func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 }
 
 // resolveConsumerNames settles `consumer_names` as every creator reads its mode
-// (consumernames.ParseMode): `fixed` when the file names none. A key the file names empty is
-// refused, as any other value that is neither mode is, although ParseMode reads "" as fixed: only
-// an absent key is the default. The refusal names the file's key, not ParseMode's environment
-// variable, since the daemon reads no variable for it.
+// (consumernames.ParseMode): `fixed` when the file names none or names the key with no value
+// (null), which readString reads as unset. A key the file names as an empty string is refused, as
+// any other value that is neither mode is, although ParseMode reads "" as fixed: only an absent key
+// or one with no value is the default. The refusal names the file's key, not ParseMode's
+// environment variable, since the daemon reads no variable for it.
 func resolveConsumerNames(file fileConfig, cfg *Config) error {
 	if file.ConsumerNames == nil {
 		cfg.ConsumerNames = consumernames.ModeFixed

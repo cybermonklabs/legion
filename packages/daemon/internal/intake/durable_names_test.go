@@ -146,9 +146,9 @@ func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 
 // On fixed names the daemon reads its database's cutover marker at the boot and refuses to start
 // once the operator's convert has written "done", naming consumer_names: the fixed names it would
-// create are the ones the cutover converted away, so creating them again would run today's race on
-// a converted store. With no marker, before any cutover, and after a rollback, which restores the
-// fixed names, it opens them as main does.
+// create are the ones the cutover converted away, so creating them again would run the race of a
+// delete and a create of one name on a converted store. With no marker, before any cutover, and
+// after a rollback, which restores the fixed names, it opens them.
 func TestFixedNamesRefuseADatabaseTheCutoverConverted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -442,8 +442,8 @@ func TestAFreshDaemonAtTheConsumerCapDialsNoRetiredName(t *testing.T) {
 // that candidate open for Step 0, and the next try retires it and reserves another. Run tries a
 // private consumer's open again until one goes through (retryPrivate), so a daemon at the cap
 // would otherwise hold one connection more per try. After each refused try the daemon holds no
-// connection of the logical name. The control is the code before this row, which closed none on a
-// failed Ensure: one connection more per try.
+// connection of the logical name. The control, a daemon that closes none on a failed Ensure, holds
+// one connection more per try.
 func TestACreateRefusedAtTheCapLeavesNoConnectionOpen(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -479,8 +479,8 @@ func TestACreateRefusedAtTheCapLeavesNoConnectionOpen(t *testing.T) {
 // candidate on the candidate's own connection, finds it gone, and retires it. The daemon then
 // closes the connections of the names the record retired, never the current's nor an open
 // candidate's, which an open of a private consumer settling beside it may still create. The
-// control is the code before this row, under which the abandoned candidate's connection stayed
-// open.
+// control, a daemon that closes no connection of a name the read retired, keeps the abandoned
+// candidate's connection open.
 func TestAReadThatAbandonsACreateLeavesNoConnectionOpen(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -515,9 +515,8 @@ func TestAReadThatAbandonsACreateLeavesNoConnectionOpen(t *testing.T) {
 // grant holds the fixed names' info, never on a generation's, which no fixed name has. A fixed name
 // the stream no longer holds closes the replace and the boot opens. One the stream still holds
 // stops the boot naming the delete the daemon cannot make, and the replace stays open for the
-// operator, who deletes the fixed name. The control is the code before this row, which read the
-// fixed name through a generation's connection and stopped every such boot, the fixed name gone or
-// not.
+// operator, who deletes the fixed name. The control, a daemon that reads the fixed name through a
+// generation's connection, stops every such boot, the fixed name gone or not.
 func TestAFreshBootSettlesAConvertsReplaceOnItsOwnConnection(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

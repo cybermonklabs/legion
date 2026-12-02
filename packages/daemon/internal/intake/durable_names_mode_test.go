@@ -15,11 +15,7 @@ import (
 )
 
 // The five helpers through which the race regressions of durable_names_race_test.go and
-// durable_names_forced_order_test.go reach the daemon's naming. Each is written once more, in
-// main's terms, in the copy of this file the run at main uses (the report of this change names it):
-// there the daemon has no fresh names, so freshSpec is main's spec, cutover and the two
-// interruptions write nothing, and the current name is the fixed one. A race regression is then the
-// same scenario on main's code, and it fails there.
+// durable_names_forced_order_test.go reach the daemon's naming.
 
 // freshSpec is spec on fresh names, logging JSON to logs as `legion start`'s daemon does, whose
 // generations' connections dial js's servers under the names intake gives them and are closed when

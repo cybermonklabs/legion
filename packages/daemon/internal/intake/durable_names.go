@@ -25,11 +25,12 @@ import (
 // The daemon's durables on fresh names (ConsumerSpec.Names, consumernames.ModeFresh). Each durable
 // of the project's table (natsgrant.DaemonConsumers) keeps its table name,
 // legion-go-<project>-<kind>, as its logical name, and every creation of it is a physical name
-// never made before, <logical>~<nuid>, which the logical name's selection record in the daemon's
-// own Postgres selects (intake_consumers, pgstore.Store). A consumer state write that nats-server
-// finishes after the consumer's delete then lands in a directory no consumer reads, never in the
-// state of the next consumer of that name: on fixed names such a write can fail the next create
-// (10012) or hand it the deleted consumer's state, and a restart then skips messages.
+// never made before, <logical>~<id>, its <id> a consumernames.FreshName suffix, which the logical
+// name's selection record in the daemon's own Postgres selects (intake_consumers, pgstore.Store).
+// A consumer state write that nats-server finishes after the consumer's delete then lands in a
+// directory no consumer reads, never in the state of the next consumer of that name: on fixed
+// names such a write can fail the next create (10012) or hand it the deleted consumer's state, and
+// a restart then skips messages.
 //
 // The protocol is consumernames.Names: every call is refused until the operator's convert has
 // written the cutover marker "done" into the database's sentinel, and a missing table, sentinel or
@@ -129,12 +130,12 @@ type durableNames struct {
 
 // daemonNaming is the naming of project's daemon family (daemon/<project>) in the families' table,
 // the one consumernames.FamilyNaming gives each of the daemon's logical names: fresh names
-// <logical>~<nuid>, the fixed name the logical name, the metadata every consumer of a logical name
-// carries, and the key rule that takes only legion-go-<project>-<kind> of this project. The
-// creator's Config and each create's metadata take it from there, never by hand, so the creator and
-// an operator's reader (consumernames.CheckFamily, consumernames.OwnsFamily) judge a key, a record
-// and a consumer alike. It is the same for each of the project's keys; the first durable of the
-// table's, the Dispatch durable's, is asked for.
+// <logical>~<id>, each <id> a consumernames.FreshName suffix, the fixed name the logical name, the
+// metadata every consumer of a logical name carries, and the key rule that takes only
+// legion-go-<project>-<kind> of this project. The creator's Config and each create's metadata take
+// it from there, never by hand, so the creator and an operator's reader (consumernames.CheckFamily,
+// consumernames.OwnsFamily) judge a key, a record and a consumer alike. It is the same for each of
+// the project's keys; the first durable of the table's, the Dispatch durable's, is asked for.
 func daemonNaming(project string) (consumernames.Naming, error) {
 	family, err := consumernames.DaemonFamily(project)
 	if err != nil {

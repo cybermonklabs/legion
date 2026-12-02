@@ -347,8 +347,8 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 // credential, or none, would end the boot; and when the daemon's path to the server is cut, each
 // of those connections logs its loss through the daemon's own events (natsauth.LogEvents). The
 // daemon dials through a proxy the row cuts (testnats.NewCutProxy), so the server keeps running
-// and its own leak check reads it at the row's end. The control is round 2's generation dial,
-// written apart from the daemon's with the same arguments: the dial then hears the daemon's own
+// and its own leak check reads it at the row's end. The control is a generation dial written apart
+// from the daemon's one dial, with the same arguments: the one dial then hears the daemon's own
 // connection alone, and the row fails naming the generations it did not hear.
 func TestEveryConnectionOfAFreshDaemonDialsAsItsOwn(t *testing.T) {
 	t.Parallel()
@@ -386,8 +386,8 @@ func TestEveryConnectionOfAFreshDaemonDialsAsItsOwn(t *testing.T) {
 // nothing meanwhile, and nats.go logs its loss once. The daemon dials through a proxy the row cuts
 // and keeps cut (testnats.NewCutProxy), so the server keeps running and its own leak check reads it
 // at the row's end. The daemon's own connection's watchdog runs beside Run and is not started
-// here, so each warn the row reads is a generation's. The control is the code before this row,
-// which watched the daemon's own connection alone: no generation warned.
+// here, so each warn the row reads is a generation's. The control, a daemon that watches its own
+// connection alone, warns for no generation.
 func TestEachFreshGenerationsConnectionIsWatchedForItsReconnect(t *testing.T) {
 	t.Parallel()
 	daemonSeed, admin, js, _, uri := startDaemonGrantServer(t, testnatsimages.Images[0].Ref, natsgrant.Daemon())

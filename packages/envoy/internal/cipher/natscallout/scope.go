@@ -58,10 +58,10 @@ import (
 // generation, with no bound here: the grant bounds a connection, not a daemon, and the durables
 // outlive their connections. Every tenant shares ENVOY_NOTIFICATIONS's max_consumers of 24000
 // (internal/bus, streamMaxConsumers), at which the listener refuses every new session. So no
-// deployment lists a daemon entry with "-" until its alert below that cap is applied, the
-// reference deployment's hub-stream-consumers policy (declared by its pull request 5890;
-// infra/README.md, the generation grant), with the alert's read quoted in the change that lists
-// the entry.
+// deployment lists a daemon entry with "-" until the deployment's alert is applied: the highest
+// count one hub server reports for ENVOY_NOTIFICATIONS, above a line well below that cap, for 5
+// minutes (infra/README.md, the generation grant), with the alert's read quoted in the change that
+// lists the entry.
 //
 // Any other entry written with "-", Dispatch's or a listener's, is refused held_to_projects.
 func scopeGrant(deps Deps, entry config.NATSService, grant natsgrant.Permissions, connection string) (natsgrant.Permissions, error) {

@@ -15,9 +15,7 @@ import (
 )
 
 // The daemon's race regressions that need no hold point: each leaves the daemon's database and the
-// stream as a race or a kill leaves them, boots the daemon, and checks what the next boot does. On
-// main's code each fails (durable_names_mode_test.go says how that run is made): main creates a
-// missing consumer at the next message, or at the stored time, under the fixed name.
+// stream as a race or a kill leaves them, boots the daemon, and checks what the next boot does.
 
 // openIntake boots the daemon's intake once and fails t when it refuses.
 func openIntake(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, spec ConsumerSpec) *Consumers {
@@ -64,8 +62,7 @@ func TestAFirstCreateLostBeforeItReachesTheServerIsCreatedNativelyAgain(t *testi
 
 // Family 4, a floor of 0: the wake consumer delivered nothing, its floor 0 recorded at the second
 // boot, and was then deleted outside the daemon with a message pending. The next boot creates it
-// again at that floor + 1, and the pending message arrives. On main the next boot creates the
-// fixed name at the next message, as a first create does, and the message is never delivered.
+// again at that floor + 1, and the pending message arrives.
 func TestAMissingCurrentStartsAtItsOwnFloorOfZero(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -88,8 +85,7 @@ func TestAMissingCurrentStartsAtItsOwnFloorOfZero(t *testing.T) {
 
 // Family 4, no safe start: a record that selects a consumer the server does not hold, and proves
 // no start for it (no saved start, no last floor of it), stops the boot with the ERROR line, and no
-// consumer of that logical name is created: never at the next message, never by time. On main the
-// boot creates the missing consumer at the next message.
+// consumer of that logical name is created: never at the next message, never by time.
 func TestAMissingCurrentWithNoSafeStartIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -121,8 +117,7 @@ func TestAMissingCurrentWithNoSafeStartIsRefused(t *testing.T) {
 // Family 6, a checkpoint with no selection record: the daemon applied facts on its Dispatch
 // consumer (consumer_positions keeps the logical name's position), and its selection record is
 // not there. The boot stops with the ERROR line before it creates anything, and writes no record:
-// a lost record is never taken for a new project. On main the boot creates the consumer at the
-// stored time.
+// a lost record is never taken for a new project.
 func TestACheckpointWithNoSelectionRecordIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -153,8 +148,7 @@ func TestACheckpointWithNoSelectionRecordIsRefused(t *testing.T) {
 // consumer (consumer_positions keeps the logical name's position), and its selection record is not
 // there. The daemon goes on, as it goes on when a private durable does not open: the boot opens the
 // public consumers, and each try of the private one's open (the boot's, then Run's next one,
-// openPrivate) writes the same ERROR line and creates no consumer of that logical name. On main the
-// boot creates the consumer at the stored time.
+// openPrivate) writes the same ERROR line and creates no consumer of that logical name.
 func TestAPrivateCheckpointWithNoSelectionRecordCreatesNothing(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"private-dispatch", "private-wake"} {

@@ -65,12 +65,11 @@ func (s *unavailableStream) Consumer(ctx context.Context, name string) (jetstrea
 }
 
 // A forced-order row's bind of a consumer it has just created waits out a cluster's 10008, which
-// a member answers under load before its metadata is ready (review round 8, R8-3: a three-server
-// row failed on one bind's 503 err_code=10008), and fails on it only once its bound has passed.
-// The bind is answered after two 10008s; one that answers 10008 every time returns it once the
-// bound (here 300 ms) has passed, well before the test's own deadline; and another error, such
-// as "consumer not found", returns at once. The control is the helper before this row, a single
-// bind, which returned the first 10008.
+// a member answers under load before its metadata is ready, and fails on it only once its bound
+// has passed. The bind is answered after two 10008s; one that answers 10008 every time returns it
+// once the bound (here 300 ms) has passed, well before the test's own deadline; and another error,
+// such as "consumer not found", returns at once. The control, a single bind, returns the first
+// 10008.
 func TestABindWaitsOutJetStreamsTemporaryUnavailability(t *testing.T) {
 	t.Parallel()
 	js, stream, _ := freshJetStream(t)

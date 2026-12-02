@@ -681,7 +681,7 @@ Each creation of a durable is a consumer named `<logical name>~<id>`, never made
 Each creation of a probe is named `<probe>~<id>` too.
 Every call on such a name goes on a connection of its own, named `<name>/<id>` (`natsgrant.DaemonGenerationConnection`), followed by the daemon's build token, ` legion@<commit>`, as its own connection's name is.
 The daemon deletes none of its durables: a name it retired is the operator's `envoy-infra consumer-names cleanup` to delete.
-Absent, or `fixed`, is the table's names, and any other value, an empty one included, stops the daemon at its start.
+An absent key or one with no value (null) is the default, the table's names, as `fixed` is, and an empty string or any other value is refused: it stops the daemon at its start.
 
 For a `daemon/-/-` service entry, the auth service grants the following permissions for each project in the account's broker exchange entry.
 A connection named for one generation of a consumer of the table, `<name>/<id>`, with at most the build token after it, also gets that fresh name's create on its consumer's filter, its info, its pull and its acknowledgements, and one named for one generation of a probe gets that probe's create alone ([the generation grant](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#the-generation-grant)).

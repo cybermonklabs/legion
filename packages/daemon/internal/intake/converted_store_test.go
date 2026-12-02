@@ -35,8 +35,8 @@ type failedRow struct{ err error }
 func (r failedRow) Scan(...any) error { return r.err }
 
 // On fixed names the boot reads the cutover marker before it opens anything, and only a marker it
-// read as "done" refuses it. What says there is no marker opens the fixed names as main does: no
-// table. What says nothing either way — no connection, a timeout, and a read the database refuses
+// read as "done" refuses it. What says there is no marker opens the fixed names: no table. What
+// says nothing either way — no connection, a timeout, and a read the database refuses
 // (insufficient_privilege, 42501), since a login that may not read the table says nothing of what
 // the table holds — is read again until it answers, and the boot never runs the fixed names on a
 // marker it did not read: it ends on the read's error once its deadline passes.

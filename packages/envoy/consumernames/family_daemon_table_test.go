@@ -14,8 +14,7 @@ import (
 // A daemon's store takes the name of every consumer of the daemon's table
 // (natsgrant.DaemonConsumers), the private ones among them, as a key, since the daemon keeps a
 // record for each on fresh names, and takes no probe's name, since a probe keeps none: the key
-// rule's kinds are the table's. Before, the kinds were dispatch, github, wake and ready alone, and
-// a fresh daemon's create of a private consumer was refused as ErrInvalidKey.
+// rule's kinds are the table's.
 func TestDaemonKeysAreTheDaemonsConsumerTable(t *testing.T) {
 	rows, err := natsgrant.DaemonConsumers("PUB")
 	if err != nil {

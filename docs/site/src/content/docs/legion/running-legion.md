@@ -959,8 +959,8 @@ What each part is for:
   `legion-go-<project>-dispatch`, `-github`, `-wake`, `-private-dispatch` and `-private-wake`:
   `fixed` (the default) keeps those names, and `fresh` makes a new name at each creation,
   `<logical>~<id>`, which the daemon's `intake_consumers` table selects, and gives each probe a
-  new name at each creation too, `<name>-probe~<id>`. Any other value, an empty one included, is
-  refused; only an absent key is the default. Set `fresh` once
+  new name at each creation too, `<name>-probe~<id>`. An absent key, or one with no value (null),
+  is the default; an empty string or any other value is refused. Set `fresh` once
   the operator's consumer-names cutover is done: a daemon on `fixed` stops at its start, and at its
   next NATS reconnect, once the cutover has marked its project's store done, and one on `fresh`
   refuses to open its consumers until then. On `fresh`, each consumer's calls go on a NATS

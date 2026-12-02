@@ -21,8 +21,7 @@ import (
 // natsauth.Unreachable calls transient and exits on anything else. The connection is cut after the
 // server's version is read, as OpenConsumers reads its first consumer (cutOnConsumer). The cut's
 // error is transient, and the same OpenConsumers completes once the connection is back. The
-// control is natsauth.Unreachable before this row, which did not count the empty buffer's refusal,
-// so the boot exited on a cut.
+// control, an Unreachable that does not count the empty buffer's refusal, exits the boot on a cut.
 func TestABootWaitsOutACutWhileItOpensTheConsumers(t *testing.T) {
 	t.Parallel()
 	r := newCutRig(t)
@@ -43,8 +42,8 @@ func TestABootWaitsOutACutWhileItOpensTheConsumers(t *testing.T) {
 // answers that the connection is not connected (natsversion.ErrNotConnected). natsauth.Unreachable
 // calls that transient, so the boot waits rather than exits, and the same OpenConsumers completes
 // once the connection is back. The attempt here is bounded at 5 seconds, as the boot's own attempt
-// is bounded. The control is the code before this row, whose bare deadline error Unreachable
-// refused.
+// is bounded. The control, a version read that answers a bare deadline error, which Unreachable
+// refuses, exits the boot.
 func TestABootWaitsOutACutBeforeItReadsTheServersVersion(t *testing.T) {
 	t.Parallel()
 	r := newCutRig(t)
