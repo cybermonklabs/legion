@@ -277,6 +277,16 @@ test("a row's Blocks control lists its blocks, and a block pick is its address",
 test("ArrowRight opens the highlighted row's parts, and nothing on a row that holds none", async () => {
   const user = userEvent.setup();
   const input = renderThread();
+  const full = Promise.withResolvers<void>();
+  pane?.search.mockImplementation(async (_query, request) => {
+    if (request?.keywords_only) return searchResponse(hitRows);
+    await full.promise;
+    return searchResponse(
+      hitRows.map((hit) =>
+        hit.kind === "message" ? { ...hit, snippet: "The relay replied" } : hit
+      )
+    );
+  });
 
   await type(user, input, "[[relay");
   await waitFor(() =>
@@ -311,6 +321,9 @@ test("ArrowRight opens the highlighted row's parts, and nothing on a row that ho
   await waitFor(() =>
     expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Retry the relay once")
   );
+  // A later search answer updates the parent while the user is on its block.
+  full.resolve();
+  await waitFor(() => expect(drawnRows()).toContain("Messages: The relay replied"));
   await user.keyboard("{Enter}");
   await waitFor(() => expect(input.value).toBe("dispatch://CORE-2/message/message-1#b-block-1 "));
   expect(pane?.sent).toEqual([]);
