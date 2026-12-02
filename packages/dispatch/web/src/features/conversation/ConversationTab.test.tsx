@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts";
+import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -885,6 +885,46 @@ test("renders an anchored comment with the owner controls in Conversation", asyn
       "href",
       "/issues/CORE-1/artifacts/supporting-document?v=1&comment=comment-1"
     );
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("View original text keeps a comment id that holds an ampersand or a number sign whole", async () => {
+  const user = userEvent.setup();
+  const id = "a&b#c?d e";
+  const stub = stubLists({
+    comments: [
+      comment(id, {
+        anchor: {
+          artifact_id: "artifact-secondary",
+          block_id: null,
+          mark_id: "mark-1",
+          orphaned: true,
+          quote: "Anchored source",
+          version: 1,
+        },
+        body: "Please revise this.",
+      }),
+    ],
+  });
+  const view = render(
+    tab(
+      { "CORE-1": issueState() },
+      true,
+      newQueryClient(),
+      false,
+      new Map([["artifact-secondary", secondaryDocument]])
+    )
+  );
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    const link = await screen.findByRole<HTMLAnchorElement>("link", { name: "View original text" });
+    const { searchParams } = new URL(link.href);
+    expect(searchParams.get("v")).toBe("1");
+    expect(searchParams.get("comment")).toBe(id);
   } finally {
     view.unmount();
     stub.restore();

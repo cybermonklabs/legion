@@ -13,7 +13,7 @@ import * as contract from "./dispatch-api";
  * `DispatchEvent` payload is parsed, not served, so a tolerant zod schema carries it - and that
  * schema is written by hand beside the generated type. The two readings are deliberately not
  * the same type: `ActorSchema` is a strict union whose `kind` is `"user" | "session" | …` while
- * the contract's `Actor.kind` is a `string`, because Go's own model says string, and eight
+ * the contract's `Actor.kind` is a `string`, because Go's own model says string, and some
  * shapes declare a field the bus reading takes as optional where the contract requires it. So
  * neither type is assignable to the other, and no assertion over the two types can stand.
  *
@@ -270,7 +270,7 @@ const DIFFERENCES = SPELLED_TWICE.map(({ name, declaredName, schema }) =>
  * reads them as optional, because a Dispatch older than that walk sends neither, and a reader of
  * its answers and its retained events must still parse them.
  */
-const TOLERATED_ABSENCES = 24;
+const TOLERATED_ABSENCES = 23;
 
 /**
  * How many fields the bus reading requires and the document declares optional. That is the

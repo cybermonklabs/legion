@@ -234,10 +234,8 @@ func (s *PgPeopleStore) RetirePlainRefreshTokens(ctx context.Context) (retired, 
 	return retired, failed, nil
 }
 
-// errNotRevoked is a refresh token stored in plain text that the sign-in pool did not revoke.
 var errNotRevoked = errors.New("the sign-in pool did not revoke the refresh token stored in plain text")
 
-// errNoSignInPool is a revocation asked of a store with no sign-in pool to revoke at.
 var errNoSignInPool = errors.New("no sign-in pool is configured (DISPATCH_SIGNIN_*) to revoke it at")
 
 // retire revokes plain, a refresh token email's row holds in plain text, at the sign-in pool, then
