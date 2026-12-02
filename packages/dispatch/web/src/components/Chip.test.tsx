@@ -224,6 +224,33 @@ test("inside NoTooltips the page's pill draws its own shape and colours, at rest
   }
 });
 
+// The page's pill given an urgency inside `NoTooltips`: pressed, it keeps the pill's shape and is
+// filled in that urgency's colour on the page, as `Chip`'s own shape is, not in the ink of a
+// pressed pill with no urgency.
+test("inside NoTooltips a pressed page's pill with a Blocking tone keeps its shape and is filled in the failed red, not in the ink", () => {
+  const shape = [
+    "max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold",
+    focusVisibleRing,
+    forcedColorsPressedOutline,
+  ].join(" ");
+  const view = render(
+    <NoTooltips>
+      <Chip onClick={() => {}} pageShape="pill" selected tone="blocking">
+        Blocking
+      </Chip>
+    </NoTooltips>
+  );
+  try {
+    const pressed = screen.getByRole("button", { name: "Blocking", pressed: true });
+    expect(tokens(pressed.className).sort()).toEqual(
+      tokens(`${shape} border-page-failed bg-page-failed text-page-paper`).sort()
+    );
+    expect(pageColours(pressed.className)).not.toContain("bg-page-ink");
+  } finally {
+    view.unmount();
+  }
+});
+
 // The margin composer's Urgency row, and every chip whose host names no page shape: inside
 // `NoTooltips` it keeps `Chip`'s own shape and the size its host gives it, as outside, so the
 // row keeps its 44 px touch target, and a compact chip its 32 px from 768 px up. Only its
