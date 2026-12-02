@@ -1661,6 +1661,15 @@ type PullRequest struct {
 	// before the column existed. Nothing fills it later — no compare is left to — so the check's
 	// task says the commit is unknown and the agent reads it from GitHub (workflow.checkTask).
 	MergeSHA string
+	// MergedAt is GitHub's merge time, not the time the daemon received the observation.
+	// It is zero when no merge time has been recorded.
+	MergedAt time.Time
+}
+
+// StackedCheckWait is a close whose check waits for the queried branch to merge after After.
+type StackedCheckWait struct {
+	Issue string
+	After time.Time
 }
 
 // ConflictRead is a first CONFLICTING read of a pull request's head (PullRequest.ConflictRead):
@@ -2951,6 +2960,11 @@ type Store interface {
 	// the one write a list read's record calls for (workflow's basePush), which PutPullRequest
 	// refuses.
 	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, issue, after string) error
+	// SetStackedCheckWait records the next base branch a close waits for, and the merge time
+	// that branch must follow. An empty base clears the wait. Replacing the pull request clears it too.
+	SetStackedCheckWait(ctx context.Context, tx pgx.Tx, issue, base string, after time.Time) error
+	// StackedCheckWaits reads only closes in this project waiting for this repository and branch.
+	StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error)
 	// ProductionCheck is issue's production check, nil for none; PutProductionCheck writes it,
 	// one per issue.
 	ProductionCheck(ctx context.Context, tx pgx.Tx, issue string) (*ProductionCheck, error)
