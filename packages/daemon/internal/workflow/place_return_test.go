@@ -166,7 +166,7 @@ func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 	if len(linters) != 1 || linters[0].Phase != phase.Step {
 		t.Fatalf("the linter's starts = %+v, want one of step", linters)
 	}
-	if want := "and starts step in place of the start of reviewing it held"; !strings.Contains(linters[0].Task, want) {
+	if want := "and starts the linter's step in place of the start of reviewing it held"; !strings.Contains(linters[0].Task, want) {
 		t.Fatalf("the linter's task %q does not say %q", linters[0].Task, want)
 	}
 	for _, role := range []claim.Role{"checker", claim.RoleReviewer} {

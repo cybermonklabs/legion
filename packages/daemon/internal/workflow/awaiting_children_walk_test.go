@@ -143,7 +143,7 @@ func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T)
 	if len(starts) != 1 || starts[0].Phase != phase.Step {
 		t.Fatalf("the checker's starts = %+v, want one, of step", starts)
 	}
-	if want := cwParent + " goes back from awaiting_children now that no Dispatch child of it is open, and starts step in place of the start of reviewing it held"; !strings.Contains(starts[0].Task, want) {
+	if want := cwParent + " goes back from awaiting_children now that no Dispatch child of it is open, and starts the checker's step in place of the start of reviewing it held"; !strings.Contains(starts[0].Task, want) {
 		t.Fatalf("the checker's task %q does not say %q", starts[0].Task, want)
 	}
 	if row := roleRowOf(t, pool, engine, cwParent, deploymentChecker); row.HandoffCommit != "" || row.Verdict != "" || row.Summary != "" {
