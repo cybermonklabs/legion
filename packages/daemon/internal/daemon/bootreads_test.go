@@ -78,7 +78,7 @@ func TestAKubernetesDaemonWithAnswersRefusesToStartWithoutGH(t *testing.T) {
 	if reads.answers.gh != gh || reads.answers.backfillDSN != conversationsDSN {
 		t.Errorf("boot's answer reads = gh %q, dsn %q; want %q and the file's URL", reads.answers.gh, reads.answers.backfillDSN, gh)
 	}
-	if _, err := CheckStart(cfg, withGH); err != nil {
+	if _, _, err := CheckStart(cfg, withGH); err != nil {
 		t.Fatalf("CheckStart with answers and LEGION_GH_PATH: %v", err)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -395,7 +395,7 @@ func TestAKubernetesDaemonWithAnswersRefusesToStartWithoutTheCheckPin(t *testing
 			if _, err := prepare(cfg, quietLogger(), overrides{environ: tc.env}); err == nil || err.Error() != tc.want {
 				t.Fatalf("prepare = %v, want %q", err, tc.want)
 			}
-			if _, err := CheckStart(cfg, environLookup(tc.env)); err == nil || err.Error() != tc.want {
+			if _, _, err := CheckStart(cfg, environLookup(tc.env)); err == nil || err.Error() != tc.want {
 				t.Fatalf("CheckStart = %v, want %q", err, tc.want)
 			}
 		})
@@ -426,7 +426,7 @@ func TestAKubernetesDaemonWithAnswersRefusesToStartWithoutTheLeakCheckSetting(t 
 	if _, err := prepare(cfg, quietLogger(), overrides{environ: env}); err == nil || err.Error() != want {
 		t.Fatalf("prepare with no leak check setting = %v, want %q", err, want)
 	}
-	if _, err := CheckStart(cfg, environLookup(env)); err == nil || err.Error() != want {
+	if _, _, err := CheckStart(cfg, environLookup(env)); err == nil || err.Error() != want {
 		t.Fatalf("CheckStart with no leak check setting = %v, want %q", err, want)
 	}
 	cfg.LeakCheck = leakCheckSetting
