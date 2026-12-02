@@ -820,8 +820,8 @@ check "a third-party default fails" "$(is "$status" 1)"
 check "names the image the build fetches" "$(contains "$out" 'docker.io/library/debian:trixie-slim')"
 
 echo "case: a file of the \`no CI job runs it\` ground, moved into CI's reach"
-# scripts/e2e/verifiers-staging-token.sh may name mirror.gcr.io because no CI job runs it.
-# The same line in stage1-skeleton.sh, which the test job runs, is refused.
+# A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh,
+# which the test job runs, is refused.
 root=$(fixture mirror-in-reach-script)
 cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'
 #!/usr/bin/env bash
@@ -855,12 +855,12 @@ check "says it is in neither list" "$(contains "$out" "in neither CI's reach nor
 check "and names both grounds" "$(contains "$out" 'no CI job runs it')"
 
 echo "case: an exception the tree outgrew"
-# An exception for verifiers-staging-token.sh is stale if the file no longer names mirror.gcr.io.
+# An exception for controller-sweep-kind.sh is stale if the file no longer names mirror.gcr.io.
 root=$(fixture exception-stale)
-printf '#!/usr/bin/env bash\n' > "$root/scripts/e2e/verifiers-staging-token.sh"
+printf '#!/usr/bin/env bash\n' > "$root/scripts/e2e/controller-sweep-kind.sh"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
-check "names the file" "$(contains "$out" "scripts/e2e/verifiers-staging-token.sh${colon}1:")"
+check "names the file" "$(contains "$out" "scripts/e2e/controller-sweep-kind.sh${colon}1:")"
 check "says what to delete" "$(contains "$out" 'Delete its line from EXCEPTIONS')"
 
 echo "case: a file of CI's reach that is gone"

@@ -397,8 +397,7 @@ const GITHUB_PROBE_CWD = "/";
 
 /** The role's own GitHub identity through GraphQL `viewer`, never REST `GET /user`: a role's `gh`
  * runs on its App's installation token, which GitHub answers `GET /user` to with 403 "Resource not
- * accessible by integration", and `{viewer{login}}` is how such a token reads its own identity —
- * the read the repository's proof makes (`internal/api/real_github_test.go`). */
+ * accessible by integration". `{viewer{login}}` reads the bot login instead. */
 const checkGitHub: Check = async (host, _input, signal) => {
   const result = await host.run(
     "gh",
