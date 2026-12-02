@@ -2295,7 +2295,9 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
     // edit box opens holding the comment's words, and its Save refuses an empty draft and no
     // other (`conversation/MentionComposer.tsx`'s `draftRefusal`: words left as they were are no
     // refusal), so each edit box is emptied first and read with an empty draft's reason. None of
-    // these places is among the states above, so each is read once on load too.
+    // these places is among the states above, so each is read once on load too, once the page's
+    // reads have gone quiet: Details reads its parts as it opens, and a reading taken while one
+    // is out reads that part's loading line.
     const anchored = await createComment(seeded.key, {
       anchor: { artifact: "spec", quote: requirementText(3) },
       body: "The third requirement is the one the margin reads.",
@@ -2311,11 +2313,13 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
       await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
 
       const atThreads = `the reader's comment opened in Threads at ${width} px`;
+      const threadsTraffic = watchApiRequests(page);
       await gotoIssue(page, threadsPath(seeded.key, comment.id));
       await expect(openedRecord(page), `${atThreads}: no record`).toHaveAttribute(
         "data-thread-record",
         comment.id
       );
+      await expectLoadSettled(threadsTraffic);
       await readOnLoad(atThreads);
       const threadsReply = emptyDraftSend(page, recordBox(page, "foot"), "Reply", "Send");
       const rootEntry = recordEntry(page, comment.id);
@@ -2329,8 +2333,10 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
       await expectReasonsAtThePress(page, atThreads, [threadsReply, threadsEdit]);
 
       const atDocument = `the spec opened with Details at ${width} px`;
+      const documentTraffic = watchApiRequests(page);
       await openPageState(page, seeded.key, { kind: "document" });
       await openDetails(page);
+      await expectLoadSettled(documentTraffic);
       await readOnLoad(atDocument);
       const card = marginShell(page).locator(`[data-margin-item="${anchored.id}"]`);
       await expect(
