@@ -8,10 +8,13 @@
 // It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
-// writes leave owed - the search table's queue among it, drained with the server's own batch
-// (store.DrainSearchItemsQueue) - so a Dispatch server started on the seeded database rewrites
-// nothing. A server that rewrote it would make the two sides of a before-and-after measurement two
-// different data sets.
+// writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
+// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue)
+// and the document_search fill's record (store.FillDocumentSearch, the server's own pass). A
+// Dispatch server started on the seeded database rewrites none of those; a server that rewrote
+// them would make the two sides of a before-and-after measurement two different data sets. A
+// server's first boot still runs four other passes from their start: the embeddings project_key
+// fill, the keyword fill, the text tree fill and the coverage counts fill.
 //
 // Usage:
 //
