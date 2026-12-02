@@ -880,7 +880,7 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	if !held {
 		return nil, GoingUnknownActionError{Action: action, List: c.Catalogue.list()}
 	}
-	if reason := checkGoingArguments(entry.Request, arguments); reason != "" {
+	if reason := checkGoingArguments(goingCallerFields(action, entry.Request), arguments); reason != "" {
 		return nil, GoingArgumentError{Action: action, Reason: reason}
 	}
 	if reason := checkGoingOneOf(action, arguments); reason != "" {
@@ -906,6 +906,11 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 		if unsent[name] {
 			continue
 		}
+		if action == "dispatch_ask" && name == "force" {
+			if forced, _ := value.(bool); !forced {
+				continue
+			}
+		}
 		body[name] = value
 	}
 	for member, value := range route.body {
@@ -921,6 +926,23 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	}
 	request.Header.Set("Content-Type", "application/json")
 	return c.Doer.Do(request)
+}
+
+// goingCallerFields is the argument schema GoingCaller.Do validates a call against: the tool
+// spec's own fields, plus `force` on `dispatch_ask` by name until packages/contracts carries it.
+func goingCallerFields(action string, declared []contracts.ToolField) []contracts.ToolField {
+	if action != "dispatch_ask" {
+		return declared
+	}
+	for _, field := range declared {
+		if field.Name == "force" {
+			return declared
+		}
+	}
+	fields := make([]contracts.ToolField, len(declared)+1)
+	copy(fields, declared)
+	fields[len(declared)] = contracts.ToolField{Name: "force", Kind: contracts.ToolFieldBoolean}
+	return fields
 }
 
 // goingOneOfArguments names, for a tool whose spec refuses a call that names more or fewer than

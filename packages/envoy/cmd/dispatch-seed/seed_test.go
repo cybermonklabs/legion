@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"regexp"
 	"slices"
@@ -1235,4 +1236,72 @@ func documentsMatching(t *testing.T, database *store.Store, query, word string) 
 		t.Fatalf("find the documents holding %q: %v", word, err)
 	}
 	return found
+}
+
+// TestTheSeedsAskOpeningCarriesNoForced: every ask.opened event emitted by the seed tool
+// (writeAsks -> askOpenedPayload) carries no forced field.
+func TestTheSeedsAskOpeningCarriesNoForced(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	at := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	rng := rand.New(rand.NewPCG(1, 2))
+	run := &seedRun{
+		database: database,
+		out:      io.Discard,
+		random:   rng,
+		sizes:    sizes{Asks: 1, AskFollowers: 1},
+		plan: &seedPlan{
+			vocabulary: newVocabulary(),
+			projects: []projectPlan{{
+				Key: "SEED", Name: "Seed", Repo: "acme/seed", OwnRepo: "acme/seed-own",
+				FirstIssue: 0, Issues: 1,
+			}},
+			issues: []issuePlan{{
+				Key: "SEED-1", Project: 0, Number: 1, Parent: -1, Depth: 1,
+				Rank: "00000001", Status: "triage", CreatedAt: at, Primary: -1,
+			}},
+			asks: []askPlan{{
+				ID: "11111111-1111-4111-8111-111111111111", Issue: 0, Document: -1, BlockDoc: -1,
+				Options: 2, State: "open", CreatedAt: at, Follower: "seed-session-1",
+			}},
+		},
+	}
+	if err := run.writeProjects(ctx); err != nil {
+		t.Fatalf("writeProjects: %v", err)
+	}
+	if err := run.writeIssues(ctx); err != nil {
+		t.Fatalf("writeIssues: %v", err)
+	}
+	if err := run.writeAsks(ctx); err != nil {
+		t.Fatalf("writeAsks: %v", err)
+	}
+
+	rows, err := database.Pool.Query(ctx, `select id, payload from events where type = 'ask.opened' order by id`)
+	if err != nil {
+		t.Fatalf("read seeded ask.opened events: %v", err)
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			t.Fatalf("scan ask.opened: %v", err)
+		}
+		count++
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatalf("decode ask.opened %d payload: %v", id, err)
+		}
+		if value, hasForced := fields["forced"]; hasForced {
+			t.Fatalf("seeded ask.opened %d carries forced=%s, want none", id, value)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate ask.opened events: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("writeAsks emitted %d ask.opened events, want 1", count)
+	}
 }

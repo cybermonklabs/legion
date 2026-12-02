@@ -798,3 +798,102 @@ func jsonMembersOf(body requestBody) map[string]bool {
 	}
 	return members
 }
+
+// TestGoingCallerSendsForceOnAnAskOnlyWhenAsked: GoingCaller.Do sends force: true on dispatch_ask
+// on both /api/v1 and /api/v2 (issue and artifact routes) when the call asks for force, omits
+// force when it does not, and refuses a non-boolean force before sending anything.
+func TestGoingCallerSendsForceOnAnAskOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+	routes := (&server{}).routes()
+	v1, err := buildGoingCatalogue(routes, apiV1)
+	if err != nil {
+		t.Fatalf("build v1 catalogue: %v", err)
+	}
+	v2, err := buildGoingCatalogue(routes, apiV2)
+	if err != nil {
+		t.Fatalf("build v2 catalogue: %v", err)
+	}
+
+	for _, ver := range []struct {
+		name      string
+		prefix    string
+		catalogue GoingCatalogue
+	}{
+		{"v1", "/api/v1", v1},
+		{"v2", "/api/v2", v2},
+	} {
+		t.Run(ver.name, func(t *testing.T) {
+			for _, target := range []struct {
+				name     string
+				args     map[string]any
+				wantPath string
+			}{
+				{
+					name:     "issue",
+					args:     map[string]any{"issue": "ACME-1", "question": "Ship Friday?"},
+					wantPath: ver.prefix + "/issues/ACME-1/asks",
+				},
+				{
+					name:     "artifact",
+					args:     map[string]any{"artifact": "11111111-1111-4111-8111-111111111111", "question": "Ship Friday?"},
+					wantPath: ver.prefix + "/artifacts/11111111-1111-4111-8111-111111111111/asks",
+				},
+			} {
+				t.Run(target.name, func(t *testing.T) {
+					send := func(extra map[string]any) map[string]any {
+						t.Helper()
+						doer := &countingDoer{}
+						caller := GoingCaller{Catalogue: ver.catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+						args := maps.Clone(target.args)
+						maps.Copy(args, extra)
+						if _, err := caller.Do(context.Background(), "dispatch_ask", args); err != nil {
+							t.Fatalf("dispatch_ask %v: %v", args, err)
+						}
+						if len(doer.requests) != 1 {
+							t.Fatalf("sent %d requests, want 1", len(doer.requests))
+						}
+						req := doer.requests[0]
+						if req.Method != http.MethodPost || req.URL.Path != target.wantPath {
+							t.Fatalf("sent %s %s, want POST %s", req.Method, req.URL.Path, target.wantPath)
+						}
+						data, err := io.ReadAll(req.Body)
+						if err != nil {
+							t.Fatalf("read outgoing body: %v", err)
+						}
+						var body map[string]any
+						if err := json.Unmarshal(data, &body); err != nil {
+							t.Fatalf("decode outgoing body %s: %v", data, err)
+						}
+						return body
+					}
+
+					without := send(nil)
+					if _, hasForce := without["force"]; hasForce {
+						t.Fatalf("body without force unexpectedly carried force: %v", without)
+					}
+					withFalse := send(map[string]any{"force": false})
+					if _, hasForce := withFalse["force"]; hasForce {
+						t.Fatalf("body with force=false unexpectedly carried force: %v", withFalse)
+					}
+					withTrue := send(map[string]any{"force": true})
+					if got, ok := withTrue["force"].(bool); !ok || !got {
+						t.Fatalf("body with force=true = %v, want force: true", withTrue)
+					}
+
+					doer := &countingDoer{}
+					caller := GoingCaller{Catalogue: ver.catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+					bad := maps.Clone(target.args)
+					bad["force"] = "yes"
+					_, err := caller.Do(context.Background(), "dispatch_ask", bad)
+					var argErr GoingArgumentError
+					if !errors.As(err, &argErr) {
+						t.Fatalf("non-boolean force returned %v, want GoingArgumentError", err)
+					}
+					if len(doer.requests) != 0 {
+						t.Fatalf("non-boolean force sent %d requests, want 0", len(doer.requests))
+					}
+				})
+			}
+		})
+	}
+}

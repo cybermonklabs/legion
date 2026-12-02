@@ -1,6 +1,7 @@
 package legiontest
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 	"time"
@@ -132,4 +133,41 @@ func TestTheSeededHistoryAnswersFactsForEveryIssueLegionWorked(t *testing.T) {
 	t.Logf("%d issues seeded in %s, %d with facts, %d open (%d of them with hours above zero), %d with no measured work, %d no role worked; the window runs %s to %s",
 		len(fixture.Keys), seeded, len(facts), len(fixture.Open), working, empty, len(fixture.NoPhaseWork),
 		fixture.From.Format(time.RFC3339), fixture.To.Format(time.RFC3339))
+}
+
+// TestTheLegionRigsAskOpeningCarriesNoForced: every ask.opened event emitted by legiontest.Seed
+// carries no forced field.
+func TestTheLegionRigsAskOpeningCarriesNoForced(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
+	Seed(t, database.Pool, Spec{Trees: 1, Project: "LEGION", Now: now})
+
+	rows, err := database.Pool.Query(t.Context(), `select id, payload from events where type = 'ask.opened' order by id`)
+	if err != nil {
+		t.Fatalf("read seeded ask.opened events: %v", err)
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			t.Fatalf("scan ask.opened event: %v", err)
+		}
+		count++
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatalf("decode ask.opened %d payload: %v", id, err)
+		}
+		if value, hasForced := fields["forced"]; hasForced {
+			t.Fatalf("seeded ask.opened %d carries forced=%s, want none", id, value)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate seeded ask.opened events: %v", err)
+	}
+	if count == 0 {
+		t.Fatal("legiontest.Seed emitted no ask.opened events")
+	}
 }

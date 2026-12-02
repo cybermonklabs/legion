@@ -126,7 +126,9 @@ func questionBody(a *replayAsk) (who, map[string]any, error) {
 	if options == nil {
 		options = []replayAskOption{}
 	}
-	body := withActor(map[string]any{"question": a.Question, "kind": "question", "options": options, "multiple": a.Multiple}, actor)
+	// Every recorded ask opening went into Dispatch originally; force: true avoids a 409
+	// POSSIBLE_REPEAT against an earlier answered ask while still running and recording the check.
+	body := withActor(map[string]any{"question": a.Question, "kind": "question", "options": options, "multiple": a.Multiple, "force": true}, actor)
 	if a.Urgency != "" {
 		body["urgency"] = a.Urgency
 	}
