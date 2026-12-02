@@ -635,7 +635,7 @@ func TestANoticeForAnOperatorSuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *test
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
+	architectClaimSuspendedBy(t, sup, "LEGION-1", supervise.SuspendedByOperator)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now()))
 	var logged bytes.Buffer
 	clock := time.Now()
@@ -659,6 +659,91 @@ func TestANoticeForAnOperatorSuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *test
 	}
 	if _, delivered := publisher.snapshot(); fmt.Sprint(deliveredKinds(t, delivered)) != "[pr-blocked to LEGION-1]" || outboxRows(t, pool) != 0 {
 		t.Fatalf("after the root holds its role again: delivered %v, %d rows left; want the held pr-blocked delivered", deliveredKinds(t, delivered), outboxRows(t, pool))
+	}
+}
+
+// architectClaimSuspendedBy creates issue's architect claim suspended by source.
+func architectClaimSuspendedBy(t *testing.T, sup *supervisor, issue string, source supervise.SuspendSource) claim.Token {
+	t.Helper()
+	token := mustClaimToken(t, issue, claim.RoleArchitect)
+	if _, _, err := sup.Create(context.Background(), supervise.Claim{
+		Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect,
+		State: supervise.StateSuspended, SuspendedBy: source,
+	}, ""); err != nil {
+		t.Fatalf("create the architect claim of %s suspended by %s: %v", issue, source, err)
+	}
+	return token
+}
+
+// R2 of dispatch://INFRA-6630: a notice for a tree root's architect its own exit suspended resumes
+// it, as a notice for a released one wakes it: the row's attempt resumes the claim by rule, waits
+// on its backoff, and is delivered once the woken session holds its role. A root the operator or
+// the controller suspended stays suspended, and its notice is held for it as before. While a
+// project's pause stands, the exit-suspended root is not resumed either, and its notice is held.
+// At this change's base the notice of an exit-suspended root is held and the claim stays
+// suspended.
+func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		source          supervise.SuspendSource
+		paused, lingers bool
+		// resumed is whether the notice's attempt resumes the claim.
+		resumed bool
+	}{
+		{name: "its own exit", source: supervise.SuspendedByExit, resumed: true},
+		{name: "the operator", source: supervise.SuspendedByOperator},
+		{name: "the controller", source: supervise.SuspendedByController},
+		{name: "its own exit while the project is paused", source: supervise.SuspendedByExit, paused: true},
+		{name: "its own exit in a lingering tree", source: supervise.SuspendedByExit, lingers: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, tc.lingers)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			if tc.paused {
+				sup.deps.Paused = func() (int64, bool) { return 7, true }
+			}
+			token := architectClaimSuspendedBy(t, sup, "LEGION-1", tc.source)
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now()))
+			clock := time.Now()
+			publisher := &holderPublisher{}
+			publisher.setAbsent(architectTopic(t, "LEGION-1"))
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+				project: "legion", now: func() time.Time { return clock }}
+
+			if err := runner.RunOnce(context.Background()); err != nil {
+				t.Fatalf("run the notice: %v", err)
+			}
+			machine, found := sup.Machine(token)
+			if !found {
+				t.Fatalf("no machine supervises %s", token)
+			}
+			held := machine.View()
+			if suspended := held.State == supervise.StateSuspended; suspended == tc.resumed {
+				t.Fatalf("after the notice's attempt the claim is %s by %q; want resumed %t", held.State, held.SuspendedBy, tc.resumed)
+			}
+			// A lingering tree's notice ends undelivered; every other row is held for the root.
+			wantRows := 1
+			if tc.lingers {
+				wantRows = 0
+			}
+			if _, delivered := publisher.snapshot(); len(delivered) != 0 || outboxRows(t, pool) != wantRows {
+				t.Fatalf("while the root holds no role: delivered %+v, %d rows; want none delivered and %d rows", delivered, outboxRows(t, pool), wantRows)
+			}
+			if !tc.resumed {
+				return
+			}
+			publisher.setAbsent()
+			clock = clock.Add(2 * time.Minute)
+			if err := runner.RunOnce(context.Background()); err != nil {
+				t.Fatalf("run after the woken root holds its role: %v", err)
+			}
+			if _, delivered := publisher.snapshot(); fmt.Sprint(deliveredKinds(t, delivered)) != "[pr-blocked to LEGION-1]" || outboxRows(t, pool) != 0 {
+				t.Fatalf("after the woken root holds its role: delivered %v, %d rows left; want the notice delivered once", deliveredKinds(t, delivered), outboxRows(t, pool))
+			}
+		})
 	}
 }
 

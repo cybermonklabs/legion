@@ -415,6 +415,10 @@ type claimWake struct {
 	// resume is a released claim of an issue a wake can still reach (wakeableIssue), whose
 	// record issue is: a delivery row resumes it.
 	resume bool
+	// exited is a tree root's architect its own exit suspended (supervise.SuspendedByExit), of an
+	// issue a wake can still reach (wakeableIssue), whose record issue is: a delivery row resumes
+	// it by rule (exitWake).
+	exited bool
 	issue  record.Issue
 	// parked is a launch the wake pacing parked over no process (parkedLaunch), due at turn.
 	parked bool
@@ -422,10 +426,11 @@ type claimWake struct {
 }
 
 // claimWakeOf reads the claim of token from its machine's View and decides whether a wake of it
-// is to be made or is under way: a released claim of a wakeable issue, or a launch the wake pacing
-// parked. A claim of an issue that has left the workflow, or whose tree lingers, is not woken:
-// that pod is a close's to stop. An outbox with no supervisor — a test's, which supervises
-// nothing — reads no claim: there is no machine to read a claim's state from.
+// is to be made or is under way: a released claim of a wakeable issue, a claim its own exit
+// suspended of a wakeable issue, or a launch the wake pacing parked. A claim of an issue that has
+// left the workflow, or whose tree lingers, is not woken: that pod is a close's to stop. An outbox
+// with no supervisor — a test's, which supervises nothing — reads no claim: there is no machine to
+// read a claim's state from.
 func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake, error) {
 	if r.supervisor == nil {
 		return claimWake{}, nil
@@ -435,7 +440,8 @@ func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake,
 		return claimWake{}, nil
 	}
 	wake := claimWake{machine: machine, view: machine.View()}
-	if !wake.view.Released() {
+	exited := wake.view.State == supervise.StateSuspended && wake.view.SuspendedBy == supervise.SuspendedByExit
+	if !wake.view.Released() && !exited {
 		wake.turn, wake.parked = parkedLaunch(wake.view)
 		return wake, nil
 	}
@@ -443,22 +449,28 @@ func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake,
 	if err != nil {
 		return claimWake{}, err
 	}
-	wake.resume, wake.issue = wakeable, issue
+	wake.issue = issue
+	if exited {
+		wake.exited = wakeable
+	} else {
+		wake.resume = wakeable
+	}
 	return wake, nil
 }
 
 // wakeComing is whether a wake of the claim wake read is coming or under way, which holds a kept
 // role message's row past its hour (keptRoleMessageEnded): a released claim of an issue a wake can
-// still reach, which the row's own attempt wakes (deliveryWake); a launch the wake pacing parked
-// over no process; or a launch under a resume of the role that has had no first turn yet
-// (store.Store.OpenPodResume), which a wake opened. The first two are claimWakeOf's, the decision
-// deliveryWake acts on, so the two cannot disagree. A released claim of an issue that has left the
-// workflow, or whose tree lingers, gets no wake, and a launch no wake opened is the role starting
-// as any role starts, so the hour holds for both: without it, a row of an issue moved out of the
-// workflow would be tried about once a minute for as long as the issue stayed out, and its end
-// would never come.
+// still reach, which the row's own attempt wakes (deliveryWake); a claim its own exit suspended of
+// such an issue, which that attempt resumes (exitWake); a launch the wake pacing parked over no
+// process; or a launch under a resume of the role that has had no first turn yet
+// (store.Store.OpenPodResume), which a wake opened. The first three are claimWakeOf's, the
+// decision deliveryWake acts on, so the two cannot disagree. A released claim of an issue that has
+// left the workflow, or whose tree lingers, gets no wake, and a launch no wake opened is the role
+// starting as any role starts, so the hour holds for both: without it, a row of an issue moved out
+// of the workflow would be tried about once a minute for as long as the issue stayed out, and its
+// end would never come.
 func (r *outbox) wakeComing(ctx context.Context, issue string, wake claimWake) (bool, error) {
-	if wake.resume || wake.parked {
+	if wake.resume || wake.exited || wake.parked {
 		return true, nil
 	}
 	if wake.view.State != supervise.StateLaunching {
@@ -472,6 +484,9 @@ func (r *outbox) wakeComing(ctx context.Context, issue string, wake claimWake) (
 func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claimWake, detail string, mark int64) (waits bool, turn time.Time, err error) {
 	if wake.parked {
 		return true, wake.turn, nil
+	}
+	if wake.exited {
+		return r.exitWake(ctx, token, wake, detail)
 	}
 	if !wake.resume {
 		return false, time.Time{}, nil
@@ -530,6 +545,30 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 	if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason}); err != nil {
 		return false, time.Time{}, fmt.Errorf("wake claim %s for %s: %w", token, detail, err)
 	}
+	return true, time.Time{}, nil
+}
+
+// exitWake is deliveryWake for a tree root's architect its own exit suspended, of an issue a wake
+// can still reach (claimWake.exited): the delivery resumes it by rule (supervise's
+// RequestRuleResume), which an exit's suspension allows (supervise.Claim.RuleMayResume), and the
+// row waits on its backoff until the woken session holds its role, as it waits for a released
+// claim coming back. It takes no delivery wake (store.Store.TakeDeliveryWake): that pairs a resume
+// with a release, and an exit is none. A resume is idempotent, so each attempt of a row that waits
+// for the role makes it again, and a claim already running is left alone. While a project's pause
+// stands (Deps.Paused), nothing is resumed and the delivery holds as a notice to a suspended root
+// architect holds: the pause's resume is what starts roles again.
+func (r *outbox) exitWake(ctx context.Context, token claim.Token, wake claimWake, detail string) (waits bool, turn time.Time, err error) {
+	if paused := r.supervisor.deps.Paused; paused != nil {
+		if pause, open := paused(); open && pause > 0 {
+			return false, time.Time{}, nil
+		}
+	}
+	reason := "a wake for " + detail + ", of a role its own exit stopped"
+	if err := wake.machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason}); err != nil {
+		return false, time.Time{}, fmt.Errorf("wake claim %s for %s: %w", token, detail, err)
+	}
+	r.log.Info("wake: a role its own exit stopped is starting again for a delivery the daemon holds for it",
+		"issue", wake.issue.Key, "role", wake.view.Role, "detail", detail)
 	return true, time.Time{}, nil
 }
 

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // wakeAt is when every wake of these tests reaches the daemon, and wakeIssueGeneration the run
@@ -1094,5 +1095,156 @@ func TestAWakeOfARoleWhoseStartIsQueuedTakesNothing(t *testing.T) {
 				t.Fatalf("a role message to the implementer was queued = %t, want %t (role messages to %v)", told, tc.told, roleMessageTokens(t, rig.pool))
 			}
 		})
+	}
+}
+
+// exitWakeStart is the one start row a wake of LEGION-208's architect its own exit suspended
+// queued, failing the test unless the outbox holds exactly that start, of the architect with kind,
+// whose task names the exit and none of a release, and no pod resume: an exit pairs with no release.
+func exitWakeStart(t *testing.T, pool *pgxpool.Pool, kind string) record.SuperviseRequest {
+	t.Helper()
+	starts := superviseRowsOf(t, pool, "LEGION-208", "start")
+	if len(starts) != 1 || starts[0].Role != claim.RoleArchitect || starts[0].WakeKind != kind {
+		t.Fatalf("start rows = %+v, want the one %s wake of the architect", starts, kind)
+	}
+	if task := starts[0].Task; !strings.HasPrefix(task, exitWakePreamble) || strings.Contains(task, "released") {
+		t.Fatalf("the woken architect's task = %q, want it to begin %q and name no release", task, exitWakePreamble)
+	}
+	if resumes := wakeResumes(t, pool); len(resumes) != 0 {
+		t.Fatalf("pod resumes = %v, want none: an exit pairs with no release", resumes)
+	}
+	return starts[0]
+}
+
+// R2 of dispatch://INFRA-6630: each listener report kind that wakes a released claim wakes a tree
+// root's architect its own exit suspended, through the released claim's gate: a role message, a
+// message to its session and a message on a topic it follows each queue one start of it, whose
+// task says its own exit stopped the session, and record no pod resume. Over every suspension
+// source supervise records (supervise.SuspendSources), a role message wakes the architect only
+// where its own exit or an idle release suspended it: the operator's, the controller's, the
+// daemon's and an unknown suspension hold, and a source with no row fails the test. An exit
+// suspension of an issue that left the workflow, or of a lingering tree, wakes nothing, a start
+// already queued for the architect takes the wake, and a wake while a pause holds the project
+// carries the pause on its start. At this change's base listenerWake marks the exit-suspended claim
+// and queues no start.
+func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
+	t.Parallel()
+	architect := func(t *testing.T) string { return string(wakeToken(t, claim.RoleArchitect)) }
+	roleMessage := func(t *testing.T) intake.ListenerWake {
+		return intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: architect(t), At: wakeAt, Report: "report-exit"}
+	}
+
+	t.Run("every suspension source", func(t *testing.T) {
+		wakes := map[supervise.SuspendSource]bool{
+			supervise.SuspendedByExit:       true,
+			supervise.SuspendedByReleased:   true,
+			supervise.SuspendedByOperator:   false,
+			supervise.SuspendedByController: false,
+			supervise.SuspendedByDaemon:     false,
+			supervise.SuspendedByUnknown:    false,
+		}
+		for _, source := range supervise.SuspendSources() {
+			want, ok := wakes[source]
+			if !ok {
+				t.Fatalf("suspension source %q has no row: say whether a role message wakes a root architect it suspended", source)
+			}
+			t.Run(string(source), func(t *testing.T) {
+				rig := newWakeRig(t)
+				claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(source))
+				rig.apply("role-message", roleMessage(t))
+				switch {
+				case source == supervise.SuspendedByExit:
+					exitWakeStart(t, rig.pool, pods.WakeRoleMessage)
+				case want:
+					oneWake(t, rig.pool, claim.RoleArchitect, pods.WakeRoleMessage, architect(t))
+				default:
+					if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+						t.Fatalf("supervise start rows after a role message to an architect suspended by %s = %+v, want none", source, starts)
+					}
+				}
+			})
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		report intake.ListenerWake
+		kind   string
+	}{
+		{"a message to its session", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-architect", At: wakeAt, Report: "report-agent"}, pods.WakeAgentMessage},
+		{"a message on a topic it follows", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "session-architect", Topic: "notifications.team.review", At: wakeAt, Report: "report-followed"}, pods.WakeFollowedTopic},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWakeRig(t)
+			claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(supervise.SuspendedByExit))
+			rig.apply("report", tc.report)
+			exitWakeStart(t, rig.pool, tc.kind)
+		})
+	}
+
+	lingerUntil := wakeAt.Add(time.Hour)
+	for _, tc := range []struct {
+		name  string
+		issue record.Issue
+	}{
+		{"its issue left the workflow", record.Issue{Status: "backlog", Phase: phase.Implementing}},
+		{"its tree lingers", record.Issue{Status: "in_progress", Phase: phase.Done, LingerUntil: &lingerUntil}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWakeRig(t)
+			issue := tc.issue
+			issue.Key, issue.Tree, issue.Project, issue.Title = "LEGION-208", "LEGION-208", "LEGION", "root"
+			issue.Repo, issue.GitHubRepo, issue.DefaultBranch = "sjawhar/legion", "sjawhar/legion", "main"
+			issue.Generation, issue.Rank, issue.LastDispatchSeq = wakeIssueGeneration, "U", 2
+			seedIssue(t, rig.pool, issue)
+			claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(supervise.SuspendedByExit))
+			rig.apply("role-message", roleMessage(t))
+			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+				t.Fatalf("supervise start rows when %s = %+v, want none", tc.name, starts)
+			}
+		})
+	}
+
+	t.Run("a start already queued takes the wake", func(t *testing.T) {
+		rig := newWakeRig(t)
+		claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(supervise.SuspendedByExit))
+		queued, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
+			Role: claim.RoleArchitect, Generation: wakeIssueGeneration, Task: "Your admission start."}, wakeAt)
+		if err != nil {
+			t.Fatalf("encode the queued start: %v", err)
+		}
+		if _, err := rig.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+			values ($1, 'LEGION-208', $2, 0, now(), '', '')`, string(queued.Kind), string(queued.Payload)); err != nil {
+			t.Fatalf("queue the start: %v", err)
+		}
+		rig.apply("role-message", roleMessage(t))
+		if starts := wakeStarts(t, rig.pool); len(starts) != 1 || starts[0].Task != "Your admission start." {
+			t.Fatalf("supervise start rows = %+v, want the one start already queued: the wake queues no second one", starts)
+		}
+	})
+
+	t.Run("a pause holds the project", func(t *testing.T) {
+		rig := newWakeRig(t)
+		claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(supervise.SuspendedByExit))
+		pause := seedWakePause(t, rig.pool, wakeAt.Add(-time.Minute))
+		rig.apply("role-message", roleMessage(t))
+		if start := exitWakeStart(t, rig.pool, pods.WakeRoleMessage); start.Pause != pause {
+			t.Fatalf("the exit wake's start names pause %d, want the open pause %d", start.Pause, pause)
+		}
+	})
+}
+
+// The task of a wake of a role its own exit stopped says the exit stopped the session and that
+// this wake starts it again, for each wake kind, and says nothing of a pod a release took.
+func TestTheWakeTaskOfARoleItsOwnExitStoppedSaysTheExit(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeChecks, pods.WakeBackstop} {
+		task := WakeTask(kind, "detail", StoppedByExit)
+		if !strings.HasPrefix(task, "Your session ended on its own, and its exit stopped your role.") {
+			t.Errorf("the %s wake task of an exit = %q, want it to say the exit stopped the session", kind, task)
+		}
+		if strings.Contains(task, "released") || strings.Contains(task, releaseAway) || strings.Contains(task, releaseBackstop) {
+			t.Errorf("the %s wake task of an exit = %q, want no word of a release", kind, task)
+		}
 	}
 }

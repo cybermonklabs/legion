@@ -321,7 +321,9 @@ func holdsRole(held supervise.ClaimView) bool {
 // (supervise.Claim.HeldAgainst) — and so does the workflow's
 // next start of its role for a claim the workflow suspended, which for a child's own architect is
 // the child's next first phase start (workflow's StartFirstPhase), or, after its tree's linger,
-// the re-admission's start of a child past admitted (admit's startMidPhaseMembers).
+// the re-admission's start of a child past admitted (admit's startMidPhaseMembers). A tree root's
+// architect its own exit suspended is started again by the next notice, role message or task for it
+// (the outbox's wakeForDelivery, the workflow's listenerWakeExited, the outbox's start).
 func claimEnded(state supervise.ClaimState) bool {
 	return state == "" || state == supervise.StateFailed || state == supervise.StateRetired
 }

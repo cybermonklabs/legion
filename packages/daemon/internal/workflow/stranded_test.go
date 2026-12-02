@@ -324,7 +324,8 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 // operator's resume runs it again, a start queued for it included. One whose suspension predates
 // migration 0038 (unknown) is stranded while no start is queued for it, since the boot resumes no
 // such claim; a start queued for it resumes it, as on main. A tree architect is stranded whoever
-// suspended it, since no rule resumes an architect.
+// suspended it, since no rule resumes an architect, but for one its own exit suspended, which its
+// next notice, role message or task wakes (dispatch://INFRA-6630 R2): that one is left out.
 //
 // A retired worker is stranded whatever its row's suspendedBy says (INFRA-1480): the rule that
 // leaves out a worker the daemon or its own exit suspended reads the suspended state itself, and
@@ -351,10 +352,11 @@ func TestStrandedLeavesOutTheWorkersTheRuleResumes(t *testing.T) {
 	unknownWorker := by(strandedClaim(t, "LEGION-3", "LEGION-3", claim.RoleReviewer, supervise.StateSuspended), supervise.SuspendedByUnknown)
 	exitWorker := by(strandedClaim(t, "LEGION-4", "LEGION-4", claim.RoleMerger, supervise.StateSuspended), supervise.SuspendedByExit)
 	daemonArchitect := by(strandedClaim(t, "LEGION-1", "LEGION-1", claim.RoleArchitect, supervise.StateSuspended), supervise.SuspendedByDaemon)
+	exitArchitect := by(strandedClaim(t, "LEGION-2", "LEGION-2", claim.RoleArchitect, supervise.StateSuspended), supervise.SuspendedByExit)
 	unknownStarted := by(strandedClaim(t, "LEGION-5", "LEGION-5", claim.RoleTester, supervise.StateSuspended), supervise.SuspendedByUnknown)
 	releasedThenRetired := by(strandedClaim(t, "LEGION-6", "LEGION-6", claim.RoleTester, supervise.StateRetired), supervise.SuspendedByReleased)
 	daemonRetired := by(strandedClaim(t, "LEGION-7", "LEGION-7", claim.RoleMerger, supervise.StateRetired), supervise.SuspendedByDaemon)
-	claims := []supervise.Claim{daemonWorker, operatorWorker, unknownWorker, exitWorker, daemonArchitect, unknownStarted,
+	claims := []supervise.Claim{daemonWorker, operatorWorker, unknownWorker, exitWorker, daemonArchitect, exitArchitect, unknownStarted,
 		releasedThenRetired, daemonRetired}
 	stored := map[claim.Token]supervise.Claim{}
 	for _, c := range claims {

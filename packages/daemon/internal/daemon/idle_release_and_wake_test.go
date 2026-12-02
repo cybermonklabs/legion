@@ -55,6 +55,9 @@ const (
 	idleRigRetroAfterClose = "retro-after-close"
 	idleRigClosedTree      = "closed-tree"
 	idleRigExpiredTree     = "expired-tree"
+	// The root whose architect's own exit suspends it, and a message to its role topic wakes it
+	// (dispatch://INFRA-6630 R2).
+	idleRigExitedArchitect = "exited-architect"
 	// The tree of two pods whose linger's end comes while the retro after the close of its child
 	// is open (INFRA-5602's s27): the root, and the child in its tree (idleRigChildOf).
 	idleRigPastLinger      = "past-linger"
@@ -109,7 +112,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigKeepNone, idleRigSubscribed, idleRigStuck, idleRigRestart, idleRigLapsed, idleRigFreed,
 		idleRigJustReleasedAgent, idleRigJustReleasedRole, idleRigJustReleasedRouted, idleRigJustReleasedOutbox,
 		idleRigHeldStop, idleRigRetroAfterClose, idleRigClosedTree, idleRigExpiredTree, idleRigPastLinger,
-		idleRigPastLingerChild, idleRigStopped)
+		idleRigPastLingerChild, idleRigStopped, idleRigExitedArchitect)
 
 	held := rig.issue(idleRigHeldStop)
 	rig.quiet()
@@ -437,6 +440,14 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	// and its process gets the finding once.
 	t.Run("AMessageToTheRetiredRootArchitectOfAnExpiredTreeRelaunchesIt", func(t *testing.T) {
 		idleRigExpiredTreesArchitectRelaunched(t, rig)
+	})
+
+	// R2 of dispatch://INFRA-6630: a tree root's architect reports its own exit, which suspends its
+	// claim. A message to its role topic, which no live session holds, is kept and its wake
+	// reported, the daemon starts the architect again in the session it kept, and the woken
+	// process gets the message once, through the real listener.
+	t.Run("AMessageToARootArchitectItsOwnExitSuspendedWakesItAndReachesIt", func(t *testing.T) {
+		idleRigExitedArchitectWoken(t, rig)
 	})
 
 	// Last, because it restarts the daemon: the worker stream binds a port of its own on every
@@ -1311,6 +1322,48 @@ func idleRigExpiredTreesArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 		t.Errorf("the relaunched root architect of %s runs session %q, want the session it kept, %q", issue.key, got, kept)
 	}
 	idleRigDeliveredOnce(t, rig, architect, finding)
+}
+
+// idleRigExitedArchitectWoken is R2 of dispatch://INFRA-6630 on the exited-architect pod: its root
+// architect runs, and its process reports its own exit (POST /legion/v1/claims/exit, as pi-legion
+// reports it with the registration's secret), which suspends the claim of a tree's root rather than
+// retiring it. A message published to the root architect's role topic, which no live session holds,
+// is kept and its wake reported: the daemon starts the architect again in the session it kept, and
+// the woken process gets the message once, through the real listener.
+func idleRigExitedArchitectWoken(t *testing.T, rig *idleWakeRig) {
+	t.Helper()
+	issue := rig.issue(idleRigExitedArchitect)
+	architect := rig.startArchitect(issue)
+	token := rig.token(architect)
+	held := rig.api.claim(token)
+	process := rig.agents.role(architect.key, string(claim.RoleArchitect))
+	exit := claim.ExitRequest{ClaimToken: token, SessionID: process.Session, Secret: process.Secret,
+		Generation: held.Generation, Reason: "the agent ended its session"}
+	if status, answer := rig.api.request(http.MethodPost, "/legion/v1/claims/exit", exit, false); status != http.StatusNoContent {
+		t.Fatalf("the architect's exit answered %d %s, want 204", status, answer)
+	}
+	idleRigEventually(t, "the root architect of "+issue.key+" suspended by its own exit", func() bool {
+		c := rig.api.claim(token)
+		return c.State == string(supervise.StateSuspended) && c.SuspendedBy == string(supervise.SuspendedByExit)
+	})
+
+	message := "a decision for the root architect its own exit stopped"
+	status, published := rig.listener.publish(map[string]any{
+		"topic": notify.RoleTopicPrefix + string(token), "message": message,
+		"source": "agent", "source_session": idleRigSender, "idempotency_key": "exited-architect-1",
+	})
+	// The exit ended the process, so the role's claim on the listener names a lapsed holder, or none
+	// once the listener's reaper freed it; either way the message is kept.
+	if answer := idleRigRoleAnswerOf(t, published); status != http.StatusAccepted || !answer.Kept ||
+		(answer.KeptReason != idleRigRoleLapsed && answer.KeptReason != idleRigRoleUnclaimed) {
+		t.Fatalf("the message's publish answered %d %s, want 202 kept for %q or %q: no live session holds the role",
+			status, published, idleRigRoleLapsed, idleRigRoleUnclaimed)
+	}
+	rig.awaitResumed(architect, 2)
+	if got := rig.api.claim(token).Session; got != held.Session {
+		t.Errorf("the woken root architect of %s runs session %q, want the session it kept, %q", issue.key, got, held.Session)
+	}
+	idleRigDeliveredOnce(t, rig, architect, message)
 }
 
 // markRunStarted records the run issue stands on as started, as the workflow records it when an

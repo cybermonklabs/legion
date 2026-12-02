@@ -804,21 +804,22 @@ func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue)
 	return e.store.RoleRun(ctx, tx, token, root.Key, claim.RoleArchitect, root.Generation)
 }
 
-// retroWake wakes the architect of a tree root whose claim the tree's close suspended, or the
-// linger's end retired, on a message somebody published to its role topic while no live session
-// held it (a listener's role_message report naming held, a claim that is not released, as the
-// listener's report read it: Pods.ClaimByToken): the agent of a retro after a close of the tree
-// publishes its findings there, and the woken architect gets the message Envoy kept. It wakes
-// nothing for a claim that is no tree root's own architect while its tree takes such a wake
-// (RetroWakeOf: a retro after a close of the tree open, or the last one ended within the hour
-// Envoy keeps the message), for a claim in any other state (a release's is wakeReleased's, a live
-// one hears the message itself), and where such a wake is already queued. The wake is a start of
-// the architect with the wake's kind, no phase and no run, marked as a retro's wake
-// (record.SuperviseRequest.RetroWake), which the outbox lets past the guard that drops a wake of a
-// claim the daemon suspended.
+// retroWake wakes the architect of a tree root whose claim the tree's close suspended, its own
+// exit suspended (listenerWakeExited, for a tree that left the workflow), or the linger's end
+// retired, on a message somebody published to its role topic while no live session held it (a
+// listener's role_message report naming held, a claim that is not released, as the listener's
+// report read it: Pods.ClaimByToken): the agent of a retro after a close of the tree publishes its
+// findings there, and the woken architect gets the message Envoy kept. It wakes nothing for a claim
+// that is no tree root's own architect while its tree takes such a wake (RetroWakeOf: a retro after
+// a close of the tree open, or the last one ended within the hour Envoy keeps the message), for a
+// claim in any other state (a release's is wakeReleased's, a live one hears the message itself),
+// and where such a wake is already queued. The wake is a start of the architect with the wake's
+// kind, no phase and no run, marked as a retro's wake (record.SuperviseRequest.RetroWake), which
+// the outbox lets past the guard that drops a wake of a claim the daemon suspended.
 func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim) error {
-	if held.Role != claim.RoleArchitect ||
-		!(held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon || held.State == supervise.StateRetired) {
+	suspended := held.State == supervise.StateSuspended &&
+		(held.SuspendedBy == supervise.SuspendedByDaemon || held.SuspendedBy == supervise.SuspendedByExit)
+	if held.Role != claim.RoleArchitect || !suspended && held.State != supervise.StateRetired {
 		return nil
 	}
 	token := held.Token
