@@ -31,9 +31,10 @@ that commit's own copy of the hash rule, and as the change's tree holds it: the 
 recipe only where the two hashes differ, so a change to the hash rule edits it too.
 
 The daily CI run selects this check regardless of changed paths. If its commit and first
-parent both hold the new recipe but the pin still names the old image, the check fails and
-CI marks other `ci-ok` checks on that main commit failed. It does not change a pull
-request's checks. Merge the reviewed pin update to end this interval.
+parent both hold the new recipe but the pin still names the old image, the check fails.
+The daily run's own `ci-ok` fails on that main commit.
+The merge group's own `ci-ok` job and pull requests' checks do not change.
+Merge the reviewed pin update to end this interval.
 
 Removing the write scope from the reviewed workflows stops an honest mistake, not a hostile pull
 request: `pull_request` runs the pull request's own workflow files, and this repository takes no
