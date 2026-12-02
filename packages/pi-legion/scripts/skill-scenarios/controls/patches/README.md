@@ -63,7 +63,7 @@ also take out string concatenation or format arguments where the deleted text us
 | | `packages/daemon/internal/prompts/go/worker-common.md` | `forward-retro-closed-stop.txt` | Only an operator can stop the role during the retro after close. |
 | | `packages/daemon/internal/prompts/roles/mechanics/headless.md` | `forward-retro-closed-headless-session.txt` | The session is kept past close for the retro. |
 | | `skills/legion-retro/SKILL.md` | `forward-retro-closed-skill.txt` | Send defects to the tree's root architect after close, and treat `DEFECT_ISSUE_CLOSED` as no failed step. |
-| `forward-merged-task.txt` | `packages/daemon/internal/workflow/effects.go` and `packages/daemon/internal/workflow/retro.go` | `forward-merged-task.patch` | Revert the change that sends unmet requirements in an open issue's already-merged retro to `report_defect` instead of to the tree's root architect. |
+| `forward-merged-task.txt` | `packages/daemon/internal/workflow/effects.go` | `forward-merged-task.patch` | Revert the change of `task` that sends unmet requirements in an open issue's already-merged retro to `report_defect` instead of to the tree's root architect. |
 | | `skills/legion-retro/SKILL.md` | `forward-merged-task-unmet.txt` | The sentence that sends an unmet requirement to `report_defect`. |
 | `forward-take-back.txt` | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-take-back-release.txt` | The child-release instruction to ask the merger to take the accepted ancestor back. |
 | | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-take-back-notice.txt` | The `child-status` notice instructions that tell the architect to ask the merger to take the accepted ancestor back. |
@@ -72,12 +72,13 @@ also take out string concatenation or format arguments where the deleted text us
 
 ```bash
 git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ \
-  79f0a8044a10 5e1dcb7d -- \
-  packages/daemon/internal/workflow/effects.go packages/daemon/internal/workflow/retro.go
+  79f0a8044a10 5e1dcb7d -- packages/daemon/internal/workflow/effects.go
 ```
 
-The patch leaves `retroAfterCloseTask` and the text it produces unchanged. The closed-issue
-control leaves the daemon task intact too.
+The patch leaves `retro.go` as the head has it: `findingsClause` and the constants the head's
+tests read stay, so the label tree's test binaries build, and `task` again writes the base's
+clause through `findingsClause`. It leaves `retroAfterCloseTask` and the text it produces
+unchanged. The closed-issue control leaves the daemon task intact too.
 
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`, `controls/owner-walk-D-strict.txt`)
 
