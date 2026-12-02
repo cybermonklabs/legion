@@ -1328,28 +1328,36 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 		},
 		"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
-			if boot := resolveWith(t, nil); boot.ReviewerAppID != "" {
-				t.Errorf("unset: ReviewerAppID = %q, want empty, which records no verdict check", boot.ReviewerAppID)
+			boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": " 05341243 "})
+			if boot.VerdictAppID != "5341243" {
+				t.Errorf("legacy VerdictAppID = %q, want %q", boot.VerdictAppID, "5341243")
 			}
-			boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": " 5341243 "})
-			if boot.ReviewerAppID != "5341243" {
-				t.Errorf("ReviewerAppID = %q, want %q", boot.ReviewerAppID, "5341243")
-			}
+			var logged cmdtest.LockedBuffer
+			logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 			for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243"} {
-				refusedWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}, "DISPATCH_REVIEWER_APP_ID")
+				start := len(logged.String())
+				if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
+					t.Errorf("legacy %q: VerdictAppID = %q, want an unmatched value", value, boot.VerdictAppID)
+				}
+				var warning struct {
+					Level   string `json:"level"`
+					Message string `json:"msg"`
+					Value   string `json:"value"`
+				}
+				if err := json.Unmarshal([]byte(logged.String()[start:]), &warning); err != nil || warning.Level != "WARN" || warning.Value != value || !strings.Contains(warning.Message, "DISPATCH_REVIEWER_APP_ID") {
+					t.Errorf("invalid legacy value %q: warning = %+v, decode error = %v", value, warning, err)
+				}
 			}
-			// Its reader: the pass main starts, which compares a verdict check's app.id against
-			// this id. The pass this builds runs nothing, so the rate limits it would read make
-			// an empty database every database it needs, as the sweeper's own case above does.
+			// The former setting supplies the same verdict App ID as the current setting.
 			_, url := testnats.Start(t)
 			_, pemText := githubapptest.Key(t)
 			reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-				&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.ReviewerAppID, "", cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
+				&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 			if err != nil || reconciler == nil {
 				t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 			}
-			if reconciler.ReviewerAppID != "5341243" {
-				t.Errorf("the pass's ReviewerAppID = %q, want %q", reconciler.ReviewerAppID, "5341243")
+			if reconciler.VerdictAppID != "5341243" {
+				t.Errorf("the pass's VerdictAppID = %q, want %q", reconciler.VerdictAppID, "5341243")
 			}
 		},
 		"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
@@ -1359,18 +1367,19 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "  "}); boot.VerdictAppID != "" {
 				t.Errorf("blank: VerdictAppID = %q, want empty", boot.VerdictAppID)
 			}
-			boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": " 5341240 "})
+			boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": " 5341240 ", "DISPATCH_REVIEWER_APP_ID": "5341243"})
 			if boot.VerdictAppID != "5341240" {
 				t.Errorf("VerdictAppID = %q, want %q", boot.VerdictAppID, "5341240")
 			}
 			for _, value := range []string{"x", "0", "-1", "5341240x", "5 341 240"} {
 				refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
 			}
+			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
 			// Its reader: the pass main starts, which leaves that App's suites out of the record.
 			_, url := testnats.Start(t)
 			_, pemText := githubapptest.Key(t)
 			reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-				&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
+				&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 			if err != nil || reconciler == nil {
 				t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 			}

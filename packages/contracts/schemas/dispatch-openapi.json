@@ -30205,6 +30205,9 @@
       },
       "PersonSignInResp": {
         "properties": {
+          "approve": {
+            "type": "boolean"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -30228,7 +30231,8 @@
           "machine",
           "thumbprint",
           "created_at",
-          "last_used_at"
+          "last_used_at",
+          "approve"
         ],
         "type": "object"
       },
@@ -31458,6 +31462,12 @@
               "integer"
             ]
           },
+          "machine_account": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "reason": {
             "type": "string"
           },
@@ -31482,6 +31492,12 @@
           },
           "state": {
             "type": "string"
+          },
+          "thumbprint": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         },
         "required": [
@@ -31489,6 +31505,8 @@
           "kind",
           "state",
           "approver",
+          "machine_account",
+          "thumbprint",
           "enrollment",
           "session",
           "identifiers",
