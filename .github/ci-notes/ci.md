@@ -796,6 +796,8 @@ and head with Go and the editor, and compares the head's display reads with the 
 read-only engine. It takes the edited-migrations step's base output and fails the job if any
 `GATE` count is above zero. The filter includes the differential script, generator, Go test
 closure, corpus, editor and contracts sources, and Bun install inputs.
+The job also typechecks every script under `packages/envoy/internal/dispatch/pmdoc/gen`
+against the proof editor's committed upstream declarations, which its filter includes.
 
 ## envoy_go_build: Those two steps judge the files at the actions' default paths,
 

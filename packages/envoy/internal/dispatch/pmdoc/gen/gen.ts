@@ -74,38 +74,23 @@ const engine = await createEngine();
 
 // These are browser-oracle replaceRange cases. A single paragraph replacement
 // is sliced open to model Splice's inline paragraph replacement contract.
-type ReplaceRangeTextCase = {
+type ReplaceRangeCase = {
   name: string;
   markdown: string;
-  from: string;
-  to: string;
   replacement: string;
   inline?: boolean;
-};
+} & (
+  | { point?: never; at?: never; from: string; to: string }
+  | { point: "doc-start" | "doc-end"; at?: never; from?: never; to?: never }
+  | {
+      point: "after" | "before" | "after-textblock" | "before-textblock";
+      at: string;
+      from?: never;
+      to?: never;
+    }
+);
 
-type ReplaceRangeDocumentPointCase = {
-  name: string;
-  markdown: string;
-  point: "doc-start" | "doc-end";
-  replacement: string;
-  inline?: boolean;
-};
-
-type ReplaceRangeAnchoredPointCase = {
-  name: string;
-  markdown: string;
-  at: string;
-  point: "after" | "before" | "after-textblock" | "before-textblock";
-  replacement: string;
-  inline?: boolean;
-};
-
-type ReplaceRangeCase =
-  | ReplaceRangeTextCase
-  | ReplaceRangeDocumentPointCase
-  | ReplaceRangeAnchoredPointCase;
-
-const replaceRangeCases: ReplaceRangeCase[] = [
+const replaceRangeInputs: ReplaceRangeCase[] = [
   {
     name: "paragraph-inline",
     markdown: "Alpha first.\n\nSecond omega.\n",
@@ -425,33 +410,40 @@ const replaceRangeCases: ReplaceRangeCase[] = [
     to: "head",
     replacement: "X\n\n```\ncode\n```\n",
   },
-].map((replace) => {
+];
+const replaceRangeCases = replaceRangeInputs.map((replace) => {
   const { name, markdown, replacement, inline = false } = replace;
   const doc = engine.parseMarkdown(markdown);
   const inserted = engine.parseMarkdown(replacement);
   const transformed = new Transform(doc);
-  const pointPosition =
-    replace.point === undefined
-      ? undefined
-      : (() => {
-          switch (replace.point) {
-            case "doc-start":
-              return 0;
-            case "doc-end":
-              return doc.content.size;
-            case "after":
-              return quotePosition(doc, replace.at) + replace.at.length;
-            case "before":
-              return quotePosition(doc, replace.at);
-            case "after-textblock":
-              return doc.resolve(quotePosition(doc, replace.at)).after();
-            case "before-textblock":
-              return doc.resolve(quotePosition(doc, replace.at)).before();
-          }
-        })();
-  const fromPos = pointPosition === undefined ? quotePosition(doc, replace.from) : pointPosition;
-  const toPos =
-    pointPosition === undefined ? quotePosition(doc, replace.to) + replace.to.length : fromPos;
+  let fromPos: number;
+  let toPos: number;
+  if (replace.point === undefined) {
+    fromPos = quotePosition(doc, replace.from);
+    toPos = quotePosition(doc, replace.to) + replace.to.length;
+  } else {
+    switch (replace.point) {
+      case "doc-start":
+        fromPos = 0;
+        break;
+      case "doc-end":
+        fromPos = doc.content.size;
+        break;
+      case "after":
+        fromPos = quotePosition(doc, replace.at) + replace.at.length;
+        break;
+      case "before":
+        fromPos = quotePosition(doc, replace.at);
+        break;
+      case "after-textblock":
+        fromPos = doc.resolve(quotePosition(doc, replace.at)).after();
+        break;
+      case "before-textblock":
+        fromPos = doc.resolve(quotePosition(doc, replace.at)).before();
+        break;
+    }
+    toPos = fromPos;
+  }
   const slice = inline
     ? inserted.slice(1, inserted.content.size - 1)
     : inserted.slice(0, inserted.content.size);

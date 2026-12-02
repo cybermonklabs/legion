@@ -183,6 +183,10 @@ jobs:
       - name: Check pmdoc fixtures are up to date
         run: bun run check
         working-directory: packages/envoy/internal/dispatch/pmdoc/gen
+      # Check all generator scripts, including those the fixture check does not run.
+      - name: Typecheck pmdoc's generator scripts (bunx tsc --noEmit -p internal/dispatch/pmdoc/gen)
+        run: bunx tsc --noEmit -p internal/dispatch/pmdoc/gen
+        working-directory: packages/envoy
       # The fixture the web app's view tests draw (pmdoc/web_fixtures_test.go): a corpus text
       # whose display reading changed and a fixture nobody regenerated fails here rather than
       # leaving a view's test asserting against a stale tree. This is the one run of that test,
