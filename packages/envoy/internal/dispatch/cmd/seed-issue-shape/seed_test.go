@@ -798,13 +798,26 @@ func steps(project string, shape Shape, cites citing) []step {
 			insert into issue_links (issue_key, kind, target_key)
 			select $4 || '-' || n, 'blocked_by', $2 from generate_series(3 + $1, 2 + $1 + $3) n`,
 			[]any{shape.Children, issue, shape.BlockedIssues, project}},
+		// The issue's first document is its primary one: every issue a create writes holds one
+		// (api/issue_create.go's spec.md), today's issue page draws nothing of an issue without it,
+		// and the shape's document count holds the issue's own.
 		{"create the issue's documents, files and pictures", `
-			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-			select $1, $6, kind || '-' || n, kind || '-' || n, kind, $5::jsonb
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select $1, $6, kind || '-' || n, kind || '-' || n, kind, kind = 'doc' and n = 1, $5::jsonb
 			from (select 'doc' as kind, n from generate_series(1, $2) n
 			      union all select 'file', n from generate_series(1, $3) n
 			      union all select 'image', n from generate_series(1, $4) n) a`,
 			[]any{issue, shape.Docs, shape.Files, shape.Images, shapeActor, project}},
+		{"give each other issue of the project its primary document, as a create does", `
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select i.key, $1, 'spec', 'spec.md', 'doc', true, $3::jsonb
+			from issues i where i.project_key = $1 and i.key <> $2`,
+			[]any{project, issue, shapeActor}},
+		{"write each of those primary documents' first version", `
+			insert into artifact_versions (artifact_id, number, markdown, mime, authors, summary, named)
+			select a.id, 1, '', 'text/markdown', jsonb_build_array($3::jsonb), 'Version 1', true
+			from artifacts a where a.project_key = $1 and a.issue_key <> $2 and a.slug = 'spec'`,
+			[]any{project, issue, shapeActor}},
 		// Each document's version count: largest_versions for the first ones, then one each, and
 		// the spread round the documents after the largest, a document at a time.
 		{"write the documents' and files' versions", `
@@ -865,7 +878,7 @@ func steps(project string, shape Shape, cites citing) []step {
 		{"mention the issue from the citing documents", `
 			insert into refs (from_kind, from_id, to_kind, to_id)
 			select 'artifact', a.id::text, 'issue', $1 from artifacts a
-			where a.issue_key = $2 and substr(a.slug, 6)::int <= $3`,
+			where a.issue_key = $2 and a.slug like 'cite-%' and substr(a.slug, 6)::int <= $3`,
 			[]any{issue, host, shape.DocumentMentions}},
 	}
 	all = append(all, itemSteps(project, "comment", "body", true, cites(project, "comment", shape.Comments))...)
