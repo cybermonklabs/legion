@@ -8,16 +8,17 @@ import (
 	"time"
 )
 
-// A gh call is recorded before it runs, with no result and with Oh My Pi's id of the call, which
-// reads back alone and among the answer's calls, and finished after with what the model read and
-// gh's exit; a call number recorded once is refused a second time, a finished call is not finished
-// again, and a refused call that never ran is finished with no exit.
+// A gh call is recorded before it runs, with no result and with Oh My Pi's id of the call and the
+// run that made it, which read back alone and among the answer's calls, and finished after with
+// what the model read and gh's exit; a call number recorded once is refused a second time, a
+// finished call is not finished again, and a refused call that never ran is finished with no exit.
 func TestAnswerToolCallsAreRecordedBeforeAndFinishedAfter(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := migratedStore(t)
 	started := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
-	call := AnswerToolCall{Question: "dispatch:m-1", Seq: 1, CallID: "toolu_01", Tool: ToolGH, Args: []string{"pr", "view", "5", "-R", "acme/widgets"}, App: "implement", Owner: "acme", StartedAt: started}
+	run := started.Add(-time.Second + 250*time.Microsecond)
+	call := AnswerToolCall{Question: "dispatch:m-1", Seq: 1, CallID: "toolu_01", RunStarted: run, Tool: ToolGH, Args: []string{"pr", "view", "5", "-R", "acme/widgets"}, App: "implement", Owner: "acme", StartedAt: started}
 	if err := s.StartAnswerToolCall(ctx, call); err != nil {
 		t.Fatal(err)
 	}
@@ -25,11 +26,11 @@ func TestAnswerToolCallsAreRecordedBeforeAndFinishedAfter(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("AnswerToolCall after the start = %+v, %t, %v; want the row", got, ok, err)
 	}
-	if !slices.Equal(got.Args, call.Args) || got.CallID != "toolu_01" || got.Tool != ToolGH || got.App != "implement" || got.Owner != "acme" || !got.StartedAt.Equal(started) || got.Result != nil || got.Exit != nil || got.FinishedAt != nil {
+	if !slices.Equal(got.Args, call.Args) || got.CallID != "toolu_01" || !got.RunStarted.Equal(run) || got.Tool != ToolGH || got.App != "implement" || got.Owner != "acme" || !got.StartedAt.Equal(started) || got.Result != nil || got.Exit != nil || got.FinishedAt != nil {
 		t.Errorf("the started call reads %+v, want %+v with no result, exit or end", got, call)
 	}
-	if calls, err := s.AnswerToolCalls(ctx, "dispatch:m-1"); err != nil || len(calls) != 1 || calls[0].CallID != "toolu_01" {
-		t.Errorf("the answer's calls after the start = %+v, %v; want the one call with its call id toolu_01", calls, err)
+	if calls, err := s.AnswerToolCalls(ctx, "dispatch:m-1"); err != nil || len(calls) != 1 || calls[0].CallID != "toolu_01" || !calls[0].RunStarted.Equal(run) {
+		t.Errorf("the answer's calls after the start = %+v, %v; want the one call with its call id toolu_01 and its run %s", calls, err, run)
 	}
 	if err := s.StartAnswerToolCall(ctx, call); !errors.Is(err, ErrAnswerToolCallRecorded) {
 		t.Errorf("a second start of dispatch:m-1.1 = %v, want ErrAnswerToolCallRecorded", err)

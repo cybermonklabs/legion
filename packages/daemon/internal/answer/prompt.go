@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
@@ -24,6 +25,53 @@ const markOpening = "[Legion question "
 // first, since the engine's own text opens every prompt.
 func questionMark(id string) string { return markOpening + strconv.Quote(id) + "]" }
 
+// runName is the name of a run of req's question that started at started: the zero time for its
+// first run (Request.Again false), and for a run of a question answered again its start time, in
+// UTC to the microsecond, which the store keeps as it is (answer_tool_calls.run_started) and which
+// no other run of the question has, since its runs are one Oh My Pi process each, one after another.
+func runName(req Request, started time.Time) time.Time {
+	if !req.Again {
+		return time.Time{}
+	}
+	return started.UTC().Truncate(time.Microsecond)
+}
+
+// againOpening and againClosing are the sentence the second line of each prompt of a run answered
+// again is (againLine), before and after the run's name, in againLayout: the agent reads it on
+// resume, and the restart read reads the run back from it (runOfPrompt).
+const (
+	againOpening = "Legion asked you this question again at "
+	againClosing = ", after it interrupted your earlier answer to it; any tool call of that answer whose result your conversation lacks is listed below."
+	againLayout  = "2006-01-02T15:04:05.000000Z07:00"
+)
+
+// againLine is the line a prompt of a run answered again holds after the question's mark: that
+// Legion asked the question again at the run's name, run, after it interrupted the earlier answer.
+func againLine(run time.Time) string {
+	return againOpening + run.UTC().Format(againLayout) + againClosing
+}
+
+// runOfPrompt is the run that text, a prompt of the question opening with its mark, names: the time
+// its second line states where that line is againLine's, else the zero time, the first run's
+// name, whose prompt holds no such line. Only the second line is read, so no recorded result the
+// prompt gives later, each fenced (fenced), can name another run.
+func runOfPrompt(text string) time.Time {
+	lines := strings.SplitN(text, "\n", 3)
+	if len(lines) < 2 {
+		return time.Time{}
+	}
+	stated, found := strings.CutPrefix(lines[1], againOpening)
+	stated, closed := strings.CutSuffix(stated, againClosing)
+	if !found || !closed {
+		return time.Time{}
+	}
+	run, err := time.Parse(againLayout, stated)
+	if err != nil {
+		return time.Time{}
+	}
+	return run
+}
+
 // promptText is the prompt of an answer's first run: the question's mark (questionMark), the
 // loop's system prompt (systemPrompt), what changed on the issue since the agent stopped, and the
 // question with who asked and where. Oh My Pi keeps it in the agent's session as the question's
@@ -31,11 +79,16 @@ func questionMark(id string) string { return markOpening + strconv.Quote(id) + "
 // or dispatch calls of an earlier run of the question (the restart read's lacking: Oh My Pi ended
 // before its session held them, a compaction that summarised them, or a database store's publish
 // not confirmed at a kill), it also gives each of those calls with what Legion recorded of it
-// (recordedCallsText), before the question, so no recorded write is made again unseen.
-func promptText(req Request, bounds config.AnswerBounds, lacking []lackingCall) string {
+// (recordedCallsText), before the question, so no recorded write is made again unseen. A prompt of
+// a run answered again (Request.Again) holds the run's name, run, on its second line (againLine).
+func promptText(req Request, bounds config.AnswerBounds, run time.Time, lacking []lackingCall) string {
 	var b strings.Builder
 	b.WriteString(questionMark(req.Question.ID))
 	b.WriteString("\n")
+	if req.Again {
+		b.WriteString(againLine(run))
+		b.WriteString("\n")
+	}
 	b.WriteString(systemPrompt(req, bounds))
 	b.WriteString("\n\n")
 	if note := strings.TrimSpace(req.ChangeNote); note != "" {
@@ -54,15 +107,17 @@ func promptText(req Request, bounds config.AnswerBounds, lacking []lackingCall) 
 
 // continuationText is the prompt of a run that goes on with an answer whose earlier run the
 // session shows was cut off before any reply in form (the restart read): the question's mark, so a
-// later run finds it as the same question's; that Legion stopped before the reply reached the
-// asker, and that the model is to finish the turn it was in and reply, not answer the message from
-// the start again, which the conversation above holds with the rules the first prompt gave; while
-// the project is paused, that its tools refuse every write; and each gh and dispatch call of the
-// earlier runs whose result the session lacks, with what Legion recorded of it
-// (recordedCallsText).
-func continuationText(req Request, lacking []lackingCall) string {
+// later run finds it as the same question's, then the run's name, run (againLine); that Legion
+// stopped before the reply reached the asker, and that the model is to finish the turn it was in
+// and reply, not answer the message from the start again, which the conversation above holds with
+// the rules the first prompt gave; while the project is paused, that its tools refuse every write;
+// and each gh and dispatch call of the earlier runs whose result the session lacks, with what
+// Legion recorded of it (recordedCallsText).
+func continuationText(req Request, run time.Time, lacking []lackingCall) string {
 	var b strings.Builder
 	b.WriteString(questionMark(req.Question.ID))
+	b.WriteString("\n")
+	b.WriteString(againLine(run))
 	b.WriteString("\n")
 	b.WriteString("Legion stopped while you were answering the message above, before your reply reached the asker. " +
 		"Do not answer that message from the start again. Finish the turn you were in, then reply by calling the `reply` tool " +

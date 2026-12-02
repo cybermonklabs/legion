@@ -88,6 +88,11 @@ type run struct {
 	// seq is the last seq taken, made each tool's calls by name, each counted on from Earlier.
 	seq  int
 	made map[string]int
+	// runStarted names this run of the question: its start time, in UTC to the microsecond, for a
+	// question answered again, the zero time for its first run (runName). Each of its calls' records
+	// carries it, and each prompt of a run answered again states it (againLine), so a later run's
+	// restart read tells this run's calls from another's of the same Oh My Pi id.
+	runStarted time.Time
 	// running are the tool calls running now, by host call id; done takes each one's output.
 	running   map[string]*toolRun
 	done      chan toolDone
@@ -139,6 +144,7 @@ func (r *run) answer(parent context.Context) Reply {
 	defer cancel()
 	r.made, r.running, r.done, r.resulted = map[string]int{}, map[string]*toolRun{}, make(chan toolDone), map[string]bool{}
 	r.started = time.Now()
+	r.runStarted = runName(r.req, r.started)
 	for _, call := range r.req.Earlier {
 		r.made[call.Tool]++
 		r.seq = max(r.seq, call.Seq)
@@ -231,9 +237,9 @@ func (r *run) converse(ctx, parent context.Context) ending {
 	}
 	var prompt string
 	if before.asked {
-		prompt = continuationText(r.req, before.lacking)
+		prompt = continuationText(r.req, r.runStarted, before.lacking)
 	} else {
-		prompt = promptText(r.req, r.e.answers.Bounds, before.lacking)
+		prompt = promptText(r.req, r.e.answers.Bounds, r.runStarted, before.lacking)
 	}
 	callCtx, cancel := context.WithTimeout(ctx, commandWait)
 	defer cancel()
@@ -728,17 +734,17 @@ func (r *run) result(result omprpc.PromptResult) ending {
 
 // startTool starts one call of a loop tool. Every call takes the next seq, counted on from the
 // earlier run's (Request.Earlier); one the engine runs takes its tool's next number too, which that
-// tool's bound reads, and is handed to its tool with Oh My Pi's id of it (ToolCallID), which its
-// record carries. A call of no offered tool, one made on the last allowed model call, and,
-// while the project is paused, a gh or dispatch call that writes, are answered with their refusal
-// and never handed to their tool. A call the engine runs runs on a goroutine of its own, on a hold
-// mark of its own (store.ForConcurrentWorker): Oh My Pi hands the engine every call of one turn at
-// once (a host tool's concurrency is shared), and each tool records its call in the store through
-// the context it is given (StartAnswerToolCall, FinishAnswerToolCall), so on the answer's one mark
-// a call inside one of those transactions would have the pool refuse the other calls' records
-// (store.ErrNestedAcquire): a start refused is a call not run, a finish refused a call that ran
-// with no outcome recorded. The engine makes no store call of its own while its calls run, so a
-// fresh mark hides no connection the answer holds.
+// tool's bound reads, and is handed to its tool with Oh My Pi's id of it (ToolCallID) and this
+// run's name (runStarted), which its record carries. A call of no offered tool, one made on the
+// last allowed model call, and, while the project is paused, a gh or dispatch call that writes,
+// are answered with their refusal and never handed to their tool. A call the engine runs runs on a
+// goroutine of its own, on a hold mark of its own (store.ForConcurrentWorker): Oh My Pi hands the
+// engine every call of one turn at once (a host tool's concurrency is shared), and each tool
+// records its call in the store through the context it is given (StartAnswerToolCall,
+// FinishAnswerToolCall), so on the answer's one mark a call inside one of those transactions would
+// have the pool refuse the other calls' records (store.ErrNestedAcquire): a start refused is a
+// call not run, a finish refused a call that ran with no outcome recorded. The engine makes no
+// store call of its own while its calls run, so a fresh mark hides no connection the answer holds.
 func (r *run) startTool(call omprpc.HostToolCall) {
 	offered := r.req.offeredTools()
 	i := slices.IndexFunc(offered, func(t tool) bool { return t.name == call.ToolName })
@@ -758,12 +764,11 @@ func (r *run) startTool(call omprpc.HostToolCall) {
 		return
 	}
 	r.made[t.name]++
-	n := r.made[t.name]
 	ctx, cancel := context.WithCancel(store.ForConcurrentWorker(r.toolCtx))
 	r.running[call.ID] = &toolRun{cancel: cancel}
-	input := call.Arguments
+	handed := toolCall{seq: seq, id: call.ToolCallID, runStarted: r.runStarted, n: r.made[t.name], input: call.Arguments}
 	go func() {
-		r.done <- toolDone{id: call.ID, out: t.run(ctx, r.req, seq, call.ToolCallID, n, input)}
+		r.done <- toolDone{id: call.ID, out: t.run(ctx, r.req, handed)}
 	}()
 }
 

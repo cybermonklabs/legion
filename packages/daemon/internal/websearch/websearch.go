@@ -87,14 +87,16 @@ func Open(host Host, question string) (*Answer, error) {
 
 // Call is one web_search call the model makes in an answer: its seq among the answer's calls of
 // every tool, from 1, which its record is kept under; its ID, Oh My Pi's id of the tool call
-// (host_tool_call's toolCallId), which its record carries; its number among the answer's
+// (host_tool_call's toolCallId), and RunStarted, the name of the answer's run that made it
+// (store.AnswerToolCall.RunStarted), which its record carries; its number among the answer's
 // web_search calls alone, from 1, an earlier run's counted, which MaxSearches is read against; and
 // its input as the model gave it, `{"query": "<text>"}`.
 type Call struct {
-	Seq   int
-	ID    string
-	N     int
-	Input string
+	Seq        int
+	ID         string
+	RunStarted time.Time
+	N          int
+	Input      string
 }
 
 // Result is what the model reads of a call, whether that is an error result, and what the call
@@ -397,7 +399,7 @@ func (a *Answer) refuse(ctx context.Context, call Call, arg string, started time
 // record is the row call starts with: the web_search tool's, its query its one argument, run as
 // no GitHub App and with no owner's gh directory.
 func (a *Answer) record(call Call, query string, started time.Time) store.AnswerToolCall {
-	return store.AnswerToolCall{Question: a.question, Seq: call.Seq, CallID: call.ID, Tool: store.ToolWebSearch, Args: []string{query}, StartedAt: started}
+	return store.AnswerToolCall{Question: a.question, Seq: call.Seq, CallID: call.ID, RunStarted: call.RunStarted, Tool: store.ToolWebSearch, Args: []string{query}, StartedAt: started}
 }
 
 // log is the call's one line: the question and seq, the query, the searches it made and what it

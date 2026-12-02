@@ -293,18 +293,20 @@ func RemoveAnswerDir(dir string) error {
 
 // Call is one gh call the model makes in an answer: the answer it runs in (which names the agent
 // and the question), its seq among the answer's calls of every tool, from 1, which its record is
-// kept under, its ID, Oh My Pi's id of the tool call (host_tool_call's toolCallId), which its
-// record carries, its number among the answer's gh calls alone, from 1, an earlier run's counted,
-// which the gh_calls bound is read against, so the answer's calls of another tool spend none of
-// it, its arguments as the model gave them (a JSON array of strings, gh's arguments without `gh`;
-// no shell reads them) and the answer's bounds.
+// kept under, its ID, Oh My Pi's id of the tool call (host_tool_call's toolCallId), and RunStarted,
+// the name of the answer's run that made it (store.AnswerToolCall.RunStarted), which its record
+// carries, its number among the answer's gh calls alone, from 1, an earlier run's counted, which
+// the gh_calls bound is read against, so the answer's calls of another tool spend none of it, its
+// arguments as the model gave them (a JSON array of strings, gh's arguments without `gh`; no shell
+// reads them) and the answer's bounds.
 type Call struct {
-	Answer *Answer
-	Seq    int
-	ID     string
-	N      int
-	Args   string
-	Bounds config.AnswerBounds
+	Answer     *Answer
+	Seq        int
+	ID         string
+	RunStarted time.Time
+	N          int
+	Args       string
+	Bounds     config.AnswerBounds
 }
 
 // Result is what the model reads of a call: gh's output, stdout and stderr interleaved and cut to
@@ -508,7 +510,7 @@ func (a *Answer) guardRefusal(ctx context.Context, call Call, run []string, star
 
 // record is the row call starts with, the gh tool's.
 func (a *Answer) record(call Call, argv []string, owner string, started time.Time) store.AnswerToolCall {
-	return store.AnswerToolCall{Question: a.question, Seq: call.Seq, CallID: call.ID, Tool: store.ToolGH, Args: argv, App: string(a.app), Owner: owner, StartedAt: started}
+	return store.AnswerToolCall{Question: a.question, Seq: call.Seq, CallID: call.ID, RunStarted: call.RunStarted, Tool: store.ToolGH, Args: argv, App: string(a.app), Owner: owner, StartedAt: started}
 }
 
 // log is the call's one line: the question and seq, the App (its role and configured id) and the

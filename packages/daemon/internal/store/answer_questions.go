@@ -247,7 +247,7 @@ func AnswerToolCallArgsTx(ctx context.Context, tx pgx.Tx, questions []string) (m
 	return byQuestion, nil
 }
 
-const toolCallColumns = `question, seq, call_id, tool, args, app, owner, started_at, result, exit, finished_at`
+const toolCallColumns = `question, seq, call_id, run_started, tool, args, app, owner, started_at, result, exit, finished_at`
 
 // scanToolCalls is rows of toolCallColumns, which it closes.
 func scanToolCalls(rows pgx.Rows) ([]AnswerToolCall, error) {
@@ -256,7 +256,7 @@ func scanToolCalls(rows pgx.Rows) ([]AnswerToolCall, error) {
 	for rows.Next() {
 		var call AnswerToolCall
 		var args []byte
-		if err := rows.Scan(&call.Question, &call.Seq, &call.CallID, &call.Tool, &args, &call.App, &call.Owner, &call.StartedAt, &call.Result, &call.Exit, &call.FinishedAt); err != nil {
+		if err := rows.Scan(&call.Question, &call.Seq, &call.CallID, &call.RunStarted, &call.Tool, &args, &call.App, &call.Owner, &call.StartedAt, &call.Result, &call.Exit, &call.FinishedAt); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(args, &call.Args); err != nil {

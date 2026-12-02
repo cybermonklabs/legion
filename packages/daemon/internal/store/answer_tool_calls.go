@@ -14,15 +14,18 @@ import (
 // AnswerToolCall is one call of a tool the answer loop ran for a stopped agent (answer_tool_calls):
 // the question it answered and the call's place among that answer's calls of every tool, CallID
 // the id of the tool call Oh My Pi handed over (host_tool_call's tool call id), which the session
-// writes for the call, the tool that ran it (ToolGH, ToolDispatch or ToolWebSearch), its arguments
-// as run, for a gh call the App role whose token ran it and the owner whose gh directory it ran
-// with (empty for any other tool), and when it started. Result, Exit and FinishedAt are what
-// FinishAnswerToolCall wrote: Result nil is a call whose outcome is unknown, since the daemon
-// stopped while it ran; Exit nil a call whose program never started.
+// writes for the call, RunStarted the name of the answer's run that made the call (its start time,
+// the zero time for a question's first run), which with CallID names the call, since Oh My Pi keeps
+// an id unique within one run alone, the tool that ran it (ToolGH, ToolDispatch or ToolWebSearch),
+// its arguments as run, for a gh call the App role whose token ran it and the owner whose gh
+// directory it ran with (empty for any other tool), and when it started. Result, Exit and
+// FinishedAt are what FinishAnswerToolCall wrote: Result nil is a call whose outcome is unknown,
+// since the daemon stopped while it ran; Exit nil a call whose program never started.
 type AnswerToolCall struct {
 	Question   string
 	Seq        int
 	CallID     string
+	RunStarted time.Time
 	Tool       string
 	Args       []string
 	App        string
@@ -55,7 +58,8 @@ const (
 var ErrAnswerToolCallRecorded = errors.New("is already recorded")
 
 // StartAnswerToolCall records call before it runs, with no result. A call whose question and seq
-// are recorded already is refused (ErrAnswerToolCallRecorded) and the row is left as it is.
+// are recorded already is refused (ErrAnswerToolCallRecorded) and the row is left as it is; so is
+// a second call of one question, run and call id, which answer_tool_calls_run_call refuses.
 func (s *Store) StartAnswerToolCall(ctx context.Context, call AnswerToolCall) error {
 	args, err := json.Marshal(call.Args)
 	if err != nil {
@@ -63,11 +67,11 @@ func (s *Store) StartAnswerToolCall(ctx context.Context, call AnswerToolCall) er
 	}
 	var recorded bool
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		// call_id is named last, so a table older than its tool column is refused naming tool
-		// (the negative control of 20261202073004's test), the first column it lacks.
-		tag, err := tx.Exec(ctx, `insert into answer_tool_calls (question, seq, tool, args, app, owner, started_at, call_id)
-			values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (question, seq) do nothing`,
-			call.Question, call.Seq, call.Tool, args, call.App, call.Owner, call.StartedAt, call.CallID)
+		// call_id and run_started are named last, so a table older than its tool column is refused
+		// naming tool (the negative control of 20261202073004's test), the first column it lacks.
+		tag, err := tx.Exec(ctx, `insert into answer_tool_calls (question, seq, tool, args, app, owner, started_at, call_id, run_started)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (question, seq) do nothing`,
+			call.Question, call.Seq, call.Tool, args, call.App, call.Owner, call.StartedAt, call.CallID, call.RunStarted)
 		recorded = tag.RowsAffected() != 0
 		return err
 	})
@@ -105,9 +109,9 @@ func (s *Store) AnswerToolCall(ctx context.Context, question string, seq int) (A
 	call := AnswerToolCall{Question: question, Seq: seq}
 	var args []byte
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select call_id, tool, args, app, owner, started_at, result, exit, finished_at
+		return tx.QueryRow(ctx, `select call_id, run_started, tool, args, app, owner, started_at, result, exit, finished_at
 			from answer_tool_calls where question = $1 and seq = $2`, question, seq).
-			Scan(&call.CallID, &call.Tool, &args, &call.App, &call.Owner, &call.StartedAt, &call.Result, &call.Exit, &call.FinishedAt)
+			Scan(&call.CallID, &call.RunStarted, &call.Tool, &args, &call.App, &call.Owner, &call.StartedAt, &call.Result, &call.Exit, &call.FinishedAt)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AnswerToolCall{}, false, nil
