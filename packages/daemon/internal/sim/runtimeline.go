@@ -54,11 +54,9 @@ func recordedFlights(w window.Window, end time.Time) []flightAt {
 	}
 	var steps []step
 	for _, in := range w.Issues {
-		from, to := recordedFlight(in, end)
-		if from.IsZero() {
-			continue
+		for _, flight := range recordedFlight(in, end) {
+			steps = append(steps, step{at: flight.From, delta: 1}, step{at: flight.To, delta: -1})
 		}
-		steps = append(steps, step{at: from, delta: 1}, step{at: to, delta: -1})
 	}
 	slices.SortFunc(steps, func(a, b step) int { return a.at.Compare(b.at) })
 	var flights []flightAt

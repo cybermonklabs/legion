@@ -921,7 +921,12 @@ func (r *run) endPiece(iss *issueRun) {
 	iss.heldEnd = false
 	if iss.deferred {
 		iss.deferred = false
-		r.placeConflictLoop(iss, r.now)
+		// The loop a decision adds at the end of a round ends the piece under way itself,
+		// since its own work follows that piece: ending it again here would take the loop's
+		// first round of rework out of the work the issue runs.
+		if r.placeConflictLoop(iss, r.now) {
+			return
+		}
 	}
 	current := stage.pieces[iss.piece]
 	iss.running, iss.ended = false, r.now

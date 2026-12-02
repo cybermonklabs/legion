@@ -1,0 +1,180 @@
+{
+  "format": 1,
+  "project": "ACME",
+  "from": "2001-03-05T10:00:00Z",
+  "to": "2001-03-05T14:00:00Z",
+  "parts": [
+    {
+      "from": "2001-03-05T10:00:00Z",
+      "to": "2001-03-05T14:00:00Z",
+      "release": "fixture",
+      "commit": "0000000",
+      "rule": "main"
+    }
+  ],
+  "caps": [{ "at": "2001-03-05T00:00:00Z", "cap": 2 }],
+  "tickInterval": "1h0m0s",
+  "issues": {
+    "ACME-1": {
+      "key": "ACME-1",
+      "project": "ACME",
+      "status": [{ "at": "2001-03-05T10:00:00Z", "status": "todo" }],
+      "labels": [{ "at": "2001-03-05T10:00:00Z", "labels": ["legion"] }],
+      "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a0" }],
+      "timeline": {
+        "slots": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T11:00:00Z" }],
+        "segments": [
+          {
+            "phase": "implementing",
+            "role": "implementer",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T11:00:00Z",
+            "endedBy": "move"
+          }
+        ],
+        "turns": [
+          {
+            "role": "implementer",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T11:00:00Z",
+            "endedBy": "move"
+          }
+        ],
+        "pods": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T11:00:00Z" }],
+        "leaves": [{ "at": "2001-03-05T11:00:00Z", "status": "done" }]
+      }
+    },
+    "ACME-2": {
+      "key": "ACME-2",
+      "project": "ACME",
+      "status": [{ "at": "2001-03-05T10:00:00Z", "status": "todo" }],
+      "labels": [{ "at": "2001-03-05T10:00:00Z", "labels": ["legion"] }],
+      "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a1" }],
+      "children": [{ "child": "ACME-3", "at": "2001-03-05T10:15:00Z" }],
+      "timeline": {
+        "slots": [
+          { "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T10:15:00Z" },
+          { "start": "2001-03-05T11:15:00Z", "end": "2001-03-05T11:30:00Z" }
+        ],
+        "segments": [
+          {
+            "phase": "planning",
+            "role": "architect",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T10:15:00Z",
+            "endedBy": "move"
+          },
+          {
+            "phase": "planning",
+            "role": "architect",
+            "start": "2001-03-05T11:15:00Z",
+            "end": "2001-03-05T11:30:00Z",
+            "endedBy": "move"
+          }
+        ],
+        "turns": [
+          {
+            "role": "architect",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T10:15:00Z",
+            "endedBy": "move"
+          },
+          {
+            "role": "architect",
+            "start": "2001-03-05T11:15:00Z",
+            "end": "2001-03-05T11:30:00Z",
+            "endedBy": "move"
+          }
+        ],
+        "waits": [
+          {
+            "kind": "children",
+            "start": "2001-03-05T10:15:00Z",
+            "end": "2001-03-05T11:15:00Z",
+            "endedBy": "child_done",
+            "on": ["ACME-3"]
+          }
+        ],
+        "pods": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T11:30:00Z" }],
+        "leaves": [{ "at": "2001-03-05T11:30:00Z", "status": "done" }]
+      }
+    },
+    "ACME-3": {
+      "key": "ACME-3",
+      "project": "ACME",
+      "status": [{ "at": "2001-03-05T10:15:00Z", "status": "todo" }],
+      "labels": [{ "at": "2001-03-05T10:15:00Z", "labels": ["legion"] }],
+      "rank": [{ "at": "2001-03-05T10:15:00Z", "rank": "b0" }],
+      "parents": [{ "parent": "ACME-2", "from": "2001-03-05T10:15:00Z" }],
+      "timeline": {
+        "slots": [{ "start": "2001-03-05T10:15:00Z", "end": "2001-03-05T11:15:00Z" }],
+        "segments": [
+          {
+            "phase": "implementing",
+            "role": "implementer",
+            "start": "2001-03-05T10:15:00Z",
+            "end": "2001-03-05T11:15:00Z",
+            "endedBy": "move"
+          }
+        ],
+        "turns": [
+          {
+            "role": "implementer",
+            "start": "2001-03-05T10:15:00Z",
+            "end": "2001-03-05T11:15:00Z",
+            "endedBy": "move"
+          }
+        ],
+        "pods": [{ "start": "2001-03-05T10:15:00Z", "end": "2001-03-05T11:15:00Z" }],
+        "leaves": [{ "at": "2001-03-05T11:15:00Z", "status": "done" }]
+      }
+    }
+  },
+  "expect": {
+    "seeds": [1, 2],
+    "runs": [
+      {
+        "admission": "main+cap=1",
+        "merge": "recorded",
+        "priority": "priority-first",
+        "measures": {
+          "done": 3,
+          "inFlight.average": 0.875,
+          "inFlight.max": 2,
+          "inFlight.hours": 3.5,
+          "startedWithoutSlot.average": 0.25,
+          "startedWithoutSlot.max": 1,
+          "startedWithoutSlot.hours": 1,
+          "slotHours.inTurn": 2.5,
+          "waitingPods.hours": 1,
+          "priorityTaken": 0.25,
+          "priorityTaken.rank": 0.25,
+          "priorityTaken.priorityFirst": 0.25,
+          "lineWait.firstStart.p90Minutes": 60,
+          "lineWait.return.medianMinutes": 60,
+          "lineWait.return.p90Minutes": 60,
+          "waits[children_closed].count": 1,
+          "waits[children_closed].hours": 1
+        }
+      }
+    ],
+    "record": {
+      "done": 3,
+      "inFlight.average": 0.875,
+      "inFlight.max": 3,
+      "inFlight.hours": 3.5,
+      "startedWithoutSlot.average": 0.25,
+      "startedWithoutSlot.max": 1,
+      "startedWithoutSlot.hours": 1,
+      "slotHours.inTurn": 2.5,
+      "waitingPods.hours": 1,
+      "priorityTaken": 0.25,
+      "priorityTaken.rank": 0.25,
+      "priorityTaken.priorityFirst": 0.25,
+      "lineWait.return.medianMinutes": 60,
+      "lineWait.return.p90Minutes": 60,
+      "waits[children_closed].count": 1,
+      "waits[children_closed].hours": 1
+    }
+  }
+}

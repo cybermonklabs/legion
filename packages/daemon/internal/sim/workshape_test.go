@@ -342,6 +342,41 @@ func TestAConflictDefersForTheRoundUnderARuleThatSaysSo(t *testing.T) {
 	}
 }
 
+// The rework of a conflict loop that waited for the round is work the issue runs: the loop
+// follows the round, its rework in a turn of its own and then the segment the issue returned
+// in, so the issue holds its slot with a worker in a turn throughout and not idle for the
+// rework's length. The window is the one above, run under the rule that defers for the round:
+// an hour of implementing, an hour of testing, then the loop's 45 minutes of rework and the 15
+// minutes it took to come back, three hours of work in all.
+func TestTheReworkOfADeferredConflictLoopIsWorkTheIssueRuns(t *testing.T) {
+	t.Parallel()
+	iss := fixtureIssue(t, "ACME-1", "10:00",
+		work(t, phase.Implementing, "10:00", "11:00"),
+		work(t, phase.Testing, "11:00", "12:00"))
+	iss.Repo = conflictRepo
+	reads(iss, modelRead(t, "11:29", false))
+	model := alwaysConflicts
+	got := runFixture(t, recordedBy(conflictWindow(t, 2, iss, loopDonor(t)), recordedRule), Options{
+		Admission: "test-defers-conflict", Merge: "recorded", Priority: "priority-first",
+		Seed: 1, Conflicts: &model,
+	})
+	if done := clock(got.Issues["ACME-1"].Done); done != "13:00:00" {
+		t.Errorf("ACME-1 was done at %s, want 13:00:00", done)
+	}
+	if hours := got.Scorecard.SlotHoursInTurn; hours != 3+loopDonorHours {
+		t.Errorf("the run held a slot with a worker in a turn for %v hours, want %v", hours, 3+loopDonorHours)
+	}
+	if hours := got.Scorecard.SlotHoursNoTurn; hours != 0 {
+		t.Errorf("the run held a slot with no worker in a turn for %v hours, want 0", hours)
+	}
+}
+
+// loopDonorHours is how long the donor of the window's one conflict loop holds a slot with a
+// worker in a turn: its half hour of implementing from 09:00 and the three quarters of an hour
+// its own conflict loop reworked, the merging between them keeping no slot under the rule
+// these windows run.
+const loopDonorHours = 1.25
+
 // TestARunOverSeedsCountsTheConflictsOfEachSeedByPhase proves that a run over seeds keeps the
 // conflicts each of its seeds decided, by the phase the issue stood in, so that a reader of a
 // forecast reads every seed and not the first alone.

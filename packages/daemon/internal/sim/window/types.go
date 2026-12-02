@@ -74,6 +74,9 @@ type Window struct {
 	// Validation holds ground-truth data (such as GraphQL removal reasons) read only by
 	// validation/forecast reporting, never by a simulation run.
 	Validation *Validation `json:"validation,omitempty"`
+	// Expect holds the values a hand-written fixture window's author worked out by hand, which
+	// `legion-sim expect` reads and no simulation run does; a collected window holds none.
+	Expect *Expect `json:"expect,omitempty"`
 }
 
 // End returns where the window's inputs end: To plus After.
@@ -86,9 +89,11 @@ func (w Window) Start() time.Time {
 	return w.From.Add(-time.Duration(w.Before))
 }
 
-// ForRun returns a shallow copy of w with Validation cleared so no simulation run can read it.
+// ForRun returns a shallow copy of w with the sections no simulation run may read cleared: its
+// validation data and its hand-worked values.
 func (w Window) ForRun() Window {
 	w.Validation = nil
+	w.Expect = nil
 	return w
 }
 
@@ -620,6 +625,33 @@ type ValidationRemovalReason struct {
 	GitHubReason    string    `json:"githubReason"`
 	GitHubClass     string    `json:"githubClass"`
 	ClassifierClass string    `json:"classifierClass"`
+}
+
+// Expect is what a hand-written fixture window's author worked out by hand from the window's
+// own events: the seeds to run it with, one run for each rule of each kind it is run under with
+// the measures of the spec's R4 that run must give, and the measures the window's own record
+// gives with no run. `legion-sim expect` reads it; no simulation run does (Window.ForRun).
+//
+// A measure a Measures map does not name stands at 0: a window names the measures its own
+// events make and no others, and its README.md says which facts make them.
+type Expect struct {
+	Seeds  []uint64           `json:"seeds"`
+	Runs   []ExpectRun        `json:"runs"`
+	Record map[string]float64 `json:"record,omitempty"`
+}
+
+// ExpectRun is one run of a fixture window: one rule of each kind picked by name, with the
+// parameters the name carries, the scenario and the slowdown factor it runs under, and each
+// measure of R4 the run must give.
+type ExpectRun struct {
+	Admission string `json:"admission"`
+	Merge     string `json:"merge"`
+	Priority  string `json:"priority"`
+	// Scenario is the work of an issue the record never started ("", "none", "drawn" or
+	// "drawn-done"), and Slowdown the factor f of R3, 0 standing for 1.
+	Scenario string             `json:"scenario,omitempty"`
+	Slowdown float64            `json:"slowdown,omitempty"`
+	Measures map[string]float64 `json:"measures"`
 }
 
 // PathSetPaths expands pathSetIndex into its sorted list of path strings, or nil for -1. A path

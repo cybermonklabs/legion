@@ -1,0 +1,204 @@
+{
+  "format": 1,
+  "project": "ACME",
+  "from": "2001-03-05T10:00:00Z",
+  "to": "2001-03-05T14:00:00Z",
+  "parts": [
+    {
+      "from": "2001-03-05T10:00:00Z",
+      "to": "2001-03-05T14:00:00Z",
+      "release": "fixture",
+      "commit": "0000000",
+      "rule": "main"
+    }
+  ],
+  "caps": [{ "at": "2001-03-05T00:00:00Z", "cap": 2 }],
+  "tickInterval": "1h0m0s",
+  "issues": {
+    "ACME-1": {
+      "key": "ACME-1",
+      "project": "ACME",
+      "status": [{ "at": "2001-03-05T10:00:00Z", "status": "todo" }],
+      "labels": [{ "at": "2001-03-05T10:00:00Z", "labels": ["legion"] }],
+      "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a0" }],
+      "timeline": {
+        "slots": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T13:30:00Z" }],
+        "segments": [
+          {
+            "phase": "implementing",
+            "role": "implementer",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T10:30:00Z",
+            "endedBy": "move"
+          },
+          {
+            "phase": "testing",
+            "role": "tester",
+            "start": "2001-03-05T10:30:00Z",
+            "end": "2001-03-05T11:00:00Z",
+            "endedBy": "move"
+          },
+          {
+            "phase": "implementing",
+            "role": "implementer",
+            "start": "2001-03-05T11:00:00Z",
+            "end": "2001-03-05T11:30:00Z",
+            "endedBy": "move"
+          },
+          {
+            "phase": "testing",
+            "role": "tester",
+            "start": "2001-03-05T11:30:00Z",
+            "end": "2001-03-05T12:00:00Z",
+            "endedBy": "move"
+          },
+          {
+            "phase": "reviewing",
+            "role": "reviewer",
+            "start": "2001-03-05T12:00:00Z",
+            "end": "2001-03-05T12:30:00Z",
+            "endedBy": "move"
+          },
+          {
+            "phase": "implementing",
+            "role": "implementer",
+            "start": "2001-03-05T12:30:00Z",
+            "end": "2001-03-05T13:00:00Z",
+            "endedBy": "move"
+          },
+          {
+            "phase": "reviewing",
+            "role": "reviewer",
+            "start": "2001-03-05T13:00:00Z",
+            "end": "2001-03-05T13:30:00Z",
+            "endedBy": "move"
+          }
+        ],
+        "turns": [
+          {
+            "role": "implementer",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T10:30:00Z",
+            "endedBy": "ended"
+          },
+          {
+            "role": "tester",
+            "start": "2001-03-05T10:30:00Z",
+            "end": "2001-03-05T11:00:00Z",
+            "endedBy": "ended"
+          },
+          {
+            "role": "implementer",
+            "start": "2001-03-05T11:00:00Z",
+            "end": "2001-03-05T11:30:00Z",
+            "endedBy": "ended"
+          },
+          {
+            "role": "tester",
+            "start": "2001-03-05T11:30:00Z",
+            "end": "2001-03-05T12:00:00Z",
+            "endedBy": "ended"
+          },
+          {
+            "role": "reviewer",
+            "start": "2001-03-05T12:00:00Z",
+            "end": "2001-03-05T12:30:00Z",
+            "endedBy": "ended"
+          },
+          {
+            "role": "implementer",
+            "start": "2001-03-05T12:30:00Z",
+            "end": "2001-03-05T13:00:00Z",
+            "endedBy": "ended"
+          },
+          {
+            "role": "reviewer",
+            "start": "2001-03-05T13:00:00Z",
+            "end": "2001-03-05T13:30:00Z",
+            "endedBy": "ended"
+          }
+        ],
+        "moves": [
+          {
+            "at": "2001-03-05T10:30:00Z",
+            "from": "implementing",
+            "to": "testing",
+            "trigger": "implementation_ready"
+          },
+          {
+            "at": "2001-03-05T11:00:00Z",
+            "from": "testing",
+            "to": "implementing",
+            "trigger": "tests_failed",
+            "cause": "test_failed"
+          },
+          {
+            "at": "2001-03-05T11:30:00Z",
+            "from": "implementing",
+            "to": "testing",
+            "trigger": "implementation_ready"
+          },
+          {
+            "at": "2001-03-05T12:00:00Z",
+            "from": "testing",
+            "to": "reviewing",
+            "trigger": "tests_passed"
+          },
+          {
+            "at": "2001-03-05T12:30:00Z",
+            "from": "reviewing",
+            "to": "implementing",
+            "trigger": "review_rejected",
+            "cause": "review_changes"
+          },
+          {
+            "at": "2001-03-05T13:00:00Z",
+            "from": "implementing",
+            "to": "reviewing",
+            "trigger": "implementation_ready"
+          },
+          {
+            "at": "2001-03-05T13:30:00Z",
+            "from": "reviewing",
+            "to": "done",
+            "trigger": "pull_request_merged"
+          }
+        ],
+        "pods": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T13:30:00Z" }],
+        "leaves": [{ "at": "2001-03-05T13:30:00Z", "status": "done" }]
+      }
+    }
+  },
+  "expect": {
+    "seeds": [1, 2],
+    "runs": [
+      {
+        "admission": "main",
+        "merge": "recorded",
+        "priority": "priority-first",
+        "measures": {
+          "done": 1,
+          "inFlight.average": 0.875,
+          "inFlight.max": 1,
+          "inFlight.hours": 3.5,
+          "slotHours.inTurn": 3.5,
+          "loops[review_changes].rounds": 1,
+          "loops[review_changes].hours": 0.5,
+          "loops[test_failed].rounds": 1,
+          "loops[test_failed].hours": 0.5
+        }
+      }
+    ],
+    "record": {
+      "done": 1,
+      "inFlight.average": 0.875,
+      "inFlight.max": 1,
+      "inFlight.hours": 3.5,
+      "slotHours.inTurn": 3.5,
+      "loops[review_changes].rounds": 1,
+      "loops[review_changes].hours": 0.5,
+      "loops[test_failed].rounds": 1,
+      "loops[test_failed].hours": 0.5
+    }
+  }
+}

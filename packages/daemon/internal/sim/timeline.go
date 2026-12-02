@@ -181,22 +181,26 @@ func recordTimeline(w window.Window) Timeline {
 // recordCourse is one issue's course as its record shows it.
 func recordCourse(w window.Window, in *window.Issue, end time.Time) *Course {
 	course := &Course{Todo: arrivalOf(in)}
-	from, to := recordedFlight(in, end)
+	flights := recordedFlight(in, end)
 	course.Loops = recordLoops(in, end)
 	course.Waits = recordWaits(in)
-	course.LineWaits = recordLineWaits(in, course.Todo)
+	course.LineWaits = recordLineWaits(in, course.Todo, flights)
 	for _, slot := range in.Timeline.Slots {
 		course.Slots = append(course.Slots, slot.Start)
 	}
 	slices.SortFunc(course.Slots, time.Time.Compare)
 	course.Done = recordedDone(in)
 	course.Priority = urgentPriority(in, course.Todo, firstOf(course.Slots, end))
-	if from.IsZero() {
+	if len(flights) == 0 {
 		return course
 	}
+	first, last := flights[0].From, flights[len(flights)-1].To
 
 	stood := phaseCourse(in)
-	moments := []time.Time{from, to}
+	var moments []time.Time
+	for _, flight := range flights {
+		moments = append(moments, flight.From, flight.To)
+	}
 	for _, slot := range in.Timeline.Slots {
 		moments = append(moments, slot.Start, orEnd(slot.End, end))
 	}
@@ -226,13 +230,12 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time) *Course {
 	}
 	slices.SortFunc(moments, time.Time.Compare)
 	moments = slices.Compact(moments)
-
 	for _, at := range moments {
-		if at.Before(from) || at.After(to) {
+		if at.Before(first) || at.After(last) {
 			continue
 		}
 		stand := Stand{
-			InFlight:   !at.Before(from) && at.Before(to),
+			InFlight:   inSpans(flights, at, func(f window.Span) (time.Time, time.Time) { return f.From, f.To }),
 			InTurn:     inSpans(in.Timeline.Turns, at, func(t window.Turn) (time.Time, time.Time) { return t.Start, t.End }),
 			Holds:      inSpans(in.Timeline.Slots, at, func(s window.SlotSpan) (time.Time, time.Time) { return s.Start, s.End }),
 			Blocked:    inSpans(in.Timeline.Waits, at, func(w window.Wait) (time.Time, time.Time) { return w.Start, w.End }),
@@ -340,8 +343,10 @@ func endedBy(wait window.Wait) string {
 
 // recordLineWaits is each wait of in in the admission line the record shows: the time from the
 // issue reaching the line to its first work segment, and from the end of each segment to the
-// start of the next.
-func recordLineWaits(in *window.Issue, todo time.Time) []LineWaited {
+// start of the next. Work that comes back after a reopen waits from that reopen, the start of
+// the stretch it falls in (flights), since the issue stood outside the workflow until then and
+// in no line, which is what a run of the same work counts (run.recordStart).
+func recordLineWaits(in *window.Issue, todo time.Time, flights []window.Span) []LineWaited {
 	segments := slices.Clone(in.Timeline.Segments)
 	slices.SortStableFunc(segments, func(a, b window.WorkSegment) int { return a.Start.Compare(b.Start) })
 	var waits []LineWaited
@@ -350,6 +355,11 @@ func recordLineWaits(in *window.Issue, todo time.Time) []LineWaited {
 		first := at == 0
 		if !first {
 			from = segments[at-1].End
+		}
+		for _, flight := range flights[min(1, len(flights)):] {
+			if flight.Holds(segment.Start) && flight.From.After(from) {
+				from = flight.From
+			}
 		}
 		if from.IsZero() || segment.Start.Before(from) {
 			from = segment.Start
@@ -389,41 +399,81 @@ func rebuiltGroups(repo *window.Repository) int {
 	return rebuilt
 }
 
-// recordedFlight is the span the record shows in in flight over: from its first entry into the
-// workflow, or the start of its first recorded work, to the moment it left the workflow, and to
-// end for an issue the record never shows leaving. An issue the record shows no work and no
-// entry of was never in flight, which is the zero span.
-func recordedFlight(in *window.Issue, end time.Time) (from, to time.Time) {
-	if entries := in.Timeline.Entries; len(entries) > 0 {
-		from = entries[0].At
+// recordedFlight is each stretch the record shows in in flight over: from its first entry into
+// the workflow, or the start of its first recorded work, to the moment it left the workflow,
+// and one stretch more for each reopen the record shows after a leave, since an issue that
+// reopens is out of the workflow in between and in flight again from the reopen (R2). A
+// stretch the record never ends runs to end. An issue the record shows no work and no entry of
+// was never in flight, which is no stretch at all.
+func recordedFlight(in *window.Issue, end time.Time) []window.Span {
+	var opens []time.Time
+	for _, entry := range in.Timeline.Entries {
+		opens = append(opens, entry.At)
 	}
+	first := time.Time{}
 	for _, segment := range in.Timeline.Segments {
-		if from.IsZero() || segment.Start.Before(from) {
-			from = segment.Start
+		if first.IsZero() || segment.Start.Before(first) {
+			first = segment.Start
 		}
 	}
-	if from.IsZero() {
-		return time.Time{}, time.Time{}
+	if !first.IsZero() && (len(opens) == 0 || first.Before(opens[0])) {
+		opens = append([]time.Time{first}, opens...)
 	}
-	to = end
-	if left := recordedDone(in); !left.IsZero() && left.Before(to) {
-		to = left
+	if len(opens) == 0 {
+		return nil
 	}
-	return from, to
+	leaves := make([]time.Time, 0, len(in.Timeline.Leaves))
+	for _, leave := range in.Timeline.Leaves {
+		leaves = append(leaves, leave.At)
+	}
+	if len(leaves) == 0 {
+		if done := recordedDone(in); !done.IsZero() {
+			leaves = append(leaves, done)
+		}
+	}
+	slices.SortFunc(opens, time.Time.Compare)
+	slices.SortFunc(leaves, time.Time.Compare)
+	var flights []window.Span
+	for _, open := range opens {
+		// An entry inside the stretch under way opens no stretch of its own: the record
+		// writes the entry of a tree beside the work that was already running.
+		if last := len(flights) - 1; last >= 0 && open.Before(flights[last].To) {
+			continue
+		}
+		out := end
+		for _, leave := range leaves {
+			if leave.After(open) {
+				out = minTime(leave, end)
+				break
+			}
+		}
+		if !out.After(open) {
+			continue
+		}
+		flights = append(flights, window.Span{From: open, To: out})
+	}
+	return flights
 }
 
-// recordedDone is when the record shows in leaving the workflow: its leave, or its move to
-// done, the zero time for an issue it never shows leaving.
+// recordedDone is when the record shows in leaving the workflow for the last time: its last
+// leave, or its last move to done, the zero time for an issue it never shows leaving. An issue
+// that reopens and finishes again is done when it finishes, as a run of it is (run.leaveIfOver).
 func recordedDone(in *window.Issue) time.Time {
+	done := time.Time{}
 	for _, leave := range in.Timeline.Leaves {
-		return leave.At
-	}
-	for _, move := range in.Timeline.Moves {
-		if move.To == string(phase.Done) {
-			return move.At
+		if leave.At.After(done) {
+			done = leave.At
 		}
 	}
-	return time.Time{}
+	if !done.IsZero() {
+		return done
+	}
+	for _, move := range in.Timeline.Moves {
+		if move.To == string(phase.Done) && move.At.After(done) {
+			done = move.At
+		}
+	}
+	return done
 }
 
 // phases is the phase an issue stood in over time: the phase from each moment on.

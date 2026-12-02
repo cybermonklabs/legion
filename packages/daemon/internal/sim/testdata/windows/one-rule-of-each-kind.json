@@ -1,0 +1,190 @@
+{
+  "format": 1,
+  "project": "ACME",
+  "from": "2001-03-05T10:00:00Z",
+  "to": "2001-03-05T14:00:00Z",
+  "parts": [
+    {
+      "from": "2001-03-05T10:00:00Z",
+      "to": "2001-03-05T14:00:00Z",
+      "release": "fixture",
+      "commit": "0000000",
+      "rule": "legion-v19.57.3"
+    }
+  ],
+  "caps": [{ "at": "2001-03-05T00:00:00Z", "cap": 2 }],
+  "tickInterval": "1h0m0s",
+  "issues": {
+    "ACME-1": {
+      "key": "ACME-1",
+      "project": "ACME",
+      "repo": "acme/repo-1",
+      "status": [{ "at": "2001-03-05T10:00:00Z", "status": "todo" }],
+      "labels": [{ "at": "2001-03-05T10:00:00Z", "labels": ["legion"] }],
+      "priority": [{ "at": "2001-03-05T10:00:00Z", "priority": "P1" }],
+      "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a0" }],
+      "timeline": {
+        "slots": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T10:50:00Z" }],
+        "segments": [
+          {
+            "phase": "implementing",
+            "role": "implementer",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T10:30:00Z",
+            "endedBy": "move"
+          },
+          {
+            "phase": "merging",
+            "role": "merger",
+            "start": "2001-03-05T10:30:00Z",
+            "end": "2001-03-05T10:50:00Z",
+            "endedBy": "move"
+          }
+        ],
+        "turns": [
+          {
+            "role": "implementer",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T10:30:00Z",
+            "endedBy": "ended"
+          },
+          {
+            "role": "merger",
+            "start": "2001-03-05T10:30:00Z",
+            "end": "2001-03-05T10:50:00Z",
+            "endedBy": "ended"
+          }
+        ],
+        "moves": [
+          {
+            "at": "2001-03-05T10:30:00Z",
+            "from": "implementing",
+            "to": "merging",
+            "trigger": "review_passed"
+          }
+        ],
+        "pods": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T10:50:00Z" }],
+        "leaves": [{ "at": "2001-03-05T10:50:00Z", "status": "done" }]
+      }
+    },
+    "ACME-2": {
+      "key": "ACME-2",
+      "project": "ACME",
+      "status": [{ "at": "2001-03-05T10:00:00Z", "status": "todo" }],
+      "labels": [{ "at": "2001-03-05T10:00:00Z", "labels": ["legion"] }],
+      "priority": [{ "at": "2001-03-05T10:00:00Z", "priority": "P2" }],
+      "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a1" }],
+      "timeline": {
+        "slots": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T11:00:00Z" }],
+        "segments": [
+          {
+            "phase": "implementing",
+            "role": "implementer",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T11:00:00Z",
+            "endedBy": "move"
+          }
+        ],
+        "turns": [
+          {
+            "role": "implementer",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T11:00:00Z",
+            "endedBy": "ended"
+          }
+        ],
+        "pods": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T11:00:00Z" }],
+        "leaves": [{ "at": "2001-03-05T11:00:00Z", "status": "done" }]
+      }
+    }
+  },
+  "repositories": {
+    "acme/repo-1": {
+      "baseBranch": "main",
+      "queueSettings": [
+        {
+          "from": "2001-03-05T10:00:00Z",
+          "source": "history",
+          "params": {
+            "mergeMethod": "squash",
+            "maxEntriesToBuild": 5,
+            "minEntriesToMerge": 1,
+            "maxEntriesToMerge": 4,
+            "groupingStrategy": "ALLGREEN"
+          }
+        }
+      ],
+      "mergeGroups": [
+        {
+          "pullRequest": 10,
+          "base": "main",
+          "baseSha": "b0000001",
+          "headBranch": "gh-readonly-queue/main/pr-10-b0000001",
+          "start": "2001-03-05T10:40:00Z",
+          "end": "2001-03-05T10:50:00Z",
+          "conclusion": "success"
+        }
+      ],
+      "pullRequests": [
+        {
+          "number": 10,
+          "issue": "ACME-1",
+          "state": "closed",
+          "base": "main",
+          "created": "2001-03-05T10:25:00Z",
+          "merged": "2001-03-05T10:50:00Z",
+          "queueStays": [
+            {
+              "entered": "2001-03-05T10:40:00Z",
+              "exited": "2001-03-05T10:50:00Z",
+              "exitCause": "merged",
+              "exitCauseSource": "github",
+              "merged": true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "expect": {
+    "seeds": [1, 2],
+    "runs": [
+      {
+        "admission": "legion-v19.57.3",
+        "merge": "github-queue+merge=1",
+        "priority": "priority-first",
+        "measures": {
+          "done": 2,
+          "inFlight.average": 0.4599652777777778,
+          "inFlight.max": 2,
+          "inFlight.hours": 1.8398611111111112,
+          "pastReview.holding.average": 0.08496527777777778,
+          "pastReview.holding.max": 1,
+          "pastReview.holding.hours": 0.33986111111111114,
+          "slotHours.inTurn": 1.8333333333333335,
+          "slotHours.noTurn": 0.006527777777777778,
+          "urgent.P1.issues": 1,
+          "urgent.P1.done.medianMinutes": 50.391666666666666,
+          "urgent.P1.done.p90Minutes": 50.391666666666666,
+          "queue[acme/repo-1].toMerge.medianMinutes": 10.391666666666667,
+          "queue[acme/repo-1].toMerge.p90Minutes": 10.391666666666667
+        }
+      }
+    ],
+    "record": {
+      "done": 2,
+      "inFlight.average": 0.4583333333333333,
+      "inFlight.max": 2,
+      "inFlight.hours": 1.8333333333333333,
+      "pastReview.holding.average": 0.08333333333333333,
+      "pastReview.holding.max": 1,
+      "pastReview.holding.hours": 0.3333333333333333,
+      "slotHours.inTurn": 1.8333333333333333,
+      "urgent.P1.issues": 1,
+      "urgent.P1.done.medianMinutes": 50,
+      "urgent.P1.done.p90Minutes": 50,
+      "queue[acme/repo-1].toMerge.medianMinutes": 10,
+      "queue[acme/repo-1].toMerge.p90Minutes": 10
+    }
+  }
+}

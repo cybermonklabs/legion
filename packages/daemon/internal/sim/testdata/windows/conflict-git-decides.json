@@ -1,0 +1,224 @@
+{
+  "format": 1,
+  "project": "ACME",
+  "from": "2001-03-05T10:00:00Z",
+  "to": "2001-03-05T14:00:00Z",
+  "parts": [
+    {
+      "from": "2001-03-05T10:00:00Z",
+      "to": "2001-03-05T14:00:00Z",
+      "release": "fixture",
+      "commit": "0000000",
+      "rule": "main"
+    }
+  ],
+  "caps": [{ "at": "2001-03-05T00:00:00Z", "cap": 2 }],
+  "tickInterval": "1h0m0s",
+  "paths": ["a.go", "b.go"],
+  "pathSets": [[0], [1]],
+  "issues": {
+    "ACME-1": {
+      "key": "ACME-1",
+      "project": "ACME",
+      "status": [{ "at": "2001-03-05T10:00:00Z", "status": "todo" }],
+      "labels": [{ "at": "2001-03-05T10:00:00Z", "labels": ["legion"] }],
+      "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a0" }],
+      "timeline": {
+        "slots": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T11:00:00Z" }],
+        "segments": [
+          {
+            "phase": "implementing",
+            "role": "implementer",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T11:00:00Z",
+            "endedBy": "move"
+          }
+        ],
+        "turns": [
+          {
+            "role": "implementer",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T11:00:00Z",
+            "endedBy": "ended"
+          }
+        ],
+        "pods": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T11:00:00Z" }],
+        "leaves": [{ "at": "2001-03-05T11:00:00Z", "status": "done" }]
+      }
+    },
+    "ACME-2": {
+      "key": "ACME-2",
+      "project": "ACME",
+      "repo": "acme/repo-1",
+      "status": [{ "at": "2001-03-05T10:00:00Z", "status": "todo" }],
+      "labels": [{ "at": "2001-03-05T10:00:00Z", "labels": ["legion"] }],
+      "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a1" }],
+      "timeline": {
+        "slots": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T12:00:00Z" }],
+        "segments": [
+          {
+            "phase": "implementing",
+            "role": "implementer",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T10:30:00Z",
+            "endedBy": "move"
+          },
+          {
+            "phase": "testing",
+            "role": "tester",
+            "start": "2001-03-05T10:30:00Z",
+            "end": "2001-03-05T11:00:00Z",
+            "endedBy": "move"
+          },
+          {
+            "phase": "implementing",
+            "role": "implementer",
+            "start": "2001-03-05T11:00:00Z",
+            "end": "2001-03-05T11:30:00Z",
+            "endedBy": "move"
+          },
+          {
+            "phase": "testing",
+            "role": "tester",
+            "start": "2001-03-05T11:30:00Z",
+            "end": "2001-03-05T12:00:00Z",
+            "endedBy": "move"
+          }
+        ],
+        "turns": [
+          {
+            "role": "implementer",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T10:30:00Z",
+            "endedBy": "ended"
+          },
+          {
+            "role": "tester",
+            "start": "2001-03-05T10:30:00Z",
+            "end": "2001-03-05T11:00:00Z",
+            "endedBy": "ended"
+          },
+          {
+            "role": "implementer",
+            "start": "2001-03-05T11:00:00Z",
+            "end": "2001-03-05T11:30:00Z",
+            "endedBy": "ended"
+          },
+          {
+            "role": "tester",
+            "start": "2001-03-05T11:30:00Z",
+            "end": "2001-03-05T12:00:00Z",
+            "endedBy": "ended"
+          }
+        ],
+        "moves": [
+          {
+            "at": "2001-03-05T10:30:00Z",
+            "from": "implementing",
+            "to": "testing",
+            "trigger": "implementation_ready"
+          },
+          {
+            "at": "2001-03-05T11:00:00Z",
+            "from": "testing",
+            "to": "implementing",
+            "trigger": "conflict",
+            "cause": "conflict"
+          },
+          {
+            "at": "2001-03-05T11:30:00Z",
+            "from": "implementing",
+            "to": "testing",
+            "trigger": "implementation_ready"
+          },
+          {
+            "at": "2001-03-05T12:00:00Z",
+            "from": "testing",
+            "to": "done",
+            "trigger": "pull_request_merged"
+          }
+        ],
+        "mergeStateReads": [
+          {
+            "at": "2001-03-05T10:50:00Z",
+            "readAt": "2001-03-05T10:50:00Z",
+            "repo": "acme/repo-1",
+            "pullRequest": 20,
+            "headSha": "h0000002",
+            "base": "main",
+            "baseSha": "b0000001",
+            "mergeable": "CONFLICTING",
+            "mergeState": "dirty"
+          }
+        ],
+        "pods": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T12:00:00Z" }],
+        "leaves": [{ "at": "2001-03-05T12:00:00Z", "status": "done" }]
+      }
+    }
+  },
+  "repositories": {
+    "acme/repo-1": {
+      "baseBranch": "main",
+      "baseCommits": [
+        {
+          "sha": "b0000001",
+          "at": "2001-03-05T09:00:00Z",
+          "committed": "2001-03-05T08:55:00Z",
+          "pathSet": 0
+        },
+        {
+          "sha": "b0000002",
+          "at": "2001-03-05T11:30:00Z",
+          "committed": "2001-03-05T11:25:00Z",
+          "pathSet": 1
+        }
+      ],
+      "pullRequests": [
+        {
+          "number": 20,
+          "issue": "ACME-2",
+          "state": "open",
+          "base": "main",
+          "created": "2001-03-05T10:00:00Z",
+          "heads": [
+            {
+              "sha": "h0000002",
+              "at": "2001-03-05T10:00:00Z",
+              "tip": "h0000002",
+              "mergeBase": "b0000001",
+              "pathSet": 0
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "expect": {
+    "seeds": [1, 2],
+    "runs": [
+      {
+        "admission": "main+cap=1",
+        "merge": "recorded",
+        "priority": "priority-first",
+        "measures": {
+          "done": 2,
+          "inFlight.average": 0.5,
+          "inFlight.max": 1,
+          "inFlight.hours": 2,
+          "slotHours.inTurn": 2,
+          "lineWait.firstStart.medianMinutes": 30,
+          "lineWait.firstStart.p90Minutes": 60
+        }
+      }
+    ],
+    "record": {
+      "done": 2,
+      "inFlight.average": 0.75,
+      "inFlight.max": 2,
+      "inFlight.hours": 3,
+      "slotHours.inTurn": 3,
+      "loops[conflict].rounds": 1,
+      "loops[conflict].hours": 0.5
+    }
+  }
+}

@@ -354,6 +354,68 @@ func TestTheRecordsScorecardNeedsNoSimulation(t *testing.T) {
 	}
 }
 
+// An issue that reopens is out of the workflow between its leave and its reopen, and in flight
+// again from the reopen: the record's scorecard holds both of its stretches, and it is done
+// when it finishes the second, as a run of the same work is (run.leaveIfOver). The issue here
+// works an hour, leaves at 11:00, reopens at 12:00 and works half an hour more.
+func TestTheRecordOfAReopenedIssueHoldsBothOfItsStretches(t *testing.T) {
+	t.Parallel()
+	issue := scoredIssue(t, "ACME-1", "P1", "a", "09:00")
+	issue.Timeline = window.IssueTimeline{
+		Entries: []window.Entry{
+			{At: day(t, "10:00"), Tree: "ACME-1", Generation: 1},
+			{At: day(t, "12:00"), Tree: "ACME-1", Generation: 2, Reopen: true},
+		},
+		Slots: []window.SlotSpan{
+			{Start: day(t, "10:00"), End: day(t, "11:00")},
+			{Start: day(t, "12:00"), End: day(t, "12:30")},
+		},
+		Turns:    turns(t, "implementer", "10:00", "11:00", "implementer", "12:00", "12:30"),
+		Segments: segments(t, phase.Implementing, "10:00", "11:00", phase.Implementing, "12:00", "12:30"),
+		Leaves: []window.Leave{
+			{At: day(t, "11:00"), Status: "done"},
+			{At: day(t, "12:30"), Status: "done"},
+		},
+	}
+	w := window.Window{
+		Format: window.Format, Project: "ACME",
+		From: day(t, "08:00"), To: day(t, "20:00"),
+		Caps:         []window.CapAt{{At: day(t, "00:00"), Cap: 2}},
+		TickInterval: window.Duration(2 * time.Hour),
+		Issues:       map[string]*window.Issue{"ACME-1": issue},
+	}
+	measured := map[string]float64{}
+	for _, each := range MeasuresOf(Score(w)) {
+		measured[each.Name] = each.Value
+	}
+	for _, row := range []struct {
+		name string
+		want float64
+	}{
+		// The two stretches run an hour and half an hour, and the hour between them counts
+		// in neither.
+		{"inFlight.hours", 1.5},
+		{"inFlight.max", 1},
+		{"slotHours.inTurn", 1.5},
+		// The issue is done at 12:30, three and a half hours after it reached the line at
+		// 09:00, and it is no work left at the window's end.
+		{"done", 1},
+		{"workLeft", 0},
+		{"urgent.P1.issues", 1},
+		{"urgent.P1.done.medianMinutes", 210},
+		// Its work comes back to the line at the reopen and takes a slot there, so it waits
+		// no time in the line for it: the hour it stood outside the workflow is no wait.
+		{"lineWait.firstStart.medianMinutes", 60},
+		{"lineWait.return.medianMinutes", 0},
+	} {
+		if got, ok := measured[row.name]; !ok {
+			t.Errorf("the record's scorecard holds no measure %s", row.name)
+		} else if math.Abs(got-row.want) > 1e-9 {
+			t.Errorf("the record's scorecard gives %s as %g; want %g", row.name, got, row.want)
+		}
+	}
+}
+
 // A window of more than a day gives its first day apart, the work left at its end apart from the
 // issues that reached done, and the pod-hours of issues that wait for a slot apart from the
 // slot-hours: the three readings assumptions 6, 12 and 11 ask for. The window runs two days: its
