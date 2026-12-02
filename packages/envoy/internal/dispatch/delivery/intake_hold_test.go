@@ -683,6 +683,23 @@ func awaitEverythingAcknowledged(t *testing.T, publisher *bus.Client) {
 	})
 }
 
+// awaitAckFloor waits for the old delivery durable to apply an acknowledgement before a
+// take-over reads that durable's floor and starts at the next message (takeOverStart,
+// takeover_start.go:109-113). A flush of the sender orders receipt, not application: nats-server
+// v2.15.1's pushAck queues the acknowledgement (server/consumer.go:2833-2835) and
+// processInboundAcks applies it on another goroutine (:5295, :5328).
+// internal/testnats/hooktest's TestForcedOrderAnAcknowledgementIsAppliedAfterItReachesTheServer
+// holds application after receipt.
+func awaitAckFloor(t *testing.T, client *bus.Client, seq uint64, what string) {
+	t.Helper()
+	waitFor(t, func() bool {
+		info, err := client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && info.AckFloor.Stream >= seq
+	}, func() string {
+		return fmt.Sprintf("the old durable has not applied %s at stream sequence %d: %s", what, seq, consumerState(client))
+	})
+}
+
 // A holder stopped gracefully, as a rolling release stops the old process, hands the messages it
 // had been delivered and not yet handled back at once, and lets the standby take over at once: the
 // standby takes the durable over at its first try after the holder's stop has released its hold,
@@ -751,21 +768,8 @@ func TestAGracefulStopHandsTheBufferedMessagesToTheStandby(t *testing.T) {
 	waitFor(t, func() bool { return !deliveryDurableBound(publisher) }, func() string {
 		return "the stopped holder's subscription is still on the durable: " + consumerState(publisher)
 	})
-	// The standby's take-over starts right after the old durable's ack floor (takeOverStart), and
-	// nats-server applies the holder's acknowledgement of the first message only after it has
-	// reached the server: v2.15.1's pushAck queues it (server/consumer.go:2833-2835), and the
-	// consumer's processInboundAcks (:5295) takes it off that queue later, on a goroutine of its own,
-	// and applies it (:5328, processAck). The stop waits for its hand-backs to reach the server,
-	// which makes that acknowledgement reach it too, but not for the server to apply it, so a try
-	// right after the stop could take the durable over at the first message, and the standby would
-	// handle it again. internal/testnats/hooktest's
-	// TestForcedOrderAnAcknowledgementIsAppliedAfterItReachesTheServer holds that application.
-	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		return err == nil && info.AckFloor.Stream >= first
-	}, func() string {
-		return fmt.Sprintf("the old durable has not applied the stopped holder's acknowledgement of the first message, stream sequence %d: %s", first, consumerState(publisher))
-	})
+	// The standby must start after the message the stopped holder finished.
+	awaitAckFloor(t, publisher, first, "the stopped holder's acknowledgement of the first message")
 	if !tries.next(t, "the standby's first try after the holder's stop released its hold") {
 		t.Fatalf("the standby's first try after the holder's stop released its hold did not take the durable over: %s", consumerState(publisher))
 	}
@@ -1267,8 +1271,8 @@ func TestAHolderCutOffAndRestoredHandlesNothingTheStandbyTookOver(t *testing.T) 
 	})
 	deadline := loseHold(t, holdClock, holder.intake)
 	lapseHoldRow(t, pool, holder.intake.holder)
-	// The standby's take-over under way: it has deleted the durable the holder was bound to and
-	// subscribed to a fresh deliver subject, which it can do only once the holder's hold has lapsed.
+	// The standby must have recreated the durable bound to its own subscription before the
+	// former holder's connection returns.
 	awaitDurableTakenOver(t, holder.intake, standby.intake, publisher, tries)
 	// The standby's hold renews only where the row moves its fake, which it does not do again: its
 	// row would lapse intakeHoldTTL after the take on the database's clock, and the holder's try
@@ -1559,7 +1563,7 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	tries := newHoldTries()
 	standby := startIntakeProcessWith(t, pool, natsURL, nil, tries.on)
 	tries.standBy(t, "the standby while the previous build is bound", 3)
-	publishMergedPullRequest(t, publisher, 1)
+	first := publishMergedPullRequest(t, publisher, 1)
 	waitFor(t, func() bool { return received.Load() == 1 }, func() string {
 		return "the previous build's process stopped receiving while the standby stood by: " + consumerState(publisher)
 	})
@@ -1575,16 +1579,15 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 		t.Fatalf("the standby handled a message the previous build's process holds (%d fetches)", got)
 	}
 
+	awaitAckFloor(t, publisher, first, "the previous build's acknowledgement of pull request 1")
 	if err := held.Unsubscribe(); err != nil {
 		t.Fatalf("unsubscribe the previous build's process: %v", err)
 	}
 	tries.untilDelivering(t, "the standby to take the durable over once the previous build let go")
-	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		return err == nil && info.PushBound && info.Config.DeliverSubject != previous.DeliverSubject
-	}, func() string {
-		return "the standby never took the durable over on a deliver subject of its own once the previous build let go: " + consumerState(publisher)
-	})
+	taken := awaitPushBound(t, publisher, previous.DeliverSubject, "the standby never took the durable over on a deliver subject of its own once the previous build let go")
+	if got := taken.Config.OptStartSeq; got != first+1 {
+		t.Fatalf("the standby took the durable over at stream sequence %d, want %d, after the pull request the previous build acknowledged", got, first+1)
+	}
 	publishMergedPullRequest(t, publisher, 2)
 	waitFor(t, func() bool { return standby.fetches(2) == 1 }, func() string {
 		return "the standby that took the durable over did not handle a message: " + consumerState(publisher)

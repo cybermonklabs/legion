@@ -451,7 +451,7 @@ func holderBackFromALostHold(t *testing.T, afterTakeOver func(*connectionEventPr
 	// Without it the row could publish into a server that had not yet read that SUB, and read a
 	// fan-out that had not happened yet.
 	if err := holderClient.Connection().FlushWithContext(testnats.Context(t)); err != nil {
-		t.Logf("the returned process's connection did not answer a flush: %v", err)
+		t.Fatalf("the returned process's connection did not answer a flush: %v", err)
 	}
 
 	publishPullRequestEnvelope(t, keeperClient, "acme", "widgets", 11, mergedPullRequest(11))
@@ -726,24 +726,24 @@ func heldFetches(held *heldPullRequests, number string) int64 {
 	return fetches
 }
 
-// awaitDurableTakenOver waits for the process standing by to hold the delivery durable while the
-// other process is cut off, and names what each of the two is when it never does. What it reads is
-// the standby's own subscription, live from the take-over's subscribe, which comes after its delete
-// of the durable and before its create (finishTakeOver). The standby tries for the hold on its
-// tries' clock, a fake only the row moves (heldDurable.holdClock): each reading that finds the
-// durable not yet taken moves it one durableBindInterval to the standby's next try once the standby
-// has armed it (moveTicks), so the wait runs the standby's tries, however many it takes, and no poll
-// is waited out. It reads the standby's clock rather than counting its tries because the holder,
-// whose hold is lost, can try for the hold too, through the attempted hook both share. Its steps
-// under the consumer lease are each a loaded machine's to slow, so it waits as waitFor does, with no
-// bound of its own.
+// awaitDurableTakenOver waits for the server to report the durable bound on the keeper's own
+// deliver subject. The keeper installs its local subscription before it sends the create
+// (finishTakeOver); the server reads initial interest during create (nats-server v2.15.1,
+// server/consumer.go:1862-1867). A local handle alone can be live before the durable exists.
+// moveTicks drives tries on the keeper's fake hold clock when the next try is armed, with no
+// wait of its own.
 func awaitDurableTakenOver(t *testing.T, holder, keeper *Intake, keeperClient *bus.Client, tries *holdTries) {
 	t.Helper()
 	moveTicks(t, tries.clock, durableBindInterval, func() bool {
-		return intakeHoldsSubscription(keeper)
+		subject := intakeSubscriptionSubject(keeper)
+		if subject == "" {
+			return false
+		}
+		info, err := keeperClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && info.PushBound && info.Config.DeliverSubject == subject
 	}, func() string {
-		return fmt.Sprintf("the standby process never took the delivery durable over while the holder was cut off: the holder's subscription is live = %t, the standby's = %t, and the server reports the durable bound = %t; the standby's clock stands at %s, with %v armed",
-			intakeHoldsSubscription(holder), intakeHoldsSubscription(keeper), deliveryDurableBound(keeperClient), tries.clock.Now(), tries.clock.Armed())
+		return fmt.Sprintf("the standby process never took the delivery durable over while the holder was cut off: the holder's subscription is live = %t, the standby's subscription subject = %q; the standby's clock stands at %s, with %v armed; %s",
+			intakeHoldsSubscription(holder), intakeSubscriptionSubject(keeper), tries.clock.Now(), tries.clock.Armed(), consumerState(keeperClient))
 	})
 }
 
@@ -776,6 +776,16 @@ func intakeHoldsSubscription(intake *Intake) bool {
 	intake.mu.Lock()
 	defer intake.mu.Unlock()
 	return intake.delivering != nil && intake.delivering.sub.IsValid()
+}
+
+// intakeSubscriptionSubject returns intake's own live subscription's subject, or "" if it has none.
+func intakeSubscriptionSubject(intake *Intake) string {
+	intake.mu.Lock()
+	defer intake.mu.Unlock()
+	if intake.delivering == nil || !intake.delivering.sub.IsValid() {
+		return ""
+	}
+	return intake.delivering.sub.Subject
 }
 
 // requireHolderHandlesNothingMore waits until no handling by holder, the process that lost the

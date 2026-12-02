@@ -294,7 +294,7 @@ func TestAMessageQueuedBehindItsKeyAtStopIsRedeliveredAtOnce(t *testing.T) {
 	awaitBoundDurable(t, natsClient)
 	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
 
-	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
+	finished := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
 	held.awaitEntered(t)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
 	var info *natsgo.ConsumerInfo
@@ -322,6 +322,7 @@ func TestAMessageQueuedBehindItsKeyAtStopIsRedeliveredAtOnce(t *testing.T) {
 
 	// The ack wait is a day here (ackWaitPastTheRun), so only the message's hand-back brings it to
 	// the second process inside the run.
+	awaitAckFloor(t, natsClient, finished, "the stopping intake's acknowledgement of the first message")
 	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
 	awaitAcknowledged(t, natsClient)
 	if events, want := held.of("1"), []string{"start 1", "end 1", "start 1", "end 1"}; !slices.Equal(events, want) {
@@ -379,7 +380,7 @@ func TestAHandOverKeepsAPullRequestsMessagesInOrder(t *testing.T) {
 	awaitBoundDurable(t, natsClient)
 	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
 
-	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
+	finished := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
 	held.awaitEntered(t)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
 	var info *natsgo.ConsumerInfo
@@ -404,6 +405,7 @@ func TestAHandOverKeepsAPullRequestsMessagesInOrder(t *testing.T) {
 	tries.on(standby)
 	runIntake(t, standby)
 	tries.standBy(t, "the standby, while the first intake held the durable", 0)
+	handBacks := watchHandBacks(t, testnats.URL(t))
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -456,16 +458,23 @@ func TestAHandOverKeepsAPullRequestsMessagesInOrder(t *testing.T) {
 		}
 	}
 	// What kept the standby out, and what it would need to start the pull request's next message:
-	// the hold is still the stopping intake's, and both of the pull request's messages are still
-	// outstanding with that intake, neither handed back.
+	// the hold is still the stopping intake's, both messages are still outstanding, and the
+	// intake has not sent a hand-back. The outstanding count alone cannot rule one out.
 	if !holdLive(t, pool, first.holder) {
 		held.release()
 		t.Fatal("the stopping intake let the durable's hold go while its handler of pull request 1 was still waiting on GitHub")
 	}
 	if outstanding := deliveryAckPending(natsClient); outstanding != 2 {
 		held.release()
-		t.Fatalf("the durable reports %d message(s) outstanding while the stopping intake's handler of pull request 1 waits on GitHub, want both of its messages: the one behind it was handed back before its handler ended",
+		t.Fatalf("the durable reports %d message(s) outstanding while the stopping intake's handler of pull request 1 waits on GitHub, want both of its messages",
 			outstanding)
+	}
+	// Order the sender's publishes before the watch flushes and runs its callback barrier.
+	if err := natsClient.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the stopping intake's connection: %v", err)
+	}
+	if n := handBacks(); n != 0 {
+		t.Fatalf("the stopping intake handed back %d message(s) while its handler of pull request 1 waited on GitHub", n)
 	}
 
 	held.release()
@@ -473,6 +482,7 @@ func TestAHandOverKeepsAPullRequestsMessagesInOrder(t *testing.T) {
 	waitFor(t, func() bool { return !holdLive(t, pool, first.holder) }, func() string {
 		return "the stopped intake still holds the durable's hold"
 	})
+	awaitAckFloor(t, natsClient, finished, "the stopping intake's acknowledgement of the first message")
 	// The standby's next try takes the hold, which the stopped intake has let go, and with it the
 	// durable, created again past its ack floor, where the message handed back lies.
 	tries.untilDelivering(t, "the standby to take the durable over at a try made once the stopped intake let the hold go")
@@ -941,10 +951,32 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 	t.Cleanup(held.release)
 	awaitBoundDurable(t, natsClient)
 
+	// Keep interest on the deliver subject while the client replaces its connection. Otherwise
+	// the old connection's unbind could reach the durable's interest loop just as the stop waits
+	// for the restored subscription to drain. Nothing is published while this subscriber is live.
+	observer := intakeTestClient(t)
+	deliverSubject := deliveryConsumerInfo(t, natsClient).Config.DeliverSubject
+	keepInterest, err := observer.Connection().SubscribeSync(deliverSubject)
+	if err != nil {
+		t.Fatalf("subscribe to keep interest on %q across the connection replacement: %v", deliverSubject, err)
+	}
+	if err := observer.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the subscription keeping interest across the connection replacement: %v", err)
+	}
+
 	// The client dials a connection to replace the closed one and binds its registration there: a
 	// handle of its own, not the one subscribe returned.
 	natsClient.Conn.Close()
 	testwait.Receive(t, "the client's reconnect hooks to run", hooked)
+	if err := natsClient.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the client's restored subscription: %v", err)
+	}
+	if err := keepInterest.Unsubscribe(); err != nil {
+		t.Fatalf("unsubscribe after the client's restored subscription reached the server: %v", err)
+	}
+	if err := observer.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the unsubscribe after the connection replacement: %v", err)
+	}
 	waitFor(t, func() bool { return natsClient.SubOK() && deliveryConsumerInfo(t, natsClient).PushBound }, func() string {
 		return "the client never bound the intake's subscription again on its new connection"
 	})

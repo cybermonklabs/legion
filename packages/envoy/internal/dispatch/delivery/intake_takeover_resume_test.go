@@ -142,6 +142,7 @@ func TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain(t *testi
 	waitFor(t, func() bool { return !deliveryDurableBound(publisher) }, func() string {
 		return "the stopped holder's subscription is still on the durable: " + consumerState(publisher)
 	})
+	awaitAckFloor(t, publisher, sequences[0], "the stopped holder's acknowledgement of the first message")
 
 	// The move fires the standby's armed try, which takes the hold and the durable over; its first
 	// create answers the resumed durable, and the step waits takeOverFirstRetry on the hold clock
@@ -153,6 +154,9 @@ func TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain(t *testi
 	})
 	if !tries.ended(t, "the standby's try that took the durable over to end") {
 		t.Fatalf("the standby handled the message, but its try did not leave it delivering: %s", consumerState(publisher))
+	}
+	if got, want := deliveryConsumerInfo(t, publisher).Config.OptStartSeq, sequences[1]; got != want {
+		t.Fatalf("the standby took the durable over at stream sequence %d, want %d, the message the holder handed back", got, want)
 	}
 	requireDeliveredOnceAfterTakeOver(t, publisher, sequences)
 	if got := creates.Load(); got != 2 {

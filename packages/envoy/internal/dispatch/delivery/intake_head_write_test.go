@@ -285,13 +285,16 @@ func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelop
 	})
 	holder.release()
 
-	// The holder's subscription gone from the durable is its stop finished, so its handler has
-	// returned and whatever it was going to publish is behind it.
+	// The stop drains the subscription before it waits for the handler (intakeDelivery.stop).
+	// Keep branch_commits absent until the handler has finished its write and its answer.
 	waitFor(t, func() bool {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && !info.PushBound
 	}, func() string {
 		return "the holder has not let the durable go: " + consumerState(publisher)
+	})
+	waitFor(t, func() bool { return keyedRunnerIdle(holder.intake) }, func() string {
+		return "the holder's handler has not returned with branch_commits absent: " + consumerState(publisher)
 	})
 	restoreBranchCommits()
 

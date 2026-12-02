@@ -831,11 +831,12 @@ func TestAJobEventHandledAfterTheIntakeStoppedIsHandedBackToTheNextHolderAtOnce(
 	publishGitHubEnvelope(t, natsClient, "notifications.github.acme.widgets.job.500.completed", jobPayload("acme/widgets", 500))
 	testwait.Receive(t, "the first job event to reach the read it schedules", clock.armedFirst)
 
-	// The event under test, waiting behind it on the one key.
+	// Wait for the event under test in the client's keyed queue, not the server's delivery
+	// count: the server books a delivery before it sends the message.
 	event := jobPayload("acme/widgets", 501)
 	publishGitHubEnvelope(t, natsClient, "notifications.github.acme.widgets.job.501.completed", event)
-	waitFor(t, func() bool { return consumer().Delivered.Consumer >= 2 }, func() string {
-		return fmt.Sprintf("the job event under test was never delivered to the intake: %+v", consumer())
+	waitFor(t, func() bool { return queuedBehindKeys(delivery) == 1 }, func() string {
+		return fmt.Sprintf("%d job events wait behind the first handler, want 1: %+v", queuedBehindKeys(delivery), consumer())
 	})
 
 	// The next holder: another process bound to the durable this one is about to give up. It

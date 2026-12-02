@@ -106,21 +106,27 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	if got := delivery.Config.MaxAckPending; got != intakeMaxAckPending {
 		t.Errorf("the delivery durable the intakes created has max_ack_pending %d, want %d: production's tuning", got, intakeMaxAckPending)
 	}
-	// The server can read the two durables while one registration's unsubscribe is still on its way
-	// to it, so both are read again once a round trip of each intake's client has answered: the
-	// server handles one connection's protocol in order, so whatever either client sent before its
-	// flush, an unsubscribe included, has reached it by then, and nothing binds an unbound durable
-	// again.
-	for i, client := range clients {
-		if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
-			t.Fatalf("flush the %s client: %v", names[i], err)
+	// A flush orders each client's SUB and UNSUB on the server, but PushBound can still lag
+	// those changes. Read the server's subscription list directly after both flushes.
+	requireSubscriptions := func(when string) {
+		t.Helper()
+		for i, client := range clients {
+			if err := client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the %s client: %v", names[i], err)
+			}
+		}
+		for _, durable := range durables {
+			info, err := publisher.JS().ConsumerInfo(bus.Stream, durable)
+			if err != nil {
+				t.Fatalf("read %s %s: %v", durable, when, err)
+			}
+			subject := info.Config.DeliverSubject
+			if subs := testnats.Subscriptions(t, publisher.Conn, subject); len(subs) != 1 {
+				t.Fatalf("%s has %d subscribers on %q %s, want 1: %v", durable, len(subs), subject, when, subs)
+			}
 		}
 	}
-	for _, durable := range durables {
-		if !pushBound(durable) {
-			t.Fatalf("%s lost its subscription once both intakes had bound: %s", durable, consumers())
-		}
-	}
+	requireSubscriptions("once both intakes had bound")
 
 	// A pull request the intake handles records the event's time (deliver), and a job of a tracked
 	// deploy run has the job intake read the run's jobs from GitHub once the burst goes quiet: the
@@ -144,23 +150,16 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	waitFor(t, func() bool { return fake.calls.Load() == 1 }, func() string {
 		return fmt.Sprintf("the job intake read the run's jobs %d times, want 1: %s", fake.calls.Load(), consumers())
 	})
-	for _, durable := range durables {
-		var info *natsgo.ConsumerInfo
-		waitFor(t, func() bool {
-			info, err = publisher.JS().ConsumerInfo(bus.Stream, durable)
-			return err == nil && info.NumPending == 0 && info.NumAckPending == 0 && info.Delivered.Consumer > 0
-		}, func() string {
-			return fmt.Sprintf("%s holds messages its intake never acknowledged: %s", durable, consumers())
-		})
-	}
-	// Both durables were handled through, so both kept their subscriptions while their messages
-	// were delivered and acknowledged: a durable that lost its subscriber while or after its
-	// message was handled fails here, as #4445's row read it.
-	for _, durable := range durables {
-		if !pushBound(durable) {
-			t.Fatalf("%s lost its subscription while or after its message was handled: %s", durable, consumers())
-		}
-	}
+	// The delivery durable also sees the job envelope. Wait through the last publish, which
+	// its consumer's counts can miss until the server applies that publish's signal.
+	awaitAcknowledged(t, publisher)
+	waitFor(t, func() bool {
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchJobDurable)
+		return err == nil && info.NumPending == 0 && info.NumAckPending == 0 && info.Delivered.Consumer > 0
+	}, func() string {
+		return fmt.Sprintf("%s holds messages its intake never acknowledged: %s", bus.DispatchJobDurable, consumers())
+	})
+	requireSubscriptions("after both durables' messages were handled")
 
 	// stop waits for both intakes, which stop once ctx is cancelled, and closes both clients.
 	cancel()
@@ -528,10 +527,28 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	if refusal["level"] != "ERROR" {
 		t.Fatalf("the refused bind was logged at %v, want ERROR: %v", refusal["level"], refusal)
 	}
-	if !pushBound(bus.DispatchJobDurable) {
-		t.Fatal("the job intake's durable lost its subscriber to the refused bind")
+	conn := shared.Connection()
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the shared client after the refused bind: %v", err)
 	}
-	if pushBound(bus.DispatchDeliveryDurable) {
-		t.Fatal("the delivery intake's durable is bound on a client that holds the job intake's")
+	job, err := shared.JS().ConsumerInfo(bus.Stream, bus.DispatchJobDurable)
+	if err != nil {
+		t.Fatalf("read the job intake's durable after the refused bind: %v", err)
+	}
+	if subs := testnats.Subscriptions(t, conn, job.Config.DeliverSubject); len(subs) != 1 {
+		t.Fatalf("the job intake's durable has %d subscribers after the refused bind, want 1: %v", len(subs), subs)
+	}
+	// The refusal can leave the delivery durable absent, in which case it has no subscriber.
+	delivery, err := shared.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	switch {
+	case errors.Is(err, natsgo.ErrConsumerNotFound):
+	case err != nil:
+		t.Fatalf("read the delivery intake's durable after the refused bind: %v", err)
+	default:
+		if subject := delivery.Config.DeliverSubject; subject != "" {
+			if subs := testnats.Subscriptions(t, conn, subject); len(subs) != 0 {
+				t.Fatalf("the delivery intake's durable is bound on a client that holds the job intake's: %v", subs)
+			}
+		}
 	}
 }
