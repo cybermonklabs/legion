@@ -228,8 +228,9 @@ type outbox struct {
 	beforeStartTask func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	// refreshPause reads the project's open pause into the daemon's flag
 	// (internal/pause's Service.Refresh) at each sweep (decision 18 of dispatch://INFRA-3759), so a
-	// pause made or ended through another daemon of a rolling restart holds this daemon's launches
-	// within one sweep. nil — a daemon with no pause service, a test's runner — reads nothing.
+	// pause made or ended through a daemon of an earlier release during an upgrade, which takes no
+	// project hold, holds this daemon's launches within one sweep. nil — a daemon with no pause
+	// service, a test's runner — reads nothing.
 	refreshPause func(context.Context) error
 	// unheldWarned is every claim publish has written its refusal's Warn line for since that
 	// claim's hold last passed (a claim.Token), so a claim's held rows — one at each attempt of its
@@ -1189,7 +1190,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if err != nil {
 		return fmt.Errorf("outbox row %d: %w", row.ID, err)
 	}
-	issue, err := r.dispatch.GetIssue(ctx, row.Issue)
+	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 	if err != nil {
 		return fmt.Errorf("read Dispatch issue %s before status write: %w", row.Issue, err)
 	}
@@ -1226,7 +1227,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 			}
 			refused = err
 		}
-		if issue, err = r.dispatch.GetIssue(ctx, row.Issue); err != nil {
+		if issue, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
 			return fmt.Errorf("read Dispatch issue %s after posting the reason of its status write: %w", row.Issue, err)
 		}
 	}
@@ -1293,7 +1294,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
 			return fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
 		}
-		if read, err = r.dispatch.GetIssue(ctx, row.Issue); err != nil {
+		if read, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
 			return fmt.Errorf("read Dispatch issue %s again after it changed under the status write: %w", row.Issue, err)
 		}
 		if read.Status == payload.Status {
@@ -5066,7 +5067,7 @@ func (r *outbox) seedGateDocument(ctx context.Context, row record.OutboxRow, pay
 	// a failed read of the approval is, and the seed is retried on its backoff. The read's own time
 	// is taken before the approval too, so the verdict it carries is marked no earlier than the
 	// moment Dispatch gave it.
-	issue, err := r.dispatch.GetIssue(ctx, row.Issue)
+	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 	if err != nil {
 		return fmt.Errorf("read Dispatch issue %s before the approval of %s: %w", row.Issue, payload.ArtifactID, err)
 	}
@@ -5269,7 +5270,7 @@ func readBasis(ctx context.Context, client dispatch.Client, seed record.PendingB
 	if err != nil {
 		return intake.BasisRead{}, fmt.Errorf("read Dispatch approval %s: %w", seed.BasisArtifactID, err)
 	}
-	ancestor, err := client.GetIssue(ctx, approval.IssueKey)
+	ancestor, err := client.IssueRow(ctx, approval.IssueKey)
 	if err != nil {
 		return intake.BasisRead{}, fmt.Errorf("read Dispatch issue %s, the ancestor whose document %s is: %w", approval.IssueKey, seed.BasisArtifactID, err)
 	}
@@ -5341,7 +5342,7 @@ func (r *outbox) seedReparent(ctx context.Context, row record.OutboxRow, payload
 // register_gate reads one (dispatchblocks.RequirementIDs). The version is that latest one, the
 // version a basis names (api's registrationBasis).
 func (r *outbox) reparentBasisVersion(ctx context.Context, parent string) (int, error) {
-	issue, err := r.dispatch.GetIssue(ctx, parent)
+	issue, err := r.dispatch.IssueRow(ctx, parent)
 	if err != nil {
 		return 0, fmt.Errorf("read Dispatch issue %s, a new parent: %w", parent, err)
 	}

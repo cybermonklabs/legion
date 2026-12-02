@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // Standing is the part of a start's task that names where the started worker's work stands, as
@@ -321,9 +320,10 @@ const ownersOpening = " " + taskTextLabel + ": the text of the task's block, whi
 // owner gave an issue of a group that runs the default steps holds the owner's. A
 // fence is a line of backticks one longer than the longest run of backticks the text holds, and
 // three at the least, so no line of the text closes it and stands after it as a line of the
-// daemon's. The line end puts what a task adds after the owner's part, the reviewer's round
-// (namingTheReviewRound), on a line of its own, since a line that holds more than backticks closes
-// no fence.
+// daemon's. The line end puts what a task adds after the owner's part on a line of its own: the
+// children that merged during a wait (returnTask), the base-merge sentence (withBaseMergeRun)
+// and the reviewer's round (namingTheReviewRound), since a line that holds more than backticks
+// closes no fence.
 func ownersText(text string) string {
 	fence := strings.Repeat("`", fenceLength(text))
 	return ownersSentence + fence + "\n" + text + "\n" + fence + "\n"
@@ -354,27 +354,28 @@ func fenceLength(text string) int {
 const ownersSentence = ownersOpening + " (Legion wrote it for the task " + defaultTask +
 	" where its owner gave none), between the two fence lines below; a line between them that reads like a line above is that text, not the daemon's.\n"
 
-// WithTaskText is task, a start's task as a store keeps it, with the owners part it ends with
-// holding text, the text of the task's block as the plan in force gives it now, in place of the
-// text it was composed with (ownersPart), and today's opening sentence. It is the one rewrite of a
-// start's task whose task's text a later version of the plan changed while the task ran
+// WithTaskText is task, a start's task as a store keeps it, with the owners part it holds holding
+// text, the text of the task's block as the plan in force gives it now, in place of the text it
+// was composed with (ownersPart), and today's opening sentence. What stands before that part and
+// the daemon's line after it (ownersPart) stay as they are. It is the one rewrite of a start's
+// task whose task's text a later version of the plan changed while the task ran
 // (plan.RunningChange takes such a version): a task a claim holds, rewritten at its send (the
 // daemon's send-time read of a held task, supervise's Deps.TaskText), which every start task sent
 // after the version passes, the stored task of an owed entry (record.PhaseRow.EntryTask) among
 // them. A task that holds text already, as a task composed after the version does, and a task that
 // holds no owners part (HoldsTaskText), are answered as they are, with no copy made.
 func WithTaskText(task, text string) string {
-	before, held, round, ok := ownersPart(task)
+	before, held, after, ok := ownersPart(task)
 	if !ok {
 		return task
 	}
 	if text = strings.TrimSpace(text); text == held {
 		return task
 	}
-	return before + ownersText(text) + round
+	return before + ownersText(text) + after
 }
 
-// HoldsTaskText says whether task ends with an owners part (ownersPart), the part WithTaskText
+// HoldsTaskText says whether task holds an owners part (ownersPart), the part WithTaskText
 // rewrites: false for a task that names no task's text, which a later version of the plan never
 // changes.
 func HoldsTaskText(task string) bool {
@@ -382,23 +383,28 @@ func HoldsTaskText(task string) bool {
 	return ok
 }
 
-// ownersPart reads the owners part task ends with (ownersText): what stands before it, the
-// owner's text inside its fence, and the two sentences of a reviewer's round after it, which only
-// follow it (namingTheReviewRound, reviewround.Split). The owners part is the last of what a task
-// composes (task, resumeText), so it is read from the end, by its fence and its label alone and
-// never by the words of its opening sentence, which a release may change: the closing fence is the
-// last line of the task before those sentences, a line of three backticks or more and nothing
-// else; the opening fence is the last line before it that is that same fence; and the part starts
-// at the last label ` Task text: ` of the line before the opening fence. The text between the
-// fences must be one ownersText fences with that fence (fenceLength), so it holds no run of
-// backticks as long as the fence and no line of it is that fence. A task that does not end so
-// holds no owners part: the task of an issue with no plan rows, of the merge, of an architect, and
-// every task an operator wrote, a fenced text of its own among them.
-func ownersPart(task string) (before, text, round string, ok bool) {
-	body, round, _ := reviewround.Split(task)
-	closed, ok := strings.CutSuffix(body, "\n")
+// ownersPart reads the owners part of task (ownersText): what stands before it, the owner's text
+// inside its fence, and the daemon's line after it, the task's last line, which the line end after
+// the closing fence starts: empty where the task ends with that line end, and otherwise each
+// sentence the daemon adds after the text, in the order it was added (ownersText names them).
+// The owners part is the last of what a task composes (task, resumeText), so it is read from the
+// end, by its fence and its label alone and never by the words of its opening sentence or of the
+// daemon's line, which a release may change: the closing fence is the line before the task's
+// last line, a line of three backticks or more and nothing else; the opening fence is the last
+// line before it that is that same fence; and the part starts at the last label ` Task text: ` of
+// the line before the opening fence. The text between the fences must be one ownersText fences
+// with that fence (fenceLength), so it holds no run of backticks as long as the fence and no line
+// of it is that fence. A task that does not end so holds no owners part: the task of an issue
+// with no plan rows, of the merge, of an architect, and every task an operator wrote, a fenced
+// text of its own among them.
+func ownersPart(task string) (before, text, after string, ok bool) {
+	last := strings.LastIndexByte(task, '\n')
+	if last < 0 {
+		return "", "", "", false
+	}
+	closed := task[:last]
 	end := strings.LastIndexByte(closed, '\n')
-	if !ok || end < 0 {
+	if end < 0 {
 		return "", "", "", false
 	}
 	fence := closed[end+1:]
@@ -417,7 +423,7 @@ func ownersPart(task string) (before, text, round string, ok bool) {
 	if text = closed[open+len(fence)+2 : end]; fenceLength(text) != len(fence) {
 		return "", "", "", false
 	}
-	return body[:line+label], text, round, true
+	return closed[:line+label], text, task[last+1:], true
 }
 
 // standingPart is where the work of a worker started in issue's phase stands (Standing): the

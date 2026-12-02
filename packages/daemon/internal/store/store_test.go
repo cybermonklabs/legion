@@ -1111,7 +1111,7 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261129041016, which stands above 20261126164240, which stands above main's 20261126163320,
 // which stands above 20261126110259, and those, 20261122154643, 20261119203047 and 20261119003157
 // write it too, while main's 20261111090000, 20261111091500, 20261116144907, 20261123212127,
-// 20261130050204 and 20261130114611 write none. The cache
+// 20261130050204, 20261130114611, 20261130141605 and 20261130141611 write none. The cache
 // trimmer's two, 20261111090000 and 20261111091500, read no column a version of the list adds
 // either, so neither is in the list, and nor are the four of main's cybermonklabs/legion#3712
 // (20261112012123, 20261112215432, 20261118073048 and 20261122212816): none writes
@@ -1134,8 +1134,12 @@ var thisRelease = map[int]bool{
 	20261117023932: true, 20261117034837: true, 20261117064152: true, 20261119003157: true,
 	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
 	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true, 20261126164240: true,
-	20261128211638:        true,
-	20261129041016:        true,
+	20261128145833: true, 20261128211638: true,
+	20261129041016: true,
+	// The observed step role (20261130141611) fills issues.observed_step_role from 20261117034837's
+	// plan_tasks and plan_steps: applied as main's, before those tables exist, it fails on the
+	// missing table.
+	20261130141611:        true,
 	migrations.TaskCopies: true,
 }
 
