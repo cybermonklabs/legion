@@ -480,7 +480,8 @@ func (e *fixEnd) k1PassesAt(commit string) {
 //     there: the task is held for its CI; unit passes at Y and the retro starts; the merge; the
 //     project's plans give the issue one fix.
 //   - control-no-fix-flag (issue 2): the task's fixes_ci set false: the failure starts no fix, and
-//     the owner is told once by ci-failed.
+//     the end of the task waits for no check, so the approval starts its retro and tells its
+//     owner nothing.
 //   - control-other-footer (issue 3): after the fix's push of Y, a review whose footer names Z is
 //     refused and decides nothing.
 //   - fix-owns-owed-merge (issue 4): in testing at X, with the merge forward of X asked of the
@@ -700,12 +701,13 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 			t.Fatalf("%s's implementer holds a pending delivery of fix %d with no fix flag, want none", e.key, fix)
 		}
 		e.review("approved", e.x, e.x, entries[e])
-		if stands := e.awaitEndOrHold(); stands.Phase != phase.Held || stands.HoldReason != string(record.HoldForCI) {
-			t.Fatalf("%s stands in %s held for %q after the approval of X while k-ci fails there, want held for %q", e.key, stands.Phase, stands.HoldReason, record.HoldForCI)
+		if stands := e.awaitEndOrHold(); stands.Phase != phase.Retro {
+			t.Fatalf("%s stands in %s held for %q after the approval of X while k-ci fails there, want its retro: a run that takes no fix waits for no check at its end",
+				e.key, stands.Phase, stands.HoldReason)
 		}
 		e.awaitRowsFinished(record.OutboxKindNotice)
-		if told := e.toldOwner("ci-failed"); len(told) != 1 || !strings.Contains(told[0].Reason, scratchCICheck) {
-			t.Fatalf("the ci-failed notices of %s's owner = %+v, want one naming %s", e.key, told, scratchCICheck)
+		if told := e.toldOwner("ci-failed"); len(told) != 0 {
+			t.Fatalf("the ci-failed notices of %s's owner = %+v, want none: no end holds the run, so nothing tells its owner", e.key, told)
 		}
 	})
 
