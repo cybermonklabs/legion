@@ -191,3 +191,20 @@ filegroup(
         "//packages/daemon/internal/admit:__pkg__",
     ],
 )
+
+# The files the Bun tests of //packages/contracts read by relative path, named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["testdata/dispatch/server-started.json"],
+    visibility = ["//packages/contracts:__pkg__"],
+)
+
+# The source scripts/e2e/lib/stage4b-consumers.test.ts of //scripts/e2e/lib reads: every durable
+# consumer the daemon opens for a project.
+# keep
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = ["consume.go"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)

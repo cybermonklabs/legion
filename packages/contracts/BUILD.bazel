@@ -1,3 +1,158 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+# The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
+# outputs and the Go side's tables, each read by relative path (.github/ci-gates/contracts.py).
+_GO_READS = [
+    "//packages/daemon/internal/intake:reads_contracts",
+    "//packages/envoy/internal/contracts:reads_contracts",
+    "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
+    "//packages/envoy/internal/dispatch/text:reads_contracts",
+    "//packages/envoy/listenerwire:reads_contracts",
+]
+
+# Job contracts: "Test contracts", the package's test script (`bun run test`). Two cases of
+# scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions
+# without one. scripts/gen-api.test.ts asks git whether this checkout tracks the generated API
+# modules (git ls-files), so the copy is a repository whose index holds what the checkout's does.
+bun_test(
+    name = "bun_test",
+    srcs = glob(["**/*.test.ts"]),
+    data = glob(
+        ["**"],
+        exclude = [
+            "**/*.test.ts",
+            "dist/**",
+        ],
+    ) + _GO_READS + [
+        "//packages/test-fixtures:srcs",
+        # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
+        "//skills:tree",
+    ],
+    git_index = True,
+)
+
+# Job contracts: "Typecheck contracts" (`bun run typecheck`: gen-api.ts, then tsc over src/,
+# whose tests import @legion/test-fixtures).
+bun_script_test(
+    name = "typecheck",
+    data = glob(
+        ["**"],
+        exclude = ["dist/**"],
+    ) + ["//packages/test-fixtures:srcs"],
+)
+
+# Jobs contracts ("Build contracts"), and every job that builds contracts before its tests today
+# (envoy-client, pi-envoy, pi-legion, pi-legion-build, envoy-session-stall, dispatch-ui's
+# harness): `bun run build` into the copy's dist/. A test that reads dist/ builds it in its own
+# copy first (BUILD_CONTRACTS of bazel/bun/defs.bzl).
+bun_script_test(
+    name = "build",
+    data = glob(
+        ["**"],
+        exclude = ["dist/**"],
+    ),
+)
+
+# Job envoy-go-build: "Check Go contracts are generated from the shared schema" (`bun run
+# check:go`): gen-go.ts renders every Go output, pipes each through the host's gofmt (on PATH)
+# and compares it with the committed file.
+bun_script_test(
+    name = "check_go",
+    data = glob(
+        ["**"],
+        exclude = ["dist/**"],
+    ) + _GO_READS,
+    script = "check:go",
+)
+
+# The documents and the script every typecheck that runs gen-api.ts reads: it renders the
+# Dispatch API's types (src/dispatch-api*.generated.ts, which git ignores) in the copy.
+filegroup(
+    name = "api_documents",
+    srcs = [
+        "schemas/dispatch-openapi.json",
+        "schemas/dispatch-openapi-v2.json",
+        "scripts/gen-api.ts",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The daemon API's fixtures: the responses the plugins' tests read, and released-contracts.json
+# and contracts/*.json, which src/daemon-contract.ts and scripts/daemon-contract.sh read for this
+# tree's daemon API contract.
+filegroup(
+    name = "daemon_api_fixtures",
+    srcs = glob(["fixtures/daemon-api/**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The fixtures of this package the Bun targets of other packages read, one filegroup for each
+# package whose targets read them, named in those targets' data (the gates of their jobs name
+# each file and its reader).
+filegroup(
+    name = "reads_claude_envoy",
+    srcs = [
+        "fixtures/envelope-without-role.json",
+        "fixtures/session-grant.json",
+    ],
+    visibility = ["//packages/claude-envoy:__pkg__"],
+)
+
+filegroup(
+    name = "reads_dispatch_harness",
+    srcs = glob(["fixtures/live/**"]) + [
+        # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
+        "fixtures/priority-ids.json",
+        "schemas/dispatch-openapi.json",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
+    name = "reads_dispatch_web",
+    srcs = glob([
+        "fixtures/decision-blocks/**",
+        "fixtures/live/**",
+    ]),
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
+    name = "reads_envoy_client",
+    srcs = [
+        "fixtures/ask-reply-recipients.json",
+        "fixtures/dispatch-frame-property.json",
+        "fixtures/dispatch-frame-verdicts.json",
+        "fixtures/dispatch-public-url.json",
+        "fixtures/dispatch-targeted-delivery.json",
+        "fixtures/envelope-without-role.json",
+        "fixtures/envoy-session-no-interests.json",
+        "fixtures/session-grant.json",
+        "schemas/dispatch-openapi.json",
+    ],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+filegroup(
+    name = "reads_pi_envoy",
+    srcs = [
+        "fixtures/dispatch-targeted-delivery.json",
+        "fixtures/envelope-without-role.json",
+        "fixtures/session-grant.json",
+        "schemas/dispatch-openapi.json",
+    ],
+    visibility = ["//packages/pi-envoy:__pkg__"],
+)
+
+filegroup(
+    name = "reads_pi_legion",
+    srcs = [
+        "fixtures/capability-redaction.json",
+        "fixtures/capability-redaction-plugin-report.json",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 # The sources a package that imports @legion/contracts reads: its modules, its manifest, whose
 # exports map names them, and its bunfig.toml and tsconfig.json.
 filegroup(

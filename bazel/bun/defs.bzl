@@ -1,62 +1,162 @@
 """The Bun test macros (dispatch://INFRA-6699's plan, D5 and D6).
 
-bun_test: the tests of one workspace package (or one test directory outside a workspace), named
-  bun_test. Its srcs are the test files it runs; bazel/test-inventory.sh reads them there.
-bun_script_test: one other step of a package that a job runs (typecheck, build, lint, ...), as
-  `bun run <script>`, named after the step.
+bun_test: one `bun test` run of a workspace package (or of one test directory outside a
+  workspace). The package's main run is named bun_test; a second run a job reports on its own is
+  bun_test_<lane>. Its srcs are the test files it runs; bazel/test-inventory.sh reads them there.
+  The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results.
+bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
+  as `bun run <script>` or as its own command, named after the step.
 
 Both run bazel/bun/runner.sh, which copies the files the target declares into $TEST_TMPDIR and
-runs Bun there, so a file the target does not declare is missing when it runs. Every target holds
-the pinned Bun, the install, //:bun_install_inputs (bun.lock, the manifests, patches/ and
-.bun-version, so a change to any of them reaches every Bun target) and //:bazel_pins.
+runs there, so a file the target does not declare is missing when it runs. Every target holds the
+pinned Bun, .bun-version and //:bazel_pins; a target with the install (install = True, the
+default) also holds the node_modules repository and //:bun_install_inputs (bun.lock, the
+manifests, patches/ and .bun-version), so a change to any of them reaches it.
 """
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
-_INPUTS = [
+_PINS = [
     "@bun//:bun",
-    "@bun_deps//:package.json",
-    "//:bun_install_inputs",
+    "//:.bun-version",
     "//:bazel_pins",
 ]
 
-def _bun_sh_test(name, bun_args, data, **kwargs):
+_INSTALL = [
+    "@bun_deps//:package.json",
+    "//:bun_install_inputs",
+]
+
+# A `before` for a target whose tests read packages/contracts/dist (Playwright's Node, which reads
+# the package's built modules, or a suite whose job builds contracts before it today): the
+# contracts build in the target's own copy, which then holds //packages/contracts:srcs. Nothing
+# commits dist/, and the build takes under a second.
+BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
+
+# A `before` for a typecheck that compiles @legion/contracts' Dispatch API modules and runs no
+# gen-api.ts of its own (the typechecks of the script directories, which CI runs after the
+# install's postinstall wrote them): the root manifest's postinstall, which the install of
+# bazel/bun/repositories.bzl does not run (--ignore-scripts), in the target's own copy. The
+# target holds //packages/contracts:api_documents.
+GEN_API = "bun packages/contracts/scripts/gen-api.ts"
+
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, **kwargs):
+    options = []
+    if junit:
+        options.append("--junit")
+    if tmpdir_left_empty:
+        options.append("--tmpdir-left-empty")
+    if checkout:
+        if install or "no-sandbox" not in (tags or []):
+            fail("%s: a run in the checkout takes install = False and the tag no-sandbox" % name)
+        options.append("--checkout")
+    if git_index:
+        options.append("--git-index")
+    if store_in_copy:
+        if not install:
+            fail("%s: store_in_copy places the install's store, so it takes install = True" % name)
+        options.append("--store-in-copy")
+    env = dict(env or {})
+    if before:
+        # Bazel expands Make variables in env: each $ of the script is written $$ for it.
+        env["BUN_RUNNER_BEFORE"] = before.replace("$", "$$")
+    tags = list(tags or [])
+    if not install:
+        # .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case holds the install's inputs to
+        # every Bun target but these.
+        tags.append("bun-no-install")
     sh_test(
         name = name,
         srcs = ["//bazel/bun:runner.sh"],
-        data = data + _INPUTS,
+        # A file a target names twice (a package glob and a shared list both holding it) is
+        # named once: Bazel refuses a label given twice in one attribute.
+        data = {label: None for label in data + _PINS + (_INSTALL if install else [])}.keys(),
         args = [
             "$(rlocationpath @bun//:bun)",
-            "$(rlocationpath @bun_deps//:package.json)",
-            native.package_name(),
-        ] + bun_args,
+            "$(rlocationpath @bun_deps//:package.json)" if install else "-",
+            # The root is `.`: Bazel's tokenizing of args drops an empty word.
+            (directory if directory != None else native.package_name()) or ".",
+        ] + options + ["--"] + command,
+        env = env,
+        tags = tags,
         **kwargs
     )
 
-def bun_test(name, srcs, data = [], script = "test", bun_args = [], **kwargs):
-    """The tests srcs of this package.
+def bun_test(
+        name,
+        srcs,
+        data = [],
+        script = "test",
+        bun_args = [],
+        install = True,
+        directory = None,
+        before = None,
+        tmpdir_left_empty = False,
+        checkout = False,
+        git_index = False,
+        store_in_copy = False,
+        env = None,
+        tags = None,
+        **kwargs):
+    """One `bun test` run: the test files srcs.
 
     Args:
-      name: bun_test, by the naming of the plan.
+      name: bun_test, or bun_test_<lane> for a second run the job reports on its own.
       srcs: the test files the run reaches.
       data: every other file the tests read: the package's sources, the srcs filegroups of the
         workspace packages it imports, and the files of other packages its tests open.
-      script: the package.json script that runs the tests, as its job runs them (`bun run test`);
-        None runs `bun test` itself, for a test directory with no package.json.
+      script: the package.json script that runs the tests, as its job runs them (`bun run test`),
+        which must be one `bun test` command; None runs `bun test` itself.
       bun_args: arguments after `bun run <script>`, or after `bun test` when script is None.
+      install: False for tests that import node: and bun: alone, which run with no node_modules,
+        as their job runs them with no install.
+      directory: the directory, from the root, Bun runs in; this package's when None.
+      before: a bash script that runs from the copy's root before the tests (a build they read).
+      tmpdir_left_empty: fail when the run leaves anything in its own $TMPDIR.
+      checkout: run in the checkout, not in a copy, for tests that read git's index of the whole
+        tree: their data is //:tree, and they take install = False and the tag no-sandbox.
+      git_index: make the copy a git repository whose index holds the copied files the
+        checkout's index holds, for tests that ask git which files the checkout tracks.
+      store_in_copy: put the install's store inside the copy (hard links where the filesystem
+        allows them) for tests that hold what a build reads to paths inside the repository.
+      env: the environment the tests read beyond the runner's.
+      tags: Bazel's tags.
       **kwargs: passed to sh_test.
     """
-    command = ["run", script] if script else ["test"]
-    _bun_sh_test(name, command + bun_args, srcs + data, **kwargs)
+    command = ["bun", "run", script] if script else ["bun", "test"]
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, **kwargs)
 
-def bun_script_test(name, data = [], script = None, bun_args = [], **kwargs):
-    """`bun run <script>` in this package: a step such as typecheck or build.
+def bun_script_test(
+        name,
+        data = [],
+        script = None,
+        bun_args = [],
+        command = None,
+        install = True,
+        directory = None,
+        before = None,
+        env = None,
+        tags = None,
+        **kwargs):
+    """One step of a package that is no test run: `bun run <script>`, or command.
 
     Args:
-      name: the step's name, which is also the script's unless script says another.
+      name: the step's name, which is also the script's unless script or command says another.
       data: every file the step reads.
       script: the package.json script; the target's name when None.
       bun_args: arguments after the script's name.
+      command: the step's own command, in place of `bun run <script>`: `bun x tsc ...` for a step
+        that is no script of a manifest, `bash <script>` for one of several commands. A first
+        word `bun` runs the pinned Bun.
+      install: False for a step that runs with no node_modules.
+      directory: the directory, from the root, the step runs in; this package's when None.
+      before: a bash script that runs from the copy's root before the step.
+      env: the environment the step reads beyond the runner's.
+      tags: Bazel's tags.
       **kwargs: passed to sh_test.
     """
-    _bun_sh_test(name, ["run", script or name] + bun_args, data, **kwargs)
+    if command == None:
+        command = ["bun", "run", script or name] + bun_args
+    elif script or bun_args:
+        fail("bun_script_test %s: command replaces script and bun_args" % name)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, **kwargs)

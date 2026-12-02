@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "workflow",
@@ -360,4 +361,24 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/textcheck:__pkg__",
     ],
+)
+
+# The sources of this package's test binary and of everything it imports, which
+# packages/pi-legion/scripts/skill-scenarios/label-texts.sh compiles with `go test -c` and the
+# host go (bazel/go:srcs.bzl); the go_test is visible to this package alone.
+# keep
+go_srcs(
+    name = "test_go_srcs",
+    testonly = True,
+    visibility = ["//packages/pi-legion:__pkg__"],
+    deps = [":workflow_test"],
+)
+
+# The data file the wake task embeds, which src/workspace-recreated.test.ts of //packages/pi-shared
+# holds the notice's words to.
+# keep
+filegroup(
+    name = "reads_pi_shared",
+    srcs = ["workspace-after-release.txt"],
+    visibility = ["//packages/pi-shared:__pkg__"],
 )

@@ -1,3 +1,54 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+# Job dispatch-ui (its job dispatch-ui): "Test proof editor", the package's test script
+# (`bun run test`: src/tests and tests).
+bun_test(
+    name = "bun_test",
+    srcs = glob(["**/*.test.ts"]),
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+        # The Go side's tables its tests hold the editor to, read by relative path.
+        "//packages/envoy/going:reads_proof_editor",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
+    ],
+)
+
+# Job dispatch-ui (its job dispatch-ui): "Typecheck proof editor" (`bun run typecheck`:
+# contracts' gen-api.ts, then tsc -p tsconfig.check.json, which reads upstream/'s declarations).
+bun_script_test(
+    name = "typecheck",
+    data = glob(["**"]) + [
+        "//packages/contracts:api_documents",
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+)
+
+# The sources a package that imports @legion/proof-editor reads: the modules its exports map
+# names, the declarations of the pinned upstream (tsconfig.check.json), the manifest, both
+# tsconfig files (Bun reads tsconfig.json's paths for the upstream sources), and
+# @legion/contracts, which they import.
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        [
+            "src/**",
+            "upstream/**",
+        ],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "package.json",
+        "tsconfig.check.json",
+        "tsconfig.json",
+        "//packages/contracts:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],

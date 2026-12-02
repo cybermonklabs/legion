@@ -45,3 +45,11 @@ go_test(
         "//packages/daemon/internal/runtime",
     ],
 )
+
+# The fixture scripts/e2e/lib/stage4b-capabilities.test.ts of //scripts/e2e/lib reads.
+# keep
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = ["testdata/web-search-open-planner.json"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)

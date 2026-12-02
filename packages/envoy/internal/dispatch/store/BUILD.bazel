@@ -964,7 +964,7 @@ go_test(
     ],
     data = [
         "//:.dispatch/architecture/dispatch-store.md",  # keep
-        "//:docs/site/src/content/docs/dispatch/running-dispatch.md",  # keep
+        "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
         "//packages/envoy:deploy/scripts/autodeploy.sh",  # keep
         "//packages/envoy:deploy/scripts/autodeploy_test.sh",  # keep
         "//packages/envoy:tree",  # keep

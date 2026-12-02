@@ -1,3 +1,73 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+# Job pi-shared: "Test pi-shared", the package's test script (`bun run test`). What it reads
+# outside the package is .github/ci-gates/pi-shared.py's: daemon-client.test.ts walks the
+# sources of the packages that read the daemon's answers, skills-partition.test.ts stages the
+# skills with scripts/pi-plugin-prepack.sh and reads the daemon's prompts and release.yaml's skill
+# lists, and src/jj-attribution.test.ts runs the host's jj (on PATH), refusing on GitHub Actions
+# without one.
+bun_test(
+    name = "bun_test",
+    srcs = glob(["**/*.test.ts"]),
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "//:reads_pi_shared",
+        "//packages/claude-envoy:reads_pi_shared",
+        "//packages/contracts:daemon_api_fixtures",
+        "//packages/daemon/internal/prompts:markdown",
+        "//packages/daemon/internal/workflow:reads_pi_shared",
+        "//packages/daemon/internal/workspace:reads_pi_shared",
+        "//packages/envoy-client:test_support",
+        "//packages/pi-legion:reads_pi_shared",
+        "//packages/test-fixtures:srcs",
+        "//scripts:pi-plugin-prepack.sh",
+        "//skills:tree",
+    ],
+)
+
+# Job pi-shared: "Typecheck pi-shared" (`bun run typecheck`: contracts' gen-api.ts, then tsc).
+bun_script_test(
+    name = "typecheck",
+    data = glob(["**"]) + [
+        "//packages/contracts:api_documents",
+        "//packages/envoy-client:test_support",
+        "//packages/test-fixtures:srcs",
+    ],
+)
+
+# The sources a package that imports @legion/pi-shared reads: its modules, the manifest and
+# tsconfig.json, and the workspace packages they import.
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "package.json",
+        "tsconfig.json",
+        "//packages/contracts:srcs",
+        "//packages/envoy-client:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The test helpers the exports map names (@legion/pi-shared/test/*), which the suites and
+# typechecks of the plugins import, beside what they import in turn.
+filegroup(
+    name = "test_support",
+    srcs = glob(
+        ["test/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        ":srcs",
+        "//packages/envoy-client:test_support",
+        "//packages/test-fixtures:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],

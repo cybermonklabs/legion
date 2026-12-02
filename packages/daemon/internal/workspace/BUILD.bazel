@@ -100,3 +100,11 @@ go_test(
         "@org_golang_x_sys//unix",
     ],
 )
+
+# The note src/git-lock.test.ts of //packages/pi-shared holds git-lock.ts's copy to.
+# keep
+filegroup(
+    name = "reads_pi_shared",
+    srcs = ["stale-git-lock-note.txt"],
+    visibility = ["//packages/pi-shared:__pkg__"],
+)

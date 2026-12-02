@@ -1,3 +1,271 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+# The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
+# test:long (bun_test_long). Each holds the script to those two first, as the envoy-client job's
+# "Test Envoy client" step holds it today, so a run the script gains fails here rather than
+# running in no target.
+_SAME_TEST_SCRIPT = """
+got=$(jq -r .scripts.test packages/envoy-client/package.json)
+if [ "$got" != 'bun run test:main && bun run test:long' ]; then
+  echo "packages/envoy-client/package.json's test script is '$got', and packages/envoy-client/BUILD.bazel's targets run 'bun run test:main && bun run test:long': write them from the script again" >&2
+  exit 1
+fi
+"""
+
+_PACKAGE = glob(
+    ["**"],
+    exclude = [
+        "**/*.test.ts",
+        "dist/**",
+    ],
+)
+
+# What the tests read outside the package (.github/ci-gates/envoy-client.py): the workspace
+# packages they import, the shared fixtures of contracts and the Go side's tables they hold the
+# client to, the skills a notice cites and the guide for agents.
+_TEST_DATA = _PACKAGE + [
+    "//docs/site:src/content/docs/dispatch/for-agents.md",
+    "//packages/cipher-client:srcs",
+    "//packages/contracts:reads_envoy_client",
+    "//packages/contracts:srcs",
+    "//packages/envoy/internal/bus:reads_envoy_client",
+    "//packages/envoy/internal/dispatch/api:reads_envoy_client",
+    "//packages/test-fixtures:srcs",
+    "//skills:tree",
+]
+
+# The four files test:long runs, with its longer per-test timeout.
+_LONG = [
+    "src/__tests__/askgate-record.test.ts",
+    "src/__tests__/broker-credential-signins.test.ts",
+    "src/__tests__/dispatch-askgate.test.ts",
+    "src/__tests__/dispatch-write-outcomes.test.ts",
+]
+
+# Job envoy-client: "Test Envoy client", its first run (`bun run test:main`), with LEGION_E2E on,
+# which turns on the suites that run the NATS image under the runner's Docker
+# (test/nats-server.ts). Its TMPDIR must be empty when it ends ("Check the Envoy client suite
+# left no temporary directory behind"). The session-stall job's suites skip here: the two stack
+# variables are unset.
+bun_test(
+    name = "bun_test",
+    timeout = "long",
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = _LONG,
+    ),
+    before = _SAME_TEST_SCRIPT,
+    data = _TEST_DATA + _LONG,
+    env = {"LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["requires-network"],
+    tmpdir_left_empty = True,
+)
+
+# Job envoy-client: "Test Envoy client", its second run (`bun run test:long`), as bun_test.
+bun_test(
+    name = "bun_test_long",
+    timeout = "long",
+    srcs = _LONG,
+    before = _SAME_TEST_SCRIPT,
+    data = _TEST_DATA,
+    env = {"LEGION_E2E": "1"},
+    script = "test:long",
+    tags = ["requires-network"],
+    tmpdir_left_empty = True,
+)
+
+# Job envoy-client: "Typecheck Envoy client" (`bun run typecheck`: contracts' gen-api.ts, then
+# tsc).
+bun_script_test(
+    name = "typecheck",
+    data = _TEST_DATA + glob(["**/*.test.ts"]) + [
+        "//packages/contracts:api_documents",
+    ],
+)
+
+# Job envoy-client: "Build Envoy client" (`bun run build`).
+bun_script_test(
+    name = "build",
+    data = _PACKAGE + [
+        "//packages/cipher-client:srcs",
+        "//packages/contracts:srcs",
+    ],
+)
+
+# The session-stall job's suites (.github/workflows/ci-job-envoy-session-stall.yaml), one target
+# each, named after the report each writes today. They run against real stacks the test files
+# start: the host go builds each stack's commands in packages/envoy (test/envoy-stack.ts,
+# test/dispatch-stack.ts, test/ci-results-stack.ts), so each holds the go_srcs of what its stack
+# builds (//packages/envoy:<stack>_go_srcs) and //:go_work, and runs outside the sandbox,
+# reading the job's Go caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE
+# and GOPROXY); the Dispatch stack reads the job's Postgres service through
+# DISPATCH_TEST_DATABASE_URL, which --config=ci passes.
+_STALL_ENV = {
+    "LEGION_E2E_DISPATCH_STACK": "1",
+    "LEGION_E2E_ENVOY_STACK": "1",
+}
+
+_STALL_TAGS = [
+    "no-sandbox",
+    "requires-network",
+]
+
+# Job envoy-session-stall: "Stall test of envoy-client's NATS connection options".
+bun_test(
+    name = "bun_test_nats_stall",
+    srcs = ["src/__tests__/nats-stall.test.ts"],
+    bun_args = ["src/__tests__/nats-stall.test.ts"],
+    data = _TEST_DATA + [
+        "//:go_work",
+        "//packages/envoy:envoy_stack_go_srcs",
+    ],
+    env = _STALL_ENV,
+    script = None,
+    tags = _STALL_TAGS,
+)
+
+# Job envoy-session-stall: "Session state rig of a stalled session" (a path: its name holds no
+# .test, so bun test runs it only by path).
+bun_test(
+    name = "bun_test_session_stall",
+    srcs = ["test/session-stall.ts"],
+    bun_args = ["./test/session-stall.ts"],
+    data = _TEST_DATA + [
+        "//:go_work",
+        "//packages/envoy:envoy_stack_go_srcs",
+    ],
+    env = _STALL_ENV,
+    script = None,
+    tags = _STALL_TAGS,
+)
+
+# Job envoy-session-stall: "A CI job's result through the real broker and a real Dispatch".
+bun_test(
+    name = "bun_test_ci_results",
+    srcs = ["src/__tests__/ci-results.live.test.ts"],
+    bun_args = ["src/__tests__/ci-results.live.test.ts"],
+    data = _TEST_DATA + [
+        "//:go_work",
+        "//packages/envoy:ci_results_stack_go_srcs",
+    ],
+    env = _STALL_ENV,
+    script = None,
+    tags = _STALL_TAGS,
+)
+
+# Job envoy-session-stall: "Broker credential tests on a hub behind the auth service" (one test,
+# by name), which builds the auth callout service beside the hub.
+bun_test(
+    name = "bun_test_nats_credential",
+    srcs = ["src/__tests__/nats-credential.test.ts"],
+    bun_args = [
+        "src/__tests__/nats-credential.test.ts",
+        "-t",
+        "\"a session's connection to a hub behind the auth service\"",
+    ],
+    data = _TEST_DATA + [
+        "//:go_work",
+        "//packages/envoy:nats_credential_go_srcs",
+    ],
+    env = _STALL_ENV,
+    script = None,
+    tags = _STALL_TAGS,
+)
+
+# Job envoy-session-stall: "The fixture CI job's results through ci-report", the two files of
+# that step, which build ci-report and spec-check beside the broker's stack.
+bun_test(
+    name = "bun_test_ci_report",
+    srcs = [
+        "src/__tests__/ci-report.live.test.ts",
+        "src/__tests__/ci-report-long-output.live.test.ts",
+    ],
+    bun_args = [
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "src/__tests__/ci-report.live.test.ts",
+        "src/__tests__/ci-report-long-output.live.test.ts",
+    ],
+    data = _TEST_DATA + [
+        "//:go_work",
+        "//packages/envoy:ci_report_go_srcs",
+    ],
+    env = _STALL_ENV,
+    script = None,
+    tags = _STALL_TAGS,
+)
+
+# Job envoy-session-stall: the live suites against a real Dispatch, one target each, named after
+# the report of its step: "Comment mention of the real CLI against a real Dispatch", "A CI job's
+# refused result prints no workflow command", "Design-gate advice of the real CLI against a real
+# Dispatch", "A refused keyed write resent under its key", "Moved-approval advice", "The role of
+# a recorded result".
+[
+    bun_test(
+        name = "bun_test_" + lane,
+        srcs = [test],
+        bun_args = [test],
+        data = _TEST_DATA + [
+            stack,
+            "//:go_work",
+        ],
+        env = _STALL_ENV,
+        script = None,
+        tags = _STALL_TAGS,
+    )
+    for lane, test, stack in [
+        ("comment_mention", "src/__tests__/comment-mention.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
+        ("ci_result_refusal_log", "src/__tests__/ci-result-refusal-log.live.test.ts", "//packages/envoy:ci_results_stack_go_srcs"),
+        ("design_gate_advice", "src/__tests__/design-gate-advice.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
+        ("dispatch_keyed_resend", "src/__tests__/dispatch-keyed-resend-live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
+        ("moved_approval_advice", "src/__tests__/moved-approval-advice.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
+        ("result_role", "src/__tests__/result-role.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
+    ]
+]
+
+# The sources a package that imports @legion/envoy-client reads: its modules, the manifest,
+# tsconfig.json and bunfig.toml, and the workspace packages they import.
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "bunfig.toml",
+        "package.json",
+        "tsconfig.json",
+        "//packages/cipher-client:srcs",
+        "//packages/contracts:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The test helpers the exports map names (@legion/envoy-client/test/*), which the suites of other
+# packages import, beside the sources and @legion/test-fixtures, which they import.
+filegroup(
+    name = "test_support",
+    srcs = glob(
+        ["test/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        ":srcs",
+        "//packages/contracts:api_documents",
+        "//packages/test-fixtures:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The Dispatch CLI's entry and its build script, which the plugins' packs bundle.
+filegroup(
+    name = "dispatch_cli",
+    srcs = [
+        "bin/dispatch.ts",
+        "scripts/build-dispatch-cli.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],

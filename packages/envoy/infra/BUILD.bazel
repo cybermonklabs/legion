@@ -45,3 +45,13 @@ filegroup(
     ],
     visibility = ["//visibility:public"],
 )
+
+# The module files a host go reads, for //:go_work (bazel/go/srcs.bzl).
+# keep
+exports_files(
+    [
+        "go.mod",
+        "go.sum",
+    ],
+    visibility = ["//:__pkg__"],
+)

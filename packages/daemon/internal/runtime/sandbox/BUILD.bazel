@@ -288,3 +288,14 @@ exports_files(
         "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
+
+# The golden pods scripts/e2e/lib/stage4b-pods.test.ts of //scripts/e2e/lib reads.
+# keep
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = [
+        "testdata/golden/root.json",
+        "testdata/golden/root-operator-route.json",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)

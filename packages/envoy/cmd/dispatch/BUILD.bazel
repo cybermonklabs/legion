@@ -335,3 +335,11 @@ filegroup(
         "//packages/envoy/internal/textcheck:__pkg__",
     ],
 )
+
+# The guide scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks.
+# keep
+filegroup(
+    name = "reads_scripts_guides",
+    srcs = ["README.md"],
+    visibility = ["//scripts:__pkg__"],
+)

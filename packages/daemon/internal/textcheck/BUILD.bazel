@@ -50,15 +50,12 @@ go_test(
     ],  # keep
     data = [
         "//:docs/kubernetes.md",  # keep
-        "//:docs/site/src/content/docs/legion/concepts.md",  # keep
-        "//:docs/site/src/content/docs/legion/running-legion.md",  # keep
-        "//:docs/site/src/content/docs/legion/troubleshooting.md",  # keep
-        "//:docs/site/src/content/docs/legion/using-legion.md",  # keep
-        "//:docs/site/src/content/docs/legion/walkthrough.md",  # keep
-        "//:scripts/e2e/README.md",  # keep
-        "//:scripts/e2e/stage3-devbox-workflow.sh",  # keep
-        "//:scripts/e2e/stage4b-sandbox-tree.sh",  # keep
         "//:tree",  # keep
+        "//docs/site:src/content/docs/legion/concepts.md",  # keep
+        "//docs/site:src/content/docs/legion/running-legion.md",  # keep
+        "//docs/site:src/content/docs/legion/troubleshooting.md",  # keep
+        "//docs/site:src/content/docs/legion/using-legion.md",  # keep
+        "//docs/site:src/content/docs/legion/walkthrough.md",  # keep
         "//packages/claude-envoy:.changes/unreleased/pr2989-Changed-20261108-074111.yaml",  # keep
         "//packages/contracts:.changes/unreleased/pr2989-Added-20261108-074056.yaml",  # keep
         "//packages/contracts:src/legion-api.ts",  # keep
@@ -78,6 +75,9 @@ go_test(
         "//packages/daemon/internal/workflow:waiting_line_words_extract.txt",  # keep
         "//packages/pi-legion:.changes/unreleased/pr2989-Changed-20261108-074108.yaml",  # keep
         "//packages/pi-legion:AGENTS.md",  # keep
+        "//scripts:e2e/README.md",  # keep
+        "//scripts:e2e/stage3-devbox-workflow.sh",  # keep
+        "//scripts:e2e/stage4b-sandbox-tree.sh",  # keep
     ],
     embed = [":textcheck"],
     deps = [

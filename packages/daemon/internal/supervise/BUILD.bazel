@@ -223,3 +223,12 @@ filegroup(
         "//packages/daemon/internal/api:__pkg__",
     ],
 )
+
+# The source scripts/e2e/lib/controller-liveness-verdict.test.ts of //scripts/e2e/lib reads as
+# text.
+# keep
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = ["machine.go"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)

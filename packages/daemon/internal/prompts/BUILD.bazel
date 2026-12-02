@@ -69,3 +69,16 @@ filegroup(
         "//packages/envoy/internal/textcheck:__pkg__",
     ],
 )
+
+# Every prompt, for the plugins' suites that resolve the skill:// links the prompts use
+# (packages/pi-shared's skills-partition.test.ts, the skills' guards of pi-envoy and pi-legion).
+# keep
+filegroup(
+    name = "markdown",
+    srcs = glob(["**/*.md"]),
+    visibility = [
+        "//packages/pi-envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
+        "//packages/pi-shared:__pkg__",
+    ],
+)

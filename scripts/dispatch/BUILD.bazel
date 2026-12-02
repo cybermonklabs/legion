@@ -1,0 +1,70 @@
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+
+# What the census scripts import beside their directory: envoy-client's Dispatch client and its
+# test helpers (route-answers.ts and keyed-layer.ts, by path), contracts' sources and the API
+# document route-answers.ts reads, scripts/e2e/lib's jq runner (by path) and @legion/test-fixtures
+# (.github/ci-gates/test.py).
+_DATA = glob(
+    ["**"],
+    exclude = ["**/*.test.ts"],
+) + [
+    "//packages/contracts:srcs",
+    "//packages/envoy-client:test_support",
+    "//packages/test-fixtures:srcs",
+    "//scripts/e2e/lib:reads_scripts_dispatch",
+]
+
+# Job test: "Test the Dispatch census script" (`bun test scripts/dispatch` from the root).
+bun_test(
+    name = "bun_test",
+    srcs = glob(["**/*.test.ts"]),
+    bun_args = ["scripts/dispatch"],
+    data = _DATA,
+    directory = "",
+    script = None,
+)
+
+# Job tooling-checks: "Lint the Dispatch census script" (`bunx biome check --error-on-warnings
+# --diagnostic-level=warn --max-diagnostics=none scripts/dispatch` from the root).
+bun_script_test(
+    name = "lint",
+    command = [
+        "bun",
+        "x",
+        "biome",
+        "check",
+        "--error-on-warnings",
+        "--diagnostic-level=warn",
+        "--max-diagnostics=none",
+        "scripts/dispatch",
+    ],
+    data = glob(["**"]) + ["//:biome_config"],
+    directory = "",
+)
+
+# Job tooling-checks: "Typecheck the Dispatch census script" (`bunx tsc --noEmit -p
+# scripts/dispatch` from the root), over the Dispatch API's generated types (GEN_API).
+bun_script_test(
+    name = "typecheck",
+    before = GEN_API,
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "scripts/dispatch",
+    ],
+    data = _DATA + glob(["**/*.test.ts"]) + [
+        "//packages/contracts:api_documents",
+        "//packages/pi-shared:srcs",
+    ],
+    directory = "",
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

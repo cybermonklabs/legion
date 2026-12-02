@@ -115,3 +115,19 @@ filegroup(
         "//packages/envoy/cmd/spec-check:__pkg__",
     ],
 )
+
+# The spec node schema and the cases e2e/__tests__/spec-node-schema.test.ts of //packages/dispatch
+# compiles and reads.
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = glob([
+        "schema/**",
+        "testdata/**/*.yaml",
+        "testdata/nodes/**",
+    ]) + [
+        "testdata/fixtures.decoded.json",
+        "testdata/schema-cases.json",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)

@@ -1585,3 +1585,27 @@ go_test(
         "@org_golang_x_sync//semaphore",
     ],
 )
+
+# The tables the Bun tests of //packages/dispatch read by relative path: the routes a visual
+# row's page may read (e2e/visual-guard.ts), the answers of a status change the fake Dispatch
+# answers with (web/src/features/issue/parent-status/status-change-fixtures.ts), and the text
+# refusals e2e/artifact-dry-run.e2e.ts reads when the harness lane's Playwright listing loads it.
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = glob(["testdata/status-change/*.json"]) + [
+        "testdata/text-refusals.json",
+        "testdata/visual-shot-reads.json",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# The tables the Bun tests of //packages/envoy-client read by relative path (the decision-block
+# inserts askgate-new-asks.test.ts reads, and the status-change answers
+# dispatch-status-rule.test.ts reads).
+# keep
+filegroup(
+    name = "reads_envoy_client",
+    srcs = glob(["testdata/**"]),
+    visibility = ["//packages/envoy-client:__pkg__"],
+)

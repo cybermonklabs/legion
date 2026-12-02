@@ -38,3 +38,11 @@ go_test(
         "//packages/envoy/internal/testwait",
     ],
 )
+
+# The files the Bun tests of //packages/proof-editor read by relative path, named in their data.
+# keep
+filegroup(
+    name = "reads_proof_editor",
+    srcs = glob(["testdata/**"]),
+    visibility = ["//packages/proof-editor:__pkg__"],
+)

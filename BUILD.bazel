@@ -53,14 +53,14 @@ filegroup(
     srcs = [
         ".bun-version",
         "bun.lock",
-        "docs/site/package.json",
         "package.json",
-        "packages/dispatch/package.json",
+        "//docs/site:package.json",
         "//packages/cipher-client:package.json",
         "//packages/claude-envoy:package.json",
         "//packages/contracts:package.json",
+        "//packages/dispatch:package.json",
         "//packages/envoy-client:package.json",
-        "//packages/envoy/internal/dispatch/pmdoc:gen/package.json",
+        "//packages/envoy/internal/dispatch/pmdoc/gen:package.json",
         "//packages/pi-envoy:package.json",
         "//packages/pi-legion:package.json",
         "//packages/pi-shared:package.json",
@@ -70,6 +70,134 @@ filegroup(
         "//patches:tree",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The Bun version every Bun target holds (bazel/bun/defs.bzl), the targets with no install too.
+exports_files(
+    [".bun-version"],
+    visibility = ["//visibility:public"],
+)
+
+# The workspace and module files a host go reads: a Bun or shell test that runs `go build` or
+# `go run` itself holds them beside the go_srcs of what it builds (bazel/go/srcs.bzl).
+filegroup(
+    name = "go_work",
+    srcs = [
+        "go.work",
+        "go.work.sum",
+        "//packages/daemon:go.mod",
+        "//packages/daemon:go.sum",
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go.sum",
+        "//packages/envoy/infra:go.mod",
+        "//packages/envoy/infra:go.sum",
+        "//tools:go.mod",
+        "//tools:go.sum",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Biome's configuration: the root biome.json, and .gitignore, which its vcs.useIgnoreFile reads.
+filegroup(
+    name = "biome_config",
+    srcs = [
+        ".gitignore",
+        "biome.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The files of this package the Bun targets of other packages read, one filegroup for each
+# package whose targets read them, named in those targets' data.
+filegroup(
+    name = "reads_claude_envoy",
+    srcs = [
+        # tests/envoy-channel-server.test.ts imports both marketplace manifests.
+        ".agents/plugins/marketplace.json",
+        # The Claude Code release tests/answers-claude.test.ts runs.
+        ".claude-code-pin",
+        ".claude-plugin/marketplace.json",
+        # The tests copy the release's scripts into roots of their own and run them.
+        ".github/scripts/check-private-names.sh",
+        ".github/scripts/release-claude-envoy-check-packed.sh",
+        ".github/scripts/release-claude-envoy-manifest-repository.sh",
+        ".github/scripts/release-claude-envoy-version.sh",
+        ".github/scripts/release-codex-envoy-check-packed.sh",
+        ".github/scripts/repo-paths.sh",
+    ] + glob([".github/actions/private-names-packed-plugin/**"]),
+    visibility = ["//packages/claude-envoy:__pkg__"],
+)
+
+filegroup(
+    name = "reads_claude_envoy_build",
+    srcs = [
+        # scripts/verify-build.sh runs its check-built.
+        ".github/scripts/release-push.sh",
+        # tests/build-inputs.test.ts holds its $CLAUDE_ENVOY_VERSION_ARGS to scripts/build-inputs.txt.
+        ".github/workflows/release.yaml",
+    ],
+    visibility = ["//packages/claude-envoy:__pkg__"],
+)
+
+filegroup(
+    name = "reads_dispatch_harness",
+    srcs = [
+        # e2e/reference-lane.ts reads each lane's arm, e2e/__tests__/shard-split.test.ts holds it.
+        ".github/scripts/dispatch-browser-shard-suite.sh",
+        # e2e/__tests__/shard-split.test.ts reads the shard job's matrix.
+        ".github/workflows/dispatch-browser.yaml",
+        # e2e/__tests__/unit-repeat-budgets.test.ts and unit-repeat.test.ts read its budgets and steps.
+        ".github/workflows/dispatch-unit-repeat.yaml",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
+    name = "reads_dispatch_web",
+    srcs = [
+        # web/src/features/refs/surface-lists.test.ts reads the dispatch_references filter's
+        # hand-kept patterns out of its gate file.
+        ".github/ci-gates/dispatch-references.py",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
+    name = "reads_pi_legion",
+    srcs = [
+        # A row of scripts/skill-scenarios/rig.test.ts copies the Oh My Pi pin.
+        ".omp-pin",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
+    name = "reads_pi_shared",
+    srcs = [
+        # test/skills-partition.test.ts parses it for the rows that hold its skill lists.
+        ".github/workflows/release.yaml",
+    ],
+    visibility = ["//packages/pi-shared:__pkg__"],
+)
+
+filegroup(
+    name = "reads_scripts_guides",
+    srcs = [
+        # The guides scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks.
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "docs/kubernetes.md",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = [
+        # install-plugin-profile.sh runs the Oh My Pi build the pin names when no --omp is given.
+        ".omp-pin",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
@@ -89,17 +217,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/cmd/legion:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "scripts/e2e/lib/github-apps.sh",
-    ],
-    visibility = [
-        "//packages/daemon/internal/api:__pkg__",
     ],
 )
 
@@ -141,22 +258,6 @@ exports_files(
 # keep
 exports_files(
     [
-        "scripts/e2e/lib/dispatch-read.sh",
-        "scripts/e2e/lib/pack-plugin.sh",
-        "scripts/e2e/lib/step-models-check.ts",
-        "scripts/e2e/step-models-check.sh",
-        "scripts/pi-plugin-prepack.sh",
-        "scripts/third-party-notices.ts",
-    ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
         "package.json",
     ],
     visibility = [
@@ -182,24 +283,6 @@ exports_files(
 # keep
 exports_files(
     [
-        "docs/site/src/content/docs/legion/concepts.md",
-        "docs/site/src/content/docs/legion/running-legion.md",
-        "docs/site/src/content/docs/legion/troubleshooting.md",
-        "docs/site/src/content/docs/legion/using-legion.md",
-        "docs/site/src/content/docs/legion/walkthrough.md",
-        "scripts/e2e/README.md",
-        "scripts/e2e/stage3-devbox-workflow.sh",
-        "scripts/e2e/stage4b-sandbox-tree.sh",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
         "docs/kubernetes.md",
     ],
     visibility = [
@@ -216,19 +299,6 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/ci-report:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "docs/site/src/content/docs/dispatch/running-dispatch.md",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/processes:__pkg__",
-        "//packages/envoy/internal/dispatch/store:__pkg__",
-        "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
 )
 
@@ -292,6 +362,7 @@ filegroup(
         "//bazel/bun:all_files",
         "//bazel/go:all_files",
         "//bazel/sh:all_files",
+        "//docs/site:all_files",
         "//packages/cipher-client:all_files",
         "//packages/claude-envoy:all_files",
         "//packages/contracts:all_files",
@@ -407,6 +478,7 @@ filegroup(
         "//packages/daemon/internal/workflow:all_files",
         "//packages/daemon/internal/workspace:all_files",
         "//packages/daemon/internal/yamlerr:all_files",
+        "//packages/dispatch:all_files",
         "//packages/envoy:all_files",
         "//packages/envoy-client:all_files",
         "//packages/envoy/agentloop:all_files",
@@ -595,6 +667,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/outbox:all_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
+        "//packages/envoy/internal/dispatch/pmdoc/gen:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes:all_files",
@@ -720,6 +793,7 @@ filegroup(
         "//packages/envoy/pgdsn:all_files",
         "//packages/envoy/programfile:all_files",
         "//packages/envoy/roleholder:all_files",
+        "//packages/envoy/scripts/approve:all_files",
         "//packages/envoy/sessiontiming:all_files",
         "//packages/envoy/steprecord:all_files",
         "//packages/envoy/subjectforms:all_files",
@@ -735,7 +809,15 @@ filegroup(
         "//packages/proof-editor:all_files",
         "//packages/test-fixtures:all_files",
         "//patches:all_files",
+        "//scripts:all_files",
+        "//scripts/approval-eval:all_files",
+        "//scripts/conflicts:all_files",
+        "//scripts/dispatch:all_files",
+        "//scripts/e2e/lib:all_files",
+        "//scripts/github-apps:all_files",
         "//scripts/red-at-base:all_files",
+        "//scripts/search-measure:all_files",
+        "//scripts/sessions:all_files",
         "//skills:all_files",
         "//tests/models:all_files",
         "//tools:all_files",

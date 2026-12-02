@@ -1,0 +1,78 @@
+load("//bazel/bun:defs.bzl", "bun_script_test")
+
+# Job docs: "Typecheck the docs site" (`bun run typecheck`: contracts' gen-api.ts, then tsc over
+# tsconfig.tools.json's scripts, generators and media scripts). The site's build and its
+# screenshots are the docs job's own target (the plan's D9), not a package step of this file.
+bun_script_test(
+    name = "typecheck",
+    data = glob(
+        ["**"],
+        exclude = [
+            ".astro/**",
+            "dist/**",
+            "media/.work/**",
+        ],
+    ) + [
+        "//packages/contracts:api_documents",
+        "//packages/contracts:srcs",
+        "//packages/dispatch:e2e_files",
+        "//packages/envoy-client:srcs",
+    ],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "src/content/docs/legion/concepts.md",
+        "src/content/docs/legion/running-legion.md",
+        "src/content/docs/legion/troubleshooting.md",
+        "src/content/docs/legion/using-legion.md",
+        "src/content/docs/legion/walkthrough.md",
+    ],
+    visibility = [
+        "//packages/daemon/internal/textcheck:__pkg__",
+        "//packages/pi-legion:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "src/content/docs/dispatch/running-dispatch.md",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/processes:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+        "//packages/envoy/internal/pgmigrate:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "src/content/docs/dispatch/for-agents.md",
+    ],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+    ],
+)
+
+# The broker screenshots' rig, which a suite of //scripts/e2e/lib reads.
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = ["media/broker/rig.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

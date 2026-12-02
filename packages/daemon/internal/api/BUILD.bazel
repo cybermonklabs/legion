@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "api",
@@ -251,7 +252,6 @@ go_test(
         "why_state_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//:scripts/e2e/lib/github-apps.sh",  # keep
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
@@ -262,6 +262,7 @@ go_test(
         "//packages/daemon/internal/projection:project.go",  # keep
         "//packages/daemon/internal/projection:project_test.go",  # keep
         "//packages/daemon/internal/supervise:files_any_go_but_all_any_test_go",  # keep
+        "//scripts/e2e/lib:github-apps.sh",  # keep
     ],
     embed = [":api"],
     deps = [
@@ -345,4 +346,15 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/workflow:__pkg__",
     ],
+)
+
+# The sources of this package's test binary and of everything it imports, which
+# packages/pi-legion/scripts/skill-scenarios/label-texts.sh compiles with `go test -c` and the
+# host go (bazel/go:srcs.bzl); the go_test is visible to this package alone.
+# keep
+go_srcs(
+    name = "test_go_srcs",
+    testonly = True,
+    visibility = ["//packages/pi-legion:__pkg__"],
+    deps = [":api_test"],
 )

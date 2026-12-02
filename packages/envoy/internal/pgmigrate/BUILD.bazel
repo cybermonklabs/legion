@@ -48,7 +48,7 @@ go_test(
         "testmain_test.go",
     ],
     data = [
-        "//:docs/site/src/content/docs/dispatch/running-dispatch.md",  # keep
+        "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
     ],
     embed = [":pgmigrate"],
     deps = [
@@ -63,4 +63,13 @@ go_test(
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_wasilibs_go_pgquery//parser",
     ],
+)
+
+# The census limit e2e/acceptance's census check of //packages/dispatch reads (its harness lane
+# runs that check's script).
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["census.go"],
+    visibility = ["//packages/dispatch:__pkg__"],
 )

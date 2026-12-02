@@ -1,0 +1,147 @@
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+
+# Job test: "Test the live proofs' libraries", the root manifest's test:e2e-lib script (`bun
+# test --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without nats-image.test.ts,
+# which is lint's (bun_test_nats_image). Eight workers. held-port.test.ts builds the listener
+# with the host go, which reads the job's module and build caches and fetches what they lack
+# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so the target runs outside the sandbox.
+bun_test(
+    name = "bun_test",
+    timeout = "long",
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = ["nats-image.test.ts"],
+    ),
+    bun_args = ["--path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts"],
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "//:go_work",
+        "//:reads_scripts_e2e_lib",
+        "//docs/site:reads_scripts_e2e_lib",
+        "//packages/contracts:api_documents",
+        "//packages/contracts:daemon_api_fixtures",
+        "//packages/contracts:srcs",
+        "//packages/daemon/internal/capabilities:reads_scripts_e2e_lib",
+        "//packages/daemon/internal/controller:reads_scripts_e2e_lib",
+        "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
+        "//packages/daemon/internal/intake:reads_scripts_e2e_lib",
+        "//packages/daemon/internal/record:reads_scripts_e2e_lib",
+        "//packages/daemon/internal/runtime/sandbox:reads_scripts_e2e_lib",
+        "//packages/daemon/internal/supervise:reads_scripts_e2e_lib",
+        # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
+        "//packages/envoy-client:dispatch_cli",
+        "//packages/envoy-client:test_support",
+        "//packages/envoy:listener_go_srcs",
+        "//packages/pi-legion:reads_scripts_e2e_lib",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e_files",
+    ],
+    directory = "",
+    script = "test:e2e-lib",
+    tags = [
+        "cpu:8",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job lint: "Check every NATS server a script starts or installs is one the floor takes" (`bun
+# test scripts/e2e/lib/nats-image.test.ts` from the root). The test scans every tracked shell
+# script and text file (git ls-files) and builds natsversion's natsfloor with the host go, so it
+# runs in the checkout itself, outside the sandbox, and reads the whole tree, on every change, as
+# lint runs it today. It imports node: and bun: alone.
+bun_test(
+    name = "bun_test_nats_image",
+    srcs = ["nats-image.test.ts"],
+    bun_args = ["scripts/e2e/lib/nats-image.test.ts"],
+    checkout = True,
+    data = ["//:tree"],
+    directory = "",
+    install = False,
+    script = None,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job tooling-checks: "Typecheck the e2e scripts and their tests" (`bunx tsc --noEmit -p
+# scripts/e2e/lib` from the root), whose tsconfig.json includes the drivers of scripts/e2e.
+bun_script_test(
+    name = "typecheck",
+    before = GEN_API,
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "scripts/e2e/lib",
+    ],
+    data = glob(["**"]) + [
+        "//packages/contracts:api_documents",
+        "//packages/contracts:srcs",
+        "//packages/dispatch:e2e_files",
+        "//packages/envoy-client:test_support",
+        "//packages/pi-envoy:reads_scripts_e2e_lib",
+        "//packages/pi-legion:reads_scripts_e2e_lib",
+        "//packages/pi-shared:srcs",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e_files",
+    ],
+    directory = "",
+)
+
+# The scripts the harness lane of //packages/dispatch runs (its replace-blocks acceptance script
+# sources process-tree.sh, and run-server.sh holds its port through held-port.py).
+filegroup(
+    name = "reads_dispatch",
+    srcs = [
+        "held-port.py",
+        "process-tree.sh",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# What __tests__/ask-census.test.ts of //scripts/dispatch reads here: the jq runner it imports by
+# path, and the jq library of the stage 4b proof's approval requests, which it includes.
+filegroup(
+    name = "reads_scripts_dispatch",
+    srcs = [
+        "design-gate-approval-requests.jq",
+        "run-jq.ts",
+    ],
+    visibility = ["//scripts/dispatch:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "github-apps.sh",
+    ],
+    visibility = [
+        "//packages/daemon/internal/api:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "dispatch-read.sh",
+        "pack-plugin.sh",
+        "step-models-check.ts",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+    ],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

@@ -166,3 +166,12 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
+
+# The source scripts/e2e/lib/worker-notices.test.ts of //scripts/e2e/lib reads as text: every
+# notice kind the daemon publishes.
+# keep
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = ["outbox.go"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)

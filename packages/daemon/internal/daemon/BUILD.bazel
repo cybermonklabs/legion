@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "daemon",
@@ -702,12 +703,6 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//:bun.lock",  # keep
         "//:package.json",  # keep
-        "//:scripts/e2e/lib/dispatch-read.sh",  # keep
-        "//:scripts/e2e/lib/pack-plugin.sh",  # keep
-        "//:scripts/e2e/lib/step-models-check.ts",  # keep
-        "//:scripts/e2e/step-models-check.sh",  # keep
-        "//:scripts/pi-plugin-prepack.sh",  # keep
-        "//:scripts/third-party-notices.ts",  # keep
         "//packages/claude-envoy:tree",  # keep
         "//packages/contracts:files_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
@@ -724,6 +719,12 @@ go_test(
         "//packages/pi-legion:tree",  # keep
         "//packages/pi-shared:tree",  # keep
         "//patches:tree",  # keep
+        "//scripts:e2e/step-models-check.sh",  # keep
+        "//scripts:pi-plugin-prepack.sh",  # keep
+        "//scripts:third-party-notices.ts",  # keep
+        "//scripts/e2e/lib:dispatch-read.sh",  # keep
+        "//scripts/e2e/lib:pack-plugin.sh",  # keep
+        "//scripts/e2e/lib:step-models-check.ts",  # keep
         "//skills:tree",  # keep
     ],
     embed = [":daemon"],
@@ -866,4 +867,34 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/workflow:__pkg__",
     ],
+)
+
+# The files the suites of //scripts/e2e/lib read: controller.go, outbox.go and parked_decision.go
+# as text (controller-liveness-verdict.test.ts, parked-decision-verdict.test.ts), and the
+# approved-version news drivers approved-version-news-runs.test.ts reads and copies into a scratch
+# checkout.
+# keep
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = [
+        "approved_version_news_live_test.go",
+        "approved_version_news_part_one_steps_live_test.go",
+        "approved_version_news_seed_live_test.go",
+        "approved_version_news_sessions_live_test.go",
+        "controller.go",
+        "outbox.go",
+        "parked_decision.go",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# The sources of this package's test binary and of everything it imports, which
+# packages/pi-legion/scripts/skill-scenarios/label-texts.sh compiles with `go test -c` and the
+# host go (bazel/go:srcs.bzl); the go_test is visible to this package alone.
+# keep
+go_srcs(
+    name = "test_go_srcs",
+    testonly = True,
+    visibility = ["//packages/pi-legion:__pkg__"],
+    deps = [":daemon_test"],
 )

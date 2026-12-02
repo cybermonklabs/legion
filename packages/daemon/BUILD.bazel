@@ -1,3 +1,5 @@
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -163,4 +165,39 @@ filegroup(
         "//packages/daemon/internal/yamlerr:all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The module files a host go reads, for //:go_work (bazel/go/srcs.bzl).
+# keep
+exports_files(
+    [
+        "go.mod",
+        "go.sum",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
+# The daemon packages packages/pi-legion/scripts/skill-scenarios/daemon-pane.go imports, which
+# daemon-pane.ts runs with `go run -overlay` inside this module (bazel/go:srcs.bzl): their
+# targets are visible inside this module alone, so the go_srcs lives here.
+# keep
+go_srcs(
+    name = "daemon_pane_go_srcs",
+    visibility = ["//packages/pi-legion:__pkg__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/daemon",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/prompts",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/runtime/tmux",
+        "//packages/daemon/internal/runtime/workerbin",
+        "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/workflow",
+    ],
 )

@@ -1,3 +1,5 @@
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -269,6 +271,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/outbox:all_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
+        "//packages/envoy/internal/dispatch/pmdoc/gen:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes:all_files",
@@ -394,6 +397,7 @@ filegroup(
         "//packages/envoy/pgdsn:all_files",
         "//packages/envoy/programfile:all_files",
         "//packages/envoy/roleholder:all_files",
+        "//packages/envoy/scripts/approve:all_files",
         "//packages/envoy/sessiontiming:all_files",
         "//packages/envoy/steprecord:all_files",
         "//packages/envoy/subjectforms:all_files",
@@ -407,12 +411,162 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The paths the model manifest names, for its test (tools/models/internal/manifest).
+# The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
+# for //:go_work too.
 # keep
 exports_files(
     [
         "go.mod",
         "scripts/airlock-lean-axioms.sh",
     ],
-    visibility = ["//tools/models/internal/manifest:__pkg__"],
+    visibility = [
+        "//:__pkg__",
+        "//tools/models/internal/manifest:__pkg__",
+    ],
+)
+
+# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
+# keep
+exports_files(
+    ["go.sum"],
+    visibility = ["//:__pkg__"],
+)
+
+# The files of this package the Bun targets of other packages read, one filegroup for each
+# package whose targets read them, named in those targets' data.
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = [
+        # e2e/__tests__/psql-password.test.ts reads its corpus.
+        "scripts/fixtures/pg-url.json",
+        # e2e/__tests__/local-instance-support.test.ts reads its cases.
+        "scripts/fixtures/shell-quote.json",
+        # e2e/__tests__/psql-password.test.ts and e2e/acceptance/replace-blocks.sh source it.
+        "scripts/lib/pg-url.sh",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "reads_pi_legion",
+    srcs = ["scripts/lib/pg-url.sh"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "reads_scripts_guides",
+    srcs = ["AGENTS.md"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "reads_scripts_search_measure",
+    srcs = ["scripts/fixtures/pg-url.json"],
+    visibility = ["//scripts/search-measure:__pkg__"],
+)
+
+# The Go sources a Bun or shell target of another package builds with the host go in this
+# module (bazel/go:srcs.bzl), one go_srcs for each set of commands such a target builds: its
+# deps reach the target in the graph, and its files are in the target's copy for the host go.
+# The commands' targets are visible inside this module alone, so the go_srcs live here.
+
+# natsd and the listener: the Envoy stack of packages/envoy-client/test/envoy-stack.ts, which the
+# session-stall suites and the role takeover smoke start.
+# keep
+go_srcs(
+    name = "envoy_stack_go_srcs",
+    visibility = [
+        "//packages/claude-envoy:__pkg__",
+        "//packages/envoy-client:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+    ],
+    deps = [
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/natsd",
+    ],
+)
+
+# The Envoy stack and the Dispatch server (packages/envoy-client/test/dispatch-stack.ts).
+# keep
+go_srcs(
+    name = "dispatch_stack_go_srcs",
+    visibility = ["//packages/envoy-client:__pkg__"],
+    deps = [
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/natsd",
+    ],
+)
+
+# The Dispatch stack and the broker's (packages/envoy-client/test/ci-results-stack.ts): cipherd,
+# the stand-in OIDC issuer and proxy, and the agent-secrets CLI.
+# keep
+go_srcs(
+    name = "ci_results_stack_go_srcs",
+    visibility = ["//packages/envoy-client:__pkg__"],
+    deps = [
+        "//packages/envoy/cmd/cipher",
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/dev-oidc-issuer",
+        "//packages/envoy/cmd/dev-proxy-stands",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/natsd",
+    ],
+)
+
+# The broker's stack, ci-report and spec-check (packages/envoy-client's ci-report live suites).
+# keep
+go_srcs(
+    name = "ci_report_go_srcs",
+    visibility = ["//packages/envoy-client:__pkg__"],
+    deps = [
+        "//packages/envoy/cmd/ci-report",
+        "//packages/envoy/cmd/cipher",
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/dev-oidc-issuer",
+        "//packages/envoy/cmd/dev-proxy-stands",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/spec-check",
+        "//packages/envoy/internal/testnats/cmd/natsd",
+    ],
+)
+
+# The Envoy stack and the auth callout service a hub runs behind
+# (packages/envoy-client/src/__tests__/nats-credential.test.ts).
+# keep
+go_srcs(
+    name = "nats_credential_go_srcs",
+    visibility = ["//packages/envoy-client:__pkg__"],
+    deps = [
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/calloutd",
+        "//packages/envoy/internal/testnats/cmd/natsd",
+    ],
+)
+
+# The listener alone (scripts/e2e/lib/held-port.test.ts).
+# keep
+go_srcs(
+    name = "listener_go_srcs",
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+    deps = ["//packages/envoy/cmd/listener"],
+)
+
+# What packages/pi-legion/scripts/skill-scenarios/rig.sh builds: the listener, the connections
+# reader, and, through packages/dispatch/e2e/run-server.sh, the Dispatch server.
+# keep
+go_srcs(
+    name = "pi_legion_go_srcs",
+    visibility = ["//packages/pi-legion:__pkg__"],
+    deps = [
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/dispatch/store/cmd/connections",
+    ],
 )

@@ -1,0 +1,25 @@
+load("//bazel/bun:defs.bzl", "bun_script_test")
+
+# Job envoy-go-build: "Check pmdoc fixtures are up to date" (`bun run check`: gen.ts renders the
+# corpus through the proof editor and compares each fixture and schema copy it writes with the
+# committed one in the pmdoc package).
+bun_script_test(
+    name = "check",
+    data = glob(["**"]) + [
+        "//packages/envoy/internal/dispatch/pmdoc:gen_check_inputs",
+        "//packages/proof-editor:srcs",
+    ],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

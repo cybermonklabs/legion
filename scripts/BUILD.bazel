@@ -1,0 +1,100 @@
+load("//bazel/bun:defs.bzl", "bun_test")
+
+# Job test: "Test third-party notices" (`bun test scripts/third-party-notices.test.ts` from the
+# root). It lists the typeface the Dispatch web app ships and reads its package.json and license.
+bun_test(
+    name = "bun_test_third_party_notices",
+    srcs = ["third-party-notices.test.ts"],
+    bun_args = ["scripts/third-party-notices.test.ts"],
+    data = [
+        "third-party-notices.ts",
+        "//packages/dispatch:reads_scripts",
+    ],
+    directory = "",
+    script = None,
+)
+
+# Job test: "Test the semantic line-break checker" (`bun test scripts/semantic-line-breaks.test.ts`
+# from the root), which spawns the checker.
+bun_test(
+    name = "bun_test_semantic_line_breaks",
+    srcs = ["semantic-line-breaks.test.ts"],
+    bun_args = ["scripts/semantic-line-breaks.test.ts"],
+    data = ["semantic-line-breaks.ts"],
+    directory = "",
+    script = None,
+)
+
+# Job tooling-checks: "Check the guides' semantic line breaks" (`bun test
+# scripts/semantic-line-breaks.guides.test.ts` from the root), over the six guides it names.
+bun_test(
+    name = "bun_test_semantic_line_breaks_guides",
+    srcs = ["semantic-line-breaks.guides.test.ts"],
+    bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
+    data = [
+        "e2e/README.md",
+        "semantic-line-breaks.ts",
+        "//:reads_scripts_guides",
+        "//packages/envoy:reads_scripts_guides",
+        "//packages/envoy/cmd/dispatch:reads_scripts_guides",
+    ],
+    directory = "",
+    script = None,
+)
+
+# The files of scripts/e2e beside its lib package, which the suites and the typecheck of
+# //scripts/e2e/lib read: the drivers its tsconfig.json includes (../*.ts) and the scripts its
+# readers scan (scripts/e2e/*.sh).
+filegroup(
+    name = "e2e_files",
+    srcs = glob(["e2e/**"]),
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# The plugin pack's scripts: scripts/pi-plugin-prepack.sh (each plugin's prepack, which writes
+# the notices with third-party-notices.ts and stages the skills) and the daemon API contract a
+# pack writes into its manifest (daemon-contract.sh).
+exports_files(
+    [
+        "daemon-contract.sh",
+        "pi-plugin-prepack.sh",
+        "third-party-notices.ts",
+    ],
+    visibility = [
+        "//packages/claude-envoy:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/dispatch:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
+        "//packages/pi-shared:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "e2e/step-models-check.sh",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "e2e/README.md",
+        "e2e/stage3-devbox-workflow.sh",
+        "e2e/stage4b-sandbox-tree.sh",
+    ],
+    visibility = [
+        "//packages/daemon/internal/textcheck:__pkg__",
+    ],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

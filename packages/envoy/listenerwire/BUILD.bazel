@@ -33,3 +33,12 @@ go_test(
     embed = [":listenerwire"],
     deps = ["//packages/envoy/internal/wirecheck"],
 )
+
+# The file gen-go.ts --check compares with its render and the Bun tests of //packages/contracts
+# read, named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["envelope_generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)

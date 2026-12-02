@@ -72,3 +72,16 @@ exports_files(
         "//packages/daemon/internal/claim:__pkg__",
     ],
 )
+
+# The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
+# compares with its renders, named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = [
+        "dispatch_frame_generated.go",
+        "dispatch_tools_generated.go",
+        "generated.go",
+    ],
+    visibility = ["//packages/contracts:__pkg__"],
+)

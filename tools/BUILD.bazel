@@ -17,8 +17,8 @@ exports_files(
     ],
 )
 
-# The module files go.work names, for the test that runs go list (textcheck_go_list_test), and
-# the go.mod the model manifest's test validates.
+# The module files go.work names, for the test that runs go list (textcheck_go_list_test) and
+# for //:go_work, and the go.mod the model manifest's test validates.
 # keep
 exports_files(
     [
@@ -26,6 +26,7 @@ exports_files(
         "go.sum",
     ],
     visibility = [
+        "//:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],

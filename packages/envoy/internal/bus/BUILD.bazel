@@ -228,3 +228,11 @@ go_test(
         "@com_github_stretchr_testify//require",
     ],
 )
+
+# The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.
+# keep
+filegroup(
+    name = "reads_envoy_client",
+    srcs = ["testdata/private-stream-subjects.json"],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)

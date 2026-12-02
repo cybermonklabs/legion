@@ -1,19 +1,13 @@
-load("//bazel/bun:defs.bzl", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# The package's tests, as its job runs them: package.json's test script (`bun run test`).
+# Job broker-client: "Test the broker client", the package's test script (`bun run test`).
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
     data = glob(
-        [
-            "scripts/**",
-            "src/**",
-            "test/**",
-        ],
+        ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
-        "bunfig.toml",
-        "tsconfig.json",
         # The workspace packages it imports: @legion/contracts (and bunfig.toml's preload of its
         # held-secrets preload) and @legion/test-fixtures (the test script's --preload).
         "//packages/contracts:srcs",
@@ -28,6 +22,36 @@ bun_test(
         "//packages/envoy/internal/ciphertoken:testdata/connection-proof-go.json",
         "//packages/envoy/internal/ciphertoken:testdata/connection-proof-ts.json",
     ],
+)
+
+# Job broker-client: "Typecheck the broker client" (`bun run typecheck`: contracts' gen-api.ts,
+# then tsc over src/, test/ and scripts/).
+bun_script_test(
+    name = "typecheck",
+    data = glob(["**"]) + [
+        "//packages/contracts:api_documents",
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+)
+
+# The sources a package that imports @legion/cipher-client reads: the modules and test helpers
+# its manifest's exports map names, the manifest and tsconfig.json, and @legion/contracts, which
+# they import.
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        [
+            "src/**",
+            "test/**",
+        ],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "package.json",
+        "tsconfig.json",
+        "//packages/contracts:srcs",
+    ],
+    visibility = ["//visibility:public"],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package.

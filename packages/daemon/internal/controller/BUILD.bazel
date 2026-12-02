@@ -30,3 +30,12 @@ go_test(
         "//packages/daemon/internal/testport",
     ],
 )
+
+# The source scripts/e2e/lib/controller-liveness-verdict.test.ts of //scripts/e2e/lib reads as
+# text: the texts the verdict counts are the daemon's own.
+# keep
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = ["liveness.go"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)

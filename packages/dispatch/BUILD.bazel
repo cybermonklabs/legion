@@ -1,0 +1,168 @@
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+
+# The package's `test` script is three `bun run`s, and each is a target of this file: the
+# contracts build (the harness lane's `before`), the web lane (bun_test) and the harness lane
+# (bun_test_harness). Each lane's `before` holds the script to those three, as dispatch-ui's
+# "Test dispatch dashboard" step holds it today, so a command the script gains fails here rather
+# than running in no target.
+_TEST_SCRIPT = "bun run build:contracts && bun run test:web web/src && bun run test:harness e2e/__tests__"
+
+_SAME_TEST_SCRIPT = """
+got=$(jq -r .scripts.test packages/dispatch/package.json)
+if [ "$got" != '{want}' ]; then
+  echo "packages/dispatch/package.json's test script is '$got', and packages/dispatch/BUILD.bazel's lanes run '{want}': write the lanes from the script again" >&2
+  exit 1
+fi
+""".format(want = _TEST_SCRIPT)
+
+# What every target of the package reads: its own files, the workspace packages it imports, the
+# block schema the web app imports from pmdoc (web/src/features/doc/schema.ts) with the fixture
+# table beside it, and the notices script web/vite.config.ts imports (.github/ci-gates/dispatch-ui.py).
+_LANE_DATA = glob(
+    ["**"],
+    exclude = [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "blob-report/**",
+        "dist-b/**",
+        "e2e/playwright-report/**",
+        "e2e/test-results/**",
+        "web/dist/**",
+    ],
+) + [
+    "//packages/cipher-client:srcs",
+    "//packages/contracts:srcs",
+    "//packages/envoy-client:test_support",
+    "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+    "//packages/proof-editor:srcs",
+    "//packages/test-fixtures:srcs",
+    "//scripts:third-party-notices.ts",
+]
+
+# Job dispatch-ui (its job dispatch-ui): "Test dispatch dashboard", the web lane
+# (`bun run test:web web/src`), eight workers in random order (bunfig.toml). Its
+# web/src/features/refs/surface-lists.test.ts reads the contract's stored texts out of
+# packages/contracts/src/dispatch-api.generated.ts, which the install's postinstall writes in CI,
+# so the lane writes it in its copy first (GEN_API).
+bun_test(
+    name = "bun_test",
+    timeout = "long",
+    srcs = glob([
+        "web/**/*.test.ts",
+        "web/**/*.test.tsx",
+    ]),
+    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    bun_args = ["web/src"],
+    data = _LANE_DATA + [
+        # surface-lists.test.ts also reads the dispatch_references filter's hand-kept patterns out
+        # of its gate file, until the filters' deletion rewrites it.
+        "//:reads_dispatch_web",
+        "//packages/contracts:api_documents",
+        "//packages/contracts:reads_dispatch_web",
+        "//packages/envoy/internal/dispatch/api:reads_dispatch",
+        "//packages/envoy/internal/dispatch/text:reads_dispatch",
+    ],
+    script = "test:web",
+    tags = ["cpu:8"],
+)
+
+# Job dispatch-ui (its job dispatch-ui-harness): "Build contracts for the suites that spawn
+# Playwright", then "Test dispatch harness" (`bun run test:harness e2e/__tests__`), eight workers
+# in random order. e2e/__tests__/row-configurations.test.ts spawns Playwright, whose Node
+# resolution reads contracts' built dist/, so the lane builds contracts in its copy first
+# (`bun run build:contracts`, the first command of the test script). Two files run a row under
+# zsh, which skips where zsh is missing from PATH, as today; the database cases of
+# psql-session.test.ts, harness-stacks.test.ts and replace-blocks-guard.test.ts skip where
+# LEGION_TEST_PG_DSN names no server, as they do in that job. e2e/__tests__/reading-walk.test.ts
+# reads the web lane's test files as text (each reading surface's proof is a test one declares).
+bun_test(
+    name = "bun_test_harness",
+    timeout = "long",
+    srcs = glob(["e2e/**/*.test.ts"]),
+    before = _SAME_TEST_SCRIPT + "cd packages/dispatch && bun run build:contracts\n",
+    bun_args = ["e2e/__tests__"],
+    data = _LANE_DATA + glob([
+        "web/**/*.test.ts",
+        "web/**/*.test.tsx",
+    ]) + [
+        # Workflow files and scripts the lane's tests read as text (.github/ci-gates/dispatch-ui.py).
+        "//:reads_dispatch_harness",
+        "//packages/contracts:reads_dispatch_harness",
+        "//packages/envoy:reads_dispatch",
+        "//packages/envoy/internal/dispatch/api:reads_dispatch",
+        "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
+        "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch",
+        "//packages/envoy/internal/dispatch/specgraph:reads_dispatch",
+        "//packages/envoy/internal/pgmigrate:reads_dispatch",
+        "//scripts/e2e/lib:reads_dispatch",
+    ],
+    script = "test:harness",
+    tags = ["cpu:8"],
+)
+
+# Job dispatch-ui (its job dispatch-ui-harness): "Typecheck dispatch dashboard" (`bun run
+# typecheck`: contracts' gen-api.ts, then tsc over web/ and e2e/).
+bun_script_test(
+    name = "typecheck",
+    data = _LANE_DATA + [
+        "//packages/contracts:api_documents",
+    ],
+)
+
+# Job dispatch-ui (its job dispatch-ui): "Build dispatch dashboard", "Check Dispatch chunk
+# rules", the removal of the chunk check's manifest and source maps, "Check dispatch dashboard
+# CSS classes" and "Check dispatch dashboard asset sizes", in that order (scripts/build-checks.sh).
+bun_script_test(
+    name = "build",
+    command = [
+        "bash",
+        "scripts/build-checks.sh",
+    ],
+    data = _LANE_DATA,
+)
+
+# The e2e harness and the API modules it imports, which the typechecks of the docs site and of
+# pi-legion compile (their tsconfig includes reach packages/dispatch/e2e by relative path).
+filegroup(
+    name = "e2e_files",
+    srcs = glob(
+        [
+            "e2e/**",
+            # The harness's modules import the web app's (its control names, agent groups and
+            # write storage among them) and the API's types.
+            "web/src/**",
+        ],
+        exclude = [
+            "**/*.test.ts",
+            "**/*.test.tsx",
+            "e2e/playwright-report/**",
+            "e2e/test-results/**",
+        ],
+    ) + [
+        "package.json",
+        "tsconfig.json",
+        "//packages/proof-editor:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The typeface the Dispatch web app ships, whose package.json and license
+# scripts/third-party-notices.test.ts of //scripts reads.
+filegroup(
+    name = "reads_scripts",
+    srcs = glob(["web/src/fonts/inter/**"]),
+    visibility = ["//scripts:__pkg__"],
+)

@@ -58,3 +58,25 @@ exports_files(
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
+
+# The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
+# compares with its renders, named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = [
+        "dashboard-pages.json",
+        "testdata/dispatch-block-id-encodings.json",
+        "testdata/dispatch-href-references.json",
+        "testdata/dispatch-text-references.json",
+    ],
+    visibility = ["//packages/contracts:__pkg__"],
+)
+
+# The head table web/src/features/refs/head-refs.test.ts of //packages/dispatch reads.
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["testdata/head-refs.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
