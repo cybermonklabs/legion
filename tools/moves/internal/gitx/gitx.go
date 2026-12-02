@@ -205,6 +205,75 @@ func (r *Repo) MergeBases(ctx context.Context, a, b string) ([]string, error) {
 	return strings.Fields(string(out)), nil
 }
 
+// SingleMergeBase returns the sole merge base of head and target. It preserves unreadable or
+// incomplete history, unrelated histories and criss-cross histories as distinct refusals, so
+// callers do not report a failed history read as a verified tree difference.
+func (r *Repo) SingleMergeBase(ctx context.Context, head, target string) (string, error) {
+	bases, err := r.MergeBases(ctx, head, target)
+	if err != nil {
+		return "", &refuse.Refusal{
+			Kind:    "cannot-read-merge-base",
+			Subject: Short(head),
+			Reason:  fmt.Sprintf("cannot read one merge base of %s and %s (shallow history: %s): %v", head, target, r.shallowState(ctx), err),
+			Next:    r.HistoryRecovery(ctx),
+		}
+	}
+	switch len(bases) {
+	case 1:
+		return bases[0], nil
+	case 0:
+		if shallow := r.shallowState(ctx); shallow != "false" {
+			history := "shallow"
+			if shallow != "true" {
+				history = "of unknown completeness"
+			}
+			return "", &refuse.Refusal{
+				Kind:    "incomplete-history",
+				Subject: Short(head),
+				Reason:  fmt.Sprintf("the branch %s and target %s have no visible merge base in this checkout, whose history is %s", Short(head), Short(target), history),
+				Next:    r.HistoryRecovery(ctx),
+			}
+		}
+		return "", &refuse.Refusal{
+			Kind:    "no-merge-base",
+			Subject: Short(head),
+			Reason:  fmt.Sprintf("the branch %s and the target %s share no history", Short(head), Short(target)),
+			Next:    "rerun this command with a target that shares the branch's history",
+		}
+	default:
+		return "", &refuse.Refusal{
+			Kind:    "multiple-merge-bases",
+			Subject: strings.Join(bases, ", "),
+			Reason:  fmt.Sprintf("the branch and the target have %d merge bases (a criss-cross history), and choosing one can silently drop changes", len(bases)),
+			Next:    "merge or rebuild the branch's edits onto the target by hand, then run the command again",
+		}
+	}
+}
+
+func (r *Repo) shallowState(ctx context.Context) string {
+	shallow, err := r.Line(ctx, "rev-parse", "--is-shallow-repository")
+	if err != nil {
+		return "unknown"
+	}
+	return shallow
+}
+
+// HistoryRecovery names a way to make the checkout's history complete. It does not assume a
+// remote name where the checkout has no remote to fetch from.
+func (r *Repo) HistoryRecovery(ctx context.Context) string {
+	remotes, err := r.Line(ctx, "remote")
+	if err != nil {
+		return "run the command again from a checkout with complete history; this checkout's remote configuration could not be read"
+	}
+	if remotes == "" {
+		return "run the command again from a checkout with complete history; this checkout has no configured remote that can provide the missing history"
+	}
+	if r.shallowState(ctx) == "true" {
+		return "run `git fetch --unshallow <remote>` with a configured remote that holds both histories, then run the command again"
+	}
+	return "run `git fetch --all`; if Git still cannot read the history, use a fresh checkout with complete history"
+}
+
 // IsAncestor reports whether commit a is an ancestor of commit b, or b itself.
 func (r *Repo) IsAncestor(ctx context.Context, a, b string) (bool, error) {
 	_, err := r.Run(ctx, nil, "merge-base", "--is-ancestor", a, b)

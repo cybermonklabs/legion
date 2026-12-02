@@ -69,14 +69,41 @@ func TestGitAdapter(t *testing.T) {
 	})
 
 	t.Run("refuses a modified tracked file with an ASCII path literal", func(t *testing.T) {
+		const changed = "dir/name with café.txt"
+		h := gitHistoryAt(t, changed)
+		testrepo.Write(t, h.dir, map[string]string{changed: "changed\n"})
+		co, _ := vcs.Detect(ctx, h.dir)
+		refusal := refusalOf(t, co.Refuse(ctx), "dirty-tree")
+		const want = `"dir/name with caf\u00e9.txt"`
+		if !strings.Contains(refusal.Reason, " M "+want) || strings.Contains(refusal.Reason, changed) || !strings.Contains(refusal.Next, "stash -u") {
+			t.Fatalf("the refusal did not safely name the modified path or its stash command: %+v", refusal)
+		}
+	})
+
+	t.Run("refuses an untracked file with an ASCII path literal", func(t *testing.T) {
 		h := gitHistory(t)
 		const changed = "dir/name with café.txt"
 		testrepo.Write(t, h.dir, map[string]string{changed: "changed\n"})
 		co, _ := vcs.Detect(ctx, h.dir)
 		refusal := refusalOf(t, co.Refuse(ctx), "dirty-tree")
 		const want = `"dir/name with caf\u00e9.txt"`
-		if !strings.Contains(refusal.Reason, want) || strings.Contains(refusal.Reason, changed) || !strings.Contains(refusal.Next, "stash -u") {
-			t.Fatalf("the refusal did not safely name the modified path or its stash command: %+v", refusal)
+		if !strings.Contains(refusal.Reason, "?? "+want) || strings.Contains(refusal.Reason, changed) {
+			t.Fatalf("the refusal did not safely name the untracked path: %+v", refusal)
+		}
+	})
+
+	t.Run("refuses a renamed tracked file with both ASCII path literals", func(t *testing.T) {
+		const oldName = "dir/old name café.txt"
+		const newName = "dir/new name café.txt"
+		h := gitHistoryAt(t, oldName)
+		testrepo.Git(t, h.dir, "mv", oldName, newName)
+		co, _ := vcs.Detect(ctx, h.dir)
+		refusal := refusalOf(t, co.Refuse(ctx), "dirty-tree")
+		const oldLiteral = `"dir/old name caf\u00e9.txt"`
+		const newLiteral = `"dir/new name caf\u00e9.txt"`
+		if !strings.Contains(refusal.Reason, "R  "+newLiteral+" (from "+oldLiteral+")") ||
+			strings.Contains(refusal.Reason, oldName) || strings.Contains(refusal.Reason, newName) {
+			t.Fatalf("the refusal did not safely name the rename: %+v", refusal)
 		}
 	})
 
@@ -215,6 +242,45 @@ func TestGitAdapter(t *testing.T) {
 		}
 		if next := co.Next(vcs.Conflicted, c); strings.Contains(next, "\n") {
 			t.Fatalf("conflict guidance prints a raw path: %q", next)
+		}
+	})
+
+	t.Run("WriteConflict rejects an invalid stage before changing checkout state", func(t *testing.T) {
+		h := gitHistory(t)
+		co, _ := vcs.Detect(ctx, h.dir)
+		c := conflictOf(t, co, h)
+		c.Stages[0].Number = 4
+		beforeIndex := testrepo.Git(t, h.dir, "write-tree")
+		if status := testrepo.Git(t, h.dir, "status", "--porcelain=v1", "--untracked-files=all"); status != "" {
+			t.Fatalf("the fixture is not clean before WriteConflict: %s", status)
+		}
+		for _, name := range []string{"MERGE_HEAD", "MERGE_MSG"} {
+			if _, err := os.Stat(filepath.Join(h.dir, ".git", name)); !os.IsNotExist(err) {
+				t.Fatalf("%s exists before WriteConflict: %v", name, err)
+			}
+		}
+
+		err := co.WriteConflict(ctx, c)
+		var failure *refuse.Failure
+		if !errors.As(err, &failure) {
+			t.Fatalf("WriteConflict with stage 4 = %v, want a failure", err)
+		}
+		if !strings.Contains(failure.Error(), "stage 4") {
+			t.Fatalf("the failure does not name the invalid stage: %+v", failure)
+		}
+		if !strings.Contains(failure.Next, "nothing was written") || strings.Contains(failure.Next, "reset --hard") {
+			t.Fatalf("the failure gives destructive recovery for an untouched checkout: %+v", failure)
+		}
+		if got := testrepo.Git(t, h.dir, "write-tree"); got != beforeIndex {
+			t.Fatalf("the index changed from %s to %s", beforeIndex, got)
+		}
+		if status := testrepo.Git(t, h.dir, "status", "--porcelain=v1", "--untracked-files=all"); status != "" {
+			t.Fatalf("the work tree changed: %s", status)
+		}
+		for _, name := range []string{"MERGE_HEAD", "MERGE_MSG"} {
+			if _, err := os.Stat(filepath.Join(h.dir, ".git", name)); !os.IsNotExist(err) {
+				t.Fatalf("%s exists after WriteConflict: %v", name, err)
+			}
 		}
 	})
 

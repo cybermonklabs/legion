@@ -58,23 +58,27 @@ func MergedRange(ctx context.Context, r *gitx.Repo, headRef, baseRef string) (Re
 	if !ancestor {
 		return report, fmt.Errorf("registry range base %s is not an ancestor of %s", base, head)
 	}
-	firstParent, err := r.Line(ctx, "rev-list", "--first-parent", "--reverse", base+".."+head)
+	firstParent, err := r.Line(ctx, "rev-list", "--first-parent", "--parents", "--reverse", base+".."+head)
 	if err != nil {
 		return report, err
 	}
-	var oldest string
-	for commit := range strings.FieldsSeq(firstParent) {
-		oldest = commit
-		break
+	first, _, _ := strings.Cut(firstParent, "\n")
+	parts := strings.Fields(first)
+	if len(parts) == 1 {
+		// Traversal omits the parent of a shallow boundary, but its commit object
+		// still records that parent. A real root has no parent even in a shallow checkout.
+		object, readErr := r.Line(ctx, "cat-file", "commit", parts[0])
+		headers, _, _ := strings.Cut(object, "\n\n")
+		if readErr != nil || strings.Contains(headers, "\nparent ") {
+			return report, &refuse.Refusal{
+				Kind:    "incomplete-history",
+				Subject: gitx.Short(parts[0]),
+				Reason:  fmt.Sprintf("cannot establish the first-parent history from %s back to registry range base %s", gitx.Short(parts[0]), gitx.Short(base)),
+				Next:    r.HistoryRecovery(ctx),
+			}
+		}
 	}
-	if oldest == "" {
-		return report, fmt.Errorf("registry first-parent range %s..%s has no commits", base, head)
-	}
-	parent, err := r.Commit(ctx, oldest+"^1")
-	if err != nil {
-		return report, err
-	}
-	if parent != base {
+	if len(parts) < 2 || parts[1] != base {
 		return report, &refuse.Refusal{
 			Kind:    "base-not-first-parent",
 			Subject: gitx.Short(base),
@@ -106,7 +110,7 @@ func holdTo(ctx context.Context, r *gitx.Repo, head, main string) (Report, error
 	if _, err := r.Commit(ctx, main); err != nil {
 		return report, fmt.Errorf("cannot read %s in %s, the branch the head's moves are checked against (`git fetch origin main` makes it): %w", main, r.Dir, err)
 	}
-	base, err := mergeBase(ctx, r, head, main)
+	base, err := r.SingleMergeBase(ctx, head, main)
 	if err != nil {
 		return report, err
 	}

@@ -233,6 +233,10 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	if !errors.As(err, &refusal) || refusal.Kind != "unordered-move-map" || !strings.Contains(refusal.Reason, both) {
 		t.Fatalf("Enumerate over one commit adding two maps = %v, want an unordered-move-map refusal naming %s", err, both)
 	}
+	wantSubject := manifest.RegistryDir + "/{" + refuse.Paths([]string{"20261201150000-c", "20261201160000-d"}) + "}"
+	if refusal.Subject != wantSubject {
+		t.Fatalf("unordered-move-map subject = %q, want %q", refusal.Subject, wantSubject)
+	}
 }
 
 // Match takes an exact path as itself and everything under it, and a glob segment by segment,

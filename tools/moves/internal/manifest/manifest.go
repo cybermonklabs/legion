@@ -310,7 +310,7 @@ func ordered(ctx context.Context, r *gitx.Repo, tip, stop string, wanted []strin
 }
 
 func unordered(commit string, ids []string, why string) error {
-	return &refuse.Refusal{Kind: "unordered-move-map", Subject: RegistryDir + "/{" + strings.Join(ids, ",") + "}",
+	return &refuse.Refusal{Kind: "unordered-move-map", Subject: RegistryDir + "/{" + refuse.Paths(ids) + "}",
 		Reason: fmt.Sprintf("commit %s adds these maps together and %s, so their order among the moves is unknown", commit, why),
 		Next:   "each move lands its map in a commit of its own (tools/moves/README.md, \"Make a move\"); carry onto a target whose history adds them one by one"}
 }

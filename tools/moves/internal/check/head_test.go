@@ -3,6 +3,7 @@ package check_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -91,4 +92,76 @@ func TestMergedRangeRefusesBaseOutsideFirstParentLine(t *testing.T) {
 	if report.Head != head || report.Base != side || !strings.Contains(refusal.Next, "first-parent") {
 		t.Fatalf("first-parent refusal lost its endpoints or guidance: report %+v, next %q", report, refusal.Next)
 	}
+}
+
+// The first-parent proof distinguishes a complete root on another merge parent from a shallow
+// boundary: both have no recorded first parent, but only the latter needs more history.
+func TestMergedRangeDistinguishesWrongFirstParentFromShallowBoundary(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+
+	t.Run("complete root on the other merge parent", func(t *testing.T) {
+		x := newRepo(t)
+		otherRoot := commitOn(t, x, x.main+"^{tree}")
+		head := commitOn(t, x, x.main+"^{tree}", x.main, otherRoot)
+		if got := testrepo.Git(t, x.dir, "rev-parse", "--is-shallow-repository"); got != "false" {
+			t.Fatalf("fixture history is shallow: %s", got)
+		}
+
+		report, err := check.MergedRange(ctx, x.r, head, otherRoot)
+		var refusal *refuse.Refusal
+		if !errors.As(err, &refusal) || refusal.Kind != "base-not-first-parent" {
+			t.Fatalf("MergedRange with a complete root outside the first-parent line = %T %v, want base-not-first-parent", err, err)
+		}
+		if report.Head != head || report.Base != otherRoot || !strings.Contains(refusal.Next, "first-parent") {
+			t.Fatalf("complete-history refusal lost the range or recovery: report %+v, next %q", report, refusal.Next)
+		}
+	})
+
+	t.Run("complete root with an unrelated shallow boundary", func(t *testing.T) {
+		x := newRepo(t)
+		otherRoot := commitOn(t, x, x.main+"^{tree}")
+		head := commitOn(t, x, x.main+"^{tree}", x.main, otherRoot)
+		unrelated := commitOn(t, x, x.main+"^{tree}", otherRoot)
+		shallow := testrepo.Git(t, x.dir, "rev-parse", "--git-path", "shallow")
+		if !filepath.IsAbs(shallow) {
+			shallow = filepath.Join(x.dir, shallow)
+		}
+		if err := os.WriteFile(shallow, []byte(unrelated+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := check.MergedRange(ctx, x.r, head, otherRoot)
+		var refusal *refuse.Refusal
+		if !errors.As(err, &refusal) || refusal.Kind != "base-not-first-parent" {
+			t.Fatalf("MergedRange with an unrelated shallow boundary = %T %v, want base-not-first-parent", err, err)
+		}
+	})
+
+	t.Run("shallow first-parent boundary", func(t *testing.T) {
+		x := newRepo(t)
+		first := commitOn(t, x, x.main+"^{tree}", x.main)
+		head := commitOn(t, x, first+"^{tree}", first, x.main)
+		shallow := testrepo.Git(t, x.dir, "rev-parse", "--git-path", "shallow")
+		if !filepath.IsAbs(shallow) {
+			shallow = filepath.Join(x.dir, shallow)
+		}
+		if err := os.WriteFile(shallow, []byte(first+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := testrepo.Git(t, x.dir, "rev-parse", "--is-shallow-repository"); got != "true" {
+			t.Fatalf("fixture history is not shallow: %s", got)
+		}
+		if ancestor, err := x.r.IsAncestor(ctx, x.main, head); err != nil || !ancestor {
+			t.Fatalf("the base must remain an ancestor through the second parent: %t, %v", ancestor, err)
+		}
+
+		_, err := check.MergedRange(ctx, x.r, head, x.main)
+		var refusal *refuse.Refusal
+		if !errors.As(err, &refusal) || refusal.Kind != "incomplete-history" {
+			t.Fatalf("MergedRange with a shallow first-parent boundary = %T %v, want incomplete-history", err, err)
+		}
+		if !strings.Contains(refusal.Next, "checkout with complete history") || strings.Contains(refusal.Next, "origin") {
+			t.Fatalf("shallow-boundary recovery invents a remote or does not name a complete checkout: %q", refusal.Next)
+		}
+	})
 }

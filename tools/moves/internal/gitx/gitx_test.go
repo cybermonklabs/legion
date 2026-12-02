@@ -2,12 +2,15 @@ package gitx_test
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
@@ -204,4 +207,105 @@ func TestOpenNonColocatedJJ(t *testing.T) {
 	if err != nil || strings.TrimSpace(string(out)) != "commit" {
 		t.Fatalf("Run(cat-file -t %s) = %q, %v; want commit", commit, out, err)
 	}
+}
+
+// SingleMergeBase distinguishes a genuinely unrelated history, malformed history reads,
+// multiple bases and a shallow boundary that hides a base, so callers never mistake one for
+// another.
+func TestSingleMergeBaseClassifiesHistory(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+
+	t.Run("unrelated complete histories", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{"f.txt": "base\n"})
+		r := open(t, dir)
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		unrelated, err := r.CommitTree(ctx, nil, base+"^{tree}", nil, "unrelated root\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got, err := r.SingleMergeBase(ctx, base, unrelated); got != "" {
+			t.Fatalf("SingleMergeBase = %s, %v; want no base", got, err)
+		} else if refusal := mergeBaseRefusal(t, err, "no-merge-base"); !strings.Contains(refusal.Next, "rerun this command with a target") {
+			t.Fatalf("the no-merge-base recovery is not an edit to this command: %q", refusal.Next)
+		}
+	})
+
+	t.Run("unreadable history", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{"f.txt": "base\n"})
+		r := open(t, dir)
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+
+		if got, err := r.SingleMergeBase(ctx, strings.Repeat("0", 40), base); got != "" {
+			t.Fatalf("SingleMergeBase = %s, %v; want no base", got, err)
+		} else {
+			_ = mergeBaseRefusal(t, err, "cannot-read-merge-base")
+		}
+	})
+
+	t.Run("multiple bases", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{"f.txt": "base\n"})
+		r := open(t, dir)
+		root := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		first, err := r.CommitTree(ctx, nil, root+"^{tree}", []string{root}, "first\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := r.CommitTree(ctx, nil, root+"^{tree}", []string{root}, "second\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		left, err := r.CommitTree(ctx, nil, root+"^{tree}", []string{first, second}, "left\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		right, err := r.CommitTree(ctx, nil, root+"^{tree}", []string{second, first}, "right\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got, err := r.SingleMergeBase(ctx, left, right); got != "" {
+			t.Fatalf("SingleMergeBase = %s, %v; want no base", got, err)
+		} else {
+			_ = mergeBaseRefusal(t, err, "multiple-merge-bases")
+		}
+	})
+
+	t.Run("shallow hidden base without a remote", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{"f.txt": "base\n"})
+		r := open(t, dir)
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		target := testrepo.Commit(t, dir, map[string]string{"f.txt": "target\n"}, nil, "target")
+		testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+		head := testrepo.Commit(t, dir, map[string]string{"f.txt": "branch\n"}, nil, "branch")
+		shallow := testrepo.Git(t, dir, "rev-parse", "--git-path", "shallow")
+		if !filepath.IsAbs(shallow) {
+			shallow = filepath.Join(dir, shallow)
+		}
+		if err := os.WriteFile(shallow, []byte(head+"\n"+target+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := testrepo.Git(t, dir, "rev-parse", "--is-shallow-repository"); got != "true" {
+			t.Fatalf("shallow state = %q, want true", got)
+		}
+
+		if got, err := r.SingleMergeBase(ctx, head, target); got != "" {
+			t.Fatalf("SingleMergeBase = %s, %v; want no base", got, err)
+		} else if refusal := mergeBaseRefusal(t, err, "incomplete-history"); !strings.Contains(refusal.Next, "checkout with complete history") || strings.Contains(refusal.Next, "origin") {
+			t.Fatalf("the no-remote recovery invents a remote or lacks a concrete checkout recovery: %q", refusal.Next)
+		}
+	})
+}
+
+func mergeBaseRefusal(t *testing.T, err error, kind string) *refuse.Refusal {
+	t.Helper()
+	var refusal *refuse.Refusal
+	if !errors.As(err, &refusal) || refusal.Kind != kind {
+		t.Fatalf("SingleMergeBase = %T %v, want %s refusal", err, err, kind)
+	}
+	if refusal.Next == "" {
+		t.Fatalf("%s refusal has no recovery: %+v", kind, refusal)
+	}
+	return refusal
 }

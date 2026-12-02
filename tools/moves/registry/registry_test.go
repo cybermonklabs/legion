@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
 // main is the branch every move is checked against: main as the remote has it.
@@ -24,7 +25,9 @@ func TestRegistryMoves(t *testing.T) {
 	ctx := context.Background()
 	report, err := registryReport(ctx)
 	if err != nil {
-		t.Fatal(err)
+		var formatted strings.Builder
+		refuse.Print(&formatted, err)
+		t.Fatal(strings.TrimSuffix(formatted.String(), "\n"))
 	}
 	for _, problem := range report.Problems {
 		t.Error(problem)

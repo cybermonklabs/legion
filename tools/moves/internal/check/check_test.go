@@ -159,8 +159,8 @@ func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T)
 		if !errors.As(err, &refusal) || refusal.Kind != "no-merge-base" {
 			t.Fatalf("CheckRegenerates with unrelated histories = %T %v, want no-merge-base refusal", err, err)
 		}
-		if !strings.Contains(refusal.Next, "carry onto a target") {
-			t.Fatalf("no-merge-base guidance is not history-specific: %q", refusal.Next)
+		if !strings.Contains(refusal.Next, "rerun this command with a target") {
+			t.Fatalf("no-merge-base guidance is not an edit to this command: %q", refusal.Next)
 		}
 	})
 
@@ -183,6 +183,7 @@ func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T)
 		parent := t.TempDir()
 		shallow := filepath.Join(parent, "shallow")
 		testrepo.Git(t, parent, "clone", "-q", "--no-local", "--depth=1", "--no-single-branch", source.dir, shallow)
+		testrepo.Git(t, shallow, "remote", "add", "backup", source.dir)
 		testrepo.Git(t, shallow, "checkout", "-q", "--detach", "origin/move")
 		if got := testrepo.Git(t, shallow, "rev-parse", "--is-shallow-repository"); got != "true" {
 			t.Fatalf("clone shallow state = %q, want true", got)
@@ -200,8 +201,15 @@ func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T)
 		if !errors.As(err, &refusal) || refusal.Kind != "incomplete-history" {
 			t.Fatalf("CheckRegenerates with hidden shared history = %T %v, want incomplete-history refusal", err, err)
 		}
-		if !strings.Contains(refusal.Next, "fetch") || !strings.Contains(refusal.Next, "history") {
-			t.Fatalf("shallow history guidance does not say to fetch missing history: %q", refusal.Next)
+		_, quoted, _ := strings.Cut(refusal.Next, "`")
+		command, _, _ := strings.Cut(quoted, "`")
+		args := strings.Fields(strings.ReplaceAll(command, "<remote>", "origin"))
+		if len(args) < 2 || args[0] != "git" || args[1] != "fetch" {
+			t.Fatalf("shallow history recovery did not provide a Git fetch command: %q", refusal.Next)
+		}
+		testrepo.Git(t, shallow, args[1:]...)
+		if got := testrepo.Git(t, shallow, "merge-base", "HEAD", "origin/main"); got != source.main {
+			t.Fatalf("merge base after following recovery = %q, want %q", got, source.main)
 		}
 	})
 

@@ -45,8 +45,8 @@
 # shallow and cut the history that every worktree of the clone reads.
 #
 # Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor].
-# The flag also fetches ancestry from HEAD to an explicit migration-base for registry checks.
-# Its tests are in edited-migrations-base.test.sh, which ci.yaml's test job runs.
+# The flag fetches an explicit migration-base and HEAD's first-parent history as far as a registry
+# check needs it. Its tests are in edited-migrations-base.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -86,6 +86,48 @@ no_shallow_commit_in() {
   [ "$all" -eq "$uncut" ]
 }
 
+# A revision exclusion is a graph reachability rule, not "stop at this first-parent commit".
+# Read HEAD's first-parent line without an exclusion, and stop only when the line itself reaches
+# base. If base is off that line, reaching its non-shallow end is complete history; the registry
+# check then reports that base is outside its allowed first-parent range.
+first_parent_line_reaches_base_without_shallow() {
+  local base=$1 commit cut_off stopped=false incomplete=false
+  shift
+  while IFS= read -r commit; do
+    [ "$stopped" = false ] || continue
+    if [ "$commit" = "$base" ]; then
+      stopped=true
+      continue
+    fi
+    for cut_off; do
+      if [ "$commit" = "$cut_off" ]; then
+        incomplete=true
+        stopped=true
+        break
+      fi
+    done
+  done
+  [ "$incomplete" = false ]
+}
+
+# Return 1 only when a shallow boundary cuts HEAD's first-parent line before base. A base outside
+# that line requires HEAD's whole first-parent history, so MergedRange can make the domain refusal.
+first_parent_line_ready() {
+  local head=$1 base=$2 shallow_file
+  local -a cut_off=() statuses=()
+  shallow_file=$(git rev-parse --git-path shallow) || return 2
+  [ -s "$shallow_file" ] || return 0
+  mapfile -t cut_off < "$shallow_file" || return 2
+  if git rev-list --first-parent "$head" |
+    first_parent_line_reaches_base_without_shallow "$base" "${cut_off[@]}"; then
+    return 0
+  else
+    statuses=("${PIPESTATUS[@]}")
+  fi
+  [ "${statuses[0]}" -eq 0 ] || return 2
+  return "${statuses[1]}"
+}
+
 if [ "$event" != workflow_dispatch ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha" >&2
   base=$(git rev-parse HEAD^1)
@@ -101,7 +143,8 @@ if [ -n "${MIGRATION_BASE:-}" ]; then
     explicit_ancestor_ready() {
       local status
       if git merge-base --is-ancestor "$MIGRATION_BASE" "$sha"; then
-        return 0
+        first_parent_line_ready "$sha" "$MIGRATION_BASE"
+        return "$?"
       else
         status=$?
       fi

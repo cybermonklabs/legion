@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
 // Outcome is what a run left in the checkout, for the Next line that tells the author what to do.
@@ -128,7 +129,7 @@ func run(ctx context.Context, dir string, program string, args ...string) (strin
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("%s %s: %w: %s", program, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return stdout.String(), fmt.Errorf("%s %s: %w: %s", program, refuse.Paths(args), err, refuse.Path(strings.TrimSpace(stderr.String())))
 	}
 	return stdout.String(), nil
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -220,8 +221,9 @@ func TestLocalCarrySquashedParentExplicitBase(t *testing.T) {
 	if !strings.Contains(a, "edited on main") || !strings.Contains(a, "by the child") || strings.Count(a, "// one") != 1 {
 		t.Fatalf("%s/a.go is not main's edit with the child's:\n%s", newDir, a)
 	}
-	if !strings.Contains(out.stdout, "treated as already in main") || !strings.Contains(out.stdout, "parent work") {
-		t.Fatalf("the report does not list the parent's commits the run treats as already in main:\n%s", out)
+	if !strings.Contains(out.stdout, "treated as already in main") ||
+		!strings.Contains(out.stdout, "\n  \"") || !strings.Contains(out.stdout, "parent work\"") {
+		t.Fatalf("the report does not quote each base commit it treats as already in main:\n%s", out)
 	}
 }
 
@@ -335,7 +337,7 @@ func TestApplyKeepsTheHistoryRefusalBeforeWriting(t *testing.T) {
 
 	got := legionCarry("apply", "-C", dir, moveID, "unrelated")
 	if got.code != 1 || !strings.Contains(got.stderr, "REFUSED [no-merge-base]") ||
-		!strings.Contains(got.stderr, "carry onto a target the branch was made from") ||
+		!strings.Contains(got.stderr, "rerun this command with a target") ||
 		strings.Contains(got.stderr, "unverified-move-head") {
 		t.Fatalf("apply must retain the history refusal instead of cleanup advice:\n%s", got)
 	}
@@ -382,6 +384,38 @@ func TestUsageIsARefusal(t *testing.T) {
 		if out.code != 1 || !strings.Contains(out.stderr, "legion-carry: REFUSED [usage]") || !strings.Contains(out.stderr, "\nNext: ") {
 			t.Fatalf("legion-carry %v:\n%s", args, out)
 		}
+	}
+}
+
+// A shallow clone with a remote has no visible common history. Carry and apply must return the
+// same typed refusal.
+func TestCarryAndApplyAgreeOnIncompleteHistory(t *testing.T) {
+	testrepo.Isolate(t)
+	source := testrepo.Init(t, baseFiles())
+	base := testrepo.Git(t, source, "rev-parse", "HEAD")
+	testrepo.Git(t, source, "checkout", "-q", "-b", "move", base)
+	testrepo.Write(t, source, map[string]string{manifest.RegistryDir + "/" + moveID + "/manifest.json": mapJSON(t, asksMap())})
+	testrepo.Git(t, source, "add", "-A")
+	testrepo.Git(t, source, "commit", "-q", "-m", "the move's map")
+	testrepo.Git(t, source, "checkout", "-q", "main")
+	testrepo.Commit(t, source, map[string]string{"README.md": "target\n"}, nil, "target")
+
+	parent := t.TempDir()
+	shallow := filepath.Join(parent, "shallow")
+	testrepo.Git(t, parent, "clone", "-q", "--no-local", "--depth=1", "--no-single-branch", source, shallow)
+	testrepo.Git(t, shallow, "checkout", "-q", "--detach", "origin/move")
+	if got := testrepo.Git(t, shallow, "rev-parse", "--is-shallow-repository"); got != "true" {
+		t.Fatalf("clone shallow state = %q, want true", got)
+	}
+	if got, err := testrepo.Try(shallow, "git", "merge-base", "HEAD", "origin/main"); err == nil || got != "" {
+		t.Fatalf("shallow clone unexpectedly has a visible merge base %q: %v", got, err)
+	}
+
+	carried := legionCarry("-C", shallow, "origin/main")
+	applied := legionCarry("apply", "-C", shallow, moveID, "origin/main")
+	if carried.code != 1 || applied.code != 1 || !strings.Contains(carried.stderr, "REFUSED [incomplete-history]") ||
+		carried.stderr != applied.stderr {
+		t.Fatalf("carry and apply must agree on the recoverable shallow-history refusal:\ncarry: %s\napply: %s", carried, applied)
 	}
 }
 

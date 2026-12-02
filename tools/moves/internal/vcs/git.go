@@ -252,6 +252,17 @@ func (g *gitCheckout) WriteClean(ctx context.Context, m Merge, noCommit bool) er
 // branch (what `git checkout --ours` reads) and stage 3 U. git commit then refuses until the
 // author resolves each path and adds it.
 func (g *gitCheckout) WriteConflict(ctx context.Context, m Merge) error {
+	for _, s := range m.Stages {
+		switch s.Number {
+		case mergeTreeBaseStage, mergeTreeTargetStage, mergeTreeBranchStage:
+		default:
+			return &refuse.Failure{
+				What: "validate merge-tree's conflict stages",
+				Err:  fmt.Errorf("merge-tree reported stage %d for %s; expected 1, 2, or 3", s.Number, refuse.Path(s.Path)),
+				Next: "nothing was written; update legion-carry and run the command again",
+			}
+		}
+	}
 	if err := g.sameHead(ctx, m.Head); err != nil {
 		return err
 	}
