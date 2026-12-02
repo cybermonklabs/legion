@@ -142,10 +142,33 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 	}
 
 	exec("run the way back", wayBackOf(t, designNewsAgentsVersion, designNewsAgentsRelease))
-	const columns = `select count(*)::text from information_schema.columns where table_name = 'design_news_told' and column_name in ('agent', 'session')`
-	const version = `select count(*)::text from schema_version where version = 20261201070351`
-	if got := append(rowsAsText(t, st, columns), rowsAsText(t, st, version)...); !reflect.DeepEqual(got, []string{"0", "0"}) {
-		t.Fatalf("after the way back the two columns and the version row = %v, want none", got)
+	// What the way back drops (the last paragraph of the migration's header) is gone: design_news_told's
+	// three columns, without which its key (issue, audience, agent) cannot stand; the table
+	// design_news_inherited; pending_task_deliveries' two marks and the sequence they are drawn from;
+	// each function this migration creates under a name or arguments 20261119203047 gave none; and
+	// this migration's version of each of the three reads it replaces, whose result names each row's
+	// agent. So is the migration's version row. Each row the query answers names an object that stands.
+	const dropped = `select 'column ' || table_name || '.' || column_name from information_schema.columns
+		where table_schema = current_schema() and table_name || '.' || column_name in ('design_news_told.agent',
+			'design_news_told.session', 'design_news_told.opening_mark', 'pending_task_deliveries.news_mark',
+			'pending_task_deliveries.carried_mark')
+		union all
+		select 'relation ' || relname from pg_class
+		where relnamespace = current_schema()::regnamespace and relname in ('design_news_inherited', 'design_news_opening_marks')
+		union all
+		select 'function ' || signature from unnest(array['design_news_standing()', 'design_news_recipient(text, text, text)',
+			'design_news_folded(text, text, text, text, jsonb, timestamptz)', 'design_news_opening_settled(text, text, text, boolean)',
+			'design_news_opening_told(text, text, text, integer, bigint)']) signature
+		where to_regprocedure(signature) is not null
+		union all
+		select 'function ' || signature || ' returns ' || pg_get_function_result(to_regprocedure(signature)::oid)
+		from unnest(array['design_news_credits(jsonb)', 'design_news_openings(jsonb)', 'design_news_told_in(text)']) signature
+		where pg_get_function_result(to_regprocedure(signature)::oid) like '%agent%'
+		union all
+		select 'version ' || version::text from schema_version where version = 20261201070351
+		order by 1`
+	if got := rowsAsText(t, st, dropped); len(got) > 0 {
+		t.Fatalf("after the way back %q stand, want none: the way back drops each", got)
 	}
 	const folded = `select issue || '/' || audience || '/' || (versions ->> 'spec') from design_news_told order by issue, audience`
 	wantFolded := []string{"LEGION-1/architect/5", "LEGION-1/holder/5", "LEGION-2/holder/4", "LEGION-3/holder/5"}
