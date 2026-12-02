@@ -26,10 +26,13 @@ import { classifyProviderError, classifyTurnEnd } from "@legion/pi-shared/provid
 import { createRunEnds, turnGoesOn } from "./turn-end";
 
 /**
- * The session's model across a provider's refusal (INFRA-956 R1): a content filter that refuses a
- * Legion role's turn sends the next request to the next model of Oh My Pi's fallback chain, in
- * the same session, and the session comes back to its own model, at the thinking level it ran at
- * before the fallback, after a cooldown that grows each time that model is refused again.
+ * The session's model across a failed turn (INFRA-956 R1): a content filter that refuses a Legion
+ * role's turn sends the next request to the next model of Oh My Pi's fallback chain, in the same
+ * session, as the host's own walk does for a refusal or an error, and the session comes back to
+ * its own model, at the thinking level it ran at before the fallback, after a cooldown that grows
+ * each time that model fails again. The cooldown is the same whatever failed the turn and
+ * whichever model the session moved to, and only its time ends it
+ * (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
  *
  * Every collaborator is a field of `ModelFallbackDeps`, the shape
  * `packages/pi-shared/src/phase-reminder.ts` has: this module imports nothing of Oh My Pi, so a
@@ -80,12 +83,6 @@ export interface ModelFallbackDeps {
     ctx: FallbackChainContext,
     model: HostModel
   ) => Promise<HostModel | undefined>;
-  /** `fallbackModels` (`@legion/pi-shared/fallback-chain`): every model below this one in the same
-   * chain, in its order, which the cyber-policy ladder searches for one of the same family. */
-  readonly fallbackModels: (
-    ctx: FallbackChainContext,
-    model: HostModel
-  ) => Promise<readonly HostModel[]>;
   readonly log: FallbackChainLog;
   /** The host's own timer for the pane (`SessionContext.setTimeout`): runs `callback` once,
    * `delayMs` from now, and answers whether it set the timer. This repository's `SessionContext`
@@ -96,15 +93,15 @@ export interface ModelFallbackDeps {
    * session the pane is on, or undefined when it is on none, or on one that is no Legion role's.
    * The runner itself checks that it is the session whose fallback state it holds. */
   readonly paneContext: () => Promise<ModelFallbackContext | undefined>;
-  /** Tests only: told of each check of a refusal's arming, whichever trigger of the return made
-   *  it (`ModelFallback.maybeRestore`: a run's `before_agent_start`, a request's `context`, the
-   *  timer on an idle pane), with the moment it read (`now`), the due time it read it against and
+  /** Tests only: told of each check of an arming, whichever trigger of the return made it
+   *  (`ModelFallback.maybeRestore`: a run's `before_agent_start`, a request's `context`, the timer
+   *  on an idle pane), with the moment it read (`now`), the due time it read it against and
    *  whether that made it due, so a test reads the program's own record of the checks that waited
    *  and the one that came back (`fallbackCheckRecord`). Unset in production. */
   readonly recordRestoreCheck?: ((check: RestoreCheck) => void) | undefined;
 }
 
-/** One check of a refusal's arming, for `ModelFallbackDeps.recordRestoreCheck`. */
+/** One check of an arming, for `ModelFallbackDeps.recordRestoreCheck`. */
 export interface RestoreCheck {
   readonly at: number;
   readonly dueAt: number;
@@ -229,8 +226,8 @@ export interface ModelFallback {
    * relaunched worker comes back with its due time and its doubling levels, and a session already
    * sitting on a fallback the record does not hold is armed from the branch itself. */
   readonly restore: (state: FallbackCooldownState | undefined, ctx: ModelFallbackContext) => void;
-  /** The host's `retry_fallback_applied`: the host walked the chain itself, and its own reason
-   * says whether a content filter is what it walked for. */
+  /** The host's `retry_fallback_applied`: the host walked the chain itself, for a refusal or an
+   * error, and the return waits out the cooldown whichever it was. */
   readonly armFromEvent: (event: RetryFallbackAppliedEvent, ctx: ModelFallbackContext) => void;
   /** The host's `agent_start` of one of this pane's own runs. The host drops a deferred end when a
    * run starts, so no end after it repeats an end before it (`createRunEnds` in `./turn-end`). */
@@ -255,43 +252,26 @@ export interface ModelFallback {
    * fallback's switch, which this runner makes in one place: one check of whether the arming is
    * due, with these triggers.
    *
-   * - The host's `before_agent_start`, for any arming: it runs before the first request of a run
-   *   a prompt starts.
-   * - The host's `context`, for any arming: it runs before every request, but after the host has
-   *   read that request's model, so a return made there is the model of the next request.
-   * - A timer at the due time (`armTimer`), for a refusal's arming only: it is what puts back a
-   *   run no prompt starts, an Envoy card's or a background job's result's, which neither hook
-   *   reaches before that run's first request. The timer switches the model only on an idle
-   *   pane: one that runs no turn and holds no queued message. A switch in the middle of a
-   *   stream drops an OpenAI or Codex response, and a queued message is a steered continuation
-   *   about to read its model. A timer that finds the pane busy fires again `BUSY_RECHECK_MS`
-   *   later, and so on until a firing finds it idle, or until a hook has made the return; a busy
-   *   turn's next `context` hook makes it one request on the fallback model later. A run that an
-   *   agent-initiated wake starts before the first idle firing begins on the fallback model and
-   *   comes back at its second request. A message the host holds on a pane that runs no turn
-   *   keeps the timer firing four times a second and making no return until a hook runs: the
-   *   run that message starts comes back as on main, at its `before_agent_start` when it is a
-   *   prompt and at its second request otherwise.
+   * - The host's `before_agent_start`: it runs before the first request of a run a prompt starts.
+   * - The host's `context`: it runs before every request, but after the host has read that
+   *   request's model, so a return made there is the model of the next request.
+   * - A timer at the due time (`armTimer`): it is what puts back a run no prompt starts, an Envoy
+   *   card's or a background job's result's, which neither hook reaches before that run's first
+   *   request. The timer switches the model only on an idle pane: one that runs no turn and holds
+   *   no queued message. A switch in the middle of a stream drops an OpenAI or Codex response,
+   *   and a queued message is a steered continuation about to read its model. A timer that finds
+   *   the pane busy fires again `BUSY_RECHECK_MS` later, and so on until a firing finds it idle,
+   *   or until a hook has made the return; a busy turn's next `context` hook makes it one request
+   *   on the fallback model later. A run that an agent-initiated wake starts before the first
+   *   idle firing begins on the fallback model and comes back at its second request. A message
+   *   the host holds on a pane that runs no turn keeps the timer firing four times a second and
+   *   making no return until a hook runs: the run that message starts comes back as on main, at
+   *   its `before_agent_start` when it is a prompt and at its second request otherwise.
    *
-   * An arming of any other cause waits for the host to stop suppressing its model, which no time
-   * says, so it sets no timer: only the two hooks end it, and a run no prompt starts can begin on
-   * the fallback model and come back at its second request.
+   * Each trigger only asks whether the cooldown is over. A prompt, the daemon's or a person's,
+   * makes no return of its own before that: its run starts on the fallback model.
    */
   readonly maybeRestore: (ctx: ModelFallbackContext) => Promise<void>;
-  /**
-   * The first model below the session's own in its chain whose family is the session model's own
-   * (`HostModel.identity.class`), or undefined when the chain holds none, when the session's model
-   * names no family the catalog knows (`unknown`, a gateway's alias, whose family nothing here
-   * can tell), or when this host exposes no registry to walk with. Every model of another family
-   * in the chain is passed over: the cyber-policy ladder's last rung never changes family.
-   */
-  readonly sameFamilyFallback: (ctx: ModelFallbackContext) => Promise<HostModel | undefined>;
-  /**
-   * Moves the session to `next` as one step down its chain, and arms the return to the model the
-   * walk started from on the refusal cooldown, exactly as a content filter's step does
-   * (`walkChain`). Answers whether the session is on `next` with its return armed.
-   */
-  readonly stepDownTo: (ctx: ModelFallbackContext, next: HostModel) => Promise<boolean>;
 }
 
 /** The newest `model_change` on the branch, the one before it, and the one the walk ending there
@@ -495,7 +475,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
 
   /**
    * The timer trigger of the return (`ModelFallback.maybeRestore` states the rule): the host's
-   * timer for the due time of a refusal's arming, in pieces no longer than a timer can hold, and
+   * timer for the due time of the arming, in pieces no longer than a timer can hold, and
    * `BUSY_RECHECK_MS` apart while it finds the pane busy. It reads the arming from the state each
    * time it sets a timer, so a re-arm stops by itself once the arming is gone (put back by a hook,
    * superseded, or another session's state now): it sets no timer for an arming the state does not
@@ -503,7 +483,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
    */
   const armReturn = (delayMs?: number): void => {
     const arming = state.arming;
-    if (arming === undefined || arming.cause !== "refusal" || arming.dueAt === timerFor) return;
+    if (arming === undefined || arming.dueAt === timerFor) return;
     const set = deps.armTimer(
       async () => {
         // A newer arming set a timer of its own; this one belongs to none.
@@ -704,35 +684,6 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     return true;
   };
 
-  /** The family the host's catalog gives `model`, or undefined when it gives none it knows. */
-  const familyOf = (model: HostModel | undefined): string | undefined => {
-    const family = model?.identity?.class;
-    return family === undefined || family === "" || family === "unknown" ? undefined : family;
-  };
-
-  const sameFamilyFallback = async (ctx: ModelFallbackContext): Promise<HostModel | undefined> => {
-    const current = ctx.models?.current?.();
-    const family = familyOf(current);
-    if (current === undefined || family === undefined) {
-      deps.log.warn(
-        "legion: the session's model names no family the catalog knows, so no weaker model of its family is chosen",
-        { model: current === undefined ? undefined : modelSelector(current) }
-      );
-      return undefined;
-    }
-    const chain = chainContext(ctx);
-    if (chain === undefined) {
-      deps.log.warn("legion: this host exposes no model registry to find a weaker model with", {
-        model: modelSelector(current),
-      });
-      return undefined;
-    }
-    const candidates = await deps.fallbackModels(chain, current);
-    return candidates.find(
-      (candidate) => !sameModel(candidate, current) && familyOf(candidate) === family
-    );
-  };
-
   const settled = async (
     event: AgentEndEvent,
     ctx: ModelFallbackContext,
@@ -768,28 +719,10 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     const outcome = classifyTurnEnd(event);
     const current = ctx.models?.current?.();
     if (outcome.kind === "content-filter") {
-      // A host build whose `retry_fallback_applied` carried no reason: this settled turn is the
-      // one thing that says a filter is what the host walked for, so that same arming becomes a
-      // refusal's and waits out the growing cooldown rather than a suppression the host never
-      // applies for one. The walk already happened for it, so the session steps down no further.
-      if (
-        applied?.reasoned === false &&
-        state.arming?.entryId === applied.entryId &&
-        state.arming.cause === "other"
-      ) {
-        save(
-          step({
-            kind: "fallback-applied",
-            restoreTo: state.arming.restoreTo,
-            thinkingLevel: state.arming.thinkingLevel,
-            fallbackLevel: state.arming.fallbackLevel,
-            entryId: state.arming.entryId,
-            cause: "refusal",
-            now: deps.now(),
-          })
-        );
-        return;
-      }
+      // A host build whose `retry_fallback_applied` carried no reason: the walk already happened
+      // for this filter, and its arming waits out the cooldown as every arming does, so the
+      // session steps down no further.
+      if (applied?.reasoned === false && state.arming?.entryId === applied.entryId) return;
       // A dropped retry republishes the original end, not a reply from the fallback model
       // (`session/agent-session.ts:7291-7298, 7341-7352` at the pinned tag). When the host
       // already walked for this refusal, it needs no second step.
@@ -818,17 +751,13 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     if (arming === undefined) return;
     // Whether the arming is due at all is decided in one place, the cooldown machine's
     // `restoreDue`, and asked before anything else: the host runs this before every provider
-    // request, and a refusal's arming waits an hour to eight hours. The reads below — the whole
-    // session branch, the whole model catalogue — would answer nothing for every one of those
-    // requests, and the host is asked whether it suppresses the model only for an arming whose
-    // wait that is. The `superseded` and `restored` bookkeeping skipped while an arming waits
-    // moves no model: it is read again at the first request after the wait is over.
-    const suppressed = () => ctx.modelRegistry?.isSelectorSuppressed?.(arming.restoreTo) === true;
+    // request, and an arming waits an hour to eight hours. The reads below — the whole session
+    // branch, the whole model catalogue — would answer nothing for every one of those requests.
+    // The `superseded` and `restored` bookkeeping skipped while an arming waits moves no model:
+    // it is read again at the first request after the wait is over.
     const now = deps.now();
-    const due = restoreDue(state, now, suppressed);
-    if (arming.cause === "refusal") {
-      deps.recordRestoreCheck?.({ at: now, dueAt: arming.dueAt, due: due !== undefined });
-    }
+    const due = restoreDue(state, now);
+    deps.recordRestoreCheck?.({ at: now, dueAt: arming.dueAt, due: due !== undefined });
     if (due === undefined) return;
     const newest = newestModelChange(ctx);
     // Any model change since the fallback — the operator's `/model`, the host's own restore,
@@ -934,11 +863,11 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
           );
           return;
         }
-        // The entry says nothing about why the host stepped down, so it is armed as a refusal's:
-        // a cooldown the session comes back after, rather than a suppression that nothing here
-        // will ever see end. An entry whose own time this build cannot read is taken as written
-        // now, so the session waits the whole base cooldown from this moment: coming back late
-        // costs one wait, coming back early hands the session to a model that may refuse again.
+        // The entry says nothing about why the host stepped down, so it is recorded as a
+        // refusal's; the cooldown is the same for every cause. An entry whose own time this build
+        // cannot read is taken as written now, so the session waits the whole base cooldown from
+        // this moment: coming back late costs one wait, coming back early hands the session to a
+        // model that may fail again.
         claimed.add(entry.id);
         save(
           step({
@@ -957,32 +886,26 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     },
     armFromEvent: (event, ctx) => {
       try {
-        // The Fireworks Fast degrade keeps the model and drops only the tier that refused the
-        // session, so restoring it would fail again every cooldown.
-        if (event.role === "fireworks-fast") return;
+        // A Fireworks Fast degrade keeps the model and drops only the tier that refused the
+        // session; its return waits out the same cooldown as every other fallback's.
         const own = ownFallback(event, ctx);
         if (own === undefined) return;
         appliedThisTurn = { entryId: own.entry.id, reasoned: event.reason !== undefined };
         // What the host walked for, in the provider's own words: it names the reason as
         // `Request failed: ` and the error text of the message that failed
         // (`session/turn-recovery.ts` at tag `v18.18.6-sami.20261130-161159`), so
-        // `Request failed: Refusal (cyber): Declined` reads as Anthropic's `cyber` filter and
-        // arms the same refusal the plugin's own walk arms, category and all.
+        // `Request failed: Refusal (cyber): Declined` reads as Anthropic's `cyber` filter, and
+        // OpenAI's `cyber_policy` refusal reads the same way, as do the host's two reasons for it:
+        // its walk after the refused call (`Request failed: cyber_policy: …`) and its switch off a
+        // held route before a call (`OpenAI refused this turn's content (cyber_policy)`). The
+        // arming records which it was (`cause`); every arming waits out the same cooldown.
         //
-        // Reading it here is what covers a refusal that came before the model sent any text:
+        // Reading the event is what covers a fallback that came before the model sent any text:
         // the host walks the chain itself and then replays the turn, which succeeds, so the
-        // settled turn's last assistant message is clean and `settled` below never sees that
-        // refusal. An `"other"` arming would then wait on a suppression the host never applies
-        // — for a classifier refusal it pins the fallback instead
-        // (`session/turn-recovery.ts:4318` at the pinned tag) — and hand the session straight
-        // back to the model that had just refused it, with no cooldown at all.
-        //
-        // A host build that sends no reason arms `"other"`, as every arming did before, and
-        // `settled` keeps the path that re-arms such a fallback as a refusal once the turn ends
-        // on the filter's own message. That is why both paths exist, and why `appliedThisTurn`
-        // carries which build this is: after an event that named its reason, a filter that ends
-        // the turn is a second refusal and `settled` steps the session down for it, unless the
-        // host republishes the original refusal after dropping the retry.
+        // settled turn's last assistant message is clean and `settled` below never sees what
+        // failed. `appliedThisTurn` carries whether the event named its reason: after one that
+        // did, a filter that ends the turn is a second refusal and `settled` steps the session
+        // down for it, unless the host republishes the original refusal after dropping the retry.
         const refusal =
           event.reason === undefined ? undefined : classifyProviderError(event.reason);
         save(
@@ -1021,27 +944,6 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         await restoreIfDue(ctx);
       } catch (error) {
         contained("put the session back on the model it fell back from", error);
-      }
-    },
-    sameFamilyFallback: async (ctx) => {
-      try {
-        return await sameFamilyFallback(ctx);
-      } catch (error) {
-        contained("find a weaker model of the session model's family", error);
-        return undefined;
-      }
-    },
-    stepDownTo: async (ctx, next) => {
-      try {
-        const current = ctx.models?.current?.();
-        if (current === undefined) {
-          deps.log.warn("legion: this host names no model to step down from");
-          return false;
-        }
-        return await applyStep(ctx, current, next);
-      } catch (error) {
-        contained("step down to a weaker model of the session model's family", error);
-        return false;
       }
     },
   };

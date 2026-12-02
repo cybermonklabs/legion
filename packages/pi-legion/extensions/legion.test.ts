@@ -101,7 +101,6 @@ import {
   CAPABILITY_RETRY_TICKS,
 } from "../src/capability-schedule";
 import { classifySession } from "../src/classify";
-import { CYBER_POLICY_CONTINUE, CYBER_POLICY_RETRY_ENTRY } from "../src/cyber-policy-ladder";
 import { STALL_RESTART_MESSAGE } from "../src/stall-abort";
 import {
   STALL_WATCH_ENTRY,
@@ -222,12 +221,6 @@ const isTestCyberPolicyRefusal = (message: unknown): boolean =>
 mock.module("@oh-my-pi/pi-ai/error", () => ({
   isCyberPolicyRefusal: isTestCyberPolicyRefusal,
 }));
-/** What `isRecordableCyberPolicyRefusal` answers while a test holds the ladder's first rung. */
-let recordableRefusalHeld: Promise<boolean> | undefined;
-mock.module("@oh-my-pi/pi-coding-agent/session/cyber-policy-closure", () => ({
-  isRecordableCyberPolicyRefusal: (message: unknown) =>
-    recordableRefusalHeld ?? isTestCyberPolicyRefusal(message),
-}));
 
 // Every name a test in this file sets or deletes. They are captured here, above the lines that
 // set ENVOY_CONFIG_FILE and delete OMP_PROFILE and PI_CODING_AGENT_DIR, so what the caller's own
@@ -250,7 +243,6 @@ const environmentKeys = [
   "LEGION_WORKSPACE",
   "LEGION_STATE_DIR",
   "LEGION_SLACK_CHANNELS",
-  "LEGION_CYBER_POLICY_RETRY_WAIT_MS",
   "LEGION_STALL_REMINDER_MS",
   "LEGION_STALL_WAITING_MS",
   "LEGION_STALL_RESUME_MS",
@@ -544,8 +536,6 @@ afterEach(async () => {
   // And the stall watch's process half: back to the real `/proc` reader and `process.kill`, which
   // no test may be left pointing at.
   setLegionStallProcessesForTests(undefined);
-  // The hold a case put on the cyber_policy ladder's first rung, which no later test may inherit.
-  recordableRefusalHeld = undefined;
   delete (globalThis as Record<symbol, unknown>)[LEGACY_LEGION_LOADED_KEY];
   testAgentRoster().splice(0);
   await Promise.all(
@@ -2312,104 +2302,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       );
     });
 
-    test.each([
-      { willContinue: undefined, reports: 1 },
-      { willContinue: true, reports: 0 },
-    ])("reports activity only if the host takes no ladder rung ($willContinue)", async (row) => {
-      process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "0";
-      const worker = await bootStalling({});
-      await worker.arrives(assignment);
-      await worker.starts();
-
-      const stop = refusedBy(CYBER_POLICY_REFUSAL);
-      expect(await hook(worker.handlers, "session_stop")(stop, worker.context)).toEqual({
-        continue: true,
-        additionalContext: CYBER_POLICY_CONTINUE,
-      });
-      expect(activityReports(worker)).toHaveLength(0);
-
-      // The host publishes the same reply after it decides whether to continue
-      // (`session/agent-session.ts:7239, 7281-7282, 7389-7404` at the pinned tag).
-      const messages = [stop.last_assistant_message];
-      await worker.ends(
-        row.willContinue === undefined ? { messages } : { messages, willContinue: row.willContinue }
-      );
-      expect(activityReports(worker)).toHaveLength(row.reports);
-      if (row.reports === 1) {
-        expect(activityReports(worker)[0]).toMatchObject({
-          sessionId: "ses_stall",
-          activity: { phase: { nextReminderAt: expect.any(String) } },
-        });
-      }
-    });
-
-    test("reports one activity and refusal when the host republishes a taken ladder rung", async () => {
-      process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "0";
-      const worker = await bootStalling({});
-      await worker.arrives(assignment);
-      await worker.starts();
-
-      const stop = refusedBy(CYBER_POLICY_REFUSAL);
-      expect(await hook(worker.handlers, "session_stop")(stop, worker.context)).toEqual({
-        continue: true,
-        additionalContext: CYBER_POLICY_CONTINUE,
-      });
-      const messages = [stop.last_assistant_message];
-      await worker.ends({ messages, willContinue: true });
-      expect(activityReports(worker)).toHaveLength(0);
-
-      await worker.ends({ messages: [...messages] });
-      const outcomes = turnOutcomes(worker);
-      expect(activityReports(worker)).toHaveLength(1);
-      expect(outcomes).toHaveLength(1);
-      expect(outcomes[0]).toMatchObject({ sequence: 1, outcome: "refused", code: "cyber_policy" });
-    });
-
-    // The host sets a taken rung's hidden turn up with `before_agent_start`, whose prompt is the
-    // rung's text, and runs that turn's pre-prompt compaction before its first request
-    // (`session/agent-session.ts:11665-11667, 11699-11708` at the pinned tag). The summary of
-    // that compaction would carry the refused turn to OpenAI again, so the hold stands until the
-    // turn's first request (dispatch://INFRA-6514/comment/4d9c6fcc-b6da-4d6f-a674-b28601e84598).
-    test("a ladder rung the host takes ends the hold at its first request, not as its turn starts", async () => {
-      process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "0";
-      const worker = await bootStalling({});
-      await worker.arrives(assignment);
-      await worker.starts();
-      const holdEnds = () =>
-        worker.sentMessages.filter(
-          (message) => "customType" in message && message.customType === CYBER_POLICY_RETRY_ENTRY
-        );
-
-      const stop = refusedBy(CYBER_POLICY_REFUSAL);
-      expect(await hook(worker.handlers, "session_stop")(stop, worker.context)).toEqual({
-        continue: true,
-        additionalContext: CYBER_POLICY_CONTINUE,
-      });
-      await worker.ends({ messages: [stop.last_assistant_message], willContinue: true });
-      await hook(worker.handlers, "before_agent_start")(
-        { prompt: CYBER_POLICY_CONTINUE },
-        worker.context
-      );
-      expect(holdEnds()).toHaveLength(0);
-
-      const continuation = {
-        role: "custom",
-        customType: "session-stop-continuation",
-        content: CYBER_POLICY_CONTINUE,
-        display: false,
-      };
-      await hook(worker.handlers, "context")(
-        { messages: [stop.last_assistant_message, continuation] },
-        worker.context
-      );
-      expect(holdEnds()).toHaveLength(1);
-      expect(worker.sentMessageOptions.at(-1)).toMatchObject({
-        deliverAs: "nextTurn",
-        triggerTurn: false,
-        origin: "outside",
-      });
-    });
-
     // A session that holds no claim is no claim's pod: it has nothing to report and no secret to
     // report with.
     test("a session with no claim sends no activity report", async () => {
@@ -2506,80 +2398,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       // closes that run's turn with no pass.
       await architect.starts();
       await architect.ends(endedOn("Read the job's result."));
-      expect(activityReports(architect)).toEqual([
-        reportOf(architect, null),
-        reportOf(architect, null),
-      ]);
-    });
-
-    // The pinned runner stops waiting for a `session_stop` handler on an abort of the pass and at
-    // its timeout (`raceHandlerWithTimeout`, `extensibility/extensions/runner.ts:336` at the pinned
-    // tag), and the host then publishes the run's end while the pass still awaits the cyber_policy
-    // ladder. The end reports the turn, once; the pass, its await returned, reports nothing and
-    // leaves no mark; and the next turn the host closes with no pass is reported, once. Red when
-    // the pass marks and settles after its await whatever happened meanwhile: the refused turn is
-    // reported twice.
-    test("a session_stop pass the runner stopped waiting for reports nothing, and the next turn closed with no pass is reported once", async () => {
-      process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "600000";
-      const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
-      await architect.starts();
-      await architect.arrives(assignment);
-
-      // The pass of a refused turn climbs to the ladder's first rung and waits there.
-      const interrupted = new AbortController();
-      const stop = refusedBy(CYBER_POLICY_REFUSAL, interrupted.signal);
-      const pass = hook(architect.handlers, "session_stop")(stop, architect.context);
-
-      // The runner stopped waiting for it: the host ends the run with the refused reply, and the
-      // next run starts.
-      await architect.ends({ messages: [stop.last_assistant_message] });
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
-      await architect.starts();
-
-      // The abort ends the ladder's wait, and the pass returns having reported nothing.
-      interrupted.abort();
-      expect(await pass).toBeUndefined();
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
-
-      await architect.ends(endedOn("Read the review."));
-      expect(activityReports(architect)).toEqual([
-        reportOf(architect, null),
-        reportOf(architect, null),
-      ]);
-    });
-
-    // The runner also stops waiting for a `session_stop` handler at its timeout, and that aborts
-    // nothing: the pass's signal stays live. The host then ends the run with no `willContinue`,
-    // and that end reports the turn, once. Here the pass's await returns after that end and before
-    // the next run starts, so the run's end is the one sign that the pass is too late. The pass
-    // then reports nothing and leaves no mark, and the next turn the host closes with no pass is
-    // reported, once. Red when a pass whose await returns after its run's end marks and settles:
-    // the turn is reported twice.
-    test("a session_stop pass the runner stopped waiting for at its timeout reports nothing once its await returns, and the next turn closed with no pass is reported once", async () => {
-      const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
-      await architect.starts();
-      await architect.arrives(assignment);
-
-      // The pass of a refused turn waits at the ladder's first rung for the host's answer to
-      // whether the refusal starts a pass. Its signal never aborts.
-      const held = Promise.withResolvers<boolean>();
-      recordableRefusalHeld = held.promise;
-      const stop = refusedBy(CYBER_POLICY_REFUSAL);
-      const pass = hook(architect.handlers, "session_stop")(stop, architect.context);
-
-      // The runner stopped waiting for it at its timeout: the host ends the run with the refused
-      // reply and no `willContinue`.
-      await architect.ends({ messages: [stop.last_assistant_message] });
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
-
-      // The next run has not started. The host answers that the refusal starts no pass, so the
-      // ladder climbs no rung, and the pass returns having reported nothing.
-      held.resolve(false);
-      expect(await pass).toBeUndefined();
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
-
-      await architect.starts();
-      await architect.ends(endedOn("Read the review."));
       expect(activityReports(architect)).toEqual([
         reportOf(architect, null),
         reportOf(architect, null),
@@ -9222,7 +9040,10 @@ describe("the model fallback", () => {
       .filter((saved) => saved.customType === LEGION_FALLBACK_ENTRY)
       .map((saved) => saved.data);
 
-  test("an architect's own session arms the return and takes it when the host stops suppressing", async () => {
+  // One rule for every fallback (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98):
+  // a walk the host named no reason for waits out the same cooldown as a refusal, and the host's
+  // own suppression of the model neither holds the return nor ends its wait.
+  test("an architect's own session arms the return and makes none before its cooldown is over", async () => {
     const pane = await bootPane({ role: "architect", issue: "REPO-42", branch: [walked] });
     pane.models.current = SONNET;
 
@@ -9241,19 +9062,17 @@ describe("the model fallback", () => {
           thinkingLevel: "auto",
           fallbackLevel: "auto",
         },
-        levels: {},
+        levels: { [OPUS]: 2 },
       },
     ]);
+    const { arming } = armings(pane)[0] as { arming: { armedAt: number; dueAt: number } };
+    expect(arming.dueAt - arming.armedAt).toBe(3_600_000);
 
-    // The host still holds the model suppressed, which is what this arming waits on.
     pane.models.suppressed.add(OPUS);
     expect(await pane.handlers.get("context")?.({ messages: [] }, pane.context)).toBeUndefined();
-    expect(pane.models.set).toEqual([]);
-
     pane.models.suppressed.delete(OPUS);
     await pane.handlers.get("context")?.({ messages: [] }, pane.context);
-    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-    expect(armings(pane)[1]).toEqual({ levels: {} });
+    expect(pane.models.set).toEqual([]);
   });
 
   /** The arming a worker's transcript holds when the daemon relaunches it, its wait long over. */

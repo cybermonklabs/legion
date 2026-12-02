@@ -61,25 +61,6 @@ export async function nextFallbackModel(
   return next === undefined ? undefined : resolved(ctx, model, next, "staying on this model");
 }
 
-/**
- * Every model below `model` in the deployment's chain, in the chain's order, each resolved as
- * this session resolves it, an entry that resolves to no model this session can use left out:
- * empty in every case `nextFallbackModel` answers undefined for a chain that names nothing usable.
- * The cyber-policy ladder reads the whole list to find the first model of the refused model's own
- * family (`packages/pi-legion/src/cyber-policy-ladder.ts`).
- */
-export async function fallbackModels(
-  ctx: FallbackChainContext,
-  model: HostModel,
-  roleHint?: string
-): Promise<readonly HostModel[]> {
-  const candidates = (await chainCandidates(ctx, model, roleHint)) ?? [];
-  return candidates.flatMap((selector) => {
-    const candidate = resolved(ctx, model, selector, "leaving that entry out");
-    return candidate === undefined ? [] : [candidate];
-  });
-}
-
 /** What one chain entry resolves to for this session, or undefined when it resolves to nothing
  * or the host's resolution throws: warned, with `consequence`, what the caller does without it. */
 function resolved(

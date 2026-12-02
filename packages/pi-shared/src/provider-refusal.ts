@@ -37,6 +37,16 @@ const OPENAI_FILTER_TEXTS = [
   "incomplete: content_filter",
 ];
 
+/** OpenAI's refusal of content it flags for cybersecurity risk, as the host's own
+ * `isCyberPolicyRefusal` reads it (`packages/ai/src/error/flags.ts:268` at tag
+ * `v18.18.6-sami.20261202-115805`): the `cyber_policy` code, and the sentences its message carries
+ * without that code. The same code names the error of a call the host's hold held
+ * (`cyberPolicyHoldMessage`, `session/cyber-policy-closure.ts:13-18` there) and the reason of the
+ * host's switch off a held route before a call (`session/turn-recovery.ts:2630-2642` there), so a
+ * held call and that switch read as the refusal they follow. */
+const OPENAI_CYBER_POLICY =
+  /\bcyber_policy\b|trusted access for cyber|\bflagged for possible cybersecurity risk\b/i;
+
 /** Gemini finish reasons that are a content filter; every `IMAGE_*` reason is one too. A finish
  * reason outside this set (`OTHER`, `MALFORMED_FUNCTION_CALL`, `LANGUAGE`, …) ends the turn as an
  * error that another model would not refuse (`packages/ai/src/providers/google-shared.ts:461-469`
@@ -158,6 +168,7 @@ function filterFromText(text: string): ProviderTurnOutcome | undefined {
   }
   if (OPENAI_FILTER_TEXTS.some((phrase) => text.includes(phrase)))
     return { kind: "content-filter" };
+  if (OPENAI_CYBER_POLICY.test(text)) return { kind: "content-filter", category: "cyber_policy" };
   const google = googleFilter(text);
   if (google !== undefined) return google;
   if (BEDROCK_FILTER_TEXTS.some((phrase) => text.includes(phrase)))

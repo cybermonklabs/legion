@@ -159,13 +159,4 @@ describe("a host that fails", () => {
       },
     ]);
   });
-
-  test("the whole list leaves out an entry whose resolution throws, and goes on", async () => {
-    throwing.add("anthropic/claude-opus-4-8");
-    const { fallbackModels } = await import("./fallback-chain");
-    expect(await fallbackModels(ctx, MODEL)).toEqual([{ provider: "openai", id: "gpt-5.5" }]);
-    expect(warnings.map((warning) => warning.message)).toEqual([
-      "legion: the model fallback chain entry did not resolve; leaving that entry out",
-    ]);
-  });
 });

@@ -3,26 +3,27 @@ import { integerSetting, type StallLimitsLog } from "./stall-limits";
 
 /**
  * The cooldown a worker's model fallback runs on (INFRA-956 R1): how long a session stays on the
- * weaker model after a provider's content filter refused a turn, and when it goes back.
+ * next model of its chain after its own model failed a turn, and when it goes back.
  *
  * Pure, in the shape of `phase-stall.ts`: it imports nothing of Oh My Pi and reads no clock, so
  * every input carries the time it happened at and a test names that time. The runner that drives
  * it owns the host's events and the model switch; this module decides nothing but the waits.
  *
- * A refusal waits out a cooldown that doubles each time the same model refuses again: one hour,
- * then two, four, and eight hours at most. A clean turn on a model puts its wait back to one hour;
- * a turn that ended in a provider error which is no content filter is no input at all, because a
- * rate limit is not the model refusing and nothing about the waits changes. A fallback the host
- * applied for any other reason carries no cooldown at all: nothing reports when the host's own
- * suppression of a model expires, and the host restores such a fallback itself, so that arming
- * waits for the suppression to end (`modelRegistry.isSelectorSuppressed`, `src/pi-types.ts`),
- * which `restoreDue` asks for. Which of the two a fallback is, the caller decides: the host's
- * `retry_fallback_applied` carries the reason it stepped down for
- * (`packages/pi-legion/src/model-fallback.ts`).
+ * One rule holds for every fallback, whatever failed the turn and whichever model the session
+ * moved to (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): the model that
+ * failed waits out a cooldown that doubles each time it fails again, one hour, then two, four,
+ * and eight hours at most, and once the cooldown is over the session goes back to it. Nothing
+ * else ends a cooldown: no message, no prompt of the daemon's, no input. A clean turn on a model
+ * puts its wait back to one hour; a turn that ended in a provider error which is no content
+ * filter is no input at all. Before, a fallback the host applied for any reason but a content
+ * filter was armed due at once and waited only for the host's own suppression of the model, which
+ * can end at the next request: LINUX-2216 went back to the model that failed 32 times in one
+ * turn, each within 233 ms of its switch.
  */
 
 /** Why the session fell back: its turn was refused by a content filter, or anything else the host
- * steps down the chain for (a rate limit, an overload, a spent quota window). */
+ * steps down the chain for (a rate limit, an overload, a spent quota window). The record of each
+ * arming names it; both wait out the same cooldown. */
 export type FallbackCause = "refusal" | "other";
 
 export interface FallbackArming {
@@ -32,13 +33,12 @@ export interface FallbackArming {
   /** The `model_change` entry this arming is tied to; a newer model change supersedes it. */
   readonly entryId: string;
   /** Epoch ms: the moment the wait counts from, the record of when it was armed. `dueAt` is this
-   * and the wait a refusal bought, or this alone for any other fallback. Absent from an arming an
-   * older build recorded; nothing decides on it. */
+   * and the wait the fallback bought. Absent from an arming an older build recorded; nothing
+   * decides on it. */
   readonly armedAt?: number;
   /** Epoch ms: the earliest time to put the session back. */
   readonly dueAt: number;
-  /** Why the session fell back. A refusal waits out the cooldown; anything else waits for the
-   * host's own suppression to end. */
+  /** Why the session fell back, as a record: it decides nothing. */
   readonly cause: FallbackCause;
   /** The thinking level the session ran at before the fallback's first step (`xhigh`, `auto`, as
    * the session's `thinking_level_change` entry names it), which the return sets again with the
@@ -54,7 +54,7 @@ export interface FallbackArming {
 
 export interface FallbackCooldownState {
   readonly arming?: FallbackArming;
-  /** How long the next refusal of each selector waits, as a doubling level (1 = the base wait). */
+  /** How long the next fallback off each selector waits, as a doubling level (1 = the base wait). */
   readonly levels: Readonly<Record<string, number>>;
 }
 
@@ -82,14 +82,14 @@ export type FallbackCooldownInput =
    * error which is no content filter is no input: it changes nothing here. */
   | { readonly kind: "clean-turn"; readonly selector: string };
 
-/** How long a refusal of a selector at `level` waits: the base doubled `level - 1` times, at most
- * the cap. */
+/** How long a fallback off a selector at `level` waits: the base doubled `level - 1` times, at
+ * most the cap. */
 function waitMs(limits: FallbackCooldownLimits, level: number): number {
   return Math.min(limits.baseMs * 2 ** (level - 1), limits.maxMs);
 }
 
-/** The doubling level one selector stands at: 1 for a selector no refusal has reached yet, and for
- * a level a record of another build left unusable. */
+/** The doubling level one selector stands at: 1 for a selector no fallback has left yet, and for a
+ * level a record of another build left unusable. */
 function levelOf(state: FallbackCooldownState, selector: string): number {
   const level = state.levels[selector];
   return Number.isInteger(level) && level >= 1 ? level : 1;
@@ -98,10 +98,10 @@ function levelOf(state: FallbackCooldownState, selector: string): number {
 /**
  * The state after one input.
  *
- * A refusal's arming is due `waitMs` from now and raises that selector's level, because the
- * **next** refusal of the same model must wait longer. The level stops climbing once its wait has
- * reached the cap: a higher level would buy nothing and could only overflow. Any other fallback is
- * armed due now — the wait is the host's own suppression, which `restoreDue` reads.
+ * A fallback's arming is due `waitMs` from now and raises that selector's level, because the
+ * **next** fallback off the same model must wait longer. The level stops climbing once its wait
+ * has reached the cap: a higher level would buy nothing and could only overflow. The cause does
+ * not change the wait.
  */
 export function stepFallbackCooldown(
   state: FallbackCooldownState,
@@ -117,12 +117,6 @@ export function stepFallbackCooldown(
         ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
         ...(fallbackLevel === undefined ? {} : { fallbackLevel }),
       };
-      if (cause === "other") {
-        return {
-          ...state,
-          arming: { restoreTo, entryId, armedAt: now, dueAt: now, cause, ...thinking },
-        };
-      }
       const level = levelOf(state, restoreTo);
       const wait = waitMs(limits, level);
       return {
@@ -141,27 +135,21 @@ export function stepFallbackCooldown(
 }
 
 /**
- * The arming to act on now, or undefined: a refusal waits for its own due time, any other
- * fallback waits for the host to stop suppressing the model.
+ * The arming to act on now, or undefined: every arming waits for its own due time and for nothing
+ * else.
  *
  * This is the one place the due time is decided, and the only thing the runner's `context` hook
- * asks before it reads the session's branch at all, so `suppressed` is a function: a refusal's
- * arming answers from the clock alone, and the host is asked nothing on the requests that wait
+ * asks before it reads the session's branch at all, so the requests that wait read the clock alone
  * (`packages/pi-legion/src/model-fallback.ts`).
  */
-export function restoreDue(
-  state: FallbackCooldownState,
-  now: number,
-  suppressed: () => boolean
-): FallbackArming | undefined {
+export function restoreDue(state: FallbackCooldownState, now: number): FallbackArming | undefined {
   const arming = state.arming;
   if (arming === undefined) return undefined;
-  if (arming.cause === "refusal") return now >= arming.dueAt ? arming : undefined;
-  return suppressed() ? undefined : arming;
+  return now >= arming.dueAt ? arming : undefined;
 }
 
 export interface FallbackCooldownLimits {
-  /** How long the first refusal of a selector waits. */
+  /** How long the first fallback off a selector waits. */
   readonly baseMs: number;
   /** The longest wait the doubling reaches. */
   readonly maxMs: number;
@@ -172,7 +160,7 @@ export const DEFAULT_FALLBACK_COOLDOWN: FallbackCooldownLimits = {
   // 1 hour is the window Anthropic documents for its own post-refusal routing, and the window the
   // specification names.
   baseMs: 3_600_000,
-  // 8 hours: a model that keeps refusing the same context is tried three times a day rather than
+  // 8 hours: a model that keeps failing the same context is tried three times a day rather than
   // every hour, and a worker's context rarely outlives that.
   maxMs: 28_800_000,
 };

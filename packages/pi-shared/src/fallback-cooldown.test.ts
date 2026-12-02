@@ -86,48 +86,44 @@ describe("the wait a refusal earns", () => {
 });
 
 describe("when the session goes back", () => {
-  /** The host's own suppression, as the runner reads it (`isSelectorSuppressed`). */
-  const held = () => true;
-  const free = () => false;
-
-  test("a refusal's arming is due only at its due time, and asks the host nothing", () => {
+  test("a refusal's arming is due only at its due time", () => {
     const state = refused(EMPTY, OPUS, 1_000);
-    let asked = 0;
-    const asking = () => {
-      asked += 1;
-      return false;
-    };
-    expect(restoreDue(state, 1_000 + HOUR - 1, asking)).toBeUndefined();
-    expect(restoreDue(state, 1_000 + HOUR, asking)).toEqual(state.arming);
-    // A refusal waits out its own cooldown, whatever the host holds suppressed.
-    expect(restoreDue(state, 1_000 + HOUR, held)).toEqual(state.arming);
-    expect(asked).toBe(0);
+    expect(restoreDue(state, 1_000 + HOUR - 1)).toBeUndefined();
+    expect(restoreDue(state, 1_000 + HOUR)).toEqual(state.arming);
   });
 
-  test("any other fallback waits for the host to stop suppressing the model", () => {
-    const state = stepFallbackCooldown(
-      EMPTY,
-      {
-        kind: "fallback-applied",
-        restoreTo: OPUS,
-        thinkingLevel: undefined,
-        fallbackLevel: undefined,
-        entryId: "e9",
-        cause: "other",
-        now: 5_000,
-      },
-      DEFAULT_FALLBACK_COOLDOWN
-    );
+  // One rule for every fallback (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98):
+  // a fallback for a rate limit, an overload or any other error waits out the same cooldown as a
+  // refusal, and doubles it the same way. Before, it was due at once.
+  test("any other fallback waits out the same cooldown, and doubles it the same way", () => {
+    const other = (state: FallbackCooldownState, now: number) =>
+      stepFallbackCooldown(
+        state,
+        {
+          kind: "fallback-applied",
+          restoreTo: OPUS,
+          thinkingLevel: undefined,
+          fallbackLevel: undefined,
+          entryId: "e9",
+          cause: "other",
+          now,
+        },
+        DEFAULT_FALLBACK_COOLDOWN
+      );
+    const state = other(EMPTY, 5_000);
     expect(state.arming).toEqual({
       restoreTo: OPUS,
       entryId: "e9",
       armedAt: 5_000,
-      dueAt: 5_000,
+      dueAt: 5_000 + HOUR,
       cause: "other",
     });
-    expect(state.levels).toEqual({});
-    expect(restoreDue(state, 6_000, held)).toBeUndefined();
-    expect(restoreDue(state, 6_000, free)).toEqual(state.arming);
+    expect(state.levels).toEqual({ [OPUS]: 2 });
+    expect(restoreDue(state, 5_000 + HOUR - 1)).toBeUndefined();
+    expect(restoreDue(state, 5_000 + HOUR)).toEqual(state.arming);
+    // A refusal and any other fallback off the same model climb one level between them.
+    expect(refused(state, OPUS, 10_000).arming?.dueAt).toBe(10_000 + 2 * HOUR);
+    expect(other(refused(EMPTY, OPUS, 0), 10_000).arming?.dueAt).toBe(10_000 + 2 * HOUR);
   });
 
   test("a restored session keeps its levels and is due nothing", () => {
@@ -137,7 +133,7 @@ describe("when the session goes back", () => {
       DEFAULT_FALLBACK_COOLDOWN
     );
     expect(state).toEqual({ levels: { [OPUS]: 2 } });
-    expect(restoreDue(state, 9 * HOUR, free)).toBeUndefined();
+    expect(restoreDue(state, 9 * HOUR)).toBeUndefined();
   });
 
   test("a superseded arming is dropped and nothing is undone", () => {
@@ -147,7 +143,7 @@ describe("when the session goes back", () => {
       DEFAULT_FALLBACK_COOLDOWN
     );
     expect(state).toEqual({ levels: { [OPUS]: 2 } });
-    expect(restoreDue(state, 9 * HOUR, free)).toBeUndefined();
+    expect(restoreDue(state, 9 * HOUR)).toBeUndefined();
   });
 });
 
@@ -198,7 +194,7 @@ describe("what a relaunch restores", () => {
       entry(recordedFallbackCooldown(state)),
     ]);
     expect(restored).toEqual(state);
-    expect(restoreDue(restored ?? EMPTY, 2_000 + 2 * HOUR, () => false)).toEqual(state.arming);
+    expect(restoreDue(restored ?? EMPTY, 2_000 + 2 * HOUR)).toEqual(state.arming);
   });
 
   test("a state with no arming records none and reads back with its levels", () => {
@@ -231,7 +227,7 @@ describe("what a relaunch restores", () => {
       restoreTo: OPUS,
       entryId: "e1",
       armedAt: 1_000,
-      dueAt: 1_000,
+      dueAt: 1_000 + HOUR,
       cause: "other",
       thinkingLevel: "xhigh",
       fallbackLevel: "max",
