@@ -234,7 +234,7 @@ func issueListFilteredAtCut(filters, columns, pinnedJoin string) string {
 // `filtered` once and reads them there (issueSummaryQuery), so a column the select or the walk
 // comes to read is added here, or the unpaged text fails to prepare.
 const issueListRowColumns = `i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
-		       i.repo, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+		       i.repo, i.due_date, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
 		       i.claimed_by, i.claimed_at, i.tasks_done, i.tasks_total, i.closed_at`
 
 // issueListFilters are the eleven filters a listing request carries, written as sixteen
@@ -661,6 +661,7 @@ func issueSummaryColumns(advances string) string {
 	       ` + issueProgressColumns + `,
 	       ` + issueComponentsColumns + `,
 	       ` + refs.IssueRepoColumns + `,
+	       to_char(i.due_date, 'YYYY-MM-DD'),
 	       i.closed_at`
 }
 
@@ -1223,7 +1224,7 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	targets = append(targets, r.progress.targets()...)
 	targets = append(targets, r.components.targets()...)
 	targets = append(targets, r.repo.targets()...)
-	return append(targets, &r.issue.ClosedAt)
+	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt)
 }
 
 // resolve turns the scanned row into the summary the response carries, refusing an issue whose
@@ -1427,24 +1428,28 @@ type issuePullRequest struct {
 	URL string `json:"url"`
 }
 
-// issueReadParts are the parts of an issue's read beyond its row, its progress, its external
-// links and its artifacts: GET /api/v1/issues/{key} reads every one of them
-// (everyIssueReadPart), and GET /api/v2/issues/{key} only those its include= names (the route
-// map's J3). pullRequest is GET /api/v1/issues/{key}'s: getIssueV2 does not name it, since
-// issueReadV2 carries no pull request (dispatch://INFRA-4071/spec R2).
+// issueReadParts are the parts of an issue's read beyond its row, its progress and its external
+// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart), and GET
+// /api/v2/issues/{key} its artifacts unless its exclude= names them and each other part only where
+// its include= names it (the route map's J3). Given no part, readIssueParts reads the row alone:
+// one batch of the row's statement and its external links', the two statements PATCH's answer
+// runs (loadIssueWithProgress), and no second batch. pullRequest is GET /api/v1/issues/{key}'s:
+// getIssueV2 does not name it, since issueReadV2 carries no pull request
+// (dispatch://INFRA-4071/spec R2).
 type issueReadParts struct {
-	blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest bool
+	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest bool
 }
 
 // everyIssueReadPart are the parts of an issue's read, GET /api/v1/issues/{key}'s.
 var everyIssueReadPart = issueReadParts{
-	blocks: true, openAsks: true, children: true, commentCount: true, designGates: true, referencedByCount: true,
-	pullRequest: true,
+	artifacts: true, blocks: true, openAsks: true, children: true, commentCount: true, designGates: true,
+	referencedByCount: true, pullRequest: true,
 }
 
 // issueRead is what readIssueParts read of one issue: its row with its external links, its
-// progress, its artifacts with every version, review and approval request, and each part parts
-// named; a part it did not name is left at its zero value.
+// progress, and each part parts named, its artifacts with every version, review and approval
+// request among them; a part it did not name is left at its zero value, so a read that names no
+// artifacts holds none.
 type issueRead struct {
 	issue             model.Issue
 	progress          model.IssueProgress
@@ -1496,10 +1501,13 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	return read, nil
 }
 
-// readIssueParts is the database work of an issue's read, both versions': its two batches, the
-// first queuing the parts that name the issue's key alone, the second what only the first's
-// answers name, each read as who may see it. A key no issue carries answers pgx.ErrNoRows. At a
-// cut the first batch runs under a bound of its own (boundIssueReadAtCut).
+// readIssueParts is the database work of an issue's read, both versions': its two batches, each
+// read as who may see it. The first queues the row, its external links and each part parts names
+// that the issue's key alone addresses; the second, what only the first's answers name. The
+// issue's artifacts are read only where parts names them, so a read that names neither the
+// artifacts nor the open asks names nothing for the second batch and sends none. A key no issue
+// carries answers pgx.ErrNoRows. At a cut the first batch runs under a bound of its own
+// (boundIssueReadAtCut).
 func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string, parts issueReadParts) (issueRead, error) {
 	var read issueRead
 	var links []model.ExternalLink
@@ -1527,11 +1535,13 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return row.Scan(&read.blocks)
 		})
 	}
-	first.Queue(issueArtifactsStatement, key).Query(func(rows pgx.Rows) error {
-		scanned, err := collectArtifacts(rows)
-		read.artifacts = scanned
-		return err
-	})
+	if parts.artifacts {
+		first.Queue(issueArtifactsStatement, key).Query(func(rows pgx.Rows) error {
+			scanned, err := collectArtifacts(rows)
+			read.artifacts = scanned
+			return err
+		})
+	}
 	if parts.openAsks {
 		first.Queue(listIssueAsksQueryOpen, key).Query(func(rows pgx.Rows) error {
 			scannedAsks, scannedReplies, err := scanAskReads(rows)
@@ -1747,7 +1757,7 @@ func issueRowSelect(subjects, links, where, advances, components string) string 
 		       i.last_seq, ` + issueClaimColumns + `,
 		       ` + issueProgressColumns + `,
 		       ` + issueComponentsColumns + `,
-		       ` + refs.IssueRepoColumns + links + `
+		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')` + links + `
 		from issues i
 		` + issueProgressLateral + `
 		` + issueAdvancesJoin + `
@@ -1835,6 +1845,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets, progress.targets()...)
 	targets = append(targets, components.targets()...)
 	targets = append(targets, repo.targets()...)
+	targets = append(targets, &issue.DueDate)
 	if err := row.Scan(append(targets, extra...)...); err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}
