@@ -111,7 +111,7 @@ func consentedToken(jkt, scope string) ciphertoken.Introspection {
 // serviceOnlyToken is the broker's answer for a machine nobody has signed in on: live, bound to
 // jkt, naming a session and the service its fleet is, and no person. It names no project either.
 // The exchange mints this shape for one caller only, a machine whose fleet entry names neither a
-// person nor a project (cipher/exchange's Set.Google), and marks it with the person scope, the
+// person nor a project (cipher/identity/google), and marks it with the person scope, the
 // wire's word for a token held to no one project. It expires an hour from the wall clock's now,
 // for a verifier on the real clock (liveNamedToken says why that hour is staged state).
 func serviceOnlyToken(jkt string) ciphertoken.Introspection {
@@ -161,7 +161,7 @@ func liveJobPublicToken(jkt string, projects ...string) ciphertoken.Introspectio
 const brokerTestAccount = "system:serviceaccount:example-ns:example-public"
 
 // personlessAccountToken is the broker's answer for a token minted from an account entry that
-// names no person and no project (cipher/exchange's Set.Pod): liveJobNamedToken's shape with the
+// names no person and no project (cipher/identity/kubernetes's AccountEntry): liveJobNamedToken's shape with the
 // account as its service and no project, which is the shape the broker's introspection answers for
 // such a token (cmd/cipherd's TestTheBinaryExchangesAPersonlessAccountEntrysPodToken).
 func personlessAccountToken(jkt string) ciphertoken.Introspection {
