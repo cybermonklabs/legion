@@ -85,8 +85,8 @@ var attributeRemovalCase = carryCase{
 // reads - code, production or the graph - and program, the deployed program it reads.
 var checkMarkNames = [...]string{"subject", "program"}
 
-// checkMarksCase is the Decision that an edit that only adds the marks does not reword a check: a
-// check block the approved version holds with neither of its marks (checkMarkNames) gains one or
+// checkMarksCase is the rule that an edit that only adds a check's marks does not reword the check:
+// a check block the approved version holds with neither of its marks (checkMarkNames) gains one or
 // both, and Dispatch and Legion read the check as the approved one. It takes the marks off each
 // check block of N whose block of the same id in A holds neither (withoutGainedCheckMarks), and
 // nothing off A. A check block whose approved block holds a mark keeps its marks, and every other

@@ -68,23 +68,22 @@ import (
 // issue's version to it, and an approval of the version from before the close carries to it
 // where it holds that version's text again (restoresApprovedText).
 //
-// The other cases are R2's, R10's, a Decision of the spec's, R7's and R9's. A reading never
+// The other cases are R2's, R10's, the check marks' case, R7's and R9's. A reading never
 // changes the decision it reads, so the readings of a version's decisions and of its answered
 // asks, added, edited or removed, are no change to anything its reviewer approved (readingCase):
 // the version a session writes when it adds its reading of a person's decision still reads
 // approved, at the version it wrote. The server-owned ask attributes are R10's
-// (attributeRemovalCase). The marks a check block gains where the approved block held neither are
-// the spec's Decision that an edit that only adds the marks does not reword a check
-// (checkMarksCase). The answered asks the restore returns to the spec's `## Decisions` part, in
-// place of the part's pointer line, are R7's (restoreCase): the restore changes where an ask's
-// block stands and not its words. The decisions the conversion of an issue's decisions document
-// writes into that part, and the links it gives an answered ask as `shaped` pointers, are R9's
-// (conversionCase): a decision and its ties are outside what a spec's approval covers. Those two
-// hold for the
-// decisions step's own write alone (decisionStepCases), and take out only what that write added:
-// an agent's upload or edit that makes the same change carries nothing by them, and neither does
-// an agent's change the step's version keeps - a decision whose words it rewrote, a pointer it gave
-// an ask, a block it wrote into the part.
+// (attributeRemovalCase). An edit that only adds a check's marks, subject or program, where the
+// approved block held neither does not reword the check (checkMarksCase). The answered asks the
+// restore returns to the spec's `## Decisions` part, in place of the part's pointer line, are R7's
+// (restoreCase): the restore changes where an ask's block stands and not its words. The decisions
+// the conversion of an issue's decisions document writes into that part, and the links it gives
+// an answered ask as `shaped` pointers, are R9's (conversionCase): a decision and its ties are
+// outside what a spec's approval covers. Those two hold for the decisions step's own write alone
+// (decisionStepCases), and take out only what that write added: an agent's upload or edit that
+// makes the same change carries nothing by them, and neither does an agent's change the step's
+// version keeps - a decision whose words it rewrote, a pointer it gave an ask, a block it wrote
+// into the part.
 //
 // A version whose text is the approved text carries that approval too, before any case is weighed
 // (restoresApprovedText). The document's newest review approves version A; a later version, N, is
@@ -230,8 +229,8 @@ func refuseSecondCarry(ctx context.Context, tx pgx.Tx, artifactID string) error 
 // no approval. A version approved that holds an element this build does not know is a
 // NewerContentError, which fails the version write (skipUnreadableVersion). It reads rendered.tree
 // and never changes it: the tree is the live document's. steps names the decisions step's phases
-// whose own write the version is (versionWrite.steps), whose cases alone it weighs beside the
-// answer case, the reading case, the attribute-removal case and the check marks' case.
+// whose own write the version is (versionWrite.steps): the cases of carryCases that hold for that
+// write alone weigh only for those phases (decisionStepCases).
 //
 // Every read and every rule run where it is called, the transaction's read phase: the newest
 // review, the ask rows and the copies' sources the version's blocks are held to
@@ -304,14 +303,15 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 // difference in one of those blocks, and a version holding none of them holds no mark a check
 // could have gained, and either holds A's text, which restoresApprovedText has read, or holds none
 // of A's decisions and ask blocks, which still have to stand. steps names the decisions step's
-// phases whose own write the version is, and what that write added, whose cases (restoreCase,
-// conversionCase) it weighs beside the other four; zero for every other write. The carried reason
-// names the version the person approved (approvalOrigin), and, where newest is itself a carry to A
-// of an earlier version's approval, A, the version the cases compared with (carryInput.carriedTo,
-// carriedChainReasonEnd), as restoredReason does for a restore. So approvalOrigin is read before
-// the verdict, which closes the reason; it reads the reviews only where newest's reason is a
-// carried one. gate is the form gate every carry asks (writeCarriedReview), and logger the
-// carrying service's, which its lines go to (logTo).
+// phases whose own write the version is, and what that write added, and is zero for every other
+// write: the cases of carryCases that hold for that write alone weigh only for those phases
+// (decisionStepCases).
+// The carried reason names the version the person approved (approvalOrigin), and, where newest is
+// itself a carry to A of an earlier version's approval, A, the version the cases compared with
+// (carryInput.carriedTo, carriedChainReasonEnd), as restoredReason does for a restore. So
+// approvalOrigin is read before the verdict, which closes the reason; it reads the reviews only
+// where newest's reason is a carried one. gate is the form gate every carry asks
+// (writeCarriedReview), and logger the carrying service's, which its lines go to (logTo).
 func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees {
