@@ -138,6 +138,49 @@
 # jobs-skip-history.excerpt.json keeps the relevant steps' start and end from `gh api
 # repos/cybermonklabs/legion/actions/jobs/<job id>` of those two successful jobs.
 #
+# The K cases use the same whole CPU rows and top-level events of jobs 143392737792 and
+# 143385521417. `jobs-46861406433-p1.json` and `jobs-46858948632-p1.json` are the runs' complete
+# jobs pages from `jobs?filter=latest&per_page=100&page=1`, trimmed to the fields listed above.
+# The fixture run 46936024858's `jobs?filter=latest` returned no jobs while its rerun was queued.
+# Its `jobs?filter=all` pages listed exactly one attempt of each captured job, both successful:
+# skip counter 143658482325 and race-impossible 143658482553. Its envoy-go excerpt keeps those
+# jobs and the skip counter's steps. `gh run download` as above kept skip's CPU rows and
+# `controls/database-skips.test.sh/` whole and race's two API CPU rows. Both keep just the first
+# and last timed events and package ends of their relevant top-level events files, and no pg/.
+# The four new log excerpts (the two historical and two fixture-run jobs) keep only `go-cpu job:`.
+# Doctored copies are made under their own names below rather than duplicating the captured files.
+#
+# `kept-jobs.excerpt.json`: fields from `gh api --paginate .../jobs?filter=latest&per_page=30`
+# and `.../attempts/1/jobs?per_page=30`, selected to the jobs below and their upload/pool steps.
+# Each source job and its latest attempt concluded `success`. A failed-jobs rerun reports
+# carried-over jobs under new ids without rerunning them; those artifacts keep the original ids.
+# The named copies in the cases change only the job, event or log each negative control needs.
+# `kept-go-test-events-<job>/`: `gh run download` as above, keeping named top-level JSONL files
+# and dropping output events and unrelated packages/tests. It reuses 143658482325's whole
+# `controls/` from the K fixture above.
+#   46936024858, attempt 1: leg 2 143658482392 (two proxy tests, both protocols, and a cmd/cipher
+#     test); race-api leg 1
+#     143658483116 (as-of message test); race-docs leg 1 143658483115 (one test);
+#     race leg 6 143658484030 (one test in each of its three forced-order files);
+#     skip counter 143658482325 (one backend-count test); natslive 143658482497
+#     (internal/testnats); dispatch-memory 143658483479 (a pass and a skip);
+#     race-impossible 143658482553 (both API invocations).
+#   46936033300, attempt 1: race-docs leg 1 143658822814, race leg 6 143658823241 and skip
+#     counter 143658820420, cut like their partners.
+#   46936033300, attempt 2: leg 2 143701407113, race-api leg 1 143701409640 and natslive
+#     143701406261, cut like their partners. API route cases hold different real message UUIDs.
+#   46921923837 and 46937290789, attempt 1: dispatch-two-builds-same 143608306400 and
+#     dispatch-two-builds 143670203053, respectively (cmd/dispatch, the same-build pair).
+# `log-<job>.kept.excerpt.txt`: `gh api --allow-escape-sequences .../jobs/<job>/logs` as above:
+#   both natslive jobs' callout step header and six verdicts; both skip counters' harness and
+#   backend-count step headers and verdicts; both race leg 6 jobs' forced-order harness header and
+#   verdicts; 46936024858's attempt-2 `test` job 143703254466, only the `go_cpu_record.test.sh`
+#   and `ci-router-outputs.test.sh` pool group boundaries, case headings and verdict lines.
+#
+# `bars` reuses the leg 2 and leg 5 events above (228.322 s package pass and `[no test files]`
+# package skip), and the `kept` capture of the as-of message test in job 143658483116.
+# Named copies in $TMPDIR keep these captures intact and change only the tested events.
+#
 # Everything is written under $TMPDIR (mktemp -d honours it), never /tmp by name.
 #
 # Run from anywhere: .github/scripts/go_cpu_record.test.sh
@@ -1474,5 +1517,808 @@ read_with "$captured" roundtrips "${captured_delay[@]}" --alone-runs "${captured
 check "without the captured half-delay arm every row is not judged" \
   "$(is "$status:$(pick 'roundtrips estimates' basis=load-added verdict | sort -u):$(pick 'roundtrips estimates' basis=idle-added verdict | sort -u)" \
     '0:not judged:not judged')"
+
+echo "case K: invocation CPU and gains"
+k="$work/k"
+mkdir -p "$k"
+race_job="envoy-go / envoy-go (race-impossible)"
+skip_b=143392737792
+skip_shared=143385521417
+skip_h=143658482325
+race_id=143658482553
+route="$skips:route-adopter:cmd/dispatch-route-adopt"
+outside3="$skips:control:internal/dispatch/api:outside:3"
+api=internal/dispatch/api
+default_inv=race-impossible-internal-dispatch-api
+stat_inv="$default_inv-pg-stat"
+default_key="$race_job:$default_inv:$api"
+stat_key="$race_job:$stat_inv:$api"
+api_cpu=1796235115901761990-4018
+stat_cpu=1796235205626365009-9098
+
+# One retained artifact per stand-in, with its job times and steps copied from the jobs response.
+k_captured() {
+  local dir=$1 run=$2 id=$3 page=$4
+  mkdir -p "$dir/artifacts" "$dir/logs"
+  cp -R "$fixtures/go-test-events-$id" "$dir/artifacts/"
+  cp "$fixtures/log-$id.excerpt.txt" "$dir/logs/$id.txt"
+  jq -c --argjson id "$id" '{jobs: [.jobs[] | select(.id==$id)], total_count: 1}' \
+    "$fixtures/$page" > "$dir/jobs-$run-all-p1.json"
+}
+
+# Set a wall in the jobs API, without changing the step timestamps read by the matcher.
+k_wall() {
+  local dir=$1 run=$2 wall=$3 page="$1/jobs-$2-all-p1.json"
+  jq -c --argjson wall "$wall" '.jobs[0] |=
+    (.started_at="2026-12-02T00:00:00Z" | .completed_at=(.started_at|fromdateiso8601|.+$wall|todateiso8601))' \
+    "$page" > "$dir/wall"
+  mv "$dir/wall" "$page"
+}
+
+# Keep the row's test and identity as captured; change only the values a negative control names.
+k_change() {
+  local path=$1
+  shift
+  jq -c "$@" "$path" > "$path.new"
+  mv "$path.new" "$path"
+}
+
+k_job_line() {
+  local dir=$1 id=$2 prefix
+  prefix=$(cut -d ' ' -f 1 "$dir/logs/$id.txt")
+  printf '%s ' "$prefix" > "$dir/logs/$id.txt"
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import go_cpu_record as r
+import sys
+print(r.go_cpu_runner.job_line(sys.argv[1]))
+' "$dir/artifacts/go-test-events-$id/cpu" >> "$dir/logs/$id.txt"
+}
+
+# Judge absence in a tree that has the existing packages and no probe, without requiring
+# CI to fetch an old commit. Only the scratch Git repository is written.
+gain_root="$k/root"
+mkdir -p "$gain_root/internal/"{testpg,dispatch/api}
+cp "$module/go.mod" "$gain_root/go.mod"
+printf 'package testpg\n' > "$gain_root/internal/testpg/base.go"
+printf 'package api\n' > "$gain_root/internal/dispatch/api/base.go"
+git -C "$gain_root" init -q
+git -C "$gain_root" add -- internal/testpg/base.go internal/dispatch/api/base.go
+gain_base=$(git -C "$gain_root" write-tree)
+gain_options=(--base-sha "$gain_base" --root "$gain_root")
+k_spreads="$k/spreads.tsv"
+
+echo "case K1: ratios and one-run reference"
+for run in 92001 92002 92003 92004 92005 92006 92007; do
+  jq -nc --arg name "$leg4" --argjson id "$run" \
+    '{total_count:1,jobs:[{name:$name,id:$id,conclusion:"success"}]}' > "$k/jobs-$run-all-p1.json"
+done
+k_wall "$k" 92001 300
+k_wall "$k" 92002 310
+k_wall "$k" 92003 268
+k_wall "$k" 92004 275
+k_wall "$k" 92005 320
+k_wall "$k" 92006 345
+k_wall "$k" 92007 355
+printf '%s\t0.097\tB1\n' "$leg4" > "$k_spreads"
+for spec in '268 92003 0 passes' '275 92004 1 fails'; do
+  read -r median run exit_code verdict <<< "$spec"
+  read_with "$k" gain --rule below --ref-runs 92001 92002 --runs "$run" --spreads "$k_spreads" "${gain_options[@]}"
+  check "leg 4 at $median s $verdict below reference 300 and 310 s, at spread 0.097" \
+    "$(is "$status:$(pick 'gain: below' "key=$leg4" ref_runs ref_walls_s ref_median_s runs median_s spread_s verdict)" \
+      "$exit_code:92001,92002"$'\t300,310\t305\t'"$run"$'\t'"$median"$'\t29.585\t'"$verdict")"
+done
+for spec in '345 92006 0 passes' '355 92007 1 fails'; do
+  read -r median run exit_code verdict <<< "$spec"
+  read_with "$k" gain --rule within --ref-runs 92001 92005 --runs "$run" --spreads "$k_spreads" "${gain_options[@]}"
+  check "leg 4 at $median s $verdict within reference 300 and 320 s, at spread 0.097" \
+    "$(is "$status:$(pick 'gain: within' "key=$leg4" ref_low_s ref_median_s ref_high_s median_s spread_s verdict)" \
+      "$exit_code:300"$'\t310\t320\t'"$median"$'\t30.07\t'"$verdict")"
+done
+read_with "$k" gain --rule below --ref-runs 92001 --runs 92003 --spreads "$k_spreads" "${gain_options[@]}"
+check "a one-run reference uses that wall as its median" \
+  "$(is "$status:$(pick 'gain: below' "key=$leg4" ref_low_s ref_median_s ref_high_s spread_s verdict)" $'0:300\t300\t300\t29.1\tpasses')"
+read_with "$k" gain --rule below --ref-runs 92001 --runs 92003 --spreads "$k_spreads" --rows "$stat_key" "${gain_options[@]}"
+check "a row's job must have a spread line" "$(is "$status:$(contains "$err" "$race_job: no spread line")" '2:true')"
+printf '%s\t51\tB1\n' "$leg4" > "$k_spreads"
+read_with "$k" gain --rule below --ref-runs 92001 92002 --runs 92003 --spreads "$k_spreads" "${gain_options[@]}"
+check "a spread in seconds is refused" "$(is "$status:$(contains "$err" 'not a number of seconds: 51')" '2:true')"
+
+echo "case K2: two API invocations, their own walls, and both window failures"
+race_b="$k/race-b-two-api"
+race_h="$k/race-h-only-5433-faster"
+k_captured "$race_b" 92101 "$race_id" jobs-46936024858.envoy-go.excerpt.json
+k_captured "$race_h" 92102 "$race_id" jobs-46936024858.envoy-go.excerpt.json
+race_ref="$race_b/artifacts/go-test-events-$race_id"
+race_head="$race_h/artifacts/go-test-events-$race_id"
+for dir in "$race_b" "$race_h"; do
+  art="$dir/artifacts/go-test-events-$race_id"
+  k_change "$art/cpu/$api_cpu.json" '.user_s=7 | .sys_s=1 | .wall_s=85'
+  k_change "$art/cpu/$stat_cpu.json" '.user_s=3 | .sys_s=2 | .wall_s=190'
+  k_change "$art/$default_inv.jsonl" 'if .Action=="pass" and (has("Test")|not) then .Elapsed=80 else . end'
+  k_job_line "$dir" "$race_id"
+done
+k_change "$race_ref/$stat_inv.jsonl" 'if .Action=="pass" and (has("Test")|not) then .Elapsed=20 else . end'
+k_change "$race_head/$stat_inv.jsonl" 'if .Action=="pass" and (has("Test")|not) then .Elapsed=17 else . end'
+k_change "$race_head/cpu/$api_cpu.json" '.cwd="/tmp/packages/envoy/tree/packages/envoy/internal/dispatch/api"'
+k_wall "$race_b" 92101 300
+k_wall "$race_h" 92102 230
+for dir in "$race_b" "$race_h"; do
+  run=92101
+  [[ $dir != "$race_h" ]] || run=92102
+  read_with "$dir" cpu --by-invocation --run "$run"
+  title="invocations: $race_job"
+  check "both API CPU and wall pairs stay separate in run $run" \
+    "$(is "$status:$(pick "$title" "key=$default_key" cpu_s wall_s):$(pick "$title" "key=$stat_key" cpu_s wall_s)" \
+      $'0:8.000000\t85.000000:5.000000\t190.000000')"
+done
+check "a matched outside binary is subtotalled separately under the package after the last packages/envoy" \
+  "$(is "$(pick "invocation subtotals: $race_job" "package=$api" test_cpu_s outside_cpu_s control_cpu_s total_cpu_s)" \
+    $'5.000000\t8.000000\t0.000000\t13.000000')"
+outside="$k/race-row-outside-windows"
+cp -R "$race_b" "$outside"
+k_change "$outside/artifacts/go-test-events-$race_id/cpu/$api_cpu.json" '.start=1'
+read_with "$outside" cpu --by-invocation --run 92101
+check "a CPU row outside both invocation windows exits 1 and is named" \
+  "$(is "$status:$(contains "$err" "CPU row $api_cpu: no invocation window holds start")" '1:true')"
+overlapping="$k/race-overlapping-api-windows"
+cp -R "$race_b" "$overlapping"
+art="$overlapping/artifacts/go-test-events-$race_id"
+jq -c -s '.[0]' "$art/$default_inv.jsonl" > "$art/overlap"
+cat "$art/$stat_inv.jsonl" >> "$art/overlap"
+mv "$art/overlap" "$art/$stat_inv.jsonl"
+read_with "$overlapping" cpu --by-invocation --run 92101
+check "a CPU row held by both invocation windows exits 1 and is named" \
+  "$(is "$status:$(contains "$err" "CPU row $api_cpu: multiple invocation windows")" '1:true')"
+
+echo "case K3: skip counter at B, adjacent steps, and Kc at H"
+skip_base="$k/skip-base"
+skip_second="$k/skip-route-adopter-shared-second"
+skip_head="$k/skip-kc-head-layout"
+k_captured "$skip_base" 46861406433 "$skip_b" jobs-46861406433-p1.json
+k_captured "$skip_second" 46858948632 "$skip_shared" jobs-46858948632-p1.json
+k_captured "$skip_head" 46936024858 "$skip_h" jobs-46936024858.envoy-go.excerpt.json
+skip_title="invocations: $skips"
+read_with "$skip_base" cpu --by-invocation --run 46861406433
+base_cases=$(pick "$skip_title" invocation=control key test_run)
+base_subtotals=$(pick "invocation subtotals: $skips" 'package=<job total>' test_cpu_s outside_cpu_s control_cpu_s total_cpu_s)
+check "the B artifact's route adopter is matched and the API control rows keep their exact keys" \
+  "$(is "$status:$(pick "$skip_title" "key=$route" row_id):$(pick "$skip_title" "key=$control1" row_id):$(pick "$skip_title" "key=$control2" row_id)" \
+    '0:1796207787269220657-36569:1796207604344669754-4937:1796207639391885173-5121')"
+check "all five API test and three outside controls are keyed independently" \
+  "$(is "$(printf '%s\n' "$base_cases" | cut -f 1 | grep -F "$skips:control:$api:")" \
+    "$(printf '%s\n' "$control1" "$control2" "$skips:control:$api:outside:1" \
+      "$skips:control:$api:test:3" "$skips:control:$api:test:4" \
+      "$skips:control:$api:outside:2" "$outside3" "$skips:control:$api:test:5")")"
+check "the outside control without -test.run prints a dash and keeps its CPU" \
+  "$(is "$(pick "$skip_title" "key=$outside3" row_id test_run cpu_s)" $'1796207724428538261-9999\t-\t0.054170')"
+check "the three disjoint CPU subtotals add to 17.169410, leaving list and run rows out" \
+  "$(is "$base_subtotals" $'15.830611\t0.000000\t1.338799\t17.169410')"
+check "the job total still includes list but not run rows and agrees with the log" \
+  "$(is "$(pick 'cpu: run' "job=$skips" list run cpu_s log_cpu_s verdict)" $'2\t1\t17.28\t17.28\tagrees')"
+route_cpu=1796207787269220657-36569
+skip_missing="$k/skip-route-events-deleted"
+cp -R "$skip_base" "$skip_missing"
+rm "$skip_missing/artifacts/go-test-events-$skip_b/route-adopter.jsonl"
+read_with "$skip_missing" cpu --by-invocation --run 46861406433
+check "deleting the route adopter's events fails and names its CPU row" \
+  "$(is "$status:$(contains "$err" "CPU row $route_cpu: no invocation window")" '1:true')"
+skip_outside="$k/skip-route-start-outside-events"
+cp -R "$skip_base" "$skip_outside"
+k_change "$skip_outside/artifacts/go-test-events-$skip_b/cpu/$route_cpu.json" '.start=1796207786.1'
+read_with "$skip_outside" cpu --by-invocation --run 46861406433
+check "the route step alone cannot match its row outside the events window" \
+  "$(is "$status:$(contains "$err" "CPU row $route_cpu: no invocation window")" '1:true')"
+skip_overlap="$k/skip-control-shares-step-second"
+cp -R "$skip_base" "$skip_overlap"
+first_control=1796207604344669754-4937
+second_control=1796207639391885173-5121
+k_change "$skip_overlap/artifacts/go-test-events-$skip_b/cpu/$first_control.json" '.start=1796207545.25'
+read_with "$skip_overlap" cpu --by-invocation --run 46861406433
+check "an unmatched control in the second shared with another step fails, named" \
+  "$(is "$status:$(contains "$err" "CPU row $first_control: no invocation window")" '1:true')"
+read_with "$skip_second" cpu --by-invocation --run 46858948632
+check "the other B artifact's route adopter matches events at 10:28:12.71Z despite the shared second" \
+  "$(is "$status:$(pick "$skip_title" "key=$route" start)" '0:1796207292.710921')"
+read_with "$skip_head" cpu --by-invocation --run 46936024858
+head_cases=$(pick "$skip_title" invocation=control key test_run)
+check "Kc's nested events make no new invocation, and its controls keep B's keys" \
+  "$(is "$status:$(sort <<< "$head_cases")" "0:$(sort <<< "$base_cases")")"
+head_ids=$(pick "$skip_title" invocation=control row_id)
+head_cpu="$skip_head/artifacts/go-test-events-$skip_h/cpu"
+check "each Kc test and outside row appears once across all invocations" \
+  "$(is "$(for kind in test outside; do pick "$skip_title" "class=$kind" row_id; done | sort)" \
+    "$(jq -r 'select(.parent == null and ((.cwd | startswith("/")) or
+      ((.binary | endswith(".test")) and (.args | all(startswith("-test.list") | not))))) | .id' "$head_cpu"/*.json | sort)")"
+check "every Kc control takes its own row's CPU and wall exactly once" \
+  "$(is "$(pick "$skip_title" invocation=control row_id cpu_s wall_s | sort)" \
+    "$(jq -r --arg ids "$head_ids" 'select(.id as $id | $ids|split("\n")|index($id)) |
+      [.id,(.user_s+.sys_s),.wall_s]|@tsv' "$head_cpu"/*.json | \
+      while IFS=$'\t' read -r id cpu wall; do printf '%s\t%.6f\t%.6f\n' "$id" "$cpu" "$wall"; done | sort)")"
+
+echo "case K4: gains compare a selected invocation or a selected ranked control"
+race_pair="$k/race-gain"
+mkdir -p "$race_pair/artifacts"
+cp "$race_b/jobs-92101-all-p1.json" "$race_h/jobs-92102-all-p1.json" "$race_pair/"
+# The stand-in chooses its artifact by job id, so assign the head fixture a distinct id.
+cp -R "$race_ref" "$race_pair/artifacts/go-test-events-$race_id"
+cp -R "$race_head" "$race_pair/artifacts/go-test-events-92102"
+k_change "$race_pair/jobs-92102-all-p1.json" '.jobs[0] |= (.id=92102 | .run_attempt=2) |
+  .jobs += [(.jobs[0] | .id=92100 | .run_attempt=1 | .conclusion="failure" |
+  .started_at="2026-12-01T10:00:00Z" | .completed_at="2026-12-01T10:10:00Z")] |
+  .total_count=(.jobs|length)'
+printf '%s\t0.097\tA1\n' "$race_job" > "$k_spreads"
+race_gain=(gain --rule below --ref-runs 92101 --runs 92102 --spreads "$k_spreads" "${gain_options[@]}")
+read_with "$race_pair" "${race_gain[@]}" --rows "$stat_key"
+check "only the 5433 Elapsed falls, and 0.097 times its own reference wall 20 is 1.94 s" \
+  "$(is "$status:$(pick 'gain: below' "key=$stat_key" ref_median_s median_s spread_s verdict)" $'0:20\t17\t1.94\tpasses')"
+check "gain judges the new execution and never downloads the failed attempt's artifact" \
+  "$(is "$(pick 'gain jobs' arm=runs id attempt):$(count_calls go-test-events-92100)" $'92102\t2:0')"
+read_with "$race_pair" "${race_gain[@]}" --rows "$default_key"
+check "the default API invocation does not get the 5433 gain" \
+  "$(is "$status:$(pick 'gain: below' "key=$default_key" ref_median_s median_s spread_s verdict)" $'1:80\t80\t7.76\tfails')"
+
+control_pair="$k/skip-second-control-faster"
+cp -R "$skip_base" "$control_pair"
+cp "$control_pair/jobs-46861406433-all-p1.json" "$control_pair/jobs-92103-all-p1.json"
+k_change "$control_pair/jobs-92103-all-p1.json" '.jobs[0].id=92103'
+k_wall "$control_pair" 92103 200
+head_control="$control_pair/artifacts/go-test-events-92103"
+cp -R "$control_pair/artifacts/go-test-events-$skip_b" "$head_control"
+k_change "$head_control/cpu/$second_control.json" '.wall_s=0.02'
+printf '%s\t0.097\tA1\n' "$skips" > "$k_spreads"
+control_gain=(gain --rule below --ref-runs 46861406433 --runs 92103 --spreads "$k_spreads" "${gain_options[@]}")
+read_with "$control_pair" "${control_gain[@]}" --rows "$control2"
+check "only API test control rank two passes below, under its exact key" \
+  "$(is "$status:$(pick 'gain: below' "key=$control2" ref_median_s median_s verdict)" $'0:0.049689\t0.02\tpasses')"
+read_with "$control_pair" "${control_gain[@]}" --rows "$control1"
+check "API test control rank one fails below under its own exact key" \
+  "$(is "$status:$(pick 'gain: below' "key=$control1" ref_median_s median_s verdict)" $'1:0.049011\t0.049011\tfails')"
+control_less="$k/skip-one-control-deleted"
+cp -R "$control_pair" "$control_less"
+rm "$control_less/artifacts/go-test-events-92103/cpu/$second_control.json"
+read_with "$control_less" "${control_gain[@]}" --rows "$control2"
+check "removing an API test control refuses the package and prints its class and both counts" \
+  "$(is "$status:$([[ $err == *"$api control class test counts reference [5], runs [4]"* ]] && echo true || echo false)" '1:true')"
+
+echo "case K5: moved and new packages, not missing evidence"
+printf '%s\t0.097\tA1\n' "$race_job" > "$k_spreads"
+move_pair="$k/race-api-moved-with-another-invocation"
+cp -R "$race_pair" "$move_pair"
+art="$move_pair/artifacts/go-test-events-92102"
+dedicated="$default_inv-dedicated"
+moved_key="$race_job:$dedicated:$api"
+mv "$art/$default_inv.jsonl" "$art/$dedicated.jsonl"
+k_change "$art/$dedicated.jsonl" 'if .Action=="pass" and (has("Test")|not) then .Elapsed=55 else . end'
+printf '%s\tmoved:%s->%s\town service\n' "$api" "$default_inv" "$dedicated" > "$k/changes.tsv"
+read_with "$move_pair" "${race_gain[@]}" --rows "$moved_key" --changes "$k/changes.tsv"
+check "the moved package compares the named old and new invocations, never the other API invocation" \
+  "$(is "$status:$(pick 'gain: below' "key=$moved_key" ref_key ref_median_s median_s verdict)" \
+    "0:$default_key"$'\t80\t55\tpasses')"
+read_with "$move_pair" "${race_gain[@]}" --rows "$moved_key"
+check "without the move the new invocation is missing reference evidence" \
+  "$(is "$status:$(contains "$err" "$moved_key: missing evidence: no wall in run(s) 92101")" '1:true')"
+
+new_pair="$k/probe-new-testpg-missing"
+cp -R "$race_pair" "$new_pair"
+art="$new_pair/artifacts/go-test-events-92102"
+for package in internal/testpg/roundtrips internal/testpg; do
+  jq -c --arg path "$modpath/$package" '.Package=$path' "$art/$default_inv.jsonl" > "$art/${package##*/}.jsonl"
+  jq -c --arg path "$package" '.cwd=("packages/envoy/"+$path)|.id=$path' \
+    "$art/cpu/$api_cpu.json" > "$art/cpu/${package##*/}.json"
+done
+probe_key="$race_job:roundtrips:internal/testpg/roundtrips"
+testpg_key="$race_job:testpg:internal/testpg"
+read_with "$new_pair" "${race_gain[@]}" --rows "$probe_key"
+check "a probe package absent from B's tree and from the reference is printed but not judged" \
+  "$(is "$status:$(pick 'gain: below' "key=$probe_key" ref_median_s median_s verdict)" $'0:-\t80\tnew at H (absent at B)')"
+read_with "$new_pair" "${race_gain[@]}" --rows "$testpg_key"
+check "B's existing testpg package with no reference rows fails, naming the run" \
+  "$(is "$status:$(contains "$err" "$testpg_key: missing evidence: no wall in run(s) 92101")" '1:true')"
+
+echo "case Kept: compare every base execution against each head run"
+kept_root="$work/kept-root"
+mkdir -p "$kept_root"/{.github/scripts,cmd/{dispatch,listener},internal/dispatch/{api,docs},internal/testnats/hooktest}
+cp "$module/go.mod" "$kept_root/go.mod"
+printf 'package p\nfunc TestNeverRun(t *testing.T) {}\n' > "$kept_root/cmd/dispatch/sample_test.go"
+for pkg in cmd/listener internal/dispatch/{api,docs} internal/testnats/hooktest; do
+  printf 'package p\nfunc TestSourceOnly(t *testing.T) {}\n' > "$kept_root/$pkg/sample_test.go"
+done
+for harness in go_cpu_record ci-router-outputs; do
+  printf '# base\n' > "$kept_root/.github/scripts/$harness.test.sh"
+done
+git -C "$kept_root" init -q
+git -C "$kept_root" add -- .
+kept_base=$(git -C "$kept_root" write-tree)
+for pkg in cmd/dispatch cmd/listener internal/dispatch/{api,docs} internal/testnats/hooktest; do
+  printf '// changed test file\n' >> "$kept_root/$pkg/sample_test.go"
+done
+git -C "$kept_root" add -- cmd internal
+kept_changed_go=$(git -C "$kept_root" write-tree)
+printf 'package p\n' > "$kept_root/cmd/dispatch/sample_test.go"
+git -C "$kept_root" add -- cmd/dispatch/sample_test.go
+kept_deleted_source=$(git -C "$kept_root" write-tree)
+git -C "$kept_root" read-tree "$kept_base"
+for harness in go_cpu_record ci-router-outputs; do
+  printf '# head\n' > "$kept_root/.github/scripts/$harness.test.sh"
+done
+git -C "$kept_root" add -- .github/scripts
+kept_changed_shell=$(git -C "$kept_root" write-tree)
+
+# Stage a captured job in a synthetic jobs page while keeping its name and parser-relevant steps.
+# A doctored job gets a separate id so the gh stand-in cannot serve the base's artifact in its place.
+kept_stage() {
+  local dir=$1 run=$2 captured=$3 id=$4 head_sha=$5 page="$1/jobs-$2-all-p1.json"
+  mkdir -p "$dir/artifacts" "$dir/logs"
+  if [[ ! -f $page ]]; then
+    printf '%s\n' '{"jobs":[],"total_count":0}' > "$page"
+    jq -cn --arg sha "$head_sha" --argjson id "$run" \
+      '{id:$id,head_sha:$sha,event:"workflow_dispatch",status:"completed",conclusion:"success"}' > "$dir/run-$run.json"
+  fi
+  k_change "$page" --slurpfile capture "$fixtures/kept-jobs.excerpt.json" \
+    --argjson captured "$captured" --argjson id "$id" --argjson run "$run" \
+    '.jobs += [$capture[0].jobs[]|select(.id==$captured)|.id=$id|.run_id=$run] | .total_count=(.jobs|length)'
+  if [[ -d "$fixtures/kept-go-test-events-$captured" ]]; then
+    cp -R "$fixtures/kept-go-test-events-$captured" "$dir/artifacts/go-test-events-$id"
+  fi
+  if [[ $captured == "$skip_h" ]]; then
+    cp -R "$fixtures/go-test-events-$skip_h/controls" "$dir/artifacts/go-test-events-$id/"
+  fi
+  if [[ -f "$fixtures/log-$captured.kept.excerpt.txt" ]]; then
+    cp "$fixtures/log-$captured.kept.excerpt.txt" "$dir/logs/$id.txt"
+  fi
+}
+
+kept_read() {
+  local dir=$1 sha=$2
+  shift 2
+  read_with "$dir" kept --base-runs 93001 --head-run 93002 --base-sha "$kept_base" --head-sha "$sha" \
+    --root "$kept_root" "$@"
+}
+
+kept_expect() { check "$1" "$(is "$status:$(contains "$err$out" "$3")" "$2:true")"; }
+
+echo "case Kept1: invocation names, repeated executions and missing counterparts"
+kept_random="$work/kept-random"
+for pair in '143658482392 143701407113' '143658482325 143658820420' \
+  '143658484030 143658823241' '143658483115 143658822814' \
+  '143658483116 143701409640' '143658482553 93013'; do
+  read -r base_job head_job <<< "$pair"
+  kept_stage "$kept_random" 93001 "$base_job" "$base_job" "$kept_base"
+  captured=$head_job
+  [[ $head_job != 93013 ]] || captured=$base_job
+  kept_stage "$kept_random" 93002 "$captured" "$head_job" "$kept_changed_go"
+done
+kept_read "$kept_random" "$kept_changed_go"
+kept_expect "different database-skips, backend-count, forced-order and race-memory file names keep their invocations" 0 '0 failure(s)'
+
+proxy_path=internal/cipher/proxy
+proxy_test=TestABoundHostGetsTheValueSwappedIntoTheHeaderTheEntryNames
+proxy_file=database-skips-9LnLZL.jsonl
+for variant in removed skipped; do
+  kept_variant="$work/kept-proxy-http2-$variant"
+  cp -R "$kept_random" "$kept_variant"
+  art="$kept_variant/artifacts/go-test-events-143701407113/$proxy_file"
+  # The captured first execution is unchanged. Act on the second run and terminal event alone.
+  jq -cs --arg name "$proxy_test" --arg variant "$variant" \
+    'foreach .[] as $e ({r:0,event:null}; if $e.Test==$name and $e.Action=="run" then .r+=1 else . end |
+      .event=$e; if .r!=2 or .event.Test!=$name then .event
+        elif $variant=="skipped" then .event|if .Action=="pass" then .Action="skip" else . end
+        else empty end)' "$art" > "$art.new"
+  mv "$art.new" "$art"
+  kept_read "$kept_variant" "$kept_changed_go"
+  expected=absent
+  [[ $variant == removed ]] || expected=skip
+  kept_expect "HTTP/2 execution $variant fails though HTTP/1.1 still passes" 1 "$proxy_test #2: $expected"
+  if [[ $variant == skipped ]]; then
+    printf '%s:%s\tremoved\tlisted removal cannot excuse a skip\n' "$proxy_path" "$proxy_test" > "$kept_variant/changes.tsv"
+    kept_read "$kept_variant" "$kept_changed_go" --changes "$kept_variant/changes.tsv"
+    kept_expect "listing a base pass turned skip still fails" 1 "$proxy_test #2: skip"
+    kept_read "$kept_variant" "$kept_changed_go" --head-run 93002 93001
+    kept_expect "a passing result in another head arm does not excuse the skip" 1 "$proxy_test #2: skip"
+  else
+    kept_read "$kept_variant" "$kept_changed_go" --head-run 93001 93002
+    kept_expect "a base pass missing from the second head arm fails although the first retains it" 1 "$proxy_test #2: absent"
+  fi
+done
+
+kept_variant="$work/kept-second-forced-order-invocation-deleted"
+cp -R "$kept_random" "$kept_variant"
+art="$kept_variant/artifacts/go-test-events-143658823241"
+second_forced=$(for file in "$art"/forced-order-*.jsonl; do
+  jq -rs --arg file "$file" '[.[0].Time,$file]|@tsv' "$file"
+done | sort | cut -f2 | sed -n '2p')
+rm -- "$second_forced"
+kept_read "$kept_variant" "$kept_changed_go"
+kept_expect "deleting the second of three forced-order files fails and lists both invocation sets" 1 'forced-order#3'
+kept_expect "a deleted invocation's test is absent, not matched to the other invocation" 1 'TestForcedOrderHoldsAStreamUpdateBeforeItStoresItsNewDuplicateWindow #1: absent'
+
+echo "case Kept2: Go removals, renames, moves and generated names"
+kept_go="$work/kept-go"
+base_leg=143658482392
+head_leg=143701407113
+kept_stage "$kept_go" 93001 "$base_leg" "$base_leg" "$kept_base"
+kept_stage "$kept_go" 93002 "$head_leg" "$head_leg" "$kept_base"
+art="$kept_go/artifacts/go-test-events-$head_leg/$proxy_file"
+cp "$art" "$kept_go/full.jsonl"
+k_change "$art" --arg name "$proxy_test" 'select(.Test!=$name)'
+kept_read "$kept_go" "$kept_base"
+kept_expect "an unlisted removed base pass prints absent and fails" 1 "$proxy_test #1: absent"
+printf '%s:%s\tremoved\tcoverage is in the replacement check\n' "$proxy_path" "$proxy_test" > "$kept_go/changes.tsv"
+kept_read "$kept_go" "$kept_base" --changes "$kept_go/changes.tsv"
+kept_expect "a removed base pass listed with its reason passes" 0 'removed listed: coverage is in the replacement check'
+printf '%s:%s\trenamed:TestRenamedProxy\tclearer name\n' "$proxy_path" "$proxy_test" > "$kept_go/changes.tsv"
+kept_read "$kept_go" "$kept_base" --changes "$kept_go/changes.tsv"
+kept_expect "a declared rename without a new head execution fails" 1 'renamed:TestRenamedProxy not proved'
+cp "$kept_go/full.jsonl" "$art"
+k_change "$art" --arg name "$proxy_test" 'if .Test==$name then .Test="TestRenamedProxy" else . end'
+kept_read "$kept_go" "$kept_base" --changes "$kept_go/changes.tsv"
+kept_expect "a renamed base pass passes when the new name passes at head" 0 'renamed:TestRenamedProxy listed: clearer name'
+k_change "$art" 'if .Test=="TestRenamedProxy" and .Action=="pass" then .Action="skip" else . end'
+kept_read "$kept_go" "$kept_base" --changes "$kept_go/changes.tsv"
+kept_expect "a renamed base pass fails when the new name skips at head" 1 'renamed:TestRenamedProxy not proved'
+cp "$kept_go/full.jsonl" "$art"
+kept_read "$kept_go" "$kept_deleted_source"
+kept_expect "an unlisted source-only test removed from H fails even though no CI invocation ran it" 1 'TestNeverRun: removed from the source'
+
+kept_moves="$work/kept-move"
+cp -R "$kept_random" "$kept_moves"
+art="$kept_moves/artifacts/go-test-events-$race_id"
+head_art="$kept_moves/artifacts/go-test-events-93013"
+mv "$head_art/$stat_inv.jsonl" "$head_art/dedicated-api.jsonl"
+printf '%s\tmoved:%s->dedicated-api\tseparate service\n' "$api" "$stat_inv" > "$kept_moves/changes.tsv"
+kept_read "$kept_moves" "$kept_changed_go" --changes "$kept_moves/changes.tsv"
+kept_expect "the declared package move passes in the new invocation even with another API invocation present" 0 '0 failure(s)'
+rm -- "$head_art/dedicated-api.jsonl"
+kept_read "$kept_moves" "$kept_changed_go" --changes "$kept_moves/changes.tsv"
+kept_expect "a moved test missing from both invocations fails" 1 "dedicated-api, $modpath/$api:TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan #1: absent"
+cp "$art/$stat_inv.jsonl" "$head_art/dedicated-api.jsonl"
+rm -- "$head_art/$default_inv.jsonl"
+kept_read "$kept_moves" "$kept_changed_go" --changes "$kept_moves/changes.tsv"
+kept_expect "the undeclared invocation cannot borrow the moved invocation's evidence" 1 "$default_inv, $modpath/$api:TestTheWalksOfTheListGrowInProportionToWhatTheyRead #1: absent"
+
+kept_variant="$work/kept-proxy-move-with-unmoved-command"
+cp -R "$kept_go" "$kept_variant"
+art="$kept_variant/artifacts/go-test-events-$head_leg/$proxy_file"
+jq -c --arg package "$modpath/$proxy_path" 'select(.Package==$package)' "$art" > "${art%/*}/dedicated-proxy.jsonl"
+k_change "$art" --arg package "$modpath/$proxy_path" 'select(.Package!=$package)'
+printf '%s\tmoved:database-skips#1->dedicated-proxy\tseparate service\n' "$proxy_path" > "$kept_variant/changes.tsv"
+kept_read "$kept_variant" "$kept_base" --changes "$kept_variant/changes.tsv"
+kept_expect "the proxy package moves out of the leg while cmd/cipher stays in its invocation" 0 '0 failure(s)'
+k_change "$art" 'select(.Test!="TestGitTakesTheRunsProxyOverAConfiguredOne")'
+kept_read "$kept_variant" "$kept_base" --changes "$kept_variant/changes.tsv"
+kept_expect "an unmoved package's missing test still fails in the leg after the proxy move" 1 \
+  'database-skips#1, github.com/sjawhar/envoy/cmd/cipher:TestGitTakesTheRunsProxyOverAConfiguredOne #1: absent'
+
+kept_variant="$work/kept-proxy-pass-turned-fail"
+cp -R "$kept_go" "$kept_variant"
+art="$kept_variant/artifacts/go-test-events-$head_leg/$proxy_file"
+k_change "$art" --arg test "$proxy_test" 'if .Test==$test and .Action=="pass" then .Action="fail" else . end'
+kept_read "$kept_variant" "$kept_base"
+kept_expect "a base pass that fails at head prints fail" 1 "$proxy_test #1: fail"
+
+api_route='TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen//api/v1/messages/<uuid>'
+for variant in absent skip; do
+  kept_variant="$work/kept-generated-route-$variant"
+  cp -R "$kept_random" "$kept_variant"
+  art="$kept_variant/artifacts/go-test-events-143701409640/database-skips-PU0Mzi.jsonl"
+  k_change "$art" --arg variant "$variant" \
+    'if ((.Test//"")|contains("Then//api/v1/messages/")) then
+      if $variant=="absent" then empty elif .Action=="pass" then .Action="skip" else . end
+    else . end'
+  kept_read "$kept_variant" "$kept_changed_go"
+  kept_expect "a generated UUID route case turned $variant still fails" 1 "$api_route #1: $variant"
+done
+kept_read "$kept_random" "$kept_changed_go"
+kept_expect "the two API runs with different message UUIDs compare as the same route cases" 0 '0 failure(s)'
+
+echo "case Kept3: tagged tests and explicit head job sources"
+kept_tagged="$work/kept-tagged"
+memory_job=143658483479
+kept_stage "$kept_tagged" 93001 "$memory_job" "$memory_job" "$kept_base"
+kept_stage "$kept_tagged" 93002 "$memory_job" 93023 "$kept_changed_go"
+art="$kept_tagged/artifacts/go-test-events-93023/dispatch-memory.jsonl"
+tagged=TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound
+skipped=TestProfileTheColdEditOfTheHeaviestDocuments
+k_change "$art" --arg test "$tagged" 'if .Test==$test and .Action=="pass" then .Action="skip" else . end'
+kept_read "$kept_tagged" "$kept_changed_go"
+kept_expect "a tagged test of changed cmd/dispatch that skips in dispatch-memory fails" 1 "dispatch-memory / dispatch-memory, dispatch-memory, $modpath/cmd/dispatch:$tagged #1: skip"
+k_change "$art" --arg tag "$tagged" --arg skip "$skipped" \
+  'select(.Test!=$skip)|if .Test==$tag and .Action=="skip" then .Action="pass" else . end'
+kept_read "$kept_tagged" "$kept_changed_go"
+kept_expect "an unlisted removal of a test that skipped at B is still absent and fails" 1 "$skipped #1: absent"
+
+kept_two="$work/kept-two-builds"
+kept_stage "$kept_two" 93001 143608306400 143608306400 "$kept_base"
+kept_stage "$kept_two" 93002 143608306400 93024 "$kept_changed_go"
+k_change "$kept_two/jobs-93002-all-p1.json" '.jobs[0].conclusion="skipped"'
+kept_stage "$kept_two" 46937290789 143670203053 143670203053 "$kept_changed_go"
+kept_read "$kept_two" "$kept_changed_go"
+kept_expect "dispatch-two-builds-same without a head job fails by name" 1 'dispatch-two-builds-same: no head evidence (skipped)'
+alternative='dispatch-two-builds-same=46937290789:dispatch-two-builds'
+kept_read "$kept_two" "$kept_changed_go" --head-job "$alternative"
+kept_expect "the captured same-build dispatch supplies the base job's head source" 0 '0 failure(s)'
+
+# Keep the genuinely captured pair above. Give this copy a different head, then change just the
+# abbreviated build SHA in its event names to match (or not match) the event source's run.
+kept_commit="$work/kept-two-builds-new-commit"
+cp -R "$kept_two" "$kept_commit"
+k_change "$kept_commit/run-93001.json" '.head_sha="cef0916a410ee28a378cba306608a4e61ddde47c"'
+commit_events="$kept_commit/artifacts/go-test-events-143670203053/dispatch-two-builds.jsonl"
+k_change "$commit_events" --arg sha "${kept_changed_go:0:12}" \
+  'if .Test then .Test|=gsub("cef0916a410e"; $sha) else . end'
+kept_read "$kept_commit" "$kept_changed_go" --head-job "$alternative"
+kept_expect "the two-build tests keep their identity when their event names carry their own new commit" 0 '0 failure(s)'
+kept_variant="$work/kept-two-builds-unrelated-hex"
+cp -R "$kept_commit" "$kept_variant"
+commit_events="$kept_variant/artifacts/go-test-events-143670203053/dispatch-two-builds.jsonl"
+k_change "$commit_events" --arg sha "${kept_changed_go:0:12}" \
+  'if .Test then .Test|=gsub($sha; "deadbeefcafe") else . end'
+kept_read "$kept_variant" "$kept_changed_go" --head-job "$alternative"
+kept_expect "unrelated hex stays a different name rather than matching the base commit placeholder" 1 \
+  'TestTwoBuildsReadAndEditEachOthersDocuments/previous_build_(<commit>)_writes,_current_build_reads #1: absent'
+check "the missing test names the unrelated hex case as new" "$(is "$(contains "$err" 'previous_build_(deadbeefcafe)_writes,_current_build_reads')" true)"
+
+art="$kept_two/artifacts/go-test-events-143670203053/dispatch-two-builds.jsonl"
+k_change "$art" 'if .Test=="TestTwoBuildsAnswerEachOthersCLI" and .Action=="pass" then .Action="skip" else . end'
+kept_read "$kept_two" "$kept_changed_go" --head-job "$alternative"
+kept_expect "a base pass that skips in the explicit head source still fails" 1 'TestTwoBuildsAnswerEachOthersCLI #1: skip'
+
+echo "case Kept4: captured skip counter controls and non-Go proofs"
+kept_variant="$work/kept-no-timeout-quick-removed"
+cp -R "$kept_random" "$kept_variant"
+head_control_dir="$kept_variant/artifacts/go-test-events-143658820420/controls/database-skips.test.sh/no-timeout"
+for file in "$head_control_dir"/*.jsonl; do
+  k_change "$file" 'select(.Test!="TestPlantedQuick")'
+done
+kept_read "$kept_variant" "$kept_changed_go"
+kept_expect "a missing TestPlantedQuick under no-timeout fails while its shell verdict stays green" 1 'controls/database-skips.test.sh/no-timeout, github.com/sjawhar/envoy/internal/cipher/api:TestPlantedQuick #1: absent'
+check "the comparison labels the captured control side Bk" "$(is "$(contains "$err" 'base Bk run 93001')" true)"
+check "the doctored control keeps database_skips=0 and go_test_exit=0" \
+  "$(is "$(contains "$(< "$kept_variant/logs/143658820420.txt")" 'same run without --timeout passes — exit 0, printed database_skips=0|go_test_exit=0|')" true)"
+kept_variant="$work/kept-skip-proof-case-missing"
+cp -R "$kept_random" "$kept_variant"
+log="$kept_variant/logs/143658820420.txt"
+grep -vF 'same run without --timeout passes' "$log" > "$log.new"
+mv "$log.new" "$log"
+kept_read "$kept_variant" "$kept_changed_go"
+kept_expect "a passing skip counter case line missing from the head fails" 1 'control 4: the same run without --timeout passes #1: absent'
+kept_variant="$work/kept-forced-order-proof-missing"
+cp -R "$kept_random" "$kept_variant"
+log="$kept_variant/logs/143658823241.txt"
+grep -vF 'PASS summary:' "$log" > "$log.new"
+mv "$log.new" "$log"
+kept_read "$kept_variant" "$kept_changed_go"
+kept_expect "a passing forced-order verdict missing from the head fails" 1 'forced-order.test.sh:summary #1: absent'
+
+kept_nats="$work/kept-nats"
+kept_stage "$kept_nats" 93001 143658482497 143658482497 "$kept_base"
+kept_stage "$kept_nats" 93002 143701406261 143701406261 "$kept_base"
+kept_read "$kept_nats" "$kept_base"
+kept_expect "six captured callout assertions pass with different timing detail" 0 '0 failure(s)'
+property='one broker killed and a new session admitted within 2 s'
+kept_variant="$work/kept-callout-timings-changed"
+cp -R "$kept_nats" "$kept_variant"
+log="$kept_variant/logs/143701406261.txt"
+sed '/one broker killed/s/after 9 ms/after 11 ms/; /one broker killed/s/the slowest 35 ms/the slowest 41 ms/' \
+  "$log" > "$log.new"
+mv "$log.new" "$log"
+kept_read "$kept_variant" "$kept_base"
+kept_expect "changing both timings of the one broker killed assertion keeps its property" 0 '0 failure(s)'
+for variant in missing failed; do
+  kept_variant="$work/kept-callout-$variant"
+  cp -R "$kept_nats" "$kept_variant"
+  log="$kept_variant/logs/143701406261.txt"
+  if [[ $variant == missing ]]; then
+    grep -vF "$property" "$log" > "$log.new"
+    expected=absent
+  else
+    sed "s/PASS $property/FAIL $property/" "$log" > "$log.new"
+    expected=fail
+  fi
+  mv "$log.new" "$log"
+  kept_read "$kept_variant" "$kept_base"
+  kept_expect "the callout assertion $variant at head fails by property" 1 "$property #1: $expected"
+done
+
+echo "case Kept5: changed shell harness cases and their identities"
+kept_shell="$work/kept-shell"
+shell_job=143703254466
+kept_stage "$kept_shell" 93001 "$shell_job" "$shell_job" "$kept_base"
+kept_stage "$kept_shell" 93002 "$shell_job" 93025 "$kept_changed_shell"
+shell_head="$kept_shell/logs/93025.txt"
+router=.github/scripts/ci-router-outputs.test.sh
+section='an output whose full-ci literal is broken stays in the set and fails the full-ci case'
+description='full-ci leaves exactly envoy_go_race_api off'
+grep -vF "PASS: $description" "$shell_head" > "$shell_head.new"
+mv "$shell_head.new" "$shell_head"
+kept_read "$kept_shell" "$kept_changed_shell"
+kept_expect "an unlisted deleted ci-router-outputs PASS case fails" 1 "$router:$section:$description:1: absent"
+printf '%s:%s:%s:1\tremoved\treplaced by the lane case\n' "$router" "$section" "$description" > "$kept_shell/changes.tsv"
+kept_read "$kept_shell" "$kept_changed_shell" --changes "$kept_shell/changes.tsv"
+kept_expect "the deleted shell case listed removed passes with its reason" 0 'removed listed: replaced by the lane case'
+cp "$kept_shell/logs/$shell_job.txt" "$shell_head"
+kept_variant="$work/kept-second-like-worded-case-missing"
+cp -R "$kept_shell" "$kept_variant"
+log="$kept_variant/logs/93025.txt"
+lane_case='an output whose lane literal is broken fails its lane row'
+awk -v case_="$lane_case" '/case: / { in_case=index($0, "case: " case_) > 0 }
+  ! (in_case && /PASS: the set keeps all 16/)' "$log" > "$log.new"
+mv "$log.new" "$log"
+kept_read "$kept_variant" "$kept_changed_shell"
+kept_expect "the second like-worded check fails though the broken full-ci case still has the first" 1 "$router:$lane_case:the set keeps all 16:1: absent"
+kept_variant="$work/kept-entire-harness-group-missing"
+cp -R "$kept_shell" "$kept_variant"
+log="$kept_variant/logs/93025.txt"
+awk '/##\[group\]\.github\/scripts\/go_cpu_record\.test\.sh:/ { missing=1 }
+  ! missing; /##\[endgroup\]/ { missing=0 }' "$log" > "$log.new"
+mv "$log.new" "$log"
+kept_read "$kept_variant" "$kept_changed_shell"
+kept_expect "a changed harness not run at head fails by name" 1 'no job ran harness .github/scripts/go_cpu_record.test.sh'
+kept_variant="$work/kept-skipped-base-test-job"
+cp -R "$kept_shell" "$kept_variant"
+k_change "$kept_variant/jobs-93001-all-p1.json" '.jobs[0].conclusion="skipped"'
+kept_read "$kept_variant" "$kept_changed_shell"
+kept_expect "a skipped base test job is refused by name" 1 'base run 93001: test / test is skipped'
+
+kept_variant="$work/kept-carried-over-job"
+cp -R "$kept_nats" "$kept_variant"
+k_change "$kept_variant/jobs-93002-all-p1.json" \
+  '.jobs += [(.jobs[0] | .id=143701406262 | .run_attempt=3)] | .total_count=(.jobs|length)'
+kept_read "$kept_variant" "$kept_base"
+check "kept reads the original artifact and log for an execution carried over again" \
+  "$(is "$status:$(pick 'kept jobs' run=93002 id attempt):$(count_calls 143701406262)" $'0:143701406261\t2:0')"
+
+kept_variant="$work/kept-selected-job-has-no-artifact"
+cp -R "$kept_nats" "$kept_variant"
+rm -r -- "$kept_variant/artifacts/go-test-events-143701406261"
+kept_read "$kept_variant" "$kept_base"
+kept_expect "a successful selected job without its own artifact fails as missing evidence" 1 'no artifact go-test-events-143701406261'
+
+echo "case Bars1: every requested package ran and ended before time is judged"
+bars_captured="$work/bars-captured"
+mkdir -p "$bars_captured/artifacts/go-test-events-$leg2_job" "$bars_captured/artifacts/go-test-events-$leg5_job"
+jq -c --argjson leg2 "$leg2_job" --argjson leg5 "$leg5_job" \
+  '.jobs |= map(select(.id == $leg2 or .id == $leg5)) | .total_count = (.jobs | length)' \
+  "$fixtures/jobs-$run1-p1.json" > "$bars_captured/jobs-$run1-all-p1.json"
+bars_package_file=database-skips-ACphAT.jsonl
+bars_skip_file=database-skips-3q1NYF.jsonl
+cp "$fixtures/go-test-events-$leg2_job/$bars_package_file" "$bars_captured/artifacts/go-test-events-$leg2_job/"
+cp "$fixtures/go-test-events-$leg5_job/$bars_skip_file" "$bars_captured/artifacts/go-test-events-$leg5_job/"
+bars_package="$modpath/internal/cipher/api"
+bars_no_tests="$modpath/internal/testpg"
+bars_missing="$modpath/internal/bars-missing"
+
+read_with "$bars_captured" bars --run "$run1" --packages "$bars_package" "$bars_missing"
+check "bars names the missing second package and judges no time" \
+  "$(is "$status:$(contains "$err" "$bars_missing: needs a package pass or fail"):$out" '1:true:')"
+read_with "$bars_captured" bars --run "$run1" --packages "$bars_no_tests"
+check "bars names and fails the captured [no test files] package skip" \
+  "$(is "$status:$(contains "$err" "$bars_no_tests: needs a package pass or fail")" '1:true')"
+bars_variant="$work/bars-package-start-only"
+cp -R "$bars_captured" "$bars_variant"
+k_change "$bars_variant/artifacts/go-test-events-$leg5_job/$bars_skip_file" --arg package "$bars_no_tests" \
+  'select(.Package != $package or .Action == "start")'
+read_with "$bars_variant" bars --run "$run1" --packages "$bars_no_tests"
+check "bars names and fails a requested package with only a start" \
+  "$(is "$status:$(contains "$err" "$bars_no_tests: needs a package pass or fail")" '1:true')"
+bars_variant="$work/bars-package-without-test-verdict"
+cp -R "$bars_captured" "$bars_variant"
+k_change "$bars_variant/artifacts/go-test-events-$leg2_job/$bars_package_file" --arg package "$bars_package" \
+  'if .Package == $package and .Test and .Action == "pass" then .Action = "skip" else . end'
+read_with "$bars_variant" bars --run "$run1" --packages "$bars_package"
+check "bars requires a test pass or fail as well as the timed package pass" \
+  "$(is "$status:$(contains "$err" "$bars_package: needs a package pass or fail"):$out" '1:true:')"
+
+echo "case Bars2: package and leaf limits come from their own elapsed events"
+read_with "$bars_captured" bars --run "$run1" --packages "$bars_package"
+check "bars reads the captured 228.322 s package-level pass without summing its tests" \
+  "$(is "$status:$(pick 'bars over time limits' test= package s verdict)" \
+    "1:$bars_package"$'\t228.322\tnot listed')"
+bars_variant="$work/bars-package-over-limit"
+cp -R "$bars_captured" "$bars_variant"
+k_change "$bars_variant/artifacts/go-test-events-$leg2_job/$bars_package_file" --arg package "$bars_package" \
+  'if .Package == $package and .Action == "pass" and (.Test | not) then .Elapsed = 60.01 else . end'
+read_with "$bars_variant" bars --run "$run1" --packages "$bars_package"
+check "bars fails and prints the unlisted 60.01 s package" \
+  "$(is "$status:$(pick 'bars over time limits' test= package s verdict)" \
+    "1:$bars_package"$'\t60.01\tnot listed')"
+
+bars_leaf="$work/bars-leaf-over-limit"
+cp -R "$bars_captured" "$bars_leaf"
+bars_leaf_events="$bars_leaf/artifacts/go-test-events-$leg2_job/$bars_package_file"
+bars_test=TestTheCarriedBodyIsReadNoFurtherThanItsLongestList
+k_change "$bars_leaf_events" --arg package "$bars_package" --arg test "$bars_test" \
+  'if .Package == $package and .Action == "pass" then
+     if .Test == $test then .Elapsed = 1.01 elif (.Test | not) then .Elapsed = 60 else . end
+   else . end'
+read_with "$bars_leaf" bars --run "$run1" --packages "$bars_package"
+check "bars fails and prints the unlisted 1.01 s leaf, not its 60 s package" \
+  "$(is "$status:$(pick 'bars over time limits' "package=$bars_package" test s verdict)" \
+    "1:$bars_test"$'\t1.01\tnot listed')"
+bars_variant="$work/bars-at-exact-limits"
+cp -R "$bars_leaf" "$bars_variant"
+k_change "$bars_variant/artifacts/go-test-events-$leg2_job/$bars_package_file" --arg test "$bars_test" \
+  'if .Test == $test and .Action == "pass" then .Elapsed = 1 else . end'
+read_with "$bars_variant" bars --run "$run1" --packages "$bars_package"
+check "bars passes a 1 s leaf and 60 s package" \
+  "$(is "$status:$(contains "$out" '0 item(s) over the time bars; 0 failure(s)')" '0:true')"
+bars_variant="$work/bars-slow-skipped-leaf"
+cp -R "$bars_leaf" "$bars_variant"
+k_change "$bars_variant/artifacts/go-test-events-$leg2_job/$bars_package_file" --arg test "$bars_test" \
+  'if .Test == $test and .Action == "pass" then .Action = "skip" else . end'
+read_with "$bars_variant" bars --run "$run1" --packages "$bars_package"
+check "bars counts the time of a skipped leaf when another test passed in the package" \
+  "$(is "$status:$(pick 'bars over time limits' "test=$bars_test" s verdict)" $'1:1.01\tnot listed')"
+
+echo "case Bars3: running parents, not slash prefixes, determine leaves"
+bars_api="$work/bars-api"
+bars_api_job=143658483116
+bars_carried_job=$((bars_api_job + 1))
+bars_api_package="$modpath/internal/dispatch/api"
+bars_api_file=database-skips-yHzKEk.jsonl
+bars_parent=TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen
+bars_messages="$bars_parent//api/v1/issues/ASOE-1/messages"
+kept_stage "$bars_api" 93003 "$bars_api_job" "$bars_api_job" "$kept_base"
+k_change "$bars_api/jobs-93003-all-p1.json" --argjson carried "$bars_carried_job" \
+  '.jobs += [(.jobs[0] | .id=$carried | .run_attempt=2)] | .total_count=(.jobs|length)'
+for variant in slash-sibling child; do
+  bars_variant="$work/bars-$variant"
+  cp -R "$bars_api" "$bars_variant"
+  bars_timed_test=$bars_messages
+  [[ $variant == slash-sibling ]] || bars_timed_test="$bars_parent/its_history"
+  k_change "$bars_variant/artifacts/go-test-events-$bars_api_job/$bars_api_file" --arg test "$bars_timed_test" \
+    'if .Action == "pass" then
+       if .Test == $test then .Elapsed = 1.01 elif (.Test | not) then .Elapsed = 60 else . end
+     else . end'
+  read_with "$bars_variant" bars --run 93003 --packages "$bars_api_package"
+  if [[ $variant == slash-sibling ]]; then
+    description="bars prints the captured messages sibling even though messages/<id> follows it"
+  else
+    description="bars prints the 1.01 s child but not its slower running parent"
+  fi
+  check "$description" \
+    "$(is "$status:$(pick 'bars over time limits' "package=$bars_api_package" id test s):$(count_calls "go-test-events-$bars_carried_job")" \
+      "1:$bars_api_job"$'\t'"$bars_timed_test"$'\t1.01:0')"
+done
+bars_variant="$work/bars-paused-sibling"
+cp -R "$bars_api" "$bars_variant"
+k_change "$bars_variant/artifacts/go-test-events-$bars_api_job/$bars_api_file" --arg test "$bars_messages" \
+  'if .Action != "pass" then .
+   elif (.Test | not) then .Elapsed = 60
+   elif .Test == $test then .Action = "pause" | del(.Elapsed)
+   elif (.Test | startswith($test + "/")) then
+     ., (.Test = $test | .Action = "cont" | del(.Elapsed)), (.Test = $test | .Elapsed = 1.01)
+   else . end'
+read_with "$bars_variant" bars --run 93003 --packages "$bars_api_package"
+check "bars still prints the prefix-sharing sibling when it was paused at the other test's start" \
+  "$(is "$status:$(pick 'bars over time limits' "package=$bars_api_package" test s)" "1:$bars_messages"$'\t1.01')"
+
+echo "case Bars4: listing an exception and accepting it are separate decisions"
+bars_listed="$work/bars-listed.tsv"
+bars_accepted="$work/bars-accepted.tsv"
+bars_reason='the CI case exercises both paths'
+bars_review=https://example.invalid/reviews/1
+printf '%s\t%s\t1\t%s\n' "$bars_package" "$bars_test" "$bars_reason" > "$bars_listed"
+read_with "$bars_leaf" bars --run "$run1" --packages "$bars_package" --listed "$bars_listed"
+check "bars fails an exception listed below its measured time" \
+  "$(is "$status:$(pick 'bars over time limits' "test=$bars_test" s listed_s verdict)" \
+    $'1:1.01\t1\tlisted time below measured time')"
+printf '%s\t%s\t1.01\t%s\n' "$bars_package" "$bars_test" "$bars_reason" > "$bars_listed"
+read_with "$bars_leaf" bars --run "$run1" --packages "$bars_package" --listed "$bars_listed"
+check "bars passes a sufficiently listed leaf for the reviewer without --accepted" \
+  "$(is "$status:$(pick 'bars over time limits' "test=$bars_test" listed_s verdict reason)" \
+    $'0:1.01\tlisted, for the reviewer\t'"$bars_reason")"
+printf '%s\t\t%s\n' "$bars_package" "$bars_review" > "$bars_accepted"
+read_with "$bars_leaf" bars --run "$run1" --packages "$bars_package" --listed "$bars_listed" --accepted "$bars_accepted"
+check "bars fails a listed leaf not named in --accepted even when its package was accepted" \
+  "$(is "$status:$(pick 'bars over time limits' "test=$bars_test" verdict)" '1:not accepted')"
+printf '%s\t%s\t%s\n' "$bars_package" "$bars_test" "$bars_review" >> "$bars_accepted"
+read_with "$bars_leaf" bars --run "$run1" --packages "$bars_package" --listed "$bars_listed" --accepted "$bars_accepted"
+check "bars passes the listed and accepted leaf with the review link" \
+  "$(is "$status:$(pick 'bars over time limits' "test=$bars_test" verdict review)" $'0:accepted\t'"$bars_review")"
+printf '%s\t\t228.322\t%s\n' "$bars_package" "$bars_reason" >> "$bars_listed"
+read_with "$bars_captured" bars --run "$run1" --packages "$bars_package" --listed "$bars_listed" --accepted "$bars_accepted"
+check "bars passes the listed and accepted package named with an empty test column" \
+  "$(is "$status:$(pick 'bars over time limits' test= verdict review)" $'0:accepted\t'"$bars_review")"
 
 summary "go_cpu_record.py"
