@@ -400,6 +400,15 @@ func WithRateLimitClock(c clock.Clock) Option {
 	return func(client *Client) { client.limitClock = c }
 }
 
+// WithRetryClock sets the clock a caller of the client waits on between its tries of one read
+// (RetryClock): delivery's page reads wait on it before they ask GitHub again for a page it timed
+// out on. The client itself waits on it nowhere. Without it the client answers clock.Real(), which
+// is what a deployment does; a test passes a fake, so each such wait is armed on the fake and
+// ends only where the test moves it.
+func WithRetryClock(c clock.Clock) Option {
+	return func(client *Client) { client.retryClock = c }
+}
+
 // WithRequestTimeout sets the bound on each API call the client sends (send) to timeout; a timeout
 // that is not positive keeps the default. Without it the client takes RequestTimeout as it stands
 // at each call, which is what a deployment does; a test whose stand-in for GitHub holds a call
@@ -441,6 +450,9 @@ type Client struct {
 	// after its fetch, a span cireconcile's recheck row moves its fake past when it moves it by
 	// AbsentAppRecheck.
 	limitClock clock.Clock
+	// retryClock is the clock a caller's tries of one read wait on between them (RetryClock): nil,
+	// which RetryClock answers as clock.Real(), unless WithRetryClock gives one.
+	retryClock clock.Clock
 	// requestTimeout bounds each API call the client sends (send, callTimeout): zero, which reads
 	// RequestTimeout at each call, unless WithRequestTimeout gives it a timeout of its own.
 	requestTimeout time.Duration
@@ -489,6 +501,17 @@ func (c *Client) RequestDeadline() clock.Deadline {
 		return clock.Deadline{}
 	}
 	return c.requestDeadline
+}
+
+// RetryClock is the clock a caller waits on between its tries of one read through this client
+// (WithRetryClock), as delivery's page reads do (askGitHubPage): clock.Real() where none was given,
+// and for a nil *Client, the valid "no app credentials yet" state main keeps where no App key is
+// configured.
+func (c *Client) RetryClock() clock.Clock {
+	if c == nil || c.retryClock == nil {
+		return clock.Real()
+	}
+	return c.retryClock
 }
 
 // callTimeout is the client's own bound on one API call it sends (send): the timeout

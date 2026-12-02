@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -316,28 +317,19 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 // a push to one already waiting for the read among them, fold into one read of the queue, that
 // read's query is followed by a wait of twice the query's time, as every query of a complete pass
 // is (githubapp.GraphQLWait at the reconcile's share), and a refresh with no move left to answer
-// asks GitHub nothing.
+// asks GitHub nothing. The query takes 1,234 ms on the reconcile's fake clock: GitHub's stand-in
+// holds the queue read while the test moves the fake that far, and the wait is the next deadline
+// the reconcile arms on it.
 func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	const took = 1234 * time.Millisecond
-	var mu sync.Mutex
-	clock := time.Now()
-	var waits []time.Duration
-	// Each reading of the clock is one query's time after the one before, so each query, timed
-	// from one reading to the next, takes took.
-	r.now = func() time.Time {
-		mu.Lock()
-		defer mu.Unlock()
-		clock = clock.Add(took)
-		return clock
-	}
-	r.wait = func(_ context.Context, d time.Duration) error {
-		mu.Lock()
-		defer mu.Unlock()
-		waits = append(waits, d)
-		return nil
-	}
+	pacing := clocktest.New(movedClockStart)
+	r.clock = pacing
+	entered, release := make(chan struct{}), make(chan struct{})
+	fake.mu.Lock()
+	fake.beforeQueue = sync.OnceFunc(func() { close(entered); <-release })
+	fake.mu.Unlock()
 	for _, move := range []string{
 		`{"kind":"pr","repo":"acme/widgets","number":"7","action":"enqueued","head_sha":"head-7"}`,
 		`{"kind":"pr","repo":"acme/widgets","number":"8","action":"dequeued","head_sha":"head-8"}`,
@@ -348,22 +340,34 @@ func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for range 2 {
-		if err := r.Refresh(t.Context()); err != nil {
-			t.Fatalf("Refresh: %v", err)
-		}
+	refreshed := make(chan error, 1)
+	go func() { refreshed <- r.Refresh(t.Context()) }()
+	testwait.Receive(t, "the queue read began", entered)
+	pacing.Advance(took)
+	close(release)
+	paced := movedClockStart.Add(took + 2*took)
+	if armed := pacing.AwaitArmedAt(t, "the wait after the queue read", paced); !slices.Equal(armed, []time.Time{paced}) {
+		t.Fatalf("armed on the reconcile's clock after a queue read of %s = %v, want one wait of %s, to %s", took, armed, 2*took, paced)
+	}
+	pacing.Set(paced)
+	if err := testwait.Receive(t, "the refresh that read the queue", refreshed); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if err := r.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if armed := pacing.Armed(); len(armed) != 0 {
+		t.Fatalf("armed on the reconcile's clock after both refreshes = %v, want nothing", armed)
 	}
 	var waiting int
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_window_facts where queue_request is not null`).Scan(&waiting); err != nil || waiting != 0 {
 		t.Fatalf("%d rows still wait for a queue read (%v), want none", waiting, err)
 	}
 	fake.mu.Lock()
-	reads := fake.queueReads
-	fake.mu.Unlock()
-	mu.Lock()
-	defer mu.Unlock()
-	if reads != 1 || !slices.Equal(waits, []time.Duration{2 * took}) {
-		t.Fatalf("two refreshes after three moves read the queue %d times with waits %v, want one read and a wait of %s", reads, waits, 2*took)
+	defer fake.mu.Unlock()
+	if fake.queueReads != 1 || fake.directReads != 0 || fake.reviewPages != 0 {
+		t.Fatalf("two refreshes after three moves read the queue %d times, %d direct pages and %d review pages; want one read of the queue and nothing else, "+
+			"so its wait of %s is the one wait", fake.queueReads, fake.directReads, fake.reviewPages, 2*took)
 	}
 }
 

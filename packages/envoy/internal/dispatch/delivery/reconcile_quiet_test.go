@@ -47,7 +47,6 @@ func timelineRows(t *testing.T, ctx context.Context, pool *store.Pool) []string 
 // stored row, logged no change and made no direct write to the timeline's tables.
 func quietReconcilePass(t *testing.T, prs int) []string {
 	t.Helper()
-	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	finished := time.Now().UTC()
@@ -87,7 +86,7 @@ func quietReconcilePass(t *testing.T, prs int) []string {
 		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
 	})
 	noRuns(t, fake)
-	github := fake.newTestClient()
+	github := fake.newTestClient(movedPageRetries(t))
 	NewReconcile(pool, github, events.NewBroker(), unrenamed()).runOnce(ctx)
 
 	before := timelineRows(t, ctx, pool)

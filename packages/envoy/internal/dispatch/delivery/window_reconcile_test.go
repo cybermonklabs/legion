@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -239,7 +240,8 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		mustEncode(t, w, []any{})
 	})
 	r := NewWindowReconcile(pool, fake.newTestClient(githubapp.WithLimits(ratelimit.New(pool))), ci, repos, nil)
-	r.wait = func(context.Context, time.Duration) error { return nil }
+	// A fake that nothing moves: each query takes no time on it, so the pace waits nothing after it.
+	r.clock = clocktest.New(movedClockStart)
 	return r, state
 }
 
@@ -898,7 +900,8 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := NewWindowReconcile(pool, fake.newTestClient(), &windowTestCI{present: true}, []string{"cybermonklabs/legion"}, nil)
-	r.wait = func(context.Context, time.Duration) error { return nil }
+	// A fake that nothing moves: each query takes no time on it, so the pace waits nothing after it.
+	r.clock = clocktest.New(movedClockStart)
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("Pass over the captured answers: %v", err)
 	}

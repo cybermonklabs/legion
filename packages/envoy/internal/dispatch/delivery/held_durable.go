@@ -14,8 +14,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 // durableBindInterval is how often an intake that does not deliver tries for its durable's hold,
@@ -506,7 +508,8 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 // leader election ordinarily ends within it.
 //
 // A failed try waits takeOverFirstRetry before the next one, doubling after each try up to
-// takeOverLastRetry: with calls that fail at once, that is eight tries within takeOverFinishWithin.
+// takeOverLastRetry (takeOverBackoff): with calls that fail at once, that is eight tries within
+// takeOverFinishWithin. The change that moved this doubling onto retry.Backoff keeps both values.
 // A try the connection's grant refuses (bus.ErrPublishDenied) is not tried again: the server
 // refuses it again however often it is sent, so the step gives up at once and the consumer lease
 // is released, rather than held for the rest of takeOverFinishWithin.
@@ -516,6 +519,10 @@ const (
 	takeOverFirstRetry   = 250 * time.Millisecond
 	takeOverLastRetry    = 2 * time.Second
 )
+
+// takeOverBackoff is retryHeld's schedule of waits between the tries of one step, read by the wait
+// it last used (Next): takeOverFirstRetry doubling up to takeOverLastRetry.
+var takeOverBackoff = retry.Backoff{Base: takeOverFirstRetry, Cap: takeOverLastRetry}
 
 // finishTakeOver makes the durable deliver to this intake at create's start, under the consumer
 // lease its caller (takeOver) holds: it deletes the durable when deleteFirst is set, subscribes
@@ -599,17 +606,17 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 var errHoldNotHeld = errors.New("the intake no longer holds its hold")
 
 // retryHeld calls step until it succeeds, while this intake holds its hold and finish has not
-// ended, waiting takeOverFirstRetry after the first failed try and twice as long after each one
-// after it, up to takeOverLastRetry. Each try runs on a context that ends takeOverCallTimeout
-// after it starts, or at the hold's loss deadline if that comes first, so no step acts once
-// another process can hold the hold. A try the connection's grant refuses (bus.ErrPublishDenied)
-// ends the step at once, since no later try gets past it. A failed try is logged at WARN as doing
-// what names, and the failure it gives up on at ERROR by failedStep, so a caller writes no step's
-// text a second time and keeps only what it does next. It returns nil once step succeeds, and
-// otherwise the last try's error, or errHoldNotHeld. attributes are the caller's own on that ERROR
-// line.
+// ended, waiting on the real clock takeOverFirstRetry after the first failed try and twice as long
+// after each one after it, up to takeOverLastRetry (takeOverBackoff). Each try runs on a context
+// that ends takeOverCallTimeout after it starts, or at the hold's loss deadline if that comes
+// first, so no step acts once another process can hold the hold. A try the connection's grant
+// refuses (bus.ErrPublishDenied) ends the step at once, since no later try gets past it. A failed
+// try is logged at WARN as doing what names, and the failure it gives up on at ERROR by
+// failedStep, so a caller writes no step's text a second time and keeps only what it does next. It
+// returns nil once step succeeds, and otherwise the last try's error, or errHoldNotHeld.
+// attributes are the caller's own on that ERROR line.
 func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(context.Context) error, attributes ...any) error {
-	wait := takeOverFirstRetry
+	wait := takeOverBackoff.Next(0)
 	for {
 		if !d.holds() {
 			return d.failedStep(doing, errHoldNotHeld, attributes)
@@ -628,14 +635,10 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 			return d.failedStep(doing, err, attributes)
 		}
 		d.tuning.log.Warn("dispatch delivery: take-over step failed; trying it again", "name", d.name, "step", doing, "retry_in", wait, "error", err)
-		timer := time.NewTimer(wait)
-		select {
-		case <-finish.Done():
-			timer.Stop()
+		if clock.Real().Sleep(finish, wait) != nil {
 			return d.failedStep(doing, err, attributes)
-		case <-timer.C:
 		}
-		wait = min(2*wait, takeOverLastRetry)
+		wait = takeOverBackoff.Next(wait)
 	}
 }
 

@@ -219,7 +219,8 @@ func subscribedDelivery(intake *Intake) *intakeDelivery {
 // keyedRunnerStopped reports whether intake has stopped the keyed runner of the delivery it is
 // subscribed with. That is the point of its stop at which the messages queued behind a handler
 // still running have been handed back and the runner takes no further one: a handler that
-// returns after it starts nothing else.
+// returns after it starts nothing else. It reads under the runner's mu, which stop holds from its
+// Stop to its hand-back, so a stop it sees has handed back what waited.
 func keyedRunnerStopped(intake *Intake) bool {
 	delivering := subscribedDelivery(intake)
 	if delivering == nil {
@@ -227,7 +228,7 @@ func keyedRunnerStopped(intake *Intake) bool {
 	}
 	delivering.keys.mu.Lock()
 	defer delivering.keys.mu.Unlock()
-	return delivering.keys.stopped
+	return delivering.keys.drains.Stopped()
 }
 
 // heldListReleased reports whether this process's intake has released the held list of the

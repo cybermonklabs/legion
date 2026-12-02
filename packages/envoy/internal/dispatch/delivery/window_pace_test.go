@@ -5,7 +5,6 @@ package delivery
 // 4 minutes a pass must stay within.
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -49,8 +48,10 @@ func TestAHeavyCompletePassStaysWithinItsBound(t *testing.T) {
 // windowHeavyPass runs a heavy complete pass on a fake clock, with the reconcile paced to share,
 // and answers each wait and the pass's time on that clock: each query takes windowHeavyTook, over
 // 9 search pages of one repository and 8 of the other, 36 pages of direct reads of 720 retained
-// approvals, and the two queue reads, 55 queries in all. It fails the test unless the pass made
-// the 55 queries.
+// approvals, and the two queue reads, 55 queries in all. GitHub's stand-in moves the fake by
+// windowHeavyTook while it answers each query, and the fake is moved past each wait as the
+// reconcile arms it (movedClock), so each wait is the span from where the fake stood to the
+// wait's armed deadline. It fails the test unless the pass made the 55 queries.
 func windowHeavyPass(t *testing.T, share time.Duration) ([]time.Duration, time.Duration) {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -63,10 +64,9 @@ func windowHeavyPass(t *testing.T, share time.Duration) ([]time.Duration, time.D
 		}
 	}
 	var mu sync.Mutex
-	now := time.Now()
+	pacing := newMovedClock(t)
 	queries := 0
 	pages := map[string]int{}
-	var waits []time.Duration
 	fake := newFakeGitHub(t)
 	fake.handle("POST /graphql", func(w http.ResponseWriter, req *http.Request) {
 		var body struct {
@@ -79,7 +79,7 @@ func windowHeavyPass(t *testing.T, share time.Duration) ([]time.Duration, time.D
 		mu.Lock()
 		defer mu.Unlock()
 		queries++
-		now = now.Add(windowHeavyTook)
+		pacing.Advance(windowHeavyTook)
 		name := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"])
 		data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 		switch {
@@ -107,19 +107,8 @@ func windowHeavyPass(t *testing.T, share time.Duration) ([]time.Duration, time.D
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{}) })
 	r := NewWindowReconcile(pool, fake.newTestClient(), &windowTestCI{present: true}, []string{"acme/widgets", "acme/other"}, nil)
 	r.share = share
-	r.now = func() time.Time {
-		mu.Lock()
-		defer mu.Unlock()
-		return now
-	}
-	r.wait = func(_ context.Context, d time.Duration) error {
-		mu.Lock()
-		defer mu.Unlock()
-		waits = append(waits, d)
-		now = now.Add(d)
-		return nil
-	}
-	start := r.now()
+	r.clock = pacing
+	start := pacing.Now()
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("Pass at a share of %s: %v", share, err)
 	}
@@ -128,5 +117,5 @@ func windowHeavyPass(t *testing.T, share time.Duration) ([]time.Duration, time.D
 	if queries != 55 {
 		t.Fatalf("the pass at a share of %s made %d queries, want 55", share, queries)
 	}
-	return waits, now.Sub(start)
+	return pacing.moves(), pacing.Now().Sub(start)
 }

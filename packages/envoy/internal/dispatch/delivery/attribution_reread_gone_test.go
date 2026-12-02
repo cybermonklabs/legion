@@ -66,7 +66,6 @@ func (row storedAttribution) String() string {
 // or with another read's, differs from the one stored, and the check before the read fails the
 // test where the fixture would not show that.
 func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
-	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	fake := newFakeGitHub(t)
@@ -97,7 +96,7 @@ func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
 		t.Fatalf("forget #504's inputs, as an edit after the merge does: %v", err)
 	}
 
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, fake.newTestClient(movedPageRetries(t)), events.NewBroker(), unrenamed())
 	if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
 		t.Fatalf("read the unread attribution inputs: %v", err)
 	}

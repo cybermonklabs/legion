@@ -32,9 +32,9 @@ import (
 // deliveryTestParallelism is how many of this package's tests run at once when the command line
 // names no -parallel. Every test calls t.Parallel except those that change or read back something
 // the whole process shares, which stay serial and run before the rest: a package variable a test
-// shortens (githubPageRetryWait, decodeEnvelope), t.Setenv, the process's goroutines, a select on
-// a short time.After or a quiet window close to what it waits for, a measurement of the machine's
-// speed, or a read of Postgres's whole-server views. No test reads the default logger: an
+// shortens (decodeEnvelope), t.Setenv, the process's goroutines, a select on a short time.After or
+// a quiet window close to what it waits for, a measurement of the machine's speed, or a read of
+// Postgres's whole-server views. No test reads the default logger: an
 // intake's own timers, hooks and logger are its tuning (tuningFor, captureIntakeLogs), which no
 // other test's intake reads, the duty leases and holds an intake takes write to that logger too,
 // and a NATS client's logger is the one the test gives it (bus.WithLogger, captureTestLogs).

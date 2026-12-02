@@ -38,6 +38,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -91,20 +92,21 @@ type WindowReconcile struct {
 	// process's own, which WithHeads hands over, else an attributor of no renames and no broker.
 	attributor *Attributor
 	broker     *events.Broker
-	// now times each query for its pacing and the pass for its log line, and wait sleeps the
-	// pacing; a test replaces both. The write fences read the database's clock instead
-	// (windowClock), which every event write stamps. share is the GraphQL time a minute the
-	// reconcile paces itself to (githubapp.GraphQLWait), WindowGraphQLTimePerMinute; a test of
-	// the pace replaces it with another share to show what that share would cost.
-	now   func() time.Time
-	wait  func(context.Context, time.Duration) error
+	// clock times each query for its pacing and the pass for its log line, and sleeps the pacing:
+	// clock.Real() from NewWindowReconcile, and a test's clocktest.Fake, on which a query takes the
+	// time the test moves it by and a wait ends where the test moves it. The write fences read the
+	// database's clock instead (windowClock), which every event write stamps. share is the GraphQL
+	// time a minute the reconcile paces itself to (githubapp.GraphQLWait),
+	// WindowGraphQLTimePerMinute; a test of the pace replaces it with another share to show what
+	// that share would cost.
+	clock clock.Clock
 	share time.Duration
 }
 
 // NewWindowReconcile builds the reconcile of repos. A nil logger is the default logger.
 func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, logger *slog.Logger) *WindowReconcile {
 	return &WindowReconcile{pool: pool, github: github, ci: ci, repos: slices.Clone(repos), logger: cmp.Or(logger, slog.Default()),
-		attributor: NewAttributor(refs.Renames{}), now: time.Now, wait: windowWait, share: WindowGraphQLTimePerMinute}
+		attributor: NewAttributor(refs.Renames{}), clock: clock.Real(), share: WindowGraphQLTimePerMinute}
 }
 
 // WithHeads has the reconcile write the head rows it writes (headRow) by the process's own
@@ -112,17 +114,6 @@ func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, ci CIRecords
 func (r *WindowReconcile) WithHeads(attributor *Attributor, broker *events.Broker) *WindowReconcile {
 	r.attributor, r.broker = attributor, broker
 	return r
-}
-
-func windowWait(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }
 
 // windowRepo is a repository of the setting: full as the setting names it, which keys the
@@ -376,7 +367,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, windowPassTimeout)
 	defer cancel()
-	start := r.now()
+	start := r.clock.Now()
 	var cost windowPassCost
 	var errs []error
 	for _, full := range r.repos {
@@ -392,7 +383,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "failed", len(errs),
 		"queries", cost.queries, "points", cost.points, "github_time", cost.github, "wait", cost.wait,
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
-		"heads_written", cost.headsWritten, "wall", r.now().Sub(start))
+		"heads_written", cost.headsWritten, "wall", r.clock.Now().Sub(start))
 	return errors.Join(errs...)
 }
 
@@ -469,14 +460,14 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 	if err != nil {
 		return time.Time{}, err
 	}
-	begin := r.now()
+	begin := r.clock.Now()
 	body, status, header, err := r.github.GraphQL(ctx, token, query, vars)
-	elapsed := r.now().Sub(begin)
+	elapsed := r.clock.Now().Sub(begin)
 	wait := githubapp.GraphQLWait(elapsed, r.share)
 	cost.queries++
 	cost.github += elapsed
 	cost.wait += wait
-	if waitErr := r.wait(ctx, wait); waitErr != nil {
+	if waitErr := r.clock.Sleep(ctx, wait); waitErr != nil {
 		return started, waitErr
 	}
 	if err != nil {

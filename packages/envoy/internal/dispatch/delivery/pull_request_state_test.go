@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -44,19 +45,22 @@ func pullRequestStateEvent(issue, action, state string, number int, updatedAt st
 }
 
 // stateIntake is an intake whose head writes the tests below drive one envelope at a time, as
-// the `pull_request` envelope's handler makes them (handlePullRequestEnvelope).
+// the `pull_request` envelope's handler makes them (handlePullRequestEnvelope). options are the
+// options of every GitHub client it builds, the intake's and each reconcile pass's
+// (reconcileAnswering).
 type stateIntake struct {
-	t     *testing.T
-	ctx   context.Context
-	pool  *store.Pool
-	inner *Intake
+	t       *testing.T
+	ctx     context.Context
+	pool    *store.Pool
+	inner   *Intake
+	options []githubapp.Option
 }
 
-func newStateIntake(t *testing.T) stateIntake {
+func newStateIntake(t *testing.T, options ...githubapp.Option) stateIntake {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
-	return stateIntake{t: t, ctx: ctx, pool: pool,
-		inner: newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, unrenamed())}
+	return stateIntake{t: t, ctx: ctx, pool: pool, options: options,
+		inner: newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(options...), events.NewBroker(), nil, unrenamed())}
 }
 
 // deliver records the head of the envelope the listener's normalizer makes of body.
@@ -104,7 +108,7 @@ func (s stateIntake) reconcileAnswering(issue, state, updatedAt string) int32 {
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(s.t, w, []any{})
 	})
-	if err := NewReconcile(s.pool, fake.newTestClient(), nil, unrenamed()).reconcilePullRequestHeads(s.ctx, time.Now()); err != nil {
+	if err := NewReconcile(s.pool, fake.newTestClient(s.options...), nil, unrenamed()).reconcilePullRequestHeads(s.ctx, time.Now()); err != nil {
 		s.t.Fatalf("reconcile the pull request heads: %v", err)
 	}
 	return reads.Load()
@@ -331,8 +335,7 @@ func TestAnEnvelopeWithNoStateStoresWhatItsActionSays(t *testing.T) {
 // carries none (`coalesce(excluded.checked_at, stored.checked_at)` for a complete write): the guess
 // then stays stamped with the close's read, and no pass reads it.
 func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
-	fastPageRetries(t)
-	intake := newStateIntake(t)
+	intake := newStateIntake(t, movedPageRetries(t))
 	const number = 6465
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
 	intake.deliver(number, pullRequestStateEvent(issue, "opened", "open", number, "2026-11-23T21:00:00Z"))
@@ -373,8 +376,7 @@ func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
 // The negative control is headLaidRules without its `moved` term, so a copy no newer than the row
 // keeps the row's read time whatever head it carries: the older head then stays stamped as read.
 func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
-	fastPageRetries(t)
-	intake := newStateIntake(t)
+	intake := newStateIntake(t, movedPageRetries(t))
 	const number = 6475
 	const at = "2026-11-23T21:10:00Z"
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
@@ -422,8 +424,7 @@ func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
 // headWriteKeepsMerge held to an event's copy, under which a stale read over a merge stores the row
 // open.
 func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
-	fastPageRetries(t)
-	intake := newStateIntake(t)
+	intake := newStateIntake(t, movedPageRetries(t))
 	const number, merged = 6485, 6486
 	const at = "2026-11-23T21:20:00Z"
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
@@ -473,8 +474,7 @@ func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 // The negative control is headReadConflict without its `not merged` term: the read then leaves the
 // row unread, and the next pass reads it.
 func TestAReadInTheRowsOwnSecondThatSaysMergedStampsTheRow(t *testing.T) {
-	fastPageRetries(t)
-	intake := newStateIntake(t)
+	intake := newStateIntake(t, movedPageRetries(t))
 	const number = 6487
 	const at = "2026-11-23T21:30:00Z"
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
@@ -507,8 +507,7 @@ func TestAReadInTheRowsOwnSecondThatSaysMergedStampsTheRow(t *testing.T) {
 // 20261129203708_pull_request_heads_open_unread leaves every open row unread once
 // (store's TestTheOpenUnreadMigrationLeavesEveryOpenRowUnread): this is the row as it leaves it.
 func TestTheReconcileClosesAClosedPullRequestStoredOpen(t *testing.T) {
-	fastPageRetries(t)
-	intake := newStateIntake(t)
+	intake := newStateIntake(t, movedPageRetries(t))
 	const number = 6470
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
 	eventAt := time.Date(2026, 11, 23, 21, 59, 0, 0, time.UTC)

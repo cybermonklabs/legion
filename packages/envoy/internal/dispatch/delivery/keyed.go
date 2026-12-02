@@ -1,6 +1,10 @@
 package delivery
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+)
 
 // keyedRunner runs handle on items one key at a time and on different keys at once: items of one
 // key run in the order run was given them, each after the one before it has returned, and an item
@@ -17,9 +21,11 @@ type keyedRunner[T any] struct {
 	mu sync.Mutex
 	// queued holds a key for each key with a goroutine, mapped to the items waiting behind the one
 	// in its handler, oldest first.
-	queued  map[string][]T
-	stopped bool
-	running sync.WaitGroup
+	queued map[string][]T
+	// drains counts each key's goroutine (drain) while it runs, and refuses every item once stop
+	// has stopped it: run reads Stopped and stop calls Stop under mu, so an item queued behind a
+	// running key is refused as an item that would start a drain is.
+	drains duty.Work
 }
 
 func newKeyedRunner[T any](handle func(T)) *keyedRunner[T] {
@@ -29,7 +35,7 @@ func newKeyedRunner[T any](handle func(T)) *keyedRunner[T] {
 func (r *keyedRunner[T]) run(key string, item T) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.stopped {
+	if r.drains.Stopped() {
 		return false
 	}
 	if waiting, active := r.queued[key]; active {
@@ -37,13 +43,15 @@ func (r *keyedRunner[T]) run(key string, item T) bool {
 		return true
 	}
 	r.queued[key] = nil
-	r.running.Add(1)
+	// Stop runs under mu, which this holds, so a runner the check above found not stopped admits
+	// the drain.
+	r.drains.Begin(1)
 	go r.drain(key, item)
 	return true
 }
 
 func (r *keyedRunner[T]) drain(key string, item T) {
-	defer r.running.Done()
+	defer r.drains.Done()
 	for {
 		r.handle(item)
 		r.mu.Lock()
@@ -64,7 +72,7 @@ func (r *keyedRunner[T]) drain(key string, item T) {
 func (r *keyedRunner[T]) stop() []T {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.stopped = true
+	r.drains.Stop()
 	var waiting []T
 	for key, items := range r.queued {
 		waiting = append(waiting, items...)
@@ -74,5 +82,5 @@ func (r *keyedRunner[T]) stop() []T {
 }
 
 func (r *keyedRunner[T]) wait() {
-	r.running.Wait()
+	r.drains.Wait()
 }
