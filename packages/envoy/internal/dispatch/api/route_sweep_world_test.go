@@ -1242,6 +1242,7 @@ func newSweepSecretsBroker(t *testing.T) *tourSecretsBroker {
 	}
 	return broker
 }
+
 // sweepGitHubAppKey is the private key of the GitHub App every server of the sweep authenticates
 // as: one for the test binary.
 var sweepGitHubAppKey = sync.OnceValue(func() string {

@@ -25,7 +25,9 @@ func threadsTourSteps() []tourStep {
 	// The session the tour's listener delivers to, writing under the shared agent token as an
 	// agent's session does, naming itself in actor.
 	recipient := tourBearer("agent-token")
-	asRecipient := func(tour *routeTour) map[string]any { return map[string]any{"kind": "session", "id": tour.recipientID()} }
+	asRecipient := func(tour *routeTour) map[string]any {
+		return map[string]any{"kind": "session", "id": tour.recipientID()}
+	}
 	commentMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.CommentNotFound}}
 	messageMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.MessageNotFound}}
 	issueMissing := []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}
