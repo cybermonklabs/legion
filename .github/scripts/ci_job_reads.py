@@ -916,16 +916,19 @@ FORCED_ORDER_GO_TEST = (
     "-run '^TestForcedOrder' \"$@\"")
 # The envoy steps, one per key, each with the packages it runs: one on the nats-server the
 # workspace links ("", no -server, so a go.mod that moves to a version with no hooks fails the
-# step), and one on 2.10.29. cmd/listener's forced-order row holds a point v2.10.29 has not
+# step), one on 2.15.3, which the clustered hub runs, and one on 2.10.29. cmd/listener's
+# forced-order row holds dedupe.reset, which v2.15.1 and v2.15.3 hook and v2.10.29 has not
 # (internal/testnats/hooks.go's missing: its purge takes the lock its update holds, so the order
 # cannot happen there), where it would skip, and a package whose every forced-order test skipped
-# fails forced-order.sh, so that package runs on the linked server alone.
+# fails forced-order.sh. So that package runs on the linked server and on 2.15.3, not on 2.10.29.
 ENVOY_FORCED_ORDER_PKGS = {
     "": ["./internal/testnats/hooktest/", "./cmd/listener/"],
+    "2.15.3": ["./internal/testnats/hooktest/", "./cmd/listener/"],
     "2.10.29": ["./internal/testnats/hooktest/"],
 }
-DAEMON_FORCED_ORDER_STEP = "Forced-order tests of the daemon on the hooked nats-server the module links"
-DAEMON_FORCED_ORDER_PKGS = ["./internal/testnats/"]
+# The daemon steps: one on the linked version and one on 2.15.3, which the clustered hub runs; the
+# daemon refuses 2.10.29 (natsversion.Refusal).
+DAEMON_FORCED_ORDER_PKGS = {"": ["./internal/testnats/"], "2.15.3": ["./internal/testnats/"]}
 # The harness runs nine cases before envoy-go-race's forced-order steps: five refusals, a summary
 # case, and three interleaved streams. The summary case runs go test -race in a temporary module
 # against hooked nats-server v2.15.1 and checks that the log has no gotestsum summary.
@@ -935,11 +938,10 @@ ENVOY_FORCED_ORDER_TEST_STEP = "Test forced-order.sh's refusals"
 ENVOY_FORCED_ORDER_TEST_PKGS = ["./internal/testnats/hooktest/skiponly/"]
 
 
-def envoy_forced_order_step(server):
-    """The envoy-go-race step that runs the forced-order tests on nats-server `server`, or, for "",
-    on the version the workspace links."""
-    return f"Forced-order tests on the hooked nats-server v{server}" if server else \
-        "Forced-order tests on the hooked nats-server the module links"
+def forced_order_step(server, of=""):
+    """The step that runs the forced-order tests on nats-server `server`, or, for "", on the
+    version the workspace links: envoy-go-race's, or daemon-go's with `of` "of the daemon "."""
+    return f"Forced-order tests {of}on the hooked nats-server " + (f"v{server}" if server else "the module links")
 
 
 def forced_order_run(job, step, workdir, pkgs, workflow=""):
@@ -953,6 +955,15 @@ def forced_order_run(job, step, workdir, pkgs, workflow=""):
 def forced_order_reads(job, step, workflow=""):
     return reads((FORCED_ORDER, f"{at(job, step, workflow)} runs it"),
                  (FORCED_ORDER_HOOKS, f"{FORCED_ORDER}, run by {at(job, step, workflow)}, patches nats-server with them"))
+
+
+def forced_order_steps(job, pkgs_by_server, workdir, of="", workflow=""):
+    """The runs and the reads of `job`'s forced-order steps, one per nats-server key of
+    `pkgs_by_server` (forced_order_step, with `of`), each over that key's packages of the module
+    at `workdir`, in `workflow` when the job's steps are not in its own called file."""
+    steps = {forced_order_step(server, of): pkgs for server, pkgs in pkgs_by_server.items()}
+    return ([forced_order_run(job, step, workdir, pkgs, workflow) for step, pkgs in steps.items()],
+            [read for step in steps for read in forced_order_reads(job, step, workflow)])
 
 
 def two_builds_go_step():
@@ -2524,7 +2535,8 @@ def race_impossible_script(packages, preloaded=None) -> str:
 # the thread clocks those gaps come from; the API's 200 ms bound on the issue list
 # (TestAPriorityListAnswersWithinItsBoundOnEveryPlan); and the auth service's restart storm, whose
 # five hundred connections must all be admitted within the callout's deadline. The rest, the bus's
-# allocation count, the priorities read's tests (PG_STAT_STATEMENTS_TESTS) and the documents
+# allocation count, the priorities read's tests (PG_STAT_STATEMENTS_TESTS), the API's two counts
+# of the work of the walks of the list of terms (spec_form_terms_work_test.go) and the documents
 # package's memory bounds and render storms, measure no time and run in envoy-go-race-impossible,
 # those on the Postgres that job's step before this one starts (PG_STAT_STATEMENTS_STEP).
 RACE_IMPOSSIBLE_STEP = "Test what the race build cannot run at all or at full size"
@@ -2737,6 +2749,22 @@ SCAN_TESTS_STEP = "Scan tests of approve-check's session (bun; a stand-in Dispat
 # The step that waits for the script harnesses a job queued through .github/scripts/harness-pool.sh
 # and is the verdict on them; envoy-go-checks, the test job and envoy-session-stall each have one.
 HARNESS_POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
+# The two steps that open and close a job's CPU record, in each Go job of ENVOY_GO_FILE and in
+# envoy-go-checks (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary).
+GO_CPU_START = "Record the runner's facts and start its CPU sample"
+GO_CPU_REPORT = "Report the CPU time of each test binary"
+
+
+def go_cpu_reads(job, workflow=""):
+    """The CPU record's two actions, and the script both run, in `job`'s two steps of them."""
+    start, report = at(job, GO_CPU_START, workflow), at(job, GO_CPU_REPORT, workflow)
+    return reads(
+        (".github/actions/go-cpu-start/**", start),
+        (".github/actions/go-cpu-report/**", report),
+        (".github/scripts/go-cpu-runner.py", f"{start} and {report} run it through their actions"),
+    )
+
+
 # The check that no migration a database may have run is edited without its replaces line: a
 # script that builds the command with `go build` and runs the binary, so pinned whole, and the Run
 # stands for the command it compiles. EDITED_MIGRATIONS_BASE, which the step runs first, picks the

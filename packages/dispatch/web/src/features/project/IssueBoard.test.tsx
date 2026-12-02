@@ -67,6 +67,7 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
     route: null,
     repo: null,
     resolved_repo: null,
+    due_date: null,
     route_status: null,
     route_holder: null,
     route_status_reason: null,
@@ -305,6 +306,7 @@ const patched: Issue = {
   closed_at: null,
   created_at: "2026-09-13T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
+  due_date: null,
   external_links: [],
   key: "CORE-1",
   labels: [],
@@ -2931,7 +2933,14 @@ describe("board keymap with pointer focus on a scroll box", () => {
     const { cleanup } = renderBoard({}, undefined, keyboardIssues);
     let helpOpened = 0;
     const unregisterHelp = appKeymap.register("global", [
-      { id: "help", keys: "?", label: "Keyboard shortcuts", run: () => (helpOpened += 1) },
+      {
+        // It only counts its presses, so it moves no one's focus.
+        effect: "moves nothing",
+        id: "help",
+        keys: "?",
+        label: "Keyboard shortcuts",
+        run: () => (helpOpened += 1),
+      },
     ]);
     try {
       const board = await screen.findByRole("region", { name: "Project board" });

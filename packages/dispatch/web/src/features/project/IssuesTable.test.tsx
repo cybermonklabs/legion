@@ -24,6 +24,7 @@ import { useTableLayout } from "../../components/table-layout";
 import { readLayout } from "../../components/table-storage";
 import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../../hooks/useFootInset";
 import { newSendKey } from "../../lib/send-key";
+import { thePageLeftItThere } from "../doc/readers-place";
 import { answerStatusChanges, fixtureRefusal } from "../issue/parent-status/status-change-fixtures";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -64,6 +65,7 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
     route: null,
     repo: null,
     resolved_repo: null,
+    due_date: null,
     route_status: null,
     route_holder: null,
     route_status_reason: null,
@@ -79,12 +81,14 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
   };
 }
 /** An issue as a Dispatch process of the release before the one that added `created_by` and
- *  `created_at` answers it: neither member is there. While a release rolls out, a page of this
- *  build reads such a row ("Two builds at once", `packages/envoy/cmd/dispatch/README.md`). */
+ *  `created_at` answers it: neither member is there, nor the due date that came after them. While
+ *  a release rolls out, a page of this build reads such a row ("Two builds at once",
+ *  `packages/envoy/cmd/dispatch/README.md`). */
 function issueFromOlderServer(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary {
   const row: Partial<IssueSummary> = issue(key, overrides);
   delete row.created_at;
   delete row.created_by;
+  delete row.due_date;
   return row as IssueSummary;
 }
 function savedIssue(key: string): Issue {
@@ -1292,8 +1296,9 @@ test("after a selection that marked a row has ended, a select-all from the table
   restores.push(() => boxRect.mockRestore());
   box.style.overflowX = "auto";
   box.style.overflowY = "auto";
-  const scrolled = spyOn(box, "scrollBy").mockImplementation(() => undefined);
-  restores.push(() => scrolled.mockRestore());
+  // Its scroll is only noted: down, a write of its `scrollTop`, and across, a write of its
+  // `scrollLeft` (readers-place.ts's moveTheBox).
+  const { moved } = scrollBoxBy(box, () => undefined);
   restores.push(layRowsOut("[data-issue-row]", 9));
   await user.click(screen.getByRole("checkbox", { name: "Select every row on this page" }));
   expect(readSelectedIssues()).toHaveLength(20);
@@ -1309,7 +1314,7 @@ test("after a selection that marked a row has ended, a select-all from the table
   const landing = screen.getByRole("checkbox", { name: `Select ${order[10]}` });
   await waitFor(() => expect(focusedName()).toBe(`Select ${order[10]}`));
   expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: landing });
-  expect<readonly unknown[]>(scrolled.mock.calls).toEqual([]);
+  expect(moved).toEqual([]);
   expect(moves.scrolled).toEqual([]);
 });
 
@@ -1400,6 +1405,50 @@ const tableBox = () => document.querySelector<HTMLElement>('[data-testid="issues
 
 /** The List's rows, in the order the table draws them. */
 const drawnRows = () => [...(tableBox()?.querySelectorAll("[data-issue-row]") ?? [])];
+
+/** Scrolls `box`, the List's own, as a browser does where the List's landing scrolls it - down by
+ *  a write of its `scrollTop` and across by a write of its `scrollLeft`, which readers-place.ts's
+ *  `moveTheBox` makes - handing each move down to `move`, by how far it moves the box, and noting
+ *  each move of either kind in `moved`. `place` stands the box where the case puts it, as the
+ *  reader's own scroll would, moving and noting nothing. happy-dom scrolls nothing it lays out,
+ *  so `move` moves what the case lays out by hand. */
+function scrollBoxBy(
+  box: HTMLElement,
+  move: (dy: number) => void
+): { moved: ScrollToOptions[]; place: (top: number) => void } {
+  const moved: ScrollToOptions[] = [];
+  let top = box.scrollTop;
+  let left = box.scrollLeft;
+  Object.defineProperties(box, {
+    scrollLeft: {
+      configurable: true,
+      get: () => left,
+      set: (value: number) => {
+        moved.push({ left: value - left });
+        left = value;
+      },
+    },
+    scrollTop: {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        moved.push({ top: value - top });
+        move(value - top);
+        top = value;
+      },
+    },
+  });
+  restores.push(() => {
+    Reflect.deleteProperty(box, "scrollLeft");
+    Reflect.deleteProperty(box, "scrollTop");
+  });
+  return {
+    moved,
+    place: (at: number) => {
+      top = at;
+    },
+  };
+}
 
 /** Where the row of `key` stands from the window's top, as `layTableOut` draws it; undefined
  *  where the table draws no such row. */
@@ -1579,10 +1628,9 @@ test("Clear selection hands the focus to the checkbox of the issue marked last u
   const cellBox = spyOn(cell, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 44, 60));
   restores.push(() => cellBox.mockRestore());
   // Model only the checkbox's movement. Other rows need no layout in this case.
-  const scrolled = spyOn(box, "scrollBy").mockImplementation((by?: ScrollToOptions | number) => {
-    if (typeof by === "object") markTop -= by.top ?? 0;
+  const { moved } = scrollBoxBy(box, (dy) => {
+    markTop -= dy;
   });
-  restores.push(() => scrolled.mockRestore());
   act(() => screen.getByRole("button", { name: "Clear selection" }).focus());
   const moves = watchMoves();
   restores.push(moves.restore);
@@ -1590,7 +1638,7 @@ test("Clear selection hands the focus to the checkbox of the issue marked last u
   await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
   await waitFor(() => expect(mark).toHaveFocus());
   expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
-  expect<readonly unknown[]>(scrolled.mock.calls).toEqual([[{ top: -64 }]]);
+  expect(moved).toEqual([{ top: -64 }]);
   // The rows moved down 64 px, and the head stayed: the checkbox's top meets the edge of the box's
   // own scroll padding, 64 px below the box's top and 4 px below the head's bottom.
   expect(mark.getBoundingClientRect().top).toBe(box.getBoundingClientRect().top + 64);
@@ -1664,10 +1712,8 @@ test("Take out of epic lands its focus wholly in the box the List draws once the
     return y < 40 ? null : (drawnRows()[index] ?? null);
   });
   restores.push(() => point.mockRestore());
-  const scrolled = spyOn(box, "scrollBy").mockImplementation((by?: ScrollToOptions | number) => {
-    if (typeof by === "object") box.scrollTop += by.top ?? 0;
-  });
-  restores.push(() => scrolled.mockRestore());
+  // Where the landing scrolls the box, it writes the box's `scrollTop` (readers-place.ts's
+  // moveTheBox), which happy-dom keeps and the rows' boxes above read.
   const order = drawnRows().map((row) => row.getAttribute("data-issue-row") ?? "");
   // The two marked, the upper one last.
   const [last, marked] = order.slice(3, 5);
@@ -1960,12 +2006,9 @@ test("when the List's landing scrolls its box off its end, the kept foot room is
   if (head === null) throw new Error("The List drew no header cell");
   head.getBoundingClientRect = () => new DOMRect(0, 300, 800, 40);
   let markTop = 190;
-  const scrolled = spyOn(box, "scrollBy").mockImplementation((by?: ScrollToOptions | number) => {
-    const dy = typeof by === "object" ? (by.top ?? 0) : 0;
-    box.scrollTop += dy;
+  const scrolled = scrollBoxBy(box, (dy) => {
     markTop -= dy;
   });
-  restores.push(() => scrolled.mockRestore());
   let floatNode: HTMLElement | null = null;
   Object.defineProperty(document, "elementsFromPoint", {
     configurable: true,
@@ -1980,7 +2023,7 @@ test("when the List's landing scrolls its box off its end, the kept foot room is
     float.unmount();
   };
   restores.push(() => {
-    box.scrollTop = 0;
+    scrolled.place(0);
     unmountFloat();
     footPassNow();
   });
@@ -1998,7 +2041,7 @@ test("when the List's landing scrolls its box off its end, the kept foot room is
   await user.click(liveMark());
   const bar = screen.getByRole("toolbar", { name: "Selected issues" });
   liveMark().getBoundingClientRect = () => new DOMRect(10, markTop, 16, 16);
-  box.scrollTop = 2000 - keptWithRoom;
+  scrolled.place(2000 - keptWithRoom);
   unmountFloat();
   expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
   expect(main.style.paddingBottom).toBe("80px");
@@ -4656,13 +4699,12 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     // The box clips what overflows it, as its `overflow-auto` makes it do in a browser.
     box.style.overflowX = "auto";
     box.style.overflowY = "auto";
-    const scrolled = spyOn(box, "scrollBy").mockImplementation((by?: ScrollToOptions | number) => {
-      if (typeof by === "object") markTop -= by.top ?? 0;
+    const { moved } = scrollBoxBy(box, (dy) => {
+      markTop -= dy;
     });
-    restores.push(() => scrolled.mockRestore());
     await held.letGo();
     await waitFor(() => expect(landing).toHaveFocus());
-    expect<readonly unknown[]>(scrolled.mock.calls).toEqual([[{ top: -14 }]]);
+    expect(moved).toEqual([{ top: -14 }]);
     expect(landing.getBoundingClientRect().top).toBe(64);
   });
 
@@ -5464,6 +5506,30 @@ test("a collapsed group keeps its heading and reopens", async () => {
   expect(collapsed.textContent).not.toContain("0 of");
   await user.click(collapsed);
   expect(await screen.findByRole("row", { name: "CORE-2 Bravo" })).toBeDefined();
+});
+
+test("the list put back at its own start when the controls change is the page's own move", async () => {
+  const user = userEvent.setup();
+  table([issue("CORE-1", { open_asks: 2 })], "?needs-you=1&unread=1&unclaimed=1");
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  const box = screen.getByTestId("issues-table-scroll");
+  // Where the reader has scrolled to: nothing of the page's own left the box here.
+  box.scrollTop = 400;
+  expect(thePageLeftItThere(box)).toBe(false);
+
+  // Clearing the filters lists different issues, so the list starts again at its own top. That
+  // is the page moving what it draws, written through the one call that records it
+  // (`putTheBoxAt`, `features/doc/readers-place.ts`), so a landing correction watching the same
+  // box goes on watching rather than reading the list's own scroll as the reader taking it over
+  // (`refocus-when-settled.ts`).
+  await user.click(screen.getByRole("button", { name: "Clear filters" }));
+
+  await waitFor(() => expect(box.scrollTop).toBe(0));
+  expect(thePageLeftItThere(box)).toBe(true);
+
+  // The reader scrolls the list themselves, and the box stands where the page did not leave it.
+  box.scrollTop = 250;
+  expect(thePageLeftItThere(box)).toBe(false);
 });
 
 /** The issue keys the table is listing, in the order the rows stand in. */
@@ -7372,7 +7438,14 @@ describe("selection bar line pointer focus and List keymap", () => {
     table([issue("CORE-1"), issue("CORE-2"), issue("CORE-3")]);
     let helpOpened = 0;
     const unregisterHelp = appKeymap.register("global", [
-      { id: "help", keys: "?", label: "Keyboard shortcuts", run: () => (helpOpened += 1) },
+      {
+        // It only counts its presses, so it moves no one's focus.
+        effect: "moves nothing",
+        id: "help",
+        keys: "?",
+        label: "Keyboard shortcuts",
+        run: () => (helpOpened += 1),
+      },
     ]);
     try {
       const secondMark = await screen.findByRole("checkbox", { name: "Select CORE-2" });
