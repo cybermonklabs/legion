@@ -976,6 +976,9 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 	listed, err := m.delivery.consumers.ListSessionConsumers(ctx)
 	switch {
 	case err == nil:
+		// The list is one of the session consumers' calls, which only a listener that gives
+		// consumer delivery may make, so its answer says this one does (the task relay waits on it).
+		m.delivery.markConsumerGrantHeld()
 		return listed
 	case consumerGrantRefused(err):
 		if !m.listRefusedLogged {
@@ -1771,6 +1774,22 @@ func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, stre
 		slog.Int("size", len(msg.Data)),
 		slog.String("error", refusal.Error()))
 	return true
+}
+
+// publishTaskFrame publishes a frame of the task relay (taskRelay.publish), header and data as
+// that relay built them, on sessionID's relay subject, on the session-consumer connection the
+// session's own frames go out on (publishFrame). The frame carries no reply subject, since the
+// task relay asks nothing of the session. A client that does not know task frames (an envoy-client
+// release older than them) answers done to a frame without the session relay's headers when the
+// frame has a reply: under the listener's reply inbox that answer would go where a session's grant
+// admits no publish (natsgrant.Session admits replies only under bus.SessionReplies), and the
+// server would refuse it as a permissions violation.
+func (m *sessionRelays) publishTaskFrame(ctx context.Context, sessionID string, header nats.Header, data []byte) error {
+	return m.delivery.consumers.Publish(ctx, &nats.Msg{
+		Subject: bus.DeliverSubject(sessionID),
+		Header:  header,
+		Data:    data,
+	})
 }
 
 // receiptDeadline is when the oldest frame of run the session has not answered reaches the

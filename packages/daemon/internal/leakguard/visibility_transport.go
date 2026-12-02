@@ -19,14 +19,19 @@ import (
 )
 
 // The reads the guard makes when gh's REST read of a visibility fails on its connection to GitHub
-// and GitHub answered nothing (Guard.readWithoutGh). In a busy one-CPU pod, every gh call failed
-// with `net/http: TLS handshake timeout` for over two hours, while curl and git, whose TLS is
-// OpenSSL's through libcurl, finished their handshakes with the same hosts in under a second. The
-// guard refused every push as a setup error for that whole time.
+// and GitHub answered nothing, or when a bound the caller's deadline shortened stops it
+// (Guard.readWithoutGh). In a busy one-CPU pod, every gh call failed with `net/http: TLS handshake
+// timeout` for over two hours, while curl and git, whose TLS is OpenSSL's through libcurl, finished
+// their handshakes with the same hosts in under a second. The guard refused every push as a setup
+// error for that whole time.
 
 // transportError is a read that failed on its connection to GitHub before GitHub answered
-// anything: a visibility read, or cmd/legion's fork read (CurlResponse.Unreached). program is the
-// program that made the read (gh or curl), and said is what it printed about the failure.
+// anything: a visibility read, or cmd/legion's fork read (CurlResponse.Unreached). For gh's REST
+// visibility read it is a failure gh reported (ghTransportFailure), or a stop by the guard's own
+// bound before gh printed GitHub's status line (ghStoppedByItsBound). program is the program that
+// made the read (gh or curl), and said is what it printed about the failure, or, for a stop by
+// the guard's own bound, the stop's own words, followed for gh by the first line gh printed where
+// it printed any.
 type transportError struct {
 	program string
 	said    string
@@ -36,9 +41,27 @@ func (e *transportError) Error() string {
 	return e.program + " could not reach GitHub: " + e.said
 }
 
-// gitHubAPI is the origin of GitHub's REST API, which gh's REST read (`gh api --hostname
-// github.com`) and the curl read both ask.
-const gitHubAPI = "https://api.github.com"
+// stoppedAfterAnswerError is gh's REST visibility read that a bound the caller's deadline
+// shortened (ghReadContext's whole is false) stopped after gh printed GitHub's status line
+// (ghStoppedByItsBound). GitHub answered, so it is no transportError, but that bound leaves
+// curlReserve of the caller's bound, so the read goes on to curl as it does after a
+// *transportError (Guard.readWithoutGh). stop is the stop's own words (stoppedError), and status
+// is GitHub's status line (statusLine), read from gh's standard output alone.
+type stoppedAfterAnswerError struct {
+	stop, status string
+}
+
+func (e *stoppedAfterAnswerError) Error() string {
+	return "gh's read was stopped by its bound after GitHub answered (" + e.status + "): " + e.stop
+}
+
+// gitHubAPIHost is the host of GitHub's REST API, which gh's REST read (`gh api --hostname
+// github.com`) asks, and which the guard tells as the host of that read's stall where its own bound
+// stops it (Guard.ghVisibility).
+const gitHubAPIHost = "api.github.com"
+
+// gitHubAPI is the origin of GitHub's REST API, which gh's REST read and the curl read both ask.
+const gitHubAPI = "https://" + gitHubAPIHost
 
 // ghTransportFailures are the endings of the line gh prints when its REST read failed on its
 // connection. Each is the wording of Go's own net or net/http package, and each names a failure
@@ -125,17 +148,28 @@ var curlReserve = 5 * time.Second
 // ghReadContext is the context gh's REST read runs under: ctx bounded at ghReadBound, or, where ctx
 // has a deadline, at that deadline less curlReserve if that is sooner. Where ctx's deadline leaves
 // curlReserve or less, gh runs under ctx alone, as it did before this bound: what time there is is
-// the caller's, and a stop is the caller's.
-func ghReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
+// the caller's, and a stop is the caller's. whole is whether the bound is ghReadBound itself, which
+// no caller's deadline shortened: only a stop at that bound is the stall a TLS timeout record is
+// made for (Guard.ghVisibility), and only at that bound is a gh that heard GitHub's status line
+// before the stop refused (ghStoppedByItsBound). A shortened bound can be a few seconds (the
+// capability report's `github` row hands `legion gh` a deadline 8 s ahead), which a gh slowed by a
+// busy CPU alone can pass after GitHub's status line reached it, and it leaves curlReserve of the
+// caller's bound for curl. So its stop goes on to curl whether or not gh printed that line, and it
+// is told to nobody.
+func ghReadContext(ctx context.Context) (bounded context.Context, cancel context.CancelFunc, whole bool) {
 	bound := programbound.Of(&ghReadBound)
 	if deadline, ok := ctx.Deadline(); ok {
 		left := time.Until(deadline) - curlReserve
 		if left <= 0 {
-			return ctx, func() {}
+			return ctx, func() {}, false
 		}
-		bound = min(bound, left)
+		if left < bound {
+			bounded, cancel = context.WithTimeout(ctx, left)
+			return bounded, cancel, false
+		}
 	}
-	return context.WithTimeout(ctx, bound)
+	bounded, cancel = context.WithTimeout(ctx, bound)
+	return bounded, cancel, true
 }
 
 // stoppedByItsOwnBound is the stop err carries, and whether it is a stop by a bound of the guard's
@@ -148,25 +182,37 @@ func stoppedByItsOwnBound(ctx context.Context, err error) (*stoppedError, bool) 
 	return stopped, errors.As(err, &stopped) && ctx.Err() == nil
 }
 
-// ghStoppedByItsBound is the transport failure of a gh REST read that the guard's own bound
-// (ghReadContext) stopped: err is run's error, stdout and stderr what gh printed on its standard
-// output and on its standard error before the stop, and ctx the caller's context. It is one only
-// where the stop was the guard's own bound (stoppedByItsOwnBound) and where gh printed no status
-// line on standard output, so GitHub sent no response. It names the stop and what gh said on
-// standard error. Anything else is nil: a stop by the caller's deadline or by its cancel stays the
-// error it is, since no bound is left for another read, and so does a gh that heard GitHub's
-// status line and then hung.
-func ghStoppedByItsBound(ctx context.Context, err error, stdout, stderr string) *transportError {
+// ghStoppedByItsBound is the error of a gh REST read that the guard's own bound (ghReadContext)
+// stopped and that goes on to curl, and nil for any other outcome: err is run's error, stdout and
+// stderr what gh printed on its standard output and on its standard error before the stop, ctx the
+// caller's context, and whole whether that bound was ghReadBound itself (ghReadContext's whole).
+// It is nil unless the stop was the guard's own bound (stoppedByItsOwnBound): a stop by the
+// caller's deadline or by its cancel stays the error it is, since no bound is left for another
+// read. Where gh printed no status line on standard output (responseHeaders), so GitHub sent no
+// response, it is a *transportError at either bound, whose text is the stop's own words and, where
+// gh printed anything on standard error, the first line of it. Where gh printed GitHub's status
+// line, it is nil at the whole bound, so a gh that heard GitHub and then ran until ghReadBound
+// itself stopped it stays the error it is too; at a bound the caller's deadline shortened it is a
+// *stoppedAfterAnswerError, which carries the stop's own words and GitHub's status line
+// (statusLine): that line alone, with none of the headers after it and nothing gh printed on
+// standard error. Each text is one line.
+func ghStoppedByItsBound(ctx context.Context, err error, stdout, stderr string, whole bool) error {
 	stopped, own := stoppedByItsOwnBound(ctx, err)
 	if !own {
 		return nil
 	}
 	if httpStatus, _ := responseHeaders(stdout); httpStatus != 0 {
-		return nil
+		if whole {
+			return nil
+		}
+		status, _, _ := statusLine(stdout)
+		return &stoppedAfterAnswerError{stop: stopped.Error(), status: status}
 	}
+	line, _, _ := strings.Cut(strings.TrimSpace(stderr), "\n")
+	line = strings.TrimSpace(line)
 	message := stopped.Error()
-	if said := strings.TrimSpace(stderr); said != "" {
-		message += ": " + said
+	if line != "" {
+		message += ": " + line
 	}
 	return &transportError{program: "gh", said: message}
 }
@@ -180,22 +226,26 @@ var errNoCurlRead = errors.New("the read through curl could not be made")
 // caller's bound was left for it (curlTime).
 var errNoTimeForCurl = errors.New("too little of the caller's bound is left for the read through curl")
 
-// readWithoutGh reads slug's visibility after gh's REST read failed on its connection to GitHub
-// with no answer from GitHub (unreached, ghTransportFailure). It makes no GraphQL read, which goes
-// through gh too, except where curl meets a spent core limit: then the reads after a rate limit
-// follow (readWithoutREST), and the first of them is GraphQL's through gh.
+// readWithoutGh reads slug's visibility after gh's REST read failed in a way that goes on to curl.
+// ghFailed is the error that sent the read here (Guard.visibility): a *transportError, which is a
+// failure on gh's connection to GitHub with no answer from GitHub (ghTransportFailure) or a stop by
+// the guard's own bound before gh printed GitHub's status line, or a *stoppedAfterAnswerError,
+// which is a stop by a bound the caller's deadline shortened after gh printed that line
+// (ghStoppedByItsBound). It makes no GraphQL read, which goes through gh too, except where curl
+// meets a spent core limit: then the reads after a rate limit follow (readWithoutREST), and the
+// first of them is GraphQL's through gh.
 //
 // First it makes the same REST read through curl (Guard.curlVisibility). curl's public, private or
 // internal is the answer, as gh's is, and it is kept as gh's is. A rate limit that curl's read meets
 // goes on to the reads a rate-limited REST read goes on to (readWithoutREST). Where the curl read
 // cannot be made (errNoCurlRead), or where curl fails on its connection too (a *transportError),
 // the visibility is read with git's ls-remote and no credential (Guard.lsRemote), which answers
-// public and nothing else. Every other outcome refuses the call, naming gh's failure and what each
-// read said, GitHub's 404 to curl among them, which the refusal wraps as the *notFoundError it is.
-// A read that the caller's bound stops refuses the call too, because no bound is left for another
-// read, and so does too little time left for curl (errNoTimeForCurl), which leaves none for
-// ls-remote either.
-func (g *Guard) readWithoutGh(ctx context.Context, slug string, unreached *transportError) (Visibility, VisibilitySource, error) {
+// public and nothing else. Every other outcome refuses the call, GitHub's 404 to curl among them,
+// which the refusal wraps as the *notFoundError it is. A read that the caller's bound stops
+// refuses the call too, because no bound is left for another read, and so does too little time
+// left for curl (errNoTimeForCurl), which leaves none for ls-remote either. Each refusal wraps
+// ghFailed and then what each read after it said, so its text begins with ghFailed's.
+func (g *Guard) readWithoutGh(ctx context.Context, slug string, ghFailed error) (Visibility, VisibilitySource, error) {
 	visibility, err := g.curlVisibility(ctx, slug)
 	var limited *rateLimitError
 	switch {
@@ -204,19 +254,19 @@ func (g *Guard) readWithoutGh(ctx context.Context, slug string, unreached *trans
 	case errors.As(err, &limited):
 		visibility, source, err := g.readWithoutREST(ctx, slug, limited)
 		if err != nil {
-			return "", "", fmt.Errorf("%w; the read through curl: %w", unreached, err)
+			return "", "", fmt.Errorf("%w; the read through curl: %w", ghFailed, err)
 		}
 		return visibility, source, nil
 	case errors.As(err, new(*transportError)), errors.Is(err, errNoCurlRead):
 		visibility, lsErr := g.lsRemote(ctx, githubOrigin, slug)
 		if lsErr != nil {
-			return "", "", fmt.Errorf("%w, %w, and git ls-remote could not answer: %w", unreached, err, lsErr)
+			return "", "", fmt.Errorf("%w, %w, and git ls-remote could not answer: %w", ghFailed, err, lsErr)
 		}
 		return visibility, VisibilityFromLsRemote, nil
 	case errors.Is(err, errNoTimeForCurl):
-		return "", "", fmt.Errorf("%w, and %w", unreached, err)
+		return "", "", fmt.Errorf("%w, and %w", ghFailed, err)
 	default:
-		return "", "", fmt.Errorf("%w, and curl could not answer: %w", unreached, err)
+		return "", "", fmt.Errorf("%w, and curl could not answer: %w", ghFailed, err)
 	}
 }
 

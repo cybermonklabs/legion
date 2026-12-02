@@ -2805,7 +2805,14 @@ describe("board keymap with pointer focus on a scroll box", () => {
     const { cleanup } = renderBoard({}, undefined, keyboardIssues);
     let helpOpened = 0;
     const unregisterHelp = appKeymap.register("global", [
-      { id: "help", keys: "?", label: "Keyboard shortcuts", run: () => (helpOpened += 1) },
+      {
+        // It only counts its presses, so it moves no one's focus.
+        effect: "moves nothing",
+        id: "help",
+        keys: "?",
+        label: "Keyboard shortcuts",
+        run: () => (helpOpened += 1),
+      },
     ]);
     try {
       const board = await screen.findByRole("region", { name: "Project board" });

@@ -272,6 +272,16 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 // holds it to the layout's names.
 const PrivateCopyBase = "/var/run/legion/private"
 
+// RoleStateBase is where a guard keeps a repository's private or internal visibility answer for
+// privateVisibilityBound (keepVisibility): in an issue pod, the role's own memory-backed state
+// directory, which `legion launcher role-init` binds back at this path inside that role's own
+// mount namespace alone (internal/launcher's FixedRoot and RoleStateDir), so no other role of the
+// pod reaches it, though every role runs as one user; the controller's pod mounts its one role's
+// there. It lasts the pod's life and is not cleared per generation. It is spelled here because
+// internal/launcher imports this package, and internal/launcher's layout test holds it to the
+// layout's names.
+const RoleStateBase = "/var/run/legion/state"
+
 // privateCopyFallback is where the copy is made where PrivateCopyBase does not exist: /tmp itself,
 // which role-init also gives each role of an issue pod as a directory of its own. Neither TMPDIR
 // nor XDG_STATE_HOME is read for it: a pod tells its roles a TMPDIR and a state home on the issue's
@@ -408,6 +418,11 @@ type child struct {
 	dir string
 	// env is what the child's environment carries beyond the guard's own (Guard.env).
 	env []string
+	// environ, where it is not nil, is the child's whole environment, in place of the one
+	// Guard.env builds from the base: the environment of a gh read that Options.GhRead answered,
+	// which was built from Guard.env already (Guard.ghReadChild). env and inherit are then not
+	// read.
+	environ []string
 	// inherit, where it is not nil, makes from the base environment Guard.command reads for this
 	// child which of that base's entries the child keeps, each read as its name and its value,
 	// which Guard.env splits once. It is made from the whole base because what one entry may keep
@@ -438,6 +453,10 @@ type child struct {
 	// run answers what is left: the standard error, unless stderr takes that too. A reader that
 	// takes a blob at a time as git writes it holds one blob, not all of them (blobBatch).
 	stdout io.Writer
+	// output, where it is not nil, is the reader of what a gh read that Options.GhRead answered
+	// prints (GhReadChild.Output, Guard.ghReadChild): run hands it the writer of the child's
+	// standard error, and the child writes to the writer it answers in that one's place.
+	output func(stderr io.Writer) (io.Writer, func(status int))
 }
 
 // program is where name is, read from the base environment's PATH rather than from this
@@ -459,6 +478,12 @@ func program(base []string, name string) string {
 // together unless c.stderr takes err or c.stdout takes out. The error is a child that could not
 // be run at all: one that did not start, one the end of ctx stopped, which is a *stoppedError, or
 // one a signal ended, which has no status. A status is an answer, and no status is not.
+//
+// Where c.output is set, the child writes through the writer it answers for the writer of its
+// standard error: both streams, as one writer, where run reads them together, so exec still copies
+// them through one pipe and one goroutine writes printed; its standard error alone where c.stderr
+// or c.stdout takes a stream. The end c.output answers is called once the child has run, whatever
+// it answered, with the status the child ran to (procgroup.ExitStatus), and before printed is read.
 func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 	cmd, killed := g.command(ctx, c)
 	var printed bytes.Buffer
@@ -469,8 +494,18 @@ func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 	if c.stdout != nil {
 		cmd.Stdout = c.stdout
 	}
+	end := func(int) {}
+	if c.output != nil {
+		var through io.Writer
+		through, end = c.output(cmd.Stderr)
+		if c.stderr == nil && c.stdout == nil {
+			cmd.Stdout = through
+		}
+		cmd.Stderr = through
+	}
 	started := time.Now()
 	err := procgroup.Err(cmd.Run())
+	end(procgroup.ExitStatus(cmd.ProcessState))
 	switch {
 	case killed():
 		return 0, printed.String(), stopped(ctx, c, started)
@@ -489,7 +524,10 @@ func (g *Guard) command(ctx context.Context, c child) (*exec.Cmd, func() bool) {
 	base := g.base()
 	cmd := exec.CommandContext(ctx, program(base, c.argv[0]), c.argv[1:]...)
 	cmd.Dir = c.dir
-	cmd.Env = g.env(base, c.inherit, c.env...)
+	cmd.Env = c.environ
+	if cmd.Env == nil {
+		cmd.Env = g.env(base, c.inherit, c.env...)
+	}
 	cmd.Stdin = c.stdin
 	cmd.ExtraFiles = c.files
 	// procgroup before any other SysProcAttr field, as its doc requires: it replaces the whole

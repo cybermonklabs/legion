@@ -219,15 +219,11 @@ func cancelled(run Run) bool {
 	return run.Conclusion != nil && *run.Conclusion == delivery.DeliveryRunConclusionCancelled
 }
 
-// Midnight is the UTC midnight of the UTC day t is on: the day a day part, a day row and an eval
-// window's day are of.
 func Midnight(t time.Time) time.Time {
 	t = t.UTC()
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 }
 
-// windowDays is the UTC midnight of every day window covers, oldest first, and always at least
-// one: a window ending exactly at midnight covers none of the day that starts then.
 func windowDays(window Window) []time.Time {
 	first := Midnight(window.From)
 	last := Midnight(window.To)
@@ -339,7 +335,6 @@ func OpenToMergeDay(day time.Time, prs []PR) []DayPart {
 	})
 }
 
-// leadTimeDay is a lead time's part of day: the minutes of every pull request minutesOf times.
 func leadTimeDay(day time.Time, prs []PR, minutesOf func(PR) (float64, bool)) []DayPart {
 	var minutes []float64
 	for _, pr := range prs {
