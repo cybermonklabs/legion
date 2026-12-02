@@ -449,6 +449,10 @@ type child struct {
 	// answer of which of them the clone holds, alone (Guard.advertised). Nil answers the two
 	// together.
 	stderr io.Writer
+	// stdout, where it is not nil, takes the child's standard output as the child writes it, and
+	// run answers what is left: the standard error, unless stderr takes that too. A reader that
+	// takes a blob at a time as git writes it holds one blob, not all of them (blobBatch).
+	stdout io.Writer
 	// output, where it is not nil, is the reader of what a gh read that Options.GhRead answered
 	// prints (GhReadChild.Output, Guard.ghReadChild): run hands it the writer of the child's
 	// standard error, and the child writes to the writer it answers in that one's place.
@@ -471,15 +475,15 @@ func program(base []string, name string) string {
 }
 
 // run runs c under ctx and answers its exit status and everything it printed, out and err
-// together unless c.stderr takes err. The error is a child that could not be run at all: one that
-// did not start, one the end of ctx stopped, which is a *stoppedError, or one a signal ended,
-// which has no status. A status is an answer, and no status is not.
+// together unless c.stderr takes err or c.stdout takes out. The error is a child that could not
+// be run at all: one that did not start, one the end of ctx stopped, which is a *stoppedError, or
+// one a signal ended, which has no status. A status is an answer, and no status is not.
 //
 // Where c.output is set, the child writes through the writer it answers for the writer of its
 // standard error: both streams, as one writer, where run reads them together, so exec still copies
 // them through one pipe and one goroutine writes printed; its standard error alone where c.stderr
-// takes it. The end c.output answers is called once the child has run, whatever it answered, with
-// the status the child ran to (procgroup.ExitStatus), and before printed is read.
+// or c.stdout takes a stream. The end c.output answers is called once the child has run, whatever
+// it answered, with the status the child ran to (procgroup.ExitStatus), and before printed is read.
 func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 	cmd, killed := g.command(ctx, c)
 	var printed bytes.Buffer
@@ -487,11 +491,14 @@ func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 	if c.stderr != nil {
 		cmd.Stderr = c.stderr
 	}
+	if c.stdout != nil {
+		cmd.Stdout = c.stdout
+	}
 	end := func(int) {}
 	if c.output != nil {
 		var through io.Writer
 		through, end = c.output(cmd.Stderr)
-		if c.stderr == nil {
+		if c.stderr == nil && c.stdout == nil {
 			cmd.Stdout = through
 		}
 		cmd.Stderr = through
