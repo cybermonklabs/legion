@@ -76,6 +76,14 @@ func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	return answered(t, options...)
 }
 
+// MovedAtTheGiveUp is movedAtTheGiveUp, for a test outside the package: fake, held as the row holds
+// it until the test's give-up and then moved past every deadline armed on it, so a call that waits
+// on a bound armed there, such as a start's hang guard, ends at the give-up with that bound's error
+// rather than at the test binary's -timeout. Under -timeout 0 it arms nothing.
+func MovedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
+	return movedAtTheGiveUp(t, fake)
+}
+
 // WithReconnectWaitTick runs tick at each pass of the client's wait for a reconnect
 // (ensureConnWithContext), before the pass blocks, and reads a connection event tick causes before
 // the wait looks at its context, so a test outside the package can tell a publish is inside that

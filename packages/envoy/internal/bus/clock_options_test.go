@@ -739,6 +739,39 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	return append([]ConnectOption{WithStartHangGuard(left), WithRequestWait(left)}, options...)
 }
 
+// movedAtTheGiveUp is fake, for a client whose own clock (WithClock) a row holds or moves itself,
+// moved once the test's give-up (testwait.GiveUpAt) has come: a function on the real clock reads
+// what is armed on fake then and moves it, on a goroutine of its own (StartMove), to the last of
+// those deadlines, or to its present when that is later, so every bound armed on it fires; with
+// nothing armed it moves nothing. A fake fires no timer by itself, so without the move a start's
+// hang guard armed on it, the time left to the give-up that answered gives it, would never fire.
+// The clock stays exactly as the row holds it until the give-up, so no verdict changes. At the
+// give-up the row has already failed, and the move only ends a call that would otherwise hold the
+// test until the binary's -timeout, such as a start whose server never answers, which then ends
+// with the guard's error naming what it waited for. The moment is read once, here, and a cleanup
+// stops the function, so a row that ends before it moves nothing. Nobody joins the move: a timer's
+// function that never returns holds only the move's own goroutine. Under -timeout 0, whose waits
+// have no end, it arms nothing.
+func movedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return fake
+	}
+	move := time.AfterFunc(time.Until(end), func() {
+		armed := fake.Armed()
+		if len(armed) == 0 {
+			return
+		}
+		target := armed[len(armed)-1]
+		if now := fake.Now(); now.After(target) {
+			target = now
+		}
+		fake.StartMove("the move of the client's clock at the test's give-up", target)
+	})
+	t.Cleanup(func() { move.Stop() })
+	return fake
+}
+
 // cutUntilDisconnected stops server and waits until client's disconnect hook has run, so the
 // disconnect's connection event is behind the row before it waits on the reconnect.
 func cutUntilDisconnected(t *testing.T, client *Client, server *testnats.Server) {
