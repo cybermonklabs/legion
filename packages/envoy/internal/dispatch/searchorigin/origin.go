@@ -10,10 +10,10 @@
 // text (accesslog.Clip): at most 256 bytes, and, for text a column already stores, the very cut
 // the line keeps, so the record and the line name one caller and one client.
 //
-// An Origin's fields are unexported, so api makes one only through FromRoute or ForAnswerRun, and
-// api's runSearch takes one as a parameter of its own, so a call that names no origin does not
-// build. The zero Origin names no source: it is not Valid, and runSearch refuses it at run time
-// and stores no record (Origin).
+// An Origin's fields are unexported, so api makes one only through FromRoute, ForAnswerRun or
+// ForStoredAnswerRun, and api's runSearch takes one as a parameter of its own, so a call that
+// names no origin does not build. The zero Origin names no source: it is not Valid, and runSearch
+// refuses it at run time and stores no record (Origin).
 package searchorigin
 
 import (
@@ -24,10 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// AnswererSource is the source of a search the answerer runs for an answer run (ForAnswerRun):
-// the searches api's goingSearch runs, and a search a route serves on a context that carries such
-// an origin (WithAnswerer). With the three routes' paths it is one of the four sources a search's
-// record may hold.
+// AnswererSource is the source of a search the answerer runs for an answer run (ForAnswerRun,
+// ForStoredAnswerRun): the searches api's goingSearch and the fast tier's goingNamedHit run, and a
+// search a route serves on a context that carries such an origin (WithAnswerer). With the three
+// routes' paths it is one of the four sources a search's record may hold.
 const AnswererSource = "answerer"
 
 // Route is one of the three routes a search is called through, whose path is the source its
@@ -83,6 +83,21 @@ func FromRoute(r *http.Request, route Route) Origin {
 // request's line (accesslog.Caller), which the context such a run takes (api's detachedFrom) masks.
 func ForAnswerRun(asking *http.Request) Origin {
 	return of(asking, AnswererSource)
+}
+
+// ForStoredAnswerRun is the origin ForAnswerRun made of a request served before, rebuilt from the
+// caller's kind and id and the client stored of it then (that origin's CallerKind, CallerID and
+// Client): a command-bar run keeps them on its going_runs row (api's createGoingRun), since its
+// tools search long after the request that started it was answered. A kind stored as "", a row of
+// a build that stored none, names the anonymous caller, as accesslog.Caller names a request nothing
+// was noted on, and a client stored as "" names none. The id and the client are kept as
+// ForAnswerRun keeps them (keep), so the origin holds no more of them than the request's line held,
+// and nothing a text column refuses, whatever the row holds.
+func ForStoredAnswerRun(callerKind, callerID, client string) Origin {
+	if callerKind == "" {
+		callerKind = accesslog.KindAnonymous
+	}
+	return Origin{source: AnswererSource, callerKind: callerKind, callerID: keep(callerID), client: keep(client)}
 }
 
 // of is the origin of a search from source for the caller the authentication layer noted on r
@@ -144,6 +159,6 @@ func (o Origin) CallerID() string { return o.callerID }
 func (o Origin) Client() string { return o.client }
 
 // Valid reports whether o names a source, which every origin FromRoute makes of one of the three
-// routes and every origin ForAnswerRun makes does, whatever its caller and client. The zero
-// Origin names none, so it is not valid, and runSearch refuses it (Origin).
+// routes and every origin ForAnswerRun or ForStoredAnswerRun makes does, whatever its caller and
+// client. The zero Origin names none, so it is not valid, and runSearch refuses it (Origin).
 func (o Origin) Valid() bool { return o.source != "" }

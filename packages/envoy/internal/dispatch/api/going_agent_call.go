@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -144,11 +145,14 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 }
 
 // goingCallRun is the run a call is made for, as its row stands at the call: its kind is
-// agentwire.RunNewIssue for a new-issue run, "" for a run of its person's words, and its mode is
-// going_runs.mode, ask or auto_review, "" for a run stored with none.
+// agentwire.RunNewIssue for a new-issue run, "" for a run of its person's words, its mode is
+// going_runs.mode, ask or auto_review, "" for a run stored with none, and origin is the answerer
+// origin of its searches, for the caller and the client that started it, as its row keeps them
+// (searchorigin.ForStoredAnswerRun).
 type goingCallRun struct {
 	id, login, kind, level, mode string
 	used                         agentwire.Budget
+	origin                       searchorigin.Origin
 }
 
 // runCall makes the call: it checks the run's lease, resolves the run's person from its grant,
@@ -190,7 +194,7 @@ func (a *AgentListener) runCall(ctx context.Context, request agentwire.CallReque
 	var answer agentwire.CallAnswer
 	switch request.Kind {
 	case agentwire.KindRoute:
-		answer, refusal = a.routeCall(ctx, request, run.login, doer)
+		answer, refusal = a.routeCall(ctx, request, run.login, run.origin, doer)
 	case agentwire.KindGitHub:
 		answer, refusal = a.githubRead(ctx, request, doer)
 	case agentwire.KindWeb:
@@ -336,10 +340,12 @@ func (a *AgentListener) callRun(ctx context.Context, request agentwire.CallReque
 	var state *string
 	var used []byte
 	var withdrawer goingRunWithdrawer
+	var client, callerKind, callerID string
 	err := a.s.deps.Store.Pool.QueryRow(ctx, `
-		select author_login, coalesce(kind, ''), coalesce(level, ''), coalesce(mode, ''), budget_used, lease_token::text, state, `+goingRunWithdrawerOf("r.id")+`
+		select author_login, coalesce(kind, ''), coalesce(level, ''), coalesce(mode, ''), budget_used, lease_token::text, state, `+goingRunWithdrawerOf("r.id")+`,
+		  coalesce(client, ''), coalesce(caller_kind, ''), coalesce(caller_id, '')
 		from going_runs r where id = $1::uuid
-	`, request.Run).Scan(&run.login, &run.kind, &run.level, &run.mode, &used, &token, &state, &withdrawer)
+	`, request.Run).Scan(&run.login, &run.kind, &run.level, &run.mode, &used, &token, &state, &withdrawer, &client, &callerKind, &callerID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return goingCallRun{}, goingStaleLease(request.Run)
 	}
@@ -358,6 +364,7 @@ func (a *AgentListener) callRun(ctx context.Context, request agentwire.CallReque
 	if err := json.Unmarshal(used, &run.used); err != nil {
 		return goingCallRun{}, goingAgentFailed(agentwire.CallCall, err)
 	}
+	run.origin = searchorigin.ForStoredAnswerRun(callerKind, callerID, client)
 	return run, nil
 }
 
@@ -420,8 +427,9 @@ func (s *server) goingCallLandings(ctx context.Context, key goingCallKey) ([]*go
 }
 
 // routeCall makes a call of kind route: the tool's rows, by its name and arguments, through the
-// route table in-process as the run's person (login). A write runs only as the row of the run's
-// plan it names, held to it by rowGate under the call key's lock, with the row's arguments as
+// route table in-process as the run's person (login), each request carrying origin, the answerer
+// origin of the run's searches (searchorigin.WithAnswerer). A write runs only as the row of the
+// run's plan it names, held to it by rowGate under the call key's lock, with the row's arguments as
 // rowGate answers them, each new issue of the plan they name by its key (resolveNewIssues), posted
 // on the issue the row names where it is a send to an agent session (going_messages.go), and what
 // it came to is kept on that row (recordRow), a panic of its route as a failure of the server's
@@ -441,7 +449,13 @@ func (s *server) goingCallLandings(ctx context.Context, key goingCallKey) ([]*go
 // (forcedSiblingCopy). A read of an uploaded file's version answers what its file's words make of
 // the route's answer (goingUploadedFile.told), and the roster read the agents list with the claims
 // of each session and the gone sessions that hold one (goingRosterTold).
-func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, login string, doer goingInProcess) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
+func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, login string, origin searchorigin.Origin, doer goingInProcess) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
+	// Every request the call sends in-process carries the run's answerer origin on its context,
+	// as a request carries its condition (withGoingCondition): a search route it reaches
+	// (dispatch_search, which the agent's own search calls too) records the search as the
+	// answerer's, for the caller and the client that started the run, and not as the route's for
+	// the run's person with no User-Agent (searchorigin.FromRoute).
+	ctx = searchorigin.WithAnswerer(ctx, origin)
 	key := goingCallKey{run: request.Run, step: request.Step, call: request.Call}
 	release, held := a.keys.lock(ctx, key, a.callKeyWait)
 	if !held {

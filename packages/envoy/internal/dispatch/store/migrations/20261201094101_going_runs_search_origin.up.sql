@@ -1,0 +1,24 @@
+-- 20261201094101_going_runs_search_origin.up.sql — the caller and the client that started a run.
+--
+-- Each search keeps a record of where it came from (20261130120654, search_records): its source,
+-- its caller's kind and id, and its client, the request's User-Agent. Each search of an answer run
+-- is the answerer's, for the caller and the client of the request that asked for the run. A run of
+-- the command bar's agent (20261112173940) searches through its tools long after the request that
+-- started it, POST /api/v1/going/runs, was answered, and its tools reach the search routes in
+-- process, as the run's person and with no User-Agent. So the run keeps what its searches record
+-- of that request:
+--
+--   client       the request's User-Agent as a search's record keeps it: each run of bytes that
+--                are not UTF-8, and each U+0000, replaced by U+FFFD, then cut as its access-log
+--                line cuts it (256 bytes).
+--   caller_kind  the kind of the request's caller as that line names it: user, token and the rest.
+--   caller_id    the caller's id as that line names it, kept as the client is.
+--
+-- Three nullable columns with no default and no check: Postgres records each in the catalog and
+-- rewrites no row. A row an earlier build wrote reads null in each, and its run's searches are
+-- the answerer's for the anonymous caller with no client, as the access log names a request
+-- nothing was noted on. An earlier build that writes a run while this one rolls writes none of
+-- them, which reads the same (cmd/dispatch/README.md, "Database migrations"). The identifier is
+-- the UTC moment this was written, as `migrationid` requires of every migration past the numbered
+-- series.
+alter table going_runs add column client text, add column caller_kind text, add column caller_id text;

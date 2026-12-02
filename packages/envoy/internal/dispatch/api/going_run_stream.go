@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
 // GoingRunEventsChannel is the NOTIFY channel each transaction that appends a run's frames
@@ -191,7 +192,10 @@ type goingRunInput struct {
 // continues, which must be the caller's own, the newest run of its conversation and ended; it
 // joins that run's conversation. The run is written queued, with its grant, under the person's
 // run lock, which refuses it 429 GOING_RUN_QUEUE_FULL where the person has as many runs queued as
-// one may (admitGoingRun), and announced on GoingRunsChannel so a waiting claim takes it.
+// one may (admitGoingRun), and announced on GoingRunsChannel so a waiting claim takes it. The row
+// keeps the caller and the client of this request (searchorigin.ForAnswerRun): the run's tools
+// search long after this request is answered, in process and with no User-Agent, and each of
+// their searches is recorded as the answerer's for them (routeCall).
 func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	grant, err := s.goingGrantOf(r)
 	if err != nil {
@@ -259,7 +263,8 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.GoingInput, fmt.Sprintf("line %q is none of ask, do and file: leave it out for a run not started from the line on top", input.Line))
 		return
 	}
-	run := goingNewRun{id: uuid.NewString(), login: grant.login, words: words, chip: chip, kind: input.Kind, level: level, mode: mode, line: input.Line}
+	run := goingNewRun{id: uuid.NewString(), login: grant.login, words: words, chip: chip, kind: input.Kind, level: level, mode: mode, line: input.Line,
+		origin: searchorigin.ForAnswerRun(r)}
 	run.conversation = run.id
 	var follows string
 	if continues := strings.TrimSpace(input.Continues); continues != "" {

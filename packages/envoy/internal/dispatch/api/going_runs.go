@@ -15,14 +15,17 @@ import (
 	"github.com/sjawhar/envoy/going/agent"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A going run is one run of the command bar's agent (going_runs, migrations 20261112173940 and
 // 20261119201453): what its person asked and where, its level and mode, the conversation it
-// belongs to and the run it continues, where it is (its state and why it stopped), and what it
-// spent of its level's budget, beside its steps, events, grant, landings and plans. A conversation
-// is a chain of runs, each a follow-up of the one before it, named by the id of its first run.
+// belongs to and the run it continues, where it is (its state and why it stopped), what it spent
+// of its level's budget, and the caller and the client of the request that started it
+// (20261201094101), for whom each search of its tools is recorded (routeCall), beside its steps,
+// events, grant, landings and plans. A conversation is a chain of runs, each a follow-up of the
+// one before it, named by the id of its first run.
 //
 // The short answer of a pause in typing (R3) writes no row here: it is a going request with its
 // going events (going.go). So every row here is a run, and the claim, History and the sweep read
@@ -325,7 +328,9 @@ func goingConversationListed(n int) string {
 // goingNewRun is a run as its start writes it: its id, its person's canonical login, the words
 // and the chip, its kind (agentwire.RunNewIssue, or "" for a run of the words), its level and
 // mode, the line on top it was started from ("" for none), the conversation it belongs to (its
-// own id for a first run) and the run it continues (nil for a first run).
+// own id for a first run), the run it continues (nil for a first run), and the origin of its
+// searches: the answerer, for the caller and the client of the request that started it
+// (searchorigin.ForAnswerRun), which the row keeps as its client, caller_kind and caller_id.
 type goingNewRun struct {
 	id, login, words  string
 	chip              *goingContext
@@ -333,6 +338,7 @@ type goingNewRun struct {
 	line              string
 	conversation      string
 	continues         *string
+	origin            searchorigin.Origin
 }
 
 // insertGoingRun writes run in tx, queued at the shape this build saves (goingRunShape), as the
@@ -343,10 +349,12 @@ func insertGoingRun(ctx context.Context, tx pgx.Tx, run goingNewRun) (goingRun, 
 		return goingRun{}, err
 	}
 	written, err := scanGoingRun(tx.QueryRow(ctx, `
-		insert into going_runs as r (id, author_login, words, context, conversation_id, continues, kind, level, mode, line, state, shape)
-		values ($1::uuid, $2, $3, $4::jsonb, $5::uuid, $6::uuid, nullif($7, ''), $8, $9, nullif($10, ''), 'queued', $11)
+		insert into going_runs as r (id, author_login, words, context, conversation_id, continues, kind, level, mode, line, state, shape,
+		  client, caller_kind, caller_id)
+		values ($1::uuid, $2, $3, $4::jsonb, $5::uuid, $6::uuid, nullif($7, ''), $8, $9, nullif($10, ''), 'queued', $11, $12, $13, $14)
 		returning `+goingRunColumns,
-		run.id, run.login, run.words, chip, run.conversation, run.continues, run.kind, run.level, run.mode, run.line, goingRunShape))
+		run.id, run.login, run.words, chip, run.conversation, run.continues, run.kind, run.level, run.mode, run.line, goingRunShape,
+		run.origin.Client(), run.origin.CallerKind(), run.origin.CallerID()))
 	if err != nil {
 		return goingRun{}, fmt.Errorf("record the run: %w", err)
 	}

@@ -1126,6 +1126,49 @@ func TestAnAnswerersSearchRecordsTheClientOfTheQuestion(t *testing.T) {
 	}
 }
 
+// The fast tier's keyword search of a question's words (goingNamedHit) is a search of the
+// answerer too: a question that names an issue by its key, which the fast tier answers with that
+// issue and no model, stores one record of its words, source answerer and keyword-only, with the
+// caller and the client of the request that asked it, whichever version of the route asked it,
+// each question asked with a User-Agent of its own. The record holds every field of RA2-1 as the
+// fast tier's search sent and answered it (requireSearchRecordFields): the project the question
+// named as its filter, and the hits runGoingSearch answers for the key in that project, which the
+// test reads after the run in a direct search of its own, whose record names another source.
+func TestTheFastTiersSearchRecordsTheAskingClient(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{answerer: &scriptedAnswerer{}})
+	for _, row := range []struct {
+		path, project, login, agent string
+	}{
+		{"/api/v1/going/requests", "FAST", "alice", "Mozilla/5.0 (X11; Linux x86_64)"},
+		{"/api/v2/going-requests", "QUICK", "bob", "pi-envoy/1.4.0"},
+	} {
+		t.Run(row.path, func(t *testing.T) {
+			key, _ := seedGoingProject(t, handler, row.project)
+			before := time.Now()
+			askAs(t, handler, row.path, row.login, row.agent, map[string]any{"words": key, "project": row.project})
+			served.detached.wait()
+			after := time.Now()
+			record := oneSearchRecord(t, database, "words = $1", key)
+			if record.Source != searchorigin.AnswererSource || !record.KeywordsOnly || record.CallerKind != accesslog.KindUser ||
+				record.CallerID != row.login || record.Client != row.agent {
+				t.Errorf("the fast tier's search of %s is recorded as %s, keyword-only %t, for %s %q from %q; want answerer, keyword-only, for user %q from %q",
+					key, record.Source, record.KeywordsOnly, record.CallerKind, record.CallerID, record.Client, row.login, row.agent)
+			}
+			want := storedSearchRecord{Source: searchorigin.AnswererSource, CallerKind: accesslog.KindUser, CallerID: row.login, Client: row.agent,
+				Words: key, KeywordsOnly: true, Limit: searchDefaultLimit, Filters: searchRecordFilters{Projects: []string{row.project}, ProjectCount: 1}}
+			found, err := served.runGoingSearch(t.Context(), directSearchOrigin(), key, row.project, model.Actor{Kind: "user", ID: row.login}, true)
+			if err != nil {
+				t.Fatalf("the direct keyword search of %s: %v", key, err)
+			}
+			for _, result := range found.Results {
+				want.ResultKinds, want.ResultIDs = append(want.ResultKinds, result.Kind), append(want.ResultIDs, result.ID)
+			}
+			requireSearchRecordFields(t, "the fast tier's search of "+key+" asked through "+row.path, record, want, before, after)
+		})
+	}
+}
+
 // The record holds the results the search answered, each as its kind and id in rank order, and
 // the page's offset, and no other text of a hit: a page read at offset 2 of three hits is stored
 // as those three, page_offset 2, and the row's text holds no title and no snippet of them.
