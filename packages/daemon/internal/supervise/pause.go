@@ -114,10 +114,10 @@ func (m *Machine) startCutShort() bool {
 // hold's own timer, a prompt retirement, a death, a stale address, a stall, a wake's turn and a
 // waiting relaunch — a role in a turn runs on and a launch held until ready goes ahead. The
 // resume's event (ResumePause) is one such decision, and a resume whose event never reaches this
-// machine — one another daemon made — is met by the claim's next decision. Its pause has ended
-// when it is not the open pause, a later pause's included: a later pause's own request writes its
-// id on the hold (holdSuspension), so a hold that still names an earlier one was taken over by no
-// pause.
+// machine — one an earlier boot, or a daemon of an earlier release during an upgrade, made — is
+// met by the claim's next decision. Its pause has ended when it is not the open pause, a later
+// pause's included: a later pause's own request writes its id on the hold (holdSuspension), so a
+// hold that still names an earlier one was taken over by no pause.
 func (m *Machine) dropEndedPauseHold() {
 	if m.held == nil || m.held.Pause == 0 || m.pauseOpen(m.held.Pause) {
 		return
