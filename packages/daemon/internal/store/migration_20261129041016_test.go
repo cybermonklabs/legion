@@ -26,11 +26,13 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // outbox_kind_check again without merge_holds_changed. The negative control is the store before
 // the migration, which holds both rows and admits the kind. Every other row stays: a notice of
 // another kind and a merge-queue removal, the merger's other held message. After it the check
-// admits exactly the kinds the outbox's lanes run (record.OutboxLanes): no kind this release
-// queues is refused, and no kind it cannot run is admitted. Its way back, the last paragraph of the
-// migration's header (migrations.WayBack), writes the check again with merge_holds_changed, which
-// the release before queues at each change of the document, and deletes the migration's version
-// row, so the roll-forward applies the file again and deletes what that release queued.
+// admits exactly the kinds the outbox's lanes run (record.OutboxLanes) but the three of the fix's
+// 20261130205630, which stands above this one and adds them to the list it finds: no other kind
+// this release queues is refused, and no kind it cannot run is admitted. Its way back, the last
+// paragraph of the migration's header (migrations.WayBack), writes the check again with
+// merge_holds_changed, which the release before queues at each change of the document, and
+// deletes the migration's version row, so the roll-forward applies the file again and deletes
+// what that release queued.
 func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -80,9 +82,18 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 		t.Fatalf("the queued rows after the migration = %q, want %q: the merge holds' two rows gone, every other row kept", got, kept)
 	}
 	refused("after the migration")
+	// The three kinds the fix's own migration adds, which stands above this one
+	// (20261130205630_fix_beside_steps) and which this database has not applied here: the lanes
+	// run them, and the check admits them only once that migration has added them to the list it
+	// finds. Every other kind of every lane is admitted here, and no kind this release cannot run
+	// is.
+	above := []record.OutboxKind{record.OutboxKindFixJobRead, record.OutboxKindCINews, record.OutboxKindBesideBranchesDelete}
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
+			if slices.Contains(above, kind) {
+				continue
+			}
 			lanes = append(lanes, string(kind))
 		}
 	}
@@ -90,7 +101,7 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	admitted := admittedOutboxKinds(t, store)
 	slices.Sort(admitted)
 	if !slices.Equal(admitted, lanes) {
-		t.Fatalf("after the migration the kind check admits %v, want the kinds the outbox's lanes run, %v", admitted, lanes)
+		t.Fatalf("after the migration the kind check admits %v, want the kinds the outbox's lanes run but the three %v of the migration above it, %v", admitted, above, lanes)
 	}
 
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, dropMergeHoldsVersion, dropMergeHoldsRelease)); err != nil {
