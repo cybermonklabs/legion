@@ -2363,15 +2363,23 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
       await expectReasonsAtThePress(page, atCard, [cardReply, cardEdit]);
 
       // The Comments tab's box opens over words the reader selects, from the selection bar's
-      // Comment, in Details, which is then opened with the header's control: the Shift+M that
-      // `openDetails` presses would be typed into a box that holds the focus.
+      // Comment, in Details. Details may be open already, from the place before or from the
+      // Comment itself; where it is not, it is opened with the header's control, since the
+      // Shift+M that `openDetails` presses would be typed into a box that holds the focus.
       const atComments = `the Comments tab's box over the spec at ${width} px`;
       await openPageState(page, seeded.key, { kind: "document" });
       await selectEditorText(page, requirementText(4));
       await barAction(page, "Comment");
-      await identityBlock(page)
-        .getByRole("button", { exact: true, name: CONTROL_LABELS.details })
-        .click();
+      const detailsControl = identityBlock(page).getByRole("button", {
+        exact: true,
+        name: CONTROL_LABELS.details,
+      });
+      await nextFrames(page);
+      // The Comment has had two frames to draw its box and to open Details where it opens it, so
+      // one read of the header's control says whether Details is open now.
+      if ((await detailsControl.getAttribute("aria-expanded")) === "false") {
+        await detailsControl.click();
+      }
       const commentsTab = marginShell(page).locator("[data-margin-composer]:not([hidden])");
       await expect(commentsTab, `${atComments}: Details draws no box`).toBeVisible();
       await expectReasonsAtThePress(page, atComments, [
