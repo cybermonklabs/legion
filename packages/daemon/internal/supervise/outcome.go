@@ -43,7 +43,7 @@ import (
 // every claim at once in an outage. The end of a process that never registered as the session its
 // claim records with no file says nothing against the agent either where that process is one an
 // earlier release started (runtime.OutcomeEarlierReleaseProcessEnded) or a resume Oh My Pi made by
-// the session's id (runtime.OutcomeResumeByAgentUnregistered, dispatch://INFRA-4108): the first is
+// the session's id (runtime.OutcomeResumeByAgentUnregistered): the first is
 // that release's agent and not the claim's, and the second is a resume whose session the pod's
 // launcher cannot look up, so its end cannot tell a session that is gone from an agent that
 // failed, and the next try forgets the session (resumeByID).

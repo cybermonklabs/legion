@@ -27,8 +27,7 @@ const onActions = process.env.GITHUB_ACTIONS === "true";
 // 5000 ms default: `bun run test`'s workers declare 300000 ms (`test-timeout-preload.ts`), but a
 // run of this file alone takes no worker and keeps 5000 ms. In a pod where Go tests ran, or with
 // three CPU loops on its 2 CPUs, every case failed there with "until gave up waiting for the
-// probe's report, 1000 ms before the row's guard of 5000 ms" (measured on 2026-11-28 at
-// cybermonklabs/legion#5929's c54a88df; dispatch://INFRA-3904/comment/3b6fde09-c1cb-4c5a-8b24-980ee3c984c7).
+// probe's report, 1000 ms before the row's guard of 5000 ms".
 // Each case therefore takes the package's guard as its own, as the cases of
 // `legion-stall-watchdog-omp.test.ts` do: the case calls `useRowGuard` for the shared wait's
 // deadline and passes the same value as `test`'s third argument for Bun's row kill, and the
@@ -147,8 +146,7 @@ test.skipIf(omp === undefined && !onActions)(
 // passes it (`capability/mcp.ts` asks only for a `command` or a `url`) and hands the manager a
 // stdio server with an empty command (`convertToLegacyConfig` in `mcp/config.ts`), which
 // `validateServerConfig` refuses. A server with neither a `command` nor a `url` never reaches the
-// manager: discovery drops it, and the row reads "no MCP server configured" (measured on
-// 2026-11-27 at that tag).
+// manager: discovery drops it, and the row reads "no MCP server configured" (measured at that tag).
 test.skipIf(omp === undefined && !onActions)(
   "the production host's mcp row fails for a lazy server whose configuration the host refuses, naming the host's validation error",
   async () => {

@@ -194,9 +194,7 @@ type Delivery struct {
 	// PromptRetires), which only a prompt the agent acknowledged and never answered spends; none
 	// of the failures counted here is charged. A send lost to the transport and every answered
 	// failure wait for the next hello, sweep, turn end or ready — for ever, by design — so a claim
-	// can sit for days with its budget untouched, and this record is what names why (INFRA-1480:
-	// two planning tasks held 31 and 33 hours, whose only record of each failed send was a log
-	// line inside the pod, so diagnosing the stall took a person and a hand-run check in there).
+	// can sit for days with its budget untouched, and this record is what names why.
 	// All three are written together on every such failure, and cleared together where the
 	// budgets are cleared (confirmCarrying), so a task that got through carries zeroes.
 	// LastSendError is the far side's text as the daemon keeps any far side's error text
@@ -898,7 +896,7 @@ func (c Claim) openRoundHoldsTask() bool {
 // for many sweeps while the lane works through a fleet, so the first time this hold keeps a
 // delivery back it writes one line naming the delivery and both contracts, and no line again for
 // that delivery (Machine.staleHeldDelivery): a task that waits here is read in the log rather than
-// by elimination of every hold that writes one (dispatch://INFRA-3916 R3).
+// by elimination of every hold that writes one.
 //
 // One task never waits on that third hold: an operator's own, which runs the launch the pacing
 // holds before the row that queues it is reached (runParkedLaunchNow). A person is waiting on
@@ -2242,9 +2240,7 @@ func (m *Machine) issueInTurn() (claim.Token, bool) {
 // behind another claim of its issue in a turn (issueInTurn) or a claim of its issue with
 // background work (issueBackgroundWork), before the issue's architect is told of the hold, once
 // (heldForAdoption). The hold is right however long it lasts, since the roles of an issue share
-// one working copy, but a task that waits this long is a phase that does not move: on OSSV-343
-// (dispatch://INFRA-3916 R6) a tester's task waited 88 minutes behind one turn of the
-// implementer, and nobody was told.
+// one working copy, but a task that waits this long is a phase that does not move.
 const issueHoldTold = 10 * time.Minute
 
 // IssueHoldKind is what holds a phase task back from adopting the working copy its issue's roles
@@ -2362,7 +2358,7 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 
 // LeftEdits is the claim's record of the commits in which the adoption's update of a stale
 // working copy (`jj workspace update-stale`) left the edits that no jj command had recorded, which
-// are no longer on disk (runtime.Adoption, dispatch://INFRA-3916 R1). The role is told in a
+// are no longer on disk (runtime.Adoption). The role is told in a
 // prompt: the sentence staleEditsSentence composes from the record, after the text of every
 // prompt the claim is sent while the record tells (Delivery.message), and marked told at the
 // confirmation of a prompt that carried it (confirmCarrying). It is the claim's and not the task's

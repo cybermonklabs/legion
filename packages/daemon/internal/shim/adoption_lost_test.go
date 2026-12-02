@@ -22,7 +22,7 @@ func (w podWorkspace) recordedOperation() string {
 }
 
 // A working copy whose recorded operation no longer loads is brought up to date with no edit
-// lost (decision 2 of dispatch://INFRA-3916/comment/40d8243a-d8b2-4f44-bc4f-681443124416). In a
+// lost. In a
 // workspace an issue pod provisions, a role changes a tracked file and writes a new one with no
 // jj command between, and another role's workspace writes an operation, abandons the operation
 // this working copy recorded (`jj op abandon`) and deletes it (`jj util gc --expire=now`): every

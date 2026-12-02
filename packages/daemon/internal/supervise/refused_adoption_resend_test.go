@@ -1,10 +1,9 @@
 package supervise
 
 // A task whose adoption the shim refused is sent again once the refusal's cause is gone, with no
-// wake (dispatch://INFRA-3916 R3). A refusal arms nothing: the sweep's observation of a live
+// wake. A refusal arms nothing: the sweep's observation of a live
 // process in a ready claim is the retry of a delivery that waits (observe, table.go), so the next
-// sweep after the cause is gone sends the task. On OSSV-537 the task waited for other reasons —
-// the stale-plugin hold, then the architect's turn — and this holds that retry. A refusal is the
+// sweep after the cause is gone sends the task. A refusal is the
 // shim's answer, so a third one is counted on the pending task like the first two and charges
 // the claim nothing (R7).
 //
@@ -22,7 +21,7 @@ import (
 func TestARefusedAdoptionIsSentAgainAtTheNextSweep(t *testing.T) {
 	const task = "implement the plan"
 	// refusedTwice is the implementer's task refused at its first send and at the sweep after it,
-	// as OSSV-537's was while a git lock another role's cut-off command left stood in the worktree.
+	// while a git lock another role's cut-off command left stands in the worktree.
 	refusedTwice := func(t *testing.T) *harness {
 		t.Helper()
 		h := adoptingHarness(t)

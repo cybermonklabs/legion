@@ -2,7 +2,7 @@ package supervise
 
 // A send that never reaches a turn costs the claim's prompt budget nothing, which only a prompt
 // the agent acknowledged and never answered spends, and leaves one mark: the pending task's record
-// of every failed send. These tests pin both (INFRA-1480).
+// of every failed send. These tests pin both.
 
 import (
 	"context"

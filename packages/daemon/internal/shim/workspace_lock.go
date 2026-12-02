@@ -35,8 +35,7 @@ import (
 // holds its git_import_export.lock across a snapshot, and the adoption's change takes that lock to
 // write git's refs, so a change that loaded the repository before such a snapshot ends only after
 // the snapshot has; there the wait before the check matters where the snapshot loaded the
-// repository before the change and took its locks after it (jj 0.46.0-sami.20261127-111037,
-// measured on 2026-11-28).
+// repository before the change and took its locks after it (jj 0.46.0-sami.20261127-111037).
 
 // workspaceLock is the file of the workspace lock, in the workspace's .jj directory: jj passes over
 // a file there that it does not know, and git ignores .jj.

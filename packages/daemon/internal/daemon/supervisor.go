@@ -110,7 +110,7 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 // (supervise's Deps.IssueInTurn). A claim counts when its published view is in a turn
 // (supervise.ClaimView.InTurn, the one statement of the rule). The rule counts a send in flight
 // because without it two phase tasks to two roles of one issue each read the other as idle and
-// adopt together (dispatch://INFRA-314).
+// adopt together.
 //
 // It reads each machine's published claim rather than any record of turns kept beside them, and
 // it iterates the lock-free snapshot of the machines (supervised) rather than taking s.mu:

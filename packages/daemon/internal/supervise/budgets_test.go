@@ -794,7 +794,7 @@ func TestAStartedTurnResetsBothPromptBudgets(t *testing.T) {
 // retire the process and relaunch the session, as they did before it. An answer from the
 // relaunched process ends its run of silent charges but not the retirement's count, so a claim
 // whose silent runs answers interrupt still reaches the bound by those runs, and the next run of
-// three fails it at the old limit (INFRA-1480's bound).
+// three fails it at the old limit.
 func TestAnAnswerEndsTheRunOfSilentPromptFailures(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)

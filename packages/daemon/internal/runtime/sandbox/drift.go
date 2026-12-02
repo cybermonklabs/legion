@@ -605,7 +605,7 @@ func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
 // anotherContract is whether the plugins of the pod of the Sandbox read as s, a pod of the kind
 // and sandbox key names, speak a contract other than this daemon's (Contracts.Daemon): what a
 // Resume with no pair of its own into a pod it keeps installs the pair this daemon pins for
-// (relaunch, dispatch://INFRA-3916 R8). The pod's template records the contract of the daemon that
+// (relaunch). The pod's template records the contract of the daemon that
 // made it (contractAnnotation), and that daemon's boot image probe held the pod's image to the same
 // contract, so the record decides: another contract where it is not this daemon's, a record above
 // it, which a pin moved back leaves, included, and a record this daemon cannot read as a number

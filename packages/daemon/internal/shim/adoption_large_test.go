@@ -15,8 +15,8 @@ import (
 // scripts/e2e/adopt-large-checkout-job.sh does, over a repository of 342,000 files it writes.
 const largeCheckoutEnv = "LEGION_TEST_LARGE_CHECKOUT"
 
-// adoptionBound is R4's bound on one adoption of a fresh working copy of a checkout of 342,000
-// files (dispatch://INFRA-3916, check c-adopt-large-checkout).
+// adoptionBound is the bound on one adoption of a fresh working copy of a checkout of 342,000
+// files.
 const adoptionBound = 10 * time.Second
 
 // largeCheckoutBudget is the budget, in milliseconds, each adoption of TestAdoptionOnALargeCheckout

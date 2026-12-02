@@ -26,8 +26,8 @@ const idleRigContractKey = "legion.dev/daemon-api-version"
 
 // A claim whose process registered on this daemon's contract, in an issue pod built on an older
 // image than the configured one by a daemon of an older contract, is retired after three silent
-// prompt failures, and the relaunch that follows comes back on this daemon's contract
-// (dispatch://INFRA-3916 R8). The claim records the daemon's contract, so its relaunch's spec
+// prompt failures, and the relaunch that follows comes back on this daemon's contract.
+// The claim records the daemon's contract, so its relaunch's spec
 // carries no plugin pair (stalePluginInstall); the pod is kept, since no update round has opened
 // over it yet, and its image's own pi-legion declares the contract before this daemon's, the one
 // its template records of the daemon that made it. The relaunch is a Resume into that kept pod,

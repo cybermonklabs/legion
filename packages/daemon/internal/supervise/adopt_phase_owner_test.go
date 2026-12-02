@@ -2,10 +2,7 @@ package supervise
 
 // Every role of an issue works one jj workspace, so an adoption writes the adopting role's App as
 // the author of the working copy's commit, and only the role whose phase the issue is in may do
-// that (dispatch://INFRA-3916 R5, dispatch://INFRA-2695). On OSSV-122 on 2026-11-15 a daemon that
-// adopted for every task sent the reviewer an update round's ask, queued as a task while the issue
-// was in implementing, and its adoption wrote the reviewer's App onto the implementer's
-// undescribed commit. The daemon adopts only for a task of a phase (adopts), drops a task of a
+// that. The daemon adopts only for a task of a phase (adopts), drops a task of a
 // phase the issue has left (phaseHolds), and drops an ask an older daemon queued as a task when a
 // restored claim brings one back (sendPending, updateRoundOf).
 //

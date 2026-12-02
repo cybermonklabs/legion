@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The live proof that a phase task reaches its role across the adoption of the working copy
-# (dispatch://INFRA-3916 R1, R3, R6 and R7). The whole daemon is booted by the function `legion
+# The live proof that a phase task reaches its role across the adoption of the working copy.
+# The whole daemon is booted by the function `legion
 # start` calls, over a real PostgreSQL and a real nats-server, and four real `omp --mode rpc` panes
 # run under it — the real `legion worker-shim`, this checkout's `legion`, and this checkout's
 # @sjawhar/pi-envoy and @sjawhar/pi-legion in an Oh My Pi profile of the run's own — against four
@@ -22,8 +22,8 @@
 # starts a pane with no tmux). Each check prints `== <name>`, what it observed and `ok <name>`; the
 # first that fails ends the run non-zero, naming it.
 #
-# The whole job took 4 min 15 s measured on a GitHub-hosted runner (e2e.yaml's run 46094573100 of
-# commit 02d56634), the driver 36.48 s of it; its row in .github/e2e-scripts.json gives it 15
+# The whole job took 4 min 15 s measured on a GitHub-hosted runner,
+# the driver 36.48 s of it; its row in .github/e2e-scripts.json gives it 15
 # minutes. The driver waits out nothing of the provider-error ladder: the one 30 s rung the third
 # check arms is what the tester's task must not wait for. Four panes each start Oh My Pi once, and
 # the tester's pane starts only once the third check has the implementer in a turn.

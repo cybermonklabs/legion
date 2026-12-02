@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The cases of this file are dispatch://INFRA-3916's R6: a phase task waits for another claim of
+// The cases of this file hold that a phase task waits for another claim of
 // its issue only while that claim's turn runs, or while a prompt of it is on its way to one
 // (sendPending's hold, issueInTurn), and a hold that lasts more than issueHoldTold, behind such a
 // turn or behind a claim's background work (issueBackgroundWork), is told to the issue's
@@ -95,7 +95,7 @@ func (h *harness) wantSentOnce(why string) {
 }
 
 // refusedLoop is the plugin's report of one loop of the turn the claim's task runs that the
-// provider refused, as pi-legion sent it before cybermonklabs/legion#5271 for a loop Oh My Pi
+// provider refused, as an earlier pi-legion sent it for a loop Oh My Pi
 // retried: marked as a prompt's turn, with the 429 the gateway answered (cyberPluginTurn's shape).
 func (h *harness) refusedLoop(sequence uint64) {
 	h.t.Helper()
@@ -109,8 +109,7 @@ func (h *harness) refusedLoop(sequence uint64) {
 // (TimerPromptRetry), and by a turn's end that left its stale-plugin relaunch waiting for the
 // refresh gate. None of those is a turn that runs, and none is a send on its way to one. The
 // plugin's report of a refused loop with no stream turn end is no end of the turn: Oh My Pi goes
-// on with that run (OSSV-343 on 2026-11-16, Read 3 of dispatch://INFRA-3916/artifact/measurements-md),
-// so the task stays held, as it does behind a turn nothing reported on at all.
+// on with that run, so the task stays held, as it does behind a turn nothing reported on at all.
 //
 // The rows of an ended turn hold that a claim whose stream turn ended names nothing to the hold,
 // which a machine that kept such a claim published working or sending, or a rule of who is in a

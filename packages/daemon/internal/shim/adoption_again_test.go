@@ -17,7 +17,7 @@ func laterWorkingCopyReads(marker, answer string) string {
 }
 
 // An adoption takes no edit off the disk of a working copy that its freshness check does not read
-// as stale (R4 of dispatch://INFRA-3916). After an adoption's change that wrote an operation, and
+// as stale. After an adoption's change that wrote an operation, and
 // until the role's next jj command, @ was rewritten after the operation the working copy
 // recorded, with its tree kept, which jj finds fresh: there `jj workspace update-stale` would take
 // the edits that no jj command recorded off the disk, into a divergent commit. In a workspace an

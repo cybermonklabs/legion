@@ -15,10 +15,7 @@ import (
 )
 
 // A phase task whose adoption the shim refused twice is sent again by the sweep of a daemon booted
-// over the store after the one that met the refusals, once the refusal's cause is gone
-// (dispatch://INFRA-3916 R3). On OSSV-537 two adoptions of the implementer's task were refused on
-// a git lock, the daemon restarted, and the task reached the implementer only through a direct
-// message; the daemon's log showed the retry was not at fault, and this holds that it stays so. A
+// over the store after the one that met the refusals, once the refusal's cause is gone. A
 // refusal arms nothing, the booted daemon restores the task with its refused sends counted on it,
 // and its sweep's observation of the live process in a ready claim sends the task, with no wake
 // and no message. A third refusal, the shim's answer as the first two were, is counted on the task

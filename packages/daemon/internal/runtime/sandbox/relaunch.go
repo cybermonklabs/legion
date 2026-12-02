@@ -201,7 +201,7 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // a pod it keeps rather than replaces: the spec's own where spec.Plugins is set, a stale claim's,
 // and otherwise the pair this daemon pins for an Oh My Pi Resume into a kept pod whose plugins
 // speak another contract than this daemon's (anotherContract; the block in relaunch that sets it
-// says why, dispatch://INFRA-3916 R8). A pod replaced
+// says why). A pod replaced
 // for any reason — a suspended Sandbox, a lost launcher binding, a failed init, a pod that never
 // started, a moved address, an update round that is over, a controller pod built on another image
 // — comes up on the configured image, which the boot gate holds to the daemon's contract, so its
@@ -482,8 +482,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		l.spec.Plugins = nil
 	}
 	// A Resume that carries no pair of its own into a pod it keeps whose plugins speak another
-	// contract than this daemon's installs the pair this daemon pins (Options.Plugins,
-	// dispatch://INFRA-3916 R8). Its claim records this daemon's contract, so its spec carries no
+	// contract than this daemon's installs the pair this daemon pins (Options.Plugins).
+	// Its claim records this daemon's contract, so its spec carries no
 	// pair (specs.stalePluginInstall), but the pod's image carries the plugins of the release that
 	// made it: a process that loaded them would register on that release's contract, be refused,
 	// and be relaunched once more, which ends its agent's background work again. The pod's template

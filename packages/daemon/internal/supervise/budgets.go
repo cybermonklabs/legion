@@ -38,7 +38,7 @@ import (
 //   - PromptRetires: processes retired because PromptFailures ran out. Reset by a started turn
 //     only, never by an answer and never by the relaunch itself, so the limit bounds the
 //     retirements of a claim whose silent runs an answer now and then interrupts, as it bounds
-//     those of a claim that keeps acknowledging and never turning (INFRA-1480).
+//     those of a claim that keeps acknowledging and never turning.
 type Budgets struct {
 	LaunchFailures int
 	Deaths         int

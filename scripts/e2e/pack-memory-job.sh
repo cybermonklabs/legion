@@ -11,7 +11,7 @@
 # JJ_PACK_MAPPED_LIMIT budget and with jj 0.46.0-sami.20261008-234600, their control, each on a
 # copy of its own. Each copy's describedArgs and adoptionArgs rows run the shim adoption's two
 # commands without `--ignore-working-copy`, a control of the import and snapshot
-# dispatch://INFRA-4036 measured, which the flagged commands of
+# which the flagged commands of
 # packages/daemon/internal/shim/commands.go do not take: that describedArgs runs right after an
 # unmeasured `git fetch` of the provisioned clone's heads into that copy's clone as
 # remote-tracking refs it does not hold, and an unmeasured `git commit` in its workspace, with

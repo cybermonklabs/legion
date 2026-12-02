@@ -1076,8 +1076,7 @@ type ClaimView struct {
 // send in flight covers the prompt before that start. Nothing else names the claim: a turn that
 // ended names nothing, whatever its outcome, and neither does a next prompt that waits on the
 // provider-error backoff or a relaunch that waits for the refresh gate. A refused loop of a run
-// Oh My Pi goes on from ends no turn, so the plugin's report of one leaves the claim working
-// (dispatch://INFRA-3916 R6).
+// Oh My Pi goes on from ends no turn, so the plugin's report of one leaves the claim working.
 func (v ClaimView) InTurn() bool { return v.State == StateWorking || v.SendInFlight }
 
 // treeRoot is whether the claim is its tree's root claim (claim.IsTreeArchitect), which ends only

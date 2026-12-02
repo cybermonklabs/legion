@@ -1,7 +1,7 @@
 //go:build e2e
 
-// The live proof that a phase task reaches its role across the adoption of the working copy
-// (dispatch://INFRA-3916 R1, R3, R6 and R7), driven against real Oh My Pi panes under the real
+// The live proof that a phase task reaches its role across the adoption of the working copy,
+// driven against real Oh My Pi panes under the real
 // daemon, each working a real jj workspace. scripts/e2e/adoption-delivery.sh builds this driver
 // with `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
 //

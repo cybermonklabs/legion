@@ -24,7 +24,7 @@ import (
 // that loads the repository merges two operations that ran beside each other in the order of
 // their times, and that order decides which commit of @'s change the merge leaves at @: the
 // change's, whose tree the working copy did not record, or the snapshot's, which carries the
-// author @ had (jj 0.46.0-sami.20261127-111037, measured on 2026-11-28).
+// author @ had (jj 0.46.0-sami.20261127-111037).
 const earlierOperation, laterOperation = "2001-02-03T04:05:06+00:00", "2001-02-03T04:05:07+00:00"
 
 // overlapOrder is the time each of an overlap's two operations carries.
@@ -71,7 +71,7 @@ func (w podWorkspace) fileIn(revision, name string) (string, bool) {
 	return strings.TrimSpace(out), err == nil
 }
 
-// requireAdopted holds R1 and R4 of dispatch://INFRA-3916 after an adoption that answered got:
+// requireAdopted holds after an adoption that answered got:
 // the role's next ordinary `jj status` exits 0 and reports no stale working copy; @ is undescribed
 // and authored by the adoption's identity, tester; and each of edits is in @ and on disk, or in a
 // commit the answer names. log is the shim's log.
@@ -113,7 +113,7 @@ func (w podWorkspace) merged() bool {
 }
 
 // requireGitHeadAtParent holds that git's HEAD in the workspace, which shares its tree with git,
-// names @'s parent, as the adoption leaves it (R4 of dispatch://INFRA-3916: after `jj new` the
+// names @'s parent, as the adoption leaves it (after `jj new` the
 // new working-copy commit is one whose parent git's HEAD names).
 func (w podWorkspace) requireGitHeadAtParent() {
 	w.t.Helper()
@@ -123,8 +123,8 @@ func (w podWorkspace) requireGitHeadAtParent() {
 	}
 }
 
-// A jj command that snapshots the workspace while the adoption runs breaks neither R1 nor R4 of
-// dispatch://INFRA-3916. The adoption's commands take no working-copy lock of jj's, so a snapshot
+// A jj command that snapshots the workspace while the adoption runs breaks nothing that
+// requireAdopted holds. The adoption's commands take no working-copy lock of jj's, so a snapshot
 // that loaded the repository before the adoption's change commits its operation beside the
 // change's, and the next load merges the two: @'s change is divergent, and @ is the change's
 // commit, whose tree the working copy did not record, or the snapshot's, which carries the

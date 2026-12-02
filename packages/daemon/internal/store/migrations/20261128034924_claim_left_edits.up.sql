@@ -1,6 +1,5 @@
 -- 20261128034924_claim_left_edits.up.sql — the commits in which a stale working copy's update left
--- the edits that no jj command had recorded, for the role to be told in its next task
--- (dispatch://INFRA-3916 R1).
+-- the edits that no jj command had recorded, for the role to be told in its next task.
 --
 -- claims.left_edits is supervise.Claim.LeftEdits: recorded where the adoption of a phase task's
 -- send brings a stale working copy up to date with `jj workspace update-stale` and the shim names

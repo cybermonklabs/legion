@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Job of check c-adopt-large-checkout (dispatch://INFRA-3916, R4): the adoption of a fresh
+# The Job of check c-adopt-large-checkout: the adoption of a fresh
 # working copy ends within 10 s on a checkout of 342,000 files. One Kubernetes Job, under gVisor as
 # an issue pod runs, clones cybermonklabs/legion at the commit the caller names (the repository is
 # public, so the Job holds no GitHub token) and, from that clone alone:
@@ -82,8 +82,8 @@
 #                                   digest of one platform's manifest: a node names the image it ran
 #                                   by the digest it pulled the image under (the pod's imageID), an
 #                                   index digest where it holds the index, which this harness then
-#                                   cannot tie to a manifest digest it was given (on 2026-11-28 a
-#                                   pod given the amd64 manifest's digest named its index's).
+#                                   cannot tie to a manifest digest it was given (a
+#                                   pod given the amd64 manifest's digest names its index's).
 #   --namespace <namespace>         required: the namespace the Job runs in.
 #   --node-selector <key=value>[,…] required: the compute class the Job's pod selects, a class
 #                                   that admits `runtimeClassName: gvisor`, which this Job always

@@ -535,8 +535,7 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 	})
 }
 
-// The architect's decision on INFRA-3916 (dispatch://INFRA-3916/comment/12605fd9-4887-4404-8a1d-91ba4fa2dda3):
-// the role is told where a stale adoption left its edits in the next task it takes, whatever
+// The role is told where a stale adoption left its edits in the next task it takes, whatever
 // became of the task whose adoption left them. That task's adoption names the commit, and no
 // prompt of it reaches the agent — the prompt is lost on the way — before the task is gone: the
 // run moves on and the sweep's send drops it (sendPending), the workflow stops its phase

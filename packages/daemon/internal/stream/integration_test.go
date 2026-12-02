@@ -549,7 +549,7 @@ func TestTheRealShimReadsItsProjectedTokenAgainForTheRealListener(t *testing.T) 
 // behind wedges every jj in that workspace until the pod is replaced. The daemon side reads that
 // answer as the typed refusal the supervisor records on the pending task, carrying the shim's own
 // words — which name the lock's path and its age — so the reason is on the claim's record rather
-// than only in a log line inside the pod (INFRA-1480).
+// than only in a log line inside the pod.
 func TestTheRealShimRefusesAnAdoptionAStaleLockWedges(t *testing.T) {
 	legion := buildLegion(t)
 	jj := fixturegit.CompiledJJ(t)

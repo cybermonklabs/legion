@@ -1100,7 +1100,7 @@ func TestASuspendedSandboxsInstallingResumeReplacesAndInstallsNothing(t *testing
 
 // A Resume of an Oh My Pi role whose spec carries no pair of its own — its claim records the
 // daemon's contract — into a pod it keeps whose plugins speak another contract than the daemon's
-// installs the pair the daemon pins (Options.Plugins, dispatch://INFRA-3916 R8): that pod's image
+// installs the pair the daemon pins (Options.Plugins): that pod's image
 // carries the plugins of the release that made it, and a process that loaded them would register
 // on that release's contract and be refused. The kept pod's template records the contract of the
 // daemon that made it (contractAnnotation), which decides: a record older than the daemon's, one

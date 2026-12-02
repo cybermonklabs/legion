@@ -2005,9 +2005,8 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // this, its own command timeout included: what a `jj workspace update-stale` of a stale working
 // copy that outruns its bound reports, and what the metaedit reports where a stale git index.lock
 // fails it. A retirement would cure neither, since the relaunch runs the same jj on the same
-// working copy, and it would end whatever the agent had running. So the bound INFRA-1480 asked
-// for — unbounded re-sends of a refused adoption held two planning tasks 31 and 33 hours, logged
-// at warning level and recorded nowhere else — is the count on the pending task below and one
+// working copy, and it would end whatever the agent had running. So the bound
+// is the count on the pending task below and one
 // `worker-stalled` notice to the issue's architect once the task's answered failures reach the
 // prompt-failure limit (answeredFailure, Deps.PromptAnswersReached), not a retirement. The
 // refusal's text is never read to classify it, only carried into the log and the record below,
@@ -2024,8 +2023,7 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // (Delivery.SendFailures and its two companions). That record is a diagnosis rather than a
 // budget, and it is the one trace of a claim waiting on a send that never lands: a transport loss
 // and a refused adoption are retried for ever, so without it that trace would be a log line inside
-// its pod (INFRA-1480: refused adoptions held two planning tasks 31 and 33 hours, seen nowhere but
-// in warnings). It rides out on the write this already makes of the delivery, so one persist
+// its pod. It rides out on the write this already makes of the delivery, so one persist
 // covers the taken-back confirmation and the record alike, and the claim goes with them where
 // that confirmation's telling went back (putClaimAndPending); that write is unconditional because
 // the record changes on every failed send, where the confirmation it takes back is there to clear

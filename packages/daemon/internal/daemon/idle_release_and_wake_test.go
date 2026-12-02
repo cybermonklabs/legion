@@ -275,7 +275,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	// what LINUX-1529 and BET-846 at 04:54Z recorded on a release before cybermonklabs/legion#2539:
 	// the woken role's adoption ran its jj commands, `jj --ignore-working-copy metaedit
 	// --update-author` or `jj --ignore-working-copy new`, on the `@` of whichever role was working
-	// in the issue's one workspace (dispatch://INFRA-2695).
+	// in the issue's one workspace.
 	// The five-wake pass waited for every one of these tasks, and the daemon sends a frame before
 	// the task it is for and that task only once the frame is answered, so every frame a wake
 	// brought is on the record by now.
