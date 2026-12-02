@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -214,6 +216,104 @@ func (c Claim) SessionOfAnotherAgent(agent plan.AgentID) bool {
 // recorded, since "" names none (plan.AgentID), and they differ.
 func otherAgent(held, agent plan.AgentID) bool {
 	return agent != "" && held != "" && held != agent
+}
+
+// TakeSessionFor records agent, the agent of the step a start is a run of (StartWork.Agent), as
+// the agent of the session of a claim that runs a process and records no agent (SessionAgent ""):
+// a claim a release before the record started, or one an operator's spawn started for no step.
+// The start's task goes to that process, so the session is that agent's from here, and a later
+// start of another agent finds it so (SessionOfAnotherAgent) and starts its own agent in a new
+// session. Without it every agent whose start reached the running claim would share its session.
+// A claim that runs nothing is left alone: the decision that brings it back records the agent
+// once the claim is admitted (revive), and a refused admission leaves the record as it was. So is
+// a claim that records an agent, and a start that names none. Its one caller is the outbox's start,
+// under the machine's lock taken here, after the start's own record (StartedBy).
+//
+// The start read its step or its look from the record before this lock, so it asks with its
+// standing (Standing), judged here under the lock before anything is recorded where no earlier act
+// of the start has passed it: a step its issue has left since, by a move or a later entry, or a
+// look that has ended since, is ErrStepLeft, and the claim records no agent. Recorded for a stale
+// start, the agent would hold the session though its task is never delivered, and the next start,
+// of the agent whose session it is, would find another agent's and start a new session.
+//
+// The record is a claim write (persist), under the rule every claim write keeps: while a read of
+// the claim's row is owed after a refused write it answers a wait and records nothing
+// (rereadWait), and a write the store refuses ends the section by building the machine again over
+// the claim's row (unlock, settleRefusal), so memory holds no agent the store does not.
+func (m *Machine) TakeSessionFor(ctx context.Context, agent plan.AgentID) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if agent == "" || m.claim.SessionAgent != "" || m.claim.RunsNothing() {
+		return nil
+	}
+	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
+		return fmt.Errorf("record the agent %s of the session of claim %s: %w", agent, m.claim.Token, err)
+	}
+	m.log.Info("supervise: a running claim that recorded no agent of its session takes the agent of the start that reached it",
+		"agent", agent, "session", m.claim.Session, "state", m.claim.State)
+	m.claim.SessionAgent = agent
+	return m.persist(ctx)
+}
+
+// ErrStepLeft is a machine's refusal of a request whose reading of the record no longer holds
+// under the machine's lock (Standing): the step a start is for is one its issue has left, or the
+// look of the issue's production check a start is for has ended, or the retro after the issue's
+// close has ended. Nothing of the claim changed.
+var ErrStepLeft = errors.New("the record no longer asks this claim for the step the request was made for")
+
+// standingKey is the context key Standing puts a request's standing under.
+type standingKey struct{}
+
+// standing is a request's reading of the record (Standing), and whether an act of the request has
+// passed it under a machine's lock.
+type standing struct {
+	stands func(context.Context) (bool, error)
+	mu     sync.Mutex
+	passed bool
+}
+
+// Standing is ctx carrying stands, the reading of the record a request on a claim was made on: the
+// step, the production check's look or the retro after a close a start is for (the daemon's
+// outbox). The request reads the record before any lock its acts take, so each act a machine
+// decides for it under its lock — Handle, and so TakeSessionFor — judges that reading again there,
+// before anything acts, and refuses with ErrStepLeft where it no longer holds.
+//
+// A request is the record's from the first act that passes: stands is asked until it first answers
+// true under a machine's lock, and every later act of the same request reads nothing again. Its
+// acts are several decisions under several takings of the lock, so a move that commits after the
+// first finds the request under way, as it would had the whole request run before it, and no
+// request is left half done by a move after it began. A request whose first act is refused did
+// nothing at all. The judgment a suspension makes before it cancels a start in flight (Handle) is
+// a filter, and passes nothing: the one that counts is under the lock.
+func Standing(ctx context.Context, stands func(context.Context) (bool, error)) context.Context {
+	return context.WithValue(ctx, standingKey{}, &standing{stands: stands})
+}
+
+// judgeStanding judges the standing ctx carries for an act on the claim token (Standing), and
+// answers nil for a ctx that carries none. pass is whether this judgment is one under a machine's
+// lock, which commits the request once it holds.
+func judgeStanding(ctx context.Context, token claim.Token, pass bool) error {
+	s, ok := ctx.Value(standingKey{}).(*standing)
+	if !ok {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.passed {
+		return nil
+	}
+	holds, err := s.stands(ctx)
+	if err != nil {
+		return fmt.Errorf("supervise: read again what the request on %s was made on: %w", token, err)
+	}
+	if !holds {
+		return fmt.Errorf("supervise: claim %s: %w", token, ErrStepLeft)
+	}
+	s.passed = pass
+	return nil
 }
 
 // reviveAfterWindow is a revive that met the window after a refused claim write's read. Its

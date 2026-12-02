@@ -839,3 +839,31 @@ func dropWakesUnderRelease(ctx context.Context, tx pgx.Tx, project, issue string
 	}
 	return dropped, nil
 }
+
+// StandsInWorkflow is whether issue and its tree root are both still the workflow's to run
+// (pods.InWorkflowNotLingering), read in tx with both rows locked for share. A start that has just
+// stored a claim of issue asks it in a transaction of its own (the daemon's outbox): a leave or a
+// linger reads the issue's claims after it writes the issue's or the root's row, in its own READ
+// COMMITTED transaction, so this read waits for one that wrote its row and has not committed, and
+// one that writes its row after this read reads the claims after the stored claim committed. An
+// issue the record no longer holds does not stand. A pod a retro after a close holds (retroHoldsPod)
+// stands, as the pod gate reads it. outOfWorkflow is the workflow's rule for a status that takes an
+// issue out of it (record.OutOfWorkflow), which the store does not restate.
+func StandsInWorkflow(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (bool, error) {
+	var issuePhase, status, rootPhase, rootStatus string
+	var lingering, rootLingering, retroHolds bool
+	err := tx.QueryRow(ctx, `select i.phase, i.status, i.linger_until is not null,
+		root.phase, root.status, root.linger_until is not null, `+retroHoldsPod+`
+		from issues i join issues root on root.key = i.tree where i.key = $1 for share of i, root`, issue).Scan(
+		&issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingering, &retroHolds)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether %s stands in the workflow: %w", issue, err)
+	}
+	return pods.InWorkflowNotLingering(
+		pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering, RetroHolds: retroHolds},
+		pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingering},
+		outOfWorkflow), nil
+}
