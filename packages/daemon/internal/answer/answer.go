@@ -91,19 +91,22 @@ const (
 	// no tokens of it.
 	Length Fault = "length"
 	// Malformed is a run that ended after a reply out of form and before any reply in form. On the
-	// last allowed model call, a reply call Oh My Pi refused itself, for arguments that are no JSON,
-	// ends it too (run.refusedReply): Oh My Pi then starts its next model call by itself, so that
-	// call's request can reach the provider before the engine's abort lands, and the engine counts
-	// no tokens of it.
+	// last allowed model call, a reply call Oh My Pi refused itself, for arguments it cannot read as
+	// a JSON object, ends it too (run.refusedReply): Oh My Pi then starts its next model call by
+	// itself, so that call's request can reach the provider before the engine's abort lands, and
+	// the engine counts no tokens of it.
 	Malformed Fault = "malformed"
 	// NoReply is a run that ended with no reply call at all.
 	NoReply Fault = "no_reply"
 	// ProviderError is a run that ended on a model call that failed (prompt_result's error), such
-	// as one whose provider's key command printed no key (keyCommand).
+	// as one whose provider's key command printed no key (keyCommand), or one whose stream failed
+	// after a complete reply call, which Oh My Pi answers itself as not run and which is no reply
+	// out of form (run.refusedReply).
 	ProviderError Fault = "provider_error"
 	// CyberPolicy is OpenAI's cyber-policy refusal of the conversation's content, or a request Oh My
-	// Pi held after one (prompt_result's error code cyber_policy): the same content sent again is
-	// refused again, which the loop's session hold reads.
+	// Pi held after one (prompt_result's error code cyber_policy), even one that ends a stream
+	// after a complete reply call (run.refusedReply): the same content sent again is refused again,
+	// which the loop's session hold reads.
 	CyberPolicy Fault = "cyber_policy"
 	// NoProvider is a session whose model is on a provider answers.providers does not name, or whose
 	// route the engine could not bound (its output limit is not output_tokens); no prompt is sent.

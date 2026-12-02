@@ -107,7 +107,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	} {
 		t.Run("its way back of "+tc.name, func(t *testing.T) {
 			store := emptyStore(t)
-			migrateThrough(t, store, migrations.TaskCopies)
+			migrateThrough(t, store, holdsDecisionVersion)
 			execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "done", "todo", 2, 2))
 			execAll(t, store, tc.seed...)
 			conn := openWayBackConn(t, store)
@@ -144,15 +144,15 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The task copies'
-// way back runs first, in the guide's order, so the release before done-by-checks is the database
-// migrated with every embedded migration except these three and the later agent-message migration.
+// way back runs first, in the guide's order. The reference database has every embedded migration
+// except these three and the later agent-message migration, so the answer records stand in both.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.
 func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
-	migrateThrough(t, store, migrations.TaskCopies)
+	migrateThrough(t, store, holdsDecisionVersion)
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)

@@ -384,14 +384,21 @@ func (c *Client) wait(done func()) {
 	}
 }
 
-// exitError is ErrExited with the end of the process's stderr, and its exit where it has one.
+// exitError is ErrExited with the end of the process's stderr, and its exit where it has one. It
+// first waits for the process to have exited and been reaped (exited), for at most the bound its
+// command's WaitDelay is set from (procgroup.WaitDelayNow), since stdout's end can come before
+// the last of what the process wrote on stderr is in the client's tail (stderr): cmd.Stderr is no
+// file, so os/exec copies the process's stderr into the tail on a goroutine of its own, and only
+// cmd.Wait waits for that copy to end, so the copy is known to have ended only once Wait has
+// returned (wait, which closes exited after it). A process whose output ended but that has not
+// exited within that bound is answered with what its stderr holds by then, and with no exit.
 func (c *Client) exitError() error {
 	select {
 	case <-c.exited:
 		if err := c.ExitErr(); err != nil {
 			return fmt.Errorf("%w (%v): %s", ErrExited, err, c.stderr.String())
 		}
-	default:
+	case <-time.After(procgroup.WaitDelayNow()):
 	}
 	if stderr := c.stderr.String(); stderr != "" {
 		return fmt.Errorf("%w: %s", ErrExited, stderr)

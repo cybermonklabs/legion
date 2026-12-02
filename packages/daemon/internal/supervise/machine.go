@@ -5528,7 +5528,7 @@ func (m *Machine) forgetSession(why string) {
 // it failed instead (Claim.Abandoned, FailedAt): the release before this one, which records no
 // refused session, forgets a held claim's session with its forget-session, under the asker's
 // sentence (forgottenBy), and the claim stays held. The migration that adds the record writes such
-// a session of a claim held when it runs (20261201150006_claim_cyber_policy_sessions), and this is
+// a session of a claim held when it runs (20261202073006_claim_cyber_policy_sessions), and this is
 // the record of one that release forgot during a rollback after it. A session abandoned before the
 // failure was not the one refused, and one beside a failure whose moment the claim does not record
 // (a zero FailedAt, which the store reads a null failed_at as) is not known to be, since nothing

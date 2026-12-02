@@ -52,7 +52,7 @@ var _ supervise.Store = (*Store)(nil)
 // them holds stands for `cyber_policy` (supervise.DecodeCause); upsertClaim writes the three
 // together (storedCause, heldFor). cyber_policy_sessions is every session of the claim whose
 // content OpenAI refused for cyber policy (supervise.Claim.CyberPolicySessions,
-// 20261201150006_claim_cyber_policy_sessions), which no write takes a session out of.
+// 20261202073006_claim_cyber_policy_sessions), which no write takes a session out of.
 const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.held_for, c.leak_check_cause,

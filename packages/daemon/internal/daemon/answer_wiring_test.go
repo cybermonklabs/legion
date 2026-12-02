@@ -367,7 +367,7 @@ func TestCloudSQLAnswerLookupUsesTheProxyClientURLAndKeepsTheEngineDSNFile(t *te
 	var proxy sessionproxy.Config
 	var listener net.Listener
 	closed := false
-	settled, backfill, closeProxy, err := answerConversationStore(t.Context(), cfg, "", func(_ context.Context, received sessionproxy.Config) (io.Closer, error) {
+	settled, backfill, lookupURL, closeProxy, err := answerConversationStore(t.Context(), cfg, "", func(_ context.Context, received sessionproxy.Config) (io.Closer, error) {
 		proxy = received
 		var err error
 		listener, err = net.Listen("unix", proxy.Socket)
@@ -407,7 +407,7 @@ func TestCloudSQLAnswerLookupUsesTheProxyClientURLAndKeepsTheEngineDSNFile(t *te
 		t.Fatalf("proxy DSN file = %q, %v; want AgentURL %q", body, err, endpoint.AgentURL())
 	}
 	c := m.View()
-	p := plan{project: c.Project, answers: answersReads{backfillDSN: backfill}}
+	p := plan{project: c.Project, answers: answersReads{backfillDSN: backfill, sessionTableURL: lookupURL}}
 	loopCfg := answerQuestionLoopConfig(t, st, s, c, "table-key-not-a-file", settled, p, func(context.Context, answer.Request) (answer.Reply, error) {
 		t.Error("the loop called the engine without a session row")
 		return answer.Reply{}, errors.New("unexpected answer call")
@@ -453,7 +453,7 @@ func TestCloudSQLAnswerRunnerSharesTheDaemonsPrivateProxyDSNFile(t *testing.T) {
 		RunnerSocket: filepath.Join(parent, "runner.sock"), ConversationStore: config.ConversationStore{Database: db},
 	}}
 	var socket string
-	settled, backfill, stop, err := answerConversationStore(t.Context(), cfg, "", func(_ context.Context, proxy sessionproxy.Config) (io.Closer, error) {
+	settled, backfill, _, stop, err := answerConversationStore(t.Context(), cfg, "", func(_ context.Context, proxy sessionproxy.Config) (io.Closer, error) {
 		socket = proxy.Socket
 		return net.Listen("unix", socket)
 	})

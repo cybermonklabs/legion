@@ -1101,15 +1101,16 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261116144907 reads claims.abandoned_session (20261029121200), dispatch://INFRA-5463's
 // 20261123212127 reads claims.last_start_failure (20261029121000), 20261126164240 fills
 // run_retros from step_starts (20261117004117) and phases.step_task (20261117034837), and the
-// cyber-policy sessions' 20261201150006 backfills from claims.abandoned_session (20261029121200)
+// cyber-policy sessions' 20261202073006 backfills from claims.abandoned_session (20261029121200)
 // too: applied before those versions, it fails on the missing column or table. So does one that
 // changes a table a version of the list creates, as the givers of a plan version (20261124033010),
 // the parent of a plan task (20261124022547) and the task copies (20261202072600) alter
 // 20261117034837's issue_plans or plan_tasks: applied as main's, before those tables exist, each
 // fails on the missing table. So do the launch totals' 20261125171320 and the owner's told
 // columns' 20261128211638, which alter step_starts (20261117004117).
-// 20261202074000 is the last migration that writes outbox_kind_check, above the task copies'
-// 20261202072600 and the close wait's 20261201223438 and 20261201223437. Those write it after
+// 20261202074000 writes outbox_kind_check last. The answer records (20261202073000 through
+// 20261202073007) write no kind check, and the task copies' 20261202072600 and the close wait's
+// 20261201223438 and 20261201223437 write the check after
 // 20261201022639, which stands above 20261129041016, 20261126164240, 20261126163320,
 // 20261126110259, 20261122154643, 20261119203047 and 20261119003157. By contrast, 20261111090000,
 // 20261111091500, 20261116144907, 20261123212127, 20261129151407, 20261130050204, 20261130114611,
@@ -1119,7 +1120,7 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261112215432, 20261118073048 and 20261122212816): none writes outbox_kind_check, and each
 // changes only tables and columns that versions outside the list create (issues, claims,
 // pending_task_deliveries, parked_decisions, phases.entry_verbatim and readmitted_approvals).
-// Nor are the answer loop's other seven, 20261201150000 through 20261201150005 and 20261201150007:
+// Nor are the answer loop's other seven, 20261202073000 through 20261202073005 and 20261202073007:
 // none writes outbox_kind_check, and each creates or changes only the answer loop's own tables
 // (answer_tool_calls, agent_conversations, answer_questions and answer_spend), which no version
 // of the list touches. The project pause's 20261115194357 is in it as well, though it rewrites
@@ -1147,10 +1148,10 @@ var thisRelease = map[int]bool{
 	20261130141611:          true,
 	20261201022639:          true,
 	20261201022640:          true,
-	20261201150006:          true,
 	20261201223437:          true,
 	20261201223438:          true,
 	migrations.TaskCopies:   true,
+	20261202073006:          true,
 	agentMessageKindVersion: true,
 }
 

@@ -186,13 +186,30 @@ type form struct {
 // schema before it hands the call to the engine (host_tool_call), and answers a call they fail with
 // an error of its own and calls the model again, so a reply call that failed a check of the schema
 // would never reach run.reply, and on the answer's last allowed model call the answer would run on
-// to the model_calls bound. With none, every reply call whose arguments are JSON reaches run.reply
-// and parseReply judges its form; on the last allowed model call run.reply ends the answer as
-// Malformed and leaves the call pending, so Oh My Pi starts no other model call. A call whose
-// arguments are no JSON Oh My Pi refuses whatever the schema, which run.refusedReply reads. Outside
-// the strict subset (every property typed and required, no other property), the tool goes to
-// OpenAI's Responses API without strict, so no provider constrains the reply's generation to the
-// form.
+// to the model_calls bound. With none but the object's own type, every reply call whose arguments
+// Oh My Pi can read as a JSON object reaches run.reply and parseReply judges its form; on the last
+// allowed model call run.reply ends the answer as Malformed and leaves the call pending, so Oh My
+// Pi starts no other model call. Oh My Pi refuses itself a call whose arguments it cannot read as
+// a JSON object: no JSON, whatever the schema, and JSON of any other type, such as `[]` or
+// `"answered"`, for the object's type; run.refusedReply reads that refusal.
+//
+// Oh My Pi sends a tool strict only where it can make the tool's schema strict, which takes every
+// property typed: it makes each property the schema does not require nullable and required, and
+// bars other properties, itself (packages/ai/src/utils/schema at the pin). So the reply, whose
+// properties have no type, is never strict, and no provider constrains the reply's generation to
+// the form; gh, dispatch and web_search can be (ghSchema, dispatchSchema, webSearchSchema), and
+// the API and the endpoint decide whether they are (providers/openai-tool-strict.ts and
+// providers/anthropic-tool-schema.ts at the pin). On the Anthropic Messages API Oh My Pi asks
+// strict only of its own built-in tools python, edit, find and yield, so no loop tool is strict
+// there. On the Codex Responses API it asks strict of every host tool, so gh, dispatch and
+// web_search are strict there. On OpenAI's Responses API and on chat completions
+// (openai-completions) it asks strict only at an endpoint it holds to support it, OpenAI's, Azure
+// OpenAI's, Cerebras's, Together's, OpenRouter's and DeepSeek's, unless a route's compat says
+// otherwise (supportsStrictMode, packages/catalog/src/compat/resolve.ts), so no loop tool is
+// strict at any other, such as a gateway's; at those gh, dispatch and web_search are strict, but
+// for chat completions at Cerebras's, or where a route's compat sets toolStrictMode all_strict,
+// it sends every tool strict or none, and since the reply cannot be, none: gh, dispatch and
+// web_search go without strict there too.
 func replySchema(mayAskNothing bool) json.RawMessage {
 	var schema replyArgsSchema
 	schema.Type = "object"

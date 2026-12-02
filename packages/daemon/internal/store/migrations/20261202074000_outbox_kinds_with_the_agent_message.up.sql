@@ -3,16 +3,17 @@
 --
 -- An agent_message row (record.AgentMessage) is for giving such an agent what the answer loop does
 -- not answer for it: waking the claim and delivering the message once the woken session holds its
--- role (20261201150005_released_agent_messages). It runs on the role-message lane, a project's
+-- role (20261202073005_released_agent_messages). It runs on the role-message lane, a project's
 -- pause holds it, and it holds the issue's pod (the store's idleWaitingKinds).
 --
 -- The outbox's kind check is one list, so it is rewritten whole naming every kind: the list of
 -- 20261202072600_task_copies, its forty-one kinds in order, with agent_message added. The
 -- forty-two kinds cover every outbox lane (record.LaneKinds) and the close wait's close_read,
 -- close_wait_publish and merge_read. Migrate applies every unrecorded migration in version
--- order. This version stands above 20261202072600 and every earlier kind list, none of which
--- names agent_message. It must still name every kind of 20261202072600's list, including
--- task_branch, project_controller_publish, retro_bound and the three state kinds (state_change,
+-- order. This version stands above 20261202073000 through 20261202073007, which write no kind
+-- check, and above 20261202072600 and every earlier kind list, none of which names agent_message.
+-- It must still name every kind of 20261202072600's list, including task_branch,
+-- project_controller_publish, retro_bound and the three state kinds (state_change,
 -- state_admission, state_boot). A database main's release migrated can hold a queued row of each
 -- kind. If this list omits one, ADD CONSTRAINT fails on that row (SQLSTATE 23514) and Migrate
 -- fails with it (store's TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations).

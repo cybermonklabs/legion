@@ -336,18 +336,18 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
 // the rows the release before cannot decode and keeps every other. Block B leaves the store exactly
 // as the release before migrated it, which is the store that release boots on: each column,
-// constraint, function, index and version recorded. The store starts at the task copies'
-// release, whose way back runs first, followed by the merged-new-work way back. The release
-// before applies every embedded migration except these three and the later agent-message
-// migration. Its kind check is the controller publication's of 20261201022639,
-// project_controller_publish among its kinds, which block B puts back whole.
+// constraint, function, index and version recorded, with the forward-only answer records left
+// in place. The store starts after the answer-record migrations. The task copies' way back
+// runs first, followed by merged-new-work. The reference applies every embedded migration
+// except these three and the later agent-message migration. Its kind check is the controller
+// publication's of 20261201022639, which block B puts back whole.
 //
 // The negative control is block B without its drop of pending_task_deliveries.start_at: the store
 // then holds that column besides the release before's.
 func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
-	migrateThrough(t, store, migrations.TaskCopies)
+	migrateThrough(t, store, holdsDecisionVersion)
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
@@ -403,7 +403,7 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	blockA, blockB := doneByChecksWayBack(t)
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
 		store := emptyStore(t)
-		migrateThrough(t, store, migrations.TaskCopies)
+		migrateThrough(t, store, holdsDecisionVersion)
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)

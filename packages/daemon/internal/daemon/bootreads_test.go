@@ -171,7 +171,7 @@ func TestBootRefusesAConversationStoreFileWithNoURL(t *testing.T) {
 }
 
 // Boot reads the tmux session database URL for the boot gate and the backfill. The answer
-// loop uses the same URL for its session lookup, and the engine keeps the panes' DSN file.
+// loop reads the panes' DSN file at lookup time, and the engine keeps that same file.
 func TestATmuxSessionDatabaseIsTheAnswerLoopsConversationStore(t *testing.T) {
 	t.Parallel()
 	onPath := t.TempDir()
@@ -202,7 +202,7 @@ func TestATmuxSessionDatabaseIsTheAnswerLoopsConversationStore(t *testing.T) {
 	assertAnswerLoopConversationStore(t, cfg, reads, conversationsDSN, file)
 }
 
-func TestPostgresAndFilesAnswerLoopsUseTheBackfillURLAndKeepTheEngineDSNFile(t *testing.T) {
+func TestPostgresAndFilesAnswerLoopsGetNoLookupURLAndKeepTheEngineDSNFile(t *testing.T) {
 	t.Parallel()
 	onPath := t.TempDir()
 	gh := binary(t, onPath, "gh")
@@ -234,30 +234,30 @@ func TestPostgresAndFilesAnswerLoopsUseTheBackfillURLAndKeepTheEngineDSNFile(t *
 	})
 }
 
-func assertAnswerLoopConversationStore(t *testing.T, cfg config.Config, reads bootReads, wantURL, wantFile string) {
+func assertAnswerLoopConversationStore(t *testing.T, cfg config.Config, reads bootReads, wantBackfill, wantFile string) {
 	t.Helper()
 	p := plan{project: reads.project, answers: reads.answers}
-	settled, backfill, stop, err := answerConversationStore(t.Context(), cfg, p.answers.backfillDSN, nil)
+	settled, backfill, lookupURL, stop, err := answerConversationStore(t.Context(), cfg, p.answers.backfillDSN, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(stop)
-	p.answers.backfillDSN = backfill
+	p.answers.backfillDSN, p.answers.sessionTableURL = backfill, lookupURL
 	w := workflowRuntime{log: quietLogger()}
 	loopCfg := w.answersLoop(settled, p, &supervision{}, nil, nil, ghTools{}, nil)
-	if got := loopCfg.SessionTableURL; p.answers.backfillDSN != wantURL || got != wantURL {
-		t.Fatalf("backfill URL = %q, loop session lookup URL = %q; want both %q", p.answers.backfillDSN, got, wantURL)
+	if _, err := answerloop.New(loopCfg); err != nil {
+		t.Fatal(err)
+	}
+	if backfill != wantBackfill || loopCfg.SessionTableURL != "" {
+		t.Fatalf("backfill URL = %q, loop session lookup URL = %q; want %q and no lookup URL", backfill, loopCfg.SessionTableURL, wantBackfill)
 	}
 	if got := loopCfg.Answers.ConversationStore.DSNFile; got != wantFile {
 		t.Fatalf("engine DSN file = %q; want %q", got, wantFile)
 	}
 	if wantFile != "" {
-		if body, err := os.ReadFile(wantFile); err != nil || string(body) != wantURL+"\n" {
+		if body, err := os.ReadFile(wantFile); err != nil || string(body) != wantBackfill+"\n" {
 			t.Fatalf("engine DSN file contents = %q, %v; want the original URL and newline", body, err)
 		}
-	}
-	if _, err := answerloop.New(loopCfg); err != nil {
-		t.Fatal(err)
 	}
 }
 

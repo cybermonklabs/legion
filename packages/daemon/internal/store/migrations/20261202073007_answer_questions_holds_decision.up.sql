@@ -1,11 +1,11 @@
--- 20261201150007_answer_questions_holds_decision.up.sql — whether a question the answer loop holds
+-- 20261202073007_answer_questions_holds_decision.up.sql — whether a question the answer loop holds
 -- carries a person's decision it holds for the agent's wake, and whether the parked-decision relay
 -- carries that decision.
 --
 -- A person's decision on the ask of an agent whose claim the daemon released is for that agent,
 -- through the outbox row that is for waking its claim (agent_message). A decision that also asks is
 -- recorded as a question, held there, and given with the row the loop writes once the question is
--- answered or given unanswered (answer_questions.wake, 20261201150005_released_agent_messages). If
+-- answered or given unanswered (answer_questions.wake, 20261202073005_released_agent_messages). If
 -- the claim fails or retires before that row wakes it, no session of the claim takes the message
 -- again, so the row is to pass the decision on as the agent-decision notice an unreleased agent's
 -- decision is, to the architect that owns the issue or the controller. For that the row carries

@@ -251,7 +251,7 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // kinds from any rewrite fails Migrate (SQLSTATE 23514). The removal and the lists above it leave
 // out merge_holds_changed, which the upgraded outbox refuses. Putting it into the last list makes
 // the outbox accept it. No answer-loop migration except 20261202074000 rewrites the outbox check;
-// the eight earlier answer migrations do not change the rows seeded here.
+// the earlier eight (20261202073000 through 20261202073007) do not change the rows seeded here.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -297,8 +297,8 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 // releaseDatabase is the database one release left, which this branch's daemon upgrades.
 type releaseDatabase struct {
 	name string
-	// newest is the newest version the release embeds, and lacks each version numbered below
-	// it that its database never recorded.
+	// newest is the newest version the release embeds; lacks explicitly lists versions it
+	// did not record, including any gaps below newest.
 	newest int
 	lacks  []int
 	// seed writes the rows the release left before the upgrade, and check reads them after it.
@@ -348,7 +348,7 @@ func upgradeFrom(t *testing.T, release releaseDatabase) {
 		t.Fatalf("upgrade the database %s migrated: %v", release.name, err)
 	}
 	if want := len(release.lacks) + later; applied != want {
-		t.Errorf("the upgrade applied %d migrations, want %d: the %d below its newest it lacked, %v, and the %d numbered after it",
+		t.Errorf("the upgrade applied %d migrations, want %d: the %d explicitly absent, %v, and the %d others numbered after the release",
 			applied, want, len(release.lacks), release.lacks, later)
 	}
 	for _, migration := range all {
@@ -695,17 +695,17 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 
 // A database from main at 9286c1c0 holds a queued outbox row of each of the forty-one kinds
 // admitted by 20261202072600, including task_branch, the three close-wait kinds,
-// project_controller_publish, retro_bound and the three state kinds. It also holds a claim whose retry forgot the session
-// OpenAI refused for cyber policy, which the claim still names as its abandoned session.
-// The upgrade applies the eight missing migrations below main's newest (20261201150000 through
-// 20261201150007) and the one above it (20261202074000). 20261201150006 backfills
+// project_controller_publish, retro_bound and the three state kinds. It also holds a claim whose
+// retry forgot the session OpenAI refused for cyber policy, which the claim still names as its
+// abandoned session. The upgrade applies the nine migrations above main's newest: 20261202073000
+// through 20261202073007, then 20261202074000. 20261202073006 backfills
 // claims.cyber_policy_sessions and 20261202074000 rewrites the check over the queued rows.
 // After the upgrade every seeded row stands, the outbox takes agent_message, and the claim
 // records the refused session among its cyber-policy sessions.
 //
 // The negative controls: 20261202074000's list without a kind main admits fails the upgrade on
 // the queued row of that kind (SQLSTATE 23514); without agent_message it refuses the row queued
-// after the upgrade; and 20261201150006 without its update leaves the claim with no session.
+// after the upgrade; and 20261202073006 without its update leaves the claim with no session.
 func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -718,8 +718,8 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 		name:   "main at 9286c1c0",
 		newest: migrations.TaskCopies,
 		lacks: []int{
-			20261201150000, 20261201150001, 20261201150002, 20261201150003,
-			20261201150004, 20261201150005, 20261201150006, 20261201150007,
+			20261202073000, 20261202073001, 20261202073002, 20261202073003,
+			20261202073004, 20261202073005, 20261202073006, 20261202073007,
 		},
 		seed: func(t *testing.T, store *Store) {
 			seeded = admittedOutboxKinds(t, store)

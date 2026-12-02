@@ -1,4 +1,4 @@
--- 20261201150001_agent_conversations.up.sql — every conversation an agent of this daemon's claims
+-- 20261202073001_agent_conversations.up.sql — every conversation an agent of this daemon's claims
 -- has had.
 --
 -- One row per session (store.AgentConversation): the Legion project token, issue, role and role

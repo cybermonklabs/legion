@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -245,6 +249,105 @@ func answersAtTheBound(t *testing.T, bound int) {
 		t.Fatalf("bound %d: %d answers in flight and %s; want %d in flight and a conversation left waiting", bound, seen, waiting, bound)
 	}
 	testwait.Eventually(t, "every question answered", func() bool { return r.answerCount() == questions })
+}
+
+// Two conversations answered at once each reach the store on a hold mark of their own. The store's
+// pool refuses a second connection to a caller whose mark says it holds one (store.ErrNestedAcquire),
+// so workers sharing the mark of Run's context would refuse each other. Run's context is marked as
+// the daemon marks it (store.ForConcurrentWorker), and each stand-in answer reaches the store, on
+// the context the loop gives it, inside a transaction of its own while the other answer reads the
+// store: once both answers run, ses_a's holds its transaction until ses_b's has read, and then
+// ses_b's holds its own until ses_a's has read. Every transaction and read succeeds, and both
+// questions are posted.
+func TestAnswersAtOnceEachReachTheStoreOnAHoldMarkOfTheirOwn(t *testing.T) {
+	r := newRig(t)
+	first, second := "ses_a", "ses_b"
+	for _, session := range []string{first, second} {
+		r.conversation(session, testerToken, 0)
+		r.receive(messageHandoff(session, "m-"+session, 1, "Q?"))
+	}
+	// Each session's steps, each closed once: entered as its answer starts, holding once its
+	// transaction is open or has failed to open, read once its read of the store has returned.
+	type steps struct{ entered, holding, read chan struct{} }
+	step := map[string]steps{}
+	for _, session := range []string{first, second} {
+		step[session] = steps{entered: make(chan struct{}), holding: make(chan struct{}), read: make(chan struct{})}
+	}
+	hold := func(ctx context.Context, own, other steps, reader string) error {
+		opened := false
+		err := store.Transact(ctx, r.st.Pool(), func(context.Context, pgx.Tx) error {
+			opened = true
+			close(own.holding)
+			<-other.read
+			return nil
+		})
+		if !opened {
+			close(own.holding)
+		}
+		if err != nil {
+			return fmt.Errorf("hold a transaction while %s reads the store: %w", reader, err)
+		}
+		return nil
+	}
+	read := func(ctx context.Context, own, other steps, holder, question string) error {
+		<-other.holding
+		defer close(own.read)
+		if _, _, err := r.st.Question(ctx, question); err != nil {
+			return fmt.Errorf("read the store while %s holds a transaction: %w", holder, err)
+		}
+		return nil
+	}
+	ended := make(chan error, 2)
+	r.cfg.Answers.Bounds.Concurrent = 2
+	r.cfg.Answer = func(ctx context.Context, req answer.Request) (answer.Reply, error) {
+		session, other := req.Agent.Session, first
+		if session == first {
+			other = second
+		}
+		own, others := step[session], step[other]
+		close(own.entered)
+		<-others.entered
+		var held, readErr error
+		if session == first {
+			held = hold(ctx, own, others, other)
+			readErr = read(ctx, own, others, other, req.Question.ID)
+		} else {
+			readErr = read(ctx, own, others, other, req.Question.ID)
+			held = hold(ctx, own, others, other)
+		}
+		err := errors.Join(held, readErr)
+		if err != nil {
+			err = fmt.Errorf("%s: %w", session, err)
+		}
+		ended <- err
+		return answered(req, "A."), nil
+	}
+	r.restart()
+	ctx, cancel := context.WithCancel(r.ctx)
+	done := make(chan struct{})
+	go func() { r.loop.Run(store.ForConcurrentWorker(ctx)); close(done) }()
+	defer func() { cancel(); <-done }()
+	for range 2 {
+		if err := testwait.Receive(t, "an answer's transaction and read of the store", ended); err != nil {
+			t.Errorf("%v; want each answer's store calls on a hold mark of its own, none refused", err)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	testwait.Eventually(t, "both questions posted", func() bool {
+		all := r.questions()
+		posted := 0
+		for _, q := range all {
+			if q.State == store.QuestionPosted {
+				posted++
+			}
+		}
+		return len(all) == 2 && posted == 2
+	})
+	if posts := r.dispatch.posts(); len(posts) != 2 {
+		t.Fatalf("Dispatch posts = %s; want one per question", describe(posts))
+	}
 }
 
 // Each kind of question is answered where it was asked, in the agent's name: a message and a
@@ -733,27 +836,30 @@ func TestOverTheDailyLimitTheDaemonRepliesAndPassesTheQuestionOn(t *testing.T) {
 	}
 }
 
-// Under a database store (answers.conversation_store.dsn_file, beside the loop's own URL of the
-// session table, SessionTableURL) the engine is handed the newest row the session table holds under
-// the conversation's session id, as the role launcher resumes a session named by its id alone
-// (ompsessions.FindByID): a Store naming that row's path beside the DSN file
-// (answer.Store.SessionFile), and not the older row the conversation's location records, and the
-// answer is posted. A conversation whose session the table holds no row of is no longer
-// kept: the engine is never asked, and its question goes to the controller as no_conversation with
-// the daemon's reply naming it posted in the agent's name. A session table that cannot be asked
-// ends the pass with the engine never asked and nothing posted or passed on, and the question stays
-// received for the next sweep.
-func TestUnderADatabaseStoreTheEngineResumesTheSessionsNewestRow(t *testing.T) {
-	const kept, gone = "01a1f5de-4835-7667-b005-e99e3e17edd3", "01a1f5de-4835-7667-b005-e99e3e17edd4"
-	const sessions = "/home/legion/.omp/profiles/legion/agent/sessions"
-	older := sessions + "/--legion-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T00-00-00-000Z_" + kept + ".jsonl"
-	newest := sessions + "/--state-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T01-00-00-000Z_" + kept + ".jsonl"
-	dsn, dsnFile := testdb.DSNFile(t, "legion_answerloop_sessions_test")
-	conn, err := ompsessions.Connect(context.Background(), dsnFile)
+// unreachableURL is a session database URL no server listens at: a connect to it fails at once.
+const unreachableURL = "postgres://legion@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
+
+// cloudSQLDatabase is the database a cloudsql-iam conversation store names
+// (Answers.ConversationStore.Database), whose instance no test reaches: the loop reads only that
+// the store names one.
+var cloudSQLDatabase = ompsessions.Database{
+	Instance: "example-project:us-central1:example-instance", Name: "legion_sessions", User: "legion-daemon@example-project.iam",
+}
+
+// sessionTable is a session database of the test's own whose session table holds a row at each of
+// rows' paths, last written at its time (ompsessions.Import): dsn is its URL, and dsnFile a file
+// holding that URL, as the providers Secret's key holds the session database's.
+func sessionTable(t *testing.T, prefix string, rows map[string]time.Time) (dsn, dsnFile string) {
+	t.Helper()
+	dsn, dsnFile = testdb.DSNFile(t, prefix)
+	conn, err := ompsessions.ConnectURL(context.Background(), dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for path, at := range map[string]time.Time{older: testNow, newest: testNow.Add(time.Hour)} {
+	if err := ompsessions.CreateTables(context.Background(), conn); err != nil {
+		t.Fatal(err)
+	}
+	for path, at := range rows {
 		if _, err := ompsessions.Import(context.Background(), conn, path, []byte("{}\n"), at); err != nil {
 			t.Fatal(err)
 		}
@@ -761,25 +867,52 @@ func TestUnderADatabaseStoreTheEngineResumesTheSessionsNewestRow(t *testing.T) {
 	if err := conn.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	// onDatabase is a rig whose loop looks a session's row up in the session table at url, beside
-	// the DSN file dsnFile it hands the engine, holding session's conversation, recorded at location.
-	onDatabase := func(t *testing.T, url, dsnFile, session, location string) *rig {
-		t.Helper()
-		r := newRig(t)
-		r.cfg.Answers.ConversationStore.DSNFile = dsnFile
-		r.cfg.SessionTableURL = url
-		r.restart()
-		if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{
-			Session: session, Project: project, Issue: "LEGION-9", Role: claim.RoleTester, Token: testerToken,
-			Harness: runtime.BackendOmp, Location: location, StartedAt: testNow, RecordedAt: testNow,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return r
+	return dsn, dsnFile
+}
+
+// postgresRig is a rig whose loop runs on postgres's conversation store: dsnFile and no database,
+// and so no URL of the loop's own (New), each lookup of a session's row connecting with what
+// dsnFile holds then (sessionStore).
+func postgresRig(t *testing.T, dsnFile string) *rig {
+	t.Helper()
+	r := newRig(t)
+	r.cfg.Answers.ConversationStore.DSNFile = dsnFile
+	r.restart()
+	return r
+}
+
+// rowConversation records session's Oh My Pi conversation for the tester's token at location, a
+// session table row's path, as the daemon's history records a conversation a database store keeps.
+func (r *rig) rowConversation(session, location string) {
+	r.t.Helper()
+	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{
+		Session: session, Project: project, Issue: "LEGION-9", Role: claim.RoleTester, Token: testerToken,
+		Harness: runtime.BackendOmp, Location: location, StartedAt: testNow, RecordedAt: testNow,
+	}); err != nil {
+		r.t.Fatal(err)
 	}
+}
+
+// Under a database store (answers.conversation_store.dsn_file) the engine is handed the newest row
+// the session table holds under the conversation's session id, as the role launcher resumes a
+// session named by its id alone (ompsessions.FindByID): a Store naming that row's path beside the
+// DSN file (answer.Store.SessionFile), and not the older row the conversation's location records,
+// and the answer is posted. A conversation whose session the table holds no row of is no longer
+// kept: the engine is never asked, and its question goes to the controller as no_conversation with
+// the daemon's reply naming it posted in the agent's name. A session table that cannot be asked
+// ends the pass with the engine never asked and nothing posted or passed on, and the question stays
+// received for the next sweep. Each runs on postgres's store, a DSN file and no database, whose
+// lookup connects with what the DSN file holds (sessionStore).
+func TestUnderADatabaseStoreTheEngineResumesTheSessionsNewestRow(t *testing.T) {
+	const kept, gone = "01a1f5de-4835-7667-b005-e99e3e17edd3", "01a1f5de-4835-7667-b005-e99e3e17edd4"
+	const sessions = "/home/legion/.omp/profiles/legion/agent/sessions"
+	older := sessions + "/--legion-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T00-00-00-000Z_" + kept + ".jsonl"
+	newest := sessions + "/--state-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T01-00-00-000Z_" + kept + ".jsonl"
+	_, dsnFile := sessionTable(t, "legion_answerloop_sessions_test", map[string]time.Time{older: testNow, newest: testNow.Add(time.Hour)})
 
 	t.Run("a session the table holds rows of", func(t *testing.T) {
-		r := onDatabase(t, dsn, dsnFile, kept, older)
+		r := postgresRig(t, dsnFile)
+		r.rowConversation(kept, older)
 		r.receive(messageHandoff(kept, "m-1", 1, "Why plum?"))
 		r.drain()
 		if r.answerCount() != 1 {
@@ -794,7 +927,8 @@ func TestUnderADatabaseStoreTheEngineResumesTheSessionsNewestRow(t *testing.T) {
 	})
 
 	t.Run("a session the table holds no row of", func(t *testing.T) {
-		r := onDatabase(t, dsn, dsnFile, gone, sessions+"/--legion-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T00-00-00-000Z_"+gone+".jsonl")
+		r := postgresRig(t, dsnFile)
+		r.rowConversation(gone, sessions+"/--legion-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T00-00-00-000Z_"+gone+".jsonl")
 		r.receive(messageHandoff(gone, "m-1", 1, "Why plum?"))
 		r.drain()
 		if r.answerCount() != 0 {
@@ -812,12 +946,12 @@ func TestUnderADatabaseStoreTheEngineResumesTheSessionsNewestRow(t *testing.T) {
 	})
 
 	t.Run("a session table that cannot be asked", func(t *testing.T) {
-		const unreachableURL = "postgres://legion@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
 		unreachable := filepath.Join(t.TempDir(), "session-database-url")
 		if err := os.WriteFile(unreachable, []byte(unreachableURL+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		r := onDatabase(t, unreachableURL, unreachable, kept, older)
+		r := postgresRig(t, unreachable)
+		r.rowConversation(kept, older)
 		r.receive(messageHandoff(kept, "m-1", 1, "Why plum?"))
 		r.drain()
 		if r.answerCount() != 0 {
@@ -832,29 +966,17 @@ func TestUnderADatabaseStoreTheEngineResumesTheSessionsNewestRow(t *testing.T) {
 	})
 }
 
-// The question runner's session lookup under a database store connects with the pgx URL its
-// configuration gives (SessionTableURL), not with the DSN file's text, which under cloudsql-iam
-// names the session proxy's socket only in Bun's spelling (ompsessions.Endpoint.AgentURL), where
-// pgx reads TCP to localhost: with a DSN file holding that spelling for a socket that does not
-// exist and the lookup URL naming the test database, the lookup finds the agent's row and the
-// engine is handed the DSN file unchanged (answer.Store.DSNFile) beside that row's path.
-func TestTheSessionLookupOpensTheConfiguredURLAndHandsTheEngineTheDSNFileUnchanged(t *testing.T) {
+// Under cloudsql-iam, a conversation store that names its database
+// (Answers.ConversationStore.Database), the question runner's session lookup connects with the pgx
+// URL its configuration gives (SessionTableURL), not with the DSN file's text, which names the
+// session proxy's socket only in Bun's spelling (ompsessions.Endpoint.AgentURL), where pgx reads
+// TCP to localhost: with a DSN file holding that spelling for a socket that does not exist and the
+// lookup URL naming the test database, the lookup finds the agent's row and the engine is handed
+// the DSN file unchanged (answer.Store.DSNFile) beside that row's path.
+func TestUnderCloudSQLIAMTheSessionLookupOpensSessionTableURLAndHandsTheEngineTheDSNFileUnchanged(t *testing.T) {
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd5"
 	row := "/home/legion/.omp/profiles/legion/agent/sessions/--state-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T01-00-00-000Z_" + session + ".jsonl"
-	dsn, _ := testdb.DSNFile(t, "legion_answerloop_lookup_test")
-	conn, err := ompsessions.ConnectURL(context.Background(), dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ompsessions.CreateTables(context.Background(), conn); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ompsessions.Import(context.Background(), conn, row, []byte("{}\n"), testNow); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Close(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	dsn, _ := sessionTable(t, "legion_answerloop_lookup_test", map[string]time.Time{row: testNow})
 	// The DSN file as the daemon writes it under cloudsql-iam, for a proxy socket that was never
 	// bound: a lookup that reads it reaches no database.
 	bunSpelled := filepath.Join(t.TempDir(), ompsessions.DSNFileName)
@@ -866,14 +988,10 @@ func TestTheSessionLookupOpensTheConfiguredURLAndHandsTheEngineTheDSNFileUnchang
 	var logs bytes.Buffer
 	r.cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	r.cfg.Answers.ConversationStore.DSNFile = bunSpelled
+	r.cfg.Answers.ConversationStore.Database = cloudSQLDatabase
 	r.cfg.SessionTableURL = dsn
 	r.restart()
-	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{
-		Session: session, Project: project, Issue: "LEGION-9", Role: claim.RoleTester, Token: testerToken,
-		Harness: runtime.BackendOmp, Location: row, StartedAt: testNow, RecordedAt: testNow,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	r.rowConversation(session, row)
 	r.receive(messageHandoff(session, "m-1", 1, "Why plum?"))
 	r.drain()
 	if r.answerCount() != 1 {
@@ -887,36 +1005,103 @@ func TestTheSessionLookupOpensTheConfiguredURLAndHandsTheEngineTheDSNFileUnchang
 	}
 }
 
-// New takes a database store's two ways into the session table together or not at all: a
-// conversation store that names a DSN file (Answers.ConversationStore.DSNFile) and no URL for the
-// loop's own lookup of a session's row (SessionTableURL) is refused, and so is that URL with no
-// DSN file, each refusal naming both settings. A config that names both is a database store and
-// one that names neither is the files store, and New takes each.
-func TestNewTakesADatabaseStoresDSNFileAndSessionTableURLOnlyTogether(t *testing.T) {
-	const dsnFile, url = "/run/legion/answers/OMP_SESSION_SQL_DSN", "postgres://legion@127.0.0.1:5432/sessions?sslmode=disable"
+// Under postgres, a conversation store that names a DSN file and no database, the loop keeps no URL
+// of its own: each lookup of a session's row connects with what the DSN file holds then
+// (ompsessions.ReadDSN), since that file is a projection something else may replace. A loop built
+// while the file names a server that is not there cannot ask the session table, and the question
+// stays received; once the file holds the test database's URL in its place, the next lookup finds
+// the agent's row there, and the engine is handed the DSN file unchanged beside that row's path. A
+// loop that read the file once, at New, would still ask the server that is not there.
+func TestUnderPostgresEachSessionLookupReadsTheDSNFileAfresh(t *testing.T) {
+	const session = "01a1f5de-4835-7667-b005-e99e3e17edd6"
+	row := "/home/legion/.omp/profiles/legion/agent/sessions/--state-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T01-00-00-000Z_" + session + ".jsonl"
+	dsn, _ := sessionTable(t, "legion_answerloop_reread_test", map[string]time.Time{row: testNow})
+	dsnFile := filepath.Join(t.TempDir(), ompsessions.DSNFileName)
+	if err := os.WriteFile(dsnFile, []byte(unreachableURL+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := postgresRig(t, dsnFile)
+	var logs bytes.Buffer
+	r.cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	r.restart()
+	r.rowConversation(session, row)
+	r.receive(messageHandoff(session, "m-1", 1, "Why plum?"))
+	r.drain()
+	if q := r.only(); r.answerCount() != 0 || q.State != store.QuestionReceived || len(r.rec.passed) != 0 {
+		t.Fatalf("while the DSN file names no server: the engine was asked %d times, question = %s, passed on %+v; want never asked, received still and passed to nobody",
+			r.answerCount(), q.State, r.rec.passed)
+	}
+
+	if err := os.WriteFile(dsnFile, []byte(dsn+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.drain()
+	if r.answerCount() != 1 {
+		t.Fatalf("after the DSN file was replaced, the engine was asked %d times; want once, its session's row found at the URL the file holds now; the loop logged: %s",
+			r.answerCount(), logs.String())
+	}
+	if got, want := r.requests[0].Store, (answer.Store{DSNFile: dsnFile, SessionFile: row}); got != want {
+		t.Fatalf("the engine was handed the store %+v; want %+v, the DSN file unchanged beside the session's row", got, want)
+	}
+	if q := r.only(); q.State != store.QuestionPosted {
+		t.Fatalf("question = %s; want posted", q.State)
+	}
+}
+
+// New takes the settings of each of the three stores and refuses every other combination: the
+// files store names no DSN file, no database and no lookup URL; postgres names a DSN file alone,
+// whose lookup connects with what that file holds; and cloudsql-iam names a DSN file, its database
+// (Answers.ConversationStore.Database) and the loop's own lookup URL (SessionTableURL). A store
+// that names its database and no lookup URL is refused, and so are a postgres store that gives
+// one and a lookup URL or a database with no DSN file (Answers.ConversationStore.DSNFile), each
+// refusal naming the settings and never a value: not the URL, whose password it would carry, nor
+// the DSN file's path, nor the database.
+func TestNewTakesEachStoresSettingsAndRefusesEveryOtherCombination(t *testing.T) {
+	const dsnFile = "/run/legion/answers/OMP_SESSION_SQL_DSN"
+	// lookupURL is built at run time, so the source holds no credential-shaped URL for a push's
+	// leak check.
+	lookupURL := (&url.URL{Scheme: "postgres", User: url.UserPassword("legion", "hunter2"), Host: "127.0.0.1:5432", Path: "/sessions", RawQuery: "sslmode=disable"}).String()
+	const dsnFileSetting, databaseSetting, urlSetting = "Answers.ConversationStore.DSNFile", "Answers.ConversationStore.Database", "SessionTableURL"
 	for _, tc := range []struct {
-		name         string
-		dsnFile, url string
-		refused      bool
+		name     string
+		dsnFile  string
+		database ompsessions.Database
+		url      string
+		// refusal is the settings New's refusal names; nil is a config New takes.
+		refusal []string
 	}{
-		{name: "a DSN file and no session table URL", dsnFile: dsnFile, refused: true},
-		{name: "a session table URL and no DSN file", url: url, refused: true},
-		{name: "both, a database store", dsnFile: dsnFile, url: url},
-		{name: "neither, the files store"},
+		{name: "the files store: none of the three"},
+		{name: "postgres: a DSN file alone", dsnFile: dsnFile},
+		{name: "cloudsql-iam: a DSN file, the database and the lookup URL", dsnFile: dsnFile, database: cloudSQLDatabase, url: lookupURL},
+		{name: "cloudsql-iam without its lookup URL", dsnFile: dsnFile, database: cloudSQLDatabase, refusal: []string{databaseSetting, urlSetting}},
+		{name: "postgres with a lookup URL", dsnFile: dsnFile, url: lookupURL, refusal: []string{urlSetting, databaseSetting}},
+		{name: "a database alone", database: cloudSQLDatabase, refusal: []string{databaseSetting, dsnFileSetting}},
+		{name: "a lookup URL alone", url: lookupURL, refusal: []string{urlSetting, dsnFileSetting}},
+		{name: "a database and a lookup URL with no DSN file", database: cloudSQLDatabase, url: lookupURL, refusal: []string{urlSetting, dsnFileSetting}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := Config{SessionTableURL: tc.url}
 			cfg.Answers.ConversationStore.DSNFile = tc.dsnFile
+			cfg.Answers.ConversationStore.Database = tc.database
 			loop, err := New(cfg)
-			switch {
-			case tc.refused && err == nil:
-				t.Fatalf("New took the config; want it refused")
-			case tc.refused && (!strings.Contains(err.Error(), "Answers.ConversationStore.DSNFile") || !strings.Contains(err.Error(), "SessionTableURL")):
-				t.Fatalf("New refused the config as %q; want the refusal to name both Answers.ConversationStore.DSNFile and SessionTableURL", err)
-			case tc.refused && loop != nil:
-				t.Fatalf("New refused the config and returned a loop all the same")
-			case !tc.refused && (err != nil || loop == nil):
-				t.Fatalf("New = %v, %v; want a loop", loop, err)
+			if tc.refusal == nil {
+				if err != nil || loop == nil {
+					t.Fatalf("New = %v, %v; want a loop", loop, err)
+				}
+				return
+			}
+			if err == nil || loop != nil {
+				t.Fatalf("New = %v, %v; want the config refused and no loop", loop, err)
+			}
+			for _, setting := range tc.refusal {
+				if !strings.Contains(err.Error(), setting) {
+					t.Errorf("New refused the config as %q; want the refusal to name %s", err, setting)
+				}
+			}
+			for _, value := range []string{"hunter2", lookupURL, dsnFile, cloudSQLDatabase.Instance, cloudSQLDatabase.Name, cloudSQLDatabase.User} {
+				if strings.Contains(err.Error(), value) {
+					t.Errorf("New refused the config as %q; want no setting's value in it, and it holds %q", err, value)
+				}
 			}
 		})
 	}

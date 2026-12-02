@@ -228,6 +228,7 @@ type answersReads struct {
 	gh                      string
 	leakCheck, leakCheckTag string
 	backfillDSN             string
+	sessionTableURL         string // Set only after starting the Cloud SQL proxy.
 	dispatch                dispatchFound
 }
 

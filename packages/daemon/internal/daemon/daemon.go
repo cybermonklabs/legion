@@ -855,7 +855,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.checkAnswersHost(ctx, cfg, getenv, lookup, s.imageReport, o.answerLaunch)
 		if workflow.answers != nil {
 			var err error
-			cfg, plan.answers.backfillDSN, stopProxy, err = answerConversationStore(ctx, cfg, plan.answers.backfillDSN, o.startConversationProxy)
+			cfg, plan.answers.backfillDSN, plan.answers.sessionTableURL, stopProxy, err = answerConversationStore(ctx, cfg, plan.answers.backfillDSN, o.startConversationProxy)
 			if err != nil {
 				s.stop()
 				listener.Close()

@@ -123,28 +123,28 @@ func openCloudSQLConversations(ctx context.Context, parent string, database omps
 	return file, endpoint.ClientURL(), closeProxy, nil
 }
 
-// answerConversationStore gives the engine and loop a copy of Answers with the
-// daemon's proxy DSN file, without changing the operator's settled config.
-func answerConversationStore(ctx context.Context, cfg config.Config, backfillDSN string, start startConversationProxy) (config.Config, string, func(), error) {
+// answerConversationStore keeps the backfill URL separate from the loop's Cloud SQL
+// lookup URL. For Cloud SQL it sets the engine's proxy DSN file on a copy of Answers.
+func answerConversationStore(ctx context.Context, cfg config.Config, backfillDSN string, start startConversationProxy) (settled config.Config, backfillURL, sessionTableURL string, stop func(), err error) {
 	database := cfg.Answers.ConversationStore.Database
 	if database == (ompsessions.Database{}) {
-		return cfg, backfillDSN, func() {}, nil
+		return cfg, backfillDSN, "", func() {}, nil
 	}
 	parent := cfg.StateDir
 	if socket := cfg.Answers.RunnerSocket; socket != "" {
 		// The runner reads both the DSN file and the socket it names under the shared volume.
 		parent = filepath.Dir(socket)
 	}
-	parent, err := filepath.Abs(parent)
+	parent, err = filepath.Abs(parent)
 	if err != nil {
-		return cfg, "", nil, fmt.Errorf("resolve the conversation store proxy's parent directory: %w", err)
+		return cfg, "", "", nil, fmt.Errorf("resolve the conversation store proxy's parent directory: %w", err)
 	}
 	file, clientURL, stop, err := openCloudSQLConversations(ctx, parent, database, start)
 	if err != nil {
-		return cfg, "", nil, err
+		return cfg, "", "", nil, err
 	}
 	answers := *cfg.Answers
 	answers.ConversationStore.DSNFile = file
 	cfg.Answers = &answers
-	return cfg, clientURL, stop, nil
+	return cfg, clientURL, clientURL, stop, nil
 }

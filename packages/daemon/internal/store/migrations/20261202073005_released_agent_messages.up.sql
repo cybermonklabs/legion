@@ -1,4 +1,4 @@
--- 20261201150005_released_agent_messages.up.sql — the answer loop's mark of a question for an
+-- 20261202073005_released_agent_messages.up.sql — the answer loop's mark of a question for an
 -- agent whose claim the daemon released.
 --
 -- The answer loop answers for an agent whose claim the daemon released (suspended_by = 'released':
@@ -14,7 +14,7 @@
 -- released claim is given to the agent through that row in its place. Every row before this one
 -- was received and decided without it, so the column's default is false. Such a question ends
 -- woken (store.QuestionWoken), a state the state check names beside the seven
--- 20261201150002_answer_questions wrote; the check is one list, so this migration names every
+-- 20261202073002_answer_questions wrote; the check is one list, so this migration names every
 -- state.
 --
 -- There is no down file: migrations here are forward-only. The release before this one names

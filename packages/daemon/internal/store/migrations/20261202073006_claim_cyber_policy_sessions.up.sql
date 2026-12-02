@@ -1,4 +1,4 @@
--- 20261201150006_claim_cyber_policy_sessions.up.sql — every session of a claim whose content OpenAI
+-- 20261202073006_claim_cyber_policy_sessions.up.sql — every session of a claim whose content OpenAI
 -- refused under its cyber policy, kept past the retry that forgets it.
 --
 -- A claim held for that refusal (supervise.Claim.HeldForCyberPolicy,

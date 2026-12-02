@@ -1,4 +1,4 @@
--- 20261201150002_answer_questions.up.sql — every question the Envoy listener hands the daemon for
+-- 20261202073002_answer_questions.up.sql — every question the Envoy listener hands the daemon for
 -- one of its agents that is not running, and what the answer loop spends a day.
 --
 -- answer_questions is store.AnswerQuestion: one row per question and the conversation answering

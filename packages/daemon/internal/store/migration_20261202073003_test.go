@@ -8,15 +8,15 @@ import (
 
 // answerQuestionsThreadReplyVersion is the version of the migration this file tests, so the test
 // can migrate through everything before it whatever lands beside it.
-const answerQuestionsThreadReplyVersion = 20261201150003
+const answerQuestionsThreadReplyVersion = 20261202073003
 
-// 20261201150003 widens answer_questions.kind's check with thread_reply, the answer loop's
+// 20261202073003 widens answer_questions.kind's check with thread_reply, the answer loop's
 // question of a reply in a comment thread, answered in that thread: a question of that kind is
 // recorded, one of each kind before it still is, and a kind the loop does not write is still
 // refused. The negative control is the same question recorded before the migration, which the
 // check refuses. That question is written with SQL that names the columns of the schema the
 // migration finds, since the store's own insert names a column a later migration adds
-// (answer_questions.wake, 20261201150005).
+// (answer_questions.wake, 20261202073005).
 func TestMigrationAnswerQuestionsThreadReply(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

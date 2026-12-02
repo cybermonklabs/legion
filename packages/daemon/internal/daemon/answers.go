@@ -181,7 +181,7 @@ func (w *workflowRuntime) answersLoop(cfg config.Config, p plan, s *supervision,
 		}
 	}
 	return answerloop.Config{
-		Project: p.project, SessionTableURL: p.answers.backfillDSN,
+		Project: p.project, SessionTableURL: p.answers.sessionTableURL,
 		Answers: *cfg.Answers, Store: st, Dispatch: client,
 		Envoy: notify.New(cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"]), Gate: s.answerGate,
 		Issues: recordFacts{w}, Tools: tools, DispatchTools: answersDispatchTools(cfg, p.answers.dispatch, st, w.log),

@@ -25,8 +25,8 @@ import (
 // (record.MergeQueueRemoval), each message of a merge forward, the ask to the implementer or,
 // in merging, the merger, and the word to the worker of the phase the issue stays in
 // (record.MergeForwardMessage), and a message that came for an agent while its claim was
-// released, which wakes it (record.AgentMessage). Two reads of GitHub reach no session
-// themselves, but their answers are what write a message, so each holds the pod as its message
+// released (record.AgentMessage). Two reads of GitHub reach no session themselves, but their
+// answers are what write a message, so each holds the pod as its message
 // does: the read that comes before a merge-queue removal's message (record.MergeQueueRead), and
 // the second read of a head a first read found conflicting, whose confirmation writes a merge
 // forward's messages

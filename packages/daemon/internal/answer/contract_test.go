@@ -136,6 +136,44 @@ func TestAnswerReplyOhMyPiRefusesOnTheLastCallIsMalformed(t *testing.T) {
 	}
 }
 
+// TestAnswerProviderFailureAfterAReplyCallOnTheLastCall gives the answer a model_calls bound of 1
+// and a stand-in whose one model call streams a complete reply call in form and then fails the
+// stream. Oh My Pi runs no call of a failed model call and hands none to the engine: it answers the
+// reply call itself as not run, with an error result it marks as its own (omprpc.Details), which is
+// no refusal of the reply (run.refusedReply), and then ends the prompt with the stream's error. The
+// answer ends with the provider's fault the prompt's result carries, ProviderError, or CyberPolicy
+// where the error carries OpenAI's cyber_policy code, with nothing to post, and the stand-in gets no
+// second request.
+func TestAnswerProviderFailureAfterAReplyCallOnTheLastCall(t *testing.T) {
+	const stopped = "The stand-in stopped this response partway."
+	const flagged = "This content was flagged for possible cybersecurity risk."
+	for _, tc := range []struct {
+		name   string
+		api    apiCase
+		body   string
+		fault  Fault
+		detail string
+	}{
+		{name: "a provider error", api: anthropicMessages, fault: ProviderError, detail: stopped,
+			body: anthropicStreamFailed(`{"type":"invalid_request_error","message":`+quote(stopped)+`}`, standInUsage, anthropicToolUse(firstReply))},
+		{name: "OpenAI's cyber policy", api: openaiResponses, fault: CyberPolicy, detail: flagged,
+			body: responsesStreamFailed(openaiResponses.model, standInUsage, `{"code":"cyber_policy","message":`+quote(flagged)+`}`, responsesFunctionCall("fc_0", firstReply))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, tc.api, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
+			before := len(r.stand.requests())
+			r.stand.then(step{body: tc.body})
+			reply := r.answer(r.request())
+			if reply.Fault != tc.fault || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 1 || !strings.Contains(reply.Detail, tc.detail) {
+				t.Fatalf("reply = %+v; want the %s fault naming %q after the one model call, and nothing to post", reply, tc.fault, tc.detail)
+			}
+			if got := len(r.stand.requests()) - before; got != 1 {
+				t.Errorf("the stand-in got %d model requests for the answer; want the one whose stream failed, never sent again", got)
+			}
+		})
+	}
+}
+
 // TestAnswerWithoutAReplyInFormPostsNothing ends runs with no reply in form: one whose replies are
 // all out of form (Malformed), and one with no reply call at all, only text (NoReply). Each run
 // returns its fault with Kind NotAnswered and no text of the model's.

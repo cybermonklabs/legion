@@ -8,9 +8,9 @@ import (
 
 // releasedAgentMessagesVersion is the version of the migration this file tests, so the test can
 // migrate through everything before it whatever lands beside it.
-const releasedAgentMessagesVersion = 20261201150005
+const releasedAgentMessagesVersion = 20261202073005
 
-// 20261201150005 gives the answer loop what it holds for an agent whose claim the daemon
+// 20261202073005 gives the answer loop what it holds for an agent whose claim the daemon
 // released: answer_questions.wake, false on a question recorded before it and kept as the loop
 // writes it after, and the state woken beside every state before it. A state the daemon does not
 // write is still refused. The negative control is the woken question written before the

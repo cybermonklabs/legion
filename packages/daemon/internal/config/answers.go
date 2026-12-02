@@ -147,13 +147,20 @@ type AnswerPrice struct {
 
 // ConversationStore is the settled `answers.conversation_store`: the daemon's own way into the
 // database the deployment's conversations live in. Under runtime.kubernetes.session_store postgres,
-// DSNFile is the file holding that database's postgres:// URL. Daemon boot reads the URL, and
-// the answer engine gives the file to Oh My Pi. The loader keeps an absolute path as written
-// and resolves a relative path against the directory of the configuration file (absoluteUnderConfig).
-// Under runtime.tmux.session_store postgres, DSNFile is runtime.tmux.session_dsn_file, which
-// the panes and the answer engine share. Under cloudsql-iam, Database is the instance and database
-// runtime.kubernetes.session_database names with the IAM login the daemon signs in as. Both are
-// empty under runtime tmux's files store, whose conversations are files on the daemon's own host.
+// DSNFile holds that database's postgres:// URL. The loader does not read the file.
+// It keeps an absolute path as written. It resolves a relative path against the config file's
+// directory, and against the working directory too if the config file path was relative
+// (absoluteUnderConfig). Daemon boot reads the URL for backfill.
+// Under postgres, the answer loop reads the DSN file again at each session lookup
+// (answerloop's sessionStore). Each answer's Oh My Pi reads it to resume the session.
+// Under runtime.tmux.session_store postgres, DSNFile is runtime.tmux.session_dsn_file, resolved the
+// same way (resolveTmux) and shared by the panes and the answer engine.
+// Under cloudsql-iam, Database is the instance and database runtime.kubernetes.session_database
+// names with the IAM login the daemon signs in as. The answer loop uses the Cloud SQL proxy's
+// client URL (ompsessions.Endpoint.ClientURL) to look up sessions. Each answer's Oh My Pi reads
+// the DSN file the daemon writes beside the proxy socket.
+// Both fields are empty under runtime tmux's files store, whose conversations are files on the
+// daemon's own host.
 type ConversationStore struct {
 	DSNFile  string
 	Database ompsessions.Database
@@ -709,7 +716,7 @@ func conversationStoreOf(read *answersFile, configDir string, rt Runtime) (store
 	if k == nil {
 		if read.storeSet {
 			if rt.Tmux.InDatabase() {
-				return ConversationStore{}, "", fmt.Errorf("%s is not used under runtime tmux: the daemon reads every conversation from the database %s names, where its panes keep them; remove it", conversationStoreKey, tmuxSessionDSNFileKey)
+				return ConversationStore{}, "", fmt.Errorf("%s is not used under runtime tmux: the daemon reads every conversation from the database %s names; remove it", conversationStoreKey, tmuxSessionDSNFileKey)
 			}
 			return ConversationStore{}, "", fmt.Errorf("%s is not used under runtime tmux: every conversation is a file on the daemon's own host, which it reads where the pane wrote it; remove it", conversationStoreKey)
 		}
