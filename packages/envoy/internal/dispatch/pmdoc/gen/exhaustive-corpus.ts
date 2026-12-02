@@ -45,7 +45,9 @@ for (let length = 1; length <= max; length++) {
     let position = length - 1;
     while (position >= 0 && digits[position] === alphabet.length - 1) digits[position--] = 0;
     if (position < 0) break;
-    digits[position]++;
+    const digit = digits[position];
+    if (digit === undefined) throw new Error(`Missing digit at position ${position}`);
+    digits[position] = digit + 1;
   }
 }
 if (chunk.length > 0) writeSync(file, `${chunk.join("\n")}\n`);
