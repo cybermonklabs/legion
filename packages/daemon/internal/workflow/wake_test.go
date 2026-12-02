@@ -759,6 +759,37 @@ func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	}
 }
 
+// OpenPhaseRole answers the one role that works a phase, for the daemon's callers that ask for one
+// role: the phase worker of each phase one works, the implementer for the retro too, and none for
+// the architect's phases (admitted, accepting) or a phase no role works. Its red is the architect
+// answered for its own phases, which would back a stall of the architect up as a phase worker's.
+func TestOpenPhaseRoleNamesThePhasesOneWorker(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		p    phase.Phase
+		want claim.Role
+	}{
+		{phase.Planning, claim.RolePlanner},
+		{phase.Implementing, claim.RoleImplementer},
+		{phase.Testing, claim.RoleTester},
+		{phase.Reviewing, claim.RoleReviewer},
+		{phase.Retro, claim.RoleImplementer},
+		{phase.Merging, claim.RoleMerger},
+		{phase.Admitted, ""},
+		{phase.Accepting, ""},
+		{phase.AwaitingPerson, ""},
+		{phase.AwaitingChildren, ""},
+		{phase.Held, ""},
+		{phase.Done, ""},
+	} {
+		t.Run(string(tc.p), func(t *testing.T) {
+			if got := OpenPhaseRole(tc.p); got != tc.want {
+				t.Fatalf("OpenPhaseRole(%s) = %q, want %q", tc.p, got, tc.want)
+			}
+		})
+	}
+}
+
 // R8: a linger, a park and a close each take the issue out of the workflow or stop its tree, and
 // a wake of any kind then does nothing.
 func TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow(t *testing.T) {

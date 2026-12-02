@@ -59,7 +59,7 @@ func (r *fixRig) asked() *record.MergeForward {
 // executor would finish it undelivered at its next attempt (MergeForwardAt), "" for one it would
 // deliver. The withdrawal of an ask (record.MergeForwardWithdrawn) is no message of the ask: it
 // is the news that the merge is no longer the implementer's, which a move out of implementing
-// writes (withdrawUnowed, cybermonklabs/legion#6233) and which is delivered.
+// writes (withdrawUnowed) and which is delivered.
 func (r *fixRig) undelivered() []string {
 	r.t.Helper()
 	var whys []string
@@ -95,7 +95,7 @@ func TestAConflictBesideAFixAsksNoMergeForward(t *testing.T) {
 			if result := r.apply("fix-done", fixCompletion(fixHead)); result.Refusal != nil {
 				r.t.Fatalf("the fix's completion was refused: %+v", result.Refusal)
 			}
-			if fix := r.latestFix(); fix.State != record.FixEnded || fix.Way != 0 {
+			if fix := r.latestFix(); fix.State != record.FixEnded || fixWay(fix.Way) != wayPending {
 				r.t.Fatalf("the fix = %+v, want it ended with its way pending while the review runs", fix)
 			}
 		}},
@@ -112,9 +112,9 @@ func TestAConflictBesideAFixAsksNoMergeForward(t *testing.T) {
 			if told := capNotices(t, r.pool, "checks-red"); told != 0 {
 				t.Fatalf("%d checks-red notices, want none while the fix holds the branch", told)
 			}
-			// #6233's rule beside a fix: a conflict confirmed in reviewing asks nobody and defers
-			// for the round, and the phase's own worker is told of it once, whatever else is read
-			// at the head; a second read of the same head tells it nothing more.
+			// classify.ConflictDefersForRound's rule beside a fix: a conflict confirmed in reviewing
+			// asks nobody and defers for the round, and the phase's own worker is told of it once,
+			// whatever else is read at the head; a second read of the same head tells it nothing more.
 			told := r.told(claim.RoleReviewer)
 			r.conflictRead("conflict-again", fixHead, unreadRules)
 			if again := r.told(claim.RoleReviewer); len(told) != 1 || len(again) != len(told) {
@@ -135,7 +135,7 @@ func TestAConflictBesideAFixAsksNoMergeForward(t *testing.T) {
 // step, with the record's confirmed conflict at X asked of the implementer there: the ask, and no
 // hold, since the role asked is the role that works. The ask is made in implementing because that
 // is where one stands: a conflict confirmed in testing or in reviewing defers for the round and
-// asks nobody (classify.ConflictDefersForRound, cybermonklabs/legion#6233), so a fix of a task
+// asks nobody (classify.ConflictDefersForRound), so a fix of a task
 // takes the merge its agent owes only where such an ask stands.
 func askedOfImplementer(t *testing.T, engine *Engine) *fixRig {
 	t.Helper()
@@ -286,7 +286,7 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 			if counts := r.counts(); counts.Pass != 1 {
 				t.Fatalf("the task counts %+v, want one return", counts)
 			}
-			if fix := r.latestFix(); fix.Way != wayAfterFix {
+			if fix := r.latestFix(); fixWay(fix.Way) != wayAfterFix {
 				t.Fatalf("the fix = %+v, want way %d taken", fix, wayAfterFix)
 			}
 		})
@@ -318,7 +318,7 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 // base requires green and no current-branch rule asks nobody; the same answer with the required
 // check not green asks the implementer once, where an ask stands, and a second answer asks
 // nothing more. A conflict confirmed in testing or in reviewing defers for the round
-// (classify.ConflictDefersForRound, cybermonklabs/legion#6233), so the second case reads its
+// (classify.ConflictDefersForRound), so the second case reads its
 // answer in implementing, which the tester's fail returns the work to. Where the fix's end push
 // moved the head to Y (row 3), the way reads nothing for X. Its reds are the conflict asked at
 // the way with no rules read (mergeForwardAfterFix), which asks the implementer in case one, and
@@ -375,7 +375,7 @@ func TestAConflictBesideAFixIsAskedAtItsWay(t *testing.T) {
 			t.Fatalf("merge-forward messages %+v and reads %v after the way, want none and one read", messages, *reads)
 		}
 		// A conflict confirmed in testing or in reviewing defers for the round and asks nobody
-		// (classify.ConflictDefersForRound, cybermonklabs/legion#6233), so the answer is read
+		// (classify.ConflictDefersForRound), so the answer is read
 		// where an ask stands: implementing, which the tester's fail returns the work to.
 		r.move(TriggerTesterFailed, "", record.PhaseRow{})
 		assertPhase(t, r.pool, phase.Implementing)

@@ -143,7 +143,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/steps.go", fn: "endOfTransition"}:                        {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
 	{file: "internal/workflow/stranded.go", fn: "Stranded"}:                            {calls: 1, test: "TestStrandedNamesTheClaimsNothingWillWake"},
 	{file: "internal/workflow/wake.go", fn: "OpenRolesOf"}:                             {calls: 1, test: "TestAnArchitectGetsNoBackstop"},
-	{file: "internal/workflow/wake.go", fn: "OpenPhaseRole"}:                           {calls: 1, test: "TestAnArchitectGetsNoBackstop"},
+	{file: "internal/workflow/wake.go", fn: "OpenPhaseRole"}:                           {calls: 1, test: "TestOpenPhaseRoleNamesThePhasesOneWorker"},
 }
 
 // R2: the reader list is complete and nothing reads RoleFor that this test does not hold. The
