@@ -23,7 +23,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -282,13 +281,14 @@ type overrides struct {
 	// proof over localRuntime, through its daemonOverrides) names the legion it built
 	// (buildProofLegion).
 	paneLegion string
-	// paneUser is the pane user this boot's panes run as, in place of the one readTmux built from
-	// runtime.tmux.pane_user (tmuxReads.pane); nil, in production, is that one. A test host has
-	// one user, and paneuser.Lookup refuses the daemon's own and every name it has no account
-	// for, so a test whose boot must write what it writes under a pane user builds the whole value
-	// production builds (paneuser.NewDeployment) over an account of its own, whose group is the
-	// test process's — a process may give a file away only to a group it is itself in — and a
-	// switch standing in for the helper.
+	// paneUser is the pane user this boot's panes run as, in place of the one readTmux builds from
+	// runtime.tmux.pane_user (tmuxReads.pane); readTmux takes it for that one (readBoot's pane),
+	// so its refusal of what the pane user does not own reads it. nil, in production, is that one.
+	// A test host has one user, and paneuser.Lookup refuses the daemon's own and every name it has
+	// no account for, so a test whose boot must write what it writes under a pane user builds the
+	// whole value production builds (paneuser.NewDeployment) over an account of its own, whose
+	// group is the test process's — a process may give a file away only to a group it is itself
+	// in — and a switch standing in for the helper.
 	paneUser *paneuser.Deployment
 	// streamListen takes the worker stream's listener for the address the stream binds
 	// (stream.Options.Listen); nil, in production, binds it. A test whose two daemons must listen
@@ -1798,21 +1798,18 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	// A test that replaced the runtime runs no host Oh My Pi, so boot resolves no OMP invocation.
 	hostOMP := o.runtime == nil
-	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, log)
+	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, o.paneUser, log)
 	if err != nil {
 		return plan{}, err
 	}
 	if reads.privateNameRules != nil {
 		logPrivateNameRules(log, cfg.PrivateNameRulesFile, reads.privateNameRules)
 	}
+	warnWhatEveryPaneReaches(cfg, reads, log)
 	// The pane user's modes, which every writer of a file or a directory a pane reads is handed
 	// (paneuser.Modes): the zero Modes where the deployment names none, under which each writes
 	// exactly the owner-only modes it always has. This is the boot's one maker of the
 	// directories a pane reaches, each named by the package that owns it (tmux.StateDirLayout).
-	if o.paneUser != nil {
-		reads.tmux.pane = o.paneUser
-	}
-	warnWhatEveryPaneReaches(cfg, reads, log)
 	paneModes := reads.tmux.pane.Modes()
 	if err := paneuser.PrepareStateDir(cfg.StateDir, paneModes, tmux.StateDirLayout(cfg.StateDir), log); err != nil {
 		return plan{}, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
@@ -1905,9 +1902,6 @@ func warnWhatEveryPaneReaches(cfg config.Config, reads bootReads, log *slog.Logg
 // Launcher for each backend readBoot resolved (tmuxReads.launches); the gate and the model-fallback
 // read are Oh My Pi's, since the architect runs on it alone (runtime.Backends).
 func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken string, reads tmuxReads, p *plan) error {
-	if err := refuseWhatThePaneUserDoesNotOwn(cfg.StateDir, reads.pane); err != nil {
-		return err
-	}
 	path, _ := environLookup(o.environment())("PATH")
 	p.paneActs = newPaneActs(reads.pane, p.tools, path)
 	invocation := reads.launches[runtime.BackendOmp].invocation
@@ -2237,18 +2231,30 @@ func sharedClones(stateDir string) ([]workspace.Workspace, error) {
 	return clones, nil
 }
 
-// refuseWhatThePaneUserDoesNotOwn refuses a boot that finds, under stateDir, a shared clone, an
-// issue's workspace or a reviewer's own clone that the pane user does not own, naming the one
-// command that puts it right. Under a pane user every one of them is made by that user's helper
-// and belongs to it; one an earlier daemon made belongs to the daemon's own user, which that
-// helper may not write, so its first provision would fail halfway through a repository's clone. A
-// deployment that names no pane user is told nothing here: every clone is the daemon's own, as it
-// always was.
+// refuseWhatThePaneUserDoesNotOwn refuses a deployment whose state directory holds a shared
+// clone, an issue's workspace or a reviewer's own clone that an earlier daemon made as its own
+// user, naming the one command that puts it right. Under a pane user every one of them is made by
+// that user's helper and belongs to it; one an earlier daemon made belongs to the daemon's own
+// user, which that helper may not write, so its first provision would fail halfway through a
+// repository's clone. A deployment that names no pane user is told nothing here: every clone is
+// the daemon's own, as it always was.
 //
-// Nothing is walked and nothing re-owned: each top directory is read once, and the ownership of
-// what is below it is the operator's `chown -R` to change while the daemon is stopped. A walk of
-// every clone at each boot would cost a whole-tree walk of the volume, and one stopped partway
-// would leave a tree half of each user's.
+// readTmux makes it, so the boot and `legion config check` refuse the same state from the same
+// read. The pane user writes the directories these stand in, so a pane may put a symlink, a file
+// or a directory of its own, or one of the daemon's it moved, at any name there, and none of them
+// may stop a boot. paneuser.EarlierClone walks each row with no symlink followed and takes for an
+// earlier daemon's clone only what no pane can make: a directory of the daemon's user with no
+// setgid bit, reached from its row through such directories alone, whose `.jj` or `.git` is a
+// directory of the daemon's user. Every other entry is passed and the boot goes on; a symlink, a
+// file or a directory of another user's that the walk meets is logged on log, one line each.
+// Nothing is renamed aside, since the daemon itself writes at none of these names, so the check,
+// whose logger drops every line (CheckStart), passes the same entries with no word and writes
+// nothing either.
+//
+// The walk stops at a clone's own directory, and nothing is re-owned: the ownership of what is
+// below it is the operator's `chown -R` to change while the daemon is stopped. A walk of every
+// clone at each boot would cost a whole-tree walk of the volume, and one stopped partway would
+// leave a tree half of each user's.
 //
 // The command names what lies below `repos/github.com`, `workspaces` and `reviews` and never one
 // of those three itself. Each is a row of the state directory's own table, which the daemon
@@ -2258,8 +2264,9 @@ func sharedClones(stateDir string) ([]workspace.Workspace, error) {
 // stranding every clone under it. One level below each row is where the helper's own directories
 // start: the owner of a shared clone (workspace.CloneRoot), of an issue's workspace
 // (workspace.WorkspaceRoot, workspace.Location) and of a reviewer's own clone
-// (workspace.ReviewLocation).
-func refuseWhatThePaneUserDoesNotOwn(stateDir string, pane *paneuser.Deployment) error {
+// (workspace.ReviewLocation). Each walk's depth is where those stand below their row: a shared
+// clone at `<owner>/<repo>`, and a workspace and a review clone at `<owner>/<repo>/<issue>`.
+func refuseWhatThePaneUserDoesNotOwn(stateDir string, pane *paneuser.Deployment, log *slog.Logger) error {
 	if pane == nil {
 		return nil
 	}
@@ -2269,28 +2276,19 @@ func refuseWhatThePaneUserDoesNotOwn(stateDir string, pane *paneuser.Deployment)
 	below := func(row string) string { return filepath.Join(row, "*") }
 	for _, found := range []struct {
 		what  string
-		paths string
+		row   string
+		depth int
 	}{
-		{"shared clone", filepath.Join(clones, "*", "*")},
-		{"workspace", filepath.Join(workspaces, "*", "*", "*")},
-		{"review clone", filepath.Join(reviews, "*", "*", "*")},
+		{"shared clone", clones, 2},
+		{"workspace", workspaces, 3},
+		{"review clone", reviews, 3},
 	} {
-		paths, err := filepath.Glob(found.paths)
-		if err != nil {
-			return fmt.Errorf("list every %s under %s: %w", found.what, stateDir, err)
+		path, owner := paneuser.EarlierClone(found.row, found.depth, account, log)
+		if path == "" {
+			continue
 		}
-		for _, path := range paths {
-			info, err := os.Stat(path)
-			if err != nil {
-				return fmt.Errorf("read the %s %s: %w", found.what, path, err)
-			}
-			stat, ok := info.Sys().(*syscall.Stat_t)
-			if !ok || !info.IsDir() || int(stat.Uid) == account.UID {
-				continue
-			}
-			return fmt.Errorf("runtime.tmux.pane_user is %s (uid %d), and the %s %s belongs to uid %d: under a pane user every clone, workspace and review clone on this host is that user's, made and written by its own helper, and this daemon writes none of them. Stop the daemon and run, as root, `chown -R %s: %s %s %s`, then start it again (docs/deployment.md). This daemon re-owns nothing itself: a walk of every clone at each boot costs a walk of the whole volume, and one stopped partway leaves a tree half of each user's",
-				account.Name, account.UID, found.what, path, stat.Uid, account.Name, below(clones), below(workspaces), below(reviews))
-		}
+		return fmt.Errorf("runtime.tmux.pane_user is %s (uid %d), and the %s %s belongs to uid %d: under a pane user every clone, workspace and review clone on this host is that user's, made and written by its own helper, and this daemon writes none of them. Stop the daemon and run, as root, `chown -R %s: %s %s %s`, then start it again (docs/deployment.md). This daemon re-owns nothing itself: a walk of every clone at each boot costs a walk of the whole volume, and one stopped partway leaves a tree half of each user's",
+			account.Name, account.UID, found.what, path, owner, account.Name, below(clones), below(workspaces), below(reviews))
 	}
 	return nil
 }

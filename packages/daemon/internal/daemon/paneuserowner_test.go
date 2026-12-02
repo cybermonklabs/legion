@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -38,7 +40,7 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 		},
 		{
 			name:  "a workspace the daemon owns",
-			make:  func(t *testing.T, located workspace.Workspace, _ string) { makeDir(t, located.Dir) },
+			make:  func(t *testing.T, located workspace.Workspace, _ string) { makeDir(t, filepath.Join(located.Dir, ".jj")) },
 			names: func(located workspace.Workspace, _ string) string { return located.Dir },
 		},
 		{
@@ -167,4 +169,268 @@ func makeDir(t *testing.T, dir string) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// `legion config check` refuses the state directory the boot refuses under a pane user, in the
+// boot's own words: a shared clone, an issue's workspace or a reviewer's own clone an earlier
+// daemon made as its own user, whose `.git` or `.jj` belongs to that user. Both make the refusal
+// in the one read they share (readTmux), before anything is written, so the check leaves the
+// state directory as it found it.
+func TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser(t *testing.T) {
+	t.Parallel()
+	repo := ghrepo.MustParse("acme/widgets")
+	for _, tc := range []struct {
+		name string
+		// clone is the directory an earlier daemon left, and held the one it holds.
+		clone func(located workspace.Workspace, review string) string
+		held  string
+	}{
+		{name: "a shared clone the daemon owns", clone: func(located workspace.Workspace, _ string) string { return located.Clone }, held: ".git"},
+		{name: "a workspace the daemon owns", clone: func(located workspace.Workspace, _ string) string { return located.Dir }, held: ".jj"},
+		{name: "a review clone the daemon owns", clone: func(_ workspace.Workspace, review string) string { return review }, held: ".jj"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := testConfig(t)
+			located, err := workspace.Location(cfg.StateDir, repo, "WIDGETS-7")
+			if err != nil {
+				t.Fatal(err)
+			}
+			review, err := workspace.ReviewLocation(cfg.StateDir, repo, "WIDGETS-7")
+			if err != nil {
+				t.Fatal(err)
+			}
+			clone := tc.clone(located, review)
+			makeDir(t, filepath.Join(clone, tc.held))
+			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
+			pane := paneUserOf(t, account, &paneUserSwitch{})
+
+			_, _, checked := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), pane)
+
+			if checked == nil {
+				t.Fatalf("legion config check took a state directory whose %s belongs to the daemon's own user", clone)
+			}
+			for _, want := range []string{"runtime.tmux.pane_user is legion-pane", clone, "chown -R legion-pane: "} {
+				if !strings.Contains(checked.Error(), want) {
+					t.Errorf("the check's refusal is %q, and it does not name %q", checked, want)
+				}
+			}
+			if _, err := os.Stat(paneuser.PaneStateDir(cfg.StateDir)); !os.IsNotExist(err) {
+				t.Errorf("the check made the panes' own state directory, or could not read it: %v", err)
+			}
+			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+			o.paneUser = pane
+			if _, booted := prepare(cfg, quietLogger(), o); booted == nil || booted.Error() != checked.Error() {
+				t.Errorf("the boot's refusal is %v, want the check's own %q", booted, checked)
+			}
+		})
+	}
+}
+
+// A pane cannot stop a boot with what it leaves below the clones, the workspaces and the review
+// clones, and `legion config check` passes the same volume. The pane user writes the layout
+// these stand in, so it may put a symlink at a shared clone's name, at an issue's workspace, at a
+// reviewer's own clone, or at the owner's directory above a clone, leading to a directory that
+// holds a `.git` or a `.jj` of the daemon's own user; and it may move a directory of the daemon's
+// that it writes to a clone's name, empty, or with another of them renamed `.git` inside it. None
+// of these is a clone an earlier daemon made, so the boot goes on, and each entry stays where the
+// pane left it with nothing it leads to or holds changed: the boot follows no symlink, re-owns
+// nothing and renames nothing there. An entry the boot meets and passes is named in its log; one
+// inside the layout the daemon makes under a pane user is not met at all, since that layout is
+// what a pane may have moved. The last row is no pane's doing: a symlink at a clone's name in a
+// directory an earlier daemon made, as an operator's link to a clone on another disk would be,
+// which the boot follows no more than a pane's.
+//
+// This pod has one user, so the pane user is stood in by an account whose uid is not this
+// process's, and what the test leaves as the pane would belongs to the daemon's user: a symlink
+// or a directory of the daemon's own, which is the harder case for the boot to pass.
+func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
+	t.Parallel()
+	repo := ghrepo.MustParse("acme/widgets")
+	// elsewhere is a directory outside the state directory that holds held, each directory of it
+	// the daemon's user's with no setgid bit, as an earlier daemon's clone is: what a boot that
+	// followed a symlink to it would take for one.
+	elsewhere := func(t *testing.T, held string) string {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "elsewhere")
+		makeDir(t, filepath.Join(dir, held))
+		for made := filepath.Join(dir, held); ; made = filepath.Dir(made) {
+			if err := os.Chmod(made, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if made == dir {
+				return dir
+			}
+		}
+	}
+	act := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		// leave is what is left after a first boot under the pane user, given the issue's
+		// workspace, the reviewer's clone and the modes the daemon makes the layout above them
+		// with: the path of the entry, and the directory it leads to or is, which the boot must
+		// leave as it found it.
+		leave func(t *testing.T, stateDir string, located workspace.Workspace, review string, modes paneuser.Modes) (left, kept string)
+		// logged is whether the boot's log names the entry.
+		logged bool
+	}{
+		{
+			name: "a symlink at a shared clone",
+			leave: func(t *testing.T, _ string, located workspace.Workspace, _ string, modes paneuser.Modes) (string, string) {
+				act(t, ensureLayout(located, modes))
+				target := elsewhere(t, ".git")
+				act(t, os.Symlink(target, located.Clone))
+				return located.Clone, target
+			},
+		},
+		{
+			name: "a symlink at an issue's workspace",
+			leave: func(t *testing.T, _ string, located workspace.Workspace, _ string, modes paneuser.Modes) (string, string) {
+				act(t, ensureLayout(located, modes))
+				target := elsewhere(t, ".jj")
+				act(t, os.Symlink(target, located.Dir))
+				return located.Dir, target
+			},
+		},
+		{
+			name: "a symlink at a reviewer's own clone",
+			leave: func(t *testing.T, _ string, _ workspace.Workspace, review string, modes paneuser.Modes) (string, string) {
+				act(t, ensureReviewLayout(review, modes))
+				target := elsewhere(t, ".jj")
+				act(t, os.Symlink(target, review))
+				return review, target
+			},
+		},
+		{
+			name: "a symlink at the owner's directory above a shared clone",
+			leave: func(t *testing.T, _ string, located workspace.Workspace, _ string, _ paneuser.Modes) (string, string) {
+				owner := filepath.Dir(located.Clone)
+				target := elsewhere(t, filepath.Join(filepath.Base(located.Clone), ".git"))
+				act(t, os.Symlink(target, owner))
+				return owner, target
+			},
+			logged: true,
+		},
+		{
+			name: "a directory of the daemon's moved to a shared clone's name",
+			leave: func(t *testing.T, stateDir string, located workspace.Workspace, _ string, modes paneuser.Modes) (string, string) {
+				act(t, ensureLayout(located, modes))
+				act(t, os.Rename(paneuser.CredentialsDir(stateDir), located.Clone))
+				return located.Clone, located.Clone
+			},
+		},
+		{
+			// The pane renames the workspace layout's repository directory to `.git` inside the
+			// owner's, and moves the owner's to the clone's name: a directory of the daemon's
+			// holding a `.git` of the daemon's, both of the layout it makes under a pane user.
+			name: "a directory of the daemon's moved to a shared clone's name with another renamed .git in it",
+			leave: func(t *testing.T, _ string, located workspace.Workspace, _ string, modes paneuser.Modes) (string, string) {
+				act(t, ensureLayout(located, modes))
+				repository := filepath.Dir(located.Dir)
+				owner := filepath.Dir(repository)
+				act(t, os.Rename(repository, filepath.Join(owner, ".git")))
+				act(t, os.Rename(owner, located.Clone))
+				return located.Clone, filepath.Join(located.Clone, ".git")
+			},
+		},
+		{
+			name: "a symlink at a shared clone's name in a directory an earlier daemon made",
+			leave: func(t *testing.T, _ string, located workspace.Workspace, _ string, _ paneuser.Modes) (string, string) {
+				owner := filepath.Dir(located.Clone)
+				act(t, os.Mkdir(owner, 0o750))
+				act(t, os.Chmod(owner, 0o750))
+				target := elsewhere(t, ".git")
+				act(t, os.Symlink(target, located.Clone))
+				return located.Clone, target
+			},
+			logged: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := testConfig(t)
+			located, err := workspace.Location(cfg.StateDir, repo, "WIDGETS-7")
+			if err != nil {
+				t.Fatal(err)
+			}
+			review, err := workspace.ReviewLocation(cfg.StateDir, repo, "WIDGETS-7")
+			if err != nil {
+				t.Fatal(err)
+			}
+			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
+			pane := paneUserOf(t, account, &paneUserSwitch{})
+			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+			o.paneUser = pane
+			// The first boot under the pane user makes the rows the pane writes in.
+			if _, err := prepare(cfg, quietLogger(), o); err != nil {
+				t.Fatalf("the first boot under the pane user: %v", err)
+			}
+			left, kept := tc.leave(t, cfg.StateDir, located, review, pane.Modes())
+			leftBefore, keptBefore := standing(t, left), standing(t, kept)
+
+			if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), pane); err != nil {
+				t.Errorf("legion config check refused what was left at %s: %v", left, err)
+			}
+			var logged syncBuffer
+			if _, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o); err != nil {
+				t.Fatalf("the boot refused what was left at %s: %v", left, err)
+			}
+
+			if after := standing(t, left); after != leftBefore {
+				t.Errorf("%s was %+v before the boot and is %+v after it", left, leftBefore, after)
+			}
+			if after := standing(t, kept); after != keptBefore {
+				t.Errorf("%s, which the entry at %s leads to or is, was %+v before the boot and is %+v after it", kept, left, keptBefore, after)
+			}
+			if tc.logged && !strings.Contains(logged.String(), `"path":"`+left+`"`) {
+				t.Errorf("the boot's log names no entry at %s:\n%s", left, logged.String())
+			}
+		})
+	}
+}
+
+// checkGetenv is the environment `legion config check` resolves Oh My Pi from in these rows:
+// LEGION_OMP_PATH naming this test binary, which is an executable, and nothing else. The boots
+// beside it run no host Oh My Pi at all, since their runtime is replaced.
+func checkGetenv(t *testing.T) func(string) string {
+	t.Helper()
+	omp, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(name string) string {
+		if name == "LEGION_OMP_PATH" {
+			return omp
+		}
+		return ""
+	}
+}
+
+// stands is what is at a path, read with no symlink followed: its kind and mode bits, its owner
+// and group, and where a symlink there leads.
+type stands struct {
+	mode, uid, gid uint32
+	link           string
+}
+
+// standing is what stands at path, which must be there.
+func standing(t *testing.T, path string) stands {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("%s is not there: %v", path, err)
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	found := stands{mode: stat.Mode, uid: stat.Uid, gid: stat.Gid}
+	if info.Mode()&os.ModeSymlink != 0 {
+		if found.link, err = os.Readlink(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return found
 }

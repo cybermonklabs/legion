@@ -42,7 +42,7 @@ func probeBoot(ctx context.Context, cfg config.Config, environ []string, log *sl
 	if cfg.Runtime.Name != "kubernetes" {
 		return bootprobe.ImageReport{}, fmt.Errorf("probe-boot runs the Kubernetes runtime's boot probe, and runtime %q has none", cfg.Runtime.Name)
 	}
-	reads, err := readBoot(cfg, environ, os.Getenv, true, log)
+	reads, err := readBoot(cfg, environ, os.Getenv, true, nil, log)
 	if err != nil {
 		return bootprobe.ImageReport{}, err
 	}

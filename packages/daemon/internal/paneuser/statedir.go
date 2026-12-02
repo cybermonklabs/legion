@@ -1,11 +1,17 @@
 package paneuser
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
 // PaneStateDir is the state directory a pane of a deployment with a pane user is given as its
@@ -131,4 +137,143 @@ func makeDir(path string, mode fs.FileMode) error {
 		return fmt.Errorf("create %s: %w", path, err)
 	}
 	return nil
+}
+
+// EarlierClone is the first directory depth levels below root that an earlier daemon made as its
+// own user and that holds a clone, with the uid that owns the clone's `.jj` or `.git`, and ""
+// where root holds none. root is a row of the state directory that every shared clone, issue
+// workspace or reviewer's own clone stands below, and depth how far below it each one stands
+// (internal/daemon's refusal of what the pane user does not own names the three); account is
+// the pane user.
+//
+// The pane user writes root and the layout the daemon makes in it (Modes.SharedDir), so any name
+// below root may be a pane's symlink, a file, or a directory it made, moved or swapped in. The
+// walk follows no symlink at any step: the directories above root are opened one at a time from
+// the filesystem root (rolefile.OpenParent), and each directory below is opened under the
+// descriptor of the one above it (rolefile.OpenDirectory) and judged by its own descriptor, not
+// by its name. It judges by what no pane can make:
+//
+//   - It enters only a directory of the daemon's user that has no setgid bit. Under a pane user
+//     the daemon gives every directory it makes the bit (Modes.Dir, Modes.SharedDir). A directory
+//     moves into another only where its mover may write it, and the daemon's directories a pane
+//     writes all have the bit. So a directory of the daemon's user without it was made before the
+//     deployment named a pane user, and no pane can make one, move one in or clear its bit.
+//   - At depth, a directory it entered is an earlier daemon's clone when its `.jj` or its `.git`
+//     is a directory of the daemon's user, read under its descriptor with no symlink followed.
+//
+// A directory of the pane user's own is passed with no word, since the pane user's helper made
+// it and no earlier daemon's directory can be moved in below it, and so is a setgid one of the
+// daemon's user: that is the layout the daemon makes under a pane user, or one a pane moved, and
+// the two cannot be told apart. Anything else the walk does not enter — a symlink, a file, a
+// directory of another user, one it could not read, or a directory at depth that holds no `.jj`
+// or `.git` of the daemon's user — is passed with one line to log naming its path and what stood
+// there. The walk goes on past each, so a pane cannot stop a boot this way, and nothing a symlink
+// leads to is opened. A root the walk cannot open as a directory of the daemon's user holds
+// nothing it judges: what stands at a row, and at the state directory's own path, is
+// PrepareStateDir's to rename aside or refuse.
+//
+// It writes nothing and renames nothing aside, so `legion config check` can run it as the boot
+// does.
+func EarlierClone(root string, depth int, account Account, log *slog.Logger) (string, int) {
+	parent, name, err := rolefile.OpenParent(root, ancestorOpenFlag)
+	if err != nil {
+		return "", 0
+	}
+	fd, err := rolefile.OpenDirectory(parent, name, root)
+	rolefile.CloseWalked(parent)
+	if err != nil {
+		return "", 0
+	}
+	dir := os.NewFile(uintptr(fd), root)
+	defer dir.Close()
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil || int(stat.Uid) != daemonUID {
+		return "", 0
+	}
+	return earlierCloneBelow(dir, fd, root, depth, account, log)
+}
+
+// walkBatch is how many names EarlierClone reads of a directory at a time, so a directory the
+// pane user filled with names costs the walk no more memory than this many at once.
+const walkBatch = 256
+
+// earlierCloneBelow is EarlierClone's walk of dir, a directory opened as path under the
+// descriptor fd, whose entries stand depth levels above the clones it looks for.
+func earlierCloneBelow(dir *os.File, fd int, path string, depth int, account Account, log *slog.Logger) (string, int) {
+	for {
+		names, err := dir.Readdirnames(walkBatch)
+		for _, name := range names {
+			if clone, owner := earlierCloneAt(fd, name, filepath.Join(path, name), depth, account, log); clone != "" {
+				return clone, owner
+			}
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				logPassed(log, path, err.Error())
+			}
+			return "", 0
+		}
+	}
+}
+
+// earlierCloneAt judges name, an entry of the directory parent, path being name as the log
+// prints it: a directory EarlierClone enters is walked further where depth is more than one, and
+// is otherwise a clone where it holds a `.jj` or `.git` of the daemon's user.
+func earlierCloneAt(parent int, name, path string, depth int, account Account, log *slog.Logger) (string, int) {
+	var stat unix.Stat_t
+	if err := unix.Fstatat(parent, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if !errors.Is(err, unix.ENOENT) {
+			logPassed(log, path, (&fs.PathError{Op: "stat", Path: path, Err: err}).Error())
+		}
+		return "", 0
+	}
+	switch {
+	case stat.Mode&unix.S_IFMT != unix.S_IFDIR:
+		logPassed(log, path, kindStanding(stat))
+		return "", 0
+	case int(stat.Uid) == account.UID:
+		return "", 0
+	case int(stat.Uid) != daemonUID:
+		logPassed(log, path, kindStanding(stat))
+		return "", 0
+	case stat.Mode&unix.S_ISGID != 0:
+		return "", 0
+	}
+	fd, err := rolefile.OpenDirectory(parent, name, path)
+	if err != nil {
+		logPassed(log, path, err.Error())
+		return "", 0
+	}
+	dir := os.NewFile(uintptr(fd), path)
+	defer dir.Close()
+	// The descriptor is what is judged: a pane that swapped the name since the stat has the walk
+	// read what it swapped in, and that is entered only if it too is an earlier daemon's.
+	if err := unix.Fstat(fd, &stat); err != nil || !madeBeforeThePaneUser(stat, account) {
+		return "", 0
+	}
+	if depth > 1 {
+		return earlierCloneBelow(dir, fd, path, depth-1, account, log)
+	}
+	for _, marker := range []string{".jj", ".git"} {
+		var held unix.Stat_t
+		if unix.Fstatat(fd, marker, &held, unix.AT_SYMLINK_NOFOLLOW) == nil && held.Mode&unix.S_IFMT == unix.S_IFDIR && int(held.Uid) == daemonUID {
+			return path, int(held.Uid)
+		}
+	}
+	logPassed(log, path, fmt.Sprintf("%s that holds no .jj or .git of that user's", kindStanding(stat)))
+	return "", 0
+}
+
+// madeBeforeThePaneUser is whether stat is of a directory EarlierClone enters: one of the
+// daemon's user, not the pane user's, with no setgid bit.
+func madeBeforeThePaneUser(stat unix.Stat_t, account Account) bool {
+	return stat.Mode&unix.S_IFMT == unix.S_IFDIR && int(stat.Uid) != account.UID && int(stat.Uid) == daemonUID && stat.Mode&unix.S_ISGID == 0
+}
+
+// logPassed is the boot's one line for an entry EarlierClone passed without entering it or
+// taking it for a clone: its path and what stood there, or why it could not be read, so an
+// operator can look at it and remove it.
+func logPassed(log *slog.Logger, path, stood string) {
+	log.Warn("legion daemon: the boot passed an entry below the state directory's clones, workspaces and review clones that it does not take for a clone an earlier daemon made; the entry is left where it stands, nothing a symlink there leads to is read, and the boot goes on. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
+		"path", path, "stood", stood)
 }

@@ -66,7 +66,7 @@ func TestTheDaemonRefusesAPathWithoutItsLauncherDirectoryFirst(t *testing.T) {
 					cfg.Runtime.Tmux.PaneEnv = map[string]string{"PATH": tc.path}
 				}
 
-				_, err := readTmux(cfg, environ, func(string) string { return "" }, false)
+				_, err := readTmux(cfg, environ, func(string) string { return "" }, false, nil, quietLogger())
 
 				if len(tc.says) == 0 {
 					if err != nil {
@@ -171,7 +171,7 @@ func TestABootNotInThePaneUsersGroupIsRefused(t *testing.T) {
 			t.Parallel()
 			cfg := config.Config{StateDir: stateDir, Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneUser: tc.paneUser}}}
 
-			_, err := readTmux(cfg, append([]string{path}, tc.environ...), func(string) string { return "" }, false)
+			_, err := readTmux(cfg, append([]string{path}, tc.environ...), func(string) string { return "" }, false, nil, quietLogger())
 
 			if err == nil {
 				t.Fatalf("readTmux refused nothing for the pane user %s", tc.paneUser)

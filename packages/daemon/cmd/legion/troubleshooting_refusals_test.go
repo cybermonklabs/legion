@@ -294,8 +294,9 @@ var refusalsNoFixtureDrives = map[string]string{
 	"runtime.tmux.pane_user is <name>, and that user can read <setting> (<path>), which is a key of this daemon's own: every pane would read it. …": "the same probe, " +
 		"one row per key of the daemon's: internal/daemon's TestTheDaemonRefusesThePaneUserItsOwnKeys drives each key, and config's TestDaemonKeyFilesNamesEachKeyTheDaemonRead " +
 		"holds the list of keys to what the daemon read",
-	"runtime.tmux.pane_user is <name> (uid <n>), and the <what> <path> belongs to uid <n>: …": "`legion config check` reads the configuration and no state directory; " +
-		"the boot reads the owner of each clone, workspace and review clone as it prepares its state (internal/daemon's TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser)",
+	"runtime.tmux.pane_user is <name> (uid <n>), and the <what> <path> belongs to uid <n>: …": "`legion config check` makes it under a pane user alone, after the same probe through the operator's sudo rule, " +
+		"which no CI host and no issue pod has: internal/daemon's TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser drives the check's read of it with a stand-in for that user, " +
+		"and TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser drives the boot's",
 }
 
 // Every row of the troubleshooting page's refusal table (the table under `## The daemon will not

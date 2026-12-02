@@ -1497,19 +1497,38 @@ directory a pane reads is given that group:
    not in the group however long it runs; boot refuses such a daemon, naming the group and this
    step.
 4. `legion config check --config legion.yaml`, run as the daemon's user and under the daemon's
-   own environment, which makes every refusal below before anything is started.
+   own environment, which makes every refusal below that the boot makes before it writes
+   anything, before anything is started: all but a symlink in `state_dir`'s own path, which the
+   boot meets only as it makes its directories.
 
 State the daemon made before the key was set belongs to the daemon's user, and the pane user's
 helper may not write it.
-Boot refuses such a deployment, naming the one command that puts it right, which is run as root
-while the daemon is stopped:
+Boot and `legion config check` refuse such a deployment: a shared clone, an issue's workspace or
+a reviewer's own clone that is, with every directory between it and `repos/github.com`,
+`workspaces` or `reviews`, a directory of the daemon's user with no setgid bit, reached through
+no symlink, and whose `.git` or `.jj` is a directory of the daemon's user.
+Under a pane user every directory the daemon makes has the setgid bit, so no pane can make such a
+clone, move one in, or clear the bit of one.
+The refusal names the one command that puts it right, which is run as root while the daemon is
+stopped:
 `chown -R legion-pane: <state_dir>/repos/github.com/* <state_dir>/workspaces/* <state_dir>/reviews/*`.
 The command names what lies below those three directories and never one of them: each is a
 directory the daemon makes and gives its mode and its group at every boot, which it could do no
 longer were it the pane user's, and a `repos/github.com` of that user's is an entry the next boot
 renames aside, stranding every clone under it.
+The command follows no symlink, and neither do the boot and the check: where an earlier daemon
+keeps a clone behind a symlink, on another disk say, run the same `chown -R` on the directory the
+symlink names.
 The daemon re-owns nothing itself: a walk of every clone at each boot is a walk of the whole
 volume, and one stopped partway leaves a tree half of each user's.
+Nothing a pane could have left there is refused.
+A symlink, a file or a directory of another user's that the walk meets there, and a directory of
+the daemon's with no setgid bit at a clone's own name that holds no `.git` or `.jj` of its user's,
+is left where it stands: the boot logs one line naming it and reads nothing a symlink leads to,
+and the check passes it with no word.
+A directory of the pane user's is its helper's own, and one of the daemon's with the setgid bit is
+the layout the daemon makes under a pane user or one a pane moved; both are passed with no word,
+and nothing below them is read.
 
 What each path becomes under a pane user.
 The state directory is `0710` and the group's: the pane user passes through it to the paths it is
