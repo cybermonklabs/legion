@@ -1665,7 +1665,7 @@ type ConflictRead struct {
 // took this ask as its own first work, nil for an ask no fix took: a fix that opens while the
 // implementer owes the merge of the task's head makes it in its own working copy and pushes it in
 // its one end push, so the ask's own messages, its landing and its completion fence are the fix's
-// (workflow's openFix, mergeForwardLanded, mergedForwardRefusal). It is stored as the jsonb of
+// (workflow's mergeForwardLanded, mergedForwardRefusal). It is stored as the jsonb of
 // pull_requests.merge_forward (migration 20261119003157), null for nil; the jsonb takes Earlier,
 // Role, Withdrawn, SentLaunch and Fix with no migration of their own, and leaves each out while it
 // is empty, and a release before them reads the jsonb without them.
@@ -3216,9 +3216,8 @@ type Store interface {
 	// names ("" for none), and answers its start and true, in the transaction that writes the
 	// run's end (workflow's endRun); false where that run has its end already, so one run gets one
 	// end.
-	// Until D1 the end commit is variadic, so a caller that has not been changed yet — one in a
-	// slice above this one — still compiles, and the run's end writes no commit, as it writes
-	// none before this release.
+	// The end commit is variadic for the callers that still pass none: such a run's end writes no
+	// commit, as main's does.
 	EndStepStart(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, endCommit ...string) (StepStart, bool, error)
 	// OpenUncountedStep marks open, at the daemon's boot, the row of a run at place that no start
 	// of this release counted — at the count 0 for a place with no row, the next count for one
@@ -4274,8 +4273,8 @@ func PhaseHolds(issue *Issue, queuedFor phase.Phase, generation uint64, fixes ..
 	if generation != 0 && generation != issue.Generation {
 		return false
 	}
-	// Until D1 the fix is variadic, so a caller that has not been changed yet still compiles;
-	// with none given the answer is the phase's, as it is before this release.
+	// The fix is variadic for the callers that still pass none; with none given the answer is the
+	// phase's, as main's is.
 	fix := 0
 	if len(fixes) > 0 {
 		fix = fixes[0]

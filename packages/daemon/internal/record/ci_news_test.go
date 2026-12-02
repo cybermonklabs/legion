@@ -92,7 +92,7 @@ func TestAQueuedPromptCarriesNoVerdict(t *testing.T) {
 // owner at the same X and entry 0, which gets a row of its own. Nor does a row of another task,
 // another reader phase or another fix whose other members match. A change of the same complete
 // identity joins once, and a matching row a lane leases joins nothing: the change gets a row of its
-// own. The delivery of these rows is TestAStalePromptCannotAbsorbANewReadersChangeAtDelivery's.
+// own.
 func TestAStalePromptCannotAbsorbANewReadersChange(t *testing.T) {
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	owner := func(generation uint64, task string, reader CIReader) CINews {

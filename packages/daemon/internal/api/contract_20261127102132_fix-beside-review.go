@@ -26,12 +26,8 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // the band is this entry's row of `bands` (shaping.go's withoutFix), and the values are this
 // entry's `enumeratedValues`, which 219's frozen value strips hold back (shaping.go's
 // withoutUnadmittedHoldReason and withoutUnadmittedHeldWords).
-// `retry_or_escalate` and `legion claims retry` answer `409 FIX_RUNNING` on a hold of the reason
-// `fix` and `409 CI_PENDING` on a hold of the reason `ci`, each naming what ends the hold, and
-// change nothing; only this release writes either reason, so no issue a release before ran gets
-// the new answers. `FIX_RUNNING` and `CI_PENDING` are values of the refusal's `code`, which no
-// reader enumerates. A plugin of a release before this entry is relaunched at the daemon's boot on
-// this contract (refreshStalePlugins), so no plugin before it completes a fix.
+// A plugin of a release before this entry is relaunched at the daemon's boot on this contract
+// (refreshStalePlugins), so no plugin before it completes a fix.
 // `POST /legion/v1/claims/owed` answers `owes` true for the implementer while a fix of its task
 // runs, whatever phase the issue stands in, with `work` naming the fix, "fix 1 of task a of
 // LEGION-208" (`owedBy`): in a phase another role works, or none does, it answered `owes` false
@@ -48,7 +44,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // (entryNumber(FixBesideReviewContract)) a failed CI check starts a fix beside the other steps:
 // the adoption's `fixFrom`, `moveTo` and `fixBranch` with the echoes of the first two, an issue's
 // `fix` in the served state, the hold reasons `fix` and `ci` with their held words `fix_running`
-// and `ci_at_head`, and the refusals `FIX_RUNNING` and `CI_PENDING`. Every served value that
+// and `ci_at_head`. Every served value that
 // arrives with the fix arrives at that number, and a caller below it is served none.
 const FixBesideReviewContract = 20261127102132
 
