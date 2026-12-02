@@ -896,10 +896,15 @@ func (m *listingMiss) Error() string {
 
 // get is Dispatch's issue key, read once for the request: its row (dispatch.Client.IssueRow),
 // else the project's listing's summary of it, under the daemon's own project, which the listing is
-// of. A read Dispatch answers with a missing issue fails as it is (dispatch.Missing).
+// of. A read Dispatch answers with a missing issue fails as it is (dispatch.Missing), and so does a
+// key that is no issue key (claim.IsIssueKey), which no Dispatch holds: it is read from nowhere, so
+// no text a caller sent reaches a request's path unchecked, whatever route it came in on.
 func (d *dispatchReads) get(ctx context.Context, key string) (dispatch.Issue, error) {
 	if issue, read := d.seen[key]; read {
 		return issue, nil
+	}
+	if !claim.IsIssueKey(key) {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: "ISSUE_NOT_FOUND", Message: fmt.Sprintf("%q is not a Dispatch issue key", key)}
 	}
 	issue, err := d.s.dispatch.IssueRow(ctx, key)
 	switch {
