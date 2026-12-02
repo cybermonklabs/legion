@@ -5138,3 +5138,70 @@ test("Focus branch in the Outline sheet leaves the focus where the reader can se
     ).toBe(true);
   });
 });
+
+// Part N's R25 focus rule as the tree's architect placed the Outline sheet's faults on this part
+// (round 8's (c)): a press on the Outline control while the sheet is open keeps the sheet open
+// (`contents-frame.tsx`'s press outside the sheet spares the control "whose own press keeps the
+// sheet open"), and moves the focus to the control, which stands in the view row above the sheet,
+// outside the sheet's dialog. The next Tab then goes to the outline's rows that the sheet covers,
+// so the reader's focus is on a row nobody can see. The row opens the sheet from Conversation at
+// 390 px, presses the Outline control, presses Tab, and reads the focused element as row (c)
+// above reads it: it is not the page's body, and either nothing covers it or it is in the sheet.
+// Written by the tester of round 9, whose real-use agent saw the focus go to the first row of
+// the outline under the open sheet on the root issue's copy.
+// SLOW(>=2s): R7's seed, then at 390 px a load of Conversation, the sheet opened and two presses.
+test("a press on the Outline control with the sheet open leaves the next Tab where the reader can see it @phone", async ({
+  browser,
+}) => {
+  test.setTimeout(DETAILS_LINK_SEED_MS + 2 * DETAILS_LINK_PRESS_MS);
+  await phase(browser, seedWholeIssue, async (page, seeded) => {
+    const settling = watchApiRequests(page);
+    await page.setViewportSize(PHONE);
+    await openPageState(page, seeded.key, { kind: "view", preset: "conversation" });
+    await expectLoadSettled(settling);
+    await expectOpeningLanded(page);
+    await outlineControl(page).click();
+    await expect(outlineSheet(page), "the Outline control opens no sheet at 390 px").toBeVisible();
+    await outlineControl(page).click();
+    await page.keyboard.press("Tab");
+    const reading = await settledValue("where Tab took the focus", async () => {
+      const sheetOpen = (await outlineSheet(page).count()) > 0;
+      // settledValue reads this until two readings agree, so the focused element and its box have settled.
+      const centre = await page.evaluate(() => {
+        const active = document.activeElement;
+        if (active === null || active === document.body) return null;
+        const box = active.getBoundingClientRect();
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      });
+      if (centre === null) {
+        return {
+          active: "the page's body",
+          centre,
+          inSheet: false,
+          reached: false,
+          seen: "",
+          sheetOpen,
+        };
+      }
+      const hit = await hitAtActCentre(page.locator(":focus"), centre.x, centre.y);
+      return {
+        active: await describeActiveElement(page),
+        centre,
+        inSheet: (await outlineSheet(page).and(page.locator(":focus-within")).count()) > 0,
+        reached: hit.reached,
+        seen: hit.description,
+        sheetOpen,
+      };
+    });
+    const where =
+      reading.centre === null
+        ? reading.active
+        : `${reading.active}, at whose centre (${Math.round(reading.centre.x)}, ` +
+          `${Math.round(reading.centre.y)}) px stands ${reading.seen}` +
+          (reading.sheetOpen ? ", the sheet still open" : "");
+    expect(
+      reading.centre !== null && (reading.reached || reading.inSheet),
+      `after a press on the Outline control with the sheet open, Tab took the focus to ${where}, where the reader cannot see it`
+    ).toBe(true);
+  });
+});
