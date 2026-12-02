@@ -9,6 +9,7 @@ import { createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { drawnOnScreen } from "../../__tests__/drawn-on-screen";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
@@ -1339,20 +1340,6 @@ test("a refusal held for a reply to a message deleted since names no Reply to go
   }
 });
 
-/** Whether the screen draws `element`: neither it nor an element around it is `sr-only`, and no
- *  parent clips it as `sr-only` does through an arbitrary variant over the children it selects
- *  (`[&>p:last-child]:sr-only`), as Tailwind's CSS does in the browser. */
-function drawnOnScreen(element: Element): boolean {
-  for (let node: Element | null = element; node !== null; node = node.parentElement) {
-    if (node.classList.contains("sr-only")) return false;
-    for (const name of node.parentElement?.classList ?? []) {
-      const children = /^\[&>(.+)\]:sr-only$/u.exec(name)?.[1];
-      if (children !== undefined && node.matches(children.replaceAll("_", " "))) return false;
-    }
-  }
-  return true;
-}
-
 // A composer that draws Send's reason only at the press (`reasonOnPress`) holds it as Send's
 // description from the load on and draws it nowhere: a press of Send draws it on the line under
 // the box, which Send still names, and that line no longer says it once the reason goes.
@@ -1384,7 +1371,9 @@ test("a composer that draws Send's reason at the press draws it only once Send i
     await user.keyboard("{Backspace}");
     expect(screen.queryAllByText(reason).filter(drawnOnScreen)).toHaveLength(0);
     await user.keyboard("{Control>}{Enter}{/Control}");
-    expect(screen.getAllByText(reason).filter(drawnOnScreen)).toEqual([line]);
+    const again = screen.getAllByText(reason).filter(drawnOnScreen);
+    expect(again).toHaveLength(1);
+    expect(again[0]).toBe(line);
   } finally {
     view.unmount();
   }

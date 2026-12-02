@@ -141,6 +141,10 @@ export interface ThreadCardProps {
    *  buttons stay enabled meanwhile - a disabled button drops the focus it holds and turns a
    *  click into a silent no-op; the margin queues the click instead. */
   pendingAction: boolean;
+  /** The card's editor and reply box draw Send's reason only once the reader presses Send, as
+   *  they do inside the new issue page's `NoTooltips` (`usePageWords`): for a card of that page
+   *  its host draws outside it - the phone's Thread dialog in the page's Details. */
+  reasonOnPress?: boolean;
   /** Renders the root and reply delivery attempts where the owner has event-sourced deliveries. */
   renderDeliveries?(comment: ThreadComment): ReactNode;
   /** The host's own control that opens this thread again, which the card names when it keeps a
@@ -377,6 +381,7 @@ export function ThreadCard({
   showReference = true,
   pendingAction,
   pulseOrphanBlock = true,
+  reasonOnPress: reasonOnPressAsked = false,
   renderDeliveries,
   reopenControl,
   replyMutationKey,
@@ -434,7 +439,8 @@ export function ThreadCard({
   const heldEdits = useHeldSendsUnder(COMMENT_EDIT_SEND_KEY);
   // Inside the new issue page's `NoTooltips` (`usePageWords`), the card's editor and reply box
   // draw Send's reason only once the reader presses Send.
-  const reasonOnPress = usePageWords() !== null;
+  // They do so too where the host asks it (`reasonOnPress`), for a card it draws outside it.
+  const reasonOnPress = usePageWords() !== null || reasonOnPressAsked;
   const editing = (comment: ThreadComment) =>
     postDeletion(comment) === null &&
     (editingId === comment.id || heldEdits.some((held) => held.request.edit?.id === comment.id));

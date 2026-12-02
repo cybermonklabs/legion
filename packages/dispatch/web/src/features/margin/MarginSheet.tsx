@@ -547,6 +547,9 @@ export function MarginSheet({
                 onToggle={sheet.closeThread}
                 owner={owner}
                 pendingAction={pendingActionIds.has(phoneThread.key)}
+                // The dialog stands outside the page's `NoTooltips`, which Details' slot fill
+                // draws `SheetBody`'s content inside, so the card is told it is the page's.
+                reasonOnPress={drawer}
                 replyMutationKey={marginReplySendKey(phoneThread.key)}
                 thread={phoneThread}
                 viewerLogin={viewerLogin}

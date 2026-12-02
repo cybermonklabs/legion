@@ -6,6 +6,7 @@ import { type ComponentProps, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { drawnOnScreen } from "../../__tests__/drawn-on-screen";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -14,6 +15,7 @@ import { answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import type { Comment } from "../../api/types";
+import { COMPOSER_WORDS } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -413,6 +415,46 @@ test("Escape with an empty inline reply collapses the thread", async () => {
     await user.click(screen.getByLabelText("Reply"));
     await user.keyboard("{Escape}");
     expect(collapsed).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A card its host asks to (`reasonOnPress`) - the phone's Thread dialog in the new issue page's
+// Details, which stands outside the page's `NoTooltips` - draws its reply box's Send reason only
+// once the reader presses Send: before that Send holds it as its description alone.
+test("a card asked to draw Send's reason at the press draws its reply's reason only once Send is pressed", async () => {
+  const user = userEvent.setup();
+  const reason = COMPOSER_WORDS.refusals.empty;
+  const view = renderCard(undefined, { reasonOnPress: true });
+  try {
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    expect(send).toHaveAccessibleDescription(reason);
+    expect(screen.queryAllByText(reason).filter(drawnOnScreen)).toHaveLength(0);
+
+    await user.click(send);
+    const drawn = screen.getAllByText(reason).filter(drawnOnScreen);
+    expect(drawn).toHaveLength(1);
+    expect(drawn[0]).toBeVisible();
+    expect(send).toHaveAccessibleDescription(reason);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A card nobody asks, outside the new page's `NoTooltips`, draws the reason under Send from the
+// load on, as today.
+test("a card draws its reply's Send reason under Send from the load on", () => {
+  const reason = COMPOSER_WORDS.refusals.empty;
+  const view = renderCard();
+  try {
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    expect(send).toHaveAccessibleDescription(reason);
+    const drawn = screen.getAllByText(reason).filter(drawnOnScreen);
+    expect(drawn).toHaveLength(1);
+    expect(send.getAttribute("aria-describedby")).toBe(drawn[0]?.id ?? null);
   } finally {
     view.unmount();
   }
