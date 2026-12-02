@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The Dispatch keyword fill now pauses between batches based on its process's shared Postgres pool, not the latency of the session answers route.
+  It pauses at 500 ms of connection acquisition wait in 10 seconds and resumes below that bound.
+time: 2026-12-02T12:48:06Z
+custom:
+    Issue: INFRA-7301

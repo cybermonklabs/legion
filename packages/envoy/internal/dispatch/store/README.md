@@ -115,6 +115,16 @@ Reads at a cut stay correct until then, and slower.
 
 - `20261120140008_events_project_setting`, `(project_key, seq desc) include (created_at)` over the project setting types: the default assignee and the gated steps of a project at the cut (the `projects` shadow).
 
+**Search upkeep keeps the queue and coverage counts outside the request's transaction.**
+Migration `20261202065012_search_upkeep_tables` creates `embedding_queue` for waiting text and retry state, separate from the vector in `embeddings`.
+`search_upkeep_marks` records changes in the writer's transaction.
+The worker applies each committed mark and deletes it in one later transaction.
+`search_upkeep_mark_texts` keeps old markdown if a mark's version changes in place or disappears, and `search_upkeep_enqueues` records each owed issue-text enqueue and its originating transaction.
+`search_upkeep_counts` and `search_upkeep_issues` hold the applied counts and issue classes; `search_upkeep_state` holds the fleet gate and age-fill state.
+The slot table serializes competing writes of an issue or window owner, and `search_upkeep_window_ages` indexes the text time of stored windows without a queue row.
+The new triggers record marks and maintain the ages; truncate triggers reset the affected coverage state, preserve outstanding markdown on `artifact_versions`, or refuse a truncate of `embedding_queue`, which must use `DELETE` instead.
+During the expand release the previous release's triggers still do their work in the write's transaction; `kepttriggers/drop.sql` lets tests and replay use the schema the next release's contract step leaves.
+
 **The keyword table holds each past version of the searchable text.**
 Migration `20261120021308_search_text_versions` creates two tables, with no foreign key.
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask, with the vector of that text.
