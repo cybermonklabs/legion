@@ -597,15 +597,16 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, contracts.RoleForwardDedupePrefix+"taken-in-process-"+id.New())
 	const seq = 7
 	cfg := harness.config
+	cfg.takeoverRecovery = true
 	var ids []string
-	cfg.keepPublish = func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (bus.StoredAck, error) {
+	cfg.keepRecoveryPublish = func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, deadline time.Time) (bus.StoredAck, error) {
 		ids = append(ids, msgID)
 		if len(ids) <= 2 {
 			return bus.StoredAck{}, inProcess
 		}
-		return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
+		return harness.client.PublishRecoveryCopy(ctx, subject, envelope, msgID, deadline)
 	}
-	if _, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, item, seq, time.Time{}); err != nil {
+	if _, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, item, seq, time.Now().Add(takeoverRecoveryWindow)); err != nil {
 		t.Fatalf("a takeover copy whose first two publishes were refused as in process: %v; want it copied by the third", err)
 	}
 	msgID := takenFrameMsgID(strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix), role, seq)

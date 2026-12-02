@@ -154,6 +154,9 @@ type TakeoverRecord struct {
 	// since the epoch on the listener's clock: the time the copy's hour and the record's end are
 	// counted from.
 	ClaimedAt int64 `json:"claimed_at"`
+	// Bound says the writer also bound its claim to this record. A record written while recovery
+	// metadata was off is unbound and its copies carry no recovery deadline.
+	Bound bool `json:"bound,omitempty"`
 	// Next is the stream sequence on the previous holder's agent subject the next pass reads from,
 	// and 0 while no pass has found where to start.
 	Next uint64 `json:"next,omitempty"`

@@ -1726,7 +1726,12 @@ func runListener(credentialWait time.Duration) {
 
 	// Recovery-copy metadata stays off until every reader of the kept lane recognizes it. A
 	// compatible reader always enforces metadata a prior writer stored.
-	takeoverRecovery := takeoverRecoveryEnabled(os.Getenv(takeoverRecoverySetting))
+	takeoverRecoveryValue, takeoverRecoverySet := os.LookupEnv(takeoverRecoverySetting)
+	takeoverRecovery := takeoverRecoveryEnabled(takeoverRecoveryValue)
+	if takeoverRecoverySet && !takeoverRecovery {
+		logger.Warn(takeoverRecoverySetting+" is set but not \"on\"; recovery copies stay disabled",
+			slog.String("value", takeoverRecoveryValue))
+	}
 
 	// /healthz handler was registered early (before NATS) — no re-registration needed.
 
@@ -1775,6 +1780,7 @@ func runListener(credentialWait time.Duration) {
 		publishDeadLetter:     client.PublishStoredAs,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
 		keepPublish:           client.PublishStoredAck,
+		keepRecoveryPublish:   client.PublishRecoveryCopy,
 		takeoverRecovery:      takeoverRecovery,
 
 		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,

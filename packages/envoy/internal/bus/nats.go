@@ -3031,15 +3031,16 @@ func (c *Client) PublishStoredAck(ctx context.Context, subject string, item cont
 	if c.publishPathOf(subject) == refusedUndeployed {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredEnvelope(ctx, subject, item, msgID)
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, nil)
 }
 
 // publishStoredEnvelope is the body of a stored publish of an envelope once its subject has been
 // checked (checkSubject) and its path decided: the envelope's encoding, the acknowledgement bound,
-// the connect and the send (sendStored). It reads no verdict of its own (publishPathOf): its two
-// callers decide the path before it, PublishStoredAck by its own refusal of a subject the deployed
-// stream does not capture, and publishJetStream through its caller, PublishAckWithin.
-func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
+// the connect and the send (sendStoredWithHeader). It reads no verdict of its own
+// (publishPathOf): its callers decide the path before it, PublishStoredAck by its own refusal of a
+// subject the deployed stream does not capture, PublishRecoveryCopy by the same refusal with its
+// recovery header, and publishJetStream through its caller, PublishAckWithin.
+func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
@@ -3053,7 +3054,7 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 	if msgID != "" {
 		options = append(options, nats.MsgId(msgID))
 	}
-	return c.sendStored(ctx, subject, data, options...)
+	return c.sendStoredWithHeader(ctx, subject, data, header, options...)
 }
 
 // PublishStoredAs is PublishStoredAck for a caller that needs no acknowledgement: the listener's
@@ -3080,22 +3081,9 @@ func (c *Client) PublishRecoveryCopy(ctx context.Context, subject string, item c
 	if c.publishPathOf(subject) == refusedUndeployed {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	data, err := json.Marshal(item)
-	if err != nil {
-		return StoredAck{}, err
-	}
-	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
-	defer cancel()
-	if err := c.ensureConnWithContext(ctx); err != nil {
-		return StoredAck{}, err
-	}
-	options := []nats.PubOpt{nats.Context(ctx)}
-	if msgID != "" {
-		options = append(options, nats.MsgId(msgID))
-	}
 	header := nats.Header{}
 	header.Set(RecoveryDeadlineHeader, strconv.FormatInt(deadline.UnixMilli(), 10))
-	return c.sendStoredWithHeader(ctx, subject, data, header, options...)
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, header)
 }
 
 // publishJetStream publishes item to the notification stream with ctx as its bound, and returns the
@@ -3144,7 +3132,7 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope) 
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
-	return c.publishStoredEnvelope(ctx, item.Topic, item, msgID)
+	return c.publishStoredEnvelope(ctx, item.Topic, item, msgID, nil)
 }
 
 // ErrUnacknowledged is wrapped by the error of a stored publish that failed and may still have put

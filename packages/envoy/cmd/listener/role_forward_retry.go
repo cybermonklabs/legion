@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 )
@@ -218,13 +219,14 @@ var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn
 //     reached another session must not be handed out again. A handover of its lane is started
 //     too, since the copy may be this publish's own, its answer lost.
 //
-// That is one publish and at most one read, however long the lane is. A copy that stands hands the
-// role's holder the frame's message under the frame's event id, so a holder whose own consumer
-// holds the frame too is sent the message twice under that one id, which its host shows once
+// That is one publish and the reads that bind it, however long the lane is. The recovery binding
+// read has roleHolderReadTimeout of its own; the publish and read of a duplicate each have
+// roleForwardTimeout, as the send's window may be ending. A copy that stands hands the role's
+// holder the frame's message under the frame's event id, so a holder whose own consumer holds the
+// frame too is sent the message twice under that one id, which its host shows once
 // (packages/envoy-client delivery.ts, createDeliveryDedupe). An edge listener stores nothing on a
 // kept lane (natsgrant.Edge), so it settles no late frame. A failure to settle the frame returns
-// errLateFrameUnsettled. A mark for a different role returns errLateFrameKeyConflict. The publish
-// and read each have roleForwardTimeout, as the send's window may be ending.
+// errLateFrameUnsettled. A mark for a different role returns errLateFrameKeyConflict.
 func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role, holder string) (bool, error) {
 	if !frameStoredLate(frame, storedAt) {
 		return false, nil
@@ -236,12 +238,18 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			errLateFrameUnsettled, seq, role)
 	}
 	faults := cfg.takeoverFaults.faults()
-	copyCtx, cancelCopy := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
-	defer cancelCopy()
-	deadline, deadlineErr := currentRecoveryDeadline(copyCtx, cfg, role, holder)
+	recoveryCtx, cancelRecovery := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleHolderReadTimeout)
+	defer cancelRecovery()
+	claim, deadlineErr := readRoleClaim(recoveryCtx, cfg, role)
 	if deadlineErr != nil {
 		return false, fmt.Errorf("%w: read recovery claim: %v", errLateFrameUnsettled, deadlineErr)
 	}
+	deadline, deadlineErr := currentRecoveryDeadline(recoveryCtx, cfg, role, holder, claim)
+	if deadlineErr != nil {
+		return false, fmt.Errorf("%w: read recovery claim: %v", errLateFrameUnsettled, deadlineErr)
+	}
+	copyCtx, cancelCopy := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
+	defer cancelCopy()
 	var ack bus.StoredAck
 	var err error
 	if faults.lateCopyPublish != nil {

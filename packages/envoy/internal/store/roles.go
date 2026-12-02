@@ -697,11 +697,34 @@ type scannedRoleClaim struct {
 // claim's two strings and its two numbers - which at the fleet's ~5,000 claims is under about 1 MB.
 func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, error) {
 	claims := map[string]scannedRoleClaim{}
-	_, err := kvwatch.ScanExistingKeys(context.Background(), r.roles(), jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.logger(), func(entry kvwatch.Entry) error {
+	roles := r.roles()
+	_, err := kvwatch.ScanExistingKeys(context.Background(), roles, jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.logger(), func(entry kvwatch.Entry) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if isTakeoverClaimEvidenceKey(entry.Key) {
+			var evidence takeoverClaimEvidence
+			if err := json.Unmarshal(entry.Value, &evidence); err != nil {
+				r.logger().Warn("role claim scan left takeover evidence it cannot decode",
+					slog.String("key", entry.Key),
+					slog.String("error", err.Error()))
+				return nil
+			}
+			if !time.UnixMilli(evidence.Claim.ClaimedAt).Add(takeoverRecoveryWindow).Before(r.now()) {
+				return nil
+			}
+			_, answered, err := bus.Bounded(ctx, roles.Conn(), func() (struct{}, error) {
+				return struct{}{}, roles.Delete(entry.Key, nats.LastRevision(entry.Revision))
+			})
+			if !answered {
+				r.logger().Warn("role claim scan left expired takeover evidence it could not delete",
+					slog.String("key", entry.Key),
+					slog.String("error", err.Error()))
+			} else if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+				r.logger().Warn("role claim scan left expired takeover evidence it could not delete",
+					slog.String("key", entry.Key),
+					slog.String("error", err.Error()))
+			}
 			return nil
 		}
 		if scanned, ok := claims[entry.Key]; ok && scanned.Claim.Revision >= entry.Revision {

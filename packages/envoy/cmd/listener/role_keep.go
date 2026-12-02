@@ -1528,19 +1528,20 @@ func roleKeepDrainHolds(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	return claimed == holder, nil
 }
 
-// readRoleClaimHolder reads role's claim record from the role bucket stream's leader
-// (store.Registry.RoleClaimFromLeader, within ctx and roleHolderReadTimeout, whichever ends
-// first), and returns the session it names, empty for a role no record claims. It is the read the
-// session relay makes before it delivers a role message (takeOverFrame) and the read the kept lane
-// makes of who holds a role outside a resolution - the handover's retry and the drain hold - so
-// each decides on the record, and none on the registry's watched copy of the bucket, which can
-// lack a claim the bucket holds or keep one the bucket dropped. It is never a direct get: on a
-// replicated bucket a copy that has not applied a takeover answers the previous holder's claim,
-// and the relay would hand that holder a role message the new holder never receives.
-func readRoleClaimHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) (string, error) {
+// readRoleClaim reads role's claim record from the role bucket stream's leader
+// (store.Registry.RoleClaimFromLeader), within ctx and roleHolderReadTimeout, whichever ends
+// first. It is never a direct get: on a replicated bucket a copy that has not applied a takeover
+// answers the previous holder's claim, and the relay would hand that holder a role message the new
+// holder never receives.
+func readRoleClaim(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) (store.RoleClaim, error) {
 	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleHolderReadTimeout)
 	defer cancel()
-	claim, err := cfg.registry.RoleClaimFromLeader(readCtx, role)
+	return cfg.registry.RoleClaimFromLeader(readCtx, role)
+}
+
+// readRoleClaimHolder returns the session readRoleClaim names, empty for a role no record claims.
+func readRoleClaimHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) (string, error) {
+	claim, err := readRoleClaim(ctx, cfg, role)
 	if err != nil {
 		return "", err
 	}
@@ -1718,7 +1719,9 @@ type keptCopyVerdict struct {
 //     report: it was dropped inside its hour for its delivery mode, so it is no expired copy however
 //     old it is when its end is sent again, and nothing is counted on envoy_role_kept_expired_total
 //     for it.
-//  4. A copy whose hour ended (keptCopyEnded), and a copy under an expiry's claim that this walk
+//  4. A recovery copy the stream stored at or after its recovery deadline is dropped through the
+//     normal expiry path, including its dead letter or Dispatch expiry notice.
+//  5. A copy whose hour ended (keptCopyEnded), and a copy under an expiry's claim that this walk
 //     takes over (keptCopyExpiryClaimed) whatever its age by this walk's clock, since the walk
 //     that made the claim found its hour ended, is dropped, counted and logged
 //     (keptRoleDroppedReport). It is owed a dead letter when the listener kept it and its publish
@@ -1736,8 +1739,8 @@ type keptCopyVerdict struct {
 //     copy is. A copy the listener kept whose publish named no sender session
 //     (bus.KeptCopyUnanswered) is owed neither, so its end tells no one: its drop line is an
 //     ERROR, and it is counted on envoy_role_kept_expired_unaccounted_total too.
-//  5. A walk with no holder stops at every other copy.
-//  6. A walk for a holder applies beforeForward: an allowed copy is
+//  6. A walk with no holder stops at every other copy.
+//  7. A walk for a holder applies beforeForward: an allowed copy is
 //     forwarded; an echo or a repeat is passed over; and a copy whose delivery mode the holder
 //     does not take is dropped as the lane refuses it, and owed a dead letter naming that holder
 //     when the listener kept it and its publish named a sender session. A copy Dispatch answers
@@ -1749,7 +1752,7 @@ type keptCopyVerdict struct {
 //     tells no one: its delivery mode line is an ERROR, and it is counted on
 //     envoy_role_kept_expired_unaccounted_total.
 //
-// The ERROR line of a copy whose end tells no one, by rule 4 or 6, names forward_unconfirmed when
+// The ERROR line of a copy whose end tells no one, by rule 5 or 7, names forward_unconfirmed when
 // the claim this walk takes over says its forward may have reached the holder (keptCopyUntold).
 //
 // A persisted key-conflict claim is handled after the withdrawal check and before a delivery-mode
@@ -1793,15 +1796,6 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		drop.forwarded = claim.forwardUnconfirmed()
 		return keptCopyVerdict{step: keptDropStep(kind, stale), item: item, at: at, report: report, drop: drop}
 	}
-	// The recovery header is judged against the broker's time of this copy, not this listener's
-	// clock. At the boundary the copy takes the normal expiry path, including its dead letter or
-	// Dispatch expiry notice, before any branch can forward it.
-	if !stored.RecoveryDeadline.IsZero() && !stored.Time.Before(stored.RecoveryDeadline) {
-		age := at.Sub(stored.Time)
-		stale := claim.kind == keptCopyUnclaimed && age > roleKeepStaleAge
-		report := keptRoleDroppedReport(cfg, role, holder, stored, item, age, stale, untold)
-		return endDrop(report, keptRoleDrop{reason: deadLetterExpired, holder: holder}, stale)
-	}
 	if claim.kind == keptCopyModeClaimed {
 		switch {
 		case kind == bus.KeptCopySession:
@@ -1811,6 +1805,15 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		case kind.IsDispatch():
 			return endDrop(nil, keptRoleDrop{reason: deadLetterDeliveryMode}, false)
 		}
+	}
+	// The recovery header is judged against the broker's time of this copy, not this listener's
+	// clock. At the boundary the copy takes the normal expiry path, including its dead letter or
+	// Dispatch expiry notice, before any branch can forward it.
+	if !stored.RecoveryDeadline.IsZero() && !stored.Time.Before(stored.RecoveryDeadline) {
+		age := at.Sub(stored.Time)
+		stale := claim.kind == keptCopyUnclaimed && age > roleKeepStaleAge
+		report := keptRoleDroppedReport(cfg, role, holder, stored, item, age, stale, untold)
+		return endDrop(report, keptRoleDrop{reason: deadLetterExpired, holder: holder}, stale)
 	}
 	if claim.kind == keptCopyExpiryClaimed || keptCopyEnded(at, stored.Time) {
 		age := at.Sub(stored.Time)

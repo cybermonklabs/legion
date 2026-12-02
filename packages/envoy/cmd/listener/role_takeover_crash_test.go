@@ -172,6 +172,79 @@ func TestRecoveryDoesNotDeliverFromAnUncommittedClaim(t *testing.T) {
 	}
 }
 
+// A listener that wrote a takeover record with recovery off leaves no binding mark on that
+// record. A listener that turns recovery on while the record is still live copies its unread
+// frames as an ordinary takeover instead of treating the missing mark as proof the claim failed.
+func TestRecoveryCopiesACommittedRecordWrittenWithoutBinding(t *testing.T) {
+	t.Setenv(takeoverRecoverySetting, "")
+	rig := newCrashRig(t)
+	const previous, nextHolder, role = "ses_recovery_unbound_previous", "ses_recovery_unbound_next", "recovery-unbound"
+	rig.gone(previous)
+	grantRoleClaim(t, rig.away, previous, role, "previous-process", false)
+	sent := rig.sendTo(previous, role, 1, "unread before the setting turns on")
+	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
+		skipClaimHandover: func(r string) bool { return r == role },
+	})
+	next := rig.relayed(nextHolder, answerDone)
+	rig.claim(rig.mux, nextHolder, role)
+	if record := rig.onlyRecord(role, previous); record.Bound {
+		t.Fatalf("the takeover record written while recovery was off is %+v; want no binding mark", record)
+	}
+
+	rig.harness.config.takeoverRecovery = true
+	rig.sweep(rig.cfg(), role)
+	frames := crashAwaitEvents(t, next, sent, crashKeptCopy, "the next holder's copy of the unbound takeover record")
+	got := make([]string, len(frames))
+	for i, frame := range frames {
+		got[i] = frame.item.EventID
+	}
+	crashRequireOneEach(t, "the next holder's deliveries", got, sent)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stored, err := rig.harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	if err != nil {
+		t.Fatalf("read the copied recovery message: %v", err)
+	}
+	if !stored.RecoveryDeadline.IsZero() {
+		t.Fatalf("the recovery copy written without a binding mark has deadline %s; want no deadline", stored.RecoveryDeadline)
+	}
+}
+
+// A relay that sees a frame from P1 after B and then C took its role must bind that copy to P1's
+// committed takeover record. The live claim names B, so it cannot supply P1's deadline.
+func TestRecoveryRelayCopyUsesTheInitialTakeoverDeadlineAcrossAChain(t *testing.T) {
+	t.Setenv(takeoverRecoverySetting, "on")
+	rig := newCrashRig(t)
+	const previous, middle, current, role = "ses_recovery_chain_p1", "ses_recovery_chain_b", "ses_recovery_chain_c", "recovery-chain"
+	rig.relayed(previous, answerDone)
+	rig.claim(rig.mux, previous, role)
+	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
+		skipClaimHandover: func(r string) bool { return r == role },
+	})
+	rig.relayed(middle, answerDone)
+	rig.claim(rig.mux, middle, role)
+	record := rig.onlyRecord(role, previous)
+	if !record.Bound {
+		t.Fatalf("the takeover record of %s from %s is %+v; want its recovery binding mark", role, previous, record)
+	}
+	rig.relayed(current, answerDone)
+	rig.claim(rig.mux, current, role)
+
+	eventID := rig.lateForward(previous, role, "a P1 forward copied by its relay after C takes the role")
+	rig.awaitStored(bus.KeptRoleSubject(role), eventID, "the relay's takeover copy")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stored, err := rig.harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	if err != nil {
+		t.Fatalf("read the relay's recovery copy: %v", err)
+	}
+	want := time.UnixMilli(record.ClaimedAt).Add(takeoverRecoveryWindow)
+	if !stored.RecoveryDeadline.Equal(want) {
+		t.Fatalf("the relay's copy deadline is %s; want P1's takeover deadline %s", stored.RecoveryDeadline, want)
+	}
+}
+
 // A claim's conditional write commits on the broker and its reply never reaches the listener, so
 // the claim route cannot tell that the claim it made stands. A second listener then reaps that
 // claim, or the owning listener replaces it, and the next holder claims the role. The recovery

@@ -151,6 +151,10 @@ type listenerDeliveryHandlerConfig struct {
 	// takeoverRecovery gates recovery-deadline writes until every kept-lane reader understands
 	// their header. A compatible reader always recognizes the header it reads.
 	takeoverRecovery bool
+	// keepRecoveryPublish is the stored publish a recovery-bound takeover copy makes onto a role's
+	// kept lane. main.go sets it to client.PublishRecoveryCopy, and tests can replace it through
+	// the same seam as keepPublish.
+	keepRecoveryPublish func(ctx context.Context, subject string, item contracts.Envelope, msgID string, deadline time.Time) (bus.StoredAck, error)
 	// consumerGrant answers whether this listener's NATS user holds the session consumers' calls,
 	// which decides whether it runs takeover passes (passRecords). It is required, but it is refused
 	// only when first asked, not when a handler is built: a configuration without it panics at its

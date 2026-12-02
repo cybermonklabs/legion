@@ -26,10 +26,12 @@ import (
 var ErrRoleClaimContended = errors.New("the role's claim record changed under every try of this claim's write")
 
 // ClaimBinding proves that a claim write took the role from Previous through the takeover record
-// whose subject carries Attempt. A zero binding is an ordinary claim.
+// whose subject carries Attempt. ClaimedAt is that record's timestamp, reused by the bound claim.
+// A zero binding is an ordinary claim.
 type ClaimBinding struct {
-	Attempt  string
-	Previous string
+	Attempt   string
+	Previous  string
+	ClaimedAt int64
 }
 
 func (b ClaimBinding) valid() bool {
@@ -237,10 +239,14 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			}
 		}
 		if err := r.preserveClaimEvidence(tries, req.Role, oldClaim); err != nil {
-			r.rollBackClaimTopic(ctx, req, roleTopic)
-			return Interest{}, fmt.Errorf("preserve role %s's takeover claim evidence: %w", req.Role, err)
+			r.logger().Warn("registry role claim did not preserve takeover evidence; a later recovery copy may have no deadline",
+				slog.String("role", req.Role),
+				slog.String("error", err.Error()))
 		}
 		now := r.now().UnixMilli()
+		if binding.valid() && binding.ClaimedAt != 0 {
+			now = binding.ClaimedAt
+		}
 		claim := RoleClaim{
 			HolderSessionID:   req.SessionID,
 			ClaimedAt:         now,
@@ -414,8 +420,12 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 }
 
 // takeoverClaimEvidencePrefix reserves role-bucket keys that retain the binding of a claim after
-// a replacement or deletion. Role scans and the holder watch leave this key family out.
+// a replacement or deletion. The holder watch leaves this key family out, and role scans reap it
+// after the recovery window.
 const takeoverClaimEvidencePrefix = "_envoy_takeover_evidence."
+
+// takeoverRecoveryWindow is how long a preserved claim can bind a recovery copy.
+const takeoverRecoveryWindow = bus.KeptRoleWindow + 15*time.Minute
 
 func takeoverClaimEvidenceKey(attempt string) string {
 	return takeoverClaimEvidencePrefix + attempt

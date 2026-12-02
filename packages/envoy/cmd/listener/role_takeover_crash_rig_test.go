@@ -440,6 +440,7 @@ type crashRecord struct {
 	Role      string `json:"role"`
 	Previous  string `json:"previous"`
 	ClaimedAt int64  `json:"claimed_at"`
+	Bound     bool   `json:"bound"`
 	Next      uint64 `json:"next"`
 	Finished  bool   `json:"finished"`
 }
