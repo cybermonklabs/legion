@@ -256,9 +256,11 @@ export function writeDraft(write: Write): string | undefined {
   return kinds.get(write.kind)?.draft?.(write);
 }
 
-/** Whether a Retry of the refused `write` can do anything, as its kind reads it
- *  (`WriteKind.retries`). */
+/** Whether a Retry of the refused `write` can do anything: not for a conflict (`isConflict`),
+ *  which Dispatch refuses the same way every time, nor where its kind says no Retry can change
+ *  it (`WriteKind.retries`). */
 export function writeRetries(write: Write): boolean {
+  if (write.status === "refused" && isConflict(write.refusal)) return false;
   return kinds.get(write.kind)?.retries?.(write) !== false;
 }
 
@@ -683,13 +685,13 @@ export class Writes {
    *  key before the file is under it. Until then the write stands refused under its old key
    *  with its old file, and a reload brings it back for the reader to retry again; a second
    *  press inside that window does nothing, since the first one is still moving the file. A
-   *  conflict (`isConflict`) is not made again: Dispatch would refuse its body the same way, and
-   *  neither is one its kind says no Retry can change (`writeRetries`). One a newer write that
+   *  conflict is not made again, since Dispatch would refuse its body the same way, and neither
+   *  is one its kind says no Retry can change (`writeRetries`). One a newer write that
    *  landed made needless (`Entry.outdated`) is let go instead, and nothing is sent. */
   retry(id: number): void {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
-    if (isConflict(entry.write.refusal) || !writeRetries(entry.write)) return;
+    if (!writeRetries(entry.write)) return;
     if (entry.outdated) {
       this.#remove(entry);
       return;

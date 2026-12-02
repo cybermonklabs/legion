@@ -701,10 +701,14 @@ export function IssueBoard({
       // Read now, before the query observer notifies the board: the draw that follows takes the
       // focus off the press's card, so after it a focus on the body cannot tell that draw from a
       // reader's click. A choice of the question places the card while the question is still
-      // open, so `questionTookFocusFrom` still holds what the question took the focus from.
+      // open, so `questionTookFocusFrom` still holds what the question took the focus from. A
+      // late place draws the card twice - at the status its chosen change landed, then in its
+      // cell at its own turn - and each draw remounts it, so the focus the first draw handed to
+      // the card drawn again counts as the press's card's own.
       const active = document.activeElement;
-      const stood = pressed.contains(active) ? active : questionTookFocusFrom.current;
-      if (pressed.contains(stood)) {
+      const inCard = pressed.contains(active) || cardAround(active)?.dataset.boardCard === key;
+      const stood = inCard ? active : questionTookFocusFrom.current;
+      if (inCard || pressed.contains(stood)) {
         focusAfterMove.current = { from: stood, key, laneId, status: target.status };
       }
     };

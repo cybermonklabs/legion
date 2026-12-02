@@ -3344,7 +3344,8 @@ test.each(latePlaceNotKept)("%s", async (_title, { after, sent, stands, wrote })
 // reader's, so it tells the move's caller that the card was placed, as a place made with the
 // question open does: a keyboard move then says where the card landed, and the board has the
 // focus follow the card while the focus still stands in the card the press moved
-// (`IssueBoard.tsx`'s `placed`).
+// (`IssueBoard.tsx`'s `placed`). It tells it at each draw that moves the card: the landing's, at
+// the status the change set, and the place's own, in the cell it was dropped in.
 test("board: writing - a place made once the question closed tells the move's caller the card was placed", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
@@ -3359,7 +3360,10 @@ test("board: writing - a place made once the question closed tells the move's ca
     await drop.land();
     await latePlaceDone(drop, queryClient);
     expect(bodies(patchIssue)).toEqual([{ priority: 0, rank: { after: "CORE-3" } }]);
-    expect(placed, "the late place placed the card and told the move's caller nothing").toBe(1);
+    expect(
+      placed,
+      "the late place moved the card and did not tell the move's caller at each draw"
+    ).toBe(2);
   } finally {
     drop.leave();
     patchIssue.mockRestore();

@@ -254,7 +254,7 @@ export function useBoardMoves(
   });
   const { mutateAsync: patchMove } = patch;
   const { mutateAsync: placedMove } = placed;
-  const { mutateAsync: placeInCheck } = placing;
+  const { mutateAsync: placeInTurn } = placing;
   const { mutateAsync: inScope } = check;
   const queryKey = projectIssuesQueryKey(project, labels);
   /** Reads the lists again once a move is answered: the unfiltered list too after a labelled
@@ -268,9 +268,9 @@ export function useBoardMoves(
     },
     [labels, project, queryClient, queryKey]
   );
-  /** The place of a card as `place` sends it: one keyed write, made through `send`
-   *  (`placeInCheck`, inside a turn of the board's scope), carrying the standing `at` the card
-   *  must still be at, which its attempt reads the card against before any PATCH of it goes.
+  /** The place of a card as `place` sends it: one keyed write (`placeInTurn`, made inside a turn
+   *  of the board's scope), carrying the standing `at` the card must still be at, which its
+   *  attempt reads the card against before any PATCH of it goes.
    *
    *  Where the press of the move could record no standing (`at` is `null`, `commit`), the place
    *  is not written: the status the reader chose goes alone, as the move's own PATCH
@@ -281,15 +281,15 @@ export function useBoardMoves(
    *  card at it (`place`). A place left after a chosen change carries no status of its own, so
    *  that change is the status write and nothing else goes. */
   const sendPlace = useCallback(
-    (send: (place: BoardPlace) => Promise<Issue | null>, at: PressedCard | null): MoveWrite =>
+    (at: PressedCard | null): MoveWrite =>
       async ({ input, key }) => {
         if (at === null) {
           const { priority: _priority, rank: _rank, ...status } = input;
           if (Object.keys(status).length > 0) await placedMove({ input: status, key });
         }
-        return send({ at, input, key });
+        return placeInTurn({ at, input, key });
       },
-    [placedMove]
+    [placeInTurn, placedMove]
   );
   /** Places the move `plan` makes of the list as it reads now, tells `onPlaced`, and sends its
    *  change through `send`; on a refusal puts the list back and says why - but for the rule's
@@ -351,9 +351,10 @@ export function useBoardMoves(
    *  card's neighbours as Dispatch now holds the cell, so the read that follows leaves the card
    *  where it is drawn, and `onPlaced` reads the cell with every issue the change moved. Waiting
    *  for that read instead would leave those issues in their old cells until it lands, and place
-   *  the card among neighbours that lack them. A place left with no field to write sends nothing
-   *  and places nothing. Its refusal leaves the status as Dispatch changed it. Every place goes
-   *  through the write that reads the card first (`placeInCheck`, sent through `sendPlace`),
+   *  the card among neighbours that lack them. A place whose card the list already holds where
+   *  the plan puts it, or one left with no field to write, sends nothing and places nothing.
+   *  Its refusal leaves the status as Dispatch changed it. Every place goes
+   *  through the write that reads the card first (`placeInTurn`, sent through `sendPlace`),
    *  inside a turn of the board's scope. The read of the lists is not awaited: inside that turn
    *  the list waits for it, and nothing else waits for this. */
   const placeAfterChange = useCallback(
@@ -389,7 +390,7 @@ export function useBoardMoves(
    *
    *  Where the change landed with the question open (`changed`), the place goes inside the
    *  check, which holds the board's scope already, so its write takes none of its own
-   *  (`placeInCheck`); its attempt reads the card at its turn on the issue's line, and the status
+   *  (`placeInTurn`); its attempt reads the card at its turn on the issue's line, and the status
    *  that read must hold is the one the chosen change set.
    *
    *  Where the question closed while the change was out (`writing`), the check ended without it,
@@ -400,7 +401,7 @@ export function useBoardMoves(
    *  it, and every other issue it moved (`withStatusChange`, `withCardStatus`): that is what
    *  Dispatch holds. The place itself is one turn of the board's scope of its own
    *  (`inScope`), in turn with the board's other moves, and its write goes on the issue's line
-   *  in turn with every other write of that issue (`placeInCheck`). Nothing of the place - its
+   *  in turn with every other write of that issue (`placeInTurn`). Nothing of the place - its
    *  rank, its lane's priority - is drawn or sent before that turn, and at the turn it asks
    *  whether its move is still the card's newest (`boardMovesOf`), and places nothing where the
    *  card has been moved since - on this board, or on one opened after the reader left it. A move
@@ -418,8 +419,10 @@ export function useBoardMoves(
    *  change gave it.
    *
    *  The late place is the same move of the reader's, so it tells `onPlaced` as a place made
-   *  with the question open does: the board has focus follow the card only while the focus
-   *  still stands in the card the press moved (`IssueBoard.tsx`'s `placed`). */
+   *  with the question open does, at each draw that moves the card - the landing's, and the
+   *  place's own at its turn: the board has focus follow the card only while the focus still
+   *  stands in the card the press moved, or in that card drawn again (`IssueBoard.tsx`'s
+   *  `placed`). */
   const placeOnceChanged = useCallback(
     async (
       end: StatusMoveEnd,
@@ -429,8 +432,9 @@ export function useBoardMoves(
       at: PressedCard | null,
       onPlaced?: OnPlaced
     ) => {
+      // The card stands at the status the chosen change set once it has landed.
+      const send = sendPlace(at === null ? null : { ...at, status });
       if (end.kind === "changed") {
-        const send = sendPlace(placeInCheck, at === null ? null : { ...at, status });
         await placeAfterChange(key, plan, end.answer, send, onPlaced);
       } else if (end.kind === "writing") {
         void end.landing.then(async (landing) => {
@@ -446,6 +450,7 @@ export function useBoardMoves(
               return;
             }
           }
+          if (!boardMovesOf(queryClient).isNewest(key, plan)) return;
           // What the change landed, which Dispatch holds; a read of the list still out would
           // draw the card as it stood before, so it is given up, and the lists are read again
           // once a move of the card is placed - this one at its turn, or a newer one.
@@ -455,17 +460,19 @@ export function useBoardMoves(
               ? issues
               : withCardStatus([...withStatusChange(issues, key, landing.answer)], key, status)
           );
+          // That draw moves the card to the column of its new status, which remounts it, so the
+          // move's caller is told now, as at the place's own draw (`onPlaced`), and the focus
+          // follows the card while the place waits for its turn.
+          onPlaced?.();
           // The place's own turn of the board's scope: nothing of the place is drawn before it.
           await inScope(async () => {
             if (!boardMovesOf(queryClient).isNewest(key, plan)) return;
-            // The card stands at the status the chosen change set once it has landed.
-            const send = sendPlace(placeInCheck, at === null ? null : { ...at, status });
             await placeAfterChange(key, plan, landing.answer, send, onPlaced);
           });
         });
       }
     },
-    [inScope, labels, placeAfterChange, placeInCheck, project, queryClient, queryKey, sendPlace]
+    [inScope, labels, placeAfterChange, project, queryClient, queryKey, sendPlace]
   );
   /** The question for a move Dispatch refused under the rule, and the card's place once a
    *  choice landed. */
@@ -501,7 +508,7 @@ export function useBoardMoves(
       const end = await move({
         key,
         patch: async () => {
-          const send = sendPlace(placeInCheck, at);
+          const send = sendPlace(at);
           const { landed, refusal } = await place(key, plan, send, onPlaced);
           void refetch(landed);
           if (isParentStatusConflict(refusal)) {
@@ -514,7 +521,7 @@ export function useBoardMoves(
       if (end.kind === "refused") setError(moveFailure(end.refusal, key));
       await placeOnceChanged(end, key, status, plan, at, onPlaced);
     },
-    [asked, move, place, placeInCheck, placeOnceChanged, refetch, sendPlace]
+    [asked, move, place, placeOnceChanged, refetch, sendPlace]
   );
   /** Commits a move `plan` makes of the list: through the question where the rule could refuse
    *  it, else optimistic write, PATCH, rollback-and-refetch on failure, refetch on success - the

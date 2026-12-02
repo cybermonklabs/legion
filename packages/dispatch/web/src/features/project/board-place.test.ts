@@ -52,7 +52,7 @@ function row(writes: Writes): Write | undefined {
 // first PATCH may have reached Dispatch though its connection failed: the card then stands at
 // the very place this write set, so a read of it before the second attempt finds the card
 // changed and refuses a place that landed. Only the attempt made where nothing has gone out
-// under the key (`WriteBounds.carried`) reads and compares; Dispatch answers the repeat with
+// under the key (`AttemptBounds.carried`) reads and compares; Dispatch answers the repeat with
 // what the first one did.
 test("a place whose first PATCH fails at the connection is placed by the attempt after it, and reads the card once", async () => {
   await onFakeClock(async () => {
