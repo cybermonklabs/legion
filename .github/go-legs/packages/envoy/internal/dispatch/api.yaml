@@ -289,6 +289,7 @@
   - TestAgentsIncludeGroupedOpenAskCountsAndLastActivity  # 0.2 s
   - TestAgentsTmuxPlaceIsAbsentForASessionOutsideTmux  # 0.2 s
   - TestAnAcceptanceFieldGoesOnlyWithAnAcceptanceStatus  # 0.7 s
+  - TestAnAcceptanceRacingAChildOfAnotherProjectLeavesNoAcceptedParentWithAnOpenChild
   - TestAnAgentViewAsksForItsReplayOffTheReadLoop  # 0.6 s
   - TestAnAgentViewIsServedToThePersonScopeAndRefusedWithoutIt  # 0.9 s
   - TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem  # 1.1 s
@@ -919,6 +920,7 @@
   - TestTwoFileUploadsNamingOneTokenTakeOne  # 19.8 s
   - TestTwoIssueReadsWithinTheTTLMakeOneListenerCall  # 0.8 s
   - TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate  # 0.8 s
+  - TestTwoReparentsThatCloseARingThroughTwoBlockersCommitOneAndRefuseTheOther
   - TestTwoResultReadsSpendOneReadThroughOfACommit  # 1.2 s
   - TestUnlinkChildrenMakesEachARoot  # 0.6 s
   - TestUnroutedIssueHasNoRouteStatusAndCostsNoListenerCall  # 0.7 s
@@ -1850,6 +1852,7 @@
   - TestTwoFileUploadsRacingOneTokenTakeOne  # 13.4 s
   - TestTwoHumansAnswersInOneVersionDoNotCarry  # 1.1 s
   - TestTwoPublicationsOfOneIssueAtOnceLeaveOneWholeSet  # 3.8 s
+  - TestTwoReparentsThatTogetherPassTheDepthCapCommitOne
   - TestTwoRepairsAtOnceWithdrawEachAskOnce  # 1.4 s
   - TestTwoRetractionsOfOneResultSentAtOnceAnswerOneRetractionAndOneConflict  # 1.1 s
   - TestTwoSectionsOfOneHeadingAreToldApartByOccurrence  # 0.8 s
@@ -2041,6 +2044,7 @@
   - TestAPresetViewSendsItsOldestPullRequestLeavingWithoutAReadingTheDatabase  # 0.9 s
   - TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText  # 0.9 s
   - TestAPriorityListAnswersAsTheMergeBaseAnswers  # 111.6 s
+  - TestAPriorityWriteRacingAReparentUnderItGivesTheEventsOfOneSerialOrder
   - TestAProductionJobFlipsTheWaitingPullRequestsItShips  # 1.0 s
   - TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling  # 1.6 s
   - TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRow  # 0.5 s
@@ -2395,6 +2399,7 @@
   - TestDeliveryPipelineProductionCardMergesJobNames  # 0.0 s
   - TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne  # 0.0 s
   - TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks  # 2.5 s
+  - TestDependencyWritesOnUnrelatedTreesInTwoProjectsDoNotWaitOnEachOther
   - TestDerivedApprovalMoveEditedAtIsTheRowsEditedAt  # 1.2 s
   - TestDismissAppendsOneEventPerProjectAndSession  # 1.9 s
   - TestDismissIgnoresAMemberANewerPageAdds  # 2.6 s
@@ -2720,6 +2725,7 @@
   - TestResultsReadAtACommitComparesEveryCheckWithThatCommit  # 1.0 s
   - TestResumeFromBeforeTheKeptDayGetsASnapshot  # 0.7 s
   - TestRevokingAReadOnlyPersonalTokenEndsIt  # 0.7 s
+  - TestRingsThroughThreeAndFourTreesEachInAProjectOfItsOwnCommitNone
   - TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof  # 0.8 s
   - TestRouteIndexLinesOrderTwoMethodsOfOnePathByMethod  # 0.0 s
   - TestRouteIndexListsEveryRouteSortedByPathThenMethod  # 0.1 s
