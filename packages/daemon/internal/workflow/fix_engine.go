@@ -82,9 +82,9 @@ func (e *Engine) reviewBesideFix(ctx context.Context, tx pgx.Tx, issue record.Is
 //
 // Where the head is the fix's, the review of the commit the step started at decides the step
 // (refusesRound, settleRound), the commit the reviewer read moves to it
-// (record.PhaseRow.ReviewedHead), and the fix's own push re-asks no round (reaskRound). The
-// daemon's read of a pull request's reviews reads it in the transaction that reads the reviewer's
-// session, before it judges one (RefusesRound), so both judge a review beside a fix alike.
+// (record.PhaseRow.ReviewedHead), and the fix's own push re-asks no round (reaskRound). A caller
+// that judges a review outside the engine hands this to RefusesRound as the branch beside the
+// fix; one that hands it none judges the review against the pull request's head alone.
 func (e *Engine) ReviewBesideFix(ctx context.Context, tx pgx.Tx, issue string) (string, error) {
 	recorded, err := e.store.Issue(ctx, tx, issue)
 	if err != nil || recorded == nil {

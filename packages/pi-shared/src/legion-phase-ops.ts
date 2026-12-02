@@ -336,8 +336,7 @@ export const PHASE_OP_SENTENCES = {
     "`attempts`, the four counts it failed with. A todo written on a held root releases the hold and starts " +
     "that phase again, as the architect's retry_or_escalate with retry does, but a root held `task-stopped` starts its task again at its " +
     "first step (a task that never started waits for its gate and its line, as any task does before its first step), and a root held " +
-    "`children` stays held until none of those holds it any longer. Neither a todo on a held root nor retry_or_escalate ends a hold of `fix` or " +
-    "`ci`: a retry or an escalation is refused FIX_RUNNING or CI_PENDING, and a todo keeps the hold. " +
+    "`children` stays held until none of those holds it any longer. " +
     "To act on a `ci` hold before CI passes, send the issue back with request_backward_move. ",
   readReleaseRecords:
     "read_release_records returns this deployment's idle-release records from `since` (an RFC 3339 time) on, read with this session's own claim: " +

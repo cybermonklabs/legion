@@ -97,7 +97,7 @@ func TestAStopDropsAStoredReturnToThePlanner(t *testing.T) {
 	r.move(TriggerPlannerCompleted, "", record.PhaseRow{})
 	r.move(TriggerImplementationReady, "", record.PhaseRow{})
 
-	if fix := r.latestFix(); fix.Way != 4 || fix.ReturnTo != 1 || fix.Result != "failed" {
+	if fix := r.latestFix(); fixWay(fix.Way) != wayNone || fix.ReturnTo != 1 || fix.Result != "failed" {
 		t.Fatalf("the fix = %+v, want it failed back to step 1, taking no way", fix)
 	}
 	assertPhase(t, r.pool, phase.Testing)
@@ -167,7 +167,7 @@ func TestAFailedFixClaimEndsTheFixAndTellsTheOwner(t *testing.T) {
 
 	r.apply("fix-claim-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Reason: "the process died"})
 
-	if fix := r.latestFix(); fix.State != record.FixEnded || fix.Result != "stopped" || fix.EndHead != headTwo || fix.ClaimFailed == "" || fix.Way != 0 {
+	if fix := r.latestFix(); fix.State != record.FixEnded || fix.Result != "stopped" || fix.EndHead != headTwo || fix.ClaimFailed == "" || fixWay(fix.Way) != wayPending {
 		t.Fatalf("the fix = %+v, want it ended stopped at %s with its claim's failure, its way waiting for the review", fix, headTwo)
 	}
 	assertPhase(t, r.pool, phase.Reviewing)
