@@ -1,0 +1,109 @@
+-- Add the head's after-commit state without changing what the release before reads or writes.
+-- embedding_queue keeps waiting text and retry state away from the stored vector. The due,
+-- waiting-age and owner indexes serve the embedder, coverage reads and whole-owner deletion.
+create table public.embedding_queue (
+  kind text not null,
+  id text not null,
+  text_snapshot text not null,
+  content_hash text not null,
+  covers text[],
+  project_key text,
+  attempt_count integer not null default 0,
+  confirmed_failures integer not null default 0,
+  next_attempt_at timestamptz not null default now(),
+  dead boolean not null default false,
+  dead_model text,
+  pending_since timestamptz not null default now(),
+  primary key (kind, id)
+);
+create index embedding_queue_due on public.embedding_queue (next_attempt_at, kind, id) where not dead;
+create index embedding_queue_waiting on public.embedding_queue (kind, dead, pending_since)
+  where text_snapshot ~ '[^[:space:]]';
+create index embedding_queue_owner on public.embedding_queue (kind, split_part(id, '#', 1));
+
+-- Marks describe a committed source change until the worker folds it into the base. Keep the
+-- shared shape and source index for the separate keyword worker. Live rows stay near zero;
+-- vacuum after 10,000 dead rows regardless of the size of the table.
+create table public.search_upkeep_marks (
+  id bigint generated always as identity primary key,
+  xid xid8 not null default pg_current_xact_id(),
+  written_at timestamptz not null default now(),
+  source text,
+  kind text,
+  key text,
+  items bigint,
+  title text,
+  spec_version int,
+  version_id uuid
+) with (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 10000);
+create index search_upkeep_marks_source on public.search_upkeep_marks (source, id);
+
+-- The base counts and last applied issue classes. The partial indexes find the oldest lacking
+-- issue without scanning the current ones or the issues that have no text to embed.
+create table public.search_upkeep_counts (
+  kind text not null,
+  model text not null,
+  matched boolean not null,
+  dead boolean not null,
+  items bigint not null,
+  primary key (kind, model, matched, dead)
+);
+create table public.search_upkeep_issues (
+  key text primary key,
+  has_text boolean not null,
+  matched boolean not null,
+  model text not null,
+  dead boolean not null,
+  waited_since timestamptz not null
+);
+create index search_upkeep_issues_unmatched on public.search_upkeep_issues (dead, waited_since)
+  where has_text and not matched;
+create index search_upkeep_issues_matched on public.search_upkeep_issues (dead, model, waited_since)
+  where has_text and matched;
+
+-- Retain markdown for an unapplied mark only when its source version is replaced or removed.
+create table public.search_upkeep_mark_texts (
+  mark_id bigint primary key,
+  markdown text
+);
+
+-- Record what each owed write enqueued, with its transaction and the time it wrote the text.
+create table public.search_upkeep_enqueues (
+  write_xid xid8,
+  written_at timestamptz not null,
+  kind text not null,
+  id text not null,
+  content_hash text not null,
+  outcome text not null
+);
+
+-- The single fleet-gate and age-fill row. Seed it on the new table, with marking on until a
+-- process of the release before registers or a holder sees one already live.
+create table public.search_upkeep_state (
+  id boolean primary key default true check (id),
+  activated_at timestamptz,
+  older_seen_at timestamptz,
+  holder uuid,
+  marking boolean not null default true,
+  ages_filled_at timestamptz,
+  ages_cursor text[]
+);
+insert into public.search_upkeep_state (id) values (true);
+
+-- The age index answers the oldest stored window under each foreign (or absent) model, without
+-- walking any window whose newer text waits in the queue.
+create table public.search_upkeep_window_ages (
+  kind text not null,
+  id text not null,
+  model text,
+  written_at timestamptz not null,
+  primary key (kind, id)
+);
+create index search_upkeep_window_ages_model on public.search_upkeep_window_ages (kind, model, written_at);
+
+-- An unindexed touch column and half-empty pages let a slot be updated without an index write.
+-- The next migration seeds the slots; writers take them in slot order before reading each other.
+create table public.search_upkeep_window_slots (
+  slot int primary key,
+  touched bigint not null
+) with (fillfactor = 50);

@@ -911,6 +911,70 @@ func TestCensusRefusesATouchedTableAboveTheLimit(t *testing.T) {
 	}
 }
 
+// At deploy, both the singleton state insert and the slot seed touch only tables that do not
+// exist yet. Every other migration of this release changes only the catalog, including the
+// triggers on artifact_versions and embeddings, both far above the production table limit.
+func TestThePendingMigrationsPassTheCensusAtASmallTableLimit(t *testing.T) {
+	t.Parallel()
+	const (
+		first = 20261202065012
+		seed  = 20261202065100
+		last  = 20261202065703
+	)
+	db := openMigratedTestStore(t, first-1)
+	report, err := census(t.Context(), db.Pool.Config().ConnString(), migrationsThrough(t, last), pgmigrate.CensusOptions{TableLimit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Refused() {
+		t.Fatalf("upkeep migration set refused:\n%s", reportText(report))
+	}
+	var want, got []int
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version >= first && migration.Version <= last {
+			want = append(want, migration.Version)
+		}
+	}
+	for _, entry := range report.Pending {
+		version := entry.Migration.Version
+		got = append(got, version)
+		if entry.Count == nil || *entry.Count != 0 {
+			t.Errorf("%s did not answer a census of zero", entry.Migration.Name)
+		}
+		switch version {
+		case first, seed:
+			if entry.TableSizeExemption != "" {
+				t.Errorf("%s was classified as catalog-only despite its insert", entry.Migration.Name)
+			}
+			wantTable := "search_upkeep_state"
+			if version == seed {
+				wantTable = "search_upkeep_window_slots"
+				if len(entry.Tables) != 1 {
+					t.Errorf("slot seed touches %#v, want only %s", entry.Tables, wantTable)
+				}
+			}
+			found := false
+			for _, table := range entry.Tables {
+				if table.Exists {
+					t.Errorf("%s touches existing table %s", entry.Migration.Name, table.Name)
+				}
+				found = found || table.Name == wantTable
+			}
+			if !found {
+				t.Errorf("%s did not report its insert's table %s", entry.Migration.Name, wantTable)
+			}
+		default:
+			if entry.TableSizeExemption == "" {
+				t.Errorf("%s was not classified as catalog-only", entry.Migration.Name)
+			}
+		}
+	}
+	if !slices.Contains(got, first) || !slices.Contains(got, seed) || !slices.Contains(got, last) || !slices.Equal(got, want) {
+		t.Errorf("pending versions = %v, want %v", got, want)
+	}
+	t.Logf("census:\n%s", reportText(report))
+}
+
 // A migration whose every statement only changes the catalog is exempt from the table limit, and
 // its table's size is still reported: the shipped 0122 (a function and a trigger on
 // artifact_versions) passes over a database at 0121 with the limit at one byte, and the report
