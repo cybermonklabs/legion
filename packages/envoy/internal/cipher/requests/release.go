@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -21,6 +22,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -417,8 +420,25 @@ func releasedNames(read []releasedName) []string {
 // auditGrantUsed writes the one grant.used row a release writes and then its ReleasedMessage
 // line, both holding the fields use records beside the reason of the grant's request
 // (grantUse.recorded). The row says the values did leave the broker, so each caller writes it
-// last, once everything that release hands over is minted and recorded; the line follows the
-// row, so a release whose row failed logs nothing.
+// last, once everything that release hands over is minted and recorded.
+//
+// checkRelease found the grant live before the reads, which can take seconds and may not hold a
+// database transaction, so the grant can end while they run. The row is written in a short READ
+// COMMITTED transaction that first takes the grant's row for share, which every writer that ends
+// or moves the grant waits on before it commits: a revoke and an adoption update the row, and
+// every end of the enrollment holding it takes the row (enroll's endEnrollment). Only then does a
+// statement of its own read that the grant is unrevoked, unexpired and still held by the
+// enrollment checkRelease read, and that the enrollment is unrevoked and its lease live
+// (enrollment_lease_live). So a revoke, an end of the enrollment or an adoption that committed
+// during the reads, or that commits while the lock is waited on, and a lease that lapsed during the
+// reads, answers ErrGrantNotLive and writes no row, and the caller gives back what it minted; a
+// writer that comes after the lock waits for this commit. enrollment_lease_live measures the lease
+// from now(), the transaction's start, so a lease that lapses only during the lock wait is not
+// caught. The grant's expiry is compared with clock_timestamp(), the statement's own moment, so a
+// grant that expires while the lock is waited on is not released. It locks no enrollment row: an
+// end of a claim's pod hands what it held to a live pod of the claim that no other transaction
+// holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
+// The line follows the commit, so a release whose row or commit failed logs nothing.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
 	fields := use.recorded(checked.reason)
 	detail := make(auditDetail, len(fields))
@@ -428,8 +448,30 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		detail[field.key] = field.value
 		attrs = append(attrs, field.key, field.value)
 	}
-	if _, err := m.Store.Pool.Exec(ctx, `insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail) values ('grant.used',$1,$2,$3,$4,$5)`,
-		checked.enrollmentID, checked.requestID, grantID, "session:"+checked.enrollmentID, detail); err != nil {
+	// READ COMMITTED whatever the pool's default: the read after the lock must see what a writer
+	// the lock waited for committed, where REPEATABLE READ would fail the lock itself with 40001.
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
+		return err
+	}
+	var live bool
+	err = tx.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
+			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
+		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, checked.enrollmentID).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+		return ErrGrantNotLive
+	}
+	if err != nil {
+		return err
+	}
+	if err := audit(ctx, tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, "session:"+checked.enrollmentID, detail); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	slog.Info(ReleasedMessage, attrs...)
