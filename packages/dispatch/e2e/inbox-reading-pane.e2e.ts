@@ -294,6 +294,36 @@ test("a withdrawn question the reader was answering keeps its text in the column
   }
 });
 
+test("j releases a withdrawn Inbox row that still has keyboard focus", async ({ browser }) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(inboxAt(seed.anchoredAskId));
+    const card = inboxPane(page).getByTestId(`ask-${seed.anchoredAskId}`);
+    await card.locator("[data-ask-answer]").fill("Keep the last lease.");
+    const row = inboxList(page).locator(`[data-inbox-row="${seed.anchoredAskId}"]`);
+    await row.focus();
+    await expect(row).toBeFocused();
+
+    const inboxAfterRetraction = page.waitForResponse(async (response) => {
+      if (new URL(response.url()).pathname !== "/api/v1/inbox" || !response.ok()) return false;
+      const asks: { id: string }[] = await response.json();
+      return Array.isArray(asks) && !asks.some((ask) => ask.id === seed.anchoredAskId);
+    });
+    await resolveAsk(seed.anchoredAskId, { kind: "retracted", reason: "No longer needed." }, session);
+    await inboxAfterRetraction;
+    await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
+    await expect(row).toBeFocused();
+
+    await page.keyboard.press("j");
+    await expect(row).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
 // @pr: An ask answered and refused: the server's No keeps the question in the column with a Retry, rather than losing the answer.
 test("an options-only answer the server refuses keeps its question in the column, with a Retry @pr", async ({
   browser,
