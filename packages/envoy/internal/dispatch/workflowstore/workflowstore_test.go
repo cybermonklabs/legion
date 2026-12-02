@@ -557,7 +557,7 @@ func TestTwoEndsOfAStartedRunAtOneTimeKeepTheFirst(t *testing.T) {
 			return
 		}
 		defer second.Rollback(ctx)
-		backend <- second.Conn().PgConn().PID()
+		backend <- storetest.InnerConn(second).PgConn().PID()
 		if _, err := PutStep(ctx, second, end(ResultPassed, minute(2)), daemon, minute(2)); err != nil {
 			answered <- err
 			return

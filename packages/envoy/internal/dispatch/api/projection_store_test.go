@@ -1631,7 +1631,7 @@ func (r *projectionRun) runWatched(t *testing.T, ctx context.Context, writer pro
 		t.Fatalf("begin %s: %v", writer.name, err)
 	}
 	watched := &watchedTx{Tx: tx, failBefore: failBefore, abort: abort,
-		traced: &watchedWrite{}, backend: tx.Conn().PgConn().PID()}
+		traced: &watchedWrite{}, backend: storetest.InnerConn(tx).PgConn().PID()}
 	// The write runs on a context carrying its record, so the tracer on the run's pool records
 	// every statement it issues, on whichever connection it ran.
 	ctx = context.WithValue(ctx, watchedWriteKey{}, watched.traced)

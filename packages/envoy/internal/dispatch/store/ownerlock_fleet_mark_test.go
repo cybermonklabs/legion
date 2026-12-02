@@ -94,7 +94,7 @@ func TestTheMigrationMarksAnEarlierBuildThatPublishedBeforeIt(t *testing.T) {
 			if err := writer.QueryRow(ctx, `select last_seq from issues where key = $1`, issue.Key).Scan(&seq); err != nil {
 				t.Fatal(err)
 			}
-			writerPID := writer.Conn().PgConn().PID()
+			writerPID := InnerConnForTest(writer).PgConn().PID()
 			wrote := make(chan error, 1)
 			go func() {
 				_, err := raceWriter(ctx, t, s, rowFirstWriter, []Owner{issue}, []Owner{issue})

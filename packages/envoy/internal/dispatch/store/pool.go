@@ -950,55 +950,25 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, er
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	if cut, ok := asof.CutFrom(ctx); ok {
-		return p.queryAtCut(ctx, cut, sql, args)
-	}
-	rows, err := p.pool.Query(ctx, sql, args...)
+	attempt, bound, args, err := bareStatement(ctx, sql, args)
 	if err != nil {
 		return nil, err
 	}
-	release := hold(ctx)
-	if release == nil {
-		return rows, nil
+	if cut, ok := asof.CutFrom(ctx); ok {
+		rows, err := p.queryAtCut(ctx, cut, bound, args)
+		attempt.refused(err, AtStatement)
+		return protectRows(rows, attempt, nil, nil), err
 	}
-	return &trackedRows{Rows: rows, release: release}, nil
-}
-
-// trackedRows clears the caller's mark when pgx hands the cursor's connection back: an
-// explicit Close, a Next that runs out of rows, or a Scan or Values error, which pgx treats as
-// fatal and closes the rows on.
-type trackedRows struct {
-	pgx.Rows
-	release func()
-}
-
-func (r *trackedRows) Close() {
-	defer r.release()
-	r.Rows.Close()
-}
-
-func (r *trackedRows) Next() bool {
-	if r.Rows.Next() {
-		return true
+	if rows, err, sampled := p.queryObservedBare(ctx, bound, args, attempt); sampled {
+		attempt.refused(err, AtStatement)
+		return rows, err
 	}
-	r.release()
-	return false
-}
-
-func (r *trackedRows) Scan(dest ...any) error {
-	err := r.Rows.Scan(dest...)
+	rows, err := p.pool.Query(ctx, bound, args...)
 	if err != nil {
-		r.release()
+		attempt.refused(err, AtStatement)
+		return nil, err
 	}
-	return err
-}
-
-func (r *trackedRows) Values() ([]any, error) {
-	values, err := r.Rows.Values()
-	if err != nil {
-		r.release()
-	}
-	return values, err
+	return protectRows(rows, attempt, hold(ctx), nil), nil
 }
 
 // QueryRow runs a single-row query on a pooled connection.
@@ -1006,10 +976,20 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := p.guard(ctx); err != nil {
 		return errRow{err: err}
 	}
-	if cut, ok := asof.CutFrom(ctx); ok {
-		return p.queryRowAtCut(ctx, cut, sql, args)
+	attempt, bound, args, err := bareStatement(ctx, sql, args)
+	if err != nil {
+		return errRow{err: err}
 	}
-	return p.pool.QueryRow(ctx, sql, args...)
+	if cut, ok := asof.CutFrom(ctx); ok {
+		return protectRow(p.queryRowAtCut(ctx, cut, bound, args), attempt)
+	}
+	if rows, err, sampled := p.queryObservedBare(ctx, bound, args, attempt); sampled {
+		if err != nil {
+			return protectRow(errRow{err: err}, attempt)
+		}
+		return batchRow{rows: rows}
+	}
+	return protectRow(p.pool.QueryRow(ctx, bound, args...), attempt)
 }
 
 // Exec runs a statement on a pooled connection.
@@ -1017,10 +997,24 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 	if err := p.guard(ctx); err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	if cut, ok := asof.CutFrom(ctx); ok {
-		return p.execAtCut(ctx, cut, sql, args)
+	attempt, bound, args, err := bareStatement(ctx, sql, args)
+	if err != nil {
+		return pgconn.CommandTag{}, err
 	}
-	return p.pool.Exec(ctx, sql, args...)
+	var tag pgconn.CommandTag
+	if cut, ok := asof.CutFrom(ctx); ok {
+		tag, err = p.execAtCut(ctx, cut, bound, args)
+	} else if tx, obs, openErr := p.observeBare(ctx, bound); openErr != nil {
+		err = openErr
+	} else if tx != nil {
+		tag, err = tx.Exec(ctx, bound, args...)
+		err = obs.finish(tag, err)
+	} else {
+		tag, err = p.pool.Exec(ctx, bound, args...)
+		recordBareTag(bound, tag, err)
+	}
+	attempt.refused(err, AtStatement)
+	return tag, err
 }
 
 // Acquire takes a pooled connection the caller holds until it releases it.
@@ -1070,7 +1064,30 @@ func (p *Pool) CopyFrom(
 	if err := refuseAtCut(ctx, "CopyFrom"); err != nil {
 		return 0, err
 	}
-	return p.pool.CopyFrom(ctx, table, columns, source)
+	attempt := AttemptFrom(ctx)
+	attempt.recordDurable("bare copy")
+	var statement RanStatement
+	if classCensus != nil || attempt.hasFault() {
+		statement = namedCopyStatement(table, columns)
+		recordClassedText(statement)
+		if state := attempt.takeFault(BeforeStatement, 0, statement.SQL); state != "" {
+			_, err := p.pool.Exec(ctx, conflictSQL(state))
+			attempt.refused(err, AtStatement)
+			return 0, err
+		}
+	}
+	if tx, obs, err := p.observeBare(ctx, statement.SQL); err != nil {
+		attempt.refused(err, AtStatement)
+		return 0, err
+	} else if tx != nil {
+		count, err := tx.CopyFrom(ctx, table, columns, source)
+		err = obs.finish(pgconn.NewCommandTag(fmt.Sprintf("COPY %d", count)), err)
+		attempt.refused(err, AtStatement)
+		return count, err
+	}
+	count, err := p.pool.CopyFrom(ctx, table, columns, source)
+	attempt.refused(err, AtStatement)
+	return count, err
 }
 
 // SendBatch runs a batch on a pooled connection.
@@ -1078,10 +1095,32 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	if err := p.guard(ctx); err != nil {
 		return errBatchResults{err: err}
 	}
-	if cut, ok := asof.CutFrom(ctx); ok {
-		return p.sendBatchAtCut(ctx, cut, batch)
+	wrote, err := checkBatch(batch, true, false)
+	if err != nil {
+		return errBatchResults{err: err}
 	}
-	return p.pool.SendBatch(ctx, batch)
+	attempt := AttemptFrom(ctx)
+	if wrote {
+		attempt.recordDurable("bare writing batch")
+	}
+	batch = guardCallbacks(batch, attempt)
+	if classCensus != nil || attempt.hasFault() {
+		for i, item := range batch.QueuedQueries {
+			if state := attempt.takeFault(BeforeStatement, 0, item.SQL); state != "" {
+				batch.QueuedQueries = append([]*pgx.QueuedQuery(nil), batch.QueuedQueries...)
+				batch.QueuedQueries[i] = &pgx.QueuedQuery{SQL: conflictSQL(state), Fn: item.Fn}
+				break
+			}
+			recordClassedText(RanStatement{SQL: item.SQL, Class: ClassOf(item.SQL)})
+		}
+	}
+	if cut, ok := asof.CutFrom(ctx); ok {
+		return guardedBatch{p.sendBatchAtCut(ctx, cut, batch), attempt}
+	}
+	if observingCensus() {
+		return guardedBatch{sampleBatch(batch, func(b *pgx.Batch) pgx.BatchResults { return p.pool.SendBatch(ctx, b) }, true), attempt}
+	}
+	return guardedBatch{p.pool.SendBatch(ctx, batch), attempt}
 }
 
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone
@@ -1113,94 +1152,14 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	return p.begin(ctx, options)
 }
 
-// begin is the guarded body both transaction entry points share: guard runs in the exported
-// method, as it does in every exported method that hands out one of this pool's connections,
-// so a refusal records the caller that asked for the transaction rather than one of this
-// pool's own frames. A transaction with nothing to do at either end - no hold mark to clear and no
-// BeforeCommit step to take - is handed on as pgx opened it: a trackedTx around it would only
-// forward its Commit and Rollback. A transaction opened under a cut is read-only, whatever access
-// mode options name, and binds its statements to that cut (cutTx), around whatever begin would
-// hand on without one. A begin query that options name (pgx.TxOptions.BeginQuery) sets its own
-// access mode, so under a cut the pool refuses it.
+// begin is shared by the guarded entry points, so a refusal reports the caller's frame.
 func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	cut, atCut := asof.CutFrom(ctx)
-	if atCut {
-		if options.BeginQuery != "" {
-			return nil, &RefusedAtCutError{Method: "BeginTx with BeginQuery", Cut: cut}
-		}
-		options.AccessMode = pgx.ReadOnly
-	}
-	tx, err := p.pool.BeginTx(ctx, options)
+	tx, err := beginTransaction(ctx, p.pool, options, false)
 	if err != nil {
 		return nil, err
 	}
-	release := hold(ctx)
-	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	if release != nil || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit}
-	}
-	if atCut {
-		tx = &cutTx{Tx: tx, cut: cut}
-	}
+	tx.(*classedTx).release = hold(ctx)
 	return tx, nil
-}
-
-// BeforeCommit is a step every transaction a request opens takes just before its COMMIT, inside
-// that transaction, so what it writes commits with the request's own write or not at all. An
-// error from it rolls the transaction back, and Commit returns that error.
-type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
-
-type beforeCommitKey struct{}
-
-// WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
-// or a context derived from it, takes before it commits (BeforeCommit). A keyed write marks its
-// Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go).
-// A transaction already failed when its caller commits it skips the step: pgx answers that commit
-// with its own rollback error, as it would without one.
-func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
-	return context.WithValue(ctx, beforeCommitKey{}, step)
-}
-
-// WithoutBeforeCommit returns ctx with the step taken off, for a transaction of a request's that
-// writes none of the request's own work: the document rooms' conditional-edit queue takes its
-// bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
-// the request's write and a crash between the two must leave the key for the repeat to run rather
-// than answer it KEY_COMMITTED for a write nobody made.
-func WithoutBeforeCommit(ctx context.Context) context.Context {
-	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
-}
-
-// trackedTx clears the caller's mark however the transaction ends, and takes the caller's
-// BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
-// release absorbs that second call. Either part may be absent: a context the pool does not track
-// has no mark, and one with no step commits as it is.
-type trackedTx struct {
-	pgx.Tx
-	release      func()
-	beforeCommit BeforeCommit
-}
-
-func (t *trackedTx) Commit(ctx context.Context) error {
-	defer t.end()
-	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
-		if err := t.beforeCommit(ctx, t.Tx); err != nil {
-			_ = t.Tx.Rollback(ctx)
-			return err
-		}
-	}
-	return t.Tx.Commit(ctx)
-}
-
-func (t *trackedTx) Rollback(ctx context.Context) error {
-	defer t.end()
-	return t.Tx.Rollback(ctx)
-}
-
-// end clears the caller's mark, when the pool tracks one.
-func (t *trackedTx) end() {
-	if t.release != nil {
-		t.release()
-	}
 }
 
 type errRow struct {

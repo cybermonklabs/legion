@@ -119,6 +119,9 @@ func (r *SentStatements) Blind() []string {
 }
 
 func (r *SentStatements) record(statement SentStatement) {
+	if hiddenObservation(statement.SQL) {
+		return
+	}
 	r.mu.Lock()
 	r.sent = append(r.sent, statement)
 	r.mu.Unlock()

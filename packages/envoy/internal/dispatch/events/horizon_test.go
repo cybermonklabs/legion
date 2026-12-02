@@ -674,7 +674,13 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 		t.Fatalf("create %s: %v", pausedXactIDFunction, err)
 	}
 
-	writer, writerXid := openEventWriter(ctx, t, database)
+	// This fixture exercises two-phase commit, which the request transaction refuses.
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire prepared event writer: %v", err)
+	}
+	t.Cleanup(conn.Release)
+	writer, writerXid := openEventWriterOn(ctx, t, conn)
 	if _, err := writer.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 		t.Fatalf("turn the event writer's triggers off: %v", err)
 	}
@@ -692,7 +698,7 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 	if _, err := writer.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatalf("prepare the event writer's transaction: %v", err)
 	}
-	t.Cleanup(func() { _, _ = database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
+	t.Cleanup(func() { _, _ = conn.Exec(context.Background(), "rollback prepared '"+gid+"'") })
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatalf("release the gate: %v", err)
 	}
@@ -702,7 +708,7 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 			open, got.safe, got.err, open, committed)
 	}
 	requireHorizonBelow(ctx, t, horizon, open)
-	if _, err := database.Pool.Exec(ctx, "commit prepared '"+gid+"'"); err != nil {
+	if _, err := conn.Exec(ctx, "commit prepared '"+gid+"'"); err != nil {
 		t.Fatalf("commit the prepared event write: %v", err)
 	}
 	if safe, err := horizon.Await(ctx); err != nil || safe < committed {
@@ -1712,7 +1718,14 @@ func requireHorizonBelow(ctx context.Context, t *testing.T, horizon *Horizon, id
 // Broker.Append does before it draws an event id (the writer invariant).
 func openEventWriter(ctx context.Context, t *testing.T, database *store.Store) (pgx.Tx, uint64) {
 	t.Helper()
-	tx, err := database.Pool.Begin(ctx)
+	return openEventWriterOn(ctx, t, database.Pool)
+}
+
+func openEventWriterOn(ctx context.Context, t *testing.T, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}) (pgx.Tx, uint64) {
+	t.Helper()
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin event writer: %v", err)
 	}

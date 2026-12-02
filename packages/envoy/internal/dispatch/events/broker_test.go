@@ -726,7 +726,7 @@ func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
 			return
 		}
 		defer tx.Rollback(context.Background())
-		backends <- tx.Conn().PgConn().PID()
+		backends <- storetest.InnerConn(tx).PgConn().PID()
 		if second, err = broker.Append(writeCtx, tx, issueUpdated("PP-2")); err != nil {
 			written <- err
 			return

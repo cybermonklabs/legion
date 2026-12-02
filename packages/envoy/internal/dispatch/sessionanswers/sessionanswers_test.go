@@ -190,7 +190,7 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 		fmt.Fprintf(&rows, "%s\t%d\tbtw\tsession-%d\tsent\t%s\n",
 			messageID, n, n%20, now.Add(-time.Duration(n)*time.Hour).Format(time.RFC3339Nano))
 	}
-	if _, err := seed.Conn().PgConn().CopyFrom(ctx, strings.NewReader(rows.String()), `
+	if _, err := storetest.CopyFromText(ctx, seed, strings.NewReader(rows.String()), `
 		copy message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
 		from stdin (freeze)
 	`); err != nil {

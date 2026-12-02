@@ -67,6 +67,11 @@ The relation's `deleted_at` is the post's present `deleted_at`, read from `publi
 The reach is the latest time at or before which every event has its rows, an event that a transaction still open will commit included.
 `store.ComputeTextVersionsReach` takes the earliest of the oldest open transaction of another client backend that can write an event, the oldest event above the cursor, and the time less a margin of 1 s, which only a test shortens (`store.Store.TextVersionsReachMargin`), and subtracts 1 µs.
 
+Every transaction that `store.Pool` hands out, including a savepoint, classifies each statement by its SQL text.
+Savepoint rollback discards its writes and release keeps them; before-commit steps run in order only when the record holds a write and Postgres assigned a transaction ID.
+`store.Pool.Snapshot` and `store.SnapshotOn` open repeatable-read, read-only transactions and refuse non-reads and changes to the transaction mode.
+The attempt record keeps committed writes, bare writes, commits without an answer, and where Postgres returned serialization or deadlock refusals.
+
 `internal/dispatch/asof` is the reader of Dispatch at a past time, the cut, and it imports no part of the store or of the API: the store imports it.
 It holds a shadow for each table that `asof.ShadowedTables` names: a SQL definition that answers every column of the table by name and type, from `events`, the append-only tables, `post_body_history`, `schema_migrations` and the present rows of the shadowed tables, each kept only where it existed at the cut, with the cut as a `timestamptz` literal and each base table named with the schema `public`.
 A shadow gives most columns as they stood at the cut, but not all of them: for example, `tasks_done`, `tasks_total` and `tasks_version` of `issues`, and `deleted_at` and `deleted_by` of `comments` and `messages`, are the row's present values, and `last_event_at` of `issues` is null.
@@ -76,8 +81,9 @@ So a statement that a route sends at a cut keeps its filters, joins, order and p
 A route can send its present statements at a cut unchanged, and some routes send statements of their own at a cut, such as the search (`api/search_as_of.go`) and the issue listing (`issueSummaryQuery`'s `atCut`).
 `Bind` refuses a string that holds two statements.
 It refuses a statement whose WITH list holds an insert, update, delete or merge.
-It also refuses a statement whose first token after its WITH list is not `select`, `values`, `table` or `(`, except the statements that the next sentence names.
-With no `WITH` list and no `U&"..."` identifier, it passes unchanged a single `show`, `savepoint`, `release` or `rollback [work | transaction] to` statement, and a `set` statement whose next token after any `session` or `local` is not the word `transaction` or `characteristics` and does not name `transaction_read_only` or `default_transaction_read_only`.
+It also refuses a statement whose first token after its WITH list is not `select`, `values`, `table` or `(`, except for the commands below.
+`Bind` itself still passes individual savepoint commands, but `store.Pool` and its transactions refuse transaction-control SQL; callers open and end savepoints through the transaction API.
+With no `WITH` list and no `U&"..."` identifier, `Bind` passes an ordinary `show` or `set` that leaves the transaction read-only.
 `Bind` judges a read by its first token after its WITH list, so a read that calls a function that writes, such as `nextval`, passes `Bind`.
 So `store.Pool` runs each statement that it sends at a cut in a read-only transaction, and PostgreSQL refuses in it each write that a read-only transaction may not make (`store/pool_cut.go`).
 At a cut the pool also refuses each connection it hands out (`Acquire`, `AcquireFunc`, `Listener`, `Dedicated`) and each copy (`RefusedAtCutError`), and `AcquireAllIdle` takes no connection, so the shared pool sends no insert, update, delete or merge at a cut.

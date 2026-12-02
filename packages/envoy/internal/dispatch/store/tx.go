@@ -1,0 +1,467 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
+)
+
+// RefusedMethodError names a pgx API that could bypass the transaction's record.
+type RefusedMethodError struct{ Method string }
+
+func (e *RefusedMethodError) Error() string {
+	return "store: " + e.Method + " is refused because it bypasses the statement record"
+}
+
+// SnapshotStatementError is a statement rejected before it could change a Snapshot.
+type SnapshotStatementError struct {
+	Class   Class
+	Setting string
+}
+
+func (e *SnapshotStatementError) Error() string {
+	if e.Setting != "" {
+		return fmt.Sprintf("store: a snapshot refuses setting %q", e.Setting)
+	}
+	return fmt.Sprintf("store: a snapshot refuses a %s statement", e.Class)
+}
+
+// RanStatement is the caller's original SQL and the effect the store assigned to it.
+// For CopyFrom, SQL is the COPY command and Class is Copy.
+type RanStatement = txrecord.Statement
+
+type statementObserverKey struct{}
+
+// ObserveStatements calls fn for each statement sent by a transaction opened on ctx
+// or any of its savepoints.
+// A batch reports its items in order, as well as the Batch that sent them.
+func ObserveStatements(ctx context.Context, fn func(RanStatement)) context.Context {
+	return context.WithValue(ctx, statementObserverKey{}, fn)
+}
+
+// BeforeCommit is a step a transaction that wrote takes before COMMIT. An error from
+// the step rolls back that transaction and is returned to the caller of Commit.
+type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
+
+type beforeCommitKey struct{}
+type transactionWroteKey struct{}
+
+// WithBeforeCommit appends step to the steps inherited by transactions opened on ctx.
+func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
+	steps, _ := ctx.Value(beforeCommitKey{}).([]BeforeCommit)
+	if step == nil {
+		return ctx
+	}
+	next := make([]BeforeCommit, len(steps)+1)
+	copy(next, steps)
+	next[len(steps)] = step
+	return context.WithValue(ctx, beforeCommitKey{}, next)
+}
+
+// WithoutBeforeCommit returns a context with no inherited before-commit steps.
+func WithoutBeforeCommit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, beforeCommitKey{}, []BeforeCommit(nil))
+}
+
+// TransactionWrote reports whether the current before-commit step is running because
+// a Write or Copy survived rollback and Postgres assigned the transaction an ID.
+func TransactionWrote(ctx context.Context) bool {
+	wrote, _ := ctx.Value(transactionWroteKey{}).(bool)
+	return wrote
+}
+
+type transactionBeginner interface {
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+}
+
+// BeginOn opens a classed transaction on a connection the caller already holds.
+// Ending the transaction does not release the caller's connection.
+func BeginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOptions) (pgx.Tx, error) {
+	return beginTransaction(ctx, conn, options, false)
+}
+
+func beginTransaction(ctx context.Context, db transactionBeginner, options pgx.TxOptions, snapshot bool) (pgx.Tx, error) {
+	cut, atCut := asof.CutFrom(ctx)
+	if options.BeginQuery != "" {
+		if atCut {
+			return nil, &RefusedAtCutError{Method: "BeginTx with BeginQuery", Cut: cut}
+		}
+		return nil, &RefusedMethodError{Method: "BeginTx with BeginQuery"}
+	}
+	if options.CommitQuery != "" {
+		return nil, &RefusedMethodError{Method: "BeginTx with CommitQuery"}
+	}
+	if atCut {
+		options.AccessMode = pgx.ReadOnly
+	}
+	inner, err := db.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	if tx, ok := inner.(*classedTx); ok {
+		// SnapshotOn also accepts an interface whose BeginTx used store.Pool.
+		tx.state.snapshot = tx.state.snapshot || snapshot
+		return tx, nil
+	}
+	steps, _ := ctx.Value(beforeCommitKey{}).([]BeforeCommit)
+	observer, _ := ctx.Value(statementObserverKey{}).(func(RanStatement))
+	state := &transactionState{
+		attempt: AttemptFrom(ctx), steps: steps, observer: observer,
+		cut: cut, atCut: atCut, snapshot: snapshot,
+	}
+	tx := &classedTx{inner: inner, state: state}
+	state.active = tx
+	return tx, nil
+}
+
+// transactionState is shared by the outer transaction and every savepoint. Each handle
+// tracks one level; SQL sent on a parent while a savepoint is open still runs in the
+// innermost active level, just as it does in PostgreSQL.
+type transactionState struct {
+	active   *classedTx
+	attempt  *Attempt
+	steps    []BeforeCommit
+	observer func(RanStatement)
+	history  []RanStatement
+	cut      asof.Cut
+	ordinal  int
+	atCut    bool
+	snapshot bool
+}
+
+type classedTx struct {
+	inner   pgx.Tx
+	state   *transactionState
+	parent  *classedTx
+	release func()
+	wrote   bool
+	closed  bool
+}
+
+var _ pgx.Tx = (*classedTx)(nil)
+
+func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	if t.closed {
+		return nil, pgx.ErrTxClosed
+	}
+	inner, err := t.inner.Begin(ctx)
+	if err != nil {
+		t.state.attempt.refused(err, AtStatement)
+		return nil, err
+	}
+	child := &classedTx{inner: inner, state: t.state, parent: t.state.active}
+	t.state.active = child
+	return child, nil
+}
+
+func (t *classedTx) end(keep bool) {
+	for child := t.state.active; ; child = child.parent {
+		child.closed = true
+		if keep && child.wrote && t.parent != nil {
+			t.parent.wrote = true
+		}
+		if child == t {
+			break
+		}
+	}
+	t.state.active = t.parent
+	if t.release != nil {
+		t.release()
+	}
+}
+
+func (t *classedTx) Rollback(ctx context.Context) error {
+	if t.closed {
+		return pgx.ErrTxClosed
+	}
+	if t.parent == nil {
+		defer t.end(false)
+		return t.inner.Rollback(ctx)
+	}
+	err := t.inner.Rollback(ctx)
+	if err == nil {
+		t.end(false)
+	} else {
+		t.closed = true
+	}
+	return err
+}
+
+func (t *classedTx) Commit(ctx context.Context) error {
+	if t.closed {
+		return pgx.ErrTxClosed
+	}
+	s := t.state
+	if t.parent != nil {
+		err := t.inner.Commit(ctx)
+		s.attempt.refused(err, AtCommit)
+		if err == nil {
+			t.end(true)
+		} else {
+			t.closed = true
+		}
+		return err
+	}
+	defer t.end(false)
+	var wrote bool
+	for child := s.active; child != nil; child = child.parent {
+		wrote = wrote || child.wrote
+	}
+	if writeOracle != nil {
+		if err := writeOracle(ctx, t.inner, wrote, s.history); err != nil {
+			endRead(ctx, t.inner)
+			return err
+		}
+	}
+	if wrote && (len(s.steps) != 0 || s.attempt.hasFault()) && t.inner.Conn().PgConn().TxStatus() == 'T' {
+		if len(s.steps) != 0 {
+			if err := t.inner.QueryRow(ctx, `select txid_current_if_assigned() is not null`).Scan(&wrote); err != nil {
+				endRead(ctx, t.inner)
+				s.attempt.refused(err, AtStatement)
+				return err
+			}
+			if wrote {
+				stepCtx := context.WithValue(ctx, transactionWroteKey{}, true)
+				for _, step := range s.steps {
+					if err := step(stepCtx, t); err != nil {
+						endRead(ctx, t.inner)
+						return err
+					}
+				}
+			}
+		}
+		if wrote {
+			if state := s.attempt.takeFault(CommitConflict, s.ordinal, ""); state != "" {
+				if err := armCommitConflict(ctx, t.inner, state); err != nil {
+					endRead(ctx, t.inner)
+					return err
+				}
+			}
+		}
+	}
+	err := t.inner.Commit(ctx)
+	if s.attempt != nil {
+		s.attempt.refused(err, AtCommit)
+		var pg *pgconn.PgError
+		switch {
+		case err == nil && wrote:
+			s.attempt.recordDurable("writing transaction committed")
+		case err != nil && !errors.As(err, &pg) && !errors.Is(err, pgx.ErrTxCommitRollback) && !errors.Is(err, pgx.ErrTxClosed):
+			s.attempt.recordDurable("commit has no answer")
+		}
+	}
+	return err
+}
+
+func hasQueryRewriter(args []any) bool {
+	for _, arg := range args {
+		if _, ok := arg.(pgx.QueryRewriter); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func checkedClass(sql string, args []any, snapshot bool) (Class, error) {
+	if hasQueryRewriter(args) {
+		return Write, &RefusedMethodError{Method: "pgx.QueryRewriter"}
+	}
+	result := statementClasses.inspect(sql)
+	if result.ControlEnd != 0 {
+		return result.Class, &TransactionControlError{Command: sql[result.ControlStart:result.ControlEnd]}
+	}
+	if snapshot {
+		if result.Class != Read {
+			return result.Class, &SnapshotStatementError{Class: result.Class}
+		}
+		if setting := asof.LeavesReadOnly(sql); setting != "" {
+			return result.Class, &SnapshotStatementError{Class: Read, Setting: setting}
+		}
+	}
+	return result.Class, nil
+}
+
+func writes(class Class) bool { return class == Write || class == Copy }
+
+func (s *transactionState) record(statement RanStatement, observer func(RanStatement)) {
+	if writes(statement.Class) {
+		s.active.wrote = true
+	}
+	if writeOracle != nil {
+		s.history = append(s.history, statement)
+	}
+	if observer != nil {
+		observer(statement)
+	}
+	recordClassedText(statement)
+}
+
+func (t *classedTx) fault(sql string, class Class) string {
+	s := t.state
+	if s.attempt == nil {
+		return ""
+	}
+	if writes(class) && s.ordinal == 0 {
+		s.ordinal = s.attempt.beginWrite()
+		if fault := s.attempt.takeFault(BeforeFirstWrite, s.ordinal, ""); fault != "" {
+			return fault
+		}
+	}
+	return s.attempt.takeFault(BeforeStatement, 0, sql)
+}
+
+func (t *classedTx) statement(sql string, args []any) (string, []any, RanStatement, error) {
+	if t.closed {
+		return "", nil, RanStatement{}, pgx.ErrTxClosed
+	}
+	class, err := checkedClass(sql, args, t.state.snapshot)
+	if err != nil {
+		if t.state.atCut {
+			err = cutRefusal(sql, t.state.cut, err)
+		}
+		return "", nil, RanStatement{}, err
+	}
+	bound := sql
+	if t.state.atCut {
+		bound, err = asof.Bind(sql, t.state.cut)
+		if err != nil {
+			return "", nil, RanStatement{}, err
+		}
+	}
+	statement := RanStatement{SQL: sql, Class: class}
+	if fault := t.fault(sql, class); fault != "" {
+		return conflictSQL(fault), nil, RanStatement{}, nil
+	}
+	t.state.record(statement, t.state.observer)
+	return bound, boundArgs(sql, bound, args), statement, nil
+}
+
+func (t *classedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	bound, args, statement, err := t.statement(sql, args)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	observation := startObservation(ctx, t.inner, statement)
+	tag, err := t.inner.Exec(ctx, bound, args...)
+	observation.finish(tag, err)
+	t.state.attempt.refused(err, AtStatement)
+	return tag, err
+}
+
+func (t *classedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	bound, args, statement, err := t.statement(sql, args)
+	if err != nil {
+		return nil, err
+	}
+	observation := startObservation(ctx, t.inner, statement)
+	rows, err := t.inner.Query(ctx, bound, args...)
+	t.state.attempt.refused(err, AtStatement)
+	return protectRows(rows, t.state.attempt, nil, observation), err
+}
+
+func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	bound, args, statement, err := t.statement(sql, args)
+	if err != nil {
+		return errRow{err: err}
+	}
+	if observation := startObservation(ctx, t.inner, statement); observation != nil {
+		rows, _ := t.inner.Query(ctx, bound, args...)
+		return batchRow{rows: protectRows(rows, t.state.attempt, nil, observation)}
+	}
+	return protectRow(t.inner.QueryRow(ctx, bound, args...), t.state.attempt)
+}
+
+func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
+	if t.closed {
+		return 0, pgx.ErrTxClosed
+	}
+	if t.state.atCut {
+		return 0, t.refuse("Tx.CopyFrom")
+	}
+	if t.state.snapshot {
+		return 0, &SnapshotStatementError{Class: Copy}
+	}
+	statement := RanStatement{Class: Copy}
+	if writeOracle != nil || classCensus != nil || t.state.observer != nil || t.state.attempt != nil {
+		statement = namedCopyStatement(table, columns)
+	}
+	if fault := t.fault(statement.SQL, Copy); fault != "" {
+		_, err := t.inner.Exec(ctx, conflictSQL(fault))
+		t.state.attempt.refused(err, AtStatement)
+		return 0, err
+	}
+	t.state.record(statement, t.state.observer)
+	observation := startObservation(ctx, t.inner, statement)
+	count, err := t.inner.CopyFrom(ctx, table, columns, source)
+	if observation != nil {
+		observation.finish(pgconn.NewCommandTag(fmt.Sprintf("COPY %d", count)), err)
+	}
+	t.state.attempt.refused(err, AtStatement)
+	return count, err
+}
+
+func namedCopyStatement(table pgx.Identifier, columns []string) RanStatement {
+	sql := "copy " + table.Sanitize()
+	for i, column := range columns {
+		if i == 0 {
+			sql += " ("
+		} else {
+			sql += ", "
+		}
+		sql += pgx.Identifier{column}.Sanitize()
+	}
+	if len(columns) > 0 {
+		sql += ")"
+	}
+	return RanStatement{SQL: sql + " from stdin", Class: Copy}
+}
+
+func (t *classedTx) refuse(method string) error {
+	if t.state.atCut {
+		return &RefusedAtCutError{Method: method, Cut: t.state.cut}
+	}
+	return &RefusedMethodError{Method: method}
+}
+
+func (t *classedTx) Prepare(context.Context, string, string) (*pgconn.StatementDescription, error) {
+	return nil, t.refuse("Tx.Prepare")
+}
+func (t *classedTx) Conn() *pgx.Conn                { panic(t.refuse("Tx.Conn")) }
+func (t *classedTx) LargeObjects() pgx.LargeObjects { panic(t.refuse("Tx.LargeObjects")) }
+
+// InnerConnForTest gives a test fixture the connection hidden by the transaction type.
+// Only tests and storetest may call it. It deliberately does not unwrap a cut.
+func InnerConnForTest(tx pgx.Tx) *pgx.Conn {
+	if tx, ok := tx.(*classedTx); ok {
+		if tx.state.atCut {
+			return tx.Conn()
+		}
+		return tx.inner.Conn()
+	}
+	return tx.Conn()
+}
+
+// CopyFromTextForTest records a fixture's text-protocol COPY, which pgx.Tx.CopyFrom
+// cannot express. Only storetest and tests may call it.
+func CopyFromTextForTest(ctx context.Context, tx pgx.Tx, source io.Reader, sql string) (pgconn.CommandTag, error) {
+	if t, ok := tx.(*classedTx); ok {
+		if t.state.atCut || t.state.snapshot {
+			return pgconn.CommandTag{}, t.refuse("Tx.CopyFrom")
+		}
+		statement := RanStatement{SQL: sql, Class: Copy}
+		t.state.record(statement, t.state.observer)
+		obs := startObservation(ctx, t.inner, statement)
+		tag, err := t.inner.Conn().PgConn().CopyFrom(ctx, source, sql)
+		obs.finish(tag, err)
+		return tag, err
+	}
+	return tx.Conn().PgConn().CopyFrom(ctx, source, sql)
+}

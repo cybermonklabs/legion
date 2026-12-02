@@ -684,7 +684,7 @@ func TestTheOwnerLockTakesTheOwnerRowWhileAnEarlierBuildIsInTheFleet(t *testing.
 							lock.name, lockKeys(lock.owners), state.name, owner.LockKey(), held, want)
 					}
 				}
-				gate, granted := gateLock(t, s, tx.Conn().PgConn().PID())
+				gate, granted := gateLock(t, s, InnerConnForTest(tx).PgConn().PID())
 				if wantGate := !state.legacy; (gate == "ShareLock" && granted) != wantGate || (!wantGate && gate != "") {
 					t.Errorf("%s beside %s holds the owner lock gate as %q (granted %t), want it held shared: %t",
 						lock.name, state.name, gate, granted, wantGate)

@@ -2,7 +2,6 @@ package store
 
 import (
 	"encoding/csv"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
-	pgquery "github.com/wasilibs/go-pgquery/parser"
+	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlparse"
 )
 
 type classRow struct {
@@ -122,7 +121,7 @@ func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
 		if got := ClassOf(row.sql); got != row.want {
 			t.Errorf("ClassOf(%q) = %v, want %v", row.sql, got, row.want)
 		}
-		got, err := parsedClass(row.sql)
+		got, err := sqlparse.ClassOf(row.sql, MigrationFunctionClass)
 		if got != row.want {
 			t.Errorf("libpg_query class for %q = %v (%v), want %v", row.sql, got, err, row.want)
 		}
@@ -173,103 +172,6 @@ func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
 		}
 		if !matched {
 			t.Errorf("%s: %q has no recognized written class: %q", corpus, sql, written)
-		}
-	}
-}
-
-// parsedClass reads the parse tree, not the statement's spelling or ClassOf's token rules.
-func parsedClass(sql string) (Class, error) {
-	parsed, err := pgquery.ParseToJSON(sql)
-	if err != nil {
-		return Write, err
-	}
-	var tree struct {
-		Stmts []struct{ Stmt map[string]any }
-	}
-	if err := json.Unmarshal([]byte(parsed), &tree); err != nil {
-		return Batch, fmt.Errorf("decode parse tree: %w", err)
-	}
-	var p parsedEffects
-	for _, stmt := range tree.Stmts {
-		p.statement(stmt.Stmt)
-	}
-	switch {
-	case p.write:
-		return Write, nil
-	case p.copy:
-		return Copy, nil
-	case p.bookkeeping:
-		return Bookkeeping, nil
-	case p.lock:
-		return Lock, nil
-	default:
-		return Read, nil
-	}
-}
-
-type parsedEffects struct{ write, copy, bookkeeping, lock bool }
-
-func (p *parsedEffects) statement(stmt map[string]any) {
-	for kind, payload := range stmt {
-		fields, _ := payload.(map[string]any)
-		switch kind {
-		case "InsertStmt", "UpdateStmt", "DeleteStmt", "MergeStmt":
-			p.target(fields["relation"])
-		case "TruncateStmt":
-			for _, relation := range fields["relations"].([]any) {
-				p.target(relation.(map[string]any)["RangeVar"])
-			}
-		case "CopyStmt":
-			from, _ := fields["is_from"].(bool)
-			p.copy = p.copy || from
-			p.write = p.write || !from
-		case "LockStmt":
-			p.lock = true
-		case "SelectStmt", "VariableShowStmt", "VariableSetStmt":
-		default:
-			p.write = true
-		}
-		p.walk(payload)
-	}
-}
-
-func (p *parsedEffects) target(node any) {
-	relation, _ := node.(map[string]any)
-	name, _ := relation["relname"].(string)
-	if sqlclass.IsBookkeepingTable(name) {
-		p.bookkeeping = true
-	} else {
-		p.write = true
-	}
-}
-
-func (p *parsedEffects) walk(node any) {
-	switch n := node.(type) {
-	case []any:
-		for _, child := range n {
-			p.walk(child)
-		}
-	case map[string]any:
-		for kind, child := range n {
-			switch kind {
-			case "CommonTableExpr":
-				fields := child.(map[string]any)
-				p.statement(fields["ctequery"].(map[string]any))
-				continue
-			case "LockingClause":
-				p.lock = true
-			case "FuncCall":
-				fields := child.(map[string]any)
-				names := fields["funcname"].([]any)
-				last := names[len(names)-1].(map[string]any)["String"].(map[string]any)["sval"].(string)
-				switch sqlclass.Call(last, migrationFunctionClass) {
-				case Write:
-					p.write = true
-				case Lock:
-					p.lock = true
-				}
-			}
-			p.walk(child)
 		}
 	}
 }

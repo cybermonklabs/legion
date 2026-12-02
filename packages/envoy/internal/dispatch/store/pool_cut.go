@@ -62,9 +62,18 @@ func refuseAtCut(ctx context.Context, method string) error {
 	return nil
 }
 
+// cutRefusal retains the binder's refusal when the SQL boundary refuses the same command.
+func cutRefusal(sql string, cut asof.Cut, err error) error {
+	if _, control := err.(*TransactionControlError); control {
+		if _, bindErr := asof.Bind(sql, cut); bindErr != nil {
+			return errors.Join(err, bindErr)
+		}
+	}
+	return err
+}
+
 // queryAtCut is Query under cut: sql bound to cut, in a read-only transaction of its own. The
-// rows hold the transaction's connection, and the caller counts as holding it, until they close,
-// as at the present (trackedRows). Their close ends the transaction.
+// rows hold the transaction's connection, and the caller counts as holding it until they close.
 func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) (pgx.Rows, error) {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
@@ -74,18 +83,19 @@ func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, sql string, args []
 	if err != nil {
 		return nil, err
 	}
+	obs := startObservation(ctx, tx, RanStatement{SQL: sql})
 	rows, err := tx.Query(ctx, bound, boundArgs(sql, bound, args)...)
 	if err != nil {
 		endRead(ctx, tx)
 		return nil, err
 	}
 	release := hold(ctx)
-	return &trackedRows{Rows: rows, release: func() {
+	return protectRows(rows, nil, func() {
 		endRead(ctx, tx)
 		if release != nil {
 			release()
 		}
-	}}, nil
+	}, obs), nil
 }
 
 // queryRowAtCut is QueryRow under cut: sql bound to cut, in a read-only transaction of its own,
@@ -98,6 +108,15 @@ func (p *Pool) queryRowAtCut(ctx context.Context, cut asof.Cut, sql string, args
 	tx, err := p.pool.BeginTx(ctx, readAtCut)
 	if err != nil {
 		return errRow{err: err}
+	}
+	if observingCensus() {
+		obs := startObservation(ctx, tx, RanStatement{SQL: sql})
+		rows, err := tx.Query(ctx, bound, boundArgs(sql, bound, args)...)
+		if err != nil {
+			endRead(ctx, tx)
+			return errRow{err: err}
+		}
+		return batchRow{rows: protectRows(rows, nil, func() { endRead(ctx, tx) }, obs)}
 	}
 	return cutRow{ctx: ctx, row: tx.QueryRow(ctx, bound, boundArgs(sql, bound, args)...), tx: tx}
 }
@@ -113,7 +132,9 @@ func (p *Pool) execAtCut(ctx context.Context, cut asof.Cut, sql string, args []a
 		return pgconn.CommandTag{}, err
 	}
 	defer endRead(ctx, tx)
-	return tx.Exec(ctx, bound, boundArgs(sql, bound, args)...)
+	obs := startObservation(ctx, tx, RanStatement{SQL: sql})
+	tag, err := tx.Exec(ctx, bound, boundArgs(sql, bound, args)...)
+	return tag, obs.finish(tag, err)
 }
 
 // sendBatchAtCut is SendBatch under cut: each statement of batch bound to cut, sent one at a time
@@ -131,7 +152,10 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batc
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true}
+	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, finish: func(err error) error {
+		endRead(ctx, tx)
+		return err
+	}}
 }
 
 // readRollbackTimeout bounds the rollback that ends a read-only transaction the pool opened of
@@ -166,82 +190,13 @@ func (r cutRow) Scan(dest ...any) error {
 	return r.row.Scan(dest...)
 }
 
-// cutTx is a transaction opened under a cut. It binds each statement that it sends to that cut,
-// whatever context the statement's call names, and so does each savepoint that it opens. The pool
-// opens it read-only (Pool.begin), so its savepoints are read-only too. It refuses each way to
-// send SQL that it cannot bind (RefusedAtCutError). Commit and Rollback are the transaction's
-// own, so a trackedTx inside it still clears its hold mark and takes its BeforeCommit step.
-type cutTx struct {
-	pgx.Tx
-	cut asof.Cut
-}
-
-func (t *cutTx) Begin(ctx context.Context) (pgx.Tx, error) {
-	savepoint, err := t.Tx.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &cutTx{Tx: savepoint, cut: t.cut}, nil
-}
-
-func (t *cutTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	bound, err := asof.Bind(sql, t.cut)
-	if err != nil {
-		return nil, err
-	}
-	return t.Tx.Query(ctx, bound, boundArgs(sql, bound, args)...)
-}
-
-func (t *cutTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	bound, err := asof.Bind(sql, t.cut)
-	if err != nil {
-		return errRow{err: err}
-	}
-	return t.Tx.QueryRow(ctx, bound, boundArgs(sql, bound, args)...)
-}
-
-func (t *cutTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	bound, err := asof.Bind(sql, t.cut)
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	return t.Tx.Exec(ctx, bound, boundArgs(sql, bound, args)...)
-}
-
-// SendBatch sends each statement of batch bound to the cut, one at a time, in this transaction
-// (cutBatchResults).
-func (t *cutTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	statements, err := bindBatch(batch, t.cut)
-	if err != nil {
-		return errBatchResults{err: err}
-	}
-	return &cutBatchResults{ctx: ctx, tx: t.Tx, statements: statements}
-}
-
-func (t *cutTx) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {
-	return 0, &RefusedAtCutError{Method: "Tx.CopyFrom", Cut: t.cut}
-}
-
-func (t *cutTx) Prepare(context.Context, string, string) (*pgconn.StatementDescription, error) {
-	return nil, &RefusedAtCutError{Method: "Tx.Prepare", Cut: t.cut}
-}
-
-// LargeObjects panics with its refusal: it returns no error.
-func (t *cutTx) LargeObjects() pgx.LargeObjects {
-	panic(&RefusedAtCutError{Method: "Tx.LargeObjects", Cut: t.cut})
-}
-
-// Conn panics with its refusal: it returns no error.
-func (t *cutTx) Conn() *pgx.Conn {
-	panic(&RefusedAtCutError{Method: "Tx.Conn", Cut: t.cut})
-}
-
 // cutStatement is one statement of a batch under a cut: its SQL bound to the cut, its arguments
 // with the mode of a bound statement (boundArgs), and the callback that the caller queued with it.
 type cutStatement struct {
-	sql  string
-	args []any
-	fn   func(pgx.BatchResults) error
+	sql      string
+	args     []any
+	fn       func(pgx.BatchResults) error
+	original RanStatement
 }
 
 // bindBatch is each statement that batch queues, bound to cut (asof.Bind), and leaves the caller's
@@ -255,9 +210,16 @@ func bindBatch(batch *pgx.Batch, cut asof.Cut) ([]cutStatement, error) {
 		if err != nil {
 			return nil, err
 		}
-		statements[index] = cutStatement{sql: bound, args: boundArgs(queued.SQL, bound, queued.Arguments), fn: queued.Fn}
+		statements[index] = cutStatement{sql: bound, args: boundArgs(queued.SQL, bound, queued.Arguments), fn: queued.Fn,
+			original: RanStatement{SQL: queued.SQL}}
 	}
 	return statements, nil
+}
+
+type batchConnection interface {
+	connectionSource
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
 // cutBatchResults is a batch under a cut, sent one statement at a time in tx, on tx's one
@@ -268,11 +230,10 @@ func bindBatch(batch *pgx.Batch, cut asof.Cut) ([]cutStatement, error) {
 // or sends the statement where it has none, until one fails, and returns the batch's first error.
 type cutBatchResults struct {
 	ctx        context.Context
-	tx         pgx.Tx
+	tx         batchConnection
 	statements []cutStatement
-	// own is whether tx is the batch's own read-only transaction, which Close ends. A batch of a
-	// transaction under a cut runs in that transaction and leaves it open.
-	own bool
+	// finish ends the transaction or releases the connection of a bare batch.
+	finish func(error) error
 	// next is the index of the next statement to send.
 	next int
 	// rows is the rows of the last statement that Query or QueryRow sent, which must close before
@@ -312,7 +273,9 @@ func (b *cutBatchResults) Exec() (pgconn.CommandTag, error) {
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
+	observation := startObservation(b.ctx, b.tx, statement.original)
 	tag, err := b.tx.Exec(b.ctx, statement.sql, statement.args...)
+	observation.finish(tag, err)
 	if err != nil {
 		b.err = err
 	}
@@ -324,13 +287,14 @@ func (b *cutBatchResults) Query() (pgx.Rows, error) {
 	if err != nil {
 		return failedRows(err), err
 	}
+	observation := startObservation(b.ctx, b.tx, statement.original)
 	rows, err := b.tx.Query(b.ctx, statement.sql, statement.args...)
 	if err != nil {
 		b.err = err
 		return failedRows(err), err
 	}
-	b.rows = rows
-	return rows, nil
+	b.rows = protectRows(rows, nil, nil, observation)
+	return b.rows, nil
 }
 
 // QueryRow reads the first row of the next statement as pgx's row of QueryRow reads it, with the
@@ -361,8 +325,8 @@ func (b *cutBatchResults) Close() error {
 		b.rows = nil
 	}
 	b.closed = true
-	if b.own {
-		endRead(b.ctx, b.tx)
+	if b.finish != nil {
+		b.err = b.finish(b.err)
 	}
 	return b.err
 }

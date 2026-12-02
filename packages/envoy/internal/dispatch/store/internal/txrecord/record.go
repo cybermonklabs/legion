@@ -1,0 +1,47 @@
+// Package txrecord carries test observation data without linking its harness into the server.
+package txrecord
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
+)
+
+// Statement is the caller's original SQL and the class the store assigned to it.
+type Statement struct {
+	SQL   string
+	Class sqlclass.Class
+}
+
+// Lock describes a lock acquired during a statement, using PostgreSQL's lock names.
+type Lock struct {
+	Type     string `json:"type"`
+	Mode     string `json:"mode"`
+	Relation string `json:"relation,omitempty"`
+	RelKind  string `json:"relkind,omitempty"`
+	Identity string `json:"identity,omitempty"`
+}
+
+// Observation holds a statement's command tag, row count, XID status, and newly held locks.
+type Observation struct {
+	Command string `json:"command"`
+	Rows    int64  `json:"rows"`
+	XID     bool   `json:"xid"`
+	Locks   []Lock `json:"locks,omitempty"`
+}
+
+// Oracle inspects the driver transaction just before its outer COMMIT.
+type Oracle func(context.Context, pgx.Tx, bool, []Statement) error
+
+// Census receives each classified SQL text and, when enabled and available, what it did.
+type Census struct {
+	Record func(Statement, *Observation)
+	Sample func(context.Context, *pgx.Conn) (bool, []Lock, error)
+	// SampleSQL reads the same fields inside a pgx batch, between statements.
+	SampleSQL string
+}
+
+const OracleComment = "/* dispatch write oracle */"
+const CensusComment = "/* dispatch class census */"

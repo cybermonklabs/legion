@@ -8,14 +8,19 @@
 # Times: throwaway runs 46045787549 (main 45c293ad, ubuntu-24.04-arm, job 140664593832: `go test -json -race` of the package beside delivery, 630 s) and 46045787166 (the package in two groups, each a leg of its own, jobs 140664592757 and 140664592533).
 # Modelled leg time, serial tests' sum plus parallel tests' sum over 8: group 1 295 s, group 2 295 s.
 1:
+  - TestABareBatchMayOnlyBeASelfContainedRead
   - TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool  # 0.1 s
   - TestAClaimedMachineLoginRevocationIsSendableWithinItsWindow  # 4.4 s
+  - TestACommitWithNoAnswerIsRecordedDurable
   - TestAConcurrentWorkerKeepsAMarkOfItsOwn  # 0.0 s
   - TestADeletedProjectTakesItsSessionRowsWithIt  # 4.5 s
   - TestAFailedBuildEndsThePartAtItsStatement  # 0.0 s
   - TestAMultiVersionInsertReVectorsItsIssueOnce  # 4.7 s
+  - TestARefusalIsRecordedWherePostgresReturnsIt
   - TestARowInsertedAsTheReleaseBeforeThisOneInsertsItCarriesItsProject  # 10.9 s
+  - TestASavepointsRecordIsDroppedOnRollbackAndKeptOnRelease
   - TestASecondRenamePassOnAWrittenDatabaseRunsNoLine  # 4.5 s
+  - TestASnapshotReadsOneViewAndRefusesEveryStatementButARead
   - TestATextCutToFitIsIndexedByWholeWords  # 0.7 s
   - TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder  # 0.5 s
   - TestAWriteThatClearsTheOwnerIsRefused  # 4.6 s
@@ -48,6 +53,7 @@
   - TestEmbeddingsMigrationsLockOneTableAtATime  # 36.8 s
   - TestEveryMigrationFromTheCensusRuleOnDeclaresACensus  # 0.5 s
   - TestEveryMigrationLeavesANewDatabaseHoldingBtreeGin  # 0.4 s
+  - TestEveryWayToOpenATransactionGivesTheType
   - TestGraphEdgesCarryBlockMentionsAndPartOf  # 0.3 s
   - TestGraphEdgesUnionsMentionsWithEveryStructuralRelation  # 0.5 s
   - TestHealthyAnswersWhileCloseWaitsForAConnectionInUse  # 1.6 s
@@ -113,6 +119,8 @@
   - TestTextVersionsAtRefusesACutPastTheReach  # 10.7 s
   - TestTheAnswersAndBacklogIndexMigrationsCreateNoExtension  # 0.0 s
   - TestTheAskBlockMigrationsOweEveryStoredAsk  # 11.2 s
+  - TestTheAttemptRecordsWhatMadeItDurable
+  - TestTheBeforeCommitStepsRunOnlyOnATransactionThatWrote
   - TestTheBlockEmbeddingMigrationsLockOneTableEach  # 0.5 s
   - TestTheBlockGrammarSeedOwesOlderText  # 13.1 s
   - TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit  # 12.6 s
@@ -152,6 +160,8 @@
   - TestTheSearchTermQueueTriggersLockTheirTablesInOneOrder  # 0.0 s
   - TestTheShippedSetMatchesADatabaseAnEarlierRunnerMigrated  # 25.6 s
   - TestTheStorePrintsNoPartOfTheDatabasePassword  # 8.7 s
+  - TestTheTransactionRefusesEachWayAroundItsRecord
+  - TestTheTransactionTellsATestEachStatementsClass
   - TestTitleLexemesFillEveryStoredTitleAndFollowEveryRetitle  # 12.9 s
   - TestTouchedTablesOfEveryMigrationAreTheTablesItLocks  # 6.2 s
   - TestTwoPresentationsOfOneProofAtOnceLeaveExactlyOneUnused  # 10.8 s

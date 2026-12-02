@@ -83,7 +83,7 @@ func TestTheNewestEventFillNeverWaitsOnAHeldIssueRow(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select key from issues where key = $1 for no key update`, held); err != nil {
 		t.Fatalf("hold the row of %s: %v", held, err)
 	}
-	holderPID := holder.Conn().PgConn().PID()
+	holderPID := InnerConnForTest(holder).PgConn().PID()
 
 	filler, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {

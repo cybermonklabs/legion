@@ -40,7 +40,7 @@ func (c *classCache) inspect(sql string) sqlclass.Result {
 	if found {
 		return result
 	}
-	result = sqlclass.Inspect(sql, migrationFunctionClass, nil)
+	result = sqlclass.Inspect(sql, MigrationFunctionClass, nil)
 	if !full {
 		c.mu.Lock()
 		if len(c.entries) < classCacheBound {
@@ -70,7 +70,8 @@ func RefuseTransactionControl(sql string) error {
 	return nil
 }
 
-func migrationFunctionClass(name string) Class {
+// MigrationFunctionClass returns the generated effect of an unqualified migration function name.
+func MigrationFunctionClass(name string) Class {
 	if _, ok := writingSQLFunctions[name]; ok {
 		return Write
 	}

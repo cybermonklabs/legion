@@ -439,6 +439,9 @@ func (x *XidTracer) openWindow(ctx context.Context) {
 
 // TraceQueryStart implements pgx.QueryTracer.
 func (x *XidTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if hiddenObservation(data.SQL) {
+		return ctx
+	}
 	return x.begin(ctx, conn, data.SQL)
 }
 
@@ -452,6 +455,9 @@ func (x *XidTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pg
 	ctx = x.begin(ctx, conn, "batch")
 	if span, ok := ctx.Value(xidSpanKey{}).(*xidSpan); ok && data.Batch != nil {
 		for _, queued := range data.Batch.QueuedQueries {
+			if hiddenObservation(queued.SQL) {
+				continue
+			}
 			span.sql = append(span.sql, queued.SQL)
 		}
 	}

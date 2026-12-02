@@ -130,7 +130,7 @@ func bookkeepingOffences(t *testing.T, module string, roots ...string) []string 
 				return true
 			}
 			if class := ClassOf(sql); class == Write || class == Bookkeeping {
-				sqlclass.Inspect(sql, migrationFunctionClass, func(table string) {
+				sqlclass.Inspect(sql, MigrationFunctionClass, func(table string) {
 					if sqlclass.IsBookkeepingTable(table) {
 						offences = append(offences, fmt.Sprintf("%s:%d: writes bookkeeping table %s", file.path, fset.Position(expr.Pos()).Line, table))
 					}
