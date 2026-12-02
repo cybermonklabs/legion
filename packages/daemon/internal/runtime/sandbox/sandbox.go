@@ -410,6 +410,10 @@ func configureProber(opts Options) (*Runtime, error) {
 			opts.Sandbox.Type, opts.Sandbox.CanaryIssues)
 	case opts.Sandbox.AnyMicroVM() && opts.Sandbox.MicroVM.StorageClass == "":
 		return refuse("no storage class for the disks of the issue pods that run in a microVM (the cluster has no default class to fall back on)")
+	case opts.Sandbox.AnyMicroVM() && opts.Sandbox.MicroVM.RuntimeClass == "":
+		return refuse("no runtime class for the pods that run in a microVM: the RuntimeClass they run under")
+	case opts.Sandbox.AnyMicroVM() && opts.Sandbox.MicroVM.DefaultMemory <= 0:
+		return refuse("no guest memory for the pods that run in a microVM: %d MiB is not a positive amount", opts.Sandbox.MicroVM.DefaultMemory)
 	case opts.IssueVolume.Sign() <= 0:
 		return refuse("no issue volume size: %s is not a positive quantity", opts.IssueVolume.String())
 	// An issue pod's disk is the pod's own ephemeral volume, created with the pod and deleted with

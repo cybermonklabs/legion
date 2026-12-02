@@ -7,10 +7,7 @@ import {
   borderDefault,
   card,
   dangerText,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
+  secondaryButton,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
@@ -66,8 +63,6 @@ function entryText(entry: StatusChangeEntry): string {
   return `${entry.key}: ${statusText(entry.status)}, ${parent}`;
 }
 
-const buttonClasses = `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
-
 function ChoiceRow({
   choice,
   question,
@@ -83,7 +78,7 @@ function ChoiceRow({
     <li className="space-y-1">
       <button
         aria-describedby={sentenceId}
-        className={buttonClasses}
+        className={secondaryButton}
         disabled={
           check.state !== "ready" ||
           question.writing !== undefined ||
@@ -188,7 +183,7 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
           )}
           <div className="flex items-center justify-end gap-2">
             <button
-              className={buttonClasses}
+              className={secondaryButton}
               onClick={question.close}
               ref={wayOutRef}
               type="button"
@@ -196,7 +191,7 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
               {question.writing === undefined ? WAY_OUT_LABELS.keep : WAY_OUT_LABELS.close}
             </button>
             {question.writing === undefined ? (
-              <button className={buttonClasses} onClick={question.close} type="button">
+              <button className={secondaryButton} onClick={question.close} type="button">
                 {WAY_OUT_LABELS.cancel}
               </button>
             ) : null}

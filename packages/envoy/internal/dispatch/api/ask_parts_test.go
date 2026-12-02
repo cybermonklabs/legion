@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -337,7 +338,9 @@ func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: time.Hour})
+		// Settling past the run (pastTheRun), so no settlement restores the wording before the
+		// test's own restoration does.
+		documentService = docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: pastTheRun})
 		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
@@ -359,7 +362,9 @@ func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
 	}
 	requireAskParts(t, database, ask.ID, "the earlier release's rewording", "b1@3 b2@3 b3@1 b4@2", 3)
 
-	restoring := time.Now().UTC()
+	// The restoration stamps its parts at its transaction's now(), so the moment it must not be
+	// before is read off that clock (databaseNow), not the test process's.
+	restoring := databaseNow(t, database.Pool)
 	restored, copies, err := documentService.RestoreDecidedWordings(context.Background())
 	if err != nil || restored != 1 || copies != 0 {
 		t.Fatalf("the boot's restoration restored %d asks and marked %d copies owed (%v), want the one ask", restored, copies, err)
@@ -715,11 +720,13 @@ func TestAPinnedAskPartShowsTheRevisionItNames(t *testing.T) {
 
 // The answer's part rows are stamped with the ask.answered event that carried them (refs.Stamp),
 // so a ?since= read of the ask lists the edges the answer wrote, each stamped with that event,
-// and no older one; an unstamped row is invisible to every such read. awaitSinceRead settles
-// which answer of the read after the answer is final.
+// and no older one; an unstamped row is invisible to every such read. The server runs on a
+// clocktest.Held fake the test never moves, so each since read waits out a held-back horizon
+// rather than answering short at referencesSinceWait, and its one answer is final
+// (wholeSinceRead).
 func TestAnAnsweredAsksPartEdgesAreListedSince(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
 	source := createReferenceAPIIssue(t, handler, "OPS")
@@ -734,8 +741,8 @@ func TestAnAnsweredAsksPartEdgesAreListedSince(t *testing.T) {
 	theAnswer := answeredEventID(t, database, source.Key)
 
 	since := url.Values{"from": {askRef}, "since": {strconv.FormatInt(beforeTheAnswer, 10)}}
-	awaitSinceRead(t, database, "?from= the ask since the log's head before the answer, wanting the answer part's mention stamped with event "+strconv.FormatInt(theAnswer, 10),
-		func() model.GraphReferences { return readGraph(t, handler, since) },
+	wholeSinceRead(t, "?from= the ask since the log's head before the answer, wanting the answer part's mention stamped with event "+strconv.FormatInt(theAnswer, 10), handler,
+		func(bounded http.Handler) model.GraphReferences { return readGraph(t, bounded, since) },
 		func(read model.GraphReferences) bool {
 			if len(read.Edges) != 1 {
 				return false
@@ -746,14 +753,14 @@ func TestAnAnsweredAsksPartEdgesAreListedSince(t *testing.T) {
 				edge.SourceSeq != nil && *edge.SourceSeq == theAnswer
 		})
 
-	// The awaited read listed the answer's mention, so the horizon had passed the ask.answered
-	// event; the horizon only grows, so a read since that same event, the poller's own next read,
-	// answers nothing because of the since filter and not because of a stale horizon.
-	if edges := readGraph(t, handler, url.Values{
-		"from": {askRef}, "since": {strconv.FormatInt(theAnswer, 10)},
-	}).Edges; len(edges) != 0 {
-		t.Fatalf("?from= the ask since the answer's own event lists %#v, want none", edges)
-	}
+	// The read since the answer's own event, the poller's own next read, waits for a horizon past
+	// every event before it as the read above did, so it answers nothing because of the since
+	// filter and not because of a stale horizon.
+	wholeSinceRead(t, "?from= the ask since the answer's own event, wanting no edges", handler,
+		func(bounded http.Handler) model.GraphReferences {
+			return readGraph(t, bounded, url.Values{"from": {askRef}, "since": {strconv.FormatInt(theAnswer, 10)}})
+		},
+		func(read model.GraphReferences) bool { return len(read.Edges) == 0 })
 }
 
 // readPartAsk reads GET /api/v1/asks/<id> as a human: the ask as its own read carries it, with
