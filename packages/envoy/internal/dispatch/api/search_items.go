@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -84,7 +85,7 @@ var searchItemsFillRetry = 5 * time.Minute
 // stops on for good is the fill's record not being there to read (store.ErrSearchItemsFillGone,
 // progressRowGone): waiting brings neither the row nor its table back.
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
-	runLeasedFill(ctx, leases, leasedFill{
+	runLeasedFill(ctx, clock.Real(), leases, leasedFill{
 		lease:          searchItemsFillLease,
 		fill:           database.FillSearchItems,
 		done:           database.SearchItemsFillDone,

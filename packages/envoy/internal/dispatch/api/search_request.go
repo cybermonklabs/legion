@@ -81,20 +81,22 @@ type searchParameters struct {
 	until         *time.Time
 	// kinds are the kinds this search leaves out of the ranking, the count and the page
 	// (searchKinds), so its zero value searches every kind the index holds.
-	kinds         searchKinds
-	limit         int
-	offset        int
-	keywordsOnly  bool
-	trees         bool
-	countNone     bool
-	ownKeys       []string
-	stopWordsOnly bool
-	broaden       []string
-	excluded      string
-	reading       *searchReading
-	versions      *store.TextVersions
-	who           model.Actor
-	logKey        string
+	kinds        searchKinds
+	limit        int
+	offset       int
+	keywordsOnly bool
+	// Only the asynchronous answerer may wait within its existing deadline.
+	waitForMeaning bool
+	trees          bool
+	countNone      bool
+	ownKeys        []string
+	stopWordsOnly  bool
+	broaden        []string
+	excluded       string
+	reading        *searchReading
+	versions       *store.TextVersions
+	who            model.Actor
+	logKey         string
 }
 
 // projectScope is the form of the statements this search runs: several where it names a list of
@@ -333,7 +335,10 @@ var (
 	// searchIssueKeyPattern is a query that is wholly one issue key as a person writes it in the
 	// bar (searchKeyForms): the key itself (INFRA-1042), the same in any case (infra-1042), or the
 	// key with a space where the hyphen is (INFRA 1042), which is what a person typing fast writes.
-	searchIssueKeyPattern = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9]{1,9})[-\s]+([0-9]{1,9})$`)
+	// searchCompactIssueKeyPattern is a query that is wholly one word that may be a key written
+	// without its hyphen (acme1), whose candidate keys searchKeyForms reads.
+	searchIssueKeyPattern        = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9]{1,9})[-\s]+([0-9]{1,9})$`)
+	searchCompactIssueKeyPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{2,18}$`)
 	// searchIssueNumberPattern is a query that is wholly an issue number (1042), which names the
 	// issue of that number in the project the request reads it in (numberScope), or in every
 	// project at once.
@@ -352,27 +357,31 @@ var (
 	searchAuthorPattern = regexp.MustCompile(`^\S+$`)
 )
 
-// searchKeyForms reads the whole query as one issue key. The key form - in any case, with a
-// hyphen or a space - answers that key, spelled as the project spells it; a bare number answers
-// the number alone, whose issues searchOwnIssueKeys reads; anything else answers neither, and the
-// keys a longer query holds are searchKeysIn's to read. The forms are read here, in Go, rather
-// than by a regular expression inside the statement, because the statement then takes one list of
-// keys and matches it against the issues primary key, which an index answers, where a key or
-// number pattern tested over every row of issues is a scan of that table on every search.
-//
-// Neither Atoi can fail: each pattern matches at most nine digits, and a nine-digit number is
-// within an int on every platform this builds for.
-func searchKeyForms(q string) (key string, number int) {
+// searchKeyForms reads the whole query as one key, compact key candidates, or a bare issue
+// number. The keyword issue arm resolves the candidates by primary key, and the keys a longer
+// query holds are searchKeysIn's to read.
+func searchKeyForms(q string) (keys []string, number int) {
 	text := strings.TrimSpace(q)
 	if match := searchIssueKeyPattern.FindStringSubmatch(text); match != nil {
 		parsed, _ := strconv.Atoi(match[2])
-		return fmt.Sprintf("%s-%d", strings.ToUpper(match[1]), parsed), 0
+		return []string{fmt.Sprintf("%s-%d", strings.ToUpper(match[1]), parsed)}, 0
 	}
 	if match := searchIssueNumberPattern.FindStringSubmatch(text); match != nil {
 		parsed, _ := strconv.Atoi(match[1])
-		return "", parsed
+		return nil, parsed
 	}
-	return "", 0
+	if searchCompactIssueKeyPattern.MatchString(text) {
+		for split := len(text) - 1; split >= 2 && len(text)-split <= 9; split-- {
+			if text[split] < '0' || text[split] > '9' {
+				break
+			}
+			if split <= 10 {
+				parsed, _ := strconv.Atoi(text[split:])
+				keys = append(keys, fmt.Sprintf("%s-%d", strings.ToUpper(text[:split]), parsed))
+			}
+		}
+	}
+	return keys, 0
 }
 
 // searchKeysIn is the keys words hold, read inside each word wherever a key stands in it
@@ -398,12 +407,13 @@ func searchKeysIn(words []string) []string {
 }
 
 // searchOwnIssueKeys is the issues the query names by key, in the order they lead the page
-// (searchPlacement, and at a cut searchOwnKeyLead). A query that is wholly one key or one number
-// is read as that first (searchKeyForms). A key form names one issue and needs no read of its own:
-// the issue arm matches the key it is given, and matches nothing when no issue holds it. A number
-// alone names the issue of that number in each project, which only this one read can answer, and
-// only a query that is a bare number ever pays for it; numberScope is the project it is read in,
-// which names that project's issue alone, and without one every matching issue, in project order.
+// (searchPlacement, and at a cut searchOwnKeyLead). A query that is wholly one key, one word that
+// may be a key without its hyphen, or one number is read as that first (searchKeyForms). A key
+// form names its candidate keys and needs no read of its own: the issue arm matches the keys it is
+// given, and matches nothing when no issue holds one. A number alone names the issue of that
+// number in each project, which only this one read can answer, and only a query that is a bare
+// number ever pays for it; numberScope is the project it is read in, which names that project's
+// issue alone, and without one every matching issue, in project order.
 //
 // Any other query of the present names each key its plain words hold (searchKeysIn), wherever it
 // stands among them, so `SRCH-12 follow-up`, or a link a person pasted, answers the issue it
@@ -413,10 +423,10 @@ func searchKeysIn(words []string) []string {
 // whole query alone and names nothing else, since its statements keep main's text and with it the
 // issues main's search at a cut put first (searchAsOfQuery).
 func (s *server) searchOwnIssueKeys(ctx context.Context, parameters searchParameters) ([]string, error) {
-	key, number := searchKeyForms(parameters.text)
+	keys, number := searchKeyForms(parameters.text)
 	switch {
-	case key != "":
-		return []string{key}, nil
+	case len(keys) != 0:
+		return keys, nil
 	case number != 0:
 		rows, err := s.deps.Store.Pool.Query(ctx,
 			`select key from issues where number = $1 and ($2 = '' or project_key = $2) order by project_key`, number, parameters.numberScope())

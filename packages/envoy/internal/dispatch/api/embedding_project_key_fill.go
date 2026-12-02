@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -27,9 +28,9 @@ const embeddingProjectKeyFillLease = "embeddings-project-key-fill"
 // one try for the lease and one read of a one-row table every five minutes for as long as the
 // labelling lasts, which is a dozen round trips an hour.
 //
-// It is a variable only so a test can drive the retry without waiting five minutes, as
-// store.embeddingProjectKeyProgressEvery is a variable only so a test can see a progress line.
-var embeddingProjectKeyFillRetry = 5 * time.Minute
+// The wait runs on the caller's clock (runEmbeddingProjectKeyFillOn), so a test moves a fake to
+// the next try rather than waiting five minutes or shortening the interval.
+const embeddingProjectKeyFillRetry = 5 * time.Minute
 
 // RunEmbeddingProjectKeyFill makes store.FillEmbeddingProjectKeys' pass under
 // embeddingProjectKeyFillLease, and keeps trying for that lease until the labelling is over,
@@ -46,7 +47,13 @@ var embeddingProjectKeyFillRetry = 5 * time.Minute
 // lease held. It stops for good on the progress row not being there to read
 // (store.ErrEmbeddingProjectKeyProgressGone).
 func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leases duty.Leases) {
-	runLeasedFill(ctx, leases, leasedFill{
+	runEmbeddingProjectKeyFillOn(ctx, clock.Real(), database, leases)
+}
+
+// runEmbeddingProjectKeyFillOn is RunEmbeddingProjectKeyFill with its wait between tries on c, so
+// a test moves a fake to the next try.
+func runEmbeddingProjectKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
+	runLeasedFill(ctx, c, leases, leasedFill{
 		lease:          embeddingProjectKeyFillLease,
 		fill:           database.FillEmbeddingProjectKeys,
 		done:           database.EmbeddingProjectKeyFillDone,

@@ -111,7 +111,8 @@ const (
 // by to take the hold over.
 type Outbox struct {
 	deps Deps
-	// clock defaults to the real clock. A test can replace it before Run starts.
+	// clock is Deps.Clock, or the real clock when that is nil. A test of this package can
+	// replace it before Run starts.
 	clock timerClock
 	// holdClock is the publisher hold's clock. Nil uses the real clock.
 	// A test can replace it before taking the hold or starting Run.
@@ -167,8 +168,9 @@ type Outbox struct {
 
 // New returns an outbox for deps, with an instance id of its own. Run starts it. It makes the
 // record of the fallback copies its passes find held behind an earlier event (heldCopies) and
-// registers that record's gauges on deps.Metrics when it is set, and it bounds each read through
-// deps.KeptLanes at probeTimeout (boundedKeptLanes).
+// registers that record's gauges on deps.Metrics when it is set, it runs the timers that
+// Deps.Clock names on deps.Clock (the real clock when that is nil), and it bounds each read
+// through deps.KeptLanes at probeTimeout (boundedKeptLanes).
 func New(deps Deps) *Outbox {
 	host, err := os.Hostname()
 	if err != nil {
@@ -185,6 +187,9 @@ func New(deps Deps) *Outbox {
 		wake:        make(chan struct{}, 1),
 		standbyWake: make(chan struct{}, 1),
 		clock:       clock.Real(),
+	}
+	if deps.Clock != nil {
+		o.clock = deps.Clock
 	}
 	if deps.KeptLanes != nil {
 		o.deps.KeptLanes = boundedKeptLanes{reader: deps.KeptLanes, clock: &o.clock}

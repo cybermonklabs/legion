@@ -46,6 +46,7 @@ var (
 	searchCoverageNotFilledRefusal  = apicode.Refusal{Condition: apicode.SearchCoverageCountsUnfilled, Code: apicode.SearchCoverageNotFilled}
 	searchCoverageFoldBehindRefusal = apicode.Refusal{Condition: apicode.SearchCoverageCountsBehind, Code: apicode.SearchCoverageFoldBehind}
 	searchTimedOutRefusal           = apicode.Refusal{Condition: apicode.SearchTimedOut, Code: apicode.SearchTimeout}
+	searchBusyRefusal               = apicode.Refusal{Condition: apicode.SearchAtCapacity, Code: apicode.SearchBusy}
 	goingAskerNamesNobodyRefusal    = apicode.Refusal{Condition: apicode.CredentialNamesNobody, Code: apicode.GoingAskerNamesNobody}
 	goingWordsBlankRefusal          = apicode.Refusal{Condition: apicode.GoingWordsBlank, Code: apicode.GoingInput}
 	bodyProjectMalformedRefusal     = apicode.Refusal{Condition: apicode.BodyProjectMalformed, Code: apicode.InvalidProject}
@@ -236,14 +237,14 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"%d). %scount is capped, the default, or none, which answers total and reachable null and total_capped false, "+
 	"and which the command bar sends on every keystroke. A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. A q that is one issue key - "+
-	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
+	"INFRA-1042, infra-1042, INFRA 1042, INFRA1042, or the number alone, which names that issue of the project the number is "+
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
 	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
 	"number_project, the project of the page the search was made from, which narrows nothing. A key written "+
 	"INFRA-1042, in any case, also puts its issue first wherever it stands among the q's words, a link such as "+
 	"dispatch://INFRA-1042/spec included, and the issues a q names this way head the list in the order the q names "+
-	"them; INFRA 1042 and a number alone name an issue only as the whole q, and a key inside a -word or a negated "+
+	"them; INFRA 1042, INFRA1042 and a number alone name an issue only as the whole q, and a key inside a -word or a negated "+
 	"\"phrase\" names nothing. A key lifts no filter: an issue that project=, kind=, status=, author=, from or to "+
 	"leaves out is not listed. A q is searched as "+
 	"typed, websearch_to_tsquery's AND of its words; only a q that matches nothing at all is searched a second time "+
@@ -261,11 +262,11 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"degraded; degraded names why a search that wanted meaning answered by keywords alone. Ordered by score, then "+
 	"recency, then id, but for the issues a q names by key and the issues that stand above their own documents, as "+
 	"above. limit 1 to %d (default %d) and offset. "+
-	"A q under 2 characters and a from not before to are 400 INVALID_QUERY, and a q over "+
-	"%d characters 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
-	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. ",
+	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
+	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
+	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
 	searchCountCapText, contracts.SearchKindDepth, searchRankDescription(), searchBroadenWords, searchMaxLimit,
-	searchDefaultLimit, contracts.SearchQueryMax) + searchTimeoutDescription()
+	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 // searchResultsV2Query is GET /api/v2/search-results's query.
 type searchResultsV2Query struct {
@@ -325,6 +326,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parameters.who = who
+	parameters.logKey = s.searchRequestKey(parameters)
 	response, err := s.searchAnswer(r, parameters)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

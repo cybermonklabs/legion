@@ -317,7 +317,7 @@ func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 	}
 	headMeaning := func(scope meaningProjectScope) string {
 		return searchQOpener(12) + searchPlacedQueryMeaningBody(searchSplitRankFreeLegs, "",
-			searchKinds(0).placement(searchOneProject, searchSince), searchMeaningSeenParam, scope)
+			searchKinds(0).placement(searchOneProject, searchSince), searchMeaningSeenParam, scope, 0)
 	}
 	return map[string]map[string]searchSplitSQL{
 		searchSplitMain: {

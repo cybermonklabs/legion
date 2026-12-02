@@ -179,7 +179,7 @@ func (r *statusRecorder) ParkedLabelled(context.Context, string) ([]dispatch.Iss
 	return nil, nil
 }
 
-func (r *statusRecorder) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (r *statusRecorder) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	r.reads = append(r.reads, "issue:"+key)
 	if err, fails := r.readFails[key]; fails {
 		return dispatch.Issue{}, err
