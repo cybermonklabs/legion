@@ -737,17 +737,19 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 
 // R5: an architect gets no backstop. OpenStepsOf is each running step of an issue that takes work,
 // read here of an issue at a phase with no plan rows, as the idle view reads it
-// (record.IssueStanding). Its roles (OpenWorkers) are the one statement of "the workers of the
-// open steps" — which roles a release arms a backstop for, which workers a CI settlement wakes,
-// and which live claim has a phase reminder armed in it — and it answers none for a phase the
-// architect works and none for a phase no role works. Admitted and accepting are the two the
-// architect works (phase.RoleFor); a settlement of an issue in accepting wakes the architect that
-// owns its acceptance (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
+// (record.IssueStanding), and at step with the one plan row of its running step. Its roles
+// (OpenWorkers) are the one statement of "the workers of the open steps" — which roles a release
+// arms a backstop for, which workers a CI settlement wakes, and which live claim has a phase
+// reminder armed in it — and it answers none for a phase the architect works, none for a phase no
+// role works, and at step the role the plan names for the running step. Admitted and accepting
+// are the two the architect works (phase.RoleFor); a settlement of an issue in accepting wakes the
+// architect that owns its acceptance (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
 func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		p    phase.Phase
+		step claim.Role
 		want claim.Role
 	}{
 		{name: "implementing", p: phase.Implementing, want: claim.RoleImplementer},
@@ -757,14 +759,20 @@ func TestAnArchitectGetsNoBackstop(t *testing.T) {
 		{name: "awaiting a person", p: phase.AwaitingPerson},
 		{name: "awaiting its children, which no role works", p: phase.AwaitingChildren},
 		{name: "done", p: phase.Done},
+		{name: "step is its running step's role", p: phase.Step, step: "checker", want: "checker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			standing := pods.StepStanding{Phase: tc.p}
+			if tc.step != "" {
+				standing.Planned = true
+				standing.Running = []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 1, Role: string(tc.step), At: 1}}
+			}
 			var got claim.Role
-			if open := OpenWorkers(record.IssueStanding("LEGION-208", pods.StepStanding{Phase: tc.p})); len(open) > 0 {
+			if open := OpenWorkers(record.IssueStanding("LEGION-208", standing)); len(open) > 0 {
 				got = open[0]
 			}
 			if got != tc.want {
-				t.Fatalf("the worker of the open step of an issue at %s = %q, want %q", tc.p, got, tc.want)
+				t.Fatalf("the worker of the open step of an issue at %s, step role %q = %q, want %q", tc.p, tc.step, got, tc.want)
 			}
 		})
 	}

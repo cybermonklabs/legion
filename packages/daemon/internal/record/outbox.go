@@ -38,6 +38,7 @@ const (
 	OutboxKindIssueSuspend     OutboxKind = "issue_suspend"
 	OutboxKindWorkspaceRemove  OutboxKind = "workspace_remove"
 	OutboxKindIssueBranch      OutboxKind = "issue_branch"
+	OutboxKindTaskBranch       OutboxKind = "task_branch"
 	OutboxKindCheckWake        OutboxKind = "check_wake"
 	OutboxKindCheckLook        OutboxKind = "check_look"
 	OutboxKindCheckBound       OutboxKind = "check_bound"
@@ -179,7 +180,7 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
+	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward},
 	LaneClaim:       {OutboxKindClaimRelease},
@@ -2252,6 +2253,122 @@ type IssueBranch struct {
 
 func (IssueBranch) OutboxKind() OutboxKind { return OutboxKindIssueBranch }
 
+// TaskBranch makes on GitHub the branch of a task of the plan of the row's issue
+// (PlanTask.BranchOf, Postgres.AssignTaskBranch) from the work of the tasks it needs: at the
+// repository's default branch for a task with no needs, at the head of its one need, and at its
+// first need with a merge of each other need for a task with several, writing on the task's row
+// each need whose merge conflicted (Postgres.SetJoinConflicts). The workflow queues one for a task
+// that does not take the issue's own branch, and for a task on the issue's own branch that has
+// needs, whose work IssueBranch's branch at the default branch lacks (workflow's startTaskCopy); a
+// task on the issue's own branch with no needs queues none, since IssueBranch makes that branch,
+// so the one task of a plan of one queues none. No start of the issue waits for a row of this
+// kind, as one waits for IssueBranch (outboxInOrder), so a branch GitHub keeps refusing holds back
+// no role of the issue.
+type TaskBranch struct {
+	// Generation is the issue generation of the task's plan. A row that serves no task that starts,
+	// one of an earlier generation among them, finishes without acting.
+	Generation uint64 `json:"generation"`
+	// Task is the id of the task, as the plan's rows name it.
+	Task string `json:"task"`
+}
+
+func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
+
+// The stages of a merge read, in the order the census runs them (MergeReadProgress.Stage). The
+// empty stage is a read not started.
+const (
+	MergeReadStageLinks      = "links"
+	MergeReadStageResults    = "results"
+	MergeReadStageBases      = "bases"
+	MergeReadStageCandidates = "candidates"
+)
+
+// The states of a merge read beside the stage it stands at (MergeReadProgress.State). The empty
+// state is a read still reading.
+const (
+	// MergeReadStateUnread is a search that completed and found no candidate that answers.
+	MergeReadStateUnread = "unread"
+	// MergeReadStateStopped is a stage whose third attempt failed: no automatic attempt follows.
+	MergeReadStateStopped = "stopped"
+)
+
+// MergeReadMaxFailures is the failed attempts one stage of a merge read may count: after the third
+// it stops (MergeReadStateStopped).
+const MergeReadMaxFailures = 3
+
+// MergeReadProgress is the saved stage of one merge read, which a later turn resumes from. Each
+// field is optional and its zero value is a read not started. Stage is the stage the read stands
+// at, State whether it reads, ended unread or stopped. Cursor is the next page, or the deferred
+// redirect, of the current base's commits/{sha}/pulls listing, empty for its first page. Resolved
+// is the repository Dispatch resolves the issue to, read at the links stage and kept so the results
+// stage filters its bases and candidates by the links' own rule (linkOfIssue), empty where Dispatch
+// names none. Bases are the merge commits whose pull requests the read lists, and Candidates the
+// pull requests it reads. Attempts counts every GET attempt reserved, retries and redirects
+// included, and Failures the failed attempts of the current stage, with Cause the last failure's
+// text and RetryAt the stage's next attempt after it. Reserved is an attempt reserved whose answer
+// is not saved yet, and Uncertain counts such attempts a crash left. No token or credential is kept
+// here.
+type MergeReadProgress struct {
+	Stage      string               `json:"stage,omitempty"`
+	State      string               `json:"state,omitempty"`
+	Cursor     string               `json:"cursor,omitempty"`
+	Resolved   string               `json:"resolved,omitempty"`
+	Bases      []MergeReadBase      `json:"bases,omitempty"`
+	Candidates []MergeReadCandidate `json:"candidates,omitempty"`
+	Attempts   int                  `json:"attempts,omitempty"`
+	Failures   int                  `json:"failures,omitempty"`
+	Cause      string               `json:"cause,omitempty"`
+	RetryAt    time.Time            `json:"retryAt,omitzero"`
+	Reserved   bool                 `json:"reserved,omitempty"`
+	Uncertain  int                  `json:"uncertain,omitempty"`
+}
+
+// The sources of a merge read's base (MergeReadBase.Source): Dispatch's results read, or the
+// issue's production check.
+const (
+	MergeReadSourceResults    = "results"
+	MergeReadSourceProduction = "production"
+)
+
+// The sources of a merge read's candidate beside those two (MergeReadCandidate.Source): an
+// external link of the issue, a clock a clear kept, and the issue's retained pull request row.
+const (
+	MergeReadSourceLink     = "link"
+	MergeReadSourceCleared  = "cleared"
+	MergeReadSourceRetained = "retained"
+)
+
+// MergeReadBase is one merge commit whose pull requests a merge read lists
+// (GET /repos/{repo}/commits/{sha}/pulls): its repository, its commit, where it was found, and
+// whether every page of its listing was read.
+type MergeReadBase struct {
+	Repo   string `json:"repo"`
+	SHA    string `json:"sha"`
+	Source string `json:"source"`
+	Done   bool   `json:"done,omitempty"`
+}
+
+// MergeReadCandidate is one pull request a merge read reads (GET /repos/{repo}/pulls/{n}): its
+// repository and number, where it was found, and its answer, nil until that read answered.
+type MergeReadCandidate struct {
+	Repo   string           `json:"repo"`
+	Number int              `json:"number"`
+	Source string           `json:"source"`
+	Answer *MergeReadAnswer `json:"answer,omitempty"`
+}
+
+// MergeReadAnswer is what GitHub answered of one candidate: whether it merged, whether it names
+// the issue (its branch or its body), so it may answer the read, and its final head, merge commit,
+// base and merged_at where it merged.
+type MergeReadAnswer struct {
+	Merged   bool      `json:"merged"`
+	Names    bool      `json:"names"`
+	Head     string    `json:"head,omitempty"`
+	SHA      string    `json:"sha,omitempty"`
+	Base     string    `json:"base,omitempty"`
+	MergedAt time.Time `json:"mergedAt,omitzero"`
+}
+
 // CheckWakeDue is the one row that can start a production check's next look beside the check's
 // own bound (CheckBound): the wake the checking agent named for itself on a pending report
 // (ProductionCheck.WakeAt), or the retry of a look nobody reported. It is enqueued at the end of a
@@ -3185,6 +3302,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindTaskBranch:
+		value := TaskBranch{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindCheckWake:
 		value := CheckWakeDue{}
 		if err := decoder.Decode(&value); err != nil {
@@ -3341,6 +3464,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			}
 		}
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case TaskBranch:
+		if value.Task == "" {
+			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
+		}
 	case PendingBasisSeed:
 		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {
 			return fmt.Errorf("a pending-basis seed names the root's step and document, the ancestor's document and the version its request asks approval of, the request, the generation that registered the step and when it registered")
@@ -3961,6 +4088,13 @@ func designReview(decision DecisionKind) bool {
 // session was not lost: nothing of it was deleted. No earlier release decodes it, so the way back
 // of migration 20261120042902 deletes its unsent rows.
 //
+// `pr-merged-into-base` is written by workflow's merged when an issue's pull request merges
+// into a known base other than the repository's default branch. It closes no issue and moves
+// no phase. The notice tells the architect above a child, or a root's own architect, what the
+// merge means for the issue and its production check. Earlier releases decode outbox payloads
+// strictly and refuse this kind, so the way back of migration 20261130100000 deletes its unsent
+// rows before rollback.
+//
 // `workspace-kept` (WorkspaceKeptNotice) is a pod no role runs in that the daemon keeps for its
 // disk, or a pod an update round kept for its disk; `workspace-taken` (WorkspaceTakenNotice) is a
 // replacement that still took a disk that may hold work.
@@ -4000,7 +4134,7 @@ func designReview(decision DecisionKind) bool {
 // (docs/kubernetes.md, "Rolling back the release that tells an architect its base merged").
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
-	"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
+	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
 	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested", "resting-root",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
@@ -4012,6 +4146,10 @@ var validNoticeKinds = []NoticeKind{
 	HookPromptUndeliveredNotice,
 	OwnerStepNotice, BaseMergedNotice,
 }
+
+// PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
+// (validNoticeKinds says when it is written).
+const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
 // OwnerStepNotice is the notice of the owner's acceptance, told to the owner by rule (OwnerClaim),
 // the issue's own architect, and to no architect above it (validNoticeKinds says when it is

@@ -423,12 +423,10 @@ func runStage(t *testing.T, plan stagePlan) error {
 	if err := os.Symlink(filepath.Join(plan.Mount, "run", "home-mounts"), homeMounts); err != nil {
 		return err
 	}
+	if err := layOutRoles(rolesDir, fixedRoot, map[string]string{plan.Role: "launcher-token-" + plan.Role, plan.Sibling: "launcher-token-" + plan.Sibling}); err != nil {
+		return err
+	}
 	for _, role := range []string{plan.Role, plan.Sibling} {
-		for _, name := range []string{RoleLauncherDir, RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
-			if err := os.MkdirAll(filepath.Join(rolesDir, role, name), 0o755); err != nil {
-				return err
-			}
-		}
 		if err := os.MkdirAll(filepath.Join(rolesDir, role, RoleGHDir, plan.Owner), 0o755); err != nil {
 			return err
 		}
@@ -436,7 +434,6 @@ func runStage(t *testing.T, plan stagePlan) error {
 			return err
 		}
 		for path, content := range map[string]string{
-			filepath.Join(rolesDir, role, RoleLauncherDir, LauncherTokenFile):        "launcher-token-" + role,
 			filepath.Join(rolesDir, role, RoleGHDir, plan.Owner, "hosts.yml"):        "gh-" + role,
 			filepath.Join(rolesDir, role, RolePrivateDir, "g1", "LEGION_BOOT_TOKEN"): "boot-" + role,
 			filepath.Join(rolesDir, role, RoleAgentSecretsDir, "key.pem"):            "key-" + role,
@@ -444,11 +441,6 @@ func runStage(t *testing.T, plan stagePlan) error {
 			if err := os.WriteFile(path, []byte(content), 0o400); err != nil {
 				return err
 			}
-		}
-	}
-	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
-		if err := os.MkdirAll(filepath.Join(fixedRoot, name), 0o755); err != nil {
-			return err
 		}
 	}
 	// The pod's test database log, as the launcher makes it under the roles directory before any
@@ -688,19 +680,102 @@ func hiddenMount(path string) string {
 }
 
 // mountsAt is how many mounts this process's mount table lists at path, read from mountinfo
-// itself.
+// itself (ownMountLines).
 func mountsAt(path string) (int, error) {
-	table, err := os.ReadFile("/proc/self/mountinfo")
+	mounts, err := ownMountLines()
 	if err != nil {
 		return 0, err
 	}
 	count := 0
-	for _, line := range strings.Split(string(table), "\n") {
-		if fields := strings.Fields(line); len(fields) > 4 && fields[4] == path {
+	for _, mount := range mounts {
+		if mount.point == path {
 			count++
 		}
 	}
 	return count, nil
+}
+
+// mountLine is one line of a mountinfo (proc_pid_mountinfo(5)): its mount point, read through
+// mountinfo's escapes (unescapeMount); its filesystem type and super options, the first and third
+// fields after the lone `-` that ends its optional fields, the source between them aside, both ""
+// in a line that holds no such `-`; and the line itself.
+type mountLine struct {
+	point, fstype, options, line string
+}
+
+// mountLines is every mount table lists, a whole mountinfo, in its order: the one reader of a
+// mount table these tests share (mountsAt, mountPointsUnder, ownMountAt). A line too short to name
+// a mount point is in none.
+func mountLines(table string) []mountLine {
+	var mounts []mountLine
+	for each := range strings.Lines(table) {
+		fields := strings.Fields(each)
+		if len(fields) <= 4 {
+			continue
+		}
+		mount := mountLine{point: unescapeMount(fields[4]), line: strings.TrimSpace(each)}
+		if len(fields) >= 10 {
+			if dash := slices.Index(fields[6:], "-"); dash >= 0 && 6+dash+3 < len(fields) {
+				mount.fstype, mount.options = fields[6+dash+1], fields[6+dash+3]
+			}
+		}
+		mounts = append(mounts, mount)
+	}
+	return mounts
+}
+
+// ownMountLines is mountLines of this process's own /proc/self/mountinfo.
+func ownMountLines() ([]mountLine, error) {
+	table, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return nil, err
+	}
+	return mountLines(string(table)), nil
+}
+
+// lastMountAt is the mount of mounts at path whose type the table names that it lists last, which
+// Linux lists after the mounts it covers, and false where it lists none.
+func lastMountAt(mounts []mountLine, path string) (mountLine, bool) {
+	var last mountLine
+	found := false
+	for _, mount := range mounts {
+		if mount.point == path && mount.fstype != "" {
+			last, found = mount, true
+		}
+	}
+	return last, found
+}
+
+// ownMountAt is the mount this process's mount table lists last at path (lastMountAt).
+func ownMountAt(path string) (mountLine, error) {
+	mounts, err := ownMountLines()
+	if err != nil {
+		return mountLine{}, err
+	}
+	mount, found := lastMountAt(mounts, path)
+	if !found {
+		return mountLine{}, fmt.Errorf("this process's mountinfo lists no mount at %s", path)
+	}
+	return mount, nil
+}
+
+// mountOption is the value of one comma-separated option in options, "" for a flag with no value
+// or for an option options does not hold.
+func mountOption(options, name string) string {
+	for _, option := range strings.Split(options, ",") {
+		if key, value, _ := strings.Cut(option, "="); key == name {
+			return value
+		}
+	}
+	return ""
+}
+
+// mountFlag reports whether options holds the option name, with or without a value.
+func mountFlag(options, name string) bool {
+	return slices.ContainsFunc(strings.Split(options, ","), func(option string) bool {
+		key, _, _ := strings.Cut(option, "=")
+		return key == name
+	})
 }
 
 // reached is what path reaches where the stage hid a mount: `absent` where nothing is there, else
@@ -786,10 +861,6 @@ type roleHold struct {
 	userUnread, unreadable string
 }
 
-// nsGetParent is NS_GET_PARENT, _IO(0xb7, 0x2) (include/uapi/linux/nsfs.h): the ioctl that opens
-// the parent of the user namespace a descriptor holds.
-const nsGetParent = 0xb702
-
 // holdRole opens the namespaces of role-init at pid (roleHold), each named by its link, and keeps
 // those the stage does not share. It checks, on the role's own user namespace, that the kernel
 // answers its parent with the stage's user namespace: where it does not (gVisor shows no real
@@ -854,22 +925,10 @@ func (hold roleHold) close() {
 	}
 }
 
-// namespaceParent opens the parent of the user namespace file holds (NS_GET_PARENT). The kernel
-// refuses it, with EPERM, for a parent outside the caller's own user namespace and those under
-// it.
-func namespaceParent(file *os.File) (*os.File, error) {
-	fd, err := unix.IoctlRetInt(int(file.Fd()), nsGetParent)
-	if err != nil {
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), "parent user namespace"), nil
-}
-
-// sameNamespace says whether two namespace descriptors hold one namespace: the same inode of the
-// same namespace filesystem.
+// sameNamespace says whether two namespace descriptors hold one namespace (sameStat).
 func sameNamespace(a, b *os.File) bool {
 	var one, two unix.Stat_t
-	return unix.Fstat(int(a.Fd()), &one) == nil && unix.Fstat(int(b.Fd()), &two) == nil && one.Dev == two.Dev && one.Ino == two.Ino
+	return unix.Fstat(int(a.Fd()), &one) == nil && unix.Fstat(int(b.Fd()), &two) == nil && sameStat(one, two)
 }
 
 // takeDetached is the stage's reading of the generation whose line is who, whose detached process
@@ -1139,7 +1198,7 @@ func (process *processNamespaces) in(hold roleHold) (string, error) {
 	}
 	process.walk()
 	for _, each := range process.ancestry {
-		if each.Dev == role.Dev && each.Ino == role.Ino {
+		if sameStat(each, role) {
 			return "in a user namespace of the role's", nil
 		}
 	}
@@ -2057,7 +2116,7 @@ func TestARefusedRoleHomeLayerNamesTheOptionsItTried(t *testing.T) {
 		},
 		Role: "a", Generation: 1,
 	}
-	err := privateHome(cfg, home, homes, work)
+	err := privateHome(cfg, home, homes, homeLayer{upper: upper, work: work})
 	if err == nil {
 		t.Fatalf("the role's home layer over the regular file %s went on, want the mount refused", home)
 	}
