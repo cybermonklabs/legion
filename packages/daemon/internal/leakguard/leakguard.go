@@ -59,6 +59,7 @@ package leakguard
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -147,14 +148,14 @@ type Options struct {
 	// Env is the environment the guard's children start from: the shared check, the visibility
 	// reads, the read of what a push's destination holds, and the git commands that read the
 	// push's records. Nil means this process's own environment (os.Environ()). Five children
-	// filter it: the read with no credential (Guard.lsRemote) uses lsRemoteInherits, the curl
-	// read (Guard.CurlGet) uses TokenChildKeeps, the destination read (Guard.advertised) uses
-	// heldReadInherits, the read of the push's configuration (Guard.pushConfiguration) keeps all
-	// of it but GIT_CONFIG (withoutConfigFile), and the read of git's own exec path
-	// (Guard.ownExecPath) keeps all of it but GIT_EXEC_PATH (withoutExecPath); and a gh read
-	// GhRead answers runs with that answer's environment alone. The guard adds the names that make
-	// a credential prompt fail closed (promptsNothing), blanks RunByRealGhVar, and adds each
-	// child's own names on top of those. Env is also where the guard reads RulesFileVar
+	// filter it: the anonymous Git reads for visibility and the fork parent (anonymousGit) use
+	// lsRemoteInherits, the curl read (Guard.CurlGet) uses TokenChildKeeps, the destination read
+	// (Guard.advertised) uses heldReadInherits, the read of the push's configuration
+	// (Guard.pushConfiguration) keeps all of it but GIT_CONFIG (withoutConfigFile), and the read of
+	// git's own exec path (Guard.ownExecPath) keeps all of it but GIT_EXEC_PATH (withoutExecPath);
+	// and a gh read GhRead answers runs with that answer's environment alone. The guard adds the
+	// names that make a credential prompt fail closed (promptsNothing), blanks RunByRealGhVar, and
+	// adds each child's own names on top of those. Env is also where the guard reads RulesFileVar
 	// (Guard.rules).
 	Env []string
 	// Curl is the curl the guard's reads through curl run (Guard.CurlGet). Empty is the ordinary
@@ -163,6 +164,9 @@ type Options struct {
 	// it with a stand-in of its own: no shipped binary sets it, and cmd/legion's test binary sets
 	// the value it passes from LEGION_CMD_TEST_CURL (its TestMain).
 	Curl string
+	// Stderr receives Guard.Push's diagnostics about a fork parent it could not read or a
+	// scratch repository it could not remove (Guard.parentLine). Nil means os.Stderr.
+	Stderr io.Writer
 	// RoleState is the role's own state volume base directory where private and internal
 	// repository visibility answers are kept for privateVisibilityBound. Empty takes
 	// roleStateBase (RoleStateBase in the binary, and a temporary directory in this package's

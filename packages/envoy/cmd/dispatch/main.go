@@ -398,6 +398,10 @@ type bootConfig struct {
 	// (textversions.Run), so it takes no hold and writes no row of search_text_versions or its
 	// cursor. Unset or on, it starts the fill.
 	SearchFillOff bool
+	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER (searchHedgeAfter): how long a search of the
+	// present lets its meaning statement run before it starts its keyword statement beside it
+	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
+	SearchHedgeAfter time.Duration
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
@@ -2030,6 +2034,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.SearchFillOff, err = searchFillOff(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
+		return bootConfig{}, err
+	}
 	for _, setting := range []struct {
 		name   string
 		target *time.Duration
@@ -2606,6 +2613,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.LegionStatusScope = boot.LegionStatusScope
+	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
@@ -2787,6 +2795,25 @@ func searchFillOff(env settingValues) (bool, error) {
 	default:
 		return false, fmt.Errorf("DISPATCH_SEARCH_FILL=%q (expected on or off)", value)
 	}
+}
+
+// searchHedgeAfter reads DISPATCH_SEARCH_HEDGE_AFTER, a Go duration with whitespace at either end
+// ignored: how long a search of the present lets its meaning statement run before it starts its
+// keyword statement beside it. Unset or empty, it is 0, no hedge, and search runs the meaning
+// statement under its whole bound and then one keyword read of 1 s, the fallback after the
+// bound. A value that is not a positive duration below api.SearchStatementBound refuses the
+// boot, naming the variable: a hedge at or past the bound would leave the keyword statement no
+// time inside it.
+func searchHedgeAfter(env settingValues) (time.Duration, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_SEARCH_HEDGE_AFTER"))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 || value >= api.SearchStatementBound {
+		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, api.SearchStatementBound)
+	}
+	return value, nil
 }
 
 // openFileStore is the uploaded-file store boot names (files.Open: gs://<bucket> is a Cloud
