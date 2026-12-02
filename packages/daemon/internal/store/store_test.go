@@ -813,7 +813,7 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 // aboveEveryOther is the four migration versions that stand above every other embedded migration,
 // in version order: a test that leaves them out builds a database of every migration below
 // 20261201223437.
-var aboveEveryOther = []int{doneByChecksVersion, mergedNewWorkVersion, branchRefusalsVersion, migrations.TaskCopies}
+var aboveEveryOther = []int{doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, branchRefusalsVersion}
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
 // zero row where it holds none (record.PhaseRowOf). The migration tests read a row through the
@@ -1120,7 +1120,7 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // stands above 20261126110259, and those, 20261122154643, 20261119203047 and 20261119003157 write
 // it too, while 20261111090000, 20261111091500, 20261116144907, 20261123212127, 20261129151407,
 // 20261130050204, 20261130114611, 20261130141605, 20261130141611, 20261201022640 and
-// 20261201223439 write none. The cache trimmer's two, 20261111090000 and 20261111091500, read no
+// 20261202160500 write none. The cache trimmer's two, 20261111090000 and 20261111091500, read no
 // column a version of the list adds either, so neither is in the list, and nor are the four of
 // cybermonklabs/legion#3712 (20261112012123, 20261112215432, 20261118073048 and 20261122212816):
 // none writes outbox_kind_check, and each changes only tables and columns that versions outside
@@ -1152,8 +1152,8 @@ var thisRelease = map[int]bool{
 	20261201022640:        true,
 	20261201223437:        true,
 	20261201223438:        true,
-	20261201223439:        true,
 	migrations.TaskCopies: true,
+	20261202160500:        true,
 }
 
 const idleRelease = 20261101222956

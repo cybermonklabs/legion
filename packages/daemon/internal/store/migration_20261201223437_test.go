@@ -353,10 +353,10 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
-	runTheTaskCopiesWayBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
 	}
+	runTheTaskCopiesWayBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", mergedNewWorkRelease, err)
 	}
@@ -387,7 +387,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	}
 
 	before := emptyStore(t)
-	migrateAllBut(t, before, doneByChecksVersion, mergedNewWorkVersion, branchRefusalsVersion, migrations.TaskCopies)
+	migrateAllBut(t, before, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, branchRefusalsVersion)
 	if got, want := schemaShape(t, store), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store of every migration below 20261201223437:\nit holds besides: %q\nit lacks: %q", extra, missing)
@@ -411,10 +411,10 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
-		runTheTaskCopiesWayBack(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
 			t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
 		}
+		runTheTaskCopiesWayBack(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {
 			t.Fatalf("run the way back of %s, which runs before this one: %v", mergedNewWorkRelease, err)
 		}
@@ -488,13 +488,13 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
-// version recorded. This migration and the three above it (merged_new_work, branch_refusals and
-// task_copies) are the versions that database lacks, and all four stand above every other embedded
-// migration, so the upgrade applies them last, in version order, as a fresh database does. Were one
-// of them below another migration that writes one of the same objects, the fresh database would end
-// at that other migration's text and the upgraded one at its own, and the two lines are what this
-// test prints. A database of every migration but 20261202072600_task_copies is compared in
-// migration_20261202072600_test.go.
+// version recorded. This migration and the three above it (merged_new_work, task_copies and
+// branch_refusals) are the versions that database lacks, and all four stand above every other
+// embedded migration, so the upgrade applies them last, in version order, as a fresh database
+// does. Were one of them below another migration that writes one of the same objects, the fresh
+// database would end at that other migration's text and the upgraded one at its own, and the two
+// lines are what this test prints. A database of every migration below 20261202072600_task_copies
+// is compared in migration_20261202072600_test.go.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)

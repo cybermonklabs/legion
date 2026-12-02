@@ -3888,29 +3888,6 @@ Each other later version of the plan and each `stop_task` on the issue is answer
 That lasts until the issue's next run, whose first step passes the plan over, or until the issue leaves the workflow, which ends the run.
 Rolling forward again also costs the window the other way: an issue the earlier release drew while it ran reads the empty word afterwards and runs as an issue with no experiment does.
 
-#### Rolling back the release that ends a branch row GitHub refuses for good
-
-This release's migration `20261201223439_branch_refusals.up.sql` adds the table `branch_refusals`.
-The table records the first branch row of each issue and generation refused for good, and no later one.
-An earlier release names the table in no statement.
-
-Run the way back below at the rollback, with every project's daemon on that database stopped.
-Run it before the way back of [the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column).
-Run it with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
-It is one transaction, and each of its statements runs again with no error.
-
-```sql
-begin;
-delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'branch-refused';
-drop table if exists branch_refusals;
-delete from schema_version where version = 20261201223439;
-commit;
-```
-
-The header of `20261201223439_branch_refusals.up.sql` carries this same block.
-
-The way back deletes each unsent `branch-refused` notice, which an earlier release does not decode, drops the table `branch_refusals`, so the state names no `branchRefused`, and deletes the migration's version row.
-
 #### Rolling back the release that adds the request kind, the merge read kind and the never-merged column
 
 This release's migration `20261201223438_merged_new_work.up.sql` adds the kind `request` to the table `defects`, the outbox kind `merge_read`, and the column `issues.never_merged_confirmed`.
@@ -5445,7 +5422,6 @@ This migration carries no way back.
 
 20261201223437_done_by_checks adds the phase `verifying`, the merge snapshot, the close wait's columns and the branch start's mark of `issues`, two columns of `production_checks`, one of `pending_task_deliveries`, the tables `defects` and `close_reads` and two outbox kinds, and it writes none of the six, so the block holds over it; a rollback past it runs the two blocks of its own section first, [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass), which drop what the migration adds and delete its version row, while `phases.entry` stands.
 20261201223438_merged_new_work adds the kind `request` to `defects`, the outbox kind `merge_read` and the column `issues.never_merged_confirmed`, and it writes none of the six, so the block holds over it; a rollback past it runs the block of its own section first, [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column), before the blocks of the release that closes an issue when its checks pass.
-20261201223439_branch_refusals adds the table `branch_refusals`, and it writes none of the six, so the block holds over it; a rollback past it first runs the block of [Rolling back the release that ends a branch row GitHub refuses for good](#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good), its own section.
 20261202072600_task_copies, of dispatch://INFRA-4113, adds the columns `plan_tasks.branch` and `plan_tasks.join_conflicts` at their defaults, no branch and no conflicted join, and the table `plan_branches`, with one row for each issue and generation whose plan holds a task, which gives `legion/<KEY>` to that generation as for a plan of one task (`one_task`), and writes the outbox's kind check again after 20261201223438_merged_new_work does, with `task_branch` added to that migration's list of forty kinds, `merge_read`, `close_read`, `close_wait_publish`, `project_controller_publish`, `retro_bound` and the three state kinds among it and `merge_holds_changed` not; it touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, the last paragraph of that header, with every daemon of the database stopped, which deletes each queued `task_branch` row, a kind the release before does not decode, writes the kind check again as 20261201223438_merged_new_work wrote it, which keeps every other kind admitted, drops the two columns and the table `plan_branches` and deletes its version row, so that the roll-forward adds the columns again at their defaults and creates the table again with those rows; a rollback past 20261201223438_merged_new_work or 20261201223437_done_by_checks runs it before the blocks of those two, since the ways back of a rollback run newest first.
 Each migration recorded after 20261202072600_task_copies has its entry in a file of its own, [`docs/rollbacks/<migration>.md`](rollbacks/README.md), and those files, in name order, are the rest of this list.
 

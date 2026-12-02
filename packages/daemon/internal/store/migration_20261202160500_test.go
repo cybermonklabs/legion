@@ -10,23 +10,25 @@ import (
 
 // branchRefusalsVersion is the version of the migration this file tests, so the test can name the
 // store of the release before it whatever lands beside it.
-const branchRefusalsVersion = 20261201223439
+const branchRefusalsVersion = 20261202160500
 
 // branchRefusalsRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
 const branchRefusalsRelease = "the release that ends a branch row GitHub refuses for good"
 
 // The way back of the release that ends a branch row GitHub refuses for good, run as the
-// migration's header and docs/kubernetes.md carry it: one transaction, here on a connection of its
-// own. The store holds, for two projects, a refusal of each issue's branch row and a branch-refused
-// notice in each of the outbox's two notice kinds, and beside them rows the release before reads: a
-// notice and a controller notice of other kinds, and a branch row. The way back deletes the two
-// branch-refused notices, which the release before does not decode, keeps every other row of the
-// outbox and every issue, drops the table and deletes the migration's version row. The store is
-// then exactly the store the release before migrated, which is the store that release boots on. The
-// guide says each statement runs again with no error, so the block runs a second time and must
-// leave the store as the first run left it. The roll forward then applies the migration again: the
-// table comes back, empty, and the schema is the one this release migrated.
+// migration's header and its rollback file, docs/rollbacks/20261202160500_branch_refusals.md, carry
+// it: one transaction, here on a connection of its own. The store holds, for two projects, a
+// refusal of each issue's branch row and a branch-refused notice in each of the outbox's two notice
+// kinds, and beside them rows the release before reads: a notice and a controller notice of other
+// kinds, and a branch row. The way back deletes the two branch-refused notices, which the release
+// before does not decode, keeps every other row of the outbox and every issue, drops the table and
+// deletes the migration's version row. The store is then exactly the store the release before
+// migrated, every embedded migration but this one, which stands above 20261202072600_task_copies,
+// and that is the store that release boots on. The rollback file says each statement runs again
+// with no error, so the block runs a second time and must leave the store as the first run left
+// it. The roll forward then applies the migration again: the table comes back, empty, and the
+// schema is the one this release migrated.
 //
 // The negative controls are the block without `if exists` on its drop, whose second run fails on
 // the table the first run dropped, and the block without its delete, after which the outbox still
