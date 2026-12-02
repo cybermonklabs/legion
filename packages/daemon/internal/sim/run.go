@@ -166,6 +166,11 @@ type queueEntry struct {
 	// counted says the issue whose work it is has counted the entry already, which a stay
 	// that enters the queue again after a removal is before it is offered (run.reEnter).
 	counted bool
+	// stays is how long the models say the stay lasts and drawn says they were asked: the
+	// outcome is drawn when the stay is offered, so that every merge rule reads the models
+	// and no exit of the window a forecast is about (run.drawStay).
+	stays time.Duration
+	drawn bool
 }
 
 // read is the entry as a merge rule reads it.
@@ -1059,6 +1064,7 @@ func (r *run) offerEntry(entry *queueEntry) {
 		iss.inQueue++
 	}
 	entry.counted = true
+	r.drawStay(entry, r.now)
 	r.stepQueue(queue)
 }
 
@@ -1097,6 +1103,9 @@ func (r *run) ask(queue *queueRun) Queue {
 		Conflicts: repoConflicts{run: r, repo: queue.repo},
 		Draw:      r.draws.of(DrawMerge),
 	}
+	if r.lengths != nil {
+		ask.Run = func() (time.Duration, bool) { return r.drawGroupRun(queue.repo) }
+	}
 	for at, entry := range queue.entries {
 		ask.Entries[at] = entry.read()
 	}
@@ -1120,7 +1129,7 @@ func (r *run) admit(queue *queueRun, enters []int) bool {
 		entry.entered = r.now
 		entry.wait = r.signals.queued(r.now)
 		entry.stay = len(queue.stays)
-		r.drawStay(entry)
+		r.drawStay(entry, r.now)
 		queue.stays = append(queue.stays, Stay{Entered: r.now})
 		queue.entries = append(queue.entries, entry)
 		moved = true
@@ -1130,7 +1139,8 @@ func (r *run) admit(queue *queueRun, enters []int) bool {
 
 // release takes out of its queue each entry a step named: its stay ends as the step says, the
 // issue whose work it was counts it out, and that issue leaves the workflow where nothing of
-// it is left.
+// it is left. Under the models of R5 the cause of a removal is the models' own, since the
+// causes the record or the rule's own work name are outcomes of the held-out window.
 func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 	moved := false
 	for _, outcome := range leaves {
@@ -1143,6 +1153,9 @@ func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 		entry := queue.entries[place]
 		queue.entries = slices.Delete(queue.entries, place, place+1)
 		r.signals.left(entry.wait, r.now)
+		if r.lengths != nil && !outcome.Merged {
+			outcome.Cause = r.drawRemoval(entry.repo)
+		}
 		stay := &queue.stays[entry.stay]
 		stay.Exited, stay.Merged, stay.Cause = r.now, outcome.Merged, outcome.Cause
 		if outcome.Merged {

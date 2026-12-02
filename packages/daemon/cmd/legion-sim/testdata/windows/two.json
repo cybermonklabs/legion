@@ -24,14 +24,50 @@
       "rank": [{ "at": "2001-03-06T09:00:00Z", "rank": "a" }],
       "timeline": {
         "segments": [
-          { "phase": "planning", "start": "2001-03-06T09:00:00Z", "end": "2001-03-06T10:00:00Z", "endedBy": "move", "outcome": "planner_completed" },
-          { "phase": "implementing", "start": "2001-03-06T10:00:00Z", "end": "2001-03-06T11:30:00Z", "endedBy": "move", "outcome": "implementer_completed" },
-          { "phase": "reviewing", "start": "2001-03-06T11:30:00Z", "end": "2001-03-06T12:00:00Z", "endedBy": "move", "outcome": "review_approved" },
-          { "phase": "merging", "start": "2001-03-06T12:00:00Z", "end": "2001-03-06T12:40:00Z", "endedBy": "move", "outcome": "merged" }
+          {
+            "phase": "planning",
+            "start": "2001-03-06T09:00:00Z",
+            "end": "2001-03-06T10:00:00Z",
+            "endedBy": "move",
+            "outcome": "planner_completed"
+          },
+          {
+            "phase": "implementing",
+            "start": "2001-03-06T10:00:00Z",
+            "end": "2001-03-06T11:30:00Z",
+            "endedBy": "move",
+            "outcome": "implementer_completed"
+          },
+          {
+            "phase": "reviewing",
+            "start": "2001-03-06T11:30:00Z",
+            "end": "2001-03-06T12:00:00Z",
+            "endedBy": "move",
+            "outcome": "review_approved"
+          },
+          {
+            "phase": "merging",
+            "start": "2001-03-06T12:00:00Z",
+            "end": "2001-03-06T12:40:00Z",
+            "endedBy": "move",
+            "outcome": "merged"
+          }
         ],
         "turns": [
-          { "role": "planner", "generation": 1, "start": "2001-03-06T09:00:00Z", "end": "2001-03-06T10:00:00Z", "endedBy": "ended" },
-          { "role": "implementer", "generation": 1, "start": "2001-03-06T10:00:00Z", "end": "2001-03-06T11:30:00Z", "endedBy": "ended" }
+          {
+            "role": "planner",
+            "generation": 1,
+            "start": "2001-03-06T09:00:00Z",
+            "end": "2001-03-06T10:00:00Z",
+            "endedBy": "ended"
+          },
+          {
+            "role": "implementer",
+            "generation": 1,
+            "start": "2001-03-06T10:00:00Z",
+            "end": "2001-03-06T11:30:00Z",
+            "endedBy": "ended"
+          }
         ]
       }
     },
@@ -43,20 +79,61 @@
       "labels": [{ "at": "2001-03-06T09:30:00Z", "labels": ["legion"] }],
       "rank": [{ "at": "2001-03-06T09:30:00Z", "rank": "b" }],
       "asks": [
-        { "id": "ask-1", "askedOf": "person-1", "opened": "2001-03-06T11:00:00Z", "answered": "2001-03-06T11:30:00Z" }
+        {
+          "id": "ask-1",
+          "askedOf": "person-1",
+          "opened": "2001-03-06T11:00:00Z",
+          "answered": "2001-03-06T11:30:00Z"
+        }
       ],
       "timeline": {
         "segments": [
-          { "phase": "implementing", "start": "2001-03-06T10:00:00Z", "end": "2001-03-06T12:00:00Z", "endedBy": "move", "outcome": "implementer_completed" },
-          { "phase": "reviewing", "start": "2001-03-06T12:00:00Z", "end": "2001-03-06T12:30:00Z", "endedBy": "move", "outcome": "review_rejected" },
-          { "phase": "implementing", "start": "2001-03-06T12:30:00Z", "end": "2001-03-06T13:10:00Z", "endedBy": "move", "outcome": "implementer_completed" },
-          { "phase": "merging", "start": "2001-03-06T13:10:00Z", "end": "2001-03-06T13:40:00Z", "endedBy": "move", "outcome": "merged" }
+          {
+            "phase": "implementing",
+            "start": "2001-03-06T10:00:00Z",
+            "end": "2001-03-06T12:00:00Z",
+            "endedBy": "move",
+            "outcome": "implementer_completed"
+          },
+          {
+            "phase": "reviewing",
+            "start": "2001-03-06T12:00:00Z",
+            "end": "2001-03-06T12:30:00Z",
+            "endedBy": "move",
+            "outcome": "review_rejected"
+          },
+          {
+            "phase": "implementing",
+            "start": "2001-03-06T12:30:00Z",
+            "end": "2001-03-06T13:10:00Z",
+            "endedBy": "move",
+            "outcome": "implementer_completed"
+          },
+          {
+            "phase": "merging",
+            "start": "2001-03-06T13:10:00Z",
+            "end": "2001-03-06T13:40:00Z",
+            "endedBy": "move",
+            "outcome": "merged"
+          }
         ],
         "moves": [
-          { "at": "2001-03-06T12:30:00Z", "from": "reviewing", "to": "implementing", "trigger": "review_rejected", "cause": "review_changes" }
+          {
+            "at": "2001-03-06T12:30:00Z",
+            "from": "reviewing",
+            "to": "implementing",
+            "trigger": "review_rejected",
+            "cause": "review_changes"
+          }
         ],
         "turns": [
-          { "role": "implementer", "generation": 1, "start": "2001-03-06T10:00:00Z", "end": "2001-03-06T12:00:00Z", "endedBy": "ended" }
+          {
+            "role": "implementer",
+            "generation": 1,
+            "start": "2001-03-06T10:00:00Z",
+            "end": "2001-03-06T12:00:00Z",
+            "endedBy": "ended"
+          }
         ]
       }
     }
@@ -101,10 +178,22 @@
           "base": "main",
           "heads": [{ "sha": "h1", "at": "2001-03-06T11:30:00Z", "pathSet": -1 }],
           "checks": [
-            { "name": "ci", "headSha": "h1", "conclusion": "success", "started": "2001-03-06T11:35:00Z", "ended": "2001-03-06T11:50:00Z" }
+            {
+              "name": "ci",
+              "headSha": "h1",
+              "conclusion": "success",
+              "started": "2001-03-06T11:35:00Z",
+              "ended": "2001-03-06T11:50:00Z"
+            }
           ],
           "queueStays": [
-            { "entered": "2001-03-06T12:02:00Z", "exited": "2001-03-06T12:30:00Z", "merged": true, "exitCause": "merged", "exitCauseSource": "classifier" }
+            {
+              "entered": "2001-03-06T12:02:00Z",
+              "exited": "2001-03-06T12:30:00Z",
+              "merged": true,
+              "exitCause": "merged",
+              "exitCauseSource": "classifier"
+            }
           ]
         },
         {
@@ -113,11 +202,28 @@
           "base": "main",
           "heads": [{ "sha": "h2", "at": "2001-03-06T13:00:00Z", "pathSet": -1 }],
           "checks": [
-            { "name": "ci", "headSha": "h2", "conclusion": "failure", "started": "2001-03-06T13:12:00Z", "ended": "2001-03-06T13:24:00Z" }
+            {
+              "name": "ci",
+              "headSha": "h2",
+              "conclusion": "failure",
+              "started": "2001-03-06T13:12:00Z",
+              "ended": "2001-03-06T13:24:00Z"
+            }
           ],
           "queueStays": [
-            { "entered": "2001-03-06T13:12:00Z", "exited": "2001-03-06T13:26:00Z", "exitCause": "failed-checks", "exitCauseSource": "classifier" },
-            { "entered": "2001-03-06T13:30:00Z", "exited": "2001-03-06T13:38:00Z", "merged": true, "exitCause": "merged", "exitCauseSource": "classifier" }
+            {
+              "entered": "2001-03-06T13:12:00Z",
+              "exited": "2001-03-06T13:26:00Z",
+              "exitCause": "failed-checks",
+              "exitCauseSource": "classifier"
+            },
+            {
+              "entered": "2001-03-06T13:30:00Z",
+              "exited": "2001-03-06T13:38:00Z",
+              "merged": true,
+              "exitCause": "merged",
+              "exitCauseSource": "classifier"
+            }
           ]
         },
         {
@@ -125,7 +231,13 @@
           "otherProject": true,
           "base": "main",
           "queueStays": [
-            { "entered": "2001-03-06T11:00:00Z", "exited": "2001-03-06T11:40:00Z", "merged": true, "exitCause": "merged", "exitCauseSource": "github" }
+            {
+              "entered": "2001-03-06T11:00:00Z",
+              "exited": "2001-03-06T11:40:00Z",
+              "merged": true,
+              "exitCause": "merged",
+              "exitCauseSource": "github"
+            }
           ]
         }
       ]
@@ -140,7 +252,14 @@
       { "minute": "2001-03-06T10:00:00Z", "uncached": 1200 },
       { "minute": "2001-03-06T11:00:00Z", "uncached": 1800 }
     ],
-    "kills": [{ "at": "2001-03-06T10:30:00Z", "pod": "legion-acme-acme-1", "role": "implementer", "pid": 11 }]
+    "kills": [
+      {
+        "at": "2001-03-06T10:30:00Z",
+        "pod": "legion-acme-acme-1",
+        "role": "implementer",
+        "pid": 11
+      }
+    ]
   },
   "validation": {
     "removalReasons": [

@@ -78,19 +78,35 @@ func (r *run) answeredAt(key string, place int, ask window.Ask) time.Time {
 	return ask.Answered
 }
 
-// drawStay gives a pull request that has just entered a merge queue the outcome the models
-// draw in place of the record's own: how long it stays there, whether it merges and what
-// removed it. The merge rule then takes it out as it takes out any entry whose stay has run.
-func (r *run) drawStay(entry *queueEntry) {
+// drawStay gives a pull request offered to a merge queue the outcome the models draw in place
+// of the record's own: how long it stays there and whether it merges. It is drawn when the
+// stay is offered, before any merge rule reads it, and re-based on the moment the stay enters
+// the queue, so that a rule reads no exit of the window the forecast is about.
+func (r *run) drawStay(entry *queueEntry, from time.Time) {
 	if r.lengths == nil {
 		return
 	}
-	stays, merged, cause := r.lengths.Stay(entry.repo, entry.otherProject, r.draws.of(DrawStay))
-	r.drew[DrawnStay]++
-	entry.recExited, entry.merged, entry.cause = entry.entered.Add(stays), merged, cause
-	if merged {
-		entry.cause = ""
+	if !entry.drawn {
+		entry.stays, entry.merged = r.lengths.Stay(entry.repo, entry.otherProject, r.draws.of(DrawStay))
+		entry.drawn, entry.cause = true, ""
+		r.drew[DrawnStay]++
 	}
+	entry.recExited = from.Add(entry.stays)
+}
+
+// drawRemoval is the cause the models give a removal from the merge queue of repo, which
+// stands in place of the cause the record or the merge rule's own work named.
+func (r *run) drawRemoval(repo string) string {
+	r.drew[DrawnRemoval]++
+	return r.lengths.Removal(repo, r.draws.of(DrawStay))
+}
+
+// drawGroupRun is how long one group of the repository's merge queue runs and whether its
+// checks fail, as the models give it: what a merge rule that builds groups reads in place of
+// the runs the held-out window records (Queue.Run).
+func (r *run) drawGroupRun(repo string) (time.Duration, bool) {
+	r.drew[DrawnGroupRun]++
+	return r.lengths.GroupRun(repo, r.draws.of(DrawStay))
 }
 
 // reEnter puts a pull request the queue removed before the queue again, after the time the
@@ -135,7 +151,8 @@ func (r *run) drawnFrom() []Distribution {
 // drawnKinds is every kind of value a run takes from the models, in the order its output names
 // them.
 var drawnKinds = []Drawn{
-	DrawnSegment, DrawnSendBack, DrawnStay, DrawnReEnter, DrawnAnswer, DrawnConflictLoop,
+	DrawnSegment, DrawnSendBack, DrawnStay, DrawnGroupRun, DrawnRemoval, DrawnReEnter,
+	DrawnAnswer, DrawnConflictLoop,
 }
 
 // drawnSource is where the lengths of one kind came from: the models' own answer, and, for the

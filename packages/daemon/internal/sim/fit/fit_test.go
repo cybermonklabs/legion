@@ -163,6 +163,16 @@ func fixtureWindow(t *testing.T, day string, stretch int) window.Window {
 						Started: at(t, day, "12:10"), Ended: at(t, day, "12:20"),
 					}},
 				},
+				// A second group of the first pull request, which is a group the record's own
+				// queue built again.
+				{
+					PullRequest: firstPull, Base: "main", BaseSHA: "c1", HeadBranch: "gh-readonly-queue/main/3",
+					Start: at(t, day, "14:30"), End: at(t, day, "14:45"), Conclusion: "success",
+					Runs: []window.CheckRun{{
+						Name: "ci", HeadSHA: "g3", Conclusion: "success",
+						Started: at(t, day, "14:30"), Ended: at(t, day, "14:45"),
+					}},
+				},
 			},
 			PullRequests: []window.PullRequest{
 				{

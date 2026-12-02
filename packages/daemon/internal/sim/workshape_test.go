@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -338,5 +339,41 @@ func TestAConflictDefersForTheRoundUnderARuleThatSaysSo(t *testing.T) {
 				t.Errorf("ACME-1 was done at %s, want %s", done, each.done)
 			}
 		})
+	}
+}
+
+// TestARunOverSeedsCountsTheConflictsOfEachSeedByPhase proves that a run over seeds keeps the
+// conflicts each of its seeds decided, by the phase the issue stood in, so that a reader of a
+// forecast reads every seed and not the first alone.
+func TestARunOverSeedsCountsTheConflictsOfEachSeedByPhase(t *testing.T) {
+	t.Parallel()
+	iss := fixtureIssue(t, "ACME-1", "10:00",
+		work(t, phase.Implementing, "10:00", "11:00"),
+		work(t, phase.Merging, "11:00", "11:30"))
+	iss.Repo = conflictRepo
+	reads(iss, modelRead(t, "11:29", false))
+	w := recordedBy(conflictWindow(t, 2, iss, loopDonor(t)), recordedRule)
+
+	seeds := []uint64{1, 2, 3, 4, 5}
+	model := alwaysConflicts
+	opts := Options{
+		Admission: recordedRule, Merge: "recorded", Priority: "priority-first",
+		Seeds: seeds, Conflicts: &model,
+	}
+	report, err := RunSeeds(w, opts)
+	if err != nil {
+		t.Fatalf("RunSeeds: %v", err)
+	}
+	if len(report.ConflictPhases) != len(seeds) {
+		t.Fatalf("the run kept the conflicts of %d seeds, want %d", len(report.ConflictPhases), len(seeds))
+	}
+	for at, seed := range seeds {
+		each := opts
+		each.Seed, each.Seeds = seed, nil
+		result := runFixture(t, w, each)
+		want := result.Conflicts.ByPhase()
+		if !reflect.DeepEqual(report.ConflictPhases[at], want) {
+			t.Errorf("seed %d decided %v, and the run over seeds kept %v", seed, want, report.ConflictPhases[at])
+		}
 	}
 }

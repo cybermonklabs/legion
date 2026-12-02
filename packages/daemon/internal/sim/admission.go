@@ -91,12 +91,24 @@ const priorityP0 = "P0"
 // moment its allowance next rises, which is no signal's reading.
 const allowanceCrossing = "allowance"
 
+// The names of the priority rules the recorded releases and the daemon ran their line in: the
+// recorded releases banded no priority, and ordered the work that came back first and the
+// rest by the board's rank (`rank`); the daemon's line bands by the priority admission reads
+// before that order (`priority-first`).
+const (
+	lineByRank          = "rank"
+	lineByPriorityFirst = "priority-first"
+)
+
 // slotRule is one rule of which issues hold one of the cap's admission slots and how the waiting
 // line gives them out. It is a value with a name: a run names one and every pass of that run is
 // decided by it, so two runs under two rules can run at once in one process.
 type slotRule struct {
 	// name is the rule's name, the word a caller picks it by.
 	name string
+	// order is the name of the priority rule the line of this rule ran in, which a forecast
+	// of a window this rule recorded runs under (R5: the rule that its daemon ran).
+	order string
 	// keepsSlotIn is every phase in which an issue the daemon has started keeps its slot. A
 	// phase it leaves out holds none, and a start of such a phase waits for no slot.
 	keepsSlotIn []phase.Phase
@@ -140,6 +152,16 @@ type slotRule struct {
 	signals signals.Mode
 	limits  map[string]float64
 }
+
+// LineOrder is an admission rule that names the priority rule its own line ran in: what a
+// forecast of a window that rule recorded orders its line by (R5). A rule that names none, as
+// a rule of a caller's own does, leaves the caller to name one.
+type LineOrder interface {
+	LineOrder() string
+}
+
+// LineOrder is the priority rule r's line ran in.
+func (r slotRule) LineOrder() string { return r.order }
 
 // keepsSlot says whether an issue standing at at keeps one of the cap's slots under r.
 func (r slotRule) keepsSlot(at phase.Phase) bool { return slices.Contains(r.keepsSlotIn, at) }
@@ -355,6 +377,7 @@ func beforeTheStepPhase() []phase.Phase {
 func windowTwoRule() slotRule {
 	return slotRule{
 		name:                     "legion-v19.57.3",
+		order:                    lineByRank,
 		keepsSlotIn:              everyWorkflowPhase(),
 		linkWaitGivesBack:        false,
 		childrenWaitGivesBack:    false,
@@ -376,6 +399,7 @@ func windowTwoRule() slotRule {
 func windowOneRule() slotRule {
 	return slotRule{
 		name:                     "legion-v20.42.5",
+		order:                    lineByRank,
 		keepsSlotIn:              beforeTheStepPhase(),
 		linkWaitGivesBack:        true,
 		childrenWaitGivesBack:    true,
@@ -398,6 +422,7 @@ func windowOneRule() slotRule {
 func windowThreeRule() slotRule {
 	return slotRule{
 		name:                     "legion-v22.14.1",
+		order:                    lineByRank,
 		keepsSlotIn:              beforeTheStepPhase(),
 		linkWaitGivesBack:        true,
 		childrenWaitGivesBack:    true,
@@ -419,12 +444,14 @@ func windowThreeRule() slotRule {
 // makes it.
 //
 // The order of the line that main also names (record.SlotRule.Order, the work that came back
-// first and the rest by rank, banded by the priority the daemon's line always bands by) is not a
-// choice of this rule: a run orders its line by the priority rule it names, and the rule that
-// orders it as the daemon's line stands is `priority-first`.
+// first and the rest by rank, banded by the priority the daemon's line always bands by) is the
+// rule's own line order, `priority-first`: a run orders its line by the priority rule it
+// names, and a forecast of a window under the rule its daemon ran takes that order from the
+// rule itself (LineOrder). The recorded releases banded no priority, so their order is `rank`.
 func mainRuleFrom(main record.SlotRule) slotRule {
 	return slotRule{
 		name:                     main.Name,
+		order:                    lineByPriorityFirst,
 		keepsSlotIn:              slices.Clone(main.KeepsSlotIn),
 		linkWaitGivesBack:        main.LinkWaitGivesBack,
 		childrenWaitGivesBack:    alwaysChildrenWaitGivesBack,

@@ -112,8 +112,10 @@ type Report struct {
 	ClassifiedRemovals int                 `json:"classifiedRemovals"`
 	RecordedChoices    []RecordedChoice    `json:"recordedChoices,omitempty"`
 	Measures           []Summary           `json:"measures"`
-	// Scorecards is the scorecard of each seed, in the order of Seeds.
-	Scorecards []Scorecard `json:"scorecards,omitempty"`
+	// Scorecards is the scorecard of each seed, in the order of Seeds, and ConflictPhases
+	// the conflicts each of those seeds decided, by the phase the issue stood in.
+	Scorecards     []Scorecard      `json:"scorecards,omitempty"`
+	ConflictPhases []ConflictCounts `json:"conflictPhases,omitempty"`
 }
 
 // RunSeeds runs w once for each seed opts names and answers the whole output: the run of the
@@ -168,6 +170,7 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 			report.Result = result
 		}
 		report.Scorecards = append(report.Scorecards, result.Scorecard)
+		report.ConflictPhases = append(report.ConflictPhases, result.Conflicts.ByPhase())
 		for _, distribution := range result.Distributions {
 			summed := drawn[distribution.Name]
 			summed.Name, summed.From = distribution.Name, distribution.From

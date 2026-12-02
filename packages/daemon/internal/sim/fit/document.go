@@ -98,12 +98,12 @@ func (r Result) Write(w io.Writer) error {
 
 	out.line("## The conflicts by phase")
 	out.line("")
-	out.line("The forecast column is the run of the first seed, %d.", r.Seeds[0])
+	out.line("The forecast column is the mean over the seeds the forecast ran.")
 	out.line("")
 	out.line("| phase | recorded | forecast |")
 	out.line("| --- | --- | --- |")
 	for _, each := range r.Conflicts {
-		out.line("| %s | %d | %d |", each.Phase, each.Recorded, each.Forecast)
+		out.line("| %s | %d | %s |", each.Phase, each.Recorded, number(each.Forecast))
 	}
 	out.line("")
 

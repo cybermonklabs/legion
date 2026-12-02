@@ -74,7 +74,7 @@ func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 			// the choices the releases after it brought.
 			name: "legion-v19.57.3",
 			want: slotRule{
-				name: "legion-v19.57.3", keepsSlotIn: everyPhase,
+				name: "legion-v19.57.3", order: lineByRank, keepsSlotIn: everyPhase,
 				conflict: conflictChecksRed, releaseAtReady: true,
 			},
 		},
@@ -83,7 +83,7 @@ func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 			// conflicting head moved back to implementing.
 			name: "legion-v20.42.5",
 			want: slotRule{
-				name: "legion-v20.42.5", keepsSlotIn: beforeStep,
+				name: "legion-v20.42.5", order: lineByRank, keepsSlotIn: beforeStep,
 				linkWaitGivesBack: true, childrenWaitGivesBack: true, conflict: conflictMovesBack,
 			},
 		},
@@ -92,7 +92,7 @@ func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 			// while the implementer merges the base forward at once, in every phase.
 			name: "legion-v22.14.1",
 			want: slotRule{
-				name: "legion-v22.14.1", keepsSlotIn: beforeStep,
+				name: "legion-v22.14.1", order: lineByRank, keepsSlotIn: beforeStep,
 				linkWaitGivesBack: true, childrenWaitGivesBack: true, conflict: conflictImplementerMergesForward,
 			},
 		},
@@ -101,7 +101,7 @@ func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 			// always makes.
 			name: "main",
 			want: slotRule{
-				name: "main", keepsSlotIn: today,
+				name: "main", order: lineByPriorityFirst, keepsSlotIn: today,
 				linkWaitGivesBack: true, childrenWaitGivesBack: true, waitStopsPhase: true,
 				openChildHoldsAcceptance: true, conflict: conflictMergeForward, startsNow: true,
 				retroAfterClose: true, conflictDefersForRound: true,

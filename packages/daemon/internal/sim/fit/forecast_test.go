@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim"
 )
 
 // fitted is the models of the two windows a forecast of the third reads.
@@ -59,6 +61,51 @@ func TestAForecastRefusesModelsFittedOnItsWindow(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAForecastRunsUnderTheRulesTheWindowRan proves R5's "under the rule that its daemon ran":
+// the admission rule is the one the window's parts name, the line is the order that rule's own
+// line ran in — the recorded releases banded no priority, so `rank` — and the merge queue is
+// GitHub's own, under the settings the window holds in force.
+func TestAForecastRunsUnderTheRulesTheWindowRan(t *testing.T) {
+	t.Parallel()
+	got := forecastOf(t, fixture(t, "three", "2001-03-07", 10), fitted(t), []uint64{1, 2})
+	want := map[sim.Kind]string{sim.Admission: fixtureRule, sim.Merge: "github-queue", sim.Priority: "rank"}
+	for _, rule := range got.Rules {
+		if rule.Rule != want[rule.Kind] {
+			t.Errorf("the %s rule is %q, want %q", rule.Kind, rule.Rule, want[rule.Kind])
+		}
+		delete(want, rule.Kind)
+	}
+	for kind, rule := range want {
+		t.Errorf("the forecast names no %s rule, want %q", kind, rule)
+	}
+	if len(got.Settings) == 0 {
+		t.Error("the forecast names no merge queue settings of the window")
+	}
+}
+
+// TestTheForecastsRebuiltGroupsComeFromTheQueueModel proves that the groups a queue rebuilt
+// are the queue model's own count and not the held-out window's record: the record of the
+// window shows one group built again, and the forecast, which builds the queue's groups
+// itself from the runs the models give, shows another number.
+func TestTheForecastsRebuiltGroupsComeFromTheQueueModel(t *testing.T) {
+	t.Parallel()
+	got := forecastOf(t, fixture(t, "three", "2001-03-07", 10), fitted(t), []uint64{1, 2, 3, 4, 5})
+	measure := "queue[" + fixtureRepo + "].rebuiltGroups"
+	for _, row := range got.Rows {
+		if row.Measure != measure {
+			continue
+		}
+		if row.Recorded != 1 {
+			t.Fatalf("the record of the window shows %v groups built again, want 1", row.Recorded)
+		}
+		if row.Mean == row.Recorded {
+			t.Errorf("the forecast gives the record's own %v groups built again, not the queue model's", row.Mean)
+		}
+		return
+	}
+	t.Fatalf("the forecast holds no row %q", measure)
 }
 
 // TestAForecastTakesOnlyArrivalsDependenciesAndOtherEntriesFromItsWindow proves R5: a forecast

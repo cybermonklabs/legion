@@ -11,6 +11,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/sim"
+	// The merge rules of the queue models register themselves in the simulator's registry,
+	// and a forecast picks GitHub's own merge queue by name (forecastMerge).
+	_ "github.com/sjawhar/legion/daemon/internal/sim/queue"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -21,12 +24,14 @@ import (
 // window once more with its recorded lengths and outcomes, so that a reader sees which part of
 // an error comes from the models and which from the rule.
 
-// The merge rule and the priority rule a forecast runs under: the rule that keeps each stay
-// the run's own models give it, and the line banded by priority, which the daemon's line is.
-const (
-	forecastMerge    = "recorded"
-	forecastPriority = "priority-first"
-)
+// forecastMerge is the merge rule a forecast runs under: GitHub's own merge queue, with the
+// settings the held-out window holds in force and with each group's run, each removal's cause
+// and each re-entry drawn from the models (R5).
+const forecastMerge = "github-queue"
+
+// forecastLine is the priority rule a forecast orders its line by where the admission rule it
+// runs names none of its own (sim.LineOrder): the line the daemon runs today.
+const forecastLine = "priority-first"
 
 // smallError and largeError are the relative errors a cause is read by: a forecast misses a
 // measure where its relative error passes largeError, the bound of 30% that R7 reads a
@@ -87,12 +92,12 @@ type SignalRate struct {
 	Error    float64 `json:"error"`
 }
 
-// PhaseConflicts is the conflicts of one phase, as the record holds them and as the forecast
-// decided them.
+// PhaseConflicts is the conflicts of one phase: how many the record holds, and how many the
+// forecast decided, the mean over every seed it ran.
 type PhaseConflicts struct {
 	Phase    phase.Phase `json:"phase"`
 	Recorded int         `json:"recorded"`
-	Forecast int         `json:"forecast"`
+	Forecast float64     `json:"forecast"`
 }
 
 // Agreement is how far the reader's classifier agrees with GitHub's own removal reasons
@@ -146,6 +151,10 @@ func Forecast(opts Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	line, err := lineOf(opts.Rules, rule)
+	if err != nil {
+		return Result{}, err
+	}
 	seeds := opts.Seeds
 	if len(seeds) == 0 {
 		seeds = []uint64{1}
@@ -153,14 +162,14 @@ func Forecast(opts Options) (Result, error) {
 	drawn := newLengths(opts.Models)
 	model := opts.Models.Conflicts
 	forecast, err := sim.RunSeeds(w, sim.Options{
-		Rules: opts.Rules, Admission: rule, Merge: forecastMerge, Priority: forecastPriority,
+		Rules: opts.Rules, Admission: rule, Merge: forecastMerge, Priority: line,
 		Seeds: seeds, Conflicts: &model, Loops: loopsOf(opts.Models), Lengths: drawn,
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("fit: forecast %s: %w", opts.Window.Name, err)
 	}
 	recorded, err := sim.RunSeeds(w, sim.Options{
-		Rules: opts.Rules, Admission: rule, Merge: forecastMerge, Priority: forecastPriority, Seeds: seeds,
+		Rules: opts.Rules, Admission: rule, Merge: forecastMerge, Priority: line, Seeds: seeds,
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("fit: run %s with its recorded lengths: %w", opts.Window.Name, err)
@@ -198,6 +207,24 @@ func ruleOf(w window.Window) (string, error) {
 		return names[0], nil
 	}
 	return "", fmt.Errorf("fit: the window's parts name more than one rule (%s), and a forecast runs one", strings.Join(names, ", "))
+}
+
+// lineOf is the priority rule a forecast orders its line by: the order the admission rule's
+// own line ran in (sim.LineOrder), which for each recorded release is `rank`, since those
+// releases banded no priority, and for the daemon's own rule is `priority-first`. A rule that
+// names no order of its own leaves the line as the daemon runs it today.
+func lineOf(registry *sim.Registry, rule string) (string, error) {
+	if registry == nil {
+		registry = sim.Rules
+	}
+	picked, err := sim.Pick[sim.AdmissionRule](registry, sim.Admission, rule)
+	if err != nil {
+		return "", fmt.Errorf("fit: the rule the window's parts name: %w", err)
+	}
+	if named, holds := picked.(sim.LineOrder); holds && named.LineOrder() != "" {
+		return named.LineOrder(), nil
+	}
+	return forecastLine, nil
 }
 
 // rowsOf is one row for each measure of R4: the record's own value, the forecast's mean with
@@ -346,30 +373,31 @@ func assumptionsOf(measure string) []int {
 }
 
 // conflictsByPhase is the conflicts of each phase the record holds and the forecast decided,
-// the forecast's from the run of its first seed, in the workflow's own order.
+// the forecast's the mean over every seed it ran, in the workflow's own order.
 func conflictsByPhase(w window.Window, forecast sim.Report) []PhaseConflicts {
-	counts := map[phase.Phase]*PhaseConflicts{}
-	count := func(in phase.Phase) *PhaseConflicts {
-		each, held := counts[in]
-		if !held {
-			each = &PhaseConflicts{Phase: in}
-			counts[in] = each
-		}
-		return each
-	}
+	recorded, drawn := map[phase.Phase]int{}, map[phase.Phase]int{}
 	for _, stretch := range sim.WindowStretches(w) {
 		if stretch.Conflict {
-			count(stretch.Phase).Recorded++
+			recorded[stretch.Phase]++
 		}
 	}
-	for _, decision := range forecast.Conflicts.Decisions {
-		if decision.Conflict && decision.Phase != "" {
-			count(decision.Phase).Forecast++
+	for _, counts := range forecast.ConflictPhases {
+		for in, count := range counts {
+			drawn[in] += count
 		}
 	}
-	out := make([]PhaseConflicts, 0, len(counts))
-	for _, in := range orderedPhases(slices.Collect(maps.Keys(counts))) {
-		out = append(out, *counts[in])
+	phases := slices.Collect(maps.Keys(recorded))
+	for in := range drawn {
+		if _, held := recorded[in]; !held {
+			phases = append(phases, in)
+		}
+	}
+	seeds := float64(len(forecast.ConflictPhases))
+	out := make([]PhaseConflicts, 0, len(phases))
+	for _, in := range orderedPhases(phases) {
+		out = append(out, PhaseConflicts{
+			Phase: in, Recorded: recorded[in], Forecast: share(float64(drawn[in]), seeds),
+		})
 	}
 	return out
 }

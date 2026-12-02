@@ -130,14 +130,17 @@ func sentBackAt(iss *window.Issue, ends time.Time) string {
 }
 
 // addCause counts one more of the cause among counts, in the order the causes were first read.
-func addCause(counts *[]CauseCount, cause string) {
+func addCause(counts *[]CauseCount, cause string) { addCauses(counts, cause, 1) }
+
+// addCauses counts count more of the cause among counts.
+func addCauses(counts *[]CauseCount, cause string, count int) {
 	for at := range *counts {
 		if (*counts)[at].Cause == cause {
-			(*counts)[at].Count++
+			(*counts)[at].Count += count
 			return
 		}
 	}
-	*counts = append(*counts, CauseCount{Cause: cause, Count: 1})
+	*counts = append(*counts, CauseCount{Cause: cause, Count: count})
 }
 
 // fitAnswers is the time a person took to answer each ask of the issue the window's span holds

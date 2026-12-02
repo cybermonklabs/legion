@@ -173,6 +173,22 @@ type ConflictLoop struct {
 	Return Duration   `json:"return"`
 }
 
+// ConflictCounts is how many conflicts a run decided, by the phase the issue stood in: what a
+// run over seeds keeps of each seed (Report.ConflictPhases), so that a reader sees the
+// conflicts of every seed and not of the first alone.
+type ConflictCounts map[phase.Phase]int
+
+// ByPhase is how many of the report's decisions answered a conflict, by the phase.
+func (r ConflictReport) ByPhase() ConflictCounts {
+	counts := ConflictCounts{}
+	for _, decision := range r.Decisions {
+		if decision.Conflict && decision.Phase != "" {
+			counts[decision.Phase]++
+		}
+	}
+	return counts
+}
+
 // Turns is how many work segments the loop took: its rework and the segment it returned in.
 func (l ConflictLoop) Turns() int { return len(l.Rework) + 1 }
 

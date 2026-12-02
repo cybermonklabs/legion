@@ -246,6 +246,10 @@ type Queue struct {
 	Pulls func() []QueuePull
 	// Conflicts answers whether one pull request's merge would add a conflict to another's.
 	Conflicts Conflicts
+	// Run is the run of one group of the repository as the models of R5 give it: how long it
+	// runs and whether its checks fail. It is nil for a run that keeps the record's own
+	// lengths and outcomes, under which a rule that builds groups reads Record.
+	Run func() (time.Duration, bool)
 	// Draw is the run's source of merge draws, on a stream of its own.
 	Draw *rand.Rand
 }

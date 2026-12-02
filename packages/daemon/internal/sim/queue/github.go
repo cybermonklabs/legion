@@ -112,7 +112,7 @@ func (r *GitHubRule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	s.keep(q.Entries)
 	in := &inputs{
 		rule: r, repo: q.Repo, order: r.order, limits: r.limits(q.Settings),
-		record: q.Record, draw: q.Draw,
+		record: q.Record, models: q.Run, draw: q.Draw,
 	}
 	var step sim.MergeStep
 	for _, waiting := range q.Waiting {
@@ -176,13 +176,16 @@ type limits struct {
 }
 
 // inputs is what the model reads at one step of one queue: the limits in force, the record it
-// takes a group's run from, the run's source of draws, and the rule the groups it builds go to.
+// takes a group's run from, the run of a group the models of R5 give where the simulator's
+// run takes its lengths from them, the run's source of draws, and the rule the groups it
+// builds go to.
 type inputs struct {
 	rule   *GitHubRule
 	repo   string
 	order  string
 	limits limits
 	record *window.Repository
+	models func() (time.Duration, bool)
 	draw   *rand.Rand
 }
 
@@ -350,7 +353,9 @@ func (s *state) enter(in *inputs, waiting sim.QueueEntry, at time.Time) {
 		return
 	}
 	place := len(s.entries)
-	if in.order == orderFIFO && jumped(waiting, s.entries) {
+	// A run that takes its outcomes from the models reads no exit of the window it forecasts,
+	// so it reads no jump either: its entries stand in the order they entered.
+	if in.order == orderFIFO && in.models == nil && jumped(waiting, s.entries) {
 		e.jumped = true
 		place = 0
 		for i, each := range s.entries {
@@ -637,11 +642,16 @@ type recordedRun struct {
 	failed bool
 }
 
-// run is how long a group of the pull request runs and whether its checks fail: the recorded
-// run of a group of that pull request nearest in start time, where the record holds one; else a
-// run drawn from the pull request's own recorded runs; else one drawn from the repository's. A
-// repository the record holds no run of at all gives a group that runs noRunLength and passes.
+// run is how long a group of the pull request runs and whether its checks fail: the run the
+// models give where the simulator's run takes its lengths and outcomes from them, which reads
+// no run of the window it forecasts (R5); else the recorded run of a group of that pull
+// request nearest in start time, where the record holds one; else a run drawn from the pull
+// request's own recorded runs; else one drawn from the repository's. A repository the record
+// holds no run of at all gives a group that runs noRunLength and passes.
 func (in *inputs) run(pull int, at time.Time) (time.Duration, bool) {
+	if in.models != nil {
+		return in.models()
+	}
 	if in.record == nil {
 		return noRunLength, false
 	}

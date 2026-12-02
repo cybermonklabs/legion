@@ -25,8 +25,14 @@ const (
 	DrawnSegment Drawn = "a work segment's length"
 	// DrawnSendBack is the send-back that follows a work segment, and its cause.
 	DrawnSendBack Drawn = "a send-back and its cause"
-	// DrawnStay is one stay of a pull request in a merge queue, with its outcome.
+	// DrawnStay is one stay of a pull request in a merge queue, with its outcome, which a
+	// merge rule that keeps the record's own exits reads.
 	DrawnStay Drawn = "a stay in a merge queue and its outcome"
+	// DrawnGroupRun is the run of one group a merge queue built: how long it ran and whether
+	// its checks failed.
+	DrawnGroupRun Drawn = "a merge group's run and its result"
+	// DrawnRemoval is the cause a merge queue removed a pull request by.
+	DrawnRemoval Drawn = "the cause of a removal from a merge queue"
 	// DrawnReEnter is the time a pull request a queue removed takes to enter it again.
 	DrawnReEnter Drawn = "the time a removed pull request takes to enter the queue again"
 	// DrawnAnswer is the time a person takes to answer an ask.
@@ -52,10 +58,16 @@ type Lengths interface {
 	// SendBack is the cause of the send-back that follows a work segment of the phase in, and
 	// "" where none follows it.
 	SendBack(in phase.Phase, draw *rand.Rand) string
-	// Stay is how long a pull request of the repository repo stays in its merge queue,
-	// whether the stay ends in a merge and, where it does not, what removed it. other says
-	// the pull request belongs to another project, whose entries are fitted apart.
-	Stay(repo string, other bool, draw *rand.Rand) (stays time.Duration, merged bool, cause string)
+	// Stay is how long a pull request of the repository repo stays in its merge queue and
+	// whether the stay ends in a merge, which a merge rule that keeps the record's own exits
+	// reads. other says the pull request belongs to another project, whose entries are
+	// fitted apart.
+	Stay(repo string, other bool, draw *rand.Rand) (stays time.Duration, merged bool)
+	// GroupRun is how long one group of the repository's merge queue runs and whether its
+	// checks fail, which a merge rule that builds groups reads (Queue.Run).
+	GroupRun(repo string, draw *rand.Rand) (runs time.Duration, failed bool)
+	// Removal is the cause a merge queue of repo removed a pull request by.
+	Removal(repo string, draw *rand.Rand) string
 	// ReEnter is how long a pull request that the merge queue of repo removed waits before it
 	// enters that queue again.
 	ReEnter(repo string, draw *rand.Rand) time.Duration
