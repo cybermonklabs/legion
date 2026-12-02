@@ -196,11 +196,14 @@ type refresh struct {
 	walkBuilt int
 	report    refreshed
 	// writes is the loop's signal of a person's write (RefresherDeps.Writes), which the pages, the
-	// rebuild's batches (its walks', its figures walks' and its check runs', rebuildBatch) and the
-	// flip's first transaction yield to (flip_yield.go), nil for none; flips is the loop's count of
-	// the flip's first transactions (flipAttempts), which load takes from the loop's seeding.
-	writes <-chan PersonWrite
-	flips  *flipAttempts
+	// days of the walks in the open (walkBatch), the rebuild's batches (its walks', its figures
+	// walks' and its check runs', rebuildBatch) and the flip's first transaction yield to
+	// (flip_yield.go), nil for none; writeYielded whether the pass held back or rolled back work
+	// for one (yieldToWrite); flips is the loop's count of the flip's first transactions
+	// (flipAttempts), which load takes from the loop's seeding.
+	writes       <-chan PersonWrite
+	writeYielded bool
+	flips        *flipAttempts
 }
 
 // load reads the projects and the delivery settings and seeds the projects the pass owes a seed
@@ -1261,8 +1264,11 @@ func (r *refresh) buildDelivery(ctx context.Context, read deliveryRead, project 
 // commit holds a day's rows of some of the keys a project reads and not of the others, and the
 // day reads as built from the commit that writes it, their stored figures folded at the end of the
 // walks' batches (noteWalked, foldWalked); or, while a rebuild's walk builds a batch (r.staging),
-// held for the batch to stage (stageWalk). A day that writes nothing commits nothing: the next
-// day's commit, or the record at the end of the batch (walkDays), moves the records past it.
+// held for the batch to stage (stageWalk). The transaction is the last of the day's watched work
+// (walkBatch): it takes the watch's lock (writeDays' inTx, joinWatch) and ends with the watch's
+// check before its commit (writeWatch.beforeCommit), so a person's write rolls it back whole, its
+// record with it. A day that writes nothing commits nothing: the next day's commit, or the record
+// at the end of the batch (walkBatch), moves the records past it.
 func (r *refresh) walkWrite(ctx context.Context, family dayFamily, key walkKey, day time.Time, days ...ProjectDay) error {
 	if r.staging != nil {
 		r.staging.days = append(r.staging.days, days...)
@@ -1271,8 +1277,12 @@ func (r *refresh) walkWrite(ctx context.Context, family dayFamily, key walkKey, 
 	if len(days) == 0 {
 		return nil
 	}
+	watchOf(ctx).sending("its day's transaction")
 	if err := r.store.writeDays(ctx, family, days, r.build, false, func(tx pgx.Tx) error {
-		return r.recordWalkIn(ctx, tx, key, day.AddDate(0, 0, 1))
+		if err := r.recordWalkIn(ctx, tx, key, day.AddDate(0, 0, 1)); err != nil {
+			return err
+		}
+		return watchOf(ctx).beforeCommit()
 	}); err != nil {
 		return err
 	}
@@ -1694,9 +1704,11 @@ func (r *refresh) yields(ctx context.Context) bool {
 // today are left. The days a pass builds of the walk build by the first input days of the days
 // before their first (beginBatch), and write each project's day of them that holds rows of the
 // walk's family whether or not they build a row of it (heldDays), so a day whose input left holds
-// no row a whole walk would not hold. A rebuild's walk is one too (rebuildWalk): its days are
-// staged where a walk's are written (walkWrite), its record is the staging of its batch
-// (stageWalk), and the batch yields to a person's write (rebuildBatch, flip_yield.go).
+// no row a whole walk would not hold. A walk in the open writes each day in a transaction of its
+// own (walkWrite), and each day yields to a person's write (walkBatch, flip_yield.go). A rebuild's
+// walk is one too (rebuildWalk): its days are staged where a walk's are written (walkWrite), its
+// record is the staging of its batch (stageWalk), and the whole batch yields to a person's write
+// (rebuildBatch).
 func (r *refresh) walkDays(ctx context.Context, key walkKey, next *time.Time,
 	begin func(context.Context) (*time.Time, error), build func(context.Context, time.Time) error,
 	record func(context.Context, walkKey, time.Time) error) (bool, error) {
@@ -1739,23 +1751,43 @@ func (r *refresh) walkDays(ctx context.Context, key walkKey, next *time.Time,
 
 // walkBatch builds the batch of the walk key from from through last with build, stopping between
 // two days for an owed wake (yields), records where the walk stands with record, and then spends
-// the days it built of the pass's batch (gapBatch), so a batch of a rebuild's walk that a person's
-// write rolls back spends none and the next pass builds it again. It answers whether days before
-// today are left.
+// the days it built of the pass's batch (gapBatch). It answers whether days before today are left.
+// Its first day begins the batch (beginBatch). A batch of a rebuild's walk runs whole under the
+// batch's watch (rebuildBatch), so one a person's write rolls back records nothing and spends
+// nothing, and the next pass builds it again. A batch of a walk in the open commits each day in a
+// transaction of its own (walkWrite), so each day runs under a watch of its own (watchedBatch, a
+// batch of kind batchOpenWalk), its reads, its build and its transaction, the first day's with the
+// batch's begin: a person's write that waits as the day would begin holds it back, and one that
+// arrives while it runs rolls it back, and either way the batch stops there. The days before it
+// stand, each committed, and the batch records the walk at that day in a write of its own, outside
+// any watch, so the walk stands past every day the batch built and no day it did not, and it
+// spends those days alone.
 func (r *refresh) walkBatch(ctx context.Context, key walkKey, from, last time.Time,
 	build func(context.Context, time.Time) error, record func(context.Context, walkKey, time.Time) error) (bool, error) {
-	if err := r.beginBatch(ctx, key, from, last); err != nil {
-		return false, err
-	}
-	watchOf(ctx).sending("its day builds")
 	built := 0
 	day := from
 	for ; !day.After(last); day = day.AddDate(0, 0, 1) {
 		if r.yields(ctx) {
 			break
 		}
-		if err := build(ctx, day); err != nil {
+		run := func(ctx context.Context) error {
+			if built == 0 {
+				if err := r.beginBatch(ctx, key, from, last); err != nil {
+					return err
+				}
+			}
+			watchOf(ctx).sending("its day builds")
+			return build(ctx, day)
+		}
+		if r.staging != nil {
+			if err := run(ctx); err != nil {
+				return false, err
+			}
+		} else if yielded, err := r.watchedBatch(ctx, run, "batch", batchOpenWalk, "check_family", key.family, "check_walk", key.project,
+			"check_days", 1, "check_day", day.Format(time.DateOnly)); err != nil {
 			return false, err
+		} else if yielded {
+			break
 		}
 		built++
 		r.walkBuilt++
@@ -1909,7 +1941,8 @@ func (r *refresh) deliveryWalkDay(ctx context.Context, day time.Time) error {
 	}
 	var owned []ownerDay
 	for _, project := range r.owners {
-		// A person's write that cancels a batch of a rebuild's walk stops it here (rebuildBatch).
+		// A person's write that cancels the day, of a walk in the open or of a batch of a rebuild's
+		// walk, stops it here (watchedBatch).
 		if err := ctx.Err(); err != nil {
 			return err
 		}

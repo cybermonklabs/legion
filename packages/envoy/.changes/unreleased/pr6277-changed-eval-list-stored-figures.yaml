@@ -24,9 +24,14 @@ body: |-
   transaction, yield to such a write the same way: each batch of its walks of the day rows and of
   its figures walks, and each of its checks of the days and figures written while it ran. A batch
   rolls back whole, its walk where it stood or its days left queued, and the pass begins no other
-  batch of the rebuild; a refresher page's work after its settings rewrite yields too, and rolls
-  back what it had not committed, its cursors where it found them, which the next pass reads
-  again; a page never yields to a write it serves, and each hold and rollback logs an INFO line.
+  batch of the rebuild. Each day of a walk in the open, of the delivery walk, whose first day of a
+  whole build reads every deploy run of the history, and of each project's Legion walk, yields the
+  same way, a day at a time: the day rolls back whole, the days before it stand, and the walk's
+  record moves past them alone. A refresher page's work after its settings rewrite yields too, and
+  rolls back what it had not committed, its cursors where it found them, which the next pass reads
+  again; a page never yields to a write it serves, and each hold and rollback logs an INFO line. A
+  pass that held back or rolled back work for such a write folds no batch of the marked cuts after
+  it.
   A batch of the kept figures never writes one over a day a write moved since the rebuild began,
   which a new table, `eval_rebuild_moved`,
   records: it folds that batch's days from the rows instead, and its log line says `fell_back`. A

@@ -117,6 +117,17 @@ var everyDay = daySpan{first: time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC), last: ti
 // and one that may have passed over changes it never read (delivery.CursorLost) moves to the log's
 // head and begins a rebuild of the built projects' figures (rebuild.go), which folds every one
 // again aside and flips those that moved: the day rows' own cursor lost nothing.
+//
+// It watches for no person's write (flip_yield.go), and runs to its end in a pass that yielded to
+// one: its fold of a page's moved days is one transaction for each project the page's changes name
+// (refoldChanged), and the writes of a build with the figures leave it nothing long to fold there.
+// Such a write folds the days it moves in its own transaction, or at the end of the walks' batch
+// (foldWalked), or marks the cuts of a span longer than one transaction folds for the refold's
+// budgeted batches, whose days the fold then leaves to them (leaveToRefolds): a readings write past
+// its bound (foldWrittenPaints), a settings rewrite (markMovedCuts), and a new version that moves a
+// fold key, whose marks this read makes itself, before its folds (markMovedKeys). What it folds at
+// length in one transaction is a long span of days written by a build that writes no figures,
+// which happens only while two builds serve one database.
 func (r *refresh) figureChanges(ctx context.Context, limit int) error {
 	pool := r.store.database.Pool
 	for {
@@ -1622,11 +1633,17 @@ func FoldFirstPaintsAtBoot(ctx context.Context, pool *store.Pool, leases duty.Le
 // project's logged evals for long, and one with no budget folds the pass's batch size in each later
 // batch. It stops between two batches for an owed wake (yields), so a pass folds at least one batch
 // and a change waits behind one batch rather than the whole refold; the owed pass, which the loop
-// starts at once, goes on from where the marks stand, first paints first. It answers whether a mark
-// is left, which only a stop for a wake leaves, so no RefresherGap paces a refold: every pass runs
-// it once its pages and its read of the figures' changes are done (figureChanges), and a pass that
-// builds the walks' batch (refresh's gap pass) only once that batch's walks and the figures walk
-// are done too (figuresPass), so a move such a pass's pages publish waits behind them.
+// starts at once, goes on from where the marks stand, first paints first. That first batch comes
+// before the first check because the walks' own writes owe a wake as any change does (yields): a
+// check before it would stop the refold of every pass whose walks wrote, and of each pass of the
+// run those wakes start, so no batch would fold while the walks have days left. A pass that held
+// back or rolled back work for a person's write (yieldToWrite) begins no batch, not even a first
+// paint, so the write waits for none of the refold; the pass the write's own change wakes goes on
+// with it. It answers whether a mark is left, which only one of those two stops leaves, so no
+// RefresherGap paces a refold: every pass runs it once its pages and its read of the figures'
+// changes are done (figureChanges), and a pass that builds the walks' batch (refresh's gap pass)
+// only once that batch's walks and the figures walk are done too (figuresPass), so a move such a
+// pass's pages publish waits behind them.
 func (r *refresh) refoldStaleCuts(ctx context.Context) (bool, error) {
 	pool := r.store.database.Pool
 	rows, err := pool.Query(ctx, `select project_key, repo from eval_figure_cuts_stale order by project_key collate "C", repo collate "C"`)
@@ -1643,6 +1660,9 @@ func (r *refresh) refoldStaleCuts(ctx context.Context) (bool, error) {
 	}
 	if len(cuts) == 0 {
 		return false, nil
+	}
+	if r.writeYielded {
+		return true, nil
 	}
 	owed, err := owedFirstPaints(ctx, pool)
 	if err != nil {

@@ -1657,45 +1657,27 @@ func (r *refresh) verifyQueued(ctx context.Context, rb *rebuildState) (bool, err
 	return left, nil
 }
 
-// The batches of the rebuild that yield to a person's write (rebuildBatch), as the lines a yield
-// logs name them: a batch of a walk of its day rows (rebuildWalk), a batch of a figures walk
-// (foldRebuild), and a check run of verifyQueued.
+// The batches that yield to a person's write (watchedBatch), as the lines a yield logs name them:
+// of the rebuild (rebuildBatch), a batch of a walk of its day rows (rebuildWalk), a batch of a
+// figures walk (foldRebuild) and a check run of verifyQueued; and a day of a walk in the open
+// (walkBatch).
 const (
-	batchWalk    = "walk"
-	batchFigures = "figures walk"
-	batchCheck   = "check run"
+	batchWalk     = "walk"
+	batchFigures  = "figures walk"
+	batchCheck    = "check run"
+	batchOpenWalk = "open walk"
 )
 
-// rebuildBatch runs run, one batch of kind that builds days days or end days of rb's walk key,
-// under a watch of the pass's signal of a person's write (watchWrites, flip_yield.go), and answers
-// whether a write ended the pass. Each batch reads what it builds from, builds it in Go and stages
-// it in one transaction, its last, which takes the watch's lock (joinWatch) and ends with the
-// watch's check before its commit (writeWatch.beforeCommit). A write that waits as the batch would
-// begin, whatever the pass has built (yields leaves the pass's first write to it), holds the batch
-// back: it begins nothing. One that arrives while it runs cancels it: its reads, the loops of its
-// builds and its transaction, which rolls back whole at its next statement or its check before the
-// commit, so what the batch records with its staging, a walk's position and first input days or
-// the queue's days, stands as it stood. Either way the pass is yielded, so its later walks and
-// batches stop at their first check (yields), the batch's days are spent of no batch of the gap,
-// and one line is logged, naming the batch by its kind, family, walk and days.
+// rebuildBatch runs run, one batch of kind that builds days days or end days of rb's walk key, as
+// a batch that yields to a person's write (watchedBatch, flip_yield.go), and answers whether a
+// write ended the pass. Each batch reads what it builds from, builds it in Go and stages it in one
+// transaction, its last. A write that waits as the batch would begin, whatever the pass has built
+// (yields leaves the pass's first write to it), holds it back, and one that arrives while it runs
+// rolls it back whole, so what the batch records with its staging, a walk's position and first
+// input days or the queue's days, stands as it stood; either way the batch's days are spent of no
+// batch of the gap, and its line names it by the rebuild, its kind, family, walk and days.
 func (r *refresh) rebuildBatch(ctx context.Context, rb *rebuildState, kind string, key walkKey, days int, run func(context.Context) error) (bool, error) {
-	batch := []any{"rebuild", rb.id, "batch", kind, "check_family", key.family, "check_walk", key.project, "check_days", days}
-	if write, waits := r.takeWrite(); waits {
-		r.report.yielded = true
-		slog.Info("dispatch: the eval day-row refresher held a rebuild's batch back for a person's write",
-			append(batch, "channel", write.Channel, "project", write.Project, "known_ms", msSince(write.At, time.Now()))...)
-		return true, nil
-	}
-	began := time.Now()
-	watched, watch := r.watchWrites(ctx)
-	watch.sending("its reads")
-	err := run(watched)
-	if yield := watch.stop(); yield != nil && err != nil {
-		r.logRollback("dispatch: the eval day-row refresher rolled back a rebuild's batch for a person's write", began, yield, err,
-			func() (time.Time, error) { return r.store.watchEnded(ctx) }, batch...)
-		return true, nil
-	}
-	return false, err
+	return r.watchedBatch(ctx, run, "rebuild", rb.id, "batch", kind, "check_family", key.family, "check_walk", key.project, "check_days", days)
 }
 
 // readQueued is the days of each of families the rebuild rb's queue holds (eval_rebuild_reverify),
@@ -2045,16 +2027,16 @@ func (r *refresh) flipRebuild(ctx context.Context, rb *rebuildState) (bool, erro
 }
 
 // holdFlip takes the person's write that waits on the pass's signal, where one does, and holds the
-// first transaction of rb's flip back for it: the pass is yielded, and one line logs the write, how
-// long it had waited, and how many first transactions began and were held back (flips). It answers
-// whether it held the transaction back.
+// first transaction of rb's flip back for it: the pass is yielded to the write (yieldToWrite), and
+// one line logs the write, how long it had waited, and how many first transactions began and were
+// held back (flips). It answers whether it held the transaction back.
 func (r *refresh) holdFlip(rb *rebuildState, flips *flipAttempts) bool {
 	write, waits := r.takeWrite()
 	if !waits {
 		return false
 	}
 	flips.held++
-	r.report.yielded = true
+	r.yieldToWrite()
 	slog.Info("dispatch: the eval day-row refresher held a flip's first transaction back for a person's write",
 		"rebuild", rb.id, "reason", rb.reason, "attempts", flips.began, "held", flips.held, "channel", write.Channel,
 		"project", write.Project, "known_ms", msSince(write.At, time.Now()))
