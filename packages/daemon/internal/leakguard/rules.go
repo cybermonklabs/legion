@@ -97,8 +97,9 @@ func (r *RuleSet) SHA256() string {
 //
 // It asks for no rule of any id: the file is the deployment's, and what it holds is the whole of
 // what the guard detects. Each call compiles content, and nothing is kept between calls: a role's
-// process makes one write, which reads its rule file once (Guard.rules), and the daemon compiles
-// its file once, at boot, so no process compiles one content twice.
+// process makes one write, which reads its rule file at most once (Guard.rules), and none for a
+// push the hook clears as local, and the daemon compiles its file once, at boot, so no process
+// compiles one content twice.
 func LoadRules(content []byte) (*RuleSet, error) {
 	if len(content) > MaxRulesFile {
 		return nil, fmt.Errorf("the rules are longer than %d bytes", MaxRulesFile)

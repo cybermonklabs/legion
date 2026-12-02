@@ -94,6 +94,9 @@ from pathlib import Path
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ci_ok_classes import classes  # noqa: E402
+
 TOKEN = re.compile(r"""\s*(?:
     (?P<string>'(?:[^']|'')*')
   | (?P<number>-?\d+(?:\.\d+)?)
@@ -467,16 +470,15 @@ def steps_of(workflow, document, job_id, outputs, context, result):
     return out
 
 
-def held_back(document):
+def held_back(document, read):
     """The outputs of the changes job that a pull request holds back without a label: the slow
     suites'. Each reads the pull request's labels, found in its text rather than by evaluating it,
-    so a broken label term cannot drop it from the list. The output of a job that
-    CI_OK_PULL_REQUEST_ONLY names is left out: dispatch_browser_pr reads the labels too, to give way
-    to the full browser lane, but holds nothing back. --held-back prints them, and lane-verdicts.py
-    reads them."""
+    so a broken label term cannot drop it from the list. The output of a job ci-ok reads as pull
+    request only (`read`, the caller's reading of ci-ok's classes through ci_ok_classes.py, off each
+    job's own `if:`) is left out: dispatch_browser_pr reads the labels too, to give way to the full
+    browser lane, but holds nothing back. --held-back prints them, and lane-verdicts.py reads them."""
     outputs = document["jobs"]["changes"]["outputs"]
-    selected_by = json.loads(document["env"]["CI_OK_SELECTED_BY"])
-    pr_only = {selected_by[job] for job in json.loads(document["env"]["CI_OK_PULL_REQUEST_ONLY"])}
+    pr_only = {read["selected_by"][job] for job in read["pull_request_only"]}
     return [name for name, expression in outputs.items()
             if name not in pr_only and "github.event.pull_request.labels" in str(expression)]
 
@@ -507,7 +509,7 @@ def main():
     document = yaml.safe_load(Path(args.workflow).read_text())
     outputs = document["jobs"]["changes"]["outputs"]
     if args.held_back:
-        for name in held_back(document):
+        for name in held_back(document, classes(document)):
             print(name)
         return 0
     if not args.event or not args.filters:

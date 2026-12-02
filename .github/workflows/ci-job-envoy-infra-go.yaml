@@ -189,8 +189,8 @@ jobs:
       # step ran without it. With the fill's entry the step took 50 s (run 44565671151); with none,
       # 234 s (run 44563221379), against 28 to 34 s for the plain step.
       # These are the untagged tests of core, seed and gcp that envoy-infra-go's live step leaves
-      # out by its -run, so ci_job_reads.py's TAG_RUNS holds this job's filter to every file that
-      # step reads.
+      # out by its -run, so the TAG_RUNS entry of .github/ci-gates/envoy-infra-go.py holds this
+      # job's filter to every file that step reads.
       - name: Unit test envoy-infra
         run: scripts/race-unit.sh run
         working-directory: packages/envoy/infra
