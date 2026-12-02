@@ -2,7 +2,6 @@ kind: Added
 body: |-
   A run of the command bar's agent records each search it makes as the answerer's, for the request
   that started it. `POST /api/v1/going/runs` stores that request's client and caller on the run's
-  `going_runs` row, and each `dispatch_search` call of the run's agent, and the fast tier's search
-  of an issue the words name, writes a search record with source `answerer`, that client and that
-  caller. A row of an earlier build, which holds no client, records the caller `anonymous` with no
-  id and no client.
+  `going_runs` row, and each `dispatch_search` call of the run's agent writes a search record with
+  source `answerer`, that client and that caller. A row of an earlier build, which holds no client,
+  records the caller `anonymous` with no id and no client.
