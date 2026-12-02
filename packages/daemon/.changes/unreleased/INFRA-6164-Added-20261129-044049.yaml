@@ -9,7 +9,8 @@ body: |-
   It warns, and leaves the loop off, when the block names no provider, names no conversation store under `runtime: kubernetes`, or stands beside `dispatch_token_broker: true`.
   The loader also reads and checks `runtime.tmux.session_store` (`files` or `postgres`) and `runtime.tmux.session_dsn_file`.
   Migrations 20261201150000 to 20261201150008 add the tables `answer_tool_calls`, `agent_conversations`, `answer_questions` and `answer_spend`, and 20261201150008 adds the kind `agent_message` to the outbox's kind check.
-  A rollback below 20261201150008 runs the way back in its header first, which deletes each queued `agent_message` row, writes the kind check again as 20261129041016 wrote it and deletes that version's row, so that the roll forward after a rollback past 20261129041016 or the run retros' 20261126164240 applies 20261201150008's kind list again after that migration's, which names no `agent_message`.
+  A rollback below 20261201150008 deletes queued `agent_message` rows, restores 20261201022639's kind check, and deletes 20261201150008's version row.
+  Before rolling back past 20261129041016 or 20261126164240, follow "Rolling back or recovering controller publication" in the Kubernetes guide: with publishers stopped, delete queued `project_controller_publish` rows, drop their partial unique index, and delete 20261201022639's version row so that roll-forward restores both new kinds and the publication index.
   Migration 20261201150006 adds `claims.cyber_policy_sessions`, the sessions of a claim whose content OpenAI refused under its cyber policy.
   On upgrade it fills the column from each claim's abandoned session where the release before left that session behind after such a refusal.
   The daemon records agent conversations and mirrors them to the Envoy listener's registry.
