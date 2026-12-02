@@ -505,7 +505,7 @@ test("with --writes, logs write evidence without either bearer and forwards mult
       ["--writes", tokenFile, enabledWrites],
       async (url, log) => {
         expect(readFileSync(enabledWrites, "utf8")).toBe("");
-        writeFileSync(tokenFile, "replaced after startup\n");
+        writeFileSync(tokenFile, `${fixtureSecret("rotated")}\n`);
         const patched = await fetch(`${url}${pathWithBearer}?${patchQuery}`, {
           method: "PATCH",
           body: JSON.stringify(patchBody),

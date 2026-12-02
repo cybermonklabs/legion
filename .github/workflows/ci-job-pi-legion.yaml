@@ -69,6 +69,9 @@ jobs:
     # row took 243 s to 328 s, and the file ended 306 s to 398 s into steps of 308 s to 398 s, in
     # the five runs of probe run 46049571159 (2026-11-27, jobs 140677236784, 140677236930,
     # 140677236584, 140677236787 and 140677236872); the 500 above is over the slowest of them.
+    # PR #6762's Bun report (job 143168040869) records 535.014 s for the test suite.
+    # The separate controller-p0-run.test.ts worker records 216.949 s for the kept-tick row
+    # and 12.296 s for the scratch Dispatch row. Both rows passed.
     # Before the control's three runs became one,
     # the step took a median 492 s and at most 567 s on the 37 green merge groups of that day.
     # The row's own limit is 1,200 s, so a row that reaches it still
