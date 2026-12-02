@@ -549,7 +549,7 @@ func (r *fixRig) assertFixEnded(result string, endHead string, failed bool, retu
 	r.t.Helper()
 	fix := r.latestFix()
 	if fix.State != record.FixEnded || fix.Result != result || fix.EndHead != endHead || fix.Failed != failed ||
-		fix.ReturnTo != returnTo || fix.Way != 0 || fix.EndedAt == nil {
+		fix.ReturnTo != returnTo || fixWay(fix.Way) != wayPending || fix.EndedAt == nil {
 		r.t.Fatalf("the fix = %+v, want it ended %s at %s, failed %v, returning to %d, its way not taken", fix, result, endHead, failed, returnTo)
 	}
 	if issue := issueOf(r.t, r.pool, r.engine, "LEGION-208"); issue.RunningFix != 0 {
@@ -711,9 +711,9 @@ func jobRunning(check string) intake.DispatchCheckState {
 // among them where pair is not "", and the commit the next review names is still the one the
 // reviewer's own review read, X (fixAfterReview): the way after a fix moves the branch's head, never
 // the commit the reviewer last read, so the next review reads from X to the new head.
-func (r *fixRig) assertWay(way int, at phase.Phase, role claim.Role, moveTo string, pass int, pair string) {
+func (r *fixRig) assertWay(way fixWay, at phase.Phase, role claim.Role, moveTo string, pass int, pair string) {
 	r.t.Helper()
-	if fix := r.latestFix(); fix.Way != way {
+	if fix := r.latestFix(); fixWay(fix.Way) != way {
 		r.t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, way, fix)
 	}
 	assertPhase(r.t, r.pool, at)
@@ -731,10 +731,10 @@ func (r *fixRig) assertWay(way int, at phase.Phase, role claim.Role, moveTo stri
 }
 
 // assertWayDropped fails unless the latest fix of LEGION-208's task a has ended with result at
-// endHead and takes no way (Way 4).
+// endHead and takes no way (wayNone).
 func (r *fixRig) assertWayDropped(result, endHead string) {
 	r.t.Helper()
-	if fix := r.latestFix(); fix.State != record.FixEnded || fix.Result != result || fix.EndHead != endHead || fix.Way != 4 {
+	if fix := r.latestFix(); fix.State != record.FixEnded || fix.Result != result || fix.EndHead != endHead || fixWay(fix.Way) != wayNone {
 		r.t.Fatalf("the fix = %+v, want it ended %s at %s, taking no way", fix, result, endHead)
 	}
 }

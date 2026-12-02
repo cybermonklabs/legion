@@ -247,7 +247,7 @@ type vfixRow struct {
 	review   string
 	afterEnd bool
 	end      string
-	way      int
+	way      fixWay
 	at       phase.Phase
 	role     claim.Role
 	pair     string
@@ -294,7 +294,7 @@ func runRow(t *testing.T, row vfixRow) {
 
 	switch row.way {
 	case wayOn:
-		if fix := r.latestFix(); fix.Way != wayOn {
+		if fix := r.latestFix(); fixWay(fix.Way) != wayOn {
 			t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, wayOn, fix)
 		}
 		if counts := r.counts(); counts.Pass != 0 {
@@ -382,7 +382,7 @@ func TestVFix(t *testing.T) {
 		r.assertStartsAt(1, 1, "the planner waits for the fix")
 
 		r.fixEndsAt(headTwo)
-		if fix := r.latestFix(); fix.Way != wayReturn {
+		if fix := r.latestFix(); fixWay(fix.Way) != wayReturn {
 			t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, wayReturn, fix)
 		}
 		assertPhase(t, r.pool, phase.Planning)
@@ -406,7 +406,7 @@ func TestVFix(t *testing.T) {
 		r.assertStartsAt(1, 1, "the task returns only after the review ended")
 
 		r.reviewOf(1, "approved", fixHead)
-		if fix := r.latestFix(); fix.Way != wayReturn {
+		if fix := r.latestFix(); fixWay(fix.Way) != wayReturn {
 			t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, wayReturn, fix)
 		}
 		assertPhase(t, r.pool, phase.Planning)
@@ -484,7 +484,7 @@ func TestVFix(t *testing.T) {
 		r.assertStartsAt(2, 1, "the tester waits for the fix")
 
 		r.fixEndsAt(headTwo)
-		if fix := r.latestFix(); fix.Way != wayReturn {
+		if fix := r.latestFix(); fixWay(fix.Way) != wayReturn {
 			t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, wayReturn, fix)
 		}
 		assertPhase(t, r.pool, phase.Testing)
