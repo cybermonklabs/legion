@@ -91,6 +91,35 @@ func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {
 	}
 }
 
+// A held start comes back to the place of its phase on the walk, and the walk's line may hold
+// none: the start is kept apart from the plan's rows (record.ChildrenWait). LEGION-208 waits
+// holding the start of planning on the plan `implementer reviewer`, whose line holds no planning.
+// The return refuses to move its task with the error that names the phase its line does not hold
+// (placeOfMove); it does not read the miss as the place of a task at no act.
+func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := cwSeedWaiting(t, pool, cwParent, phase.Planning)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	ctx := engine.OpenFact(t.Context())
+	issue, err := engine.store.Issue(ctx, tx, root.Key)
+	if err != nil || issue == nil {
+		t.Fatalf("read %s: %+v, %v", root.Key, issue, err)
+	}
+	err = engine.ReturnFromChildren(ctx, tx, *issue)
+	const want = "move task a of LEGION-208 to planning: its line [implementing reviewing retro merging] holds no such phase"
+	if err == nil || err.Error() != want {
+		t.Fatalf("the return of %s holding planning on `implementer reviewer` = %v, want the error %q", root.Key, err, want)
+	}
+}
+
 // The owner's stop_task of a parent waiting in awaiting_children is refused WAITING_ON_CHILDREN,
 // naming its open children and ending with the architect's levers over them, as its sign-off and
 // its move back are (waitingRefusal, dispatch://INFRA-3320 R11), and writes nothing: no hold is

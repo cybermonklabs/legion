@@ -1112,11 +1112,12 @@ func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, issue record.Iss
 // returnToOf is the place of the earlier step a failed step's report names as the one its task
 // returns to (fact.ReturnTo), the zero place where it names none, or the refusal of the step it
 // names (returnStep): the place of that step's phase on the walk's line (Walk.PlaceOf), where each
-// phase stands once (oneStepOfStep). It is judged before anything is written, so a refusal moves
-// nothing and leaves the handoff record the report names unused (record.PhaseRow.LastHandoff), and
-// the agent reports again naming it. The workflow keeps the refusal under the report's key
-// (intake.ApplyFact): the same report again is answered HANDOFF_ALREADY_RECORDED, and a report
-// naming another step or none is a new key.
+// phase stands once (oneStepOfStep), and a refusal where the line holds no place of it, which a
+// transition would read as a report that names no step. It is judged before anything is written,
+// so a refusal moves nothing and leaves the handoff record the report names unused
+// (record.PhaseRow.LastHandoff), and the agent reports again naming it. The workflow keeps the
+// refusal under the report's key (intake.ApplyFact): the same report again is answered
+// HANDOFF_ALREADY_RECORDED, and a report naming another step or none is a new key.
 func (e *Engine) returnToOf(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete, reported phase.Phase) (record.TaskPlace, *intake.Refusal, error) {
 	if fact.ReturnTo <= 0 {
 		return record.TaskPlace{}, nil, nil
@@ -1126,11 +1127,15 @@ func (e *Engine) returnToOf(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return record.TaskPlace{}, nil, err
 	}
 	target, why := returnStep(issue, w, reported, fact.ReturnTo)
-	if why == "" {
-		place, _ := w.PlaceOf(target)
-		return place, nil, nil
+	place, found := w.PlaceOf(target)
+	if why == "" && !found {
+		why = fmt.Sprintf("returnTo is %d, and the line %v of task %s of %s holds no place of %s, the phase of step %d, so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing",
+			fact.ReturnTo, w.Line, w.Task, issue.Key, target, fact.ReturnTo)
 	}
-	return record.TaskPlace{}, refused("RETURN_REFUSED", why).Refusal, nil
+	if why != "" {
+		return record.TaskPlace{}, refused("RETURN_REFUSED", why).Refusal, nil
+	}
+	return place, nil, nil
 }
 
 func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (intake.Result, error) {
@@ -3152,9 +3157,12 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 	}
-	// The move takes the task to the place of row.To on the walk (placeOfMove), whichever of the
+	// The move takes the task to the place it reaches on the walk (placeOfMove), whichever of the
 	// three below writes it.
-	place := w.placeOfMove(row.To)
+	place, err := w.placeOfMove(issue.Key, row.To)
+	if err != nil {
+		return err
+	}
 	// A parent the guard holds moves into awaiting_children in place of the start of row.To, on
 	// the walk the row came from: the move names the end of the step the issue stood in as the move
 	// would have, a tester's pass as passed and a fail as failed, since the parent's wait in

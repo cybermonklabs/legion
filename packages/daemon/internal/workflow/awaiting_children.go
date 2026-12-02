@@ -632,8 +632,13 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	}
 	// The run's task goes where the return goes, as a move into that phase moves it: an issue with
 	// plan rows stood at the place of the held start through the wait (awaitChildren), and a return
-	// to an earlier step moves it to the place of that step (placeOfMove).
-	if err := e.moveTask(ctx, tx, &back, &w, back.Phase, w.placeOfMove(back.Phase), record.TaskRunning); err != nil {
+	// to an earlier step moves it to the place of that step (placeOfMove), which refuses a start
+	// the walk's line holds no place of.
+	place, err := w.placeOfMove(issue.Key, back.Phase)
+	if err != nil {
+		return err
+	}
+	if err := e.moveTask(ctx, tx, &back, &w, back.Phase, place, record.TaskRunning); err != nil {
 		return err
 	}
 	role := RoleFor(back.Phase)

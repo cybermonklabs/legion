@@ -135,16 +135,21 @@ func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
 	return record.TaskPlace{}, false
 }
 
-// placeOfMove is the place a move of w's task into to reaches, read from the phase, since the
-// table's rows name phases alone (TableOf) and each phase stands once in a line (oneStepOfStep):
-// the place of to on the line (PlaceOf), and on a move to done the place the task keeps. A phase
-// the line does not hold has no place, which moveTask refuses.
-func (w Walk) placeOfMove(to phase.Phase) record.TaskPlace {
+// placeOfMove is the place a move of w's task, the task of issue key, into to reaches, read from
+// the phase, since the table's rows name phases alone (TableOf) and each phase stands once in a
+// line (oneStepOfStep): the place of to on the line (PlaceOf), and on a move to done the place the
+// task keeps. Where the line of a walk with plan rows holds no place of to, it answers the error
+// that refuses the move, and each caller returns it; a walk with no plan rows moves no task
+// (moveTask), so a phase off today's line answers the zero place there, which nothing reads.
+func (w Walk) placeOfMove(key string, to phase.Phase) (record.TaskPlace, error) {
 	if to == phase.Done {
-		return w.Place
+		return w.Place, nil
 	}
-	place, _ := w.PlaceOf(to)
-	return place
+	place, found := w.PlaceOf(to)
+	if !found && w.Stored {
+		return record.TaskPlace{}, fmt.Errorf("move task %s of %s to %s: its line %v holds no such phase", w.Task, key, to, w.Line)
+	}
+	return place, nil
 }
 
 // steps is the part of the line each step runs: all of it but the retro and the merge
@@ -167,17 +172,18 @@ func (w Walk) MovesBack(from, to phase.Phase) bool {
 }
 
 // moveTask is the one writer of where a task stands: it moves w's task to place in state
-// (record.Store.MoveTask), the place the caller names for the move into to: a move of the table
-// names the place of to on the line (Walk.placeOfMove), a move to done the place the task keeps,
-// and a move to admitted, where a task waits for its first step (waitForFirstStep), no place, the
-// task at no act. It sets issue.Phase to the phase that place derives (record.PhaseAt), which must
-// be to, and issue.StepRole to the role the plan names for the step at that place
-// (record.StepRoleAt), in the caller's transaction and before the caller's write of issue
-// (WriteIssue), so a caller that reads the issue after the move reads the role a fresh read gives
-// (record.Issue.RoleAt). w then stands where the task does, for whatever the caller reads of it
-// after the move. A run with no plan rows has no task to move, and issue.Phase is to, as it always
-// was. A move to where the task already stands writes nothing. The caller clears or keeps
-// issue.Hold itself.
+// (record.Store.MoveTask), the place the caller names for the move into to: the place of to on the
+// line (Walk.placeOfMove) for a move of the table and for the return out of awaiting_children
+// (ReturnFromChildren), the place the task keeps for a move to done, step 1 for the restart of a
+// stopped task (restartTask), and no place, the task at no act, for a move to admitted, where a
+// task waits for its first step (waitForFirstStep). It sets issue.Phase to the phase that place
+// derives (record.PhaseAt), which must be to, and issue.StepRole to the role the plan names for
+// the step at that place (record.StepRoleAt), in the caller's transaction and before the caller's
+// write of issue (WriteIssue), so a caller that reads the issue after the move reads the role a
+// fresh read gives (record.Issue.RoleAt). w then stands where the task does, for whatever the
+// caller reads of it after the move. A run with no plan rows has no task to move, and issue.Phase
+// is to, as it always was. A move to where the task already stands writes nothing. The caller
+// clears or keeps issue.Hold itself.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *Walk, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
 	if !w.Stored {
 		issue.Phase = to
@@ -321,8 +327,9 @@ func (w Walk) returnTarget(from phase.Phase) (phase.Phase, bool) {
 // when its completion names no step to return to (target the zero place): the return of its work
 // to the step its plan reads from the steps' recorded types (returnTarget), at that step's place
 // on the line (PlaceOf), or stops, where no step before it can take the work and the task stops
-// instead (stopUnreturned). A run with no plan rows, and every other move, keeps row, whose target
-// for a failed step is implementing, as today's line's.
+// instead (stopUnreturned). A line that holds no place of that step, or no row of its return, is
+// an error. A run with no plan rows, and every other move, keeps row, whose target for a failed
+// step is implementing, as today's line's.
 func (w Walk) returnOf(issue record.Issue, trigger TriggerKind, target record.TaskPlace, row Row, snapshot Snapshot) (Row, bool, error) {
 	if !w.Stored || !returnsWork(trigger) || target != (record.TaskPlace{}) {
 		return row, false, nil
@@ -331,12 +338,12 @@ func (w Walk) returnOf(issue record.Issue, trigger TriggerKind, target record.Ta
 	if !found {
 		return Row{}, true, nil
 	}
-	place, _ := w.PlaceOf(to)
-	returned, ok := w.row(issue.Phase, trigger, place, snapshot)
-	if !ok {
-		return Row{}, false, fmt.Errorf("return the work of %s from %s to %s: its line %v holds no such return", issue.Key, issue.Phase, to, w.Line)
+	if place, onLine := w.PlaceOf(to); onLine {
+		if returned, ok := w.row(issue.Phase, trigger, place, snapshot); ok {
+			return returned, false, nil
+		}
 	}
-	return returned, false, nil
+	return Row{}, false, fmt.Errorf("return the work of %s from %s to %s: its line %v holds no such return", issue.Key, issue.Phase, to, w.Line)
 }
 
 // returnStep is the phase of step n of w's task, the step that the report of the failed step
