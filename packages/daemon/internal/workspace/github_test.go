@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
 // ParseGitHubURL takes the two bases on github.com, https and http, with no port, and answers each
@@ -141,7 +142,7 @@ func TestTheGitHubBaseReachesEveryGitHubURLOfProvisioning(t *testing.T) {
 			}
 
 			pod := &githubAnswers{}
-			source := ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, func(string) {})
+			source := ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, procgroup.NoReaper, func(string) {})
 			opened, err := source.open(repo, "legion/WIDGETS-42", "main", base)
 			if err != nil {
 				t.Fatal(err)

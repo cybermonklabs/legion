@@ -3,13 +3,17 @@
 // every such fake does the same way — the server itself, the record it keeps of each request, the
 // bearer gate, the JSON content type and the close — is Server's; what the test proves stays in the
 // test's own handler: its switch, its default arm, and the state it keeps and reads. Unexpected is
-// the default arm of a fake for which any request it did not plan for is a failure.
+// the default arm of a fake for which any request it did not plan for is a failure. GitRepository
+// is a fake repository whose refs and commits are a real bare git repository's, for a test that
+// reads with git what the code under test made on GitHub: its Handler is the arm of the test's
+// switch that answers the REST reads and writes of that repository's branches, merges included,
+// and the compare of two commits.
 //
-// A test uses githubtest where it scripts GitHub's answers to the paths its code reads, a
-// refusal or a malformed answer among them, and needs no repository behind them. A test whose code
-// runs a real git against GitHub, or reads GitHub's REST and GraphQL state about repositories,
-// tokens, Apps and pull requests the test seeds, uses internal/fakegithub, which serves git's smart
-// HTTP from real bare repositories beside those APIs.
+// A test uses githubtest where it scripts GitHub's REST answers to the paths its code reads, a
+// refusal or a malformed answer among them. A test whose code runs a real git against GitHub's git
+// endpoints, or reads GitHub's REST and GraphQL state about repositories, tokens, Apps and pull
+// requests the test seeds, uses internal/fakegithub, which serves git's smart HTTP from real bare
+// repositories beside those APIs.
 package githubtest
 
 import (

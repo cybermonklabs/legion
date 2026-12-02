@@ -42,7 +42,6 @@ func ValidateDocument(doc *Node, operation string) (ValidDocument, error) {
 	return ValidDocument{doc: doc}, nil
 }
 
-// wantsDocument refuses a read of a tree that is no document, naming the read that wanted one.
 func wantsDocument(operation string) error {
 	return fmt.Errorf("%w: %s wants a document", ErrSchema, operation)
 }

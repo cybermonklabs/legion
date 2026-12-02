@@ -163,7 +163,7 @@ jobs:
       # harness that needs an earlier step is queued after it: release-push.test.sh after
       # install-changie, disk_watch.test.sh after the user-namespace sysctl, check-ci-filters.test.sh,
       # ci-router-carry.test.sh, go-cache-working-set.test.sh, testcontainers_links.test.sh,
-      # go-legs.test.sh, check-go-work-sum.test.sh, red-at-base.test.sh and
+      # go-legs.test.sh, check-go-work-sum.test.sh, go-cpu.test.sh, red-at-base.test.sh and
       # daemon-contract-convert.test.sh after setup-go, and daemon-api-contract-merge-order.test.sh
       # after setup-go and its own Postgres.
       - name: Test release scripts
@@ -180,6 +180,13 @@ jobs:
       - name: Test the harness case time reader
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"harness_case_times_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/harness_case_times.test.sh .github/scripts/harness_case_times.test.sh
+
+      # Beside the reader above, and like it needing no Go: the reader of the envoy-go jobs'
+      # spread and its factors runs on bash, Python and jq, over fixtures captured from real runs
+      # and served by a stand-in gh, and reads no network.
+      - name: Test the Go CPU record's reader
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_cpu_record_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/go_cpu_record.test.sh .github/scripts/go_cpu_record.test.sh
 
       - name: Test third-party notices
         run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts
@@ -290,6 +297,10 @@ jobs:
       - name: Test the fireEvent reason check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_fireevent_reasons_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-fireevent-reasons.test.sh .github/scripts/check-fireevent-reasons.test.sh
+
+      - name: Test the reader's-place check
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_readers_place_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/check-readers-place.test.sh .github/scripts/check-readers-place.test.sh
 
       - name: Test the whole-tree Biome check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_biome_tree_test"')
@@ -480,17 +491,7 @@ jobs:
       - name: Test the approval-eval statistics
         run: .github/scripts/bun_test_run.py scripts-approval-eval bun test scripts/approval-eval
 
-      # scripts/search-measure's helpers: the password a DSN carries reaches psql in PGPASSWORD
-      # alone, in no argument (pg_test); the harvest and the load write and load, a row at a
-      # time, what reading every answer and every file at once did (stream_test); and the
-      # runner and analyzer report each search mode (measure_test); and the set reader validates
-      # and counts frozen sets and checks second-judge agreement (quality_set_test); the query
-      # runner saves its requests and ranks (quality_run_test); the scorer checks measures,
-      # intervals, paired differences and exclusions (quality_score_test); and the judge fills
-      # prompts, grades missing pairs and saves judgments (quality_judge_test). The outcome tests
-      # check the production command, baseline comparisons and date exclusions (quality_outcome_test).
-      # The gate tests check both modes, thresholds, rank losses and record history (quality_gate_test).
-      # Stand-ins answer for psql, Dispatch and the model gateway, so the tests need no Postgres or external network.
+      # why: .github/ci-notes/ci-job-test.md#what-the-search-measure-helpers-tests-check
       - name: Test the search-measure helpers
         run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test
         working-directory: scripts/search-measure
@@ -589,6 +590,12 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_ok_retries_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok-retries.test.sh .github/scripts/ci-ok-retries.test.sh
 
+      # After setup-go: its W12 case runs the real go test, go run, go vet and go list through the
+      # wrapper over a scratch module, with a build cache, module cache and GOFLAGS of its own.
+      - name: Test the Go CPU record's wrapper and runner
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_cpu_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/go-cpu.test.sh .github/scripts/go-cpu.test.sh
+
       # Beside the check above, and needing no Go and no Bun of its own: its fixtures list each
       # program with a stand-in bunx.
       - name: Test the TypeScript filter check
@@ -669,10 +676,13 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_work_sum"')
         run: .github/scripts/check-go-work-sum.sh
 
-      # why: .github/ci-notes/ci.md#test-the-live-proofs-libraries-step-runs-after-the-harnesses-and-how-it-is-bounded
+      # why: .github/ci-notes/ci-job-test.md#why-the-live-proofs-libraries-run-as-one-bun-step-after-setup-go
       - id: e2e-lib-tests
         name: Test the live proofs' libraries (the model gateway key command, the held-port helper)
-        run: .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
+        run: >-
+          .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib
+          --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
+          --path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts
 
       # The verdict on the script harnesses the steps above queued: it waits for the last of them,
       # prints each one's log in a group of its own with its wall and CPU seconds, and fails naming
@@ -774,9 +784,10 @@ jobs:
 
       # The guides' own layout, in this job because it installs Bun's dependencies, which the
       # test's Markdown parser needs (`scripts/semantic-line-breaks.guides.test.ts#mdast-util-from-markdown`). The
-      # step has a filter of its own, guide_layout, naming the six guides the test reads and
-      # the checker it spawns: no other step of this job reads one of them, so a run that
-      # changed none of them skips this step.
+      # step has a filter of its own, guide_layout, naming the six guides and every
+      # docs/rollbacks/*.md file, the README among them, that the test reads, and the checker
+      # it spawns: no other step of this job reads one of them, so a run that changed none of
+      # them skips this step.
       - name: Check the guides' semantic line breaks
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"guide_layout"')
         run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks-guides bun test scripts/semantic-line-breaks.guides.test.ts

@@ -54,12 +54,13 @@ jobs:
     # The budget, added up part by part from the slowest run this job can have rather than
     # copied from another job, when it also ran the typecheck and the pack that pi-legion-build
     # runs now: the job's set-up and the checkout with the NATS server's start (15 s, measured
-    # when the set-up started it as a service; a step starts it now), setup-bun (2), install-jj
-    # (3), install-omp (6), setup-go and the go-daemon cache restore (26), the
-    # workspace install and contracts' build (14), the lint and the typecheck (16), the test step
-    # (500), the pack, the upload and the ci-ok report (4), the post steps with the containers
-    # stopped (5), and the seconds the job's own clock holds over the sum of its steps (5). That
-    # is 596 s, 9 m 56 s, a floor this job, without the typecheck and the pack, stays under.
+    # when a service container started the server), setup-bun (2), install-jj (3), install-omp
+    # (6), setup-go and the go-daemon cache restore (26), the bubblewrap install and its user
+    # namespaces (10, measured in job 143601777850 of run 46919870280), the workspace install and
+    # contracts' build (14), the lint and the typecheck (16), the test step (500), the pack, the
+    # upload and the ci-ok report (4), the post steps (5), and the seconds the job's own clock
+    # holds over the sum of its steps (5). That is 606 s, 10 m 6 s, a floor this job, without the
+    # typecheck and the pack, stays under.
     # The test step runs the package's files in four workers (`bun test --parallel=4
     # --timings=test-timings.json`, package.json; README.md, "Development", says why the count is
     # fixed and why the slowest files start first), one per CPU of this runner, so it lasts as long

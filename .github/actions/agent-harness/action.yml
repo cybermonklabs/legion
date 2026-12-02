@@ -5,9 +5,10 @@ description: >-
   the second runs .github/actions/agent-harness/install, a step of its own since each host install
   there writes the job's environment (LEGION_TEST_OMP, LEGION_TEST_CLAUDE, LEGION_TEST_CODEX),
   which the steps after it read. Each leg drives real agents, each answered by a model stand-in of
-  the test's own, on that PostgreSQL; no test
-  or script reads a model key or reaches GitHub, and only the pane drivers start a container, the
-  NATS test image their broker starts.
+  the test's own, on that PostgreSQL; no test or script reads a model key, only the pane drivers
+  start a container, the NATS test image their broker starts, and only live-rig-smoke.sh reaches
+  GitHub, which fetches the two commits its pinned listener and grants are built from out of the
+  public repository, with no credential.
 
   pane-drivers runs the three live proofs of internal/daemon that drive real Oh My Pi panes
   (.github/scripts/ci_job_reads.py's AGENT_HARNESS_PANE_TESTS), each booting the whole daemon over
@@ -20,10 +21,13 @@ description: >-
   .github/scripts/fetch-compared-base.sh resolves: this checkout's hub with the base's plugins, and
   sessions that start on the base's plugins and resume on this checkout's. nats-callout-sessions
   runs nats-callout-sessions.sh, the pinned Oh My Pi, Claude Code and Codex CLI each joining its
-  own channel with its own broker token. Each script is itself the test and prints
-  `CHECK <name>: PASS` or `CHECK <name>: FAIL: <why>` per check; once the leg's install succeeded,
-  the steps after a leg's first run whether or not an earlier one failed, so one failed proof hides
-  no other's result.
+  own channel with its own broker token. live-rig-smoke runs live-rig-smoke.sh, the rig the
+  daemon's live proofs run on (packages/daemon/internal/daemon/RIG.md) booted whole with the Envoy
+  listener production pins, its parts driven one step each by the script's -tags e2e driver on the
+  driver's own model stand-in. Each script is itself the test and prints a line per check:
+  `CHECK <name>: PASS` or `CHECK <name>: FAIL: <why>`, or for the rig `ok <check>` or
+  `FAIL <check>: <why>`. Once the leg's install succeeded, the steps after a leg's first run
+  whether or not an earlier one failed, so one failed proof hides no other's result.
 inputs:
   leg:
     description: The leg of ci.yaml's agent-harness job, the part of its check-run name after `agent-harness / `.
@@ -46,8 +50,9 @@ runs:
         leg: ${{ inputs.leg }}
 
     # The pane drivers compile internal/daemon's test binary and build ./cmd/legion; the scripts
-    # build `legion` and the Envoy listener, Dispatch and natsd. The two modules' go.mod files name
-    # one Go version.
+    # build `legion` and the Envoy listener, Dispatch and natsd, and live-rig-smoke.sh the same
+    # package's -tags e2e test binary, nats-server and the pinned listener. The two modules' go.mod
+    # files name one Go version.
     - id: setup-go
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
@@ -57,8 +62,9 @@ runs:
         cache: false
 
     # go-daemon, shared with typecheck, daemon-go, plugin-pack, step-models-chain, daemon-live and
-    # pi-legion: every leg builds ./cmd/legion, and the pane drivers compile the internal/daemon
-    # test binary the plugin-pack job's step does.
+    # pi-legion: every leg builds ./cmd/legion, the pane drivers compile the internal/daemon test
+    # binary the plugin-pack job's step does, and live-rig-smoke.sh the -tags e2e one the
+    # step-models-chain job's step does.
     # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -160,6 +166,23 @@ runs:
       env:
         LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       run: NATS_CALLOUT_SESSIONS_EVIDENCE_DIR="$RUNNER_TEMP/agent-harness-logs/nats-callout-sessions" bash scripts/e2e/nats-callout-sessions.sh
+
+    # The rig the daemon's live proofs run on, with the listener production pins built from its own
+    # commit, driven by internal/daemon's -tags e2e driver. The step names no model key, so every
+    # pane's turns go to the driver's own stand-in. The driver's 10-minute -test.timeout leaves 8 of
+    # the leg's 18 minutes for the leg's installs, the script's fetches and builds before the driver,
+    # and its teardown after it, so the teardown still reads and ends what the driver left running.
+    # The run: is the script's path alone, the form .github/scripts/audited_scripts.py's entry for
+    # it reads, so its variables are the step's env:.
+    - name: The live-proof rig boots and its parts work together
+      if: inputs.leg == 'live-rig-smoke'
+      shell: bash
+      env:
+        LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+        LEGION_OMP_PATH: ${{ env.LEGION_TEST_OMP }}
+        LIVE_RIG_SMOKE_EVIDENCE_DIR: ${{ runner.temp }}/agent-harness-logs/live-rig-smoke
+        LIVE_RIG_TEST_TIMEOUT: 10m
+      run: scripts/e2e/live-rig-smoke.sh
 
     # A failed or cancelled leg's evidence: each script's directory under agent-harness-logs, and
     # the pane drivers' daemon logs there, one directory per test. The name carries no run attempt,

@@ -695,7 +695,7 @@ func (r *stage4bLive) awaitReleased(issue, pod string) {
 // (stage4bGhBundleProblems); the agent's environment names GH_CONFIG_DIR and no grant file or tool
 // pin, its PATH the image's legion directory first and no worker-bin shim; inside a role's
 // namespaces the roles directory is covered empty and /proc lists one worker-shim, its own, while
-// the container holds all six roles' directories; the daemon wrote every role's credential and
+// the container holds every role's directory; the daemon wrote every role's credential and
 // serves no token route; the real gh with no files is nobody; the planner's handoff is the
 // Dispatch record its completion named, written under its claim session, at review round 0; the
 // implementer's own bash runs jj undo --help and reads jj's own first help line; and the
@@ -1040,14 +1040,13 @@ func slicesContainsFunc(live map[claim.Token]api.OperatorClaim, f func(api.Opera
 	return false
 }
 
-// kill-role-resume: one kill, sent from the roles container outside every role's namespaces, of
-// every process but role-init in the process group of the role-init of tree 1's planner's
-// generation (killRole): the worker-shim, its agent and each process they started in that group.
-// It ends that generation alone: its role-init, alive after the kill, reports the shim's exit,
-// drains the generation and then leaves the roles container, so the wait below is for that
-// leaving and not for the kill; the pod, that container (its id and restart count) and every
-// other role's role-init (its role, generation and pid) stay; the claim resumes the same session
-// in the same pod; and every other role of the pod keeps its generation and process.
+// kill-role-resume: one SIGKILL, sent from the roles container outside every role's namespaces, of
+// the worker-shim of tree 1's planner's generation alone (killRole). It ends that generation alone:
+// its role-init, alive after the kill, reports the shim's exit, drains the generation and then
+// leaves the roles container, so the wait below is for that leaving and not for the kill; the pod,
+// that container (its id and restart count) and every other role's role-init (its role, generation
+// and pid) stay; the claim resumes the same session in the same pod; and every other role of the
+// pod keeps its generation and process.
 func (r *stage4bLive) killRoleResume() {
 	t := r.t
 	planner := r.awaitLive(r.tree1, claim.RolePlanner)
@@ -1067,7 +1066,7 @@ func (r *stage4bLive) killRoleResume() {
 	killed := fmt.Sprintf("%s %d ", claim.RolePlanner, generation)
 	peerInits := slices.DeleteFunc(slices.Clone(inits), func(line string) bool { return strings.HasPrefix(line, string(claim.RolePlanner)+" ") })
 	if out, err := r.killRole(pod, claim.RolePlanner, generation); err != nil {
-		t.Fatalf("kill the planner's generation %d in %s (every process of its role-init's group but role-init): %v %s", generation, pod, err, out)
+		t.Fatalf("kill the planner's generation %d in %s (a SIGKILL of its worker-shim): %v %s", generation, pod, err, out)
 	}
 	var now []string
 	r.await(fmt.Sprintf("the end of the planner's generation %d in pod %s to land", generation, pod), 5*time.Minute, kindSlowPoll, func() bool {

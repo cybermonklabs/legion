@@ -5,8 +5,10 @@
 # the test, guards an assertion, or returns before one), fails on a gate whose variable no row here
 # names, and checks the row's class against each gate. One `==` or `!=` comparison of one read with
 # one value the test holds, whose branches only assert (`if c.Env["PATH"] != os.Getenv("PATH") {
-# t.Fatal(…) }`), is an assertion on that value and no gate; joined to another term by `&&` or
-# `||`, or with a skip in a branch, it still gates. The classes:
+# t.Fatal(…) }`), is an assertion on that value and no gate, and so is a condition that joins such
+# comparisons by `&&` or `||` to terms that hold no read (`if len(got) != 1 || got[0] != want {
+# t.Fatal(…) }`, with `want` read off a variable). A compound condition that compares a read with a
+# constant (`os.Getenv(X) == "1" && …`), or a skip in a branch, still gates. The classes:
 #
 #   set           `jobs` names the jobs of ci.yaml that give the test the variable. Each named job
 #                 must set it (a workflow, job or step `env:`, an inline `NAME=value command`, an
@@ -101,6 +103,11 @@ variables:
     class: selector
     jobs: [envoy-session-stall]
     why: Selects the envoy-client tests that start a Dispatch stack, which envoy-session-stall runs.
+  LEGION_E2E_ENVOY_LISTENER:
+    class: set
+    jobs: [agent-harness]
+    set_by_script: scripts/e2e/lib/live-rig.sh
+    why: The pinned Envoy listener testenvoy.PinnedBinary reads, which lib/live-rig.sh builds from testenvoy.PinnedRevision and hands the driver of live-rig-smoke.sh, the script agent-harness's live-rig-smoke leg runs.
   LEGION_E2E_ENVOY_STACK:
     class: selector
     jobs: [envoy-session-stall]

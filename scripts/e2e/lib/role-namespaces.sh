@@ -3,6 +3,11 @@
 # Read by the kind tree rig (packages/daemon/internal/daemon/kind_tree_rig_live_test.go) for
 # role_enter_sh and role_kill_sh, and sourced by issue-pod-start-kind.sh for role_enter_sh.
 #
+# These programs are for a gVisor issue pod's roles alone: role_shim_sh finds a role's shim as a
+# child of its PID namespace's PID 1 (PPid 1), and role_enter_sh enters role-init's PID namespace.
+# A microVM pod's role-init has no PID namespace of its own: it runs in the container's, as the
+# child subreaper of the role's processes, so neither finds a role there. No e2e runs a microVM pod.
+#
 # An issue pod has one container, `roles`, whose PID 1 is the launcher of every role; each role's
 # generation runs in Linux user, mount, PID and IPC namespaces of its own, whose init is that
 # generation's `legion launcher role-init --role <role> …` (internal/launcher/roleinit.go), which
@@ -75,26 +80,19 @@ fi
 exec nsenter -t "$init" -U -m -p -i --preserve-credentials -- sh -c '"'$role_shim_sh'"' role-shim "$role" "$@"
 '
 # role_kill_sh, run in the `roles` container as `sh -c "$role_kill_sh" role-kill INIT`, sends
-# SIGKILL to every process of role-init INIT's process group but INIT itself. role-init is its
-# PID namespace's init and leads that group (Setpgid, internal/launcher/roleinit_linux.go
-# roleNamespaceAttr), and it runs the role's worker-shim in that group, not in one of its own
-# (runRoleShim): the shim, Oh My Pi and every process they start without a group of their own are
-# its members. INIT is spared as `kill -- -1` inside the role's PID namespace spares it
-# (runRoleShim's comment), so role-init stays to reap the shim, report its death and drain the
-# role, as it does for any shim that ends; a process of the role in a group of
-# its own is left to that drain. The shim is found first, as role_enter_sh finds it: the child of
-# INIT whose argv[1] is worker-shim (role-init reaps every orphan of its namespace, so a process
-# the agent detached is a child of it too and is skipped). No shim, two of them, or a shim whose
-# process group is not INIT's is refused, naming why, and nothing is signalled, since that group
-# is not the one runRoleShim makes. Each member is found in `${proc_root:-/proc}` by the process
-# group its stat reads. A process gone between that scan and its kill (its entry no longer reads
-# in INIT's group) is not a failure; any other failed kill is named with kill's message, the rest
-# are still sent theirs, and the exit is 1. The container's user owns the role's user namespaces,
-# so it may signal them. It holds no single quote, since the assignment below quotes it whole.
+# SIGKILL to the worker-shim role-init INIT runs, and to no other process: the shim is the child of
+# role-init whose argv[1] is worker-shim (as role_enter_sh finds it; role-init reaps every orphan
+# of its namespace, so a process the agent detached is a child of it too and is skipped). The shim
+# runs in role-init's own process group (internal/launcher/roleinit_linux.go runRoleShim), so a
+# kill of that group would end role-init too, and the launcher would never read the shim's status.
+# Killed alone, the shim's SIGKILL is what role-init reports to the launcher; role-init then sends
+# SIGTERM to every other process of the role, Oh My Pi among them, waits up to 2 s for them to go
+# (roleNamespaceDrain), kills what is left and ends its namespaces. The container's user owns the
+# role's user namespaces, so it may signal them. No shim, or two of them, is refused rather than
+# signalled.
 # shellcheck disable=SC2016  # expanded by the pod's shell
 role_kill_sh='
-init=$1 shim= failed=0 proc=${proc_root:-/proc}
-group_of() { s=; { read -r s <"$1/stat"; } 2>/dev/null; set -- ${s##*) }; echo "${3-}"; }
+init=$1 shim= proc=${proc_root:-/proc}
 for d in "$proc"/[0-9]*; do
   [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$d/status" 2>/dev/null)" = "$init" ] || continue
   [ "$(tr "\0" "\n" 2>/dev/null <"$d/cmdline" | sed -n 2p)" = worker-shim ] || continue
@@ -102,13 +100,4 @@ for d in "$proc"/[0-9]*; do
   shim=${d##*/}
 done
 [ -n "$shim" ] || { echo "role-init $init runs no worker-shim" >&2; exit 1; }
-group=$(group_of "$proc/$shim")
-[ "$group" = "$init" ] || { echo "the shim $shim of role-init $init is in process group $group, not in group $init" >&2; exit 1; }
-for d in "$proc"/[0-9]*; do
-  [ "${d##*/}" != "$init" ] && [ "$(group_of "$d")" = "$init" ] || continue
-  err=$(kill -s KILL -- "${d##*/}" 2>&1) && continue
-  [ "$(group_of "$d")" = "$init" ] || continue
-  echo "role-init $init: the SIGKILL to ${d##*/} of its process group failed: $err" >&2
-  failed=1
-done
-exit "$failed"'
+kill -s KILL -- "$shim"'

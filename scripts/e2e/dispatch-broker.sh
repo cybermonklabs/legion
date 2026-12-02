@@ -104,13 +104,12 @@ export BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
 # name runRigCheck gives it.
 bench='^(BenchmarkTheDaemonWritesAsItselfOnlyInItsProject|BenchmarkARoleWritesEveryKindWithItsOwnToken|BenchmarkBrokerDaemonPublishesProjectController)$'
 checks=(TheDaemonWritesAsItselfOnlyInItsProject ARoleWritesEveryKindWithItsOwnToken BrokerDaemonPublishesProjectController)
-if [ "${LEGION_E2E_PROXY:-}" = 1 ]; then
-  bench='^BenchmarkTheProxyServesAToolRunWithOneTradeForEachRenewal$'
-  checks=(TheProxyServesAToolRunWithOneTradeForEachRenewal)
-fi
 if [ "${LEGION_E2E_CONTROLLER:-}" = 1 ]; then
   bench='^BenchmarkBrokerDaemonPublishesProjectController$'
   checks=(BrokerDaemonPublishesProjectController)
+elif [ "${LEGION_E2E_PROXY:-}" = 1 ]; then
+  bench='^BenchmarkTheProxyServesAToolRunWithOneTradeForEachRenewal$'
+  checks=(TheProxyServesAToolRunWithOneTradeForEachRenewal)
 fi
 log=$(mktemp "${TMPDIR:-/tmp}/dispatch-broker-go-test.XXXXXXXX")
 echo "go test's output goes to $log as well"

@@ -447,13 +447,14 @@ contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.
 
-## guide_layout_files: The six guides scripts/semantic-line-breaks.guides.test.ts reads, the checker it
+## guide_layout_files: The six guides and every docs/rollbacks/*.md file, the README among them,
 
-The six guides scripts/semantic-line-breaks.guides.test.ts reads, the checker it
-spawns and the test itself: the guide-layout step's filter, guide_layout, is them, and the
-tooling-checks job's filter names them too, since a job's `if:` tests one changes output and
-that step runs in no job the tooling_checks filter did not select. No other step of the job
-reads one of them, so the step's own gate is what keeps it off every other change.
+The six guides and every docs/rollbacks/*.md file, the README among them,
+that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the test
+itself: the guide-layout step's filter, guide_layout, is them, and the tooling-checks job's
+filter names them too, since a job's `if:` tests one changes output and that step runs in no
+job the tooling_checks filter did not select. No other step of the job reads one of them, so
+the step's own gate is what keeps it off every other change.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that
 
@@ -498,29 +499,6 @@ scripts/e2e/lib/held-port.test.ts starts - and of the setup-go that installs the
 Go for it (packages/daemon/go.mod). The `legion` build of the private-name port
 harness, which put that binary's whole closure on this filter, is the
 private-names-port job's now, with the private_names_port filter.
-
-## test: The live proofs' libraries step runs after the harnesses, and how it is bounded
-
-The test job's step `Test the live proofs' libraries` (`e2e-lib-tests`) runs after setup-go,
-since held-port.test.ts builds the real envoy-listener and hands it a held socket; and after the
-harness steps before it have queued their harnesses, so they run beside it rather than after it
-(check-ci-filters.test.sh alone took 100 s in run 45107561644's test job).
-nats-image.test.ts is left out: lint's "Check every NATS server a script starts or installs
-is one the floor takes" runs that file on every run, and lint runs whenever the test job does.
-The root package.json's test:e2e-lib holds the run, so CI and every local or pod runner use
-one command (bun run hands it the --path-ignore-patterns after the script's own words):
---timeout bounds each row, and each beforeEach or afterEach hook, at 200 s, in place of Bun's
-default of 5 s (Bun 1.4.4 reads no [test] timeout from bunfig.toml). It is a hang guard only:
-each row's verdict is its own assertions. Measured with 8 busy loops on the two CPUs the whole
-directory ran on (2026-11-20, main d36289cb84), the slowest row that passed took 98.5 s and 58
-rows took more than 5 s; 200 s is about twice the slowest. The rows whose shells wait set
-their own bound in their file and give up 20 s inside it, so a wait that gives up still names
-what it waited for. --parallel=8 runs the files in eight worker processes
-rather than one after another. Most rows wait on a child process, a socket or a bound rather
-than compute, so eight workers on this runner's four CPUs finish sooner than four: the step
-took 50.4 s with one worker per CPU (job 137329421934) and 34.2 s with eight (job
-137338546977), against a median 178 s run alone over 412 pull-request runs of 2026-11-22,
-before the harnesses above ran beside it.
 
 ## test: Both keyed-write harnesses read the route answers
 
@@ -864,18 +842,19 @@ credential_argument_test.go's credentialTextFiles lists every file git tracks or
 track, but docs/plans and docs/superpowers, which are dated history, and its
 TestNoTextGivesACredentialAsACommandArgument reads each of them.
 
-## text_checks: The ten copies of shipped texts that readExtract reads
+## text_checks: The twelve copies of shipped texts that readExtract reads
 
-The ten copies of shipped texts that readExtract (waiting_line_texts_test.go)
+The twelve copies of shipped texts that readExtract (waiting_line_texts_test.go)
 reads to hold them to the texts themselves: the waiting line's four; the two upgrade
 way backs' (`packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheWayBackExtractIsTheGuidesWayBackBlock` and
 `packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheArchitectEntryWayBackExtractIsTheGuidesWayBackBlock`, through
-`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`); the two way backs of the store,
+`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`); the three way backs of the store,
 the plan-needs way back's (`packages/daemon/internal/textcheck/plan_needs_way_back_doc_test.go#TestThePlanNeedsWayBackExtractIsTheGuidesWayBackBlock`,
-through the same assertTheExtractIsTheGuidesBlock) and the step-variant way back's
-(`packages/daemon/internal/textcheck/step_variant_way_back_doc_test.go#TestTheStepVariantWayBackExtractIsTheGuidesBlock`, through
-`packages/daemon/internal/textcheck/waiting_line_texts_test.go#quotedBody`); the troubleshooting page's refusal table's
-(`packages/daemon/internal/textcheck/troubleshooting_refusals_doc_test.go#TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable`); and the one of docs/kubernetes.md's regions
+through the same assertTheExtractIsTheGuidesBlock), the step-variant way back's
+(`packages/daemon/internal/textcheck/step_variant_way_back_doc_test.go#TestTheStepVariantWayBackExtractIsTheGuidesBlock`) and the owner-step delete's
+(`packages/daemon/internal/textcheck/owner_told_way_back_doc_test.go#TestTheOwnerStepDeleteExtractIsTheGuidesBlock`), both through
+`packages/daemon/internal/textcheck/waiting_line_texts_test.go#quotedBody`; the troubleshooting page's refusal table's
+(`packages/daemon/internal/textcheck/troubleshooting_refusals_doc_test.go#TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable`); and the two of docs/kubernetes.md's regions
 (`packages/daemon/internal/textcheck/kubernetes_doc_extracts_test.go#TestTheKubernetesDocExtractsAreTheGuidesOwnLines`), each committed beside
 the package whose own check reads it. They are .txt files, which the module's `'packages/daemon/**/*.go'` in the `text_checks` filter does
 not match.
@@ -3418,33 +3397,51 @@ it read, and a leg whose install failed runs none of them.
   channels on packages/envoy/scripts/dev-stack.sh --callout with their own broker tokens, and a
   probe run in one session's environment is refused another's channel. It needs tmux, psql, Oh My
   Pi, Claude Code, the Codex CLI at .codex-pin (.github/actions/install-codex) and Bun.
+- live-rig-smoke runs scripts/e2e/live-rig-smoke.sh (cybermonklabs/legion#6642): the rig the
+  daemon's live proofs run on (packages/daemon/internal/daemon/RIG.md) boots and its parts work
+  together, one step each of its driver, TestTheRigBootsAndItsPartsWorkTogetherLive, which the
+  script builds from internal/daemon with `-tags e2e`. The rig is the whole daemon over the leg's
+  Postgres, the Envoy listener release production pins, built from its own commit, a nats-server
+  with the grants production renders, an implementer and the project's controller in real worker
+  shims around real Oh My Pi sessions, and a scratch Dispatch. The step names no model key, so
+  every pane's turns go to the driver's own stand-in. The script installs nats-server at its pin
+  with `go install`, and fetches the two commits packages/daemon/internal/testenvoy/pinned.go pins
+  from the public repository with no credential, since the checkout is one commit deep. It needs
+  jj, Oh My Pi, Bun and the frozen install, and no apt package. In two dispatched runs on a
+  GitHub-hosted ubuntu-24.04 runner, before this leg existed, its whole job took 458 s (run
+  46823520122) and 386 s (run 46806803358).
 
 Each test and script refuses on GitHub Actions without a host it runs (testprereq.Require in the
 Go tests, each script's prerequisites check), and each host comes from its pin: .omp-pin,
 .claude-code-pin and .codex-pin. Every leg runs on its own Postgres, the pgvector image
-daemon-go's legs run, at LEGION_TEST_PG_DSN. No test or script reads a model key or reaches
-GitHub; session-scripts' fetch of the base is a step of its own before the two forms that read it.
+daemon-go's legs run, at LEGION_TEST_PG_DSN. No test or script reads a model key, and none reaches
+GitHub but live-rig-smoke.sh's two fetches of public commits; session-scripts' fetch of the base
+is a step of its own before the two forms that read it.
 
-There are four legs, not fewer. The source branch (cybermonklabs/legion#4397) measured the pane
+There are five legs, not fewer. The source branch (cybermonklabs/legion#4397) measured the pane
 drivers' tests at 2.90, 1.83 and 2.38 minutes, envoy-session-delivery.sh at 4.03 minutes, which
 session-scripts runs three times, nats-callout-sessions.sh's leg at 4.62 minutes, and
 clean-session-stop-tmux.sh at 0.39 minutes (dispatch://INFRA-3411's test-value table). The
 clean stop would fit beside the Codex sessions under the 18 minutes that dispatch://INFRA-3411's
-R10 allows a leg at the 90th percentile of its runs (the legs' timeout-minutes, 40, 20, 30 and 25,
-are longer), but each of the three scripts names in its own header the leg that runs it, and a leg
-of its own keeps one script's failure off the other's check run.
+R10 allows a leg at the 90th percentile of its runs (those four legs' timeout-minutes, 40, 20, 30
+and 25, are longer), but each of the three scripts names in its own header the leg that runs it,
+and a leg of its own keeps one script's failure off the other's check run. live-rig-smoke.sh is a
+leg of its own too, as row 9.54 of the test-value list keeps it
+(dispatch://INFRA-5797/comment/9f0e6686-8b32-461f-aca0-55d215f0396c).
 
-Its filter is internal/daemon's test closure with what its test files' //ci: lines declare, and
-what the legs read beyond it, declared on .github/ci-gates/agent-harness.py: the pane drivers'
-`legion` build and their two plugin packs, keyed on their names rather than //ci: lines of their
-files for the reason #daemon-live gives; each script, the files of scripts/e2e/lib it
-sources, runs or starts under bun, and the go builds it starts, dev-stack.sh's among them, with
-that script's libraries; the claude-envoy build; the frozen install;
-.agents/plugins/marketplace.json, which the Codex plugin is installed from; and the three pins with
-their install actions. So a change to packages/daemon, packages/envoy, a package the plugins are
-built from (pi-envoy, pi-legion, pi-shared, contracts, envoy-client, cipher-client,
-test-fixtures, claude-envoy), skills, patches, a pin, .bun-version or one of those scripts selects
-it, where the job reads the file changed.
+Its filter is internal/daemon's test closure with what its test files' //ci: lines declare, the
+same under `-tags e2e` for live-rig-smoke.sh's driver, and what the legs read beyond it, declared
+on .github/ci-gates/agent-harness.py: the `legion` build and the two plugin packs of the pane
+drivers and the rig's driver, keyed on their names rather than //ci: lines of their files for
+the reason #daemon-live gives; each script, the files of scripts/e2e/lib it sources, runs or
+starts under bun, and the go builds it starts from this checkout, dev-stack.sh's among them,
+with that script's libraries; what live-rig-smoke.sh reads of the builds it makes from no file
+of this checkout, testenvoy/pinned.go's pins and lib/live-rig-grants.go; the claude-envoy build;
+the frozen install; .agents/plugins/marketplace.json, which the Codex plugin is installed from;
+and the three pins with their install actions. So a change to packages/daemon, packages/envoy, a
+package the plugins are built from (pi-envoy, pi-legion, pi-shared, contracts, envoy-client,
+cipher-client, test-fixtures, claude-envoy), skills, patches, a pin, .bun-version or one of those
+scripts selects it, where the job reads the file changed.
 
 It is held to the merge queue as daemon-live is
 (#how-a-slow-suite-is-held-back-on-a-pull-request): `agent_harness` is true in a merge group
@@ -3460,8 +3457,14 @@ same expression, which check-workflow-files.sh compares as written. A step's wor
 longest green run plus its own `-timeout`, as daemon-live's says: pane-drivers' go test runs under
 `-timeout 20m`, and its tests' 7.1 minutes on the source branch with the leg's installs come to
 well under the other 20 of the leg's 40. tmux-scripts takes 20 for one 0.39-minute script and
-its builds; session-scripts' 30 and nats-callout-sessions' 25 are the source branch's. A failed
-or cancelled leg uploads $RUNNER_TEMP/agent-harness-logs as the artifact
+its builds; session-scripts' 30 and nats-callout-sessions' 25 are the source branch's.
+live-rig-smoke's 18, the R10 bound itself, is its driver's `-test.timeout` of 10 minutes
+(LIVE_RIG_TEST_TIMEOUT) and 8 minutes for the leg's installs, the script's fetches and builds
+before the driver and its teardown after it: more than the 7.6 minutes (458 s) its longest
+measured job took whole, setup and driver together. A driver that `-test.timeout` ends runs none
+of its cleanups, so those minutes let the script's teardown name and end what it left running
+before the runner cancels the leg. A failed or cancelled leg uploads
+$RUNNER_TEMP/agent-harness-logs as the artifact
 agent-harness-<leg>-logs: each script's evidence directory, and the pane drivers' daemon logs, a
 directory per test
 (LEGION_TEST_DAEMON_LOG_DIR). The pane-drivers leg keeps its go test events, the artifact every Go
@@ -3894,6 +3897,138 @@ test image other than the Postgres service's image, which envoy-go-race-impossib
 its second Postgres.
 Standard runners on this public repository bill no money; the cost is runner concurrency and that
 wait.
+
+## What envoy-go-race-impossible runs in its plain run
+
+The step "Test what the race build cannot run at all or at full size" of envoy-go-race-impossible
+(.github/workflows/ci-job-envoy-go.yaml) runs the tests the race detector makes impossible that
+measure no time, which the race job of each of these packages therefore cannot make, so envoy-go
+keeps a plain run of exactly them: internal/bus counts HoldsSeed's allocations, which the race
+runtime's own allocations would be counted into; the API's claim model searches its broken senders
+for the breaks they must show (TestTheClaimModelCatchesEachBrokenSender), which the detector slows
+about sevenfold; the API's priorities read's four tests run over a corpus of production's counts (15,771 issues, 699,947 events), whose seed is heavy work, and the
+bound's test prints read times, which the detector stretches; and the documents package measures the
+heap a room keeps, which the detector's shadow memory and instrumentation move. Those are out of the
+race build altogether (//go:build !race), and the two render-reuse storms run fewer seeds and fewer
+edits under it (raceEnabled), so this is their full-size run. The API's two tests of the work of the
+walks of the list of terms read raceEnabled too: the race build walks each of their sizes and holds
+what each walk found, and the API's first line in the step counts each walk's statements in a build
+of the package's tests with coverage counters (spec_form_terms_counted_test.go), on the service's
+Postgres. The API's second line runs the four on the
+Postgres the job's step "Start a Postgres that preloads pg_stat_statements" starts
+(DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
+pg_stat_statements, which a server loads only at its start, and the service starts on the one
+command line every Postgres service is held to, which preloads nothing. The four assert no time: the
+bound's test holds the answers of the reads it times, their shape under each plan (the statements,
+the round trips and the event probes) and each form's buffers on the generic plan against the plan
+for its values, and prints their times, which c-both-forms' step, outside CI, holds to the bound,
+and the other three hold answers, walks and buffer ratios on clones of the corpus the first of them
+builds once per test binary (storetest.OpenFrom), so they run in its go test, on the same server. On
+a four-CPU build pod (c4d-highmem-8, INFRA-5791), the bound's test
+(TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan) took 93.7 s for the corpus's build and its
+840 reads, TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 3.2 s,
+TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 42.2 s and
+TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 12.3 s, 151.4 s for that line's run. The documents
+package's line runs its test binary under Go's cleanup detector, go test's
+-exec 'env GODEBUG=checkfinalizers=1', as envoy-go-race-docs' run of the rest of it does, since it is
+the one package that registers a cleanup (ci_job_reads.py's CLEANUP_DETECTOR, which says why the
+detector is not GODEBUG on the go command), and under .github/scripts/go-test.sh, whose gotestsum log
+prints its TestMain's count of services left alive. The rows of
+that run that measure time (the xid window tests, the xid rig, the API's issue-list bound and the
+auth service's restart storm) run alone in envoy-go-alone. The search of the API's mention sender as
+built is out of the race build too, and runs in a job of its own, envoy-go-claim-model, beside this
+one; the API's source
+guards, and one_expression_guard_test.go beside them, carry that tag as well and are deliberately
+not here: they read the module's source, the text-check job runs their tests by name,
+and ci_job_reads.py's CLAIM_MODEL_TESTS and TEXT_CHECK_TESTS leave exactly those tests out of the
+step rather than have each of them run twice. The -run lists are derived in
+.github/scripts/ci_job_reads.py from the race lane's own packages and those files' //go:build !race
+and raceEnabled, so a test added to either and missing from the step fails the ci-filters job naming
+it. 10 minutes each is ample.
+
+## Why envoy-go-race-impossible starts a second Postgres
+
+The priorities read's four tests over its corpus of production's counts run on a Postgres that
+preloads pg_stat_statements (PG_STAT_STATEMENTS_TESTS in .github/scripts/ci_job_reads.py): the
+bound's test reads each statement's database time from it, and INFRA-5791's checks run the four
+on such a server. A server loads that module only at its start, and the job's Postgres service
+starts on the one command line .github/scripts/postgres-service-settings.sh --command prints,
+which check-workflow-files.sh's rule 7 holds every Postgres service to and which preloads
+nothing. So envoy-go-race-impossible's step "Start a Postgres that preloads pg_stat_statements"
+(.github/workflows/ci-job-envoy-go.yaml) starts one more Postgres, from the service's own image,
+which the runner already holds, on port 5433, with the settings those checks name, and holds it
+to preloading the module before the step "Test what the race build cannot run at all or at full
+size" runs the four on it. Its 3 minutes bound the seconds a server takes to start.
+
+## The CPU time of each envoy-go test binary
+
+Each Go job of `.github/workflows/ci-job-envoy-go.yaml` records, for each test binary its go tests
+run, the package, the wall seconds and the user and system CPU seconds, so that a job's time can be
+split by package and compared across the runners of one label, whose CPUs differ.
+
+The file's workflow-level `env:` sets GOFLAGS to
+`-exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py`. go applies a GOFLAGS entry only to a
+command that takes the flag: `go test` and `go run` take `-exec` and run each binary through the
+wrapper, and `go vet`, `go list`, `go build` and `go env` ignore it (go-cpu.test.sh's W12 holds
+this of go test, go run, go vet and go list). So that one line reaches every go test of the five
+jobs, among them those the skip counter runs (`packages/envoy/scripts/database-skips.sh`), those
+the store-form count runs (`packages/envoy/scripts/backend-count.sh`) and those the skip counter's
+own test runs (`packages/envoy/scripts/database-skips.test.sh`), and no go test line changes: the
+pins of `.github/ci-gates/envoy-go.py` and the hashes
+`.github/scripts/audited_scripts.py` keeps of the audited scripts stay as they are. The wrapper runs
+the binary unchanged, writes one JSON row for it into `$RUNNER_TEMP/go-test-events/cpu/`, then
+exits as the binary did; its header says what it passes on and what a row holds.
+`database-skips.test.sh` sets GOFLAGS itself at fourteen call sites, which run 23 times
+(control 1's loop over four packages runs two of them four times each, and the loop over the two
+variables, each unset and then empty, runs one four times), each replacing the job's, so it puts
+the job's `-exec=` entry first in each of them, and points GO_CPU_DIR at the job's directory.
+
+The CI filter engine refuses an env name outside `ENV_ALLOWED` around a go command it reduces or a step an exact entry pins, GOFLAGS among them, since most of its values change what go compiles or which tests run.
+It takes this one value (`.github/scripts/ci_filter_coverage.py#GO_CPU_GOFLAGS`): with `-exec` go compiles the same files, and the wrapper hands the test binary its arguments unchanged, so the same tests run, which `.github/scripts/go-cpu.test.sh` holds the wrapper to.
+It takes the value only whole, and only in a workflow's or a job's `env:`.
+It takes it only for the steps of a ci.yaml job whose gate reads the wrapper, so that a change to the wrapper selects the job it runs in.
+`.github/ci-gates/envoy-go.py` reads the wrapper, so a change to the wrapper alone selects envoy-go, and the value is taken for the steps envoy-go runs.
+The grant is the job's, not the file's.
+`.github/workflows/ci.yaml` holds the envoy-go job beside every other job, and a file that two jobs call runs its steps for each of them.
+In such a file, the value is refused for the steps of each job whose gate does not read the wrapper.
+Another `-exec`, the value beside another entry and the value in a step's `env:` are refused.
+
+Two steps around each job's tests print what the rows add up to:
+
+- "Record the runner's facts and start its CPU sample" (`.github/actions/go-cpu-start`), right after
+  the cache restore, runs `go-cpu-runner.py start`. It prints one `go-cpu runner:` line (the CPU
+  parts and their counts, the CPUs the job may use, the memory, the kernel, a fixed SHA-256 probe on
+  one CPU and on all of them, the Go build cache's entries, GOFLAGS and the CPU model) and the raw
+  lscpu and /proc/cpuinfo in a collapsed group, keeps the same under
+  `$RUNNER_TEMP/go-test-events/cpu/runner/` with /proc/stat as the job's start, and leaves a sampler
+  appending /proc/stat's cpu line there every 2 s. envoy-go-alone starts no sampler
+  (`sampler: "false"`): its rows measure time on a runner nothing else loads, and the sampler would
+  be one more process there.
+- "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), two steps before the
+  job's "Upload the go test events", runs `go-cpu-runner.py report`. It stops the sampler, keeps
+  /proc/stat as the job's end, and prints the `go-cpu job:` line, the rows summed by class, and the
+  `go-cpu usage:` line, the CPU the whole machine used between the two steps, with the build cache
+  entries the job added and the CPU of the job's Postgres containers (the service, and
+  pg-stat-statements in envoy-go-race-impossible). The upload then carries the rows and the
+  runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events,
+  so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
+  "Report the CPU time of each test binary" saves `cpu/runner/stat-end.txt` whether or not the start step ran, so `cpu/` holds a file in every job that reaches it, and the upload, which fails only on a directory with no file, would pass a job that kept no `*.jsonl`.
+  The step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing.md#which-tests-a-ci-job-ran).
+
+The report only measures: it runs under `if: always()`, so a failed or cancelled job is measured
+too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok report, and with
+`timeout-minutes: 2`. The start's `timeout-minutes: 1` bounds its probe, which hashes 256 MiB once
+and once on each CPU, and its `continue-on-error: true` keeps a start that runs past that minute
+from failing the job or its tests, since no test result may depend on the record. Each job's
+`timeout-minutes` and `JOB_TIMEOUT_MINUTES` grew by those 3: the
+legs and envoy-go-skips from 35 to 38, envoy-go-race-impossible from 45 to 48, envoy-go-natslive from 50 to 53 and
+envoy-go-alone from 175 to 178. envoy-go-checks, which runs no go test, runs the same two steps, its
+report printing the usage line alone (`rows: "false"`, with no Postgres and no upload), and its
+limit went from 30 to 33.
+
+With `-exec` go caches no test result, so a go test that `-count=1` did not already keep from the
+cache runs its binary every time: the `go test -list .` that `database-skips.sh` runs under a
+`-run`, to hold its expected-skip table to the package's tests, now runs the binary on each call.
 
 ## The envoy-infra module, its own workspace and its live tests
 

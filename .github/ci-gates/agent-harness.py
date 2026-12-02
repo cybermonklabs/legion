@@ -17,6 +17,16 @@
 # the files of scripts/e2e/lib it sources, runs or starts under bun and what those load, the go
 # builds it starts (packages/envoy/scripts/dev-stack.sh's among them), the claude-envoy build two
 # of them run, and the pins each holds its hosts to.
+#
+# live-rig-smoke's script builds its driver, the same package's test binary under -tags e2e, so
+# that Run is the package's test closure under the tag, with the //ci: lines of the files the tag
+# compiles. The driver builds `legion` and packs the two plugins as the pane drivers do, and runs
+# scripts/e2e/lib/process-tree.sh. The script's other go commands compile no file of this
+# checkout: nats-server comes from the module proxy at lib/live-daemon-proof.sh's pin, and the
+# listener and the grants program build in the two commits testenvoy/pinned.go names, fetched
+# into the run's own repository. So what it reads of them is declared below, and no Run stands
+# for them: pinned.go, whose pins it reads as text, and lib/live-rig-grants.go, which it copies
+# into the grants commit's tree and runs there.
 AGENT_HARNESS_CALL = at(AGENT_HARNESS_JOB, "./.github/actions/agent-harness", CI)
 AGENT_HARNESS_SETUP = at(AGENT_HARNESS_JOB, "./.github/actions/agent-harness/install", AGENT_HARNESS_ACTION)
 AGENT_HARNESS_PANES = at(AGENT_HARNESS_JOB, AGENT_HARNESS_PANE_STEP, AGENT_HARNESS_ACTION)
@@ -26,13 +36,17 @@ DELIVERY = at(AGENT_HARNESS_JOB, "Every Envoy event reaches both sessions once",
 DELIVERY_BASE = at(AGENT_HARNESS_JOB, "Fetch the base the rollout forms compare with", AGENT_HARNESS_ACTION)
 CALLOUT = at(AGENT_HARNESS_JOB, "Each real host's plugin joins its own channel with its broker token",
              AGENT_HARNESS_ACTION)
+LIVE_RIG = at(AGENT_HARNESS_JOB, "The live-proof rig boots and its parts work together", AGENT_HARNESS_ACTION)
 CLEAN_STOP_SCRIPT = "scripts/e2e/clean-session-stop-tmux.sh"
 DELIVERY_SCRIPT = "scripts/e2e/envoy-session-delivery.sh"
 CALLOUT_SCRIPT = "scripts/e2e/nats-callout-sessions.sh"
+LIVE_RIG_SCRIPT = "scripts/e2e/live-rig-smoke.sh"
+LIVE_RIG_LIB = "scripts/e2e/lib/live-rig.sh"
+LIVE_PROOF_LIB = "scripts/e2e/lib/live-daemon-proof.sh"
 DEV_STACK = f"{ENVOY}/scripts/dev-stack.sh"
 LIVE_HARNESS = f"{DAEMON}/{AGENT_HARNESS_PANE_PACKAGE}/live_agent_proof_test.go"
 PACKS = ("`packages/daemon/internal/daemon/live_agent_proof_test.go#installProofPlugins`, which each pane driver "
-         f"runs in {AGENT_HARNESS_PANES}, packs "
+         f"runs in {AGENT_HARNESS_PANES}, and the driver of {LIVE_RIG_SCRIPT} in {LIVE_RIG} too, packs "
          "packages/pi-envoy and packages/pi-legion with scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs "
          f"their prepack; {CLEAN_STOP_SCRIPT}, {DELIVERY_SCRIPT} and {CALLOUT_SCRIPT} pack them through it too")
 CLAUDE_BUILD = (f"{DELIVERY_SCRIPT}, run by {DELIVERY}, and {CALLOUT_SCRIPT}, run by {CALLOUT}, build the "
@@ -58,8 +72,12 @@ GATE = gate("agent_harness", AGENT_HARNESS_JOB, workflow=CI, runs=[
                [f"./{AGENT_HARNESS_PANE_PACKAGE}/"]),
     script_run(LIVE_HARNESS, 'build := exec.Command("go", "build", "-o", binary, "./cmd/legion")',
                "`packages/daemon/internal/daemon/live_agent_proof_test.go#buildProofLegion`, which each pane driver "
-               f"runs in {AGENT_HARNESS_PANES}", DAEMON,
+               f"runs in {AGENT_HARNESS_PANES}, and the driver of {LIVE_RIG_SCRIPT} in {LIVE_RIG}", DAEMON,
                [LEGION_BUILD], mode="build"),
+    # live-rig-smoke's driver: the package's test binary under the tag its live proofs carry.
+    script_run(LIVE_PROOF_LIB, 'go -C "$root/packages/daemon" test -c -tags e2e -o "$1" ./internal/daemon',
+               f"build_daemon_driver, which {LIVE_RIG_LIB}'s driver check runs for {LIVE_RIG_SCRIPT}, run by "
+               f"{LIVE_RIG}, which {AGENT_HARNESS_CALL} runs", DAEMON, ["./internal/daemon"], tags="e2e"),
     *script_runs(CLEAN_STOP_SCRIPT, CLEAN_STOP, [
         ('go -C "$root/packages/daemon" build -o "$work/bin/legion" ./cmd/legion', DAEMON, LEGION_BUILD),
         ('go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener', ENVOY, "./cmd/listener"),
@@ -101,6 +119,13 @@ GATE = gate("agent_harness", AGENT_HARNESS_JOB, workflow=CI, runs=[
     (DELIVERY_SCRIPT, f"{DELIVERY} runs it, and the two steps after {DELIVERY_BASE} run its --plugins-from and "
                       "--resume-plugins-from forms"),
     (CALLOUT_SCRIPT, f"{CALLOUT} runs it with bash"),
+    (LIVE_RIG_SCRIPT, f"{LIVE_RIG} runs it by its path"),
+    (LIVE_RIG_LIB, f"{LIVE_RIG_SCRIPT} sources it"),
+    (LIVE_PROOF_LIB, f"{LIVE_RIG_LIB} sources it"),
+    lib("live-rig-grants.go", f"{LIVE_RIG_LIB}'s pinned-listener check copies it into the tree of "
+                              "testenvoy.PinnedGrantsRevision and runs it there with go run"),
+    (f"{DAEMON}/internal/testenvoy/pinned.go", f"{LIVE_RIG_LIB}'s live_rig_pin reads the five pins from it "
+                                               "with awk"),
     (".github/scripts/fetch-compared-base.sh", f"{DELIVERY_BASE} runs it"),
     (".github/scripts/gh-read.sh", ".github/scripts/fetch-compared-base.sh sources it to read a dispatched run's base"),
     lib("pack-plugin.sh", PACKS),
@@ -109,13 +134,17 @@ GATE = gate("agent_harness", AGENT_HARNESS_JOB, workflow=CI, runs=[
     lib("responses-stream.ts", "scripts/e2e/lib/messages-standin.ts imports it"),
     lib("session-delivery-model.ts", f"{DELIVERY_SCRIPT} starts it under bun"),
     lib("held-port.py", f"{DELIVERY_SCRIPT} and {DEV_STACK} hold each server's port with it"),
-    lib("loopback-dsn.sh", f"{DELIVERY_SCRIPT} sources it"),
+    lib("loopback-dsn.sh", f"{DELIVERY_SCRIPT} and {LIVE_PROOF_LIB} source it"),
+    lib("loopback-dsn.py", f"scripts/e2e/lib/loopback-dsn.sh's require_loopback_env runs it with python3, which "
+                           f"{LIVE_PROOF_LIB}'s require_test_pg_dsn calls"),
+    lib("go-tests-passed.sh", f"{LIVE_PROOF_LIB} sources it"),
     lib("port-file.sh", f"{DELIVERY_SCRIPT} and {CALLOUT_SCRIPT} source it"),
     lib("omp-home.sh", f"{DELIVERY_SCRIPT} and {CLEAN_STOP_SCRIPT} source it"),
     lib("rig.sh", f"{CLEAN_STOP_SCRIPT} sources it"),
-    lib("process-tree.sh", "scripts/e2e/lib/rig.sh sources it"),
-    lib("transcript.sh", f"{CLEAN_STOP_SCRIPT} sources it"),
-    lib("run-verdict.sh", f"{CLEAN_STOP_SCRIPT} sources it"),
+    lib("process-tree.sh", f"scripts/e2e/lib/rig.sh and {LIVE_RIG_LIB} source it, and the driver of "
+                           f"{LIVE_RIG_SCRIPT} runs it in bash for each read of the run's processes"),
+    lib("transcript.sh", f"{CLEAN_STOP_SCRIPT} and {LIVE_PROOF_LIB} source it"),
+    lib("run-verdict.sh", f"{CLEAN_STOP_SCRIPT} and {LIVE_PROOF_LIB} source it"),
     lib("built-from.sh", f"{CLEAN_STOP_SCRIPT} runs it to say what the run built"),
     lib("model-endpoint.sh", f"{CLEAN_STOP_SCRIPT} and {CALLOUT_SCRIPT} source it"),
     lib("codex-host.sh", f"{CALLOUT_SCRIPT} sources it"),

@@ -233,8 +233,12 @@ const UserinfoURL = "https://www.googleapis.com/oauth2/v2/userinfo"
 // words: a Google error body has carried a token, and x/oauth2 keeps the token endpoint's body in
 // the error a refused refresh answers. It is Options.Userinfo's production default, so no form's
 // test makes a network call for it.
-func userinfo(ctx context.Context, creds *google.Credentials) (string, error) {
-	httpClient := oauth2.NewClient(ctx, creds.TokenSource)
+func userinfo(_ context.Context, creds *google.Credentials) (string, error) {
+	// The read sends with creds' token over cipherclient's transport: the one SetTransport set,
+	// which in agent-secrets records each TLS handshake timeout, else http.DefaultTransport.
+	httpClient := &http.Client{Transport: &oauth2.Transport{
+		Base: cipherclient.HTTPClient().Transport, Source: oauth2.ReuseTokenSource(nil, creds.TokenSource),
+	}}
 	resp, err := httpClient.Get(UserinfoURL)
 	if err != nil {
 		return "", fmt.Errorf("read the Google sign-in's email from %s: %w", UserinfoURL, redact.Class(err))

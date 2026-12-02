@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"io/fs"
 	"net/http"
@@ -12,8 +14,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/tlstimeout"
+	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
 // controllerBrokerToken is the access token the stub broker mints: a value no file and no
@@ -360,6 +366,94 @@ func TestControllerStartPrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout: `legion controller start`'s trade. A
+// broker that takes the connection and never answers TLS ends the start's one trade in net/http's
+// own TLS handshake timeout, after http.DefaultTransport's 10 s and inside the trade's wait
+// (controllerDispatchTradeWait: what is left of this binary's deadline through programbound, else
+// its 60 s), and the start is refused naming the broker. The record under the trade's client
+// (daemon.RecordBrokerTLSTimeouts) writes one line on the start's stderr naming legion, the host
+// and port alone and the handshake timeout as its event, with neither the subject token the trade
+// carried nor its path. The record keeps its stamps in a directory of the test's own and gives each
+// probe a second, as tlsRecordEnv has a run of `legion` do, and runs no curl (TestMain).
+func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process, the package variables tlsTimeoutStampDir and tlsTimeoutBound, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through daemon.RecordBrokerTLSTimeouts in controllerDispatchBroker).
+	host := tlstimeouttest.Silent(t)
+	broker := "https://" + host
+	const subjectToken = "projected.service.account.token"
+	projected := filepath.Join(t.TempDir(), "projected-token")
+	if err := os.WriteFile(projected, []byte(subjectToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_SECRETS_URL", broker)
+	t.Setenv("AGENT_SECRETS_MACHINE_IDENTITY", "kubernetes")
+	t.Setenv("AGENT_SECRETS_MACHINE_TOKEN_FILE", projected)
+	t.Setenv("AGENT_SECRETS_SESSION", "legion-demo-controller")
+	stamps, bound := tlsTimeoutStampDir, tlsTimeoutBound
+	tlsTimeoutStampDir, tlsTimeoutBound = filepath.Join(t.TempDir(), "stamps"), time.Second
+	t.Cleanup(func() { tlsTimeoutStampDir, tlsTimeoutBound = stamps, bound })
+	t.Cleanup(func() { cipherclient.SetTransport(nil) })
+
+	var stderr bytes.Buffer
+	err := controllerDispatchBroker(context.Background(), &stderr)
+	shown := cipheraddr.New(broker).String()
+	if err == nil || !strings.Contains(err.Error(), "the controller's Dispatch credential cannot be minted at "+shown) || !tlstimeout.IsTimeout(err) {
+		t.Errorf("controllerDispatchBroker = %v, want the start refused naming the broker %s for net/http's TLS handshake timeout", err, shown)
+	}
+	written := stderr.String()
+	if strings.Count(written, "\n") != 1 || !strings.HasPrefix(written, "legion: tls handshake timeout recorded: host="+host+" event=handshake_timeout ") {
+		t.Errorf("the start wrote %q, want one record line naming legion, host=%s and event=handshake_timeout", written, host)
+	}
+	for _, word := range []string{subjectToken, "DPoP", "/v1", "oauth"} {
+		if strings.Contains(written, word) {
+			t.Errorf("the record holds %q of the trade: %q", word, written)
+		}
+	}
+}
+
+// TestControllerStartsMachineIdentityExchangeRecordsATLSHandshakeTimeout: `legion controller
+// start`'s machine-identity exchange. Before trading at the broker, a github-actions identity asks
+// its runner endpoint for an OIDC token through the client cipherclient.MachineIdentity handed it;
+// against a host that takes the connection and never answers TLS, that exchange ends in net/http's
+// own TLS handshake timeout after http.DefaultTransport's 10 s, refusing the start, and the record
+// put under cipherclient before MachineIdentity ran (daemon.RecordBrokerTLSTimeouts) writes one
+// line on stderr naming legion, the silent host and port alone and the handshake timeout as its
+// event, with neither the request token nor the path of the exchange.
+func TestControllerStartsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process, the package variables tlsTimeoutStampDir and tlsTimeoutBound, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through daemon.RecordBrokerTLSTimeouts in controllerDispatchBroker).
+	host := tlstimeouttest.Silent(t)
+	const (
+		broker       = "https://broker.example.test"
+		requestToken = "invented-actions-request-token-7c2d"
+		requestPath  = "/idtoken/run-4711"
+		audience     = "https://broker.example.test"
+	)
+	t.Setenv(cipherclient.BrokerURLVar, broker)
+	t.Setenv(cipherclient.IdentityVar, cipherclient.IdentityGitHubActions)
+	t.Setenv(cipherclient.ActionsIDTokenRequestURLVar, "https://"+host+requestPath)
+	t.Setenv(cipherclient.ActionsIDTokenRequestTokenVar, requestToken)
+	t.Setenv(cipherclient.MachineAudienceVar, audience)
+	stamps, bound := tlsTimeoutStampDir, tlsTimeoutBound
+	tlsTimeoutStampDir, tlsTimeoutBound = filepath.Join(t.TempDir(), "stamps"), time.Second
+	t.Cleanup(func() { tlsTimeoutStampDir, tlsTimeoutBound = stamps, bound })
+	t.Cleanup(func() { cipherclient.SetTransport(nil) })
+
+	var stderr bytes.Buffer
+	err := controllerDispatchBroker(context.Background(), &stderr)
+	shown := cipheraddr.New(broker).String()
+	if err == nil || !strings.Contains(err.Error(), "the controller's Dispatch credential cannot be minted at "+shown) || !tlstimeout.IsTimeout(err) {
+		t.Errorf("controllerDispatchBroker = %v, want the start refused naming the broker %s for net/http's TLS handshake timeout", err, shown)
+	}
+	written := stderr.String()
+	if strings.Count(written, "\n") != 1 || !strings.HasPrefix(written, "legion: tls handshake timeout recorded: host="+host+" event=handshake_timeout ") {
+		t.Errorf("the start wrote %q, want one record line naming legion, host=%s and event=handshake_timeout", written, host)
+	}
+	for _, word := range []string{requestToken, requestPath, "/idtoken", "run-4711", audience} {
+		if strings.Contains(written, word) {
+			t.Errorf("the record holds %q of the identity exchange: %q", word, written)
+		}
 	}
 }
 

@@ -436,7 +436,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{leg: pane-drivers, t: 40}, {leg: tmux-scripts, t: 20}, {leg: session-scripts, t: 30}, {leg: nats-callout-sessions, t: 25}]
+        include: [{leg: pane-drivers, t: 40}, {leg: tmux-scripts, t: 20}, {leg: session-scripts, t: 30}, {leg: nats-callout-sessions, t: 25}, {leg: live-rig-smoke, t: 18}]
     steps:
       - *checkout
       - {uses: ./.github/actions/agent-harness, with: {leg: '${{ matrix.leg }}', check-run-id: '${{ job.check_run_id }}'}}

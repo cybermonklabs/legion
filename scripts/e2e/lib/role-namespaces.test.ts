@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
@@ -8,12 +8,11 @@ import { procRootOf } from "./proc-root";
 import { rowWaits, stateOf, untilGone, untilTrue } from "./row-waits";
 
 // The POSIX sh programs of role-namespaces.sh that reach one role of an issue pod. role_kill_sh
-// sends SIGKILL to every process of one role-init's process group but the role-init, the group
-// runRoleShim (internal/launcher/roleinit_linux.go) runs the worker-shim in. It runs here on real
+// sends SIGKILL to one role-init's worker-shim alone, and role-init then reports the shim's exit
+// and drains the role (runRoleShim, internal/launcher/roleinit_linux.go). It runs here on real
 // processes this test starts, a stand-in role-init leading a group of its own whose members are a
-// stand-in shim (argv `legion worker-shim`), the shim's child and a helper the agent detached,
-// beside a child in a session of its own; and on fake /proc trees, for its refusals and for the
-// members of the group it signals.
+// stand-in shim (argv `legion worker-shim`), the shim's child and a helper the agent detached, as
+// runRoleShim runs the shim and the orphans it reaps; and on fake /proc trees, for its refusals.
 // role_enter_sh and its second hop, role_shim_sh, run on fake /proc trees with a stand-in nsenter.
 const lib = join(import.meta.dir, "role-namespaces.sh");
 const dir = temporaryDirectory("role-namespaces-test");
@@ -46,14 +45,13 @@ const groupOf = (pid: number) =>
 // below are on real processes (an exec, a SIGKILL's delivery) that no fake clock drives: each ends
 // on its event, 20 s before the row's bound at the latest (lib/row-waits.ts).
 const waits = rowWaits(120_000);
-// perl and setsid: the first row starts its stand-in role-init as the leader of a process group of
-// its own (ownGroup, lib/own-group.ts) and one child of it in a session of its own (setsid); a host
-// without either skips that row by name outside CI and fails it by name under GITHUB_ACTIONS
-// (hostGate).
-const host = hostGate({ programs: ["perl", "setsid"] });
+// perl: the first row starts its stand-in role-init as the leader of a process group of its own
+// (ownGroup, lib/own-group.ts); a host without it skips that row by name outside CI and fails it by
+// name under GITHUB_ACTIONS (hostGate).
+const host = hostGate({ programs: ["perl"] });
 describe("role_kill_sh", () => {
   host.test(
-    "kills every member of the role-init's group but the role-init, and no other",
+    "kills the shim alone and leaves its role-init, the shim's child and a helper in their group running",
     async () => {
       const init = Bun.spawn(
         ownGroup([
@@ -62,12 +60,11 @@ describe("role_kill_sh", () => {
           `cd ${JSON.stringify(dir)} && mkfifo worker-shim
 bash -c 'sleep 300 & echo "agent $!"; exec -a legion cat worker-shim' & echo "shim $!"
 sleep 300 & echo "helper $!"
-setsid sleep 300 & echo "outside $!"
 wait`,
         ]),
         { stdout: "pipe" }
       );
-      const names = ["shim", "agent", "helper", "outside"];
+      const names = ["shim", "agent", "helper"];
       const reader = init.stdout.getReader();
       let out = "";
       const pidOf = (name: string) => Number(new RegExp(`^${name} (\\d+)$`, "m").exec(out)?.[1]);
@@ -79,40 +76,33 @@ wait`,
       const shim = pidOf("shim");
       const agent = pidOf("agent");
       const helper = pidOf("helper");
-      const outside = pidOf("outside");
       try {
-        // The shim's argv is in place once bash has exec'd cat, and the outside child is out of the
-        // stand-in's group once setsid has run.
+        // The shim's argv is in place once bash has exec'd cat.
         await untilTrue("the stand-in shim's argv to name worker-shim", waits.end(), () => {
           const argv = readFileSync(`/proc/${shim}/cmdline`, "utf8").split("\0");
           return argv[1] === "worker-shim" || `its argv is ${JSON.stringify(argv)}`;
         });
-        await untilTrue("the outside child to lead a session of its own", waits.end(), () => {
-          const group = groupOf(outside);
-          return group === String(outside) || `its process group is ${group}`;
-        });
+        // As in a pod: the role-init leads its group, and the shim, its child and the helper are in it.
         for (const pid of [shim, agent, helper]) expect(groupOf(pid)).toBe(String(init.pid));
         const lines = `. ${JSON.stringify(lib)}\nsh -c "$role_kill_sh" role-kill ${init.pid}`;
         const kill = Bun.spawnSync(["bash", "-c", lines], {
-          env: {
-            ...process.env,
-            proc_root: procRootOf(dir, [init.pid, shim, agent, helper, outside]),
-          },
+          env: { ...process.env, proc_root: procRootOf(dir, [init.pid, shim, agent, helper]) },
         });
         expect(kill.stderr.toString()).toBe("");
         expect(kill.exitCode).toBe(0);
         await untilGone(shim, "the stand-in shim role_kill_sh signals", waits.end());
-        await untilGone(agent, "the stand-in shim's child role_kill_sh signals", waits.end());
-        await untilGone(
-          helper,
-          "the detached helper in the group role_kill_sh signals",
-          waits.end()
-        );
-        expect(running(init.pid)).toBe(true);
-        expect(running(outside)).toBe(true);
+        expect({
+          roleInit: running(init.pid),
+          agent: running(agent),
+          helper: running(helper),
+        }).toEqual({
+          roleInit: true,
+          agent: true,
+          helper: true,
+        });
       } finally {
         // Only the processes this test started, by the pids it recorded.
-        for (const pid of [outside, helper, agent, shim, init.pid]) {
+        for (const pid of [helper, agent, shim, init.pid]) {
           if (alive(pid)) process.kill(pid, "SIGKILL");
         }
         await init.exited;
@@ -169,7 +159,6 @@ interface FakeProc {
   pid: number;
   ppid: number;
   argv: string[];
-  pgrp?: number;
 }
 function fakeProc(name: string, procs: FakeProc[]): string {
   const root = join(dir, `proc-${name}`);
@@ -178,7 +167,6 @@ function fakeProc(name: string, procs: FakeProc[]): string {
     mkdirSync(d, { recursive: true });
     writeFileSync(join(d, "cmdline"), `${p.argv.join("\0")}\0`);
     writeFileSync(join(d, "status"), `Name:\t${p.argv[0]}\nPid:\t${p.pid}\nPPid:\t${p.ppid}\n`);
-    writeFileSync(join(d, "stat"), `${p.pid} (${p.argv[0]}) S ${p.ppid} ${p.pgrp ?? p.pid} 0\n`);
   }
   return root;
 }
@@ -296,23 +284,7 @@ describe("role_enter_sh runs both hops", () => {
   });
 });
 
-// The rows below whose role_kill_sh would signal give their fake trees the pids of sleeps this
-// file starts: a SIGKILL it sends reaches one of them and nothing else of the host, and the row
-// reads which of them ended. The tree's files, not the sleeps, say what each process is.
 describe("role_kill_sh reads the proc root it is given", () => {
-  const started: number[] = [];
-  afterEach(() => {
-    for (const pid of started.splice(0)) {
-      if (alive(pid)) process.kill(pid, "SIGKILL");
-    }
-  });
-  // sleep starts one sleep the row's afterEach ends, and answers its pid.
-  const sleep = () => {
-    const { pid } = Bun.spawn(["sleep", "300"], { stdout: "ignore", stderr: "ignore" });
-    started.push(pid);
-    return pid;
-  };
-
   test("two worker-shims of the role-init are refused, nothing signalled", () => {
     const root = fakeProc("kill-two", [
       { pid: 7, ppid: 5, argv: ["legion", "worker-shim"] },
@@ -321,38 +293,5 @@ describe("role_kill_sh reads the proc root it is given", () => {
     const run = runSnippet('sh -c "$role_kill_sh" role-kill 5', root);
     // The shell's glob lists 17 before 7.
     expect(run).toEqual({ out: "", err: "role-init 5 runs two worker-shims: 17 and 7", code: 1 });
-  });
-
-  test("a shim in a process group of its own is refused, nothing signalled", () => {
-    // The helper the agent detached stays in the role-init's group, so a kill that went on past
-    // the refusal would end it.
-    const [init, shim, agent, helper] = [sleep(), sleep(), sleep(), sleep()];
-    const root = fakeProc("kill-own-group", [
-      { pid: init, ppid: 1, argv: initArgv },
-      { pid: shim, ppid: init, argv: ["legion", "worker-shim"] },
-      { pid: agent, ppid: shim, pgrp: shim, argv: ["omp"] },
-      { pid: helper, ppid: init, pgrp: init, argv: ["sleep", "300"] },
-    ]);
-    const run = runSnippet(`sh -c "$role_kill_sh" role-kill ${init}`, root);
-    expect(run).toEqual({
-      out: "",
-      err: `the shim ${shim} of role-init ${init} is in process group ${shim}, not in group ${init}`,
-      code: 1,
-    });
-    expect([init, shim, agent, helper].filter((pid) => !running(pid))).toEqual([]);
-  });
-
-  test("the role-init's group of the init, the shim and its child: each but the init signalled", async () => {
-    const [init, shim, agent] = [sleep(), sleep(), sleep()];
-    const root = fakeProc("kill-members", [
-      { pid: init, ppid: 1, argv: initArgv },
-      { pid: shim, ppid: init, pgrp: init, argv: ["legion", "worker-shim"] },
-      { pid: agent, ppid: shim, pgrp: init, argv: ["omp"] },
-    ]);
-    const run = runSnippet(`sh -c "$role_kill_sh" role-kill ${init}`, root);
-    expect(run).toEqual({ out: "", err: "", code: 0 });
-    await untilGone(shim, "the shim role_kill_sh signals", waits.end());
-    await untilGone(agent, "the shim's child role_kill_sh signals", waits.end());
-    expect(running(init)).toBe(true);
   });
 });

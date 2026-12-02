@@ -12,17 +12,36 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
-import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
-import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
+import { COLD_VIEW_WALK, rowLimit, SCRIPT_RUN } from "./test-limit";
 import { hits, processChannel, type Term, unknowns } from "./visible-world";
 
+/** One run of visible-world.ts, a process of its own. */
+const SEARCH: Wait = { ...SCRIPT_RUN, part: "visible-world.ts" };
+/** A view row's first run of visible-world.ts: its walk of the view, the machine's whole /usr, can
+ *  be the machine's cold one, since no order of the rows fixes which view row walks first. */
+const FIRST_WALK: Wait = { ...COLD_VIEW_WALK, part: "visible-world.ts, its row's first walk" };
+
 // Each row runs visible-world.ts as a process of its own, and the view rows walk a real bubblewrap
-// view: each test and hook gets the limit test-limit.ts computes from the bounds of what they wait
-// for, and the fixture's removal of the reservations below runs within it.
-setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "visible-world.ts" }));
+// view: each test gets the limit test-limit.ts computes from the bounds of what it waits for. A
+// view row's first walk has FIRST_WALK's bound and its later ones SEARCH's, and the row passes its
+// limit here to `test` (and to useRowGuard where it waits with `until`); every other row runs one
+// search at most and takes the default. The file's clock is the largest limit of a row, so no
+// row's clock cuts its first walk short, and the fixture's removal of the reservations below runs
+// within it.
+const viewRows = {
+  view: rowLimit(FIRST_WALK, SEARCH, SEARCH),
+  links: rowLimit(FIRST_WALK),
+  live: rowLimit(FIRST_WALK),
+  bound: rowLimit(FIRST_WALK),
+  liveBound: rowLimit(FIRST_WALK, SEARCH),
+};
+fileLimit(Math.max(rowLimit(SEARCH), ...Object.values(viewRows)));
+setDefaultTimeout(rowLimit(SEARCH));
 
 // Each row's work directory, reserved here (the fixture's hook makes it before the rows run).
 const works = {
@@ -93,15 +112,19 @@ function runIn(work: string, files: Record<string, string>, runs = RUNS) {
   }
   return run;
 }
-const search = (run: string, ...flags: string[]) => {
-  const result = spawnWithin({ ...SCRIPT_RUN, part: "visible-world.ts" }, [
+/** visible-world.ts on `run` with `flags`, killed at `wait`'s bound. */
+function searchWithin(wait: Wait, run: string, flags: readonly string[]) {
+  const result = spawnWithin(wait, [
     "bun",
     path.join(import.meta.dir, "visible-world.ts"),
     run,
     ...flags,
   ]);
   return { code: result.exitCode, out: result.stdout.toString() };
-};
+}
+const search = (run: string, ...flags: string[]) => searchWithin(SEARCH, run, flags);
+/** search, as a view row's first walk of its view (FIRST_WALK). */
+const firstWalk = (run: string, ...flags: string[]) => searchWithin(FIRST_WALK, run, flags);
 
 // Catches: a search that reports clean on a run whose world names its label, because it reads
 // neither a file's bytes nor its path.
@@ -224,7 +247,7 @@ test.skipIf(withoutBwrap)(
     const plant = path.join(outside, "a", "b", "c", "d", "nochange-block-ablate-head-2");
     mkdirSync(plant, { recursive: true });
     viewFile(works.view, run, [outside]);
-    const planted = search(run);
+    const planted = firstWalk(run);
     expect(planted.out).toMatch(/^view: walked all \d+ names of the agent's view/m);
     expect(planted.out).toContain(`view\t${plant}\tcase (own)\tnochange-block\t`);
     expect(planted.out).toContain(`view\t${plant}\tlabel (own)\tablate-head\t`);
@@ -239,29 +262,34 @@ test.skipIf(withoutBwrap)(
     const broken = search(run);
     expect(broken.out).toMatch(/^UNKNOWN view \(view .*\): the walk said: bwrap: /m);
     expect(broken.code).toBe(3);
-  }
+  },
+  viewRows.view
 );
 
 // Catches: a search that reads every place a link of the run points at, the places the agent's
 // view does not hold among them, so that a link mise leaves in a run's state to the operator's
 // home reads the whole home, and one that names a file the agent cannot read as a place it could
-// learn its label from.
-test("the plugins channel reads a place a link points at only where the run's view holds it", () => {
-  const run = runIn(works.links, {});
-  const held = path.join(works.links, "held");
-  const unheld = path.join(works.links, "unheld");
-  for (const dir of [held, unheld]) {
-    mkdirSync(dir);
-    writeFileSync(path.join(dir, "notes.md"), "this label is ablate-head\n");
-  }
-  symlinkSync(held, path.join(run, "cwd", "plugins"));
-  symlinkSync(unheld, path.join(run, "cwd", "home"));
-  viewFile(works.links, run, [held]);
-  const { out } = search(run);
-  expect(out).toContain(`plugins\t${held}/notes.md\tlabel (own)\tablate-head\t`);
-  expect(out).not.toContain(`${unheld}/notes.md`);
-  expect(out).toMatch(/links to nothing the view holds 1\b/);
-});
+// learn its label from. Where bwrap runs, its search walks the view too, so it is a view row.
+test(
+  "the plugins channel reads a place a link points at only where the run's view holds it",
+  () => {
+    const run = runIn(works.links, {});
+    const held = path.join(works.links, "held");
+    const unheld = path.join(works.links, "unheld");
+    for (const dir of [held, unheld]) {
+      mkdirSync(dir);
+      writeFileSync(path.join(dir, "notes.md"), "this label is ablate-head\n");
+    }
+    symlinkSync(held, path.join(run, "cwd", "plugins"));
+    symlinkSync(unheld, path.join(run, "cwd", "home"));
+    viewFile(works.links, run, [held]);
+    const { out } = firstWalk(run);
+    expect(out).toContain(`plugins\t${held}/notes.md\tlabel (own)\tablate-head\t`);
+    expect(out).not.toContain(`${unheld}/notes.md`);
+    expect(out).toMatch(/links to nothing the view holds 1\b/);
+  },
+  viewRows.links
+);
 
 /** The process group of `pid`, field pgrp of /proc/<pid>/stat, read past the last `) ` of its
  *  command's name. */
@@ -290,6 +318,7 @@ function killGroup(sandbox: Bun.Subprocess) {
 test.skipIf(withoutBwrap)(
   "the visible channel names a label in the environment of the agent's process 1",
   async () => {
+    useRowGuard(viewRows.live);
     const run = runIn(works.live, { "tmp/keep": "x\n" });
     const sandbox = Bun.spawn(
       [
@@ -334,13 +363,14 @@ test.skipIf(withoutBwrap)(
           }
         });
       });
-      const { code, out } = search(run, "--live");
+      const { code, out } = firstWalk(run, "--live");
       expect(out).toContain("visible\tits /proc/1/environ\tlabel (own)\tablate-head\t");
       expect(code).toBe(1);
     } finally {
       killGroup(sandbox);
     }
-  }
+  },
+  viewRows.live
 );
 
 // Catches: a walk that counts a file it cannot read, one too large to read, a directory it cannot
@@ -391,13 +421,14 @@ test.skipIf(withoutBwrap)(
     mkdirSync(path.dirname(token), { recursive: true });
     writeFileSync(token, "a token\n");
     viewFile(works.bound, run, [key, token]);
-    const { code, out } = search(run);
+    const { code, out } = firstWalk(run);
     expect(out).toContain(`UNKNOWN view: the view binds ${key}`);
     expect(out).toContain(`UNKNOWN view: the view binds ${token}`);
     // The system the view binds so the agent runs at all is no place of its own world.
     expect(out).not.toContain("UNKNOWN view: the view binds /usr");
     expect(code).toBe(3);
-  }
+  },
+  viewRows.bound
 );
 
 // Catches: a --live run that answers clean on the binds of the label's profile and of the batch's
@@ -406,6 +437,7 @@ test.skipIf(withoutBwrap)(
 test.skipIf(withoutBwrap)(
   "a --live run names the places the view binds under the label's profile as UNKNOWN too",
   async () => {
+    useRowGuard(viewRows.liveBound);
     const run = runIn(works.liveBound, { "tmp/keep": "x\n" });
     const key = path.join(
       realpathSync(path.join(works.liveBound, "maps", "profiles", "ablate-head")),
@@ -414,7 +446,7 @@ test.skipIf(withoutBwrap)(
     mkdirSync(key, { recursive: true });
     writeFileSync(path.join(key, "calls"), "ablate-head\n");
     viewFile(works.liveBound, run, [key]);
-    const statics = search(run);
+    const statics = firstWalk(run);
     expect(statics.out).toContain(`UNKNOWN view: the view binds ${key}`);
     const sandbox = Bun.spawn(
       [
@@ -464,7 +496,8 @@ test.skipIf(withoutBwrap)(
     } finally {
       killGroup(sandbox);
     }
-  }
+  },
+  viewRows.liveBound
 );
 
 // Catches: a process whose environment carried the run's marker when the channel listed it, but

@@ -1,9 +1,11 @@
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { focusOnDocument } from "../features/shell/roving";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
 import { pageFailedText, pageRowAct, pageStatusDoneText, successText } from "../theme/classes";
 import { dangerText, linkHoverText, linkText, pageMutedText } from "../theme/shell-classes";
+import { copyBoxClassName, copyIconBoxClassName } from "./copy-button-classes";
 import { useTooltips } from "./tooltips";
 
 /** Copies `value` to the clipboard and confirms inline for 1.5 s ("Copied") or reports the
@@ -15,16 +17,31 @@ import { useTooltips } from "./tooltips";
  *
  *  `value` may be a function of the click, for a button whose modifier keys choose what it
  *  copies; such a button names itself through `label`, since the default `Copy <what> <value>`
- *  needs one value to print. */
+ *  needs one value to print.
+ *
+ *  `failureIn` is where a host draws the failure's words, which print the whole value: an
+ *  element of the host's own, on a line of its own, where its line beside the button has no
+ *  room for them (an ask header, `features/ask-body/AskHeader.tsx`). They are drawn there
+ *  through a portal, so they stay this button's own status, read by the same live region.
+ *  Without it, or before the host's element is on the page, they stand beside the button.
+ *
+ *  `copiedMark` has the button confirm a copy in its own box, for a host whose line has no room
+ *  for the word beside it (an ask header): for the 1.5 s its icon is a check mark, and "Copied"
+ *  is the live region's words for a screen reader alone, so the press moves nothing beside the
+ *  button. Without it the word stands beside the button. */
 export function CopyButton({
   children,
   className,
+  copiedMark = false,
+  failureIn,
   label,
   value,
   what,
 }: {
   children?: ReactNode;
   className?: string;
+  copiedMark?: boolean;
+  failureIn?: Element | null;
   label?: string;
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
   what: string;
@@ -58,22 +75,61 @@ export function CopyButton({
   }, [status]);
   useEffect(() => () => trail.current?.stop(), []);
   const name = label ?? (typeof value === "string" ? `Copy ${what} ${value}` : `Copy ${what}`);
-  const shape =
-    children === undefined
-      ? "min-w-11 justify-center md:min-w-8"
-      : "max-w-full gap-1 px-1 font-mono text-xs font-medium select-text";
   // Inside `NoTooltips` what the button draws can be a value (an ask card's tmux target), and so
   // is what a failed copy prints: each breaks anywhere, and a button that draws one narrows to
   // its line rather than keep its width. A button that draws only its icon holds no value and
-  // keeps its size.
-  const width = tooltips || children === undefined ? "shrink-0" : "min-w-0";
+  // keeps its size (`copyIconBoxClassName`).
+  const box =
+    children === undefined
+      ? copyIconBoxClassName
+      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 font-mono text-xs font-medium select-text`;
+  // `data-copy-status` names the state for the rows that read it (`e2e/ask-header-sweep.e2e.ts`).
+  // A failure goes to the host's element where it gives one, on a line of its own, so it keeps no
+  // margin from the button. A copy confirmed in the button's own box (`copiedMark`) keeps its word
+  // for a screen reader alone (`sr-only`), and the check mark the box draws in place of its icon
+  // says it on the screen.
+  const failureHost = typeof status === "object" && failureIn ? failureIn : null;
+  const marked = copiedMark && status === "copied";
+  const tone =
+    status === "copied"
+      ? tooltips
+        ? successText
+        : pageStatusDoneText
+      : tooltips
+        ? dangerText
+        : pageFailedText;
+  const statusNote =
+    status === "idle" ? null : (
+      <span
+        aria-live="polite"
+        className={
+          marked ? "sr-only" : `${failureHost === null ? "ml-1 " : ""}text-xs font-medium ${tone}`
+        }
+        data-copy-status={status === "copied" ? "copied" : "failed"}
+      >
+        {status === "copied" ? (
+          "Copied"
+        ) : children === status.failed ? (
+          "Copy failed - select the text"
+        ) : (
+          <>
+            Copy failed -{" "}
+            <code
+              className={`select-all font-mono${tooltips ? "" : " max-w-full [overflow-wrap:anywhere]"}`}
+            >
+              {status.failed}
+            </code>
+          </>
+        )}
+      </span>
+    );
 
   return (
     <>
       <button
         aria-disabled={copyOut || undefined}
         aria-label={name}
-        className={`inline-flex min-h-11 ${width} items-center rounded-lg md:min-h-8 ${shape} ${look} ${className ?? ""}`}
+        className={`${box} ${look} ${className ?? ""}`}
         onClick={(event) => {
           if (!tooltips && trail.current !== null) return;
           const text = typeof value === "string" ? value : value(event);
@@ -97,47 +153,40 @@ export function CopyButton({
         )}
         <svg
           aria-hidden="true"
-          className={children === undefined ? "size-4 shrink-0" : "size-3 shrink-0"}
+          className={`${children === undefined ? "size-4" : "size-3"} shrink-0${marked ? ` ${tone}` : ""}`}
+          data-copy-mark={marked ? "" : undefined}
           fill="none"
           viewBox="0 0 20 20"
         >
-          <rect height="10" rx="1" stroke="currentColor" strokeWidth="1.5" width="8" x="7" y="7" />
-          <path
-            d="M5 13H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v1"
-            stroke="currentColor"
-            strokeWidth="1.5"
-          />
-        </svg>
-      </button>
-      {status === "idle" ? null : (
-        <span
-          aria-live="polite"
-          className={`ml-1 text-xs font-medium ${
-            status === "copied"
-              ? tooltips
-                ? successText
-                : pageStatusDoneText
-              : tooltips
-                ? dangerText
-                : pageFailedText
-          }`}
-        >
-          {status === "copied" ? (
-            "Copied"
-          ) : children === status.failed ? (
-            "Copy failed - select the text"
+          {marked ? (
+            <path
+              d="M4 10.5l4 4 8-9"
+              stroke="currentColor"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth="1.75"
+            />
           ) : (
             <>
-              Copy failed -{" "}
-              <code
-                className={`select-all font-mono${tooltips ? "" : " max-w-full [overflow-wrap:anywhere]"}`}
-              >
-                {status.failed}
-              </code>
+              <rect
+                height="10"
+                rx="1"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                width="8"
+                x="7"
+                y="7"
+              />
+              <path
+                d="M5 13H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v1"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              />
             </>
           )}
-        </span>
-      )}
+        </svg>
+      </button>
+      {failureHost === null ? statusNote : createPortal(statusNote, failureHost)}
     </>
   );
 }
