@@ -618,12 +618,14 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 }
 
 var handedOffSQL = "select " + issueColumns + ", implementer.handoff_commit from issues" +
-	" join (select issue, handoff_commit from phases where role = '" + string(claim.RoleImplementer) + "' and handoff_commit <> '')" +
-	" implementer (implementer_issue, handoff_commit) on implementer.implementer_issue = issues.key" +
+	" join lateral (select handoff_commit from phases where issue = issues.key and role = '" + string(claim.RoleImplementer) + "'" +
+	" order by " + phaseRowNowOrder + " limit 1) implementer on implementer.handoff_commit <> ''" +
 	" where project = $1 and github_repo <> '' and phase = '" + string(phase.Implementing) + "'" +
 	" and key not in (select issue from pull_requests where state = any($2))" +
 	" order by key"
 
+// HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest. The
+// implementer's row now is the first of its rows in phaseRowNowOrder.
 func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
 	const what = "in implementing with a recorded handoff and no open or merged pull request"
 	rows, err := tx.Query(ctx, handedOffSQL, project, implementationMoveSQLStates)
@@ -875,6 +877,15 @@ var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
 const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, coalesce(entry_from, ''), entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place`
 
+// phaseRowNowOrder is the order that puts first a role's row now among its phases rows, as
+// PhaseRowOf picks it (rowAbove): the highest entry, then the later step, by task and then place.
+// The statements that pick that row among many issues' rows order each issue's rows of a role by
+// it. The task is compared in the "C" collation, which is Go's byte order, the order rowAbove
+// compares two tasks in: the database's own collation (en_US.utf8 in CI) passes over a hyphen at
+// its first level, so it would put `a-c` above `ab` where Go puts it below, and the statements and
+// PhaseRowOf would pick different rows.
+const phaseRowNowOrder = `entry desc, step_task collate "C" desc, step_place desc`
+
 func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error) {
 	rows, err := tx.Query(ctx, `select `+phaseColumns+` from phases
 		where issue = $1 order by role`, issue)
@@ -897,16 +908,18 @@ func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]Phase
 }
 
 // listedPhaseColumns is the columns of a phases row that AllPhases reads, in scanListedPhase's
-// order: the columns the state route reads of a row (projection.Project, projection.Observe).
-const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, backward_moves, decision, entry`
+// order: the columns the state route reads of a row (projection.Project, projection.Observe),
+// with the step the row runs, its task and its place, which with the entry pick a role's row now
+// among its rows (PhaseRowOf).
+const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, backward_moves, decision, entry, step_task, step_place`
 
 // AllPhases is the phases rows of project's issues, by issue, in one statement. Each issue's rows
 // are the rows Phases answers for that issue, in the same order (by role), with the columns the
 // state route reads (listedPhaseColumns): the issue, the role, the claim, the handoff commit, the
 // pass, the handoff record and its version, the rounds, the counts of the moves back, the review
-// decision and the entry. Every other field of a row is zero. An issue with no row has no entry,
-// which reads as the empty list Phases answers for it. The state route reads it in place of one
-// statement for each issue it lists.
+// decision, the entry and the step the row runs, its task and its place. Every other field of a
+// row is zero. An issue with no row has no entry, which reads as the empty list Phases answers for
+// it. The state route reads it in place of one statement for each issue it lists.
 //
 // The database is shared by every project's daemon, and a row is keyed by an issue, so the
 // project of a row is the project of the issue record it is keyed by: the statement keeps the
@@ -933,33 +946,35 @@ func (s *Postgres) AllPhases(ctx context.Context, tx pgx.Tx, project string) (ma
 	return phases, nil
 }
 
-// PhaseEntries reads the entry of every phases row of issues, the moment it was raised and whether
-// a resume raised it (entry_awaiting holds a wait), in one statement, keyed by issue and role. The
-// rows of an issue the record holds none of are simply absent, which every reader takes as the
-// zero entry. entry_raised_at is null on a row no entry has been raised on (PutPhase), and reads
-// back as the zero moment.
+// PhaseEntries reads the entry of each role's phases row now of issues, the moment it was raised,
+// whether a resume raised it (entry_awaiting holds a wait), and the claim and step the row names,
+// in one statement, keyed by issue and role: the row PhaseRowOf picks from the issue's rows
+// (phaseRowNowOrder), so the two readings take one row. The rows of an issue the record holds none
+// of are simply absent, which every reader takes as the zero entry. entry_raised_at is null on a
+// row no entry has been raised on (PutPhase), and reads back as the zero moment.
 func (s *Postgres) PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[PhaseRole]PhaseEntry, error) {
 	entries := make(map[PhaseRole]PhaseEntry, len(issues))
 	if len(issues) == 0 {
 		return entries, nil
 	}
-	rows, err := tx.Query(ctx, `select issue, role, entry, entry_raised_at, entry_awaiting is not null from phases where issue = any($1)`, issues)
+	rows, err := tx.Query(ctx, `select distinct on (issue, role) issue, role, entry, entry_raised_at, entry_awaiting is not null, claim, step_task from phases
+		where issue = any($1) order by issue, role, `+phaseRowNowOrder, issues)
 	if err != nil {
 		return nil, fmt.Errorf("list the phase entries of %d issues: %w", len(issues), err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var key PhaseRole
-		var role string
+		var role, token string
 		var entry PhaseEntry
 		var raisedAt *time.Time
-		if err := rows.Scan(&key.Issue, &role, &entry.Entry, &raisedAt, &entry.Resumed); err != nil {
+		if err := rows.Scan(&key.Issue, &role, &entry.Entry, &raisedAt, &entry.Resumed, &token, &entry.StepTask); err != nil {
 			return nil, fmt.Errorf("read a phase entry: %w", err)
 		}
 		if raisedAt != nil {
 			entry.RaisedAt = raisedAt.UTC()
 		}
-		key.Role = claim.Role(role)
+		key.Role, entry.Claim = claim.Role(role), claim.Token(token)
 		entries[key] = entry
 	}
 	if err := rows.Err(); err != nil {
@@ -1073,7 +1088,7 @@ func scanListedPhase(row scanner) (PhaseRow, error) {
 	var role, token string
 	var decision, backwardMoves []byte
 	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.Rounds,
-		&backwardMoves, &decision, &phase.Entry); err != nil {
+		&backwardMoves, &decision, &phase.Entry, &phase.StepTask, &phase.StepPlace); err != nil {
 		return PhaseRow{}, err
 	}
 	var err error
@@ -3525,6 +3540,23 @@ func (s *Postgres) EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish Gat
 	return nil
 }
 
+// EnqueueProjectController queues one publication for project. A change made during an attempt
+// marks its lease rather than clearing it. The attempt finishes first, then finishLease makes
+// the row due again so the next attempt reads the new registration.
+func (s *Postgres) EnqueueProjectController(ctx context.Context, tx pgx.Tx, project string, nextAt time.Time) error {
+	if err := validateOutboxPayload(project, ProjectControllerPublish{}); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ($1, $2, '{}'::jsonb, 0, $3, '')
+		on conflict (issue) where kind = 'project_controller_publish'
+		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = `+queueAgainLeaseSQL,
+		string(OutboxKindProjectControllerPublish), project, nextAt); err != nil {
+		return fmt.Errorf("enqueue %s for %s: %w", OutboxKindProjectControllerPublish, project, err)
+	}
+	return nil
+}
+
 // EnqueueDesignGates writes the one design_gates_publish row of publish's issue: it replaces the
 // payload of the row the outbox still holds for that issue, and inserts one when it holds none.
 // The unique partial index of 20261110235320_design_gates_publish makes that rule the table's, so
@@ -4099,10 +4131,12 @@ const outboxInOrder = `not (outbox.kind = $2 and exists (select 1 from outbox ol
 // suspend stops the roles a start launched, a workspace removal takes the workspace they used — and
 // they were written to run one after another, each in the state its predecessor leaves (OutboxLane).
 // A lifecycle lane runs its rows that way on its own, but a lane is one daemon's: with the rule in
-// SQL, two daemons of a rolling restart never run one issue's lifecycle rows side by side, since the
-// second lists and claims nothing of the issue's while the first's lease is live. The state's
-// held-rows read (HeldRows) is this rule negated, so what it shows held is exactly what the lanes
-// hold back. Board rows are not under it: their lane runs them as they come due.
+// SQL, no daemon runs one of an issue's lifecycle rows beside another's lease of one — a daemon of
+// an earlier release during an upgrade, which takes no project hold, beside this one, or this
+// boot beside a lease a stopped daemon left, until that lease lapses — since a daemon lists and
+// claims nothing of the issue's while another's lease is live. The state's held-rows read
+// (HeldRows) is this rule negated, so what it shows held is exactly what the lanes hold back.
+// Board rows are not under it: their lane runs them as they come due.
 const outboxLaneFree = `not (outbox.kind = any($5::text[]) and exists (select 1 from outbox running
 			where running.issue = outbox.issue and running.id <> outbox.id and running.kind = any($5::text[]) and running.lease_until > $1))`
 
@@ -4216,15 +4250,17 @@ var dueRowsSQL = `select ` + outboxColumns + ` from outbox
 // update waits on the row lock, then finds the lease taken, the row finished and gone, or an older
 // row of its issue since queued ahead of it, and claims nothing. False is nothing claimed.
 //
-// The lane rule (outboxLaneFree) is the one predicate the row lock does not cover. Two daemons
-// claiming different lifecycle rows of one issue at once update different rows, so neither waits
-// on the other's row lock, and each update's subquery runs in its own READ COMMITTED snapshot,
-// where the other's uncommitted lease is invisible: Postgres rechecks a concurrently updated row's
-// new version against the where clause, but only the row being updated, never a subquery over
-// other rows, so both claims would succeed and the issue would have two lifecycle rows running
-// side by side. So a lifecycle claim is two statements: first a transaction-scoped advisory lock
-// keyed by the row's issue, then the update. The second daemon blocks on the lock until the first
-// commits, and its update then takes a fresh snapshot, in which the first's lease is live, and
+// The lane rule (outboxLaneFree) is the one predicate the row lock does not cover. Two lanes
+// claiming different lifecycle rows of one issue at once — two daemons', where a daemon of an
+// earlier release, which takes no project hold, runs during an upgrade — update different rows,
+// so neither waits on the other's row lock, and each update's subquery runs in its own READ
+// COMMITTED snapshot, where the other's uncommitted lease is invisible: Postgres rechecks a
+// concurrently updated row's new version against the where clause, but only the row being
+// updated, never a subquery over other rows, so both claims would succeed and the issue would have
+// two lifecycle rows running side by side. So a lifecycle claim is two statements: first a
+// transaction-scoped advisory lock keyed by the row's issue, then the update. The second claim
+// blocks on the lock until the first commits, and its update then takes a fresh snapshot, in
+// which the first's lease is live, and
 // refuses. The lock statement is a select over the row, so a board row, or a row finished and gone,
 // selects nothing and locks nothing: an issue's board lane never waits on its lifecycle claim. The
 // lock is released at the claim transaction's commit, so it is held for the claim alone, never
@@ -4350,8 +4386,9 @@ func (s *Postgres) BranchQueued(ctx context.Context, tx pgx.Tx, issue string) (b
 // backing off or held — by issue then lane: the lanes the runner needs an executor for. The kinds
 // left are read and sorted into lanes here (LaneOf), rather than mapped in SQL, so laneKinds stays
 // the one place a kind's lane is written down however many lanes there are. A kind this binary has
-// no lane for — a row a newer daemon of a rolling restart queued — is left out: this daemon has no
-// executor for it either, and the daemon that wrote it runs it.
+// no lane for — a row a newer release's daemon queued, left in place across a rollback, or queued
+// in the seconds before this daemon's check found that daemon holding the project — is left out:
+// this daemon has no executor for it either, and a daemon of the release that wrote it runs it.
 func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error) {
 	rows, err := tx.Query(ctx, `select distinct issue, kind from outbox where split_part(issue, '-', 1) = $1`, project)
 	if err != nil {
@@ -4570,7 +4607,7 @@ func pauseHeldClaim(project string, row OutboxRow, role string) claim.Token {
 	case OutboxKindMergeQueueRemoval:
 		role = string(claim.RoleMerger)
 	case OutboxKindRoleMessage:
-		if _, ok := claim.Token(role).Role(); ok {
+		if _, ok := claim.Token(role).Slot(); ok {
 			return claim.Token(role)
 		}
 		return ""

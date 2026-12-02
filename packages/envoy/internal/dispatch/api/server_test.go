@@ -72,12 +72,15 @@ const apiTestParallelism = 8
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
 // the Dispatch harness's Main, which waits for their databases to drop and drops their templates.
 // The contract rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that
-// test's cleanup, so no broker harness wraps the run.
+// test's cleanup, so no broker harness wraps the run. Once the tests end it removes the counted
+// test binary that the walks of the list of terms share (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(storetest.Main(m))
+	code := storetest.Main(m)
+	removeCountedWalkBuild()
+	os.Exit(code)
 }
 
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
@@ -156,13 +159,18 @@ type testServerOptions struct {
 	// stays zero where documentClock is set, whose service runs docs.DefaultSettle
 	// (newRegisteredTestServer refuses the two together).
 	settle time.Duration
+	// deferBlockIndexBlocks is the docs.Deps.DeferBlockIndexBlocks the server's document service is
+	// built with; zero is production's.
+	deferBlockIndexBlocks int
 	// documentClock is the document service's clock (docs.Deps.Clock), which each room's settlement
-	// timer runs on beside the service's other bounds and waits; nil is the real clock. Where it is
-	// set the service runs production's settle delay (Deps.Settle stays zero, docs.DefaultSettle):
-	// a test that drives a settlement moves the fake to the timer's deadline, and a test that needs
-	// no settlement passes a fake it never moves (clocktest.Held()), so no settlement runs during
-	// the test. Set, it is also the moment the reference excerpt reconciliation stamps and judges
-	// its retries at.
+	// timer runs on beside the service's other bounds and waits (a mark's wait, MarkWait, a room
+	// query's wait, the compaction queue's checks, an issue close's settlement budget and
+	// Shutdown's drain budget); nil is the real clock. Where it is set the service runs production's
+	// settle delay (Deps.Settle stays zero, docs.DefaultSettle): a test that drives a settlement
+	// moves the fake to the timer's deadline (awaitSettledOn, runCreatedSpecSettlement), and a test
+	// that needs no settlement passes a fake it never moves (clocktest.Held()), so no settlement
+	// runs during the test. Set, it is also the moment the reference excerpt reconciliation stamps
+	// and judges its retries at.
 	documentClock clock.Clock
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
@@ -435,7 +443,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
-		Origins: origins,
+		Origins: origins, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 	})
 	t.Cleanup(func() {
 		var err error
