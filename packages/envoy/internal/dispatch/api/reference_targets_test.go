@@ -554,3 +554,41 @@ func TestReferenceTargetsAnswerADashboardURLABlockCitesInThePagesForm(t *testing
 		t.Errorf("the version of a document the issue does not hold answered %#v, want it gone", targets[2])
 	}
 }
+
+// A block of another issue that a block the request names cites is answered, where the request
+// asked for trees, with the text_tree a read naming that block answers: the page draws what a
+// cited block says from this one answer, and a cited block with no tree would read as its kind's
+// word, or as nothing.
+func TestReferenceTargetsGiveACitedBlockTheTreeAReadNamingItGives(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	citedWords := "The block another issue's words cite."
+	cited := citingBlock(t, handler, citedWords)
+	block := citingBlock(t, handler, "Build on "+cited+" first.")
+	// readTrees is the members of a read of references with trees, and of what their blocks cite
+	// where cites is set.
+	readTrees := func(target string) []model.ReferenceTarget {
+		t.Helper()
+		response := listRead(t, handler, target, listReadOptions{trees: true})
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s with trees: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		return decodeBody[model.ReferenceTargets](t, response).Targets
+	}
+
+	targets := readTrees(referenceTargetsOf(block) + "&cites=1")
+	if len(targets) != 2 || targets[1].Kind != "block" || targets[1].Name != citedWords {
+		t.Fatalf("the read answered %#v, want the block the request names and then the block its words cite", targets)
+	}
+	if len(targets[0].TextTree) == 0 {
+		t.Errorf("the block the request names answered %#v, want its text_tree", targets[0])
+	}
+	named := readTrees(referenceTargetsOf(targets[1].Ref))
+	if len(named) != 1 || len(named[0].TextTree) == 0 {
+		t.Fatalf("the read naming the cited block answered %#v, want it with its text_tree", named)
+	}
+	if !reflect.DeepEqual(targets[1], named[0]) {
+		t.Errorf("the cited block answered %#v, want what a read naming it answers, text_tree included: %#v", targets[1], named[0])
+	}
+}

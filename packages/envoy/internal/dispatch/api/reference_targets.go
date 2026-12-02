@@ -109,22 +109,25 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, wholes, err := s.readReferenceTargets(r.Context(), who, r.URL.Query()["ref"], trees, cites == "1")
+	budget := newBlockTreeBudget()
+	targets, wholes, err := s.readReferenceTargets(r.Context(), who, r.URL.Query()["ref"], trees, &budget, cites == "1")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
+	var cited []model.ReferenceTarget
 	if cites == "1" {
-		// After the trees: what they registered is a pointer into each member the request
-		// named, which a slice that grows past them would leave behind.
-		cited, err := s.citedTargets(r.Context(), who, r.URL.Query()["ref"], targets, wholes)
+		cited, err = s.citedTargets(r.Context(), who, r.URL.Query()["ref"], targets, wholes, trees, &budget)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		targets = append(targets, cited...)
 	}
+	budget.warnUnread()
+	// Before the cited members join the answer: what the trees registered is a pointer into each
+	// member of targets and of cited, which a slice that grows past them would leave behind.
+	trees.resolve()
+	targets = append(targets, cited...)
 	etag := referenceTargetsETag(targets)
 	if answerNotModified(w, r, etag) {
 		return
@@ -134,13 +137,14 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 
 // citedTargets is the members GET /api/v1/reference-targets adds after the ones its request named,
 // where the request asks for them (`cites=1`, getReferenceTargets): one for each address that the
-// words of a block it answered cite and that the request names
-// nowhere, each read as the request's own members are (referenceTargets), with no tree. A plan
-// task's and a callout's words are the name this read answers for the block itself, and their
-// whole text the tree it answers, so a page that draws them from its answer could otherwise ask
-// for the names of what they cite only in a read after it, as the new issue page's outline would
-// in its one more names read (`useIssueTree.ts`), a third wave of its cold page. Read in the same
-// answer, they cost no read of their own.
+// words of a block it answered cite and that the request names nowhere, each read as the request's
+// own members are (referenceTargets), with the request's tree reader and its budget, so a cited
+// block carries its text_tree where the request asked for trees. A plan task's and a callout's
+// words are the name this read answers for the block itself, and their whole text the tree it
+// answers, and the page that draws them takes the names of what they cite from this same answer
+// (the new issue page's outline, `useIssueTree.ts`), so a cited member is what a read naming it
+// would answer, tree included. The trees register a pointer into each cited member, so the caller
+// resolves them before it adds the cited members to its answer.
 //
 // A block's words are read whole: wholes holds, at each member's index, the text the block index
 // stores of that block (refs.BlockTexts, read once for the request's blocks by
@@ -159,7 +163,10 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // their places and their order, so a caller that reads the answer by index reads them as it did.
 // A request that does not ask for them, as no client built before them does, is answered one
 // member per ?ref=, and GET /api/v2's answer holds one member per ?ref= whatever it asks.
-func (s *server) citedTargets(ctx context.Context, who model.Actor, raw []string, answered []model.ReferenceTarget, wholes []string) ([]model.ReferenceTarget, error) {
+func (s *server) citedTargets(
+	ctx context.Context, who model.Actor, raw []string, answered []model.ReferenceTarget, wholes []string,
+	trees *displayTreeReader, budget *blockTreeBudget,
+) ([]model.ReferenceTarget, error) {
 	asked := map[string]struct{}{}
 	for _, value := range raw {
 		asked[strings.TrimSpace(value)] = struct{}{}
@@ -204,7 +211,7 @@ func (s *server) citedTargets(ctx context.Context, who model.Actor, raw []string
 	if len(cited) == 0 {
 		return nil, nil
 	}
-	return s.referenceTargets(ctx, who, cited[:min(len(cited), referenceTargetsMax)], nil)
+	return s.referenceTargets(ctx, who, cited[:min(len(cited), referenceTargetsMax)], trees, budget)
 }
 
 // everyIssueKey is the text.Resolver citedTargets reads a block's words with: every issue key
@@ -242,9 +249,12 @@ func (everyIssueKey) Items([]text.Prefix) (map[int]string, error) { return nil, 
 //
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
 // names are read under. trees is the request's own reader, nil for a caller that asked for no
-// tree, which then reads no block's text at all.
-func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]model.ReferenceTarget, error) {
-	answers, _, err := s.readReferenceTargets(ctx, who, raw, trees, false)
+// tree, which then reads no block's text at all, and budget what the request spends on its
+// blocks' trees over every call it makes (blockTreeBudget).
+func (s *server) referenceTargets(
+	ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader, budget *blockTreeBudget,
+) ([]model.ReferenceTarget, error) {
+	answers, _, err := s.readReferenceTargets(ctx, who, raw, trees, budget, false)
 	return answers, err
 }
 
@@ -253,7 +263,9 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 // that names no block, is gone, or whose text the index does not hold. The texts are read in one
 // batch for the request's blocks (refs.BlockTexts), the batch blockTrees registers their trees
 // from, so a caller that asks for both reads them once.
-func (s *server) readReferenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader, wholes bool) ([]model.ReferenceTarget, []string, error) {
+func (s *server) readReferenceTargets(
+	ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader, budget *blockTreeBudget, wholes bool,
+) ([]model.ReferenceTarget, []string, error) {
 	if len(raw) == 0 {
 		return nil, nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
 	}
@@ -318,7 +330,7 @@ func (s *server) readReferenceTargets(ctx context.Context, who model.Actor, raw 
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := s.blockTrees(ctx, answers, named, blocks, texts, documents, trees); err != nil {
+	if err := s.blockTrees(ctx, answers, named, blocks, texts, documents, trees, budget); err != nil {
 		return nil, nil, err
 	}
 	if !wholes {
@@ -444,17 +456,20 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // one keeps its own. A block whose starts all write one prefix takes that prefix, which is its own
 // start's, and is handed to calledFootnotes only where its text holds a call.
 //
-// The request reads at most footnoteDocumentsMax documents: its one call of calledFootnotes takes
-// the blocks in the order in which the request's `ref` parameters first name each (blocks), and so
-// the documents in the order in which the request first names a block of each whose text holds a
-// call or that is ambiguous or unplaced. A block of any further document keeps the tree of its
-// stored text alone, as a block whose document cannot be read does, an ambiguous one the prefix of
-// its first start, and an unplaced one the prefix of a block whose containers the index does not
-// record. The request's order alone decides which blocks are unplaced and which documents are
-// read, never what the process keeps of a parse, so the same request answers the same trees and
-// the same ETag. A request that leaves a document unread logs one line with the count of them, and
-// of the ambiguous and the unplaced blocks they hold, once the call is done
-// (footnoteDocuments.warnUnread).
+// The request reads at most footnoteDocumentsMax documents and spends at most one
+// placementWorkMax over every call it makes of this, which share one budget (blockTreeBudget): a
+// request that asks for what its blocks cite calls it for the members it names and then for the
+// cited ones (citedTargets). Each call of calledFootnotes takes the call's blocks in the order in
+// which its references first name each (blocks), and so the documents in the order in which the
+// request first names a block of each whose text holds a call or that is ambiguous or unplaced,
+// the members it names before the cited ones. A block of any further document keeps the tree of
+// its stored text alone, as a block whose document cannot be read does, an ambiguous one the
+// prefix of its first start, and an unplaced one the prefix of a block whose containers the index
+// does not record. The request's order alone decides which blocks are unplaced and which documents
+// are read, never what the process keeps of a parse, so the same request answers the same trees
+// and the same ETag. A request that leaves a document unread logs one line with the count of them,
+// and of the ambiguous and the unplaced blocks they hold, once its last call is done
+// (blockTreeBudget.warnUnread).
 //
 // A block is read only for a member that is not gone, and a member is not gone only where
 // refs.TargetNames named its target for the request's reader. refs.BlockTexts binds no
@@ -465,6 +480,7 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 func (s *server) blockTrees(
 	ctx context.Context, answers []model.ReferenceTarget, named, blocks []refs.Target,
 	texts map[refs.Target]string, documents map[refs.Target]refs.DocumentBlock, trees *displayTreeReader,
+	budget *blockTreeBudget,
 ) error {
 	if trees == nil {
 		return nil
@@ -490,14 +506,13 @@ func (s *server) blockTrees(
 	if err != nil {
 		return err
 	}
-	// left is what the request has left of placementWorkMax, which its placements spend in the
-	// order of placing (containerPlacements). prefixes is what the containers of each document's
-	// block write before its lines after the first, and drawn each document's block that
-	// calledFootnotes reads its document for: one whose text holds a call, and one whose placement
-	// leaves its prefix to that call, which reads it from the parse: an ambiguous block and an
-	// unplaced one.
-	left := placementWorkMax
-	placements := containerPlacements(outermost, placing, wholes, &left)
+	// budget.left is what the request has left of placementWorkMax, which its placements spend in
+	// the order of placing (containerPlacements). prefixes is what the containers of each
+	// document's block write before its lines after the first, and drawn each document's block
+	// that calledFootnotes reads its document for: one whose text holds a call, and one whose
+	// placement leaves its prefix to that call, which reads it from the parse: an ambiguous block
+	// and an unplaced one.
+	placements := containerPlacements(outermost, placing, wholes, &budget.left)
 	prefixes := make(map[refs.Target]string, len(placements))
 	var drawn map[refs.Target]drawnText
 	for at, target := range targets {
@@ -510,9 +525,7 @@ func (s *server) blockTrees(
 			drawn[target] = drawnText{block: placing[at], text: whole, ambiguous: placement.ambiguous, unplaced: placement.unplaced}
 		}
 	}
-	var budget footnoteDocuments
-	called, placed := calledFootnotes(ctx, s, blocks, drawn, 0, &budget)
-	budget.warnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
+	called, placed := calledFootnotes(ctx, s, blocks, drawn, 0, &budget.documents)
 	maps.Copy(prefixes, placed)
 	contents := make(map[refs.Target]string, len(texts))
 	for target, whole := range texts {
@@ -524,6 +537,28 @@ func (s *server) blockTrees(
 		}
 	}
 	return nil
+}
+
+// blockTreeBudget is what one request of the batched reference read spends on its blocks' trees
+// over every call of blockTrees it makes: left, what it has left of placementWorkMax, which its
+// placements spend in the order they are made (containerPlacements), and documents, what it has
+// read of its documents for the footnote definitions and the nested blocks its trees read
+// (footnoteDocuments). Both bounds are the request's, whether it makes one call or two
+// (citedTargets).
+type blockTreeBudget struct {
+	left      int
+	documents footnoteDocuments
+}
+
+// newBlockTreeBudget is a request's whole budget, before any call of blockTrees spends of it.
+func newBlockTreeBudget() blockTreeBudget {
+	return blockTreeBudget{left: placementWorkMax}
+}
+
+// warnUnread logs the documents the request left unread past footnoteDocumentsMax, once its last
+// call of blockTrees is done (footnoteDocuments.warnUnread).
+func (b *blockTreeBudget) warnUnread() {
+	b.documents.warnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
 }
 
 // blockTextMode is the display mode the text of block target is read in: the mode of the item
