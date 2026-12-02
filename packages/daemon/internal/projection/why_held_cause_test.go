@@ -169,6 +169,25 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		lifecycles: []string{"LEGION-100"},
 		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
 	}
+	// A root whose task's last step passed, held before its retro while a fix of its task reads its
+	// failed job or runs (record.HoldForFix), and a root held there until each check a CI job runs
+	// passes at its task's head (record.HoldForCI). Each stands in a tree under an open gate, and
+	// neither keeps a row, since retro keeps none; while no read gives the ladder what holds a
+	// task's end, neither row carries heldBy.
+	fixHeldRoot := treeRoot("LEGION-100", "needs_review", phase.Held)
+	fixHeldRoot.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForFix}
+	fixRunning := projectionStore{
+		issues:     []record.Issue{fixHeldRoot},
+		lifecycles: []string{"LEGION-100"},
+		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
+	}
+	ciHeldRoot := treeRoot("LEGION-100", "needs_review", phase.Held)
+	ciHeldRoot.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForCI}
+	ciAtHead := projectionStore{
+		issues:     []record.Issue{ciHeldRoot},
+		lifecycles: []string{"LEGION-100"},
+		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
+	}
 
 	byRoot := []string{"LEGION-100"}
 	fixtures := map[heldEntry]heldFixture{
@@ -223,6 +242,12 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		{record.HeldTaskStopped, api.WhyUnlisted}: {taskStopped,
 			api.HeldIssue{Issue: "LEGION-100", Reason: record.HeldTaskStopped},
 			"Its task was stopped, by its owner or by a failed step that had no step to return to, so no step of the task runs until a later version of its plan changes the task (register_plan) or, on a root, a person sets it todo; a retry of its hold starts none."},
+		{record.HeldFixRunning, api.WhyUnlisted}: {fixRunning,
+			api.HeldIssue{Issue: "LEGION-100", Reason: record.HeldFixRunning},
+			"It passed the last step of its task, so the daemon holds it before its retro while a fix of its task reads its failed job or runs. Its retro does not start while the fix runs."},
+		{record.HeldCIAtHead, api.WhyUnlisted}: {ciAtHead,
+			api.HeldIssue{Issue: "LEGION-100", Reason: record.HeldCIAtHead},
+			"It passed the last step of its task, so the daemon holds it before its retro until each check a CI job runs passes at its task's head; the daemon holds no set of checks at that head yet. Its retro does not start while one of them has not passed."},
 		{record.HeldUnclassified, api.WhyUnlisted}: {unclassified,
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldUnclassified},
 			"The daemon holds it in the workflow, and it stands in neither the issues at work nor the waiting line, so no slot has been offered to it. No rule of the held list says what it waits for."},
