@@ -990,7 +990,7 @@ func (m *Machine) adoptTake(ctx context.Context, a adoption) error {
 		return fmt.Errorf("%w: the git identity of %s: %w", runtime.ErrIdentityUnavailable, a.token, err)
 	}
 	started := m.deps.Clock.Now()
-	if err := m.deps.Runtime.AdoptWorkingCopy(ctx, *a.loc, id); err != nil {
+	if err := m.deps.Runtime.AdoptWorkingCopy(ctx, *a.loc, id, ""); err != nil {
 		return err
 	}
 	m.log.Info("supervise: the working copy was adopted for the phase task",

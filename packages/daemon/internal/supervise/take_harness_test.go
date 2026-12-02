@@ -472,12 +472,12 @@ func newGatedAdopt(rt *fake.Runtime) *gatedAdopt {
 	return &gatedAdopt{Runtime: rt, entered: make(chan struct{}, 8), release: make(chan struct{}, 8)}
 }
 
-func (g *gatedAdopt) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity) error {
+func (g *gatedAdopt) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
 	g.entered <- struct{}{}
 	select {
 	case <-g.release:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	return g.Runtime.AdoptWorkingCopy(ctx, loc, id)
+	return g.Runtime.AdoptWorkingCopy(ctx, loc, id, branch)
 }
