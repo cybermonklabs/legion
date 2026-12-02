@@ -106,7 +106,7 @@ func (claudeLauncher) SessionsDir(spec runtime.SpawnSpec, host Host, _ map[strin
 //
 // Under a pane user the claim's directory and the `claude` directory above it are the pane
 // user's to write — Claude Code keeps its transcripts and its phase-stall record there as that
-// user — so both are 02770 of that user's group (the table of decision D14), and each is made
+// user — so both are 02770 of that user's group (paneuser.Modes.SharedDir), and each is made
 // under a descriptor of the directory above it opened following no symlink
 // (paneuser.Modes.MakeDir). Because the pane user writes `<state_dir>/claude`, a pane may put a
 // symlink of its own where an earlier launch made `claude/<claim>`: the maker refuses the path,

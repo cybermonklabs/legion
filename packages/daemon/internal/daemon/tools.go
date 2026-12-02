@@ -130,8 +130,8 @@ func resolveSudo(lookupEnv func(string) (string, bool), stateDir, paneUser strin
 // variable where the host has neither. Boot resolves it here, where it resolves git, jj and gh,
 // so that the boot and `legion config check` read it under one rule and the check refuses the
 // LEGION_TMUX_PATH a start would refuse, before a pane is opened on a tmux the operator did not
-// mean (dispatch://INFRA-3930 R2: a check mode runs the start's own checks). The runtime is
-// handed the path boot resolved (tmux.Options.TmuxPath) and resolves nothing itself.
+// mean: a check mode runs the start's own checks. The runtime is handed the path boot resolved
+// (tmux.Options.TmuxPath) and resolves nothing itself.
 //
 // It is no entry of daemonTools because those are resolved only for a configuration with a
 // repository — the git and jj of workspace provisioning, and the real gh a pane's `legion gh`

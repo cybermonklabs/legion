@@ -17,8 +17,8 @@ import (
 // A boot under a pane user refuses the state directory of a daemon that provisioned before the
 // pane user was set: those clones, workspaces and review clones belong to the daemon's own Unix
 // user, the helper that provisions now is another user, and a provision into them would fail
-// halfway through a repository (R4, D15). The refusal names the setting, the directory it found
-// and the one `chown -R` that puts it right, and the boot re-owns nothing itself. The same state
+// halfway through a repository. The refusal names the setting, the directory it found and the
+// one `chown -R` that puts it right, and the boot re-owns nothing itself. The same state
 // directory boots with no pane user, where every clone is the daemon's own as it always was.
 func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 	t.Parallel()

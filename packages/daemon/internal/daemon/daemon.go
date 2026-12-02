@@ -1940,7 +1940,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 		// helper of its own (the gate whole, the capability reads one run each), and it runs in
 		// `<state_dir>/panes` rather than the state directory: that is the one directory below
 		// the state directory the pane user writes, and the state directory itself it may pass
-		// through and not list (departure P6 of the plan of dispatch://INFRA-3930).
+		// through and not list (paneuser.Modes.Root).
 		probesIn := cfg.StateDir
 		if reads.pane != nil {
 			probesIn = paneuser.PaneStateDir(cfg.StateDir)

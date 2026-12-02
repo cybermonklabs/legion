@@ -3,7 +3,7 @@ package textcheck
 // internal/runtime/tmux/deployment_block_test.go reads no text outside its own package and has
 // no row: runtime_tmux_block_extract.txt, the copy of the deployment guide's `runtime.tmux`
 // table it reads its rows from, stands in its own directory, and this row is what holds that
-// copy to the guide, in the text-check job (dispatch://INFRA-1413).
+// copy to the guide, in the text-check job.
 //ci:reads docs/deployment.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheRuntimeTmuxBlockExtractIsTheGuidesTable
 //ci:reads packages/daemon/internal/runtime/tmux/runtime_tmux_block_extract.txt `packages/daemon/internal/textcheck/waiting_line_texts_test.go#readExtract` reads it as ../runtime/tmux/runtime_tmux_block_extract.txt for TestTheRuntimeTmuxBlockExtractIsTheGuidesTable, the committed copy it holds the guide's `runtime.tmux` table to (quotedBody)
 
@@ -24,7 +24,7 @@ import (
 // internal/runtime/tmux/runtime_tmux_block_extract.txt, a copy of the heading and its table
 // committed beside it; this half holds that copy to the guide. Neither half alone is the
 // guarantee: together they are the one a single test would give. It is the pattern of the
-// troubleshooting page's refusal table (troubleshooting_refusals_doc_test.go, INFRA-1413).
+// troubleshooting page's refusal table (troubleshooting_refusals_doc_test.go).
 //
 // What it proves: the guide has the copy's heading as a line of its own, and the section under
 // it, to the next `## ` heading, holds the copy's table as one passage of whole lines and no

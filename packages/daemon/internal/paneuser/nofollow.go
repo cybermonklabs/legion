@@ -24,8 +24,7 @@ import (
 // (Modes.SharedDir), so that user may rename or remove a name the daemon made in one of them and
 // put a symlink of its own there; os.Chown and os.Chmod follow a symlink, so the next boot or
 // launch through that name would give whatever it points at — the daemon's home, the directory of
-// its legion.yaml — to the pane user's group, writable (dispatch://INFRA-3930 R4, the defect the
-// tester found at af60ed85).
+// its legion.yaml — to the pane user's group, writable.
 //
 // The walk starts at the filesystem root and opens one element at a time (openParentNoFollow), so
 // every element is proved to be no symlink and not only the last: a pane user that swaps a
@@ -104,13 +103,13 @@ func applyUnder(parent int, name, path string, group int, mode fs.FileMode) erro
 // point at, and the mode follows the same way where the kernel has fchmodat2 (Linux 6.6), which
 // is what x/sys/unix's Fchmodat asks for a flag it is given.
 //
-// Where it has none — the pods' gVisor, measured in 2026-12 answering EOPNOTSUPP through that
-// fallback, where open of the socket itself answers ENXIO and fchownat takes the flag — the mode
-// is set by the same name with no flag, which is Linux's own fchmodat and follows a link. Nothing
-// can come between the check and the change there: the socket stands in the daemon's own
-// `<state_dir>`, which is 0710 (Modes.Root) and which the pane user may pass through and not
-// write, so no name in it is that user's to swap, and the directory it is changed under is the
-// one this walk opened and not a path resolved again.
+// Where it has none — the pods' gVisor, measured answering EOPNOTSUPP through that fallback,
+// where open of the socket itself answers ENXIO and fchownat takes the flag — the mode is set by
+// the same name with no flag, which is Linux's own fchmodat and follows a link. Nothing can come
+// between the check and the change there: the socket stands in the daemon's own `<state_dir>`,
+// which is 0710 (Modes.Root) and which the pane user may pass through and not write, so no name
+// in it is that user's to swap, and the directory it is changed under is the one this walk
+// opened and not a path resolved again.
 func applySocketNoFollow(parent int, name, path string, group int, mode fs.FileMode) error {
 	var stat unix.Stat_t
 	if err := unix.Fstatat(parent, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
@@ -139,10 +138,9 @@ func applySocketNoFollow(parent int, name, path string, group int, mode fs.FileM
 // and anything but a regular file in rolefile.OpenRegular's words and waits on nothing.
 //
 // It is exported for the tmux runtime's carry of a session this daemon's own panes recorded
-// before the deployment named a pane user (D16 of the plan of dispatch://INFRA-3930), which the
-// daemon reads as itself and hands to the pane user: a symlink anywhere in that path — in a
-// directory the pane user writes, or at a name it swapped — would have the daemon read and hand
-// over whatever the link names instead.
+// before the deployment named a pane user, which the daemon reads as itself and hands to the
+// pane user: a symlink anywhere in that path — in a directory the pane user writes, or at a name
+// it swapped — would have the daemon read and hand over whatever the link names instead.
 func OpenRegularNoFollow(path string) (*os.File, error) {
 	parent, name, err := openParentNoFollow(path)
 	if err != nil {
@@ -231,7 +229,7 @@ func renameNoFollow(parent int, temporary, name, shown, path string) error {
 // answered for the boot's one log line, and are empty where nothing was renamed. A pane cannot
 // stop a boot this way, and nothing it left is deleted, read or written through: a rename moves
 // the entry itself, so a symlink keeps pointing where it did, with the mode, the group and the
-// contents of what it names untouched (dispatch://INFRA-3930 R4).
+// contents of what it names untouched.
 //
 // Nothing resolves the path a second time: the stat, the rename, the mkdir and the two changes
 // all act on a name under the descriptor the walk opened. A pane that swaps the name between any

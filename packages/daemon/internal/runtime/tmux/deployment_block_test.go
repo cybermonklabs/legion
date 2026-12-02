@@ -15,9 +15,8 @@ import (
 // this job's filter — a declared read applies to every compiled source file of a run — and a
 // documentation edit would then start the whole daemon Go lane. What holds the copy to the guide
 // is internal/textcheck's TestTheRuntimeTmuxBlockExtractIsTheGuidesTable, in the job whose
-// subject is a file's words (dispatch://INFRA-1413); the copy's header says the rest. It is the
-// two-part pattern of the troubleshooting page's refusal table
-// (cmd/legion/troubleshooting_refusals_test.go).
+// subject is a file's words; the copy's header says the rest. It is the two-part pattern of the
+// troubleshooting page's refusal table (cmd/legion/troubleshooting_refusals_test.go).
 const runtimeTmuxBlockExtract = "runtime_tmux_block_extract.txt"
 
 // runtimeTmuxBlockHeading is the heading of the section the table stands under.
@@ -33,7 +32,7 @@ var blockActs = []string{"sets", "empties", "removes"}
 type blockVariable struct{ name, act string }
 
 // Every variable the tmux runtime sets, empties or removes in a pane is a row of the
-// `runtime.tmux` table in docs/deployment.md, with a reason, and the table names no other (R2).
+// `runtime.tmux` table in docs/deployment.md, with a reason, and the table names no other.
 // The rows are the runtime's own lists and the classes legionOwns reads
 // (variablesTheRuntimeRemoves), so a variable the runtime starts or stops setting fails here
 // until the guide says so, and a row for a variable the runtime no longer touches fails too.

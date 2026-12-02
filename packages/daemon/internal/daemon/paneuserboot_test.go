@@ -12,12 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A boot under a pane user makes every directory of the table of decision D14 itself, with that
-// user's group and the mode the table gives it: the state directory 0710, which the group passes
-// through and does not list (departure P6); the secrets and the launcher directory 02750, which
-// the daemon alone writes; and the pane's own state directory, the directory its provisioning
-// credentials are made in and the layout above the workspaces, the clones and the reviewer
-// clones 02770, which the pane user writes in as well.
+// A boot under a pane user makes every directory a pane uses itself, with that user's group and
+// the mode paneuser.Modes gives it: the state directory 0710, which the group passes through and
+// does not list; the secrets and the launcher directory 02750, which the daemon alone writes; and
+// the pane's own state directory, the directory its provisioning credentials are made in and the
+// layout above the workspaces, the clones and the reviewer clones 02770, which the pane user
+// writes in as well.
 // Every directory is setgid, so a file either user makes in one keeps the group the other reads
 // it by.
 func TestAPaneUserBootGivesTheStateDirectoryToTheGroup(t *testing.T) {

@@ -152,8 +152,8 @@ func Path(path, root string) string {
 // agent runs the script by name off its PATH as soon as the rename lands. The directory is
 // brought to the mode a pane enters it by at every install, and the script to the mode a pane
 // runs it at before its rename, so a pane never finds one it cannot run: 02750 and 0750 of the
-// pane user's group under a pane user (the table of decision D14), and the 0700 Legion has
-// always written without one.
+// pane user's group under a pane user (paneuser.Modes), and the 0700 Legion has always written
+// without one.
 func installScript(dir, name, contents string, modes paneuser.Modes) error {
 	if err := modes.MakeDir(dir, modes.Dir()); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)

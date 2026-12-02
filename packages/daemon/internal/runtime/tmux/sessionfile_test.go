@@ -207,7 +207,7 @@ func TestSessionFileOfThatCannotReadASessionsDirectoryIsAnError(t *testing.T) {
 // among them, is skipped by its type and never opened, and a symlink to a file or to nothing is
 // skipped because it reads as no folder (not a directory, or not there). Neither is a failure to
 // read, so the list names none of them. The recorded path itself goes the same way where this
-// user may not even stat it (D16): it is skipped, named in the list, and the search goes on.
+// user may not even stat it: it is skipped, named in the list, and the search goes on.
 func TestSessionFileOfSkipsAFolderOrFileItCannotRead(t *testing.T) {
 	recorded := filepath.Join(t.TempDir(), "sessions", "--legion-workspace--", "2026-10-20T10-00-00-000Z_ses-abc.jsonl")
 	for name, shut := range map[string]func(t *testing.T, folder string) (unread string){
@@ -301,7 +301,7 @@ func TestSessionFileOfSkipsAFolderOrFileItCannotRead(t *testing.T) {
 		// A recorded path this user may not even stat holds no session this user's Oh My Pi
 		// could resume, so it is skipped as a folder it cannot read is and the search goes on
 		// through the folders: a file neither the daemon nor the pane user reads would
-		// otherwise fail every launch of the claim (D16).
+		// otherwise fail every launch of the claim.
 		shut := filepath.Join(t.TempDir(), "sessions", "--legion-workspace--")
 		if err := os.MkdirAll(shut, 0o700); err != nil {
 			t.Fatal(err)

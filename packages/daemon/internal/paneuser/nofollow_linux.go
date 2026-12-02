@@ -20,12 +20,12 @@ const ancestorOpenFlag = unix.O_PATH
 // name only where it is free: renameat2's RENAME_NOREPLACE, which answers EEXIST where anything
 // stands at to and so cannot overwrite what a pane left at an aside name (renameAsideNoFollow).
 //
-// Measured here on 2026-12-01, under the gVisor this tree's pods run (4.19.0-gvisor): renameat2
-// with RENAME_NOREPLACE answers EINVAL whether the new name is free or taken, which is a kernel
-// that has the call and not the flag, so the stat-then-rename runs there (renameUnlessThere); a
-// plain renameat under that kernel moves a symlink itself, the aside name holding the link and
-// what it points at untouched. The real kernel the live two-user proof runs on has the flag,
-// where the window between the stat and the rename closes.
+// Measured under the gVisor this tree's pods run (4.19.0-gvisor): renameat2 with
+// RENAME_NOREPLACE answers EINVAL whether the new name is free or taken, which is a kernel that
+// has the call and not the flag, so the stat-then-rename runs there (renameUnlessThere); a plain
+// renameat under that kernel moves a symlink itself, the aside name holding the link and what it
+// points at untouched. The real kernel the live two-user proof runs on has the flag, where the
+// window between the stat and the rename closes.
 func renameNoReplace(parent int, from, to string) error {
 	err := unix.Renameat2(parent, from, parent, to, unix.RENAME_NOREPLACE)
 	if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EOPNOTSUPP) {

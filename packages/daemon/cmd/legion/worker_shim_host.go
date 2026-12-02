@@ -152,9 +152,8 @@ type hostSession struct {
 	// replies is each line the daemon wrote after its request. An op that asks the daemon a
 	// question while it runs reads its answer here: the `workspace` op asks the daemon for the
 	// repository's store lock, for a checkout place and for a GitHub token, writing each question
-	// as an answer line of its own (D13 of the plan of dispatch://INFRA-3930). An op that asks
-	// nothing never reads this, so a line written to a helper running one of those waits until
-	// that op is over.
+	// as an answer line of its own. An op that asks nothing never reads this, so a line written
+	// to a helper running one of those waits until that op is over.
 	replies <-chan json.RawMessage
 	// stop ends this helper's context, and with it the process group of every child an op
 	// started: an act whose exchange with the daemon broke — a reply that never came, a question
@@ -548,7 +547,7 @@ func (s *hostSession) findSession(_ context.Context, asked paneuser.Request) err
 // this user's own sessions directory (tmux.CarrySession), and answers the path it wrote. The
 // file is the daemon's to read and this user's to keep, so its bytes travel on the one pipe
 // between them: this helper asks for each part of it and the daemon answers with what it read
-// (theSessionsBytes, D16 of the plan of dispatch://INFRA-3930).
+// (theSessionsBytes).
 func (s *hostSession) carrySession(ctx context.Context, asked paneuser.Request) error {
 	var wanted paneuser.CarrySessionRequest
 	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
@@ -653,11 +652,10 @@ func workspaceOf(at paneuser.WorkspaceAt) (workspace.Workspace, error) {
 // shareWithTheDaemon gives the clone and the workspace this act made the mode the daemon reads
 // them by, and shareDirWithTheDaemon one directory, which is the reviewer's own clone:
 // paneuser.DirMode, 02750, so the daemon, a member of this user's group, still stats the
-// workspace and the clone's .git, and no other user of the host enters either (decision D14 of
-// the plan of dispatch://INFRA-3930). The group is the one the layout directory above them
-// holds, which every directory made under a setgid directory takes, and this user's own; the
-// files below them stay as jj and git wrote them, which no other user reaches through a directory
-// closed to it.
+// workspace and the clone's .git, and no other user of the host enters either. The group is the
+// one the layout directory above them holds, which every directory made under a setgid directory
+// takes, and this user's own; the files below them stay as jj and git wrote them, which no other
+// user reaches through a directory closed to it.
 func shareWithTheDaemon(made workspace.Workspace) error {
 	for _, dir := range []string{made.Clone, made.Dir} {
 		if err := shareDirWithTheDaemon(dir); err != nil {

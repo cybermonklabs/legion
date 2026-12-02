@@ -191,12 +191,13 @@ type ReviewGit struct {
 // (paneuser.Modes.WriteFile).
 //
 // Under a pane user a reviewer pane runs as a user of its own, so modes gives dir, the directory
-// the shim stands in and the shim themselves that user's group and the modes of the table of
-// decision D14 — 02750 and the 0750 of a program a pane runs — and a reviewer whose group could
-// not enter the directory would find no shim on its PATH and run the real git, without the rule
-// this one holds it to. The boot makes both directories too (paneuser.PrepareStateDir); they are
-// made again here for the launch that runs before a boot made them, and for a deployment that
-// names no pane user, whose shim is the 0700 it has always been.
+// the shim stands in and the shim themselves that user's group and the modes a pane reads and
+// runs by (paneuser.Modes) — 02750 and the 0750 of a program a pane runs — and a reviewer whose
+// group could not enter the directory would find no shim on its PATH and run the real git,
+// without the rule this one holds it to. The boot makes both directories too
+// (paneuser.PrepareStateDir); they are made again here for the launch that runs before a boot
+// made them, and for a deployment that names no pane user, whose shim is the 0700 it has always
+// been.
 func InstallReviewGit(dir string, modes paneuser.Modes) (ReviewGit, error) {
 	git := ReviewGit{Bin: ReviewGitBin(dir)}
 	for _, made := range []string{dir, git.Bin} {

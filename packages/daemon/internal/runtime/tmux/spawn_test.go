@@ -211,10 +211,9 @@ func TestPanePairs(t *testing.T) {
 }
 
 // The runtime tells no pane an XDG base directory, a tree's or the controller's, and makes no
-// home for one under the state directory (R1 point 2): a pane reads the operator's own
-// directories, which it inherits from the daemon through the pane environment. An operator who
-// wants a pane's own sets them in `pane_env`, which no rule refuses any more
-// (TestPaneEnvMaySetXDGConfigHome).
+// home for one under the state directory: a pane reads the operator's own directories, which it
+// inherits from the daemon through the pane environment. An operator who wants a pane's own sets
+// them in `pane_env`, which no rule refuses any more (TestPaneEnvMaySetXDGConfigHome).
 func TestNoPaneIsToldAnXDGDirectory(t *testing.T) {
 	stateDir := t.TempDir()
 	in := PaneInputs{

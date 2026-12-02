@@ -30,7 +30,7 @@ const (
 	// launch would start one, and theOlderSessions the one this daemon's panes used before this
 	// release (legacySessionsDir).
 	thePanesOwnSessions = "the pane's sessions directory"
-	theOlderSessions    = "the sessions directory this daemon's panes used before this release"
+	theOlderSessions    = "the sessions directory under <state_dir>/home/.local/share/omp"
 )
 
 // sessionFileOf is the file a resume continues the claim's recorded session from, and the
@@ -322,7 +322,7 @@ func (r *Runtime) resumeDirsOf(spec runtime.SpawnSpec, launcher Launcher, workDi
 	}
 	older, err := legacySessionsDir(env, r.stateDir, workDir)
 	if err != nil {
-		return resumeDirs{}, fmt.Errorf("the %s sessions directory this daemon's panes used before this release: %w", harness, err)
+		return resumeDirs{}, fmt.Errorf("the %s sessions directory under <state_dir>/home/.local/share/omp: %w", harness, err)
 	}
 	if older != pane {
 		dirs.older = older
@@ -471,7 +471,7 @@ func (r *Runtime) warnOlder(spec runtime.SpawnSpec, dirs resumeDirs, found strin
 	if dirs.older == "" || filepath.Dir(filepath.Dir(found)) != dirs.older {
 		return false
 	}
-	r.log.Warn("tmux runtime: the session is in the sessions directory this daemon's panes used before this release; resuming it there",
+	r.log.Warn("tmux runtime: the session is in the sessions directory under <state_dir>/home/.local/share/omp; resuming it there",
 		"claim", spec.Claim, "backend", runtime.Of(spec.Backend), "directory", dirs.older, "session", found)
 	return true
 }
@@ -746,7 +746,7 @@ func (r *Runtime) sessionsOfTheDaemonsOwnPanes(token claim.Token, workDir string
 	daemons := PaneEnvironment(r.ownEnviron, r.stateDir)
 	older, err := legacySessionsDir(daemons, r.stateDir, workDir)
 	if err != nil {
-		return nil, fmt.Errorf("the Oh My Pi sessions directory this daemon's panes used before this release: %w", err)
+		return nil, fmt.Errorf("the Oh My Pi sessions directory under <state_dir>/home/.local/share/omp: %w", err)
 	}
 	own, err := ompdirs.SessionsDir(daemons, workDir)
 	if err != nil {
@@ -779,7 +779,7 @@ func (r *Runtime) sessionsOfTheDaemonsOwnPanes(token claim.Token, workDir string
 // The supervisor refuses a registration whose session file stands under none of them
 // (checkSessionNames, claim.SessionFileOutsideThePanesData), and the launch reads them for the
 // same rule: a recorded file under none of them was recorded before the deployment named a pane
-// user, which is the file D16 carries (launch).
+// user, which is the file a launch carries (launch).
 func (r *Runtime) PaneDataDirs(token claim.Token, backend runtime.Backend) []string {
 	if r.pane == nil {
 		return nil
@@ -804,7 +804,7 @@ func (r *Runtime) PaneDataDirs(token claim.Token, backend runtime.Backend) []str
 //
 // Such a file is the launch's to carry, and its own sessions directory one the pane user may
 // not read, so the launch carries it before that user searches and holds that search to the
-// pane's own directories (launch, D16).
+// pane's own directories (launch).
 func (r *Runtime) recordedBeforeThePaneUser(token claim.Token, backend runtime.Backend, recorded string) bool {
 	dirs := r.PaneDataDirs(token, backend)
 	return len(dirs) > 0 && !runtime.UnderPaneData(recorded, dirs)

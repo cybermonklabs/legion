@@ -19,8 +19,8 @@ type SecretFile struct {
 // or partial one. A failed write names the file's variable. The caller owns the files'
 // lifetimes.
 //
-// Under a pane user the directory and each file take that user's group and the modes of the
-// table of decision D14 — 02750 and 0640 — so a pane reads what its launch wrote for it, and
+// Under a pane user the directory and each file take that user's group and the modes a pane
+// reads by (paneuser.Modes) — 02750 and 0640 — so a pane reads what its launch wrote for it, and
 // neither passes through a mode that shuts the group out while the write runs; modes is the zero
 // Modes for a deployment that names no pane user, and the directory and the files are then the
 // 0700 and 0600 Legion has always written (paneuser.Modes.MakeDir, paneuser.Modes.WriteFile).

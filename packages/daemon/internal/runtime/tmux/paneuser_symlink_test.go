@@ -19,10 +19,10 @@ import (
 // sticky bit, so a pane may rename its own working directory away and put a symlink of its own in
 // its place; os.Chown and os.Chmod follow it, and the next launch of the issue gives the directory
 // it names, writable (02770), to the pane user's group. A pane that points it at the daemon's home
-// writes in the daemon's home (dispatch://INFRA-3930 R4: a pane cannot act as the daemon). The
-// same holds of `<state_dir>/claude/<claim>`, which every Claude Code launch gives to the group
-// under the pane-writable `<state_dir>/claude`. The tester found this on INFRA-3930; the launch
-// may refuse, but the directory the symlink names keeps its mode.
+// writes in the daemon's home: a pane cannot act as the daemon. The same holds of
+// `<state_dir>/claude/<claim>`, which every Claude Code launch gives to the group under the
+// pane-writable `<state_dir>/claude`. The launch may refuse, but the directory the symlink names
+// keeps its mode.
 func TestALaunchUnderAPaneUserChangesNothingAPaneUsersSymlinkLeadsTo(t *testing.T) {
 	account := thisAccount(t)
 	stateDir := t.TempDir()

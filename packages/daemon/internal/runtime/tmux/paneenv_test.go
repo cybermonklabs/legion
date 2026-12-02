@@ -337,10 +337,9 @@ runtime:
 `
 
 // An operator may set any XDG base directory in `pane_env`, because the runtime sets none of
-// them itself any more (R1 point 2): the loader takes the four (config's readPaneEnv), the
-// runtime takes them at boot (CheckOperatorNames, which reads runtimeOwned), and the pane the runtime
-// launches is told each one. That is how a deployment keeps the home its panes had before this
-// release.
+// them itself any more: the loader takes the four (config's readPaneEnv), the runtime takes them
+// at boot (CheckOperatorNames, which reads runtimeOwned), and the pane the runtime launches is
+// told each one. That is how a deployment keeps the home its panes had before this release.
 func TestPaneEnvMaySetXDGConfigHome(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "legion.yaml")
 	if err := os.WriteFile(file, []byte(paneEnvXDGFile), 0o600); err != nil {
@@ -457,16 +456,16 @@ func daemonPATH(o *Options) string {
 }
 
 // A pane is told the shared public leak check the daemon resolved on its own machine, by each of
-// the three routes the check documents, and is told no such variable where no place names one. A
-// pane can resolve none of the three itself — PUBLIC_LEAK_CHECK is off the allow list, its
-// XDG_CONFIG_HOME is the daemon's rather than the operator's, and the check's installer puts its
-// files on no PATH a pane has — so a pane told nothing resolves no check at all. A broken setup on
-// the machine (a stale PUBLIC_LEAK_CHECK, a pointer file naming a moved check, a pointer file that
-// names nothing or is a directory, a dangling link or a file with no execute bit of the check's
-// name on PATH) is told to the pane all the same, as the path it is broken at, and a guard in the
-// pane's environment with no checker then refuses a write for it, rather than taking it for no
-// check named and running the rules alone. None is a launch failure, since Legion installs no
-// check on a tmux machine.
+// the three routes the check documents, and is told no such variable where no place names one.
+// The daemon resolves it rather than the pane (resolveLeakCheck): a pane's own PATH and
+// configuration home are the operator's to set in `pane_env`, and its configuration home is the
+// pane user's under one, so neither need hold the check of this machine, and what a pane is told
+// is the daemon's own answer. A broken setup on the machine (a stale PUBLIC_LEAK_CHECK, a pointer
+// file naming a moved check, a pointer file that names nothing or is a directory, a dangling link
+// or a file with no execute bit of the check's name on PATH) is told to the pane all the same, as
+// the path it is broken at, and a guard in the pane's environment with no checker then refuses a
+// write for it, rather than taking it for no check named and running the rules alone. None is a
+// launch failure, since Legion installs no check on a tmux machine.
 func TestAPaneIsToldTheCheckTheDaemonResolvedOnItsOwnMachine(t *testing.T) {
 	for _, tc := range []struct {
 		name string

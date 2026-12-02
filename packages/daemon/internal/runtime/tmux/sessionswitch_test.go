@@ -1,10 +1,9 @@
 package tmux
 
 // Under a pane user the sessions of a pane belong to that user, so the search a resume makes for
-// the session it continues runs as that user, through the switch (R4, decisions D15 and D16 of
-// the plan of dispatch://INFRA-3930), and a session that user's search did not find and this
-// daemon can read — one recorded before the deployment named a pane user — is carried into that
-// user's own sessions directory and resumed from the copy.
+// the session it continues runs as that user, through the switch, and a session that user's
+// search did not find and this daemon can read — one recorded before the deployment named a pane
+// user — is carried into that user's own sessions directory and resumed from the copy.
 
 import (
 	"context"
@@ -145,10 +144,9 @@ func (p *paneUserRuntime) theDaemonsOwnSessions() []string {
 // both of this daemon's own sessions directories are unreadable, as they are to a second Unix
 // user on a host with two: the runtime made `<state_dir>/home` and below 0700, and the daemon
 // user's own home is that user's. A search handed either of them fails with permission denied,
-// which is a failure to look and fails the launch — the defect the tester found live on
-// dispatch://INFRA-3930 — so a row that passes with this search is one whose search was given
-// the pane's own directories alone (D16). The daemon's own reads before and after the search
-// see the directories as the daemon does.
+// which is a failure to look and fails the launch, so a row that passes with this search is one
+// whose search was given the pane's own directories alone. The daemon's own reads before and
+// after the search see the directories as the daemon does.
 func (p *paneUserRuntime) searchesItsOwnDirectories(t *testing.T) {
 	t.Helper()
 	p.host.find = func(wanted paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
@@ -320,7 +318,7 @@ func TestAResumeUnderAPaneUserSearchesThroughTheSwitch(t *testing.T) {
 
 // A session this daemon's own panes left behind in a sessions directory of their own is carried
 // into the folder of the pane user's own sessions directory it was recorded in, resumed from the
-// copy, and warned of once, naming both paths (D16): the file a claim recorded there before the
+// copy, and warned of once, naming both paths: the file a claim recorded there before the
 // deployment named a pane user, and, for a claim that records only a session id, the file a
 // search by that id finds there, which the daemon makes as itself. The daemon carries before the
 // pane user searches, so a carried session is resumed with no search at all: the directories
@@ -549,11 +547,10 @@ func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 	})
 
 	t.Run("a file under the pane's own HOME that is not there, whose id this daemon's own sessions hold", func(t *testing.T) {
-		// Correction 2 of the architect's decision: a claim whose recorded file stands under
-		// the pane's own data recorded it under the pane user, so the search for it is that
-		// user's own and reads that user's directories alone — whatever file of the same
-		// session this daemon's own directories hold. Nothing is carried, and the claim starts
-		// a fresh agent.
+		// A claim whose recorded file stands under the pane's own data recorded it under the
+		// pane user, so the search for it is that user's own and reads that user's directories
+		// alone — whatever file of the same session this daemon's own directories hold. Nothing
+		// is carried, and the claim starts a fresh agent.
 		host := &paneUserSessions{carry: writesTheCopy(t)}
 		p := newPaneUserRuntime(t, host, nil)
 		p.searchesItsOwnDirectories(t)
@@ -569,7 +566,7 @@ func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 		// A claim recorded before the pane user whose recorded file is missing starts a fresh
 		// agent: the carry opens nothing, and the daemon searches none of its own directories
 		// by that claim's id, so the other file of the same session standing there is neither
-		// found nor carried (correction 2).
+		// found nor carried.
 		host := &paneUserSessions{carry: writesTheCopy(t)}
 		p := newPaneUserRuntime(t, host, nil)
 		p.searchesItsOwnDirectories(t)

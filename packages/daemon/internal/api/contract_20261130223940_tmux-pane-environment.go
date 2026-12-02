@@ -1,11 +1,10 @@
 package api
 
-// 20261130223940 tmux-pane-environment: dispatch://INFRA-3930 -- a tmux pane gets the operator's
-// own environment, changed only where Legion needs it, and a deployment may run its panes as a
-// Unix user of their own. The pane environment is a surface of this contract, so the change takes
-// an entry: a pane's environment is what the plugin reads, and every registered claim is
-// relaunched once at the first boot of a daemon that carries a new number, onto the plugin of that
-// number.
+// 20261130223940 tmux-pane-environment: a tmux pane gets the operator's own environment, changed
+// only where Legion needs it, and a deployment may run its panes as a Unix user of their own. The
+// pane environment is a surface of this contract, so the change takes an entry: a pane's
+// environment is what the plugin reads, and every registered claim is relaunched once at the
+// first boot of a daemon that carries a new number, onto the plugin of that number.
 //
 // What a pane inherits. Where the runtime used to build a pane's environment from an allow-list of
 // names (`HOME`, `OMP_PROFILE`, `PATH`, the locale and the proxies), it now hands the pane the

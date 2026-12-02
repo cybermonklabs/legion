@@ -195,9 +195,9 @@ const daemonsOwnConfig = "postgres_dsn: postgres://db.internal.example/legion?ss
 // itself, and put a symlink of its own in its place; every launch writes that configuration
 // again, and a write that resolved the path through the link would make the daemon's own file
 // wherever the pane pointed — a file in the daemon's home, the directory its legion.yaml stands
-// in — as the daemon's user (dispatch://INFRA-3930 R4). The launch may refuse, but nothing is
-// written where the symlink leads. Without a pane user the write is what it always was, and the
-// row above holds it to that.
+// in — as the daemon's user. The launch may refuse, but nothing is written where the symlink
+// leads. Without a pane user the write is what it always was, and the row above holds it to
+// that.
 func TestWriteClaudeMCPConfigUnderAPaneUserWritesNowhereASymlinkLeadsTo(t *testing.T) {
 	for _, tc := range []struct {
 		name string

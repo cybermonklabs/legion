@@ -90,8 +90,7 @@ func (m Modes) SharedDir() fs.FileMode {
 // Root is the mode of the state directory itself: 0710 under a pane user and 0700 without one.
 // The group passes through it to the directories it is told — its own state directory, the
 // secret files it is pointed at, the worker stream socket, its workspace — and does not list it,
-// which would show it the daemon's own directories (departure P6 of the plan of
-// dispatch://INFRA-3930).
+// which would show it the daemon's own directories.
 func (m Modes) Root() fs.FileMode {
 	if !m.paneUser {
 		return 0o700
@@ -137,7 +136,7 @@ func (m Modes) Socket() fs.FileMode {
 // another directory: the directories such a user writes are 02770 of its group with no sticky bit
 // (SharedDir), so it may put a symlink of its own where the daemon made `panes/credentials`,
 // `claude/<claim>`, `repos/github.com` or its own workspace, and os.Chown and os.Chmod would give
-// what that symlink names to its group, writable (dispatch://INFRA-3930 R4).
+// what that symlink names to its group, writable.
 //
 // Under a pane user, then, no element of a path handed here may be a symlink, the state
 // directory's own ancestors included, and what stands at the last element is a directory or that
@@ -244,8 +243,7 @@ func makeDirAll(path string, mode fs.FileMode) error {
 // sticky bit, so it may rename the file or the directory away and put a symlink of its own in
 // the place of either. A write by name — os.CreateTemp and os.Rename, which this was — resolves
 // every link of the path it is given, so the daemon's own file would be made, as the daemon's
-// user, wherever the pane pointed: its home, the directory its legion.yaml stands in
-// (dispatch://INFRA-3930 R4, the rule the architect gave for writes).
+// user, wherever the pane pointed: its home, the directory its legion.yaml stands in.
 //
 // Without a pane user it is the temporary file and the rename Legion has always written, the
 // path resolved by the kernel through every link in it: a deployment that names no pane user has

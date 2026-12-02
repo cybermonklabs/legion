@@ -56,19 +56,19 @@ const plantedUserinfo = "hunter2-pane-env"
 var plantedPaneEnvURL = "postgres://acme:" + plantedUserinfo + "@db.internal.example/widgets"
 
 // bootNameRows is one row for each name the tmux boot refuses in `provider_keys` or in
-// `runtime.tmux.pane_env` (dispatch://INFRA-3930 D7, the one rule `legion config check` and boot
-// both run), and one for the `pod.env` name the Kubernetes boot refuses. The rows of a finite
-// list are made from the list itself (listedNameRows), so a name added to one gains its rows
-// here rather than going unchecked; the rows written out below are the classes that are a shape
-// rather than a list — a credential-shaped name, a value holding a URL with a password, a name
-// that is no environment variable's, a name the daemon's own environment carries, and a
-// collision with the operator's own provider key.
+// `runtime.tmux.pane_env` (the one rule `legion config check` and boot both run), and one for
+// the `pod.env` name the Kubernetes boot refuses. The rows of a finite list are made from the
+// list itself (listedNameRows), so a name added to one gains its rows here rather than going
+// unchecked; the rows written out below are the classes that are a shape rather than a list — a
+// credential-shaped name, a value holding a URL with a password, a name that is no environment
+// variable's, a name the daemon's own environment carries, and a collision with the operator's
+// own provider key.
 //
 // The texts are the boot's own: a name the configuration's own read refuses is printed by that
 // read, in the loader's words, and every other one by the rule in runtime/tmux.
 //
 // `PATH` and the `XDG_*` names are in no row: the runtime composes neither any more, so pane_env
-// may set them (R1 points 2 and 4).
+// may set them.
 func bootNameRows() []bootNameRow {
 	rows := []bootNameRow{
 		{

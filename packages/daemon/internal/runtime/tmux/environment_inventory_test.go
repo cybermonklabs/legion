@@ -14,9 +14,9 @@ const paneEnvironmentStateDir = "/var/lib/legion"
 
 // paneEnvironmentKept is the daemon's environment a pane keeps whole: the operator's own
 // variables, which Legion neither reads nor needs (ERRANDS_HOME), the XDG base directories the
-// operator set, which the runtime no longer moves (R1 point 2), the daemon's own account and
-// locale, and PATH, which the runtime no longer prepends its launcher directory to (R1 point 3:
-// the operator puts it first, and boot refuses a PATH that does not).
+// operator set, which the runtime no longer moves, the daemon's own account and locale, and
+// PATH, which the runtime no longer prepends its launcher directory to: the operator puts it
+// first, and boot refuses a PATH that does not.
 var paneEnvironmentKept = map[string]string{
 	"ERRANDS_HOME":    "/home/operator/errands",
 	"XDG_CONFIG_HOME": "/home/operator/.config",
@@ -58,9 +58,9 @@ func paneEnvironmentDropped(t *testing.T) map[string]string {
 	add("runtime.PostgresNames", runtime.PostgresNames...)
 	// The names that place the session a resume reads.
 	add("runtime.SessionPlacingNames", runtime.SessionPlacingNames...)
-	// The session identities of whatever shell the daemon was started from (departure P2).
+	// The session identities of whatever shell the daemon was started from.
 	add("runtime.SessionIdentityNames", runtime.SessionIdentityNames...)
-	// Git's own environment configuration, which outranks a repository's (departure P2).
+	// Git's own environment configuration, which outranks a repository's.
 	add("runtime.GitConfigurationNames", runtime.GitConfigurationNames...)
 	for _, prefix := range runtime.GitConfigurationPrefixes {
 		add("runtime.GitConfigurationPrefixes", prefix+"0", prefix+"1")
@@ -73,13 +73,13 @@ func paneEnvironmentDropped(t *testing.T) map[string]string {
 	return dropped
 }
 
-// A pane gets the daemon's own environment, less the classes Legion owns and nothing else (R1
-// point 1): the rows are the lists themselves, so this fails for each name a class gains that
-// the pane environment still carries, and for each name it loses that a pane no longer gets.
+// A pane gets the daemon's own environment, less the classes Legion owns and nothing else: the
+// rows are the lists themselves, so this fails for each name a class gains that the pane
+// environment still carries, and for each name it loses that a pane no longer gets.
 //
 // The four XDG base directories are the operator's own here, so they are kept and may be in no
-// class: the runtime sets none of them any more (R1 point 2), and `pane_env` is where an operator
-// who wants a pane's own directories sets them.
+// class: the runtime sets none of them any more, and `pane_env` is where an operator who wants a
+// pane's own directories sets them.
 func TestThePaneEnvironmentIsTheDaemonsLessWhatLegionOwns(t *testing.T) {
 	dropped := paneEnvironmentDropped(t)
 	var environ []string

@@ -16,10 +16,10 @@ import (
 // under a pane user that agent is the pane user: a pane that registers the path of the daemon's
 // legion.yaml, its ~/.pgpass or its NATS seed, where the pane user cannot even stat it, has the
 // next launch of its claim read that file as the daemon and write it, through carry-session, into
-// the pane user's own sessions directory, where the pane reads it (dispatch://INFRA-3930 R4: a
-// pane cannot read the daemon's own keys). The tester found this on INFRA-3930. D16's carry is
-// for a session this daemon's panes kept before the deployment named a pane user; a recorded path
-// under no sessions directory of this daemon's panes is not one, and is resumed from nowhere.
+// the pane user's own sessions directory, where the pane reads it: a pane cannot read the
+// daemon's own keys. The carry is for a session this daemon's panes kept before the deployment
+// named a pane user; a recorded path under no sessions directory of this daemon's panes is not
+// one, and is resumed from nowhere.
 func TestAResumeUnderAPaneUserCarriesNoKeyThePaneRegisteredAsItsSession(t *testing.T) {
 	// What stands in the daemon's legion.yaml. It is written with no password in it, so the line
 	// itself carries no credential; the file is the daemon's key all the same (config.DaemonKeyFiles).

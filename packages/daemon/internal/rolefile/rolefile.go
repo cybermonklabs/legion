@@ -199,12 +199,12 @@ func OpenParent(path string, ancestorFlag int) (int, string, error) {
 // else there that is no directory; unix.ENXIO for a socket, which no flag opens; and the open's
 // own error otherwise, fs.ErrNotExist among them.
 //
-// Measured on 2026-12-01 under the gVisor this tree's pods run (4.19.0-gvisor): an O_PATH open of
-// a directory, of "/", and of one whose mode is 0100 all succeed, an O_PATH descriptor serves as
-// the dirfd of the next openat and answers fstat, and O_PATH with O_NOFOLLOW at a symlink opens
-// the symlink itself — fstat says S_IFLNK and an openat through it answers ENOTDIR — rather than
-// following it. So the kind is read off the descriptor (fstat) under either flag. O_DIRECTORY is
-// asked for under neither, for the reason OpenDirectory gives.
+// Measured under the gVisor this tree's pods run (4.19.0-gvisor): an O_PATH open of a directory,
+// of "/", and of one whose mode is 0100 all succeed, an O_PATH descriptor serves as the dirfd of
+// the next openat and answers fstat, and O_PATH with O_NOFOLLOW at a symlink opens the symlink
+// itself — fstat says S_IFLNK and an openat through it answers ENOTDIR — rather than following
+// it. So the kind is read off the descriptor (fstat) under either flag. O_DIRECTORY is asked for
+// under neither, for the reason OpenDirectory gives.
 func OpenAncestor(dirfd int, name, path string, flag int) (int, error) {
 	fd, op, err := openDirectory(dirfd, name, flag)
 	if err == nil {

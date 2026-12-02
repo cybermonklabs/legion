@@ -242,10 +242,10 @@ type Runtime struct {
 	pane *paneuser.Deployment
 	// ownEnviron is the daemon's own environment, as Options.Environ gave it and before
 	// PaneUserEnvironment made a pane's out of it: what a launch resolves the machine's shared public
-	// leak check in (resolveLeakCheck). paneEnv above is the pane environment, which carries no
-	// name Legion owns, PUBLIC_LEAK_CHECK among them, so it is no environment to resolve that
-	// check in, and environ is what the daemon's own tmux clients run under
-	// (daemonClientEnvironment).
+	// leak check in (resolveLeakCheck). paneEnv above is the pane environment, which under a pane
+	// user carries that user's HOME and none of the daemon's XDG base directories, so it is no
+	// environment to resolve that check in, and environ is what the daemon's own tmux clients
+	// run under (daemonClientEnvironment).
 	ownEnviron []string
 	tmuxPath   string
 	legion     string

@@ -140,11 +140,10 @@ func TestParseShellEnvironmentRefusesOtherShapesWithoutQuotingThem(t *testing.T)
 }
 
 // The scrub reads each entry's value as well as its name, from dumps of the tmux the pod runs
-// (3.5a), captured in a scratch directory by the command the plan's "The four kinds" section
-// gives, under an environment of their own so that no name of the machine that captured them is
-// in a fixture. The dumps hold tmux's own escapes (`$`, a backtick, `"` and `\`), a value with a
-// newline in it, a `-r` marker, which is no entry, and a session table of its own. The value of
-// a name set twice is the one the table holds.
+// (3.5a), captured in a scratch directory under an environment of their own so that no name of
+// the machine that captured them is in a fixture. The dumps hold tmux's own escapes (`$`, a
+// backtick, `"` and `\`), a value with a newline in it, a `-r` marker, which is no entry, and a
+// session table of its own. The value of a name set twice is the one the table holds.
 //
 // The last row is why the runtime reads a table as a UTF-8 client (showEnvironmentArgv): to a
 // client whose environment names no UTF-8 locale, tmux renders the newline inside MULTI as `_`,

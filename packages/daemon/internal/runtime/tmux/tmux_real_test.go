@@ -1593,7 +1593,7 @@ func TestRealTmuxScrubRemovesAPlantedVariableAndKeepsThePaneEnvironment(t *testi
 // environment — a stale name and a credential-shaped one go, a name this daemon holds and the
 // server never had arrives, a name whose value this daemon has since changed is set to the
 // current one, and a session-table entry that would hide that value goes — so no pane opened
-// afterwards inherits what the server was forked with (R2).
+// afterwards inherits what the server was forked with.
 func TestRealTmuxScrubSetsCurrentValuesAndRemovesStaleNames(t *testing.T) {
 	const stale, current, ledger = "/opt/errands/old", "/opt/errands/now", "/opt/errands/ledger"
 	r := newRig(t)
@@ -2165,12 +2165,12 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	// machine's, on no PATH at all, and a pointer file naming the script under the machine's
 	// configuration home, `<XDG_CONFIG_HOME>/public-leak-check/path`, which is the last of the
 	// three places the guard looks (docs/deployment.md, resolveLeakCheck, leakguard's Resolve).
-	// That configuration home is the daemon's own environment's, so the daemon reads the pointer
-	// and no pane can: a pane's XDG_CONFIG_HOME is the daemon's home under the state directory.
-	// The daemon's PUBLIC_LEAK_CHECK is emptied for the same reason the check is on no PATH —
-	// each would answer before the pointer file, and a pod running these tests carries one — so
-	// the pointer file is the only thing that can answer, and the pane's own
-	// PUBLIC_LEAK_CHECK below reads that a real pane was told a check found that way.
+	// That configuration home is the daemon's own environment's, which is where the daemon looks
+	// for the pointer (resolveLeakCheck). The daemon's PUBLIC_LEAK_CHECK is emptied for the same
+	// reason the check is on no PATH — each would answer before the pointer file, and a pod
+	// running these tests carries one — so the pointer file is the only thing that can answer,
+	// and the pane's own PUBLIC_LEAK_CHECK below reads that a real pane was told a check found
+	// that way.
 	//
 	// The pane is told nothing else of it: the daemon resolves it on its own machine and names
 	// it for the pane (resolveLeakCheck, panePairs) — the pane's own PATH below is a decoy

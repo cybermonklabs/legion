@@ -157,9 +157,9 @@ func (r *paneUserRig) held(t *testing.T, ops ...string) {
 }
 
 // Every act a workspace, the boot gate or a capability read makes runs as the pane user, through
-// the switch, and never in the daemon's own process (R4, D15): one row per seam, so a seam added
-// to the daemon without a row here is caught by the list the plan's codegraph read built, and a
-// seam that fell back to acting in this process is caught by the recording tool it would run.
+// the switch, and never in the daemon's own process: one row per seam the daemon makes such an
+// act at, so a seam that fell back to acting in this process is caught by the recording tool it
+// would run.
 //
 // The resume searches are the runtime's seam (runtime/tmux's
 // TestAResumeUnderAPaneUserSearchesThroughTheSwitch): the daemon's share of it is handing the

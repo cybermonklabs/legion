@@ -281,6 +281,22 @@ expect_refusal() {
   grep -qF "$2" "$out" || fail "the refusal (exit $st) does not say \"$2\": $(grep -v '^{' "$out" | head -3)"
   note "legion start exit $st: $(grep -F "$2" "$out" | head -1)"
 }
+# pane_env_block STATE_DIR prints the `runtime.tmux.pane_env` block of the legion.yaml of a daemon
+# whose state directory is STATE_DIR: what every pane of this run is told beyond what it inherits.
+# LEGION_E2E_RUN marks the pane as this run's, which is what the sweep and the leftover checks
+# read it by (run_marks, lib/process-tree.sh): a pane inherits none of the daemon's LEGION_*
+# names. The four XDG base directories keep an agent's configuration, cache, data and state under
+# the state directory, where they were before the daemon began handing a pane the operator's own
+# environment: without them a pane would read the operator's own XDG directories, which this run
+# neither made nor cleans up.
+pane_env_block() {
+  printf 'runtime:\n  tmux:\n    pane_env:\n'
+  printf '      LEGION_E2E_RUN: "%s"\n' "$work"
+  printf '      XDG_CONFIG_HOME: "%s"\n' "$1/home/.config"
+  printf '      XDG_CACHE_HOME: "%s"\n' "$1/home/.cache"
+  printf '      XDG_DATA_HOME: "%s"\n' "$1/home/.local/share"
+  printf '      XDG_STATE_HOME: "%s"\n' "$1/home/.local/state"
+}
 
 # ---- setup -----------------------------------------------------------------------------------------
 
@@ -442,21 +458,7 @@ nats_urls:
   - $nats_url
 envoy_token_file: $work/envoy-token
 probe_interval_seconds: 5
-# What every pane of this run is told beyond what it inherits. LEGION_E2E_RUN marks the pane as
-# this run's, which is what the sweep and the leftover checks read it by (run_marks,
-# lib/process-tree.sh): a pane inherits none of the daemon's LEGION_* names. The four XDG base
-# directories keep an agent's configuration, cache, data and state under the state directory,
-# where they were before the daemon began handing a pane the operator's own environment: without
-# them a pane would read the operator's own XDG directories, which this run neither made nor
-# cleans up.
-runtime:
-  tmux:
-    pane_env:
-      LEGION_E2E_RUN: "$work"
-      XDG_CONFIG_HOME: "$state/home/.config"
-      XDG_CACHE_HOME: "$state/home/.cache"
-      XDG_DATA_HOME: "$state/home/.local/share"
-      XDG_STATE_HOME: "$state/home/.local/state"
+$(pane_env_block "$state")
 # The wake pacing off (INFRA-976): this proof starts many roles and waits on bounded times, and at
 # the default of 8 wakes a minute every wake after the first would spend those waits queueing.
 worker_wakes_per_minute: 0
@@ -753,14 +755,7 @@ worker_boot_timeout_seconds: 5
 worker_boot_registration_deadline_intervals: 2
 # This daemon's panes are marked and placed as the run's first daemon's are, under its own state
 # directory.
-runtime:
-  tmux:
-    pane_env:
-      LEGION_E2E_RUN: "$work"
-      XDG_CONFIG_HOME: "$work/deadline-state/home/.config"
-      XDG_CACHE_HOME: "$work/deadline-state/home/.cache"
-      XDG_DATA_HOME: "$work/deadline-state/home/.local/share"
-      XDG_STATE_HOME: "$work/deadline-state/home/.local/state"
+$(pane_env_block "$work/deadline-state")
 # The wake pacing off, as the run's first daemon has it (INFRA-976): the deadlines this second
 # daemon is read against are seconds long, and a paced wake would spend them waiting its turn.
 worker_wakes_per_minute: 0

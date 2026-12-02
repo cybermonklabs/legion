@@ -74,7 +74,7 @@ func TestRealTmuxTheBootstrapWindowRunsAsTheDaemonsOwnUser(t *testing.T) {
 // records `unset NAME;` in the session it makes: a marker that carries no value and keeps every
 // pane the session opens from inheriting what the global table holds. The scrub clears each
 // marker of a name the pane environment carries, so a pane of a daemon that holds the name is
-// told the daemon's own value (R2).
+// told the daemon's own value.
 func TestRealTmuxScrubClearsTheSessionsUnsetMarkers(t *testing.T) {
 	r := newRig(t)
 	ctx := testwait.Context(t)

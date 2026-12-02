@@ -1437,7 +1437,7 @@ type Deps struct {
 	// file stands under none of them, and one that names no session file at all, is refused
 	// (checkSessionNames): the file a claim records is the path its own agent registered, and
 	// under such a user that agent is that user, so a file anywhere else is one the agent named
-	// and did not write (dispatch://INFRA-3930 R4, D16).
+	// and did not write.
 	//
 	// It answers no directory, and nil asks nothing, where the deployment runs its agents as
 	// the daemon's own user or in pods of their own: nothing of a registration is refused here

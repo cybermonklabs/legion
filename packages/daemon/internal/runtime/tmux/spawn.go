@@ -176,7 +176,7 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 // of which must exist; for a configuration with no repository, `<state_dir>/workspaces/<issue>`,
 // made here; and for the controller, which works no checkout, `<state_dir>/controller`, made here.
 // The two it makes are the pane's own working directory, so under a pane user each is 02770 of
-// that user's group (the table of decision D14); the issue's workspace is the workspace helper's
+// that user's group (paneuser.Modes.SharedDir); the issue's workspace is the workspace helper's
 // to make as that user, and this only reads it.
 //
 // `<state_dir>/workspaces` is one of the directories the pane user writes, so a pane may rename
@@ -272,8 +272,8 @@ type PaneInputs struct {
 	NATSURLs                                                                 []string
 	// PaneStateDir is the state directory the pane itself is told, its LEGION_STATE_DIR
 	// (panePairs): `<state_dir>/panes` under a pane user, which that user writes in
-	// (paneuser.PaneStateDir, departure P5), and "" without one, where the pane is told StateDir
-	// as every pane was told it before a deployment could give its panes a user of their own.
+	// (paneuser.PaneStateDir), and "" without one, where the pane is told StateDir as every pane
+	// was told it before a deployment could give its panes a user of their own.
 	PaneStateDir string
 	// GHOwnersDir is the claim's gh bundle root (runtime.GHConfigDir), the pane's
 	// LEGION_GH_OWNERS_DIR, GHDefault the bundle's default owner, whose directory is the pane's
@@ -306,8 +306,8 @@ type PaneInputs struct {
 // paneStateDir is what this runtime's panes are told as their LEGION_STATE_DIR
 // (PaneInputs.PaneStateDir): the panes' own directory under the state directory where the
 // deployment gives them a Unix user of their own, since that user may pass through the state
-// directory and not write in it (departure P5); "" where it names no pane user, under which a
-// pane is told the daemon's own state directory, as every pane was told it before.
+// directory and not write in it; "" where it names no pane user, under which a pane is told the
+// daemon's own state directory, as every pane was told it before.
 func (r *Runtime) paneStateDir() string {
 	if r.pane == nil {
 		return ""
@@ -521,7 +521,7 @@ func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 // newest file in any working directory's folder of those same directories of the launch
 // (sessionFileByID). Under a pane user it is resumed from the directories that pane keeps its
 // own data in and from nowhere else, a session this daemon's own panes left behind being
-// carried there first (launch, D16). One found nowhere starts nothing and wraps
+// carried there first (launch). One found nowhere starts nothing and wraps
 // runtime.ErrSessionFileMissing, which the claim's machine answers by forgetting the session and
 // spawning a fresh agent, charged nothing and reported. That holds whether or not take_over is
 // set: the folders searched are the same, and a session no folder holds is gone whichever runtime
@@ -655,8 +655,8 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
 		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner,
 	})
-	// The check is resolved here, once per launch, in the daemon's own environment, because a
-	// pane can resolve none of the three places itself (resolveLeakCheck). A machine that carries
+	// The check is resolved here, once per launch, in the daemon's own environment, so every
+	// pane is told the check this machine holds (resolveLeakCheck). A machine that carries
 	// none is no launch failure. A broken setup on this machine — a check named and not there, a
 	// file of the check's name on PATH that is no executable, a pointer file that cannot be read
 	// or names nothing — is told to the pane all the same, as the path it names

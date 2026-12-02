@@ -163,8 +163,8 @@ func Render(token, app string, expiresAt time.Time) Rendered {
 // the mode a pane reads it by, and config.yml and hosts.yml each replaced (replaceFile) only
 // where its content differs, so the gh reading them never sees a half-written file. It reports
 // whether hosts.yml changed. WriteBundle calls it for each directory of a bundle. Under a pane
-// user modes gives the directory and each file it writes that user's group and the modes of the
-// table of decision D14, 02750 and 0640, so the pane's gh reads them, and the directory holds
+// user modes gives the directory and each file it writes that user's group and the modes a pane
+// reads by (paneuser.Modes), 02750 and 0640, so the pane's gh reads them, and the directory holds
 // that mode through every write, so a pane's gh reading its token while the refresh runs is
 // never refused; the zero Modes makes the directory 0700 and each file 0600, as every refresh
 // has written them.

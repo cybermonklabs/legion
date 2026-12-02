@@ -150,12 +150,11 @@ func WarmCodegraphIndexInBackground(start procgroup.Starter, dir string) {
 //
 // Its caller outside this package is the one process that is nothing but that build: `legion
 // worker-shim host warm-codegraph-run`, which a daemon under a pane user starts, through the
-// pane user's helper, in a session of its own for each workspace it provisions (D13 of the plan
-// of dispatch://INFRA-3930). The daemon cannot build the index in its own process there — the
-// workspace belongs to the pane user — and the helper that starts the build ends with the act,
-// so the build runs here and the process exits when it ends. start starts each codegraph
-// (WarmCodegraphIndex); that process reaps nothing it did not start itself, so its own is
-// procgroup.NoReaper.
+// pane user's helper, in a session of its own for each workspace it provisions. The daemon
+// cannot build the index in its own process there — the workspace belongs to the pane user —
+// and the helper that starts the build ends with the act, so the build runs here and the
+// process exits when it ends. start starts each codegraph (WarmCodegraphIndex); that process
+// reaps nothing it did not start itself, so its own is procgroup.NoReaper.
 func WarmCodegraphIndexNow(ctx context.Context, start procgroup.Starter, dir string) {
 	warmCodegraphIndexOn(ctx, clock.Real(), start, false, dir, time.Now())
 }

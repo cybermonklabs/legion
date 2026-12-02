@@ -1592,8 +1592,8 @@ func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 		account := paneuser.Account{Name: "legion-pane", UID: 4242, GID: 4242, Home: t.TempDir()}
 		// The daemon's own environment, as a deployment with a pane user leaves it: its home,
 		// its account's names, its XDG base directories and the temporary directory under its
-		// own (departure P3). None of them is the pane user's, and the gate and the capability
-		// reads run as that user.
+		// own. None of them is the pane user's, and the gate and the capability reads run as
+		// that user.
 		daemons := []string{
 			"HOME=" + daemonHome,
 			"USER=legion-daemon",

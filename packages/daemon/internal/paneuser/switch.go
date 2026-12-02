@@ -287,8 +287,7 @@ type SearchedDir struct {
 // claim recorded before the deployment named a pane user: that path's own sessions directory is
 // then one of the daemon's, and the daemon has already judged the file itself, carrying it over
 // where its own rule allows and refusing it where it does not. So the pane user searches only
-// its own directories, and a directory it may not read is never a search result (D16 of the
-// plan of dispatch://INFRA-3930).
+// its own directories, and a directory it may not read is never a search result.
 type FindSessionRequest struct {
 	Recorded string        `json:"recorded,omitempty"`
 	ID       string        `json:"id,omitempty"`

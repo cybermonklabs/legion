@@ -153,7 +153,7 @@ func legacySessions(f *fakeServerRuntime) string {
 // newer one, and nothing is warned of it. A session in neither directory is
 // runtime.ErrSessionFileMissing naming both, and opens no pane.
 func TestAResumeByIDFindsASessionInTheDirectoryPanesUsedBefore(t *testing.T) {
-	const warning = "tmux runtime: the session is in the sessions directory this daemon's panes used before this release; resuming it there"
+	const warning = "tmux runtime: the session is in the sessions directory under <state_dir>/home/.local/share/omp; resuming it there"
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	resume := func(t *testing.T, f *fakeServerRuntime) error {
 		t.Helper()

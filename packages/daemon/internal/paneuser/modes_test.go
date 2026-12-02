@@ -12,7 +12,7 @@ import (
 
 // modeOn is the mode the kernel holds for path, the twelve bits a chmod is written in: Go's own
 // fs.FileMode spells setgid in a bit of its own rather than in 0o2000, so this is what says
-// whether a mode of this package reached the disk as the table of departure D14 writes it.
+// whether a mode of this package reached the disk as Modes writes it.
 func modeOn(t *testing.T, path string) uint32 {
 	t.Helper()
 	info, err := os.Stat(path)

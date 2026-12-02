@@ -80,9 +80,8 @@ func TestReadBootTokenRefusesAnUnreadableOrBlankFile(t *testing.T) {
 }
 
 // Under a pane user the daemon writes the pane's boot token 0640, owned by itself and readable
-// by the group the pane user is in (the table of decision D14); the shim, which runs as that
-// user, reads it as it reads an owner-only one, since it holds no file to a mode (decision
-// D20).
+// by the group the pane user is in (paneuser.Modes.File); the shim, which runs as that user,
+// reads it as it reads an owner-only one, since it holds no file to a mode.
 func TestReadBootTokenReadsAGroupReadableFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "legion-omp-legion-42-tester")
 	if err := os.WriteFile(path, []byte("  the-token\n"), 0o640); err != nil {

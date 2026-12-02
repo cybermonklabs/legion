@@ -376,10 +376,10 @@ func SessionFileNotClean(file string) Refusal {
 // writes, and that file stands where that agent keeps its data; a path anywhere else is a file
 // of the daemon's own that the pane named — its legion.yaml, its ~/.pgpass, its NATS seed —
 // which the claim's next launch would otherwise carry into the pane user's own sessions
-// directory for it to read (dispatch://INFRA-3930 R4, D16). It is a 400: the request names a
-// file no agent of this pane wrote. Nothing of the registration is recorded, so the claim keeps
-// the session it records and the daemon's record of a file outside these directories stays what
-// it was, one from before the deployment named a pane user.
+// directory for it to read. It is a 400: the request names a file no agent of this pane wrote.
+// Nothing of the registration is recorded, so the claim keeps the session it records and the
+// daemon's record of a file outside these directories stays what it was, one from before the
+// deployment named a pane user.
 func SessionFileOutsideThePanesData(file string, dirs []string) Refusal {
 	return Refusal{Status: http.StatusBadRequest, Message: fmt.Sprintf(
 		"the session file %q stands under none of the directories this pane keeps its own data in (%s); a pane registers the session file its own agent wrote",
@@ -392,7 +392,7 @@ func SessionFileOutsideThePanesData(file string, dirs []string) Refusal {
 // registers that path, so a registration without one records a claim the daemon could later
 // resume only by searching for its session id — and under a pane user it is exactly a claim
 // recording an id and no file that the daemon takes for one recorded before the deployment
-// named that user, and searches its own older directories for (D16). It is a 400, as
+// named that user, and searches its own older directories for. It is a 400, as
 // SessionFileOutsideThePanesData is; the route refuses an empty `ompSessionFile` before this
 // (api's register, which requires the field), so this is the supervisor's own guarantee.
 func SessionFileUnnamed(dirs []string) Refusal {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The live proof that a deployment whose panes run as a Unix user of their own keeps the daemon's
-# keys from its agents (dispatch://INFRA-3930 R4, the live half of check c-pane-user-no-database).
+# keys from its agents.
 #
 # It provisions a whole box the way docs/deployment.md tells an operator to, and then runs a real
 # daemon on it:

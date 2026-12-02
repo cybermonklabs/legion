@@ -574,9 +574,9 @@ func (m *Machine) paneDataDirs() []string {
 // the path its own agent registered, and under a pane user that agent is the pane user, so a
 // file anywhere else is one the pane named and did not write — and what a claim records of a
 // file outside those directories then dates from before the deployment named that user, which
-// is what the launch's carry rests on (dispatch://INFRA-3930 R4, D16). The name rules come
-// first: a file that is no clean path is refused as that, whatever it stands under, and
-// "under" is read of the clean absolute path alone (runtime.UnderPaneData).
+// is what the launch's carry rests on. The name rules come first: a file that is no clean path
+// is refused as that, whatever it stands under, and "under" is read of the clean absolute path
+// alone (runtime.UnderPaneData).
 func checkSessionNames(session, sessionFile string, paneData []string) error {
 	if invalid := invalidSessionNames(session, sessionFile); len(invalid) > 0 {
 		return invalid[0].refusal

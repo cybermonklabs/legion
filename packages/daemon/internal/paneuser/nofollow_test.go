@@ -9,7 +9,7 @@ import (
 
 // Apply changes the mode and the group of nothing a pane user's symlink leads to, wherever in the
 // path that symlink stands, and says which element it stands at. The last element is the one the
-// tester's boot and launch tests cover (TestPrepareStateDirChangesNothingAPaneUsersSymlinkLeadsTo,
+// boot and launch tests cover (TestPrepareStateDirChangesNothingAPaneUsersSymlinkLeadsTo,
 // tmux's TestALaunchUnderAPaneUserChangesNothingAPaneUsersSymlinkLeadsTo); an element above it is
 // swapped just as easily, since a pane user writes `claude`, `panes`, `workspaces` and
 // `repos/github.com` as well as what the daemon makes under them — `<state_dir>/workspaces/<owner>`

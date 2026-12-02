@@ -19,11 +19,10 @@ const (
 )
 
 // Under a deployment that runs its panes as a Unix user of their own, a registration names only
-// that pane's own data (D16 of the plan of dispatch://INFRA-3930, the architect's decision at
-// ff888c50 and its correction at 9341ebdf): a session file standing under none of the
-// directories the runtime names for the claim, and a registration naming no session file at
-// all, are refused 400, recording and enrolling nothing. "Under" is a prefix by path element, so
-// a home of another name that begins with the pane's is outside it.
+// that pane's own data: a session file standing under none of the directories the runtime names
+// for the claim, and a registration naming no session file at all, are refused 400, recording
+// and enrolling nothing. "Under" is a prefix by path element, so a home of another name that
+// begins with the pane's is outside it.
 //
 // The claim's own Claude Code directory is among those directories for a Claude Code claim and
 // no other claim's is, since the runtime gives each claim its own CLAUDE_CONFIG_DIR. Where the
@@ -33,8 +32,8 @@ const (
 // The rule rests on this: the file a claim records is the path its own agent registered, and
 // under a pane user that agent is the pane user, so a file anywhere else is one the pane named
 // and did not write. It is also what lets the launch read a recorded file outside those
-// directories as one recorded before the deployment named that user, which is the file D16
-// carries (tmux's launch).
+// directories as one recorded before the deployment named that user, which is the file the
+// launch carries (tmux's launch).
 func TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData(t *testing.T) {
 	ompDirs := []string{paneHome, paneData}
 	claudeDirs := []string{paneHome, paneData, claimsClaude}

@@ -98,15 +98,15 @@ func thisAccount(t *testing.T) paneuser.Account {
 	return paneuser.Account{Name: me.Username, UID: uid, GID: gid, Home: me.HomeDir}
 }
 
-// paneUserEntry is one line of the table of departure D14: the entries a path matches and the
-// mode each takes under a pane user. The patterns are read in order, so a longer one stands
-// before the pattern that would also match it.
+// paneUserEntry is one line of the table of modes a deployment with a pane user writes
+// (paneuser.Modes): the entries a path matches and the mode each takes under a pane user. The
+// patterns are read in order, so a longer one stands before the pattern that would also match it.
 var paneUserEntries = []struct {
 	pattern string
 	mode    fs.FileMode
 }{
 	// The state directory itself: the group may pass through it to what it is told, and not list
-	// it (departure P6).
+	// it.
 	{".", 0o710},
 	{"secrets", fs.ModeSetgid | 0o750},
 	{"secrets/provider-env", fs.ModeSetgid | 0o750},
@@ -134,8 +134,8 @@ var paneUserEntries = []struct {
 	{"claude/*/mcp.json", 0o640},
 	{"claude/*", fs.ModeSetgid | 0o770},
 	{"controller", fs.ModeSetgid | 0o770},
-	// The pane user's own LEGION_STATE_DIR (departure P5) and the directory each provisioning
-	// credential is made in.
+	// The pane user's own LEGION_STATE_DIR and the directory each provisioning credential is
+	// made in.
 	{"panes", fs.ModeSetgid | 0o770},
 	{"panes/credentials", fs.ModeSetgid | 0o770},
 	// The daemon composes a prompt and no pane reads it, so the group reaches neither.
@@ -175,7 +175,7 @@ func paneUserMode(t *testing.T, rel string) (fs.FileMode, bool) {
 	return 0, false
 }
 
-// A launch under a `runtime.tmux` that names a pane user runs the pane as that user (R4). The
+// A launch under a `runtime.tmux` that names a pane user runs the pane as that user. The
 // `argv` and `environment` subtests read the pane's command and what it is told; `walk` reads
 // what the launch left on the disk.
 func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
@@ -232,8 +232,8 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		}
 		// The daemon's own account, as the operator's shell gave it to the daemon: the three
 		// names of whoever started it, the XDG base directories under that user's home, and the
-		// four other names of that user's own resources (departure P3). LEDGER_ENDPOINT is the
-		// operator's own variable, which a pane still inherits.
+		// four other names of that user's own resources. LEDGER_ENDPOINT is the operator's own
+		// variable, which a pane still inherits.
 		daemonsOwn := []string{
 			"HOME=/home/legion-daemon", "USER=legion-daemon", "LOGNAME=legion-daemon",
 			"XDG_CONFIG_HOME=/home/legion-daemon/.config", "XDG_RUNTIME_DIR=/run/user/4040",
@@ -366,7 +366,7 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 }
 
 // givePaneUserTheWorkspace gives the issue's workspace and the layout above it the modes the
-// workspace helper leaves behind under a pane user (D13, D14): the helper runs as the pane user
+// workspace helper leaves behind under a pane user: the helper runs as the pane user
 // and is the one maker of a workspace, so a launch finds it already made.
 func givePaneUserTheWorkspace(t *testing.T, stateDir, issue string) {
 	t.Helper()

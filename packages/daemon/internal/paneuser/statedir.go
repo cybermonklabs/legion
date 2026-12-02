@@ -16,8 +16,8 @@ import (
 
 // PaneStateDir is the state directory a pane of a deployment with a pane user is given as its
 // LEGION_STATE_DIR: `<state_dir>/panes`, which that user writes in, in place of the daemon's own
-// state directory, which it may pass through and not write (departure P5 of the plan of
-// dispatch://INFRA-3930). A pane writes its stall-exit records and its attribution files there.
+// state directory, which it may pass through and not write. A pane writes its stall-exit records
+// and its attribution files there.
 func PaneStateDir(stateDir string) string { return filepath.Join(stateDir, "panes") }
 
 // CredentialsDir is where a provisioning credential's own directory is made under a pane user:

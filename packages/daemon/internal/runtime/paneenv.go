@@ -192,8 +192,7 @@ func PaneVariableRefusal(name, value string) string {
 // UnderPaneData is whether file stands below one of dirs, the directories a pane keeps its own
 // data in (PaneDataDirsNamer): the registration rule's one reading of "under" (supervise's
 // checkSessionNames) and the launch's own, which carries a recorded file that stands under none
-// of them rather than have the pane user look for it (tmux's launch, D16 of the plan of
-// dispatch://INFRA-3930).
+// of them rather than have the pane user look for it (tmux's launch).
 //
 // It is a prefix by path element and never by string, over paths this process does not resolve:
 // file and the directory must each be absolute and already clean, and the part of file below the

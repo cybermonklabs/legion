@@ -199,7 +199,7 @@ type pluginGate struct {
 // would send the gate looking for the plugins in a directory of the daemon's that the pane user
 // can neither read nor is meant to, which is how the first live run of a pane-user deployment
 // refused its boot. So this is exactly the environment a pane of that user gets, HOME, USER and
-// LOGNAME included, and with none of the daemon account's own names (departure P3).
+// LOGNAME included, and with none of the daemon account's own names.
 //
 // The spend attributes are composed as a pane's are (runtime.SpendResourceAttributes, which
 // tmux.panePairs calls for a launch), with the zero spec: the probe serves no issue and runs in

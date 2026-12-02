@@ -68,8 +68,8 @@ func (s probeSwitch) Host(_ context.Context, op string, request any, answer func
 
 // A boot under `runtime.tmux.pane_user` asks that user, through the switch, who it is and which
 // of the daemon's own files it reads, and refuses the deployment on every answer that would give
-// a pane more than it may have (decision D17). `legion config check` makes the same reads, so an
-// operator meets each of these before a daemon is started.
+// a pane more than it may have. `legion config check` makes the same reads, so an operator meets
+// each of these before a daemon is started.
 //
 // The rows are the whole of what the probe refuses: a sudo rule that does not work or that names
 // the wrong user, a kernel that hides the pane user's processes from the daemon, a pane

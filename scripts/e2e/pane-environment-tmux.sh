@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The live proof of what a pane of the tmux runtime inherits: the operator's own environment,
-# changed only where Legion needs it (dispatch://INFRA-3930 R1, check c-pane-env-live).
+# changed only where Legion needs it.
 #
 # The run is lib/pane-rig.sh's: `legion start` under `runtime: tmux`, on a database, a nats-server
 # and a tmux server of the run's own, with a stub Oh My Pi that answers the boot gate and, in a

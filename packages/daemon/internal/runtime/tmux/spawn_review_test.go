@@ -54,7 +54,7 @@ func TestAReviewerPaneWorksInItsOwnClone(t *testing.T) {
 // own PATH (internal/daemon's reviewerGit). The pane's PATH is the operator's own
 // `runtime.tmux.pane_env` PATH with that directory added to it, the launcher directory still
 // first, so the shim answers for `git` while the wrappers the launcher directory holds answer
-// first for every tool and the operator's own directories still reach the pane (R1 point 4).
+// first for every tool and the operator's own directories still reach the pane.
 func TestAReviewerPanesPathCarriesPaneEnvsBehindTheLauncherDirectory(t *testing.T) {
 	stateDir := t.TempDir()
 	launcher := workerbin.LauncherDir(stateDir)

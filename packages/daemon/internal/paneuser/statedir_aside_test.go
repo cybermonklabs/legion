@@ -40,11 +40,10 @@ var asideName = regexp.MustCompile(`\.pane-[0-9]{8}T[0-9]{6}Z$`)
 // and `<state_dir>/repos`, so it may remove `panes/credentials` or `repos/github.com`, which the
 // daemon made, and put a symlink of its own in their place. The boot does not refuse to start
 // over one: it renames the symlink aside in the same directory, with no symlink followed, makes
-// its own directory with the mode and the group of the table of decision D14, and logs one line
-// naming both paths (the architect's rule on dispatch://INFRA-3930). The symlink itself is what
-// moves, so what it named — a directory of the daemon's own, its home or the directory its
-// legion.yaml stands in — keeps its mode and its group, which is what
-// TestPrepareStateDirChangesNothingAPaneUsersSymlinkLeadsTo asks of either answer, and an
+// its own directory with the mode and the group Modes gives it, and logs one line naming both
+// paths. The symlink itself is what moves, so what it named — a directory of the daemon's own,
+// its home or the directory its legion.yaml stands in — keeps its mode and its group, which is
+// what TestPrepareStateDirChangesNothingAPaneUsersSymlinkLeadsTo asks of either answer, and an
 // operator finds the pane's own symlink under the aside name.
 func TestABootRenamesAPaneUsersSymlinkAsideAndMakesItsOwnDirectory(t *testing.T) {
 	for _, below := range paneWritableRows {
@@ -186,7 +185,7 @@ func asideBeside(t *testing.T, path string) string {
 }
 
 // standsAsTheDaemons is what the boot made at path: a directory of the daemon's own, no symlink,
-// with the mode and the group of a directory the pane user writes in (the table of decision D14).
+// with the mode and the group of a directory the pane user writes in (Modes.SharedDir).
 func standsAsTheDaemons(t *testing.T, path string, modes Modes) {
 	t.Helper()
 	info, err := os.Lstat(path)

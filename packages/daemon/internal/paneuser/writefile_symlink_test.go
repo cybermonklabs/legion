@@ -14,9 +14,8 @@ import (
 // no sticky bit, so a pane may rename away a name the daemon made and put a symlink of its own
 // in its place, at the file's own name or at a directory above it. os.CreateTemp and os.Rename
 // resolve the path they are given through every link in it, so the daemon's own file would be
-// made wherever the pane pointed, as the daemon's user (dispatch://INFRA-3930 R4, the
-// architect's rule for writes). The write may refuse, but nothing of the daemon's is written
-// where the symlink leads.
+// made wherever the pane pointed, as the daemon's user. The write may refuse, but nothing of the
+// daemon's is written where the symlink leads.
 func TestAWriteUnderAPaneUserWritesNowhereAPaneUsersSymlinkLeadsTo(t *testing.T) {
 	for _, tc := range []struct {
 		name string

@@ -11,18 +11,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
-// D16 under a real pane user: a session this daemon's own panes kept before the deployment named a
+// Under a real pane user, a session this daemon's own panes kept before the deployment named a
 // pane user is carried into that user's sessions directory and resumed, whether the claim recorded
 // its file or its id alone. The directories those panes kept their sessions in are the daemon's
 // own, which the pane user cannot read: the runtime made `<state_dir>/home` and every directory
-// below it 0700 (makePaneHome at main 5dd96109), and Oh My Pi's sessions directory under the
-// daemon user's own home is that user's. The pane user's own search (FindSession, in the helper)
-// reads the recorded file's own sessions directory, and the older directory among the launch's,
-// and a directory it cannot read is a failure to look, not a session found nowhere: the launch
-// fails, is charged, and fails again until the claim fails (launch_refused), so the carry that
-// would follow a search that found nothing never runs. The tester saw this live on INFRA-3930 at
-// 1fdc3a31 (builds Job infra-3930-pane-user-tester-xb9g6: "spawn ...: open <daemon
-// home>/.omp/agent/sessions: permission denied", three times, then the claim failed).
+// below it 0700, and Oh My Pi's sessions directory under the daemon user's own home is that
+// user's. The pane user's own search (FindSession, in the helper) reads the recorded file's own
+// sessions directory, and the older directory among the launch's, and a directory it cannot read
+// is a failure to look, not a session found nowhere: the launch fails, is charged, and fails
+// again until the claim fails (launch_refused), so the carry that would follow a search that
+// found nothing never runs. A live run under a second Unix user showed it: "spawn ...: open
+// <daemon home>/.omp/agent/sessions: permission denied", three times, then the claim failed.
 //
 // The rows' helper runs the real search, made while the daemon's directory is one this process
 // cannot read, which is what the pane user sees on a host with two users; the daemon's own reads

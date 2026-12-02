@@ -1147,9 +1147,9 @@ func readStrings(value *yaml.Node, key string) ([]string, error) {
 
 // readLaunchPrefix is `omp_launch_prefix`, argv, refused when it runs `secrets`. A pane runs
 // `secrets` with no terminal and no session token: secretsd scopes a tokenless caller by its
-// terminal, so a pane's request belongs to no session and the client decrypts nothing (item 12 of
-// dispatch://INFRA-3118/artifact/home-legion-requests-2026-11-16-md, measured on that deployment).
-// A provider key is named in provider_keys instead, and reaches OMP as a daemon-held file.
+// terminal, so a pane's request belongs to no session and the client decrypts nothing, as
+// measured on a live deployment. A provider key is named in provider_keys instead, and reaches
+// OMP as a daemon-held file.
 func readLaunchPrefix(value *yaml.Node, key string) ([]string, error) {
 	prefix, err := readStrings(value, key)
 	if err != nil || len(prefix) == 0 {

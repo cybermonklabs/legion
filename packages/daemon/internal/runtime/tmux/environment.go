@@ -288,13 +288,12 @@ func PaneEnvironment(environ []string, stateDir string) map[string]string {
 }
 
 // daemonAccountNames are the variables of the daemon's own Unix account that a pane running as a
-// user of its own inherits none of (PaneUserEnvironment, departure P3 of the plan of
-// dispatch://INFRA-3930). Each names a resource that belongs to the daemon's user and that the
-// pane user cannot use: a TMPDIR under the daemon's private directory fails every mktemp in the
-// pane, MAIL and the session bus are the daemon user's own, and the agent socket is the key
-// agent of whoever started the daemon. The XDG base directories go the same way and are a prefix
-// rather than a list (xdgPrefix), XDG_RUNTIME_DIR among them. An operator who wants a pane to
-// hold one of these names it in `runtime.tmux.pane_env`.
+// user of its own inherits none of (PaneUserEnvironment). Each names a resource that belongs to
+// the daemon's user and that the pane user cannot use: a TMPDIR under the daemon's private
+// directory fails every mktemp in the pane, MAIL and the session bus are the daemon user's own,
+// and the agent socket is the key agent of whoever started the daemon. The XDG base directories
+// go the same way and are a prefix rather than a list (xdgPrefix), XDG_RUNTIME_DIR among them. An
+// operator who wants a pane to hold one of these names it in `runtime.tmux.pane_env`.
 var daemonAccountNames = []string{"TMPDIR", "MAIL", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK"}
 
 // xdgPrefix begins every XDG base directory variable. Under a pane user the daemon's own are

@@ -11,8 +11,8 @@ import (
 )
 
 // Under a pane user every pane's shim dials the worker stream as that user, so the listener
-// gives its unix socket that user's group and 0660 right after the bind (the table of decision
-// D14). The socket the kernel makes belongs to the daemon's own group, which no pane is in.
+// gives its unix socket that user's group and 0660 right after the bind (paneuser.Modes.Socket).
+// The socket the kernel makes belongs to the daemon's own group, which no pane is in.
 func TestTheListenerGivesItsSocketToTheGroup(t *testing.T) {
 	path := shortSocketPath(t)
 	// The account stands for the operator's pane user. Its group is this process's own, since a

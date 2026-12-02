@@ -13,10 +13,9 @@ import (
 // every boot, and os.Chown and os.Chmod follow a symlink: a pane user that points one of those
 // two names at a directory of the daemon's own (its home, the directory of its legion.yaml) has
 // the next boot give that directory to the pane user's group, writable (02770), which lets every
-// pane write where only the daemon may (dispatch://INFRA-3930 R4: a pane cannot act as the
-// daemon). The tester found this on INFRA-3930; the daemon may refuse the boot, or replace the
-// symlink with a directory of its own, but the directory the symlink names keeps its mode and its
-// group.
+// pane write where only the daemon may: a pane cannot act as the daemon. The daemon may refuse
+// the boot, or replace the symlink with a directory of its own, but the directory the symlink
+// names keeps its mode and its group.
 func TestPrepareStateDirChangesNothingAPaneUsersSymlinkLeadsTo(t *testing.T) {
 	for _, below := range []string{
 		filepath.Join("panes", "credentials"),

@@ -69,9 +69,9 @@ func unsetLiveVariables(name, sudo, legion string) string {
 // stand-in writes in its working directory once it has registered with the daemon — a file that
 // belongs to whoever wrote it.
 //
-// Everything the pane reads is prepared as a boot prepares it (paneuser.PrepareStateDir and the
-// modes of decision D14), and the directories above the rig's own are opened so that the second
-// user can walk down to them: a test's temporary tree belongs to the test's user alone.
+// Everything the pane reads is prepared as a boot prepares it (paneuser.PrepareStateDir and
+// paneuser.Modes), and the directories above the rig's own are opened so that the second user
+// can walk down to them: a test's temporary tree belongs to the test's user alone.
 func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {
 	account, sudo, legion := thePaneUserOfTheLiveRun(t)
 	modes := paneuser.ModesFor(account)
@@ -91,8 +91,8 @@ func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {
 		o.Executable = func() (string, error) { return legion, nil }
 		o.PaneUser = paneUserOf(t, account, host, sudo)
 	})
-	// The state directory, its secrets and the panes' own, each at the mode and group the table
-	// of decision D14 gives it, as boot makes them.
+	// The state directory, its secrets and the panes' own, each at the mode and group
+	// paneuser.Modes gives it, as boot makes them.
 	if err := paneuser.PrepareStateDir(r.stateDir, modes, StateDirLayout(r.stateDir), quietLog()); err != nil {
 		t.Fatalf("prepare the state directory under the pane user: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {
 		t.Errorf("the agent registered as %v, want the claim %s", got, spec.Claim)
 	}
 	// The pane is ended as the daemon ends one: the kernel's SIGHUP on the closed pty reaches
-	// the shim through sudo, which the daemon may not signal itself (decision D18).
+	// the shim through sudo, which the daemon may not signal itself.
 	if err := r.rt.Release(context.Background(), runtime.Known{Claim: loc.Claim, Locator: &loc}); err != nil {
 		t.Errorf("Release the pane: %v", err)
 	}
