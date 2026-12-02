@@ -72,8 +72,6 @@ class Census:
 
 
 def logical_lines(text: str, first: int):
-    """(line number, line) for each line of a `run:`, a line continued with `\\` joined to the
-    next and numbered by its first; a comment line is left out."""
     held, start = "", None
     for offset, line in enumerate(text.split("\n")):
         if start is None:
@@ -98,7 +96,6 @@ def first_line(node: yaml.ScalarNode) -> int:
 
 
 def check_bun_test_steps(path: Path, root: object, problem, census: Census) -> None:
-    """Rule 10 over one workflow file, counting what it held into `census`."""
     jobs = mapping_get(root, "jobs")
     if not isinstance(jobs, yaml.MappingNode):
         return
@@ -204,8 +201,6 @@ def check_bun_test_steps(path: Path, root: object, problem, census: Census) -> N
 
 
 def check_upload_action(problem) -> None:
-    """The third refusal of the docstring: ACTION_FILE's upload-artifact step uploads REPORTS_DIR
-    under PREFIX, with hidden files."""
     try:
         root = yaml.compose(ACTION_FILE.read_text())
     except (OSError, UnicodeError) as error:
