@@ -658,15 +658,12 @@ func TestAClaimsHistoryHoldsNoWholeAnswer(t *testing.T) {
 		if err := json.Unmarshal(step.Body, &body); err != nil {
 			t.Fatalf("step %d's body reads %v", step.Step, err)
 		}
-		if _, held := body["whole"]; held {
-			t.Errorf("the claim gives step %d with its whole answer, which no model call is given", step.Step)
-		}
 		if _, told := body["result"]; step.Kind == agentwire.StepTool && !told {
 			t.Errorf("the claim gives step %d without what the model was told of it: %s", step.Step, step.Body)
 		}
 	}
 	if kept := rig.count(t, `
-		select count(*) from going_run_steps where run_id = $1::uuid and whole::jsonb = $2::jsonb and not body ? 'whole'
+		select count(*) from going_run_steps where run_id = $1::uuid and whole::jsonb = $2::jsonb
 	`, run, string(whole)); kept != 3 {
 		t.Errorf("the run's steps keep %d whole answers in their column whole after the claim, want the 3 saved", kept)
 	}

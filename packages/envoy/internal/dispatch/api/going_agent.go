@@ -1064,8 +1064,6 @@ func (a *AgentListener) step(ctx context.Context, request agentwire.StepRequest)
 	if refusal := goingFramesRefused(request.Frames, "a step"); refusal != nil {
 		return agentwire.StepAnswer{}, refusal
 	}
-	// whole is the read's whole answer as the agent sent it, or nil, which saves null.
-	body, whole := []byte(request.Body), []byte(request.Whole)
 	tx, err := a.s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return agentwire.StepAnswer{}, goingAgentFailed(agentwire.CallStep, err)
@@ -1080,7 +1078,7 @@ func (a *AgentListener) step(ctx context.Context, request agentwire.StepRequest)
 		insert into going_run_steps (run_id, step, kind, body, note, whole)
 		values ($1::uuid, $2, $3, $4::jsonb, $5, $6::text)
 		on conflict (run_id, step) do nothing
-	`, request.Run, request.Step, request.Kind, body, request.Note, whole)
+	`, request.Run, request.Step, request.Kind, []byte(request.Body), request.Note, []byte(request.Whole))
 	if err != nil {
 		return agentwire.StepAnswer{}, goingAgentFailed(agentwire.CallStep, err)
 	}
