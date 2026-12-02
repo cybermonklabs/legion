@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // The member kinds Dispatch answers for a person.
@@ -431,10 +432,18 @@ type cachedAnswer struct {
 // New is a client of Dispatch at baseURL (BROKER_PROJECT_ACCESS_URL), presenting account
 // (BROKER_PROJECT_ACCESS_TOKEN_FILE's reader) on every call, through the broker's one read of
 // Dispatch (dispatchread). A nil httpClient is http.DefaultClient; each call is bounded by its own
-// 10 s whatever the client.
+// 10 s on the real clock whatever the client.
 func New(baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
+	return NewOn(nil, baseURL, account, httpClient)
+}
+
+// NewOn is New whose calls' requestTimeout is armed on clk, and a nil clk is the real clock
+// (dispatchread.NewOn). The clock is there for a test that keeps a hanging call in flight while
+// the row runs: it passes a clocktest.Fake it never moves, rather than letting the wall clock's
+// ten seconds settle the call. Production passes none: its clients come from New.
+func NewOn(clk clock.Timeouts, baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
 	return &Client{
-		read:     dispatchread.New(program, baseURL, account, httpClient, requestTimeout, maxAnswerBytes),
+		read:     dispatchread.NewOn(clk, program, baseURL, account, httpClient, requestTimeout, maxAnswerBytes),
 		now:      time.Now,
 		answers:  map[accessKey]cachedAnswer{},
 		people:   map[string]cachedPerson{},
