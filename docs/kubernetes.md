@@ -3029,11 +3029,12 @@ This release queues a `boundary_refused` notice to an issue's architect or the p
 The daemon queues these notices for Dispatch writes and reads, GitHub issue and project operations, and broker operations.
 An earlier release cannot decode a notice of this kind.
 It retries the notice forever, and the notice can fail reads of the project's state.
-Stop the daemon before you run this statement.
-Run it before you pin the earlier image:
+Stop the daemon for the project being rolled back before you run this statement.
+Replace `<PROJECT>` with that project's key and run the statement before you pin the earlier image:
 
 ```sql
-delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'boundary_refused';
+delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'boundary_refused'
+  and split_part(issue, '-', 1) = '<PROJECT>';
 ```
 
 Each deleted row removes one pending notice.

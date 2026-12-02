@@ -3544,10 +3544,8 @@ func TestAStartThatFindsTheRootArchitectRunningTellsItItsTree(t *testing.T) {
 // A Dispatch write queued while its issue was open, which Dispatch then refuses with 409
 // ISSUE_CLOSED because the issue was closed before the row ran, ends on that attempt instead of
 // retrying forever. The code is not PARENT_CONTENDED, so the shared Dispatch write rule calls the
-// refusal permanent. Each row finishes with its architect's notice in the same transaction. Before, one
-// dispatch_message row of a closed issue failed ISSUE_CLOSED once a minute for days with nobody
-// told. The issue's tree has finished here, which is how a Dispatch issue usually comes to be
-// closed, so neither notice reaches anyone either: the architect stopped with the tree
+// refusal permanent. Each row finishes with its architect's notice in the same transaction.
+// Neither notice reaches anyone here: the architect stopped with the tree
 // (stoppedWithTree), and each notice is finished undelivered with its own line rather than
 // published. So a closed issue costs the outbox one attempt per row and leaves it empty.
 func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *testing.T) {

@@ -117,7 +117,7 @@ func (m *Manager) exchange(ctx context.Context, jwt, installation string, permis
 	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
 		body := refusalBody(response)
 		failed := fmt.Errorf("GitHub App token exchange failed (%d): %s", response.StatusCode, strings.TrimSpace(string(body)))
-		refused := m.answered(response, body, failed)
+		refused := m.answered(fault.GitHubExchange, response, body, failed)
 		switch fault.GitHub(fault.GitHubExchange, response.StatusCode, response.Header, string(body)) {
 		case fault.Gone:
 			return Lease{}, fmt.Errorf("%w: %w", errInstallationGone, refused)
@@ -126,7 +126,6 @@ func (m *Manager) exchange(ctx context.Context, jwt, installation string, permis
 		case fault.CallerFault:
 			return Lease{}, fmt.Errorf("%w (%s): %w", ErrNarrowingRefused, askedFor(permissions), refused)
 		default:
-			m.tellAnswer(ctx, fault.GitHubExchange, refused)
 			return Lease{}, refused
 		}
 	}

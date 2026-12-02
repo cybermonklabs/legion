@@ -90,6 +90,7 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		fault.DispatchCatchUp:                {fault.DispatchBoundary, fault.Architect},
 		fault.DispatchTransport:              {fault.DispatchBoundary, fault.Controller},
 		fault.DispatchRead:                   {fault.DispatchBoundary, fault.Architect},
+		fault.DispatchIssueRow:               {fault.DispatchBoundary, fault.Architect},
 		fault.DispatchHandoff:                {fault.DispatchBoundary, fault.Architect},
 		fault.DispatchRoute:                  {fault.DispatchBoundary, fault.Architect},
 		fault.DispatchChanges:                {fault.DispatchBoundary, fault.Architect},

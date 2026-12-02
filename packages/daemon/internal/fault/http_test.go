@@ -228,9 +228,15 @@ func TestTheBrokerPolicySortsEachAnswer(t *testing.T) {
 		{fault.BrokerLogin, 429, "", "", fault.Transient},
 		{fault.BrokerLogin, 503, "", "", fault.Transient},
 		{fault.BrokerEnroll, 400, "INVALID_ENROLLMENT", "unknown field", fault.Transient},
+		{fault.BrokerEnroll, 401, "POD_TOKEN_EXPIRED", "", fault.Transient},
+		{fault.BrokerEnroll, 403, "POD_REGISTRAR_NOT_LISTED", "", fault.Transient},
 		{fault.BrokerEnroll, 200, "", "", fault.NoFault},
 		{fault.BrokerEnroll, 201, "", "", fault.NoFault},
 		{fault.BrokerRevoke, 404, "", "", fault.Gone},
+		{fault.BrokerRegisterPodSession, 401, "POD_TOKEN_EXPIRED", "", fault.Transient},
+		{fault.BrokerRegisterPodSession, 403, "POD_REGISTRAR_NOT_LISTED", "", fault.Transient},
+		{fault.BrokerReleasePodSessions, 404, "NOT_FOUND", "", fault.Transient},
+		{fault.BrokerReleasePodSessions, 405, "", "", fault.Transient},
 		{fault.BrokerProof, 401, "", "", fault.Transient},
 	} {
 		if got := fault.Broker(row.op, row.status, row.code, row.message); got != row.want {

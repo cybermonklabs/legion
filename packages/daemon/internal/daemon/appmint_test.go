@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,7 +29,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -91,6 +94,12 @@ func appTokens(t *testing.T, discover func(w http.ResponseWriter, r *http.Reques
 // says it answered is answered so, and every other request as appTokens's stand-in answers it.
 func appTokensWith(t *testing.T, discover func(w http.ResponseWriter, r *http.Request, app string, n int), answer func(w http.ResponseWriter, r *http.Request) bool) (*appauth.Manager, *gitHubStandIn) {
 	t.Helper()
+	apps, server, standIn := appStandIn(t, discover, answer)
+	return appauth.New(apps, appauth.Options{BaseURL: server.URL, HTTPClient: server.Client()}), standIn
+}
+
+func appStandIn(t *testing.T, discover func(http.ResponseWriter, *http.Request, string, int), answer func(http.ResponseWriter, *http.Request) bool) (config.GitHubApps, *httptest.Server, *gitHubStandIn) {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -133,10 +142,10 @@ func appTokensWith(t *testing.T, discover func(w http.ResponseWriter, r *http.Re
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	return appauth.New(config.GitHubApps{
+	return config.GitHubApps{
 		Implement: config.GitHubApp{AppID: "1", PrivateKey: privatePEM},
 		Review:    config.GitHubApp{AppID: "2", PrivateKey: privatePEM},
-	}, appauth.Options{BaseURL: server.URL, HTTPClient: server.Client()}), standIn
+	}, server, standIn
 }
 
 // quickAppMints are the start's App-call bounds shortened for a test: a 500 ms attempt and three
@@ -274,17 +283,26 @@ func TestABootRunsItsKeyProofAgainAfterAGitHubRequestOutlastsAnAttempt(t *testin
 // A definitive answer (the App's key refused) is refused at once, naming the App whose key GitHub
 // refused and GitHub's answer: no retry changes it.
 func TestABootRefusesADefinitiveGitHubAnswerAtOnce(t *testing.T) {
-	t.Parallel()
 	calls := quickAppMints()
-	tokens, standIn := appTokens(t, func(w http.ResponseWriter, r *http.Request, _ string, _ int) {
+	apps, server, standIn := appStandIn(t, func(w http.ResponseWriter, r *http.Request, _ string, _ int) {
 		http.Error(w, `{"message":"A JSON web token could not be decoded"}`, http.StatusUnauthorized)
-	})
-	err := bootsOn(t, workflowConfig(t, workflowNATS(t)), tokens, calls, 60*time.Second, quietLogger())
+	}, nil)
+	cfg := workflowConfig(t, workflowNATS(t))
+	cfg.GitHubApps = apps
+	err := bootsOrExitsOn(t, cfg, nil, server.URL, 60*time.Second, quietLogger(), calls)
 	if err == nil || !strings.Contains(err.Error(), "prove the implement App's key by reading its installations: ") || !strings.Contains(err.Error(), "(401)") {
 		t.Fatalf("boot = %v, want the refusal naming the implement App's key proof and GitHub's 401", err)
 	}
 	if got := standIn.Discoveries(); !maps.Equal(got, map[string]int{"1": 1}) {
 		t.Errorf("installation discoveries by App = %v, want the implement App's one: a 401 is not asked again", got)
+	}
+	st, err := store.Open(t.Context(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if got := outboxRowsOfKind(t, st.Pool(), cfg.Project, record.OutboxKindControllerNotice); got != 1 {
+		t.Errorf("boot that stopped on a refused key wrote %d controller notices, want 1", got)
 	}
 }
 

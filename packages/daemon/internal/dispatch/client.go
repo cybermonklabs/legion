@@ -14,8 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/httpoutage"
-
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -185,7 +183,7 @@ func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 		}
 		path = next.path(escaped)
 		c.log.Warn("Dispatch does not serve the issue row read; reading the issue's whole detail",
-			"issue", key, "refused", refusalName(refusal), "read", http.MethodGet+" "+path)
+			"issue", key, "refused", fault.FormatDispatchRefusal(refusal.Status, refusal.Code), "read", http.MethodGet+" "+path)
 	}
 	return c.readIssue(ctx, path)
 }
@@ -214,33 +212,18 @@ func (c *HTTPClient) readIssue(ctx context.Context, path string) (Issue, error) 
 	return response.issue(), nil
 }
 
-// issueReadNotServed is IssueRow's rule: whether err is Dispatch refusing a read of one issue as a
-// read it does not serve, and that refusal. Such a refusal is a Dispatch *Error whose status is a
-// 4xx other than a 404 IssueNotFound, a 408 and a 429: a 400 QUERY_KEY_UNKNOWN from a Dispatch
-// older than the row read, a router's 404 for a path it does not serve, a codeless 4xx from a
-// proxy, and a 401 or a 403 the row read gives a credential. A 404 IssueNotFound is the issue
-// missing, and a 5xx, a 408 and a 429 (httpoutage.Is) say to come back later, as a transport
-// failure and a deadline do: another read does not answer any of them.
+// issueReadNotServed tells IssueRow when to try another route. A route a server
+// does not serve may work as a whole detail read; neither route can supply a
+// missing issue or answer for a server that needs more time.
 func issueReadNotServed(err error) (*Error, bool) {
 	var refusal *Error
 	if !errors.As(err, &refusal) {
 		return nil, false
 	}
-	switch {
-	case refusal.Status < http.StatusBadRequest, httpoutage.Is(refusal.Status),
-		refusal.Status == http.StatusNotFound && refusal.Code == IssueNotFound:
+	if fault.Dispatch(fault.DispatchIssueRow, refusal).Class != fault.Permanent {
 		return nil, false
 	}
 	return refusal, true
-}
-
-// refusalName is a refusal as IssueRow's line names it: its status and its code, or its status
-// alone where Dispatch's answer carried no code.
-func refusalName(refusal *Error) string {
-	if refusal.Code == "" {
-		return strconv.Itoa(refusal.Status)
-	}
-	return strconv.Itoa(refusal.Status) + " " + refusal.Code
 }
 
 // WebhookAppInstalled reads GET /api/v1/github/app-installation/{owner}/{repo}: whether

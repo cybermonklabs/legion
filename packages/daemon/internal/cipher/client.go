@@ -585,17 +585,6 @@ func (c *Client) operationRefused(ctx context.Context, op fault.Op, status int, 
 	var answer *APIError
 	if c.TellRefusal != nil && errors.As(err, &answer) {
 		class := fault.Broker(op, status, answer.Code, answer.Message)
-		// A fresh pod token or an upgraded broker still ends these waits.
-		switch op {
-		case fault.BrokerEnroll, fault.BrokerRegisterPodSession:
-			if answer.TokenExpired() || answer.RegistrarNotListed() {
-				return err
-			}
-		case fault.BrokerReleasePodSessions:
-			if answer.RouteUnserved() {
-				return err
-			}
-		}
 		if class == fault.Permanent {
 			code := answer.Code
 			if code == "" {

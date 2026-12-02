@@ -285,6 +285,7 @@ func (r *rateReader) pass(ctx context.Context) {
 			return
 		}
 		if err != nil {
+			appauth.TellStopped(ctx, r.apps, err)
 			r.refusedList(app, err)
 			continue
 		}
@@ -424,6 +425,7 @@ func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation
 	}
 	lease, err := r.apps.ReadToken(ctx, app.role, installation.Owner)
 	if err != nil {
+		appauth.TellStopped(ctx, r.apps, err)
 		return core, graphQL, fmt.Errorf("mint the %s App's read token on %s: %w", app.role, installation.Owner, err)
 	}
 	if lease.Installation != installation.ID {
@@ -504,7 +506,8 @@ func (r *rateReader) core(ctx context.Context, installation, token string, state
 	repository := state.repository
 	github := githubrest.Client{Token: token, API: githubrest.RepositoryAPI(r.githubAPI, repository)}
 	headers, err := github.GetHeaders(ctx, "/actions/workflows?per_page=1", nil)
-	if failure := githubrest.FaultOf(fault.GitHubCoreCounter, err); failure != nil && failure.Class == fault.Gone {
+	// A 404 can still report the counter, but the next pass needs a new repository.
+	if failure := githubrest.FaultOf(fault.GitHubRepository, err); failure != nil && failure.Class == fault.Gone {
 		state.repository = ghrepo.Repository{}
 	}
 	core, unread := githubrate.CoreBucket(headers)

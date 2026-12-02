@@ -14,6 +14,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // Post sends its body as JSON with the installation token, reads a 2xx answer such as GitHub's
@@ -276,6 +278,31 @@ func TestAnAnswerCarriesTheRateLimitHeadersGitHubSent(t *testing.T) {
 	}
 	if want := (LimitHeaders{Limit: "15000", Remaining: "14671", Reset: "1700000000", Resource: "core"}); answer.Limit != want {
 		t.Fatalf("the answer's rate-limit headers = %+v, want %+v as GitHub sent them", answer.Limit, want)
+	}
+}
+
+func TestACounterAnswerUsesHeadersEvenOnNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		head http.Header
+		want fault.Class
+	}{
+		{"usable counter", http.Header{
+			"X-Ratelimit-Limit":     {"15000"},
+			"X-Ratelimit-Remaining": {"14671"},
+			"X-Ratelimit-Used":      {"329"},
+			"X-Ratelimit-Reset":     {"1700000000"},
+			"X-Ratelimit-Resource":  {"core"},
+		}, fault.NoFault},
+		{"no counter", nil, fault.Gone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := AnswerOf(http.MethodGet, "/repos/acme/widgets/actions/workflows",
+				&http.Response{StatusCode: http.StatusNotFound, Header: tc.head}, nil)
+			if got := answer.Fault(fault.GitHubCoreCounter).Class; got != tc.want {
+				t.Errorf("404 with %s classified as %q, want %q", tc.name, got, tc.want)
+			}
+		})
 	}
 }
 

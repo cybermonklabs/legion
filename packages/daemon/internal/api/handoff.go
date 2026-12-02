@@ -691,6 +691,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	repository := s.serving(recordedRepo)
 	lease, err := s.tokens.Token(ctx, appauth.Implement, repository.Owner())
 	if err != nil {
+		appauth.TellStopped(ctx, s.tokens, err)
 		logUnread(fmt.Errorf("mint the implement App token for %s: %w", repository, err))
 		return true
 	}

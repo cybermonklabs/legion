@@ -32,8 +32,11 @@ func carryDispatchCode(refusal *d.Error) string {
     _, code, _ := refusal.DispatchResponse()
     return code
 }
-`, []string{
-			"Dispatch: dispatch.Error.Code", "Dispatch: dispatch.Error.Code", "Dispatch: dispatch.Error.Code",
-			"Dispatch: dispatch.Error.DispatchResponse code", "Dispatch: dispatch.Error.DispatchResponse code",
+`, []plantedBoundaryRead{
+			{5, " Dispatch: dispatch.Error.Code"},
+			{6, " Dispatch: dispatch.Error.Code"},
+			{7, " Dispatch: dispatch.Error.Code"},
+			{9, " Dispatch: dispatch.Error.DispatchResponse code"},
+			{11, " Dispatch: dispatch.Error.DispatchResponse code"},
 		})
 }

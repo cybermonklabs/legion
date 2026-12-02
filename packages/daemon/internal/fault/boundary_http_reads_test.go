@@ -123,16 +123,16 @@ func dispatchCodeField(info *types.Info, expr ast.Expr) (boundaryRead, bool) {
 // HTTP's status type is shared. These packages (or files in a package that
 // calls several systems) own the named clients. Unknown clients are still
 // checked, with "daemon API" as the label. The Kubernetes and Envoy policies
-// of dispatch://INFRA-6266 own their reads separately. claimstart compares the
-// handler's own reply, which has not crossed a boundary.
+// own their reads separately. claimstart compares the handler's own reply,
+// which has not crossed a boundary.
 func httpBoundary(path, file string) string {
 	switch strings.TrimPrefix(path, daemonModule+"/") {
 	case "internal/notify", "internal/controller":
-		return "" // Envoy policy of dispatch://INFRA-6266.
+		return "" // Envoy policy.
 	case "internal/runtime/sandbox":
 		if file == "busy.go" {
 			return ""
-		} // Kubernetes policy of dispatch://INFRA-6266.
+		} // Kubernetes policy.
 	case "internal/api":
 		if file == "claimstart.go" {
 			return ""

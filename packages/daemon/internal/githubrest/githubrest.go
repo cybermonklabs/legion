@@ -539,15 +539,15 @@ type Answer struct {
 }
 
 // LimitHeaders is the rate-limit headers of a GitHub answer as GitHub sent them, "" for each it did
-// not send: Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset (an epoch
-// second) and X-RateLimit-Resource. RetryAfter and Budget are what the client reads from them and
-// decides by; the headers are kept as received so that a log of a refusal names the limit that
-// refused it in GitHub's own words, including where they disagree with the body, and so that a
-// caller keeping time on a clock of its own reads GitHub's wait at its own time (WaitAt).
+// not send: Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Reset
+// (an epoch second) and X-RateLimit-Resource. The original headers are kept
+// for counter reads, for logs, and to calculate a wait on the caller's clock
+// rather than the wall clock (WaitAt).
 type LimitHeaders struct {
 	RetryAfter string
 	Limit      string
 	Remaining  string
+	Used       string
 	Reset      string
 	Resource   string
 }
@@ -586,8 +586,12 @@ const maxRetryAfter = 24 * time.Hour
 // limitHeaders is headers' rate-limit headers as GitHub sent them.
 func limitHeaders(headers http.Header) LimitHeaders {
 	return LimitHeaders{
-		RetryAfter: headers.Get("Retry-After"), Limit: headers.Get("X-RateLimit-Limit"), Remaining: headers.Get("X-RateLimit-Remaining"),
-		Reset: headers.Get("X-RateLimit-Reset"), Resource: headers.Get("X-RateLimit-Resource"),
+		RetryAfter: headers.Get("Retry-After"),
+		Limit:      headers.Get("X-RateLimit-Limit"),
+		Remaining:  headers.Get("X-RateLimit-Remaining"),
+		Used:       headers.Get("X-RateLimit-Used"),
+		Reset:      headers.Get("X-RateLimit-Reset"),
+		Resource:   headers.Get("X-RateLimit-Resource"),
 	}
 }
 
@@ -598,7 +602,11 @@ func (a *Answer) Error() string {
 // Fault classifies the answer for the operation that made the request.
 func (a *Answer) Fault(op fault.Op) *fault.Error {
 	headers := http.Header{
+		"X-Ratelimit-Limit":     {a.Limit.Limit},
 		"X-Ratelimit-Remaining": {a.Limit.Remaining},
+		"X-Ratelimit-Used":      {a.Limit.Used},
+		"X-Ratelimit-Reset":     {a.Limit.Reset},
+		"X-Ratelimit-Resource":  {a.Limit.Resource},
 		"Retry-After":           {a.Limit.RetryAfter},
 	}
 	class := fault.GitHub(op, a.Status, headers, a.Body)

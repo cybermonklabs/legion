@@ -50,8 +50,8 @@ func answerLimit(answer *githubrest.Answer) (time.Duration, bool) {
 
 // defaultBranchLimit is GitHub's answer in err, a read of a default branch that failed, when that
 // answer is GitHub's rate limit (answerLimit), with how long GitHub asks the reader to wait. A
-// failed mint of the read's token is none: appauth keeps GitHub's answer to it out of the error's
-// chain (appauth.AnswerError), which only the start's App calls read (bootLimit).
+// failed mint of the read's token is not an answer to the repository read;
+// appauth keeps the App's answer in its own AnswerError.
 func defaultBranchLimit(err error) (*githubrest.Answer, time.Duration, bool) {
 	var answer *githubrest.Answer
 	if !errors.As(err, &answer) {

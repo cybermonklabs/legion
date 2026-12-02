@@ -83,15 +83,26 @@ func Broker(op Op, status int, code, message string) Class {
 			return Gone
 		}
 		return Permanent
-	case BrokerEnroll:
-		if status == http.StatusCreated {
-			return NoFault
+	case BrokerEnroll, BrokerRegisterPodSession:
+		if op == BrokerEnroll {
+			if status == http.StatusCreated {
+				return NoFault
+			}
+			if BrokerEnrollUnknownField(status, code, message) {
+				return Transient
+			}
 		}
-		if BrokerEnrollUnknownField(status, code, message) {
+		// A new pod token or a listed registrar can serve the same request.
+		if status != http.StatusOK &&
+			(Broker(BrokerTokenExpired, status, code, message) == Transient ||
+				Broker(BrokerRegistrar, status, code, message) == Transient) {
 			return Transient
 		}
-	case BrokerLogin, BrokerRead, BrokerRegisterPodSession, BrokerReleasePodSessions:
-		// These operations use the 200-only rule below.
+	case BrokerReleasePodSessions:
+		// A broker upgrade can serve the same release.
+		if Broker(BrokerRoute, status, code, message) == Gone {
+			return Transient
+		}
 	}
 	if status == http.StatusOK {
 		return NoFault
@@ -120,12 +131,12 @@ func brokerOperations() []Operation {
 		{BrokerBoundary, BrokerRefusal, Controller, []KnownError{{"4xx except outage, expired pod token or unlisted registrar", Permanent}, {"credential absent, outage, expiry or registrar absent", Transient}}},
 		{BrokerBoundary, BrokerRoute, Controller, []KnownError{{"404 or 405", Gone}}},
 		{BrokerBoundary, BrokerLogin, Controller, []KnownError{{"outage", Transient}, {"other non-200 answer", Permanent}}},
-		{BrokerBoundary, BrokerEnroll, Controller, []KnownError{{"outage or 400 INVALID_ENROLLMENT naming an unknown field", Transient}, {"other non-200/201 answer", Permanent}}},
+		{BrokerBoundary, BrokerEnroll, Controller, []KnownError{{"outage, pod token expiry, unlisted registrar or 400 INVALID_ENROLLMENT naming an unknown field", Transient}, {"other non-200/201 answer", Permanent}}},
 		{BrokerBoundary, BrokerRevoke, Controller, []KnownError{{"404", Gone}, {"outage", Transient}, {"other refusal", Permanent}}},
 		{BrokerBoundary, BrokerProof, Log, []KnownError{{"401", Transient}}},
 		{BrokerBoundary, BrokerRead, Controller, []KnownError{{"outage", Transient}, {"other non-200 answer", Permanent}}},
-		{BrokerBoundary, BrokerRegisterPodSession, Controller, []KnownError{{"outage", Transient}, {"other non-200 answer", Permanent}}},
-		{BrokerBoundary, BrokerReleasePodSessions, Controller, []KnownError{{"outage", Transient}, {"other non-200 answer", Permanent}}},
+		{BrokerBoundary, BrokerRegisterPodSession, Controller, []KnownError{{"outage, pod token expiry or unlisted registrar", Transient}, {"other non-200 answer", Permanent}}},
+		{BrokerBoundary, BrokerReleasePodSessions, Controller, []KnownError{{"outage or unserved route", Transient}, {"other non-200 answer", Permanent}}},
 		{BrokerBoundary, BrokerRateLimit, Log, []KnownError{{"429", Transient}}},
 		{BrokerBoundary, BrokerTokenExpired, Controller, []KnownError{{"POD_TOKEN_EXPIRED", Transient}}},
 		{BrokerBoundary, BrokerRegistrar, Controller, []KnownError{{"403 POD_REGISTRAR_NOT_LISTED", Transient}}},

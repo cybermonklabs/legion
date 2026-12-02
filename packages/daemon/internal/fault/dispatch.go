@@ -28,6 +28,7 @@ const (
 	DispatchCatchUp        Op = "catch_up_issue"
 	DispatchTransport      Op = "dispatch_transport"
 	DispatchRead           Op = "read_dispatch"
+	DispatchIssueRow       Op = "read_issue_row"
 	DispatchHandoff        Op = "read_handoff"
 	DispatchRoute          Op = "read_dispatch_route"
 	DispatchChanges        Op = "read_artifact_changes"
@@ -100,6 +101,37 @@ func FormatDispatchError(code, message string) string {
 	return code + ": " + message
 }
 
+// FormatDispatchRefusal names the wire status and, when present, its code.
+func FormatDispatchRefusal(status int, code string) string {
+	label := strconv.Itoa(status)
+	if code == "" {
+		return label
+	}
+	return label + " " + code
+}
+
+type dispatchIssueRowAnswer struct {
+	status int
+	code   string
+}
+
+var dispatchIssueRowRules = []ruleRow[dispatchIssueRowAnswer]{
+	{DispatchIssueRow, Architect, []rule[dispatchIssueRowAnswer]{
+		{input: "404 ISSUE_NOT_FOUND", class: Gone, matches: func(a dispatchIssueRowAnswer) bool {
+			return a.status == http.StatusNotFound && a.code == DispatchIssueNotFound
+		}, code: DispatchIssueNotFound},
+		{input: "status under 400 or outage", class: Transient, matches: func(a dispatchIssueRowAnswer) bool {
+			return a.status < http.StatusBadRequest || httpoutage.Is(a.status)
+		}, codeFrom: func(a dispatchIssueRowAnswer) string {
+			if a.code == "" && httpoutage.Is(a.status) {
+				return strconv.Itoa(a.status)
+			}
+			return a.code
+		}},
+		{input: "other 4xx", class: Permanent, codeFrom: func(a dispatchIssueRowAnswer) string { return a.code }},
+	}},
+}
+
 // Dispatch sorts the same refusal differently for each operation. In
 // particular, a route missing during rollout must not discard a publication
 // that will succeed once the new Dispatch starts answering.
@@ -128,6 +160,9 @@ func Dispatch(op Op, err error) *Error {
 		return Unknown(DispatchBoundary, op, err)
 	}
 	status, code, message := answer.DispatchResponse()
+	if op == DispatchIssueRow {
+		return classifyRules(DispatchBoundary, op, err, dispatchIssueRowRules, dispatchIssueRowAnswer{status, code})
+	}
 	noRoute := status == http.StatusNotFound && code == DispatchNotFound && strings.HasPrefix(message, DispatchNoRoutePrefix)
 	missingIssue := status == http.StatusNotFound && code == DispatchIssueNotFound
 	class := Transient
@@ -209,9 +244,8 @@ func Dispatch(op Op, err error) *Error {
 // A 401/403 says nothing about the write: an operator can restore the token.
 // A codeless 4xx is from whatever stands in front of Dispatch. ISSUE_CHANGED
 // and PARENT_CONTENDED applied nothing, and retry after a fresh read or once
-// concurrent reparents stop. A Dispatch from before labels_add and
-// expected_sequence refused those names, while current builds ignore unknown
-// body members; the field names in that refusal let either side deploy first.
+// concurrent reparents stop. Unknown-field refusals for labels_add or
+// expected_sequence let either side deploy first.
 func dispatchWriteClass(status int, code, message string) Class {
 	switch {
 	case code == DispatchIssueChanged, code == "", status < 400, httpoutage.Is(status),
@@ -237,7 +271,7 @@ func DispatchRoleHoldersRejection(status int) Class {
 func dispatchOperations() []Operation {
 	write := []KnownError{{"coded 4xx refusing the write", Permanent}, {"outage, credentials, contention or newer field", Transient}}
 	record := []KnownError{{"missing issue, final 400, STEP_WRITER or record of another issue", Permanent}}
-	return []Operation{
+	return append([]Operation{
 		{DispatchBoundary, DispatchStatus, Architect, write},
 		{DispatchBoundary, DispatchStatusAt, Log, []KnownError{{"409 ISSUE_CHANGED", CallerFault}, {"other Dispatch answer", Permanent}}},
 		{DispatchBoundary, DispatchMessage, Architect, write},
@@ -257,5 +291,5 @@ func dispatchOperations() []Operation {
 		{DispatchBoundary, DispatchReviews, Architect, []KnownError{{"404 ARTIFACT_NOT_FOUND", Gone}}},
 		{DispatchBoundary, DispatchClaimHeld, Architect, []KnownError{{"409 ISSUE_CLAIMED", Transient}}},
 		{DispatchBoundary, DispatchClaimContended, Architect, []KnownError{{"409 CLAIM_CONTENDED", Transient}}},
-	}
+	}, ruleOperations(DispatchBoundary, dispatchIssueRowRules)...)
 }

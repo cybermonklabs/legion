@@ -165,8 +165,12 @@ func classified(r *h.Response) bool {
   switch r.StatusCode { case h.StatusNotFound: return true }
   return r.StatusCode / 100 != 2 || outage.Is(r.StatusCode)
 }
-`, []string{row.boundary + ": http.Response.StatusCode", row.boundary + ": http.StatusNotFound",
-				row.boundary + ": http.Response.StatusCode", row.boundary + ": httpoutage.Is"})
+`, []plantedBoundaryRead{
+				{9, " " + row.boundary + ": http.Response.StatusCode"},
+				{9, " " + row.boundary + ": http.StatusNotFound"},
+				{10, " " + row.boundary + ": http.Response.StatusCode"},
+				{10, " " + row.boundary + ": httpoutage.Is"},
+			})
 		})
 	}
 
