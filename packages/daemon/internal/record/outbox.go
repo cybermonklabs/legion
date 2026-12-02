@@ -3560,9 +3560,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("role message requires body")
 		}
 		if c := value.Conflict; c != nil {
-			if _, valid := claim.Token(value.Role).Role(); !valid || c.Generation == 0 ||
+			if _, _, valid := claim.Token(value.Role).Cut(); !valid || c.Generation == 0 ||
 				c.Phase == "" || c.Repo == "" || c.Number <= 0 || c.Head == "" {
-				return fmt.Errorf("conflict notice requires a role token, generation, phase, repository, pull request and head")
+				return fmt.Errorf("conflict notice requires a claim token, generation, phase, repository, pull request and head")
 			}
 		}
 	case GatedStepsPublish:

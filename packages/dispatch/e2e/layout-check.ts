@@ -375,7 +375,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
     );
     for (const state of route.states ?? []) {
       await loadSettled(page, route, address, inFlight);
-      await state.act(page);
+      await state.act(page, seed);
       await waitForRouteSettled(page, route, inFlight);
       const acted = { route: route.name, state: state.name, width };
       failures.push(

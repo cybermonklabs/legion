@@ -264,19 +264,21 @@ func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.
 // the pod's launcher found before the replacement, or why no read could be made. The notice
 // directs roles to the replaced pod's repository, not to the origin of a later workspace.
 func launchTakenMessage(taken runtime.TakenPod) string {
-	role := string(taken.Claim)
-	if named, ok := taken.Claim.Role(); ok {
-		role = string(named)
+	// The claim is named by its slot, its agent's name, which is its role's name for the role's own
+	// claim (claim.Token.Slot); a token that names no slot is named by the token itself.
+	agent := string(taken.Claim)
+	if slot, ok := taken.Claim.Slot(); ok {
+		agent = string(slot)
 	}
 	why := taken.Why
 	if why == "" {
 		why = "the launch could not start the role in that pod"
 	}
 	took := fmt.Sprintf("A launch of the %s replaced the pod of %s (pod %s) on its own account, because %s. The pod and its disk are gone.",
-		role, taken.Issue, taken.PodUID, why)
+		agent, taken.Issue, taken.PodUID, why)
 	if taken.Act.Takes == runtime.TakesVolume {
 		took = fmt.Sprintf("A launch of the %s deleted the Sandbox of %s (uid %s) and the kept volume it owned, which was the disk of the issue's pods, on its own account, because %s.",
-			role, taken.Issue, taken.Act.Target, why)
+			agent, taken.Issue, taken.Act.Target, why)
 		switch {
 		case taken.WithPod:
 			took += fmt.Sprintf(" The Sandbox ran pod %s, and the pod went with it.", taken.PodUID)
