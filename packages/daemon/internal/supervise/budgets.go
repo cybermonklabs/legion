@@ -297,7 +297,7 @@ func (m *Machine) relaunchSpends(o runtime.Outcome) bool {
 // because each death found nothing pending. A death with no turn open and nothing pending is a
 // parked agent the environment killed, which is not counted however often it happens.
 //
-// The daemon's own delivery of a relaunch's record is no task (HoldsTask): it is the sentence of
+// The daemon's own delivery of a relaunch's record is no task (HoldsTask): it is the note of
 // what the last let-go ended, which a parked agent is given at every ready that finds it holding
 // nothing, so a parked agent killed again before it read it holds that and nothing else, and its
 // death is not counted either.

@@ -50,8 +50,8 @@
 // its own, and waits for it to hold no task and run no turn before it drives it (awaitQuiet), so
 // a step that failed leaves the next one a claim it can read.
 //
-// What a step reads of the relaunch it reads where no new Go symbol is needed: the words of the
-// sentence as literals (relaunchDiedWords and its siblings), and the claim row's `ended_work`
+// What a step reads of the relaunch it reads where no new Go symbol is needed: the lines of the
+// note as literals (relaunchDiedWords and its siblings), and the claim row's `ended_work`
 // through SQL (readEndedWork), so over the base commit, whose schema has no such column, the read
 // itself is the failure of the assertion that reads it rather than a driver that does not build.
 package daemon
@@ -642,7 +642,7 @@ func (r *busyRelaunchLive) idleControl() {
 }
 
 // relaunchSubagentWorker is a phase worker holding no delivery whose process dies while a `task`
-// subagent it started runs. The first prompt its relaunched process is sent carries the sentence
+// subagent it started runs. The first prompt its relaunched process is sent carries the note
 // naming the subagent and the death (sentence), and the claim row holds the record (claim-row).
 func (r *busyRelaunchLive) relaunchSubagentWorker() {
 	pane := r.pane(r.worker)
@@ -661,12 +661,12 @@ func (r *busyRelaunchLive) relaunchSubagentWorker() {
 
 // relaunchSubagentArchitect is the same death at a root architect, twice: once holding no
 // delivery, and once holding a task in its turn when the process dies. Each time the first prompt
-// the relaunched process is sent carries the sentence (sentence), the catch-up notice the daemon
+// the relaunched process is sent carries the note (sentence), the catch-up notice the daemon
 // publishes at that process's ready opens with it (catch-up), and the claim row holds the record
 // (claim-row). The second time the subagent was started in the turn before the task's, and Oh My
 // Pi reports only when what runs changes and at a turn's end (pi-legion's legion.ts), so the
 // newest report, which names the subagent, is older than the task's turn: the row keeps the
-// subagent and records no report of that turn (supervise's recordEnd), and the sentence says that
+// subagent and records no report of that turn (supervise's recordEnd), and the note says that
 // the daemon has no report of that turn and that its subagents and background jobs are gone.
 func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 	pane := r.pane(r.root)
@@ -710,7 +710,7 @@ func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 
 // relaunchTask is a worker whose process dies in its task's turn with an `async` bash job
 // running. The claim row holds the record of the turn and the job (claim-row), and the task is
-// sent again behind the sentence naming the turn, the job and the death (sentence).
+// sent again behind the note naming the turn, the job and the death (sentence).
 func (r *busyRelaunchLive) relaunchTask() {
 	pane := r.pane(r.task)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -862,7 +862,7 @@ func (r *busyRelaunchLive) killAndRelaunch(pane *busyPane) (killed, ready time.T
 // firstPromptAfter is the first prompt the stand-in received after killed — a role turn's request
 // whose last message is the prompt itself — waited for from ready for
 // relaunchFirstPromptWithin. A relaunched process that is sent no prompt in that time fails the
-// step's sentence assertion: the sentence is what the first prompt was to carry.
+// step's sentence assertion: the note is what the first prompt was to carry.
 func (r *busyRelaunchLive) firstPromptAfter(pane *busyPane, killed, ready time.Time) seenRequest {
 	r.t.Helper()
 	deadline := ready.Add(relaunchFirstPromptWithin)

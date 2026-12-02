@@ -446,15 +446,15 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 // A relaunched claim that holds nothing at its ready holds the daemon's own delivery of what the
 // relaunch ended (queueRelaunch), and a task carrying news that arrives while no prompt of that
 // delivery waits on a result takes its place (replaceable), as any newer task does. The relaunch
-// neither drops the news nor tells it twice, and the record's sentence is neither lost nor
+// neither drops the news nor tells it twice, and the record's note is neither lost nor
 // duplicated:
 //
 //   - a task whose news still stands is sent once at the end of the turn the agent is in, with
-//     the record's sentence in front of the text its news renders to then, and the one turn that
+//     the record's note in front of the text its news renders to then, and the one turn that
 //     takes it confirms both: the delivery carrying the news, and the record told by that delivery;
 //   - a task queued for its news alone that has nothing left to say at that send is retired
 //     unsent, and the drop gives the claim the daemon's own delivery of the record again
-//     (relaunchAfterDrop), which is sent at once, the sentence alone.
+//     (relaunchAfterDrop), which is sent at once, the note alone.
 func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 	// relaunched is a claim whose worker ran a turn, died, and came back holding the daemon's own
 	// delivery of what that death ended, which its agent, in a turn of its own, answered busy at

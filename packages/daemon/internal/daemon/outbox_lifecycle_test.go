@@ -1107,7 +1107,7 @@ func retryHeldPhase(t *testing.T, issue record.Issue) record.OutboxRow {
 }
 
 // A claim held after its agent kept dying in a turn of its task keeps that task, and the retry's
-// relaunch sends it, behind the sentence saying its turn was interrupted. The architect's retry
+// relaunch sends it, behind the note saying its turn was interrupted. The architect's retry
 // writes a start of its own for the same phase and run: its task would come behind the kept one as
 // a second prompt for work already under way, so the row relaunches the claim and delivers nothing.
 func TestARetryOfAClaimThatKeptItsPhasesTaskDeliversNothingMore(t *testing.T) {

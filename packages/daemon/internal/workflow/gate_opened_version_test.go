@@ -7,8 +7,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// A gate-moved message of an opening names the version of `document` that a person approved in
-// `version`, and says that the gate is open and the merge released. dispatch://INFRA-3686's R2:
+// A gate-moved message of an opening on an approval of the version it opens at names the version of
+// `document` that a person approved in `version`, and says that the gate is open and the merge
+// released. dispatch://INFRA-3686's R2:
 // "The fields are those of the kind, the issue, the act, the actor, the time, the references (a
 // `dispatch://` link for each Dispatch item), the versions and the state that the reader acts on".
 func TestAGateOpeningMessageNamesTheVersionAPersonApprovedAndReleasesTheMerge(t *testing.T) {

@@ -52,7 +52,7 @@ func (r *workingCopyAnswer) askedAbout() []string {
 }
 
 // workingCopyTask is a phase worker's task whose working copy line names dir, on a line of its own
-// before the continue line, as the workflow composes one.
+// before the continue line, as an earlier release composed one.
 func workingCopyTask(dir string) string {
 	return "Working copy: branch legion/LEGION-209, directory " + dir +
 		".\nContinue Workflow. Issue: LEGION-209. Phase: implementing. Implement the plan."
@@ -179,7 +179,7 @@ func repositoryText(repository *ghrepo.Repository) string {
 	return repository.String()
 }
 
-// The working copy line of every phase task names the workspace the process it goes to works, so
+// The working copy of every phase task names the workspace the process it goes to works, so
 // the launch that records a process records that repository with it, in the same write
 // (launchTries, workingRepository): the repository the place the process runs in names
 // (runtime.Runtime.PodRepository) where the runtime answers one, since a role launched into a live

@@ -1591,9 +1591,10 @@ func (e *Engine) seedOlderReview(ctx context.Context, tx pgx.Tx, gate record.Des
 // mark of it, as every opening did before the hash gate. One that Dispatch's verdict gives with
 // no new approval (Departure D6 of dispatch://INFRA-6065) names the approval the row holds, its
 // version and mark, and no actor, since the row stores no reviewer and the digest's actor is
-// Dispatch's fill; a carried copy's reason names the verdict where it would name a human's
-// approval. On a parked tree an actor that is no person relays nothing to the controller
-// (record.RelayParkedDecision).
+// Dispatch's fill; a carried copy of such an opening names besides the version Dispatch's verdict
+// reports that approval current for (texts.CarriedGateOpenedRecord.CurrentFor), and every carried
+// copy gives of Dispatch's mark its time alone (texts.GateDecision.At). On a parked tree an actor
+// that is no person relays nothing to the controller (record.RelayParkedDecision).
 //
 // The notice tells a person's approval, so it is asked first whether that approval is still the
 // person's word (SupersedingApproval), as every sender of one asks and as the relay of the notice
@@ -1830,11 +1831,13 @@ func gateMovedOn(tree, document string, step record.DesignStep, artifact string,
 // standing for when the root registered (record.GateBasis.Version). With a Dispatch that sends a
 // digest verdict that version can be above the one the person approved (dispatch://INFRA-6065,
 // R5), so the words name it as the version the approval stands for, never as one a person
-// approved, and are true in either mode. It is the one wording of that approval that the gate's
-// messages and the resume task share, and it names a person's approval of the ancestor's document
+// approved, and are true in either mode. It names a person's approval of the ancestor's document
 // only, never of the root's. A wait's answered detail stores it (approvalDetail), the resume
 // compares it with the gate's at its send and reads it back (basisOfDetail), and both read the
-// words a release before stored as well (namesBasisApproval, basisApprovalPrefix).
+// words a release before stored as well (namesBasisApproval, basisApprovalPrefix). The gate's
+// messages and the resume task give that approval as fields, the ancestor's document and the
+// version it stands for (texts.BasisStep, texts.RootResumeRecord's BasisDocument and
+// BasisVersion).
 func basisApproval(gate record.DesignGate) string {
 	return fmt.Sprintf("%s%s%s%d", basisApprovalHead, documentOf(gate.Basis.Issue, gate.Step.OrSpec()), basisApprovalStands, gate.Basis.Version)
 }

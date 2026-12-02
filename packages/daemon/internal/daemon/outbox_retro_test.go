@@ -1035,8 +1035,9 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 // next run and ends that retro, stopped by the todo (workflow's EndOpenRetro), and it stops no
 // claim of the child. The task waits in either of two windows: for the ready of the process the retro's start
 // resumed, or behind a turn of the agent's own. When the window ends the task is dropped rather
-// than sent (workflowRuntime.retroAfterCloseHolds): its text says the issue is closed and the
-// retro moves it nowhere, which the todo made false, and the report it asks for would be refused.
+// than sent (workflowRuntime.retroAfterCloseHolds): its record names closed: true, an issue that is
+// closed and a retro that moves it nowhere, which the todo made false, and the retro's report would
+// be refused.
 // No prompt reaches the agent, and the claim, in memory and in the store, holds no task, free for
 // the new run's.
 func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {

@@ -717,7 +717,7 @@ func silenceSpent(t *testing.T, pool *pgxpool.Pool, id string) bool {
 // WaitSilenceBound the wait notice fact, an id of its own, tells the architect once, naming that
 // bound, and writes no start row; the next minute's sweep applies both facts again under their
 // ids and writes nothing more. Once admission gives the issue its slot back, which clears the
-// mark, the same repair fact writes the start row and the notice that names
+// mark, the same repair fact writes the start row and the notice whose bound is the value of
 // `worker_silence_minutes`, and a wait notice applied after that writes nothing.
 //
 // The control is the same worker of an issue with no mark, which gets the start row and the

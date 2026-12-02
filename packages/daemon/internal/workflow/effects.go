@@ -1410,7 +1410,7 @@ type StuckRound struct {
 // title and the phase the worker starts, which the issue record already holds — one role runs
 // several phases (the implementer runs implementing and retro), and a resumed session cannot
 // otherwise tell a new phase from its last. at is where the worker's work stands (standingPart):
-// its facts are fields right after the phase, the working copy first of them, and the text of its
+// its facts are fields after the phase, the working copy first of them, and the text of its
 // task's block, which the owner of the issue wrote, is the last block of all
 // (texts.PhaseAssignmentRecord.TaskText). Each field key of the task is its record's json name
 // (texts.PhaseAssignmentRecord, texts.Standing), the one name a prompt or a skill reads it by. An
@@ -1442,10 +1442,9 @@ type StuckRound struct {
 // retried, with the architect's words in the reason block, and a retry of a stuck review round
 // names the round's cause, its head and the review that ends it; for a round GitHub will not merge
 // from, the merge state and the head's checks and commit statuses, as the review-stuck notice
-// names them. A stopped task started again at its first step names what started it, and for a
-// later version of the owner's plan that version and the stopped tasks it changed, as main's
-// reason did ("the owner gave version %d of the plan while task %s was stopped", "the issue was
-// set to todo while its task was stopped").
+// names them. A stopped task started again at its first step names what started it (Restarted:
+// RestartedByTodo or RestartedByPlan), and for a later version of the owner's plan that version
+// (PlanVersion) and the stopped tasks it changed (StoppedTasks).
 //
 // A merger started in merging at the head a merge forward left (mergedForwardHead) is told the
 // base that merge brought forward and that head as the one it merges once the checks the

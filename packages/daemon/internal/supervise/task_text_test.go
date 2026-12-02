@@ -73,7 +73,7 @@ func TestAHeldStepTaskIsSentWithTheTextOfItsTaskAtTheSend(t *testing.T) {
 // The step's agent is in the turn of its task when the version changes the text: nothing is sent
 // to it for the version. Its process then dies in that turn, and the task taken back is sent to
 // the relaunched agent, which can run in a fresh session, with the text TaskText answers then,
-// behind the sentence of the interruption. The control is a TaskText that answers the text the
+// behind the note of the interruption. The control is a TaskText that answers the text the
 // task was queued with: the relaunched agent is then sent version 1's text.
 func TestATaskTakenBackFromATurnIsSentAgainWithTheTextOfItsTaskThen(t *testing.T) {
 	for _, tc := range []struct {
@@ -136,7 +136,7 @@ func TestADeliveryOfNoPhaseOrNoRunIsNeverPutToTaskText(t *testing.T) {
 // The daemon's own delivery of a relaunch's record, which the machine queues once the process of
 // an idle claim is gone and launched again (queueRelaunch), names no phase and no run, so the phase
 // test of currentTaskText leaves it out and it is never put to TaskText: it is sent as its
-// sentence alone. The fault is a relaunch delivery that carried a phase, which a test of its id
+// note alone. The fault is a relaunch delivery that carried a phase, which a test of its id
 // alone would have had to keep out.
 func TestTheDeliveryOfARelaunchsRecordIsNeverPutToTaskText(t *testing.T) {
 	answer := &taskTextAnswer{task: textTwoTask}

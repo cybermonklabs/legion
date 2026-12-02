@@ -11,13 +11,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Main's hook prompt (record/outbox.go:HookPrompt.Message) said what its count is:
-// "Moves back this hook counts: %d. Counts by move: %s.", and the firing hands it the hook's own
+// The hook prompt (record/outbox.go:HookPrompt.Message) gives its count in its facts
+// (texts.HookFacts.Count), and the firing hands it the hook's own
 // number of moves back, the counts of every move the hook selects added up (workflow/hooks.go:
 // fireWorkBackHooks, `count := hookCount(hook, counts)`; hookCount: "A hook over every move adds
 // up the whole map"). dispatch://INFRA-2551's R6: "A hook over `any` adds up the counts of R1",
 // and its R5's default words say the work "has gone back the number of times recorded below".
-// The change's own wrong fact is its defect. The branch's message gives the
+// The change's own wrong fact is its defect. The message gives the
 // number as `count: N`: the hook's own count, the moves back it counts, which is not the count of
 // the move that fired it. The default hook, over every move, fires at the fifth move back of an
 // issue whose work went back twice from testing and three times from reviewing: its count is 5,

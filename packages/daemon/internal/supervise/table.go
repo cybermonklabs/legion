@@ -1952,7 +1952,7 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // pinned Oh My Pi refuses this send because it is preparing or running that prompt's turn, the
 // very turn whose start, with this send in flight, confirmed the task, so it stays the task's.
 // A confirmation that goes takes back what it told (moveTelling, confirmCarrying): the turn that
-// confirmed the task was another's, so the agent never read the sentence the task's prompt
+// confirmed the task was another's, so the agent never read the note the task's prompt
 // carried, and the next prompt carries it again. The credit it made of the news of the approved
 // design goes with it: the copy goes (Delivery.Carried), and the write of the delivery without it
 // ends that credit, since the store counts only the copy a confirmed row holds
@@ -3315,11 +3315,11 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 //
 // Between the ready's durable report and the send, a claim that holds no delivery while its
 // record of what the last let-go ended is untold is given the daemon's own delivery of that
-// record (queueRelaunch), so the send carries the sentence to the new process at once. The order
+// record (queueRelaunch), so the send carries the note to the new process at once. The order
 // is the point: the report is the workflow's ready, read in its own transaction while this
 // decision runs (Machine.OnDurableState, the daemon's applyTerminal), and it must find the claim
 // holding nothing, or a phase worker's ready would queue no resume task (workflow's
-// readyWorkerTask). A claim that holds a delivery is sent it with the sentence in front, and one
+// readyWorkerTask). A claim that holds a delivery is sent it with the note in front, and one
 // whose held task that send drops instead is given the daemon's own delivery there
 // (sendPending's relaunchAfterDrop).
 func finishReady(m *Machine, ctx context.Context) error {
@@ -3647,7 +3647,7 @@ func forgetSession(m *Machine, ctx context.Context, ev Event) error {
 // forget comes from two commands, its `legion claims forget-session` and its `legion claims retry
 // --fresh-session`, and names the operator alone, so the sentence names both; the controller's
 // comes from its fresh session alone. The sentence reaches the first prompt of the agent that
-// replaces the session (abandonedTask), where a worker whose controller asked for its fresh
+// replaces the session (AbandonedSessionNote), where a worker whose controller asked for its fresh
 // session must not read that an operator cleared it. askedBy has refused every other source
 // before this is read; a source it let through that has no sentence here is an error naming that
 // source, rather than a sentence naming some other asker.
@@ -3963,8 +3963,8 @@ func updateRoundOf(id string) (string, bool) {
 // the worker, and that text can tell the worker that the end of its turn is its answer.
 //
 // The relaunch's prefix must survive for the same reason: it is the only record that the
-// delivery is the record's sentence and no work of the claim's. Lost, the delivery would be
-// prompted as a task behind that same sentence (Delivery.message), and a newer task would wait
+// delivery is the record's note and no work of the claim's. Lost, the delivery would be
+// prompted as a task behind that same note (Delivery.message), and a newer task would wait
 // behind it rather than take its place (replaceable). So must a retro wake's: lost, the task would
 // be sent after its tree runs again, saying a retro ran in it within the last hour.
 func rotateTaskID(id string) string {

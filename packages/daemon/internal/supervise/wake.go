@@ -777,7 +777,7 @@ func (m *Machine) dropWakeFor(ev Event) *wake {
 // the task a provider error took back while the ladder's wait stands for it and nothing works it,
 // or the daemon's own delivery of a relaunch's record while no prompt of it waits on a result. A
 // newer task takes its place rather than waiting out a wait the next error only makes longer
-// (queue, dispatch://INFRA-956 R2), or behind a sentence it carries itself (Delivery.message).
+// (queue, dispatch://INFRA-956 R2), or behind a note it carries itself (Delivery.message).
 // The claim takes an operator's task over such a one, so a person is waiting on a task this claim
 // will work, and the launch runs for it. The replacement is made here, before that launch, and
 // not left to the row (replaceOwedTask, the one path both places a task replaces an owed one

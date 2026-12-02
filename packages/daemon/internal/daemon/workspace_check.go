@@ -344,11 +344,12 @@ func readError(failed error) string {
 
 // roleDecline is the decline of a check read through a live role's shim. Its pod is the one the
 // runtime holds for the issue now, so a later pass can tell a decline taken in a pod a relaunch
-// since replaced (pods.IdleDecline.Stands). The role is told that the release waits for its push
-// (declinedRecord), and the store queues that message only where the decline names other work than
-// the decline on record (store's recordDecline). A read that failed tells nobody, since there is
-// nothing the role can push on its word; it is a log line and a hold record, and the decline lets
-// the pass ask again after an hour (pods.DeclineUnreadRetry).
+// since replaced (pods.IdleDecline.Stands). The role is told the work its workspace holds that
+// origin does not (declinedRecord; that the release waits for its push is its prompt's), and the
+// store queues that message only where the decline names other work than the decline on record
+// (store's recordDecline). A read that failed tells nobody, since there is nothing the role can
+// push on its word; it is a log line and a hold record, and the decline lets the pass ask again
+// after an hour (pods.DeclineUnreadRetry).
 func (r *outbox) roleDecline(issue string, role claim.Role, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
 	pod := ""
 	if podRuntime, ok := r.supervisor.deps.Runtime.(issuePods); ok {

@@ -1436,23 +1436,25 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // by issue is refused or not offered (runtime.IssuePodReplacer): otherwise the daemon replaces
 // that pod by issue at the bound. It is told once per round (the daemon's reconcilePodUpdates).
 // A provider-errors notice names an issue whose role has ended six turns in a row in a provider
-// error: its Role is that role, and its Reason the model and the HTTP status the provider
-// answered, where it answered one, in words built from structured fields alone (supervise's
-// tellOfProviderErrors). It is told once for each run of such turns (supervise.Claim's
-// ProviderErrorRun says what ends a run); nothing is held and nothing is bounded, because a
-// chain's bottom refusing deterministically costs one request every ten minutes. It is one of the
-// two kinds of these that an architect is told as well, in a notice row of its own, with
-// claim-write-refused below (the daemon's providerErrorRunReached says which architect, and for
-// which run none). A tree-stalled notice names a root of the daemon's own whose tree has stopped:
-// nothing of the tree has moved for longer than `stalled_tree_notice_hours`, no claim of it is at
-// work, and it does not wait by design (admit's tellStalledTrees says which trees are told). Its
-// issue is that root,
-// and its Reason names the tree's quiet hours, each issue the workflow still runs with its phase,
-// the role whose turn it is and the state of its pull request, and what the controller is to
-// decide. It is told once for each stall: the daemon marks the root with the movement the notice
-// was told for, and tells again only once the tree moves past that mark. When admission sends
-// each is its rule (admit.Admission.wakeController and its callers,
-// admit.Admission.TellController).
+// error: its Role is that role, and the fields of its record (texts.ProviderErrorsRecord) name the
+// turns, the model and the HTTP status the provider answered, where it answered one, Oh My Pi's
+// class of the error where the daemon names it, and what the daemon does about the last turn: how
+// often at most it sends the task again, or that the turn ran no prompt of the daemon's
+// (supervise's tellOfProviderErrors, ProviderErrorsNotice). It is told once for each run of such
+// turns (supervise.Claim's ProviderErrorRun says what ends a run); nothing is held and nothing is
+// bounded, because a chain's bottom refusing deterministically costs one request every ten minutes.
+// It is one of the two kinds of these that an architect is told as well, in a notice row of its
+// own, with claim-write-refused below (the daemon's providerErrorRunReached says which architect,
+// and for which run none). A tree-stalled notice names a root of the daemon's own whose tree has
+// stopped: nothing of the tree has moved for longer than `stalled_tree_notice_hours`, no claim of
+// it is at work, and it does not wait by design (admit's tellStalledTrees says which trees are
+// told). Its issue is that root, and the fields of its record (texts.TreeStalledRecord,
+// admit.TreeStalledNotice) name how long the tree has been quiet, each issue the workflow still
+// runs with its phase, the role whose turn it is and its pull request and state, what the
+// controller reads first, and what it decides among. It is told once for each stall: the daemon
+// marks the root with the movement the notice was told for, and tells again only once the tree
+// moves past that mark. When admission sends each is its rule (admit.Admission.wakeController and
+// its callers, admit.Admission.TellController).
 //
 // A parked-decision notice names a person's decision on a tree Legion is not running, which
 // nobody inside the tree will hear: a spec decision the notice executor could not deliver to the

@@ -60,8 +60,8 @@ func taskTree(t *testing.T, r *retroRig, pr int) []string {
 }
 
 // The task of a retro after a close (P11) opens as every retro task does, carries the task's steps
-// as every task of its run does, names the pull request only where the issue has one, says that
-// the issue is closed, and sends a finding to the tree's root architect: it names the role topic
+// as every task of its run does, names the pull request only where the issue has one, names
+// `closed: true`, and sends a finding to the tree's root architect: it names the role topic
 // of LEGION-208's architect, the root's, and never that of LEGION-209's, which owns the
 // grandchild that closed.
 func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
@@ -108,9 +108,9 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 
 // The retro task of an issue still in the workflow whose pull request merged before its retro
 // sends a finding to the tree's root architect too (R2): it names the root architect's role topic
-// and never the owning architect's, beside the retro's first line, the run's steps and the pull
-// request. The control is the same issue whose pull request is open: its retro is the ordinary
-// one, and its task names no architect's topic.
+// and never the owning architect's, beside the retro's kind, issue, phase and branch, the run's
+// steps and the pull request. The control is the same issue whose pull request is open: its retro
+// is the ordinary one, and its task names no architect's topic.
 func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

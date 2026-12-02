@@ -349,12 +349,12 @@ const LookIDKey = "look_id"
 // a look is still open then, a look's bound later each time (workflow's checkBound), so LastLook
 // is when the bound comes due rather than when the last look starts. The bound is in whole days
 // (BoundDays) where it is whole days, and otherwise as Go writes the duration (BoundDuration,
-// such as 36h0m0s, 1h30m0s or 0s), exact to the nanosecond, as main named such a bound (its
-// boundText): cut to whole days it would be no bound the check has, and a decimal number of hours
-// names most bounds under an hour only nearly. The pending summary that named the wake goes in
-// the summary block, by the checking role. A spec that is a view on an ancestor's requirement
-// blocks names that ancestor (ViewOf, as every phase task of the issue does), CheckOpenedAt is
-// when the check opened, the time a look's evidence is read from, and LookID is the look's own id.
+// such as 36h0m0s, 1h30m0s or 0s), exact to the nanosecond: cut to whole days it would be no
+// bound the check has, and a decimal number of hours names most bounds under an hour only nearly.
+// The pending summary that named the wake goes in the summary block, by the checking role. A spec
+// that is a view on an ancestor's requirement blocks names that ancestor (ViewOf, as every phase
+// task of the issue does), CheckOpenedAt is when the check opened, the time a look's evidence is
+// read from, and LookID is the look's own id.
 // The report names both back, from this task alone: the task is the one text that gives the role
 // the id, which is a secret (dispatch://INFRA-3518's R3).
 type CheckLookRecord struct {

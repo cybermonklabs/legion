@@ -1047,7 +1047,7 @@ func TestWorkerBackgroundOfARoleWhoseCompletionWasAcceptedTellsNobody(t *testing
 // A worker whose process reported background work of its own and then died with its pod comes
 // back in a replacement process that reports nothing until its first turn ends: a Claude Code
 // worker reports its activity at the Stop hook alone (packages/claude-envoy/src/legion-phase-hook.ts,
-// sendActivity). Here the replacement's one turn is the relaunch's own sentence, at whose end
+// sendActivity). Here the replacement's one turn is the relaunch's own note, at whose end
 // this rig reports nothing, and nothing else prompts it. The report the dead process left is then
 // the claim's only activity record, and it describes a job the pod replacement killed. The
 // worker is the one this issue is about — up, between turns, holding no task, quiet past the
@@ -1191,7 +1191,7 @@ func TestSilentPhaseWorkerWhoseReminderReArmedAfterTheSweepReadGetsItsTaskOnceIt
 // replaced it: the route authenticated it just before the launch and writes it just after the
 // launch's clear. Written, it would stand on the new launch as the replacement's own report, and
 // a Claude Code replacement, which reports only at its Stop hook, and whose one turn here is the
-// relaunch's own sentence, would never be repaired, its architect told instead, at the background
+// relaunch's own note, would never be repaired, its architect told instead, at the background
 // bound, of a job the pod replacement killed. The store writes a report only onto the launch it
 // belongs to (store's PutClaimActivity), so the sweep reads the replacement as a session that has
 // reported nothing and sends it its phase's task at the silence bound.

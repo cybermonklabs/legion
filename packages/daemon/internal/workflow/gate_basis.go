@@ -467,8 +467,8 @@ func servesSentence(root, ancestor string, serves []string) string {
 	return servesOpening(root, ancestor) + ": " + strings.Join(serves, ", ") + "."
 }
 
-// servesOpening is the opening of each text that names the ancestor's requirements the checks of
-// root serve: servesSentence's, and the basis-opened message's line above the list of them
+// servesOpening is the opening of each sentence that names the ancestor's requirements the checks
+// of root serve: servesSentence's, and the basis-opened message's line above the list of them
 // (basisOpenedMessage).
 func servesOpening(root, ancestor string) string {
 	return fmt.Sprintf("The checks of %s serve these requirements of %s", root, ancestor)

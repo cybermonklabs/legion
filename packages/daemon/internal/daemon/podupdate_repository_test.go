@@ -665,11 +665,12 @@ func TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) 
 
 // The notice of a replacement that took work reads the record as the message on a gone pod does
 // (roundMove): where the record cannot be read when the notice is queued, it names the work that
-// no branch holds by the repository of the round's pod, podUpdateRepo, and not by origin, in what
-// it says the read found and in what it says of the disk, and its sentence of the pushed work is
-// the one of a gone pod whose record could not be read. The round is over a drift that breaks the
-// pod (roundBreakingDrift), so it replaces the pod over the work its read found (roundKeeps).
-// Control: with the failed read taken as no move, the notice names that work at origin.
+// no branch holds by the repository of the round's pod, podUpdateRepo (repo), and not by origin,
+// and says that the record could not be read (moved_to_unread). The round is over a drift that
+// breaks the pod (roundBreakingDrift), so it replaces the pod over the work its read found
+// (roundKeeps).
+// Control: with the failed read taken as no move, the notice carries neither repo nor
+// moved_to_unread, so that work is read at origin.
 func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))

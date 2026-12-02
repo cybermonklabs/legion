@@ -1321,9 +1321,10 @@ type Deps struct {
 	RetroWakeHolds func(ctx context.Context, issue string) (bool, error)
 	// RetroAfterCloseHolds says whether the retro Legion runs after the close of issue, on the run
 	// the claim's held task names (Delivery.RetroRun), is still open: no report, no bound and no
-	// `todo` has ended it. Such a task names no phase, so no phase drops it, and its text says the
-	// issue is closed and the retro moves it nowhere, which is false once a todo has taken the
-	// issue into a new run (workflow's EndOpenRetro), and once the retro has ended any other way
+	// `todo` has ended it. Such a task names no phase, so no phase drops it, and its record names
+	// closed: true, an issue that is closed (what the retro does about that is the worker
+	// prompt's), which is false once a todo has taken the issue into a new run (workflow's
+	// EndOpenRetro), and once the retro has ended any other way
 	// nothing of it is owed: false drops it rather than sends it. It is asked only about the task
 	// of a retro after a close. nil holds every delivery.
 	RetroAfterCloseHolds func(ctx context.Context, issue string, run RetroRun) (bool, error)
@@ -1379,16 +1380,17 @@ type Deps struct {
 	TaskText func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	// WorkingCopy is what a worker's held task (a delivery that names a phase, or the task of a
 	// retro after a close, Delivery.RetroRun) says now of the working copy its role works: its text
-	// and the news it carries (Delivery.News), with the task's working copy line written again, at
-	// the moment the task is about to be sent, from the repository the claim's process works
-	// (c.WorkingRepository), in the text and in the start's own text the news follows. The task was
-	// composed from the issue's record when its start was written and is held until a send, and
-	// neither that record nor the process need stand where they stood then: the record follows a
-	// correction of the issue's repository at once, while the process goes on in the workspace it
-	// was started in until its next launch, and that launch moves the line. A claim that records no
-	// working repository, and a task with no such line, are answered as they are. It is asked at
-	// every send of such a task (startSend), the one place a prompt goes out, and nil leaves every
-	// task as it was queued.
+	// and the news it carries (Delivery.News), with the task's working copy (its branch and
+	// directory fields, or the working copy line of a task an earlier release composed in prose)
+	// written again, at the moment the task is about to be sent, from the repository the claim's
+	// process works (c.WorkingRepository), in the text and in the start's own text the news follows.
+	// The task was composed from the issue's record when its start was written and is held until a
+	// send, and neither that record nor the process need stand where they stood then: the record
+	// follows a correction of the issue's repository at once, while the process goes on in the
+	// workspace it was started in until its next launch, and that launch moves the working copy. A
+	// claim that records no working repository, and a task that holds no working copy, are answered
+	// as they are. It is asked at every send of such a task (startSend), the one place a prompt goes
+	// out, and nil leaves every task as it was queued.
 	WorkingCopy func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	// TreeClosable answers whether the operator may close this claim's tree: false refuses the
 	// close, and an error is the read itself failing, which the caller sees as a failure rather
@@ -2070,9 +2072,9 @@ type Machine struct {
 	// restarted inside such a park records the end without it, from what the claim still holds.
 	cutTurnOf string
 	// carried is which of the claim's two untold records a prompt this machine sent to the claim's
-	// current process carried the sentence of (sentences, Delivery.message): the session the claim
+	// current process carried the note of (sentences, Delivery.message): the session the claim
 	// abandoned, and what its last let-go ended, each marked only where the prompt's text carries
-	// that record's own sentence. It is what confirmCarrying reads to mark each record told, so a
+	// that record's own note. It is what confirmCarrying reads to mark each record told, so a
 	// turn whose prompt went out before a record existed — the takeover of a process another
 	// runtime still runs, whose relaunch the pacing parks — tells nothing of it. It is set where
 	// the send goes out (startSend), and goes with the process (letGo) and, for the record of the
@@ -5296,7 +5298,7 @@ type AbandonedSession struct {
 	At          time.Time `json:"at"`
 	// Told is whether the agent that replaced the session has been told of it, so it is told in
 	// the first task it actually takes and in no later one, and ToldBy is the delivery whose
-	// confirmation told it, as confirmCarrying states. A sentence told twice is the harmless way
+	// confirmation told it, as confirmCarrying states. A note told twice is the harmless way
 	// round, where losing it strands a worker reading an empty transcript as a fresh start
 	// (dispatch://INFRA-714).
 	Told   bool   `json:"told,omitempty"`
@@ -5700,7 +5702,7 @@ const (
 // task's, and the background work its own activity report named. It is read here, first,
 // because everything it reads goes with the process below, and the launch that follows clears
 // the report. noEnd records nothing. The mark of a task taken back from that process's turn goes
-// with the process too (cutTurnOf), and so do the marks of the sentences a prompt to it carried
+// with the process too (cutTurnOf), and so do the marks of the notes a prompt to it carried
 // (carried): the next process has been sent nothing yet. So does the copy of the news of the
 // approved design that a prompt to it carried, on a task no turn confirmed (Delivery.Carried,
 // copyTurnNews, which writes none once no prompt is outstanding): no turn of that prompt can start

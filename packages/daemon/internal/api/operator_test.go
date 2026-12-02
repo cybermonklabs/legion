@@ -1377,7 +1377,7 @@ func TestListAnswersEveryClaim(t *testing.T) {
 
 // The list shows what supervision has counted against a claim and how its task will be sent: the
 // deaths its agent has had with work outstanding, and that a death interrupted its task, which is
-// sent behind the sentence saying so.
+// sent behind the note saying so.
 func TestListShowsAClaimsDeathsAndItsInterruptedTask(t *testing.T) {
 	h := newHarness(t)
 	token := claim.Token("legion-legion-legion-209-implementer")

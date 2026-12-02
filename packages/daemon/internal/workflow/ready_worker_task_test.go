@@ -108,8 +108,8 @@ func TestAQueuedStartOfThePhaseCoversASecondReadyOfItsWorker(t *testing.T) {
 
 // A tester whose claim becomes ready holding only the daemon's own delivery of a relaunch's record
 // (supervise.Delivery.Relaunch) holds no task: that delivery carries no run, phase or entry, only
-// the sentence of what the relaunch ended. So it is queued its phase's resume task, as a claim
-// holding nothing is, rather than left with nothing to do once it has read that sentence.
+// the note of what the relaunch ended. So it is queued its phase's resume task, as a claim
+// holding nothing is, rather than left with nothing to do once it has read that note.
 func TestAReadyWorkerHoldingOnlyARelaunchDeliveryIsGivenItsPhaseTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

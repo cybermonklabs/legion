@@ -901,7 +901,7 @@ func TestClaimOwedIsNoLookItsTesterHasNotTaken(t *testing.T) {
 }
 
 // The daemon's own delivery of a relaunch's record is no work of the claim's (supervise.HoldsTask,
-// dispatch://INFRA-3276): it carries the sentence of what the last let-go ended and no run, no
+// dispatch://INFRA-3276): it carries the note of what the last let-go ended and no run, no
 // entry and no look, so a claim holding it is answered by the record and by what it was left
 // serving, as a claim holding nothing is, whether or not a turn has confirmed that delivery. A
 // tester left serving a look of a done issue's open check owes that look. A tester in its own open

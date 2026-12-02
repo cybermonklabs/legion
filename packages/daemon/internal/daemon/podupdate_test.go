@@ -1633,8 +1633,7 @@ func keptVolumeMovedTo(to string) string {
 
 // keptWorkMovedTo is what a message of a round on the issue says of the work on such a kept
 // volume, unpushed being the words that message names the work with: the message on a gone pod
-// (keptVolumeMovedTo) and the message of a replacement that passed over a role
-// (TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved).
+// (keptVolumeMovedTo).
 func keptWorkMovedTo(unpushed, to string) string {
 	return "This issue moved from the repository `" + podUpdateRepo + "` " +
 		"to the repository `" + to + "`. " +

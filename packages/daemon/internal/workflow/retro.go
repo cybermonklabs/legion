@@ -272,10 +272,10 @@ func rootArchitectTopic(issue record.Issue) (string, error) {
 
 // retroAfterCloseTask is the task of the retro after the close of stood's issue: the phase
 // assignment of its retro (PhaseAssignment, at the standing of its run's retro, with the pull
-// request where the issue has one), which says that the issue is closed (Closed: the retro moves
-// it nowhere, and the retro skill's steps that move work back do not apply) and where a finding
-// goes (R2): one the retro finds unmet goes to the tree's root architect on its role topic, topic,
-// whether or not the pull request merged. The start that carries it names no phase.
+// request where the issue has one), which names that the issue is closed (Closed; what the retro
+// does about that is the worker prompt's) and where a finding goes (R2): one the retro finds
+// unmet goes to the tree's root architect on its role topic, topic, whether or not the pull
+// request merged. The start that carries it names no phase.
 func retroAfterCloseTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
 	task := PhaseAssignment(stood, at, record.PhaseRow{}, pr, PhaseMove{})
 	task.Closed, task.FindingsTo = true, topic

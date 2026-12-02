@@ -494,7 +494,7 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 		t.Fatalf("the relaunched tester holds %+v, want the daemon's own delivery of the relaunch's note", relaunch)
 	}
 
-	// The resume task's row takes the place of the sentence's delivery, and nothing goes into the
+	// The resume task's row takes the place of the note's delivery, and nothing goes into the
 	// turn the busy answer named.
 	sentBefore := len(rig.conn.Prompts())
 	rig.run()

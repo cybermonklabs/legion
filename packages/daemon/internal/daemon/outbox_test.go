@@ -1951,7 +1951,7 @@ func TestAResumeStartDeliversItsTaskUnlessTheClaimHoldsTheOneItResumes(t *testin
 }
 
 // A death in a turn takes the task back unconfirmed and marked interrupted, for the relaunch to
-// send behind the sentence saying so; one that keeps dying is held (failed) with that task. When a
+// send behind the note saying so; one that keeps dying is held (failed) with that task. When a
 // re-admitted tree's promotion then starts the claim, its resume task is the same work, so the
 // start delivers nothing more: the claim, relaunched, holds the interrupted task alone.
 func TestAResumeStartMeetingATaskADeathTookBackDeliversNothingMore(t *testing.T) {

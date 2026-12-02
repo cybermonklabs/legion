@@ -65,7 +65,7 @@ func TestARelaunchsFactsRideTheRootArchitectsCatchUp(t *testing.T) {
 	}
 }
 
-// A root architect that holds only the daemon's own delivery of a relaunch's sentence, not yet
+// A root architect that holds only the daemon's own delivery of a relaunch's note, not yet
 // taken, owes no work: that delivery carries no run, phase or entry and names no person's
 // decision, and the architect stays live through the wait to read it. So it holds neither the
 // root's wait on a person nor the telling of a person's act after the hand-back, where a task the
@@ -104,7 +104,7 @@ func TestARelaunchSentenceDeliveryHoldsNoRootsWaitOnAPerson(t *testing.T) {
 // store's RoleRuns): the claim's pending delivery comes back with its id, which is all that says a
 // delivery is the daemon's own delivery of a relaunch's record (supervise.Delivery.Relaunch). A
 // read that left the id behind would hand owed every pending delivery as a task the architect had
-// not taken, so a root holding only the relaunch's sentence would never enter its wait.
+// not taken, so a root holding only the relaunch's note would never enter its wait.
 func TestARelaunchDeliveryHoldsNoRootsWaitOnAPersonOverTheStore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

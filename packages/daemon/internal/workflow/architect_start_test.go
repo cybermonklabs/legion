@@ -740,8 +740,8 @@ var restingOnTheRoot = taskText(texts.RestingRootsRecord{TaskHead: texts.TaskHea
 	Resting: []texts.RestingRootStep{{Root: "LEGION-300", Step: string(record.DesignStepSpec), Phase: phase.Implementing}}})
 
 // The roots that rest on the root's approval are named in every shape, apart from what a person
-// decided (dispatch://INFRA-3320, R8): after the decided text and before the shape's own words, so
-// each shape still carries its own label alone and still ends on its own closing sentence. A root
+// decided (dispatch://INFRA-3320, R8): after the decided text and before the shape's own record, so
+// each shape still carries its own label alone and still ends on its own record. A root
 // past admitted under its own power, which the derivation gives no first act, is given them too,
 // and the narrowing of a held task writes them again, whether the task is of an entry or of none
 // and whether or not a decision is left, so a task with no decision left still names them.
@@ -809,7 +809,7 @@ func TestTheArchitectTaskNamesTheRootsRestingOnItInEveryShape(t *testing.T) {
 //
 // What decides it is the entry and not the held task's text, which the narrowing is not given:
 // whatever wording a release wrote a derived task in, the instruction is written again, so a
-// closing sentence reworded by a later release costs no first act.
+// later release that words a task's first act otherwise costs no first act.
 func TestNarrowingARootsArchitectTaskKeepsItsShape(t *testing.T) {
 	t.Parallel()
 	stays := childDecision()

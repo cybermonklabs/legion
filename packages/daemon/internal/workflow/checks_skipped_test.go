@@ -322,11 +322,12 @@ func lanesSkipped(id int64) []record.AttemptRun {
 //
 // Each of these is told to every role: (b) a settlement that adds a skipped run and changes a told
 // run's conclusion; (c) one in which a skipped run replaces a told run of another conclusion; (d)
-// after (a), one that changes a conclusion, naming every check, the skipped ones included; (e) one
-// that adds a new run concluded success, one that adds a new run concluded failure, and one that
-// adds a new run concluded success beside the three skipped runs of (a); (f) a head's first
-// settlement with skipped runs among its checks, of a head that never settled and of a head a
-// push left after a settlement of the head before it was told; and one that changes a commit
+// after (a), one that changes a conclusion, naming every check that did not pass and every skipped
+// one, the skipped ones of (a) included, and counting those that passed; (e) one that adds a new
+// run concluded success, one that adds a new run concluded failure, and one that adds a new run
+// concluded success beside the three skipped runs of (a); (f) a head's first settlement with
+// skipped runs among its checks, of a head that never settled and of a head a push left after a
+// settlement of the head before it was told; and one that changes a commit
 // status beside new skipped runs. What a newer run of a told check by each word tells, alone or
 // beside skipped runs, TestEachChangeOfACheckBesideSkippedRunsTellsAndWakesAsR6Says holds.
 //

@@ -306,9 +306,9 @@ func newsStartQueued(run record.RoleRun) bool {
 // waits until the task is taken (workflow.NewsWaitsForTask).
 //
 // The daemon's own delivery of a relaunch's record is no task (supervise.HoldsTask), as
-// workflow's owed reads it for the same question: it carries only the sentence of what the
+// workflow's owed reads it for the same question: it carries only the note of what the
 // relaunch ended, a newer task takes its place while no prompt of it waits on a result (the
-// machine's queue), and that task carries the sentence in front of its own text. So a claim that
+// machine's queue), and that task carries the note in front of its own text. So a claim that
 // holds it alone is queued its news-only start, and the summary says a task tells the member now.
 // Should the start meet a prompt of it still waiting on its result, the machine refuses the start
 // as it refuses one behind any untaken task, and the start retries on its backoff until that

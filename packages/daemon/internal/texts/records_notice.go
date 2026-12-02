@@ -888,12 +888,13 @@ type PlanVersionFacts struct {
 // (workflow's retroHeldNotice, record.HoldForChildren): the retro and the implementer whose work
 // the hold keeps (Phase, Role), what holds it (Hold, the code of the hold: an issue beneath it,
 // a root resting on its approval, or an open child), each issue the retro waits for
-// (WaitingFor), whether the parent came back to its retro by a move back (MovedBack), and, since
-// the notice tells the architect to end a child, the two texts dispatch://INFRA-3178's R6 has such
-// a notice say, word for word as main's notice gave them, which R8 of dispatch://INFRA-3686 keeps:
-// record.StatusNotTakenYet (StatusNotTakenYet) and the eight things of record.EndChildRule
-// (EndChildRule). The daemon starts the retro by itself when the last of them leaves the workflow
-// (workflow's releaseHeldParents).
+// (WaitingFor), whether the parent came back to its retro by a move back (MovedBack), and, where
+// the hold is over issues beneath it or open children so the notice tells the architect to end a
+// child, the two texts dispatch://INFRA-3178's R6 has such a notice say, word for word as main's
+// notice gave them, which R8 of dispatch://INFRA-3686 keeps: record.StatusNotTakenYet
+// (StatusNotTakenYet) and the eight things of record.EndChildRule (EndChildRule); a hold over a
+// resting root carries neither. The daemon starts the retro by itself when the last of them leaves
+// the workflow (workflow's releaseHeldParents).
 type RetroHeldRecord struct {
 	NoticeHead
 	Role              claim.Role  `json:"role,omitempty"`

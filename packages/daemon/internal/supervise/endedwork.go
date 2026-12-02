@@ -215,7 +215,7 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // compaction or that end gives the claim back in, ready or idle. A turn Oh My Pi started under
 // the compaction (compacting.inTurn) is a turn as any other.
 //
-// A record written here is new words, so a prompt that carried the sentence of the record it
+// A record written here is new words, so a prompt that carried the note of the record it
 // replaces carried none of this one: the mark of such a prompt goes (Machine.carried), and only a
 // prompt sent from here on tells this record when its turn begins (confirmCarrying).
 //
@@ -240,7 +240,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string) {
 	// The pending task's turn was cut off where this let-go's own decision takes the task back
 	// (interrupted, cutTurnOf), whatever the claim's state: a turn that ended before its prompt's
 	// result came leaves the claim idle with the task confirmed, and a take-back from there sends
-	// it again as interrupted, behind this record's sentence (Delivery.message). Where a turn was
+	// it again as interrupted, behind this record's note (Delivery.message). Where a turn was
 	// running, a task it confirmed was in it. A confirmed task no decision takes back is in no
 	// turn cut off: the turn whose end runs a held suspension (suspendHeldAtEnd), whose task
 	// settle retires instead, and an idle claim's let-go that takes nothing back (suspendNow).

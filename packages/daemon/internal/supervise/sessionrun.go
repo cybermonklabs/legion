@@ -136,9 +136,9 @@ func diedEnding(beforeReady bool, cause string) string {
 // relaunch, the relaunch of a turn ended past its bound, or the keeper's retry of a claim that end
 // failed — spawns a fresh agent, and what the old process ended is recorded before the forget, which
 // tells the fresh agent none of it (forgetSession). The fresh agent is told in its first prompt
-// which session it replaces and why (abandonedTask), and one Warn line names the old session, the
-// reason and how each of the two launches ended (dispatch://INFRA-2045 R4). The old session's
-// transcript stays in its store.
+// which session it replaces and why (AbandonedSessionNote), and one Warn line names the old
+// session, the reason and how each of the two launches ended (dispatch://INFRA-2045 R4). The old
+// session's transcript stays in its store.
 //
 // A session the claim may not clear yet — one it records and does not hold, whose role the Envoy
 // listener still names it the holder of (mayForget) — is resumed as before, and the line says why;
@@ -183,9 +183,9 @@ func (m *Machine) replaceEndedSession(ctx context.Context) (applied bool) {
 // keeper's start message, the daemon's own task of no row, resumes nothing:
 // RequestDeliver.ResumesNothing), and the wake gate lets every launch of the controller through by
 // identity, so for the controller exempt is read for this rule alone. The
-// fresh agent is told in its first prompt which session it replaces and why (abandonedTask), and
-// one Warn line names the old session, the reason and when it started (R4). The old session's
-// transcript stays in its store.
+// fresh agent is told in its first prompt which session it replaces and why
+// (AbandonedSessionNote), and one Warn line names the old session, the reason and when it started
+// (R4). The old session's transcript stays in its store.
 //
 // The age is the time the session id records, a UUIDv7, so it survives a daemon restart and a new
 // pod. An id of another form says nothing of its age: the session is resumed, and one Warn line,

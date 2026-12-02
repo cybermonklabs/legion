@@ -819,9 +819,9 @@ func pwForwards() []pwForward {
 // reviewing before that, is one an older daemon left, and the move drops it all the same. It reads
 // that the move took the parent into awaiting_children and dropped the merge forward, and what the
 // move tells (dispatch://INFRA-3320 R10): with one that had not landed, the implementer is sent
-// one role message that names it, and the worker the move stops is told in the phase-ended
-// message's form for that worker; with none, or one that landed, the implementer is sent no role
-// message and the stopped worker is told in the plain form.
+// one role message that names it, and the worker the move stops is sent the phase-ended message
+// that names it too, with the role it was asked of; with none, or one that landed, the
+// implementer is sent no role message and the stopped worker is told in the plain form.
 func pwDropsForward(t *testing.T, path pwPath, forward pwForward) {
 	pool := migratedPool(t)
 	admission := path.seed(t, pool)
@@ -903,8 +903,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// parent works). The ask row still queued then finishes undelivered and wakes no role. The
 	// implementer is sent a role message that names the dropped merge forward (the daemon's
 	// TestParentWaitsHoldsEveryPhaseStart reads that a released implementer gets nothing of it),
-	// and the tester, whose hold was delivered, is told in the R10 message to write and push
-	// nothing more, with no `Commit and push`.
+	// and the tester, whose hold was delivered, is sent the phase-ended message, which names the
+	// merge forward the move dropped and the role it was asked of (pwToldR10); what the tester does
+	// with its work is its prompt's.
 	t.Run("a merge forward an older daemon asked in testing, its hold delivered, is dropped when the next pass stops the tester", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)

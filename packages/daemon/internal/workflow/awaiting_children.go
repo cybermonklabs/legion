@@ -107,7 +107,7 @@ type childrenHold struct {
 //   - tells the parent's architect once (awaitingChildrenNotice), in place of the phase-finished
 //     notice the start would have sent (R10);
 //   - tells the role whose phase the move ends, where there is one, that its phase ended
-//     and no task of it follows (record.PhaseEnded into awaiting_children);
+//     (record.PhaseEnded into awaiting_children); that no task of it follows is its prompt's;
 //   - and, where the merge forward it drops is the open ask of the head (record.OpenMergeForward:
 //     not landed, on a pull request that is open) and the implementer was not told it is no
 //     longer its work (record.MergeForward.Withdrawn), tells the role it was asked of
@@ -306,12 +306,14 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, issue record.Is
 // there (standingPart), as it was composed, with none of the decorations the start would have
 // added, which the return's start adds once to the task it gives, after the words that name the
 // return and the children that merged (ReturnFromChildren, start). So the testing task the return
-// builds for a held testing that the implementer's completion raised opens with the held task,
-// since both are built over the implementer's handoff. The release of a hold (retryPhase) holds
-// the task the same way, built on the issue it has put back in the held phase. The notice it sends
-// carries what the one it replaces (noticeFor) would have carried. It tells no role that its phase
-// ended: each move it holds is the completion or the move back of the role it leaves, or the
-// daemon's own move on a review it read, which leaves the reviewer that has just made that review.
+// builds for a held testing that the implementer's completion raised names the same handoff as
+// the held task, since both are built over the implementer's handoff. The release of a hold
+// (retryPhase) holds the task the same way, built on the issue it has put back in the held phase.
+// The notice it sends carries the worker's summary, by that worker, the tester's verdict and the
+// words of a move back that the one it replaces (noticeFor) would have carried. It tells no role
+// that its phase ended: each move it holds is the completion or the move back of the role it
+// leaves, or the daemon's own move on a review it read, which leaves the reviewer that has just
+// made that review.
 func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, to phase.Phase,
 	handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild,
 ) error {
@@ -371,7 +373,7 @@ func childrenWaitReason(parent string, hold childrenHold) string {
 }
 
 // openChildNames names each open child with the status Dispatch shows it in, as the sign-off's
-// refusal and the children-first notice name them: "LEGION-209 (todo), LEGION-210 (backlog)".
+// refusal names them: "LEGION-209 (todo), LEGION-210 (backlog)".
 func openChildNames(open []record.OpenChild) string {
 	named := make([]string, len(open))
 	for i, child := range open {
@@ -589,8 +591,8 @@ func acceptedEntry(row record.PhaseRow) bool {
 //     at or before the held start (record.ReturnStep): testing on today's line, and reviewing on
 //     a walk of an implementer, a reviewer and the owner's acceptance, since no round before the
 //     wait ran on a base that carries the children's merges. That step's worker gets a task of its
-//     own that carries the Handoff line of the implementer's last handoff and names the held start
-//     and its reason (returnTask).
+//     own that names the implementer's last handoff in its handoff fields (handoff_phase,
+//     handoff_version, handoff_commit), the held start and its reason (returnTask).
 //   - Each task it starts names every child of the wait (record.ChildrenWait.Children) that
 //     merged during it, with its pull request, in a children-merged record joined after the task
 //     (mergedChildren). The task is composed here, and its start decorates it once, as every

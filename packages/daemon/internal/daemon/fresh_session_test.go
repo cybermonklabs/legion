@@ -382,7 +382,7 @@ func TestAnArchitectsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *te
 	}
 	rig.register(oldSession, oldSessionFile)
 	// The task the claim owes, which the provider error took back: the retried phase's own task
-	// waits behind it, as it does behind any task the claim still owes. No sentence of an
+	// waits behind it, as it does behind any task the claim still owes. No note of an
 	// abandoned session goes with it: the session is the one the agent was working in.
 	prompts := rig.conn.Prompts()
 	if len(prompts) != 2 || !strings.HasSuffix(prompts[1].Message, phaseTask) || strings.Contains(prompts[1].Message, "abandoned") {

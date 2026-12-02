@@ -4188,7 +4188,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// A claim that, once brought back above, still holds a task of this row's phase and run that
 		// it will work is given that task: one not yet confirmed (a claim whose process is gone keeps
-		// the task it held, and a death in a turn takes the task back unconfirmed, behind the sentence
+		// the task it held, and a death in a turn takes the task back unconfirmed, behind the note
 		// saying so), or one confirmed in the turn the claim is working. The row's own task would
 		// follow it as a second prompt for work already under way, so it is not delivered when it is
 		// the phase's resume task (promotion's) or this row retried a claim that was running nothing —

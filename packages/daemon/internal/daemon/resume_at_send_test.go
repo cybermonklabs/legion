@@ -166,7 +166,8 @@ func TestAResumeAnsweredByAChangesRequestAnApprovalSupersededNamesTheApproval(t 
 }
 
 // The control of the replay: with no approval after it, the changes request is the person's
-// newest review, and the resume task written at its send names it and asks for the revision.
+// newest review, and the resume task written at its send names it, as the act changes_requested
+// with its version and its reason.
 func TestAResumeAnsweredByAChangesRequestStillStandingNamesIt(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)

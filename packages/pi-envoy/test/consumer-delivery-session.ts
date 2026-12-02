@@ -311,7 +311,7 @@ export async function bootConsumer(
     },
     entries: () => [...prior, ...fixture.entries, ...written],
     /** The `envoy-message` cards handed whose text holds `text`: a frame's event id, or the
-     *  name of a notice the session tells itself ("Envoy inbound unavailable"). */
+     *  start of the name of a notice the session tells itself ("Envoy inbound unavailable"). */
     cards: (text: string) =>
       fixture.deliveries.filter(
         (delivery) => delivery.customType === "envoy-message" && delivery.content.includes(text)

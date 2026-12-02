@@ -264,7 +264,8 @@ func queuedRetry(fact intake.CheckWakeDue) bool {
 // names it and a resumed session tells the check from its last phase task by it. Then the facts of
 // the look: the look, what woke it, whether it is the last, the pull request, the merge commit
 // (left out where the record holds none, which the reader then reads from GitHub), and the
-// check's bound with the time of the look at that bound, the last. The bound is BoundAt less
+// check's bound with the time it comes due (last_look), at which the last look starts or, while a
+// look is still open then, a look's bound later each time (checkBound). The bound is BoundAt less
 // OpenedAt, both whole microseconds as Postgres keeps them (openCheck), so every look names the
 // same bound. It is in whole days where it is whole days, and otherwise as Go writes the
 // duration (bound_duration), exact to the nanosecond: cut to whole days it would name no bound the

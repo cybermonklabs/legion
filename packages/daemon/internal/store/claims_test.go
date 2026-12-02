@@ -283,7 +283,7 @@ func TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter(t *testi
 // A task is queued uninterrupted, and a death marks it interrupted — and, when its pod ran out of
 // memory, marks that too — by writing the same delivery again: both marks only ever reach the
 // store through the upsert's update. They have to survive that write, or a restart re-sends the
-// task without the sentence saying its turn was interrupted and without the note saying the pod
+// task without the note saying its turn was interrupted and without the note saying the pod
 // ran out of memory.
 func TestARePutDeliveryCarriesItsInterruption(t *testing.T) {
 	t.Parallel()
@@ -418,7 +418,7 @@ func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 }
 
 // The ladder a provider error puts a task on outlives the daemon that armed it: the count says
-// which step the next send waits, and the sentence is what that send puts in front of the task
+// which step the next send waits, and the note is what that send puts in front of the task
 // (dispatch://INFRA-956 R2). The claim's own run of such turns is beside them, because that is
 // what the provider-errors notice is counted from, and neither a restart nor a re-put of the
 // delivery under a new id may lose either.
@@ -961,7 +961,8 @@ func TestClaimsRefusesAStoredRoundRepositoryThatIsNoRepository(t *testing.T) {
 // The repository a claim's process works is read back as the repository it was written as
 // (supervise.Claim.WorkingRepository), and so is the zero Repository of a launch that named none,
 // which is not none recorded: after a restart it is what every task sent to that process names
-// in its working copy line. A claim that records no process reads back with none.
+// in its working copy (workflow.Engine.WorkingCopyAtSend). A claim that records no process reads
+// back with none.
 func TestTheRepositoryAClaimsProcessWorksRoundTrips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

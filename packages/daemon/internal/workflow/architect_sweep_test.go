@@ -280,13 +280,13 @@ func TestArchitectSweepStartPendingHoldsTheRowBackWhileOneIsOnItsWay(t *testing.
 // and on nothing in the task's text. A task the derivation wrote is derived again from the record
 // as it stands (ArchitectStartTask) rather than read off the row, since a text composed once and
 // sent again can name a kept decision another telling has already claimed. That is so of the
-// derivation's every task: the one that ends in a shape's closing sentence, the one it writes for
-// a root past admitted under its own power, which is what a person decided and no closing sentence
-// (its second rule), and no task at all, which the upgrade leaves on the rows it fills. An entry
-// the resume of a person's answer raised is sent the start that resume wrote, built from the wait
-// the row keeps: that wait and no text, claiming nothing, whatever the stored text ends in. Its
-// send renders the task from the record as it stands then (ResumeAwaitedRootTask), so a review the
-// person's approval answered since is not told as standing.
+// derivation's every task: the one that ends in a shape's record, the one it writes for a root past
+// admitted under its own power, which is what a person decided and no first act (its second rule),
+// and no task at all, which the upgrade leaves on the rows it fills. An entry the resume of a
+// person's answer raised is sent the start that resume wrote, built from the wait the row keeps:
+// that wait and no text, claiming nothing, whatever the stored text ends in. Its send renders the
+// task from the record as it stands then (ResumeAwaitedRootTask), so a review the person's
+// approval answered since is not told as standing.
 func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 	t.Parallel()
 	const resumed = "kind: root-resume\nissue: LEGION-208\nact: ask\nask: \"dispatch://LEGION-208/ask/ask-q\"\ngate_open: false\ngate_armed: true"

@@ -651,12 +651,12 @@ func heldAtRelaunch(t *testing.T, task string) (*harness, string) {
 
 // A confirmation taken back as another turn's takes back the telling it made (moveTelling), in the
 // order INFRA-264 showed: a relaunched worker holds a task that was not in the cut turn, so it is
-// not Interrupted, and the ready sends it behind the record's sentence. An Envoy notice starts a
+// not Interrupted, and the ready sends it behind the record's note. An Envoy notice starts a
 // turn while that prompt is on its way — in flight, or acknowledged and waiting for its turn — and
 // the start is taken for the task's, which confirms it and tells the record by that delivery. Oh My
 // Pi then answers the prompt busy, at the send or after its acknowledgement: the turn was the
 // notice's, so the confirmation goes, and the telling with it, in the store as in memory. The agent
-// read the notice and never the sentence, so the task the turn's end sends carries it again, and
+// read the notice and never the note, so the task the turn's end sends carries it again, and
 // the turn that takes that prompt tells it.
 func TestARelaunchSentenceIsToldAgainWhenItsConfirmationIsTakenBack(t *testing.T) {
 	const task = "implement the plan"

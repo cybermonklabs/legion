@@ -14,9 +14,9 @@ import (
 )
 
 // requestedPodUpdateReasons is the reasons a round the project's controller asked for records
-// (requestPodUpdate). The round's ask states them to each role ("The reasons are: …",
-// supervise.UpdateTask), and every later notice of the round names them, as a drift's round
-// names what drifted.
+// (requestPodUpdate). The round's ask states them to each role (its reasons field,
+// supervise.UpdateTask), and every later notice of the round names them (its drift field, or the
+// reasons of the update of an update-stalled notice), as a drift's round names what drifted.
 const requestedPodUpdateReasons = "the project's controller asked for the replacement of this pod"
 
 // requestPodUpdate opens the update round over issue's pod on the request of the project's

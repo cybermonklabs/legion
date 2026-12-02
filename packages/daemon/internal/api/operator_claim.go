@@ -172,7 +172,7 @@ type DeliveryView struct {
 	QueuedAt    time.Time   `json:"queuedAt"`
 	DeliveredAt *time.Time  `json:"deliveredAt,omitempty"`
 	ConfirmedAt *time.Time  `json:"confirmedAt,omitempty"`
-	// Interrupted is a task a process died in a turn of: it is sent behind the sentence saying so
+	// Interrupted is a task a process died in a turn of: it is sent behind the note saying so
 	// (`supervise.Delivery.Interrupted`). Absent for every other task.
 	Interrupted bool `json:"interrupted,omitempty"`
 	// SendFailures, LastSendFailureAt and LastSendError are how many sends of this task came

@@ -3716,7 +3716,7 @@ func keptRefs(decisions []record.ParkedDecision) string {
 //
 // One prompt comes from no row at all: the daemon's own delivery of what a relaunch ended, which a
 // claim holding no task is given at its ready (supervise's queueRelaunch, dispatch://INFRA-3276
-// R3). Its text is the relaunch's sentence alone, so it tells no decision, and the invariant holds
+// R3). Its text is the relaunch's note alone, so it tells no decision, and the invariant holds
 // it to that: a reference in it is a telling no row accounts for.
 func (r *keptRun) observe() {
 	for _, tree := range r.roots {

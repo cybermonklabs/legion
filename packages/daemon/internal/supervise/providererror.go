@@ -88,9 +88,9 @@ func promptRetryDelay(attempt int) time.Duration {
 // back to zero (promptResulted).
 //
 // What that turn's confirmation told goes back to untold with it (takeBackPending, moveTelling),
-// so the re-sent task carries the abandoned session's sentence, the record of the last let-go, or
-// both, again. A provider error is a model call that failed — often the turn's first, whose model
-// never read the prompt — so the sentence may have reached nobody, and where an earlier call of
+// so the re-sent task carries the abandoned session's note, the last let-go's note, or both,
+// again. A provider error is a model call that failed — often the turn's first, whose model
+// never read the prompt — so the note may have reached nobody, and where an earlier call of
 // the turn did read it, it is told twice rather than lost.
 //
 // The decision is made here, from this prompt's own result and nothing else
@@ -504,7 +504,7 @@ func (m *Machine) waitsForProviderError(delivery string) bool {
 // the next provider error only makes longer. R2 has a newer task replace it. The other is the
 // daemon's own delivery of a relaunch's record (relaunchTask, queueRelaunch) while no prompt of
 // it is waiting on a result (Machine.outstanding): it holds no work of the claim's, only the
-// record's sentence, which the newer task carries in front of itself while the record is untold
+// record's note, which the newer task carries in front of itself while the record is untold
 // (Delivery.message). Once Oh My Pi has acknowledged a prompt of it, that prompt's turn is the
 // session's next, and the newer task waits for it as for any task's.
 //

@@ -905,8 +905,9 @@ func (LingerDeadline) namedIssue() (string, bool) { return "", false }
 // tick, which queues a tick notice, it queues none: a slot its pass's own release leaves free
 // wakes the controller as any fact's pass does (admit.Admission.wakeForFreeSlot), and nothing
 // else. The rows a re-admission freed while the pause held (admit's releaseTreeSlots) wake
-// nothing; the resume's notice tells the controller of that capacity. Where the pass fails, the
-// next pass the rule runs promotes the line, and any other fact that writes nothing runs none.
+// nothing; an operator's resume queues the controller's project-resumed notice, which names the
+// pause it ended, who resumed and when. Where the pass fails, the next pass the rule runs promotes
+// the line, and any other fact that writes nothing runs none.
 //
 // It carries nothing, as EntrySweep carries nothing: the pass reads the whole project. Its event
 // is keyed on the pause the resume ended (internal/daemon's applyResumePass), so a resume applies

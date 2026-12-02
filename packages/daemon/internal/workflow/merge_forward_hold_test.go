@@ -25,7 +25,7 @@ import (
 )
 
 // heldIn is the hold of the merge forward of conflictHead onto main to role, the worker of at, for
-// why: the message that tells role to stop writing the workspace while another role merges.
+// why: the message that holds the phase of role while another role merges the base forward.
 func heldIn(role claim.Role, at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: role, Step: record.MergeForwardHold, Head: conflictHead, Base: "main", Phase: at,
 		PullRequest: 42, Why: why}

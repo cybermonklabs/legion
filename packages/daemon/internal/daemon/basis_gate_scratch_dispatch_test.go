@@ -770,7 +770,7 @@ func insertAtEnd(markdown string) map[string]string {
 //  7. Released, the call answers 200 and the step opens before its seed runs: R plans, nobody is
 //     asked, the design-approved notice names P's document and version, one message on R records
 //     the opening whole, the state and R's record name the basis, the view fact reads P, the
-//     planner's task carries the view sentence, R's catch-up names the basis, P's architect is
+//     planner's task names P in view_of, R's catch-up names the basis, P's architect is
 //     told once that R rests on it, P's catch-up names R, P's first phase waits while R is open,
 //     and no notice queued on R or on P and no role message of R's tree says a person approved
 //     R's document. The seed then runs and leaves the step open.

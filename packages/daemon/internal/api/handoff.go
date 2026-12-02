@@ -567,7 +567,7 @@ func claimServes(c supervise.Claim, issue record.Issue) (serving uint64, entry i
 //
 // Every case after the first reads a task: the first asks supervise.HoldsTask. A claim holds
 // none when it holds nothing and when it holds only the daemon's own delivery of a relaunch's
-// record (supervise.Delivery.Relaunch), which carries the sentence of what the relaunch ended and
+// record (supervise.Delivery.Relaunch), which carries the note of what the relaunch ended and
 // no work; the reason says which, so that delivery is said as what it is rather than read as a
 // task of no run, which is an operator's own.
 func heldTaskNotCurrent(issue string, current uint64, p phase.Phase, pending *supervise.Delivery) string {

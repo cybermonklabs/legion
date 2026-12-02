@@ -3497,11 +3497,12 @@ func (s *supervision) endRoundWhosePodWent(ctx context.Context, issue string, gr
 }
 
 // repositoryMove is what a message of a round says of the repository the round's pod was built
-// from (podWentMessage, workspaceTakenNotice), as roundMove reads it. The zero value is
+// from (podWentMessage), and what the workspace-taken notice carries of it (workspaceTakenNotice:
+// repo, moved_to, moved_to_unread and old_workspace), as roundMove reads it. The zero value is
 // no move: the record was read and holds that repository, or the round recorded none, and the
-// message sends each role to origin. from and to together are a move: from is the repository the
-// pod was built from, and to the one the record holds now. from alone is the round's repository
-// where the record could not be read (unread).
+// message sends each role to origin, while the notice carries none of those fields. from and to
+// together are a move: from is the repository the pod was built from, and to the one the record
+// holds now. from alone is the round's repository where the record could not be read (unread).
 type repositoryMove struct {
 	from, to ghrepo.Repository
 }

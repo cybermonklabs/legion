@@ -91,7 +91,7 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"summary"}},
 	{kind: texts.CheckLook, variants: []string{"bound-last"}, from: "workflow/check.go:checkTask (This is the last look)",
 		keys: []string{"last"}},
-	{kind: texts.CheckLook, variants: []string{"hours"}, from: "workflow/check.go:checkTask, boundText (a bound that is not whole days, as Go writes the duration)",
+	{kind: texts.CheckLook, variants: []string{"hours"}, from: "workflow/check.go:checkTask, CheckLook (a bound that is not whole days, as Go writes the duration)",
 		keys: []string{"bound_duration", "last_look"}},
 	{kind: texts.ArchitectStart, from: "workflow/architect_start.go:ArchitectStartTask (the root)",
 		keys: []string{"issue"}},

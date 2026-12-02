@@ -302,7 +302,7 @@ func TestASuspendOverADeadProcessAfterARestartLandsOnceTheReadFindsItGone(t *tes
 // written it sends the clean stop of the dead process's Envoy session (sessionGone), and it takes
 // the dead turn's task back with the note of the end the read found (goneOutOfMemory). It records
 // that end as the death it is (recordEnd, endDied), so the task goes back behind the record's
-// sentence naming the death. A pod that ran out of memory is the commonest end of a process in
+// note naming the death. A pod that ran out of memory is the commonest end of a process in
 // that window, so both verdicts of gone are asked, in both windows.
 //
 // The negative controls are the stop dropped from the suspension, where the listener would keep

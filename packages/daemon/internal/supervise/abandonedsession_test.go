@@ -151,11 +151,11 @@ func TestEveryAbandonmentIsRecordedWithItsOwnReason(t *testing.T) {
 
 // A prompt the agent refused reached nobody, so the abandoned session is still owed to the fresh
 // agent: the task goes back in the queue and the claim and the store both still record the
-// sentence as untold. The prompt the agent does acknowledge carries it again, and the turn that
+// note as untold. The prompt the agent does acknowledge carries it again, and the turn that
 // takes that prompt is what marks it told — not the acknowledgement, which Oh My Pi gives at a
 // prompt's admission and can still follow with a busy answer — so the task after it is the task
 // alone. Marking it where the send started instead left the first task the fresh session actually
-// read without the branch, the handoffs and the sentence that says an older session existed at all
+// read without the branch, the handoffs and the note that says an older session existed at all
 // (dispatch://INFRA-714).
 func TestARefusedPromptLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
 	h := newHarness(t)
@@ -195,7 +195,7 @@ func TestARefusedPromptLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
 	}
 }
 
-// The abandoned session's sentence is told at the confirmation of the prompt that carried it, by
+// The abandoned session's note is told at the confirmation of the prompt that carried it, by
 // the rule the record of a let-go follows (confirmCarrying). The pinned Oh My Pi acknowledges a
 // prompt at its admission and can then answer it busy (lateRefused): the fresh agent is in a turn
 // of its own and never read that prompt, so the abandonment is still untold and the task the

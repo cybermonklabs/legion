@@ -2173,14 +2173,14 @@ func (a *Admission) carriedGate(ctx context.Context, tx pgx.Tx, key string, gate
 //
 // Rows are freed here only under a pause, and they reach neither the pass's released list nor the
 // controller's slot-free wake (wakeForFreeSlot): the project is still paused, so a wake would call
-// the controller to fill capacity it cannot use, and the resume's notice tells it of the capacity
-// instead. The resume's pass promotes the root into one of them at most, and into none while its
-// tree's cleanup is reserved or a Dispatch blocker holds it, and its own release finds nothing, so
-// no slot-free wake follows for these rows. A member arriving from another tree keeps the row it
-// held there (Waiting's queued-root loop), so only the tree's own root coming back reaches this.
-// Each release is logged with the slots the project holds after it, lowered in slot order, as
-// releaseSlots logs its own; the count is read here, where every caller of logSlot counts, and
-// only when something was released.
+// the controller to fill capacity it cannot use, and the resume's notice names the pause it ended,
+// who resumed and when, and no capacity. The resume's pass promotes the root into one of them at
+// most, and into none while its tree's cleanup is reserved or a Dispatch blocker holds it, and its
+// own release finds nothing, so no slot-free wake follows for these rows. A member arriving from
+// another tree keeps the row it held there (Waiting's queued-root loop), so only the tree's own
+// root coming back reaches this. Each release is logged with the slots the project holds after
+// it, lowered in slot order, as releaseSlots logs its own; the count is read here, where every
+// caller of logSlot counts, and only when something was released.
 func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) error {
 	released, err := a.store.ReleaseTreeSlots(ctx, tx, tree)
 	if err != nil || len(released) == 0 {
@@ -2199,13 +2199,14 @@ func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string
 // keepStaleApproval keeps, for the architect start of the root key re-admission is clearing, the
 // person's approval a gate of its holds that no longer stands for the version its document has
 // since moved to: the new generation's architect registers each step again on a cleared gate, and
-// its start task (workflow.Engine.ParkedDecisionTask) tells it to request approval of the latest
-// version. One approval is kept, read from the first required step that holds such an approval,
-// because readmitted_approvals keeps one row for each root; it carries that step, so the task
-// names the document the person reviewed rather than the spec of every deployment. The required
-// steps are the ones the root's tree is gated on (record.TreeSteps), so a Verification document
-// its architect registered as criteria beside a deployment that gates spec and not criteria is
-// read after the spec, as every other rule of the gate reads it.
+// its start task (workflow.Engine.ParkedDecisionTask) names the version the person approved and
+// the latest version, and the architect's prompt has it request approval of the latest version.
+// One approval is kept, read from the first required step that holds such an approval, because
+// readmitted_approvals keeps one row for each root; it carries that step, so the task names the
+// document the person reviewed rather than the spec of every deployment. The required steps are
+// the ones the root's tree is gated on (record.TreeSteps), so a Verification document its
+// architect registered as criteria beside a deployment that gates spec and not criteria is read
+// after the spec, as every other rule of the gate reads it.
 //
 // Whether the approval stands is the gate's own rule (record.GateOpen, dispatch://INFRA-6065 R5),
 // not a comparison of version numbers: with a Dispatch that gives its verdict on the document, an

@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// providerErrorTaskText is the work the cases below give the claim, so a prompt's own sentence is
+// providerErrorTaskText is the work the cases below give the claim, so a prompt's own note is
 // told from the task behind it.
 const providerErrorTaskText = "implement the plan"
 

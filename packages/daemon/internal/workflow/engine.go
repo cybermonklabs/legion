@@ -2705,8 +2705,10 @@ func heldBy(code string, issues []string) acceptanceHold {
 // names is the issues h names joined as a sentence lists them, which the refusals carry.
 func (h acceptanceHold) names() string { return strings.Join(h.issues, ", ") }
 
-// The words each hold acceptanceHeld answers names its issues with: the clause every text that
-// names the issues of a hold reads before them (holdTexts.holding, and its refusals).
+// The words each hold acceptanceHeld answers names its issues with: the clause the refusals of a
+// hold and the reason beside a todo set back on a held root read before its issues
+// (holdTexts.holding, and its refusals); the retro-held notice names those issues as a field
+// (retroHeldNotice).
 const (
 	beneathHolding   = "these issues beneath it are still in the workflow"
 	restingHolding   = "these roots that rest on its approval are still in the workflow"
@@ -2752,7 +2754,9 @@ const (
 )
 
 // holdTexts is what one hold acceptanceHeld answers says wherever it is named. holding is the
-// clause every text that names the hold's issues reads before them (acceptanceHold.holding).
+// clause the refusals of the hold and the reason beside a todo set back on a held root read before
+// the hold's issues (acceptanceHold.holding); the retro-held notice names those issues as fields
+// (retroHeldNotice).
 // refusals is the refusal text of each act the hold refuses (acceptanceHold.refusal): a format of
 // the issue's key (%[1]s) and the names the hold carries (%[2]s), and a sign-off's of the step a
 // held acceptance goes back to (%[3]s, heldAcceptanceBack); the two holds over children end with

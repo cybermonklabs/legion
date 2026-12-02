@@ -693,9 +693,9 @@ func TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport(t *testing.T
 // says it is streaming. Either the task still holds, and the answer confirms it (sendPending's
 // askFirst branch), or the issue has left its phase, and the drop puts the claim in working with
 // no task (answerAskFirstAfterDrop). The process dies in that turn. The record names the turn,
-// says the daemon has no report of it (EndedWork.Reported false), and the sentence says so. The
+// says the daemon has no report of it (EndedWork.Reported false), and the note says so. The
 // control is a report read after the answer: it is the turn's own, counted as a report, and the
-// sentence says that the turn's subagents and background jobs are gone, with no word that the
+// note says that the turn's subagents and background jobs are gone, with no word that the
 // daemon has no report.
 func TestARelaunchRecordsAReportOlderThanATurnTheAgentSaysItIsInAsNoReport(t *testing.T) {
 	for _, through := range []struct {

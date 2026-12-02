@@ -568,8 +568,8 @@ func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now ti
 // queued for nobody would only be dropped by the ready that follows. No catch-up of a hand-over
 // is paced: it answers a person who is waiting, and it reaches an architect the daemon did not
 // wake, so it is due at once (the zero moment QueueCatchUp reads as now). Nor does one carry the
-// sentence of what a relaunch ended, which only a launch's ready knows: the prompt the claim's
-// own machine sends carries that sentence whatever becomes of a catch-up. Each catch-up tells the
+// note of what a relaunch ended, which only a launch's ready knows: the prompt the claim's
+// own machine sends carries that note whatever becomes of a catch-up. Each catch-up tells the
 // owner its owed acceptance after it by the ready's one rule (tellOwedAfterCatchUp), so a
 // hand-over to a session the owner-step did not reach queues one owner-step with the whole task,
 // and none while an owner-step of the run is queued.

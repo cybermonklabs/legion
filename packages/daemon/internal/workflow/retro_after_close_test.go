@@ -424,8 +424,8 @@ func runRetroOf(t *testing.T, pool *pgxpool.Pool, issue string, generation uint6
 // its close, and no start of the retro phase: the implementer's (the retro's agent on main), naming
 // run, no phase, no entry and no look, at the issue's generation as it stands, whose task is the
 // phase assignment of the retro as every retro task is (the issue, the phase retro, the working
-// copy, which a rig that places no working copy writes naming the branch alone), and says that the
-// issue is closed. It answers that start.
+// copy, which a rig that places no working copy writes naming the branch alone), and names
+// `closed: true`. It answers that start.
 func assertOneRetroStart(t *testing.T, pool *pgxpool.Pool, key string, run uint64, mark int64) record.SuperviseRequest {
 	t.Helper()
 	issue := issueRecord(t, pool, key)

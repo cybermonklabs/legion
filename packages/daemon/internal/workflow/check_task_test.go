@@ -50,8 +50,9 @@ func TestTheCheckTaskNamesItsCheckInTheFormAReportSendsBack(t *testing.T) {
 	}
 }
 
-// A look's bound reaches its agent as a sentence says it: production_check_hours takes a decimal
-// number of hours, so one hour and 90 minutes reach the task as well as whole days.
+// A check's bound reaches the bound's wake as a sentence says it (record.ProductionCheck
+// LastWakeDetail, which the check's view shows): production_check_hours takes a decimal number of
+// hours, so one hour and 90 minutes reach that wake as well as whole days.
 func TestBoundTextSaysTheBoundAsASentenceDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

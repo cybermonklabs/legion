@@ -1513,10 +1513,11 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	// The state directory is absolute from the load on, made so against the configuration file's
 	// directory and then the working directory, and every reader takes this path: the start's
 	// registry, the worker stream socket, the panes' files and their home, and the tmux workspace
-	// directory each phase task's working copy line names. So the line break the line ends at is
-	// refused here, in the very path the daemon uses. Each refusal names the key alone, never the
-	// path: a path holding a line break is no clean path, and one may be a secret of several lines
-	// pasted where the path goes.
+	// directory the working copy of each phase task names, in its `directory` field or, in a task
+	// an earlier release composed in prose, in its working copy line, which ends at the task's
+	// first line break. So a line break is refused here, in the very path the daemon uses. Each
+	// refusal names the key alone, never the path: a path holding a line break is no clean path,
+	// and one may be a secret of several lines pasted where the path goes.
 	absolute, err := filepath.Abs(underConfig(*file.StateDir, configDir))
 	if err != nil {
 		return Config{}, fmt.Errorf("resolve state_dir: %w", err)

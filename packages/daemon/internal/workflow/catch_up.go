@@ -307,7 +307,7 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // The daemon's own delivery of a relaunch's record is no task (supervise.HoldsTask), so a claim
 // that holds that alone is read as holding nothing. The phase's task that this queues takes that
 // delivery's place while no prompt of it waits on a result, or waits for its turn to end
-// (supervise's queue), and carries the sentence in front of itself while the record is untold.
+// (supervise's queue), and carries the note in front of itself while the record is untold.
 // A worker that came back holding only that delivery — its ready found it holding one from an
 // earlier launch its agent never read — would otherwise be given no phase task at all. A task of
 // news of the approved design alone is no work of the phase either (supervise.HoldsWork): it tells

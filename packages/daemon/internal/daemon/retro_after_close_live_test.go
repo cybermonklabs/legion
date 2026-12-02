@@ -4,13 +4,14 @@
 // last run had no retro, Legion runs that retro after the close, in the way it runs a production
 // check after a merge, and the retro of an open issue whose pull request merged sends its findings
 // to the tree's root architect the same way. Each retro's agent gets one task after the close,
-// whose text says the issue is closed, that the retro moves it nowhere and that the retro skill's
-// steps that move work back do not apply, and where a finding goes; it completes with a plan
-// rating, which the daemon takes and the Dispatch stand-in records beside the retro's row; the
-// issue's status stays as the close left it; and an issue whose last run had its retro, or that
-// Legion never started, gets none. scripts/e2e/retro-after-close.sh builds this driver with
-// `-tags e2e` and owns the nats-server and the PostgreSQL it runs against, through the run
-// lib/live-daemon-proof.sh makes around every whole-daemon live proof.
+// whose fields say the issue is closed (`closed: true`) and where a finding goes (`findings_to`),
+// which the worker prompt reads as the retro moving it nowhere and the retro skill's steps that
+// move work back not applying; it completes with a plan rating, which the daemon takes and the
+// Dispatch stand-in records beside the retro's row; the issue's status stays as the close left it;
+// and an issue whose last run had its retro, or that Legion never started, gets none.
+// scripts/e2e/retro-after-close.sh builds this driver with `-tags e2e` and owns the nats-server
+// and the PostgreSQL it runs against, through the run lib/live-daemon-proof.sh makes around every
+// whole-daemon live proof.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
 // whole-daemon harness (startDaemonLogging). Facts enter only by the transports production has: the
@@ -340,9 +341,10 @@ func (r *retroLive) until(what string, bound time.Duration, cond func() bool) {
 // starts; C's implementer pushes a head; C's architect writes done on G. A parent starts no phase
 // while a Dispatch child of it is open (main's awaiting_children, #4592): G's filing moves C, its
 // implementer in the middle of its phase, into awaiting_children, and the implementer pushes what
-// it has, as the move tells it to, and stops; G's close brings C back to implementing. G's retro
-// agent gets one task after the close, whose text holds each clause of R2 and names T's architect's
-// role topic, not C's; the retro completes with a plan rating; G's status stays done.
+// it has, as its prompt has it do on the phase-ended message, and stops; G's close brings C back
+// to implementing. G's retro agent gets one task after the close, whose fields hold each field of
+// R2 (requireR2) and name T's architect's role topic as findings_to, not C's; the retro completes
+// with a plan rating; G's status stays done.
 func (r *retroLive) grandchildClosed() {
 	c, g := r.newKey(), r.newKey()
 	r.child = c
@@ -380,9 +382,10 @@ func (r *retroLive) grandchildClosed() {
 }
 
 // child-closed (A1): T's architect writes done on C, whose implementer pushed a head. The same as
-// the grandchild's: one task, whose text holds each clause of R2 and names T's architect's role
-// topic, not that of C's own architect, which step 1 registered; a retro that completes; C's status
-// stays done; and a backward move of C with the retro agent's grant is refused BACKWARD_REFUSED.
+// the grandchild's: one task, whose fields hold each field of R2 (requireR2) and name T's
+// architect's role topic as findings_to, not that of C's own architect, which step 1 registered;
+// a retro that completes; C's status stays done; and a backward move of C with the retro agent's
+// grant is refused BACKWARD_REFUSED.
 func (r *retroLive) childClosed() {
 	c := r.child
 	if c == "" || r.childArchitect == nil {
@@ -1903,7 +1906,7 @@ func (r *retroLive) retrosAfterClose(issue string) (opened, open int) {
 }
 
 // retroTasksSince is how many retro tasks role's claim on issue was given after mark: a prompt
-// naming the phase retro, and, for a retro after a close, saying that the issue is closed.
+// naming the phase retro, and, for a retro after a close, naming `closed: true`.
 func (r *retroLive) retroTasksSince(issue string, role claim.Role, mark taskMark, closed bool) int {
 	r.t.Helper()
 	token := r.token(issue, role)
