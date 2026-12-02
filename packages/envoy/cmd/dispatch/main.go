@@ -60,7 +60,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -741,10 +740,6 @@ func main() {
 	// installation, so it counts on nothing.
 	gitHubCalls := githubrate.NewCounter()
 
-	// The answers reads this process serves, each timed from the moment it enters the route's
-	// handler chain, as its access-log line times it: the API records them, and the keyword fill
-	// (textversions.Run, below) pauses on them, so the two share this one Latency.
-	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
 		WebDistDir:     webDistDir,
@@ -768,7 +763,6 @@ func main() {
 		AgentPublisher: agentPublisher,
 		Files:          fileStore,
 		Lifetime:       ctx,
-		AnswersLatency: answersLatency,
 	}
 	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
@@ -1481,14 +1475,12 @@ func main() {
 	// serves and fills, its passes woken by every commit that wrote an event (its own wake on
 	// api.EventsChannel, above), and every other process stands by for the hold, woken by a
 	// hold's release and a 10 s retry. A lease taken per pass (duty.RunWoken) would move the fill
-	// between processes from pass to pass, and the pause each batch asks first reads the answers
-	// reads of the process that writes (answersLatency). Its goroutine starts here, once all it
-	// runs with exists, but the fill takes nothing and writes nothing until serving closes, after
-	// the server listens and the registry of live server processes admits this process
+	// between processes from pass to pass, and the pause reads only this process's shared pool.
+	// Its goroutine starts here, but the fill takes nothing and writes nothing until serving
+	// closes, after the server listens and the registry of live server processes admits this process
 	// (joinRegistry, below). So it never runs inside a migration, and never in a process that the
-	// registry refuses or is still waiting to admit: its pause reads the answers reads this process
-	// serves, and a process the registry has not admitted serves none. Every way out from here
-	// waits for the fill (waitFill) only once ctx is cancelled, or exits without waiting for it:
+	// registry refuses or is still waiting to admit. Every way out from here waits for the fill
+	// (waitFill) only once ctx is cancelled, or exits without waiting for it:
 	// once ctx is cancelled, a fill still waiting for serving returns at once, having taken
 	// nothing, and a serving fill commits or rolls back its batch in flight and releases its hold
 	// through the pool, before the pool closes. DISPATCH_SEARCH_FILL=off starts no fill at all:
@@ -1510,7 +1502,7 @@ func main() {
 			if err := textversions.Run(ctx, textversions.Config{
 				Leases:   textVersionsLeases,
 				Horizon:  background.EventHorizon(),
-				Latency:  answersLatency,
+				PoolWait: database.Pool,
 				Serving:  serving,
 				Events:   textVersionsEventsWake,
 				Released: textVersionsReleasedWake,

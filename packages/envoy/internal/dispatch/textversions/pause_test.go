@@ -9,234 +9,145 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestThePauseFollowsTheAnswersReadsThisProcessServes holds the fill's pause to each state the
-// fill is in, filling or paused, with the answers reads that move it or leave it, one row each. A
-// row writes two events and runs a fill of one event a batch, its pause the one a serving process
-// sets (pauser.waitUntilFast) on answers reads a sessionanswers.Latency records, on a fake clock
-// that moves only where the row moves it and as the paused fill waits. The row's reads before the
-// fill, while its first batch runs and while it is paused bring the state and the event the row
-// names. The row reads each pause: how many batches had begun when it paused, every one of them
-// committed and none begun while it lasted; how long it lasted; and the lines it logged among the
-// batches'.
-func TestThePauseFollowsTheAnswersReadsThisProcessServes(t *testing.T) {
+func TestThePauseFollowsThePoolsWait(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// before brings the reads to the row's state as the fill asks before its first batch;
-		// duringFirstBatch runs once the first batch's transaction has begun; whilePaused runs
-		// each step once the fill has been paused its at.
-		before, duringFirstBatch []readStep
-		whilePaused              []timedStep
-		want                     []observedPause
+		name      string
+		batchTime time.Duration // time between the two batches' first samples
+		growth    time.Duration // time accumulated in the shared pool during the first batch
+		waits     int           // one sleep per second spent paused before taking the second batch
+		newWait   time.Duration // time the pool accumulates during the first second of the pause
+		cancel    bool
+		shares    []float64 // values in the pause and continue logs, in order
 	}{
-		{
-			name: "filling, no read over 800 ms in 10 s and none running over 800 ms: the next batch runs",
-			before: []readStep{
-				readBegins("slow"), timePasses(900 * time.Millisecond), readEnds("slow"),
-				timePasses(9200 * time.Millisecond),
-				readBegins("800 ms"), readBegins("running"), timePasses(800 * time.Millisecond), readEnds("800 ms"),
-			},
-		},
-		{
-			name: "filling, a read ended over 800 ms: no next batch",
-			before: []readStep{
-				readBegins("slow"), timePasses(801 * time.Millisecond), readEnds("slow"),
-				timePasses(4 * time.Second),
-			},
-			want: []observedPause{{after: 0, lasted: 6 * time.Second}},
-		},
-		{
-			name:        "filling, a read has run over 800 ms and not ended: no next batch",
-			before:      []readStep{readBegins("slow"), timePasses(801 * time.Millisecond)},
-			whilePaused: []timedStep{{5 * time.Second, readEnds("slow")}},
-			want:        []observedPause{{after: 0, lasted: 15 * time.Second}},
-		},
-		{
-			name:             "filling, a read turns slow while a batch runs: that batch commits; no next batch",
-			before:           []readStep{readBegins("slow"), timePasses(500 * time.Millisecond)},
-			duringFirstBatch: []readStep{timePasses(400 * time.Millisecond)},
-			whilePaused:      []timedStep{{2 * time.Second, readEnds("slow")}},
-			want:             []observedPause{{after: 1, lasted: 12 * time.Second}},
-		},
-		{
-			name:   "paused, 10 s pass with no slow read: continues",
-			before: []readStep{readBegins("slow"), timePasses(900 * time.Millisecond), readEnds("slow")},
-			whilePaused: []timedStep{
-				{2 * time.Second, readBegins("800 ms")}, {2800 * time.Millisecond, readEnds("800 ms")},
-				{9500 * time.Millisecond, readBegins("running")},
-			},
-			want: []observedPause{{after: 0, lasted: 10 * time.Second}},
-		},
-		{
-			name:        "paused, a slow read inside the 10 s: the 10 s start again",
-			before:      []readStep{readBegins("slow"), timePasses(900 * time.Millisecond), readEnds("slow")},
-			whilePaused: []timedStep{{5 * time.Second, readBegins("1 s")}, {6 * time.Second, readEnds("1 s")}},
-			want:        []observedPause{{after: 0, lasted: 16 * time.Second}},
-		},
+		{name: "running below the bound takes the batch", batchTime: time.Second, growth: 499 * time.Millisecond},
+		{name: "running at the bound pauses", batchTime: 10 * time.Second, growth: 500 * time.Millisecond, waits: 1, shares: []float64{0.05, 0}},
+		{name: "paused above the bound at the next second stays paused", batchTime: 9 * time.Second, growth: 700 * time.Millisecond, waits: 2, shares: []float64{0.07, 0}},
+		{name: "paused below the bound takes the next batch", batchTime: 10 * time.Second, growth: 700 * time.Millisecond, waits: 1, newWait: 499 * time.Millisecond, shares: []float64{0.07, 0.0499}},
+		{name: "no acquisition in the window takes the batch", batchTime: 11 * time.Second},
+		{name: "canceled while paused returns without taking the batch", batchTime: 10 * time.Second, growth: 700 * time.Millisecond, waits: 1, cancel: true, shares: []float64{0.07}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			textversionstest.SeedIssue(t, database)
 			broker := events.NewBroker()
-			written := []int64{commitComment(t, database, broker, textversionstest.Issue).id, commitComment(t, database, broker, textversionstest.Issue).id}
-
-			rig := &pauseRig{now: time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC), reads: map[string]sessionanswers.Read{}}
-			rig.latency = sessionanswers.NewLatency(rig.clock)
-			rig.run(row.before)
+			first := commitComment(t, database, broker, textversionstest.Issue).id
+			second := commitComment(t, database, broker, textversionstest.Issue).id
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 
 			var logs logtest.Buffer
 			fill := testFiller(database, events.NewHorizon(database.Pool), &logs)
 			fill.maxEvents = 1
-			pause := newPauser(rig.latency, fill.logger, fill.clock)
-			pause.now = rig.clock
-			pending := row.whilePaused
-			pause.wait = func(ctx context.Context, d time.Duration) error {
-				if d != pauseAskEvery {
-					t.Errorf("the paused fill waited %v to ask again; want pauseAskEvery, %v", d, pauseAskEvery)
-				}
-				if !rig.paused {
-					rig.paused, rig.pausedAt, rig.pausedAfter = true, rig.now, rig.begun
-					if cursor, want := textversionstest.Cursor(t, database), cursorAfter(written, rig.begun); cursor != want {
-						t.Errorf("the fill paused with %d batches begun and its cursor at event %d; want each of them committed, the cursor at event %d",
-							rig.begun, cursor, want)
-					}
-				}
-				until := rig.now.Add(d)
-				for len(pending) > 0 && !rig.pausedAt.Add(pending[0].at).After(until) {
-					rig.now = rig.pausedAt.Add(pending[0].at)
-					pending[0].step(rig)
-					pending = pending[1:]
-				}
-				rig.now = until
-				if rig.now.Sub(rig.pausedAt) > time.Minute {
-					return errors.New("the fill stayed paused for a minute")
-				}
-				return ctx.Err()
-			}
+			start := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+			clock := pauseTestClock{Fake: clocktest.New(start)}
+			total := fakePoolWait(5 * time.Second) // lifetime wait before the first sample
+			pause := pauser{pool: &total, clock: &clock, logger: fill.logger}
 			fill.pause = pause.waitUntilFast
+			var batches []time.Duration
 			fill.pool = batchStarts{txBeginner: database.Pool, begins: func() {
-				if rig.paused {
-					rig.pauses = append(rig.pauses, observedPause{after: rig.pausedAfter, lasted: rig.now.Sub(rig.pausedAt)})
-					rig.paused = false
-				}
-				if rig.begun++; rig.begun == 1 {
-					rig.run(row.duringFirstBatch)
+				batches = append(batches, clock.Now().Sub(start))
+				if len(batches) == 1 {
+					total += fakePoolWait(row.growth)
+					clock.Set(start.Add(row.batchTime))
 				}
 			}}
 
-			if err := fill.toHorizon(t.Context()); err != nil {
-				t.Fatalf("the fill answered %v", err)
+			waits := 0
+			clock.sleep = func(ctx context.Context, delay time.Duration) error {
+				waits++
+				if delay != time.Second || waits > row.waits {
+					t.Fatalf("unexpected pause sleep %d of %v; want %d sleeps of 1 s", waits, delay, row.waits)
+				}
+				if cursor := readCursorRow(t, database).eventID; len(batches) != 1 || cursor != first {
+					t.Fatalf("while paused, %d batches started and the cursor is %d; want one committed batch at %d", len(batches), cursor, first)
+				}
+				clock.Set(clock.Now().Add(delay))
+				if waits == 1 {
+					total += fakePoolWait(row.newWait)
+				}
+				if row.cancel {
+					cancel()
+					// Cancellation and the timer are both ready; model Sleep choosing the timer.
+					return nil
+				}
+				return ctx.Err()
 			}
-			if !slices.Equal(rig.pauses, row.want) {
-				t.Errorf("the fill paused %+v; want %+v (after: the batches begun when it paused; lasted: on the fake clock)", rig.pauses, row.want)
+
+			wantBatches := []time.Duration{0, row.batchTime + time.Duration(row.waits)*time.Second}
+			wantCursor := second
+			var wantErr error
+			if row.cancel {
+				wantBatches = wantBatches[:1]
+				wantCursor, wantErr = first, context.Canceled
 			}
-			if len(pending) > 0 {
-				t.Errorf("the fill continued before the reads of its pause at %v ran", pending[0].at)
+			if err := fill.toHorizon(ctx); !errors.Is(err, wantErr) {
+				t.Fatalf("fill returned %v; want %v", err, wantErr)
 			}
-			if got := readCursorRow(t, database).eventID; got != written[1] {
-				t.Errorf("the fill ended with its cursor at event %d; want event %d, the last written", got, written[1])
+			// The fill may open an empty batch after the last event to find it is caught up.
+			if len(batches) < len(wantBatches) || !slices.Equal(batches[:len(wantBatches)], wantBatches) || waits != row.waits {
+				t.Errorf("batches began at %v with %d sleeps; want first batches at %v with %d sleeps", batches, waits, wantBatches, row.waits)
 			}
-			var lines []string
-			for _, line := range logLines(t, &logs) {
-				if line.Msg == batchMessage || line.Msg == pausedMessage || line.Msg == continuesMessage {
-					lines = append(lines, line.Msg)
+			if row.cancel && len(batches) != 1 {
+				t.Errorf("canceled fill started %d batches; want one", len(batches))
+			}
+			if cursor := readCursorRow(t, database).eventID; cursor != wantCursor {
+				t.Errorf("fill cursor = %d; want %d", cursor, wantCursor)
+			}
+
+			var messages []string
+			var shares []float64
+			for _, record := range logtest.JSONLines(t, logs.String()) {
+				message, _ := record["msg"].(string)
+				switch message {
+				case pausedMessage, continuesMessage:
+					share, ok := record["pool_wait_share"].(float64)
+					if !ok || record["bound"] != 0.05 {
+						t.Errorf("pause log has no numeric pool_wait_share or bound of 0.05: %v", record)
+					}
+					if message == continuesMessage && record["paused_ms"] != float64(1000*row.waits) {
+						t.Errorf("continue log paused_ms = %v; want %d", record["paused_ms"], 1000*row.waits)
+					}
+					shares = append(shares, share)
+					messages = append(messages, message)
+				case batchMessage:
+					messages = append(messages, message)
 				}
 			}
-			if want := pauseLines(row.want, len(written)); !slices.Equal(lines, want) {
-				t.Errorf("the fill logged\n%q\nwant\n%q", lines, want)
+			wantMessages := []string{batchMessage, batchMessage}
+			if row.cancel {
+				wantMessages = []string{batchMessage, pausedMessage}
+			} else if row.waits > 0 {
+				wantMessages = []string{batchMessage, pausedMessage, continuesMessage, batchMessage}
+			}
+			if !slices.Equal(messages, wantMessages) || !slices.Equal(shares, row.shares) {
+				t.Errorf("logs = %q, shares %v; want %q, shares %v", messages, shares, wantMessages, row.shares)
 			}
 		})
 	}
 }
 
-// pauseRig is one row's answers reads, the fake clock they and the pause read, and what the fill
-// did with them: the batches it began, the pause it is in, and the pauses it ended.
-type pauseRig struct {
-	now     time.Time
-	latency *sessionanswers.Latency
-	// reads holds each read the row began and has not ended, by its name.
-	reads map[string]sessionanswers.Read
-	// begun counts the batches the fill began. While paused, the fill has been paused since
-	// pausedAt, with pausedAfter batches begun; pauses are the pauses it ended.
-	begun       int
-	paused      bool
-	pausedAt    time.Time
-	pausedAfter int
-	pauses      []observedPause
+type fakePoolWait time.Duration
+
+func (w *fakePoolWait) SharedAcquireWait() time.Duration { return time.Duration(*w) }
+
+// pauseTestClock advances the fake synchronously so a sleep can check the committed cursor.
+type pauseTestClock struct {
+	*clocktest.Fake
+	sleep func(context.Context, time.Duration) error
 }
 
-// clock is the rig's fake clock.
-func (r *pauseRig) clock() time.Time { return r.now }
+func (c *pauseTestClock) Sleep(ctx context.Context, d time.Duration) error { return c.sleep(ctx, d) }
 
-// run runs steps in order.
-func (r *pauseRig) run(steps []readStep) {
-	for _, step := range steps {
-		step(r)
-	}
-}
-
-// readStep is one move of a row: a read begins or ends, or the clock moves.
-type readStep func(r *pauseRig)
-
-// readBegins begins the read name.
-func readBegins(name string) readStep {
-	return func(r *pauseRig) { r.reads[name] = r.latency.Begin() }
-}
-
-// readEnds ends the read name.
-func readEnds(name string) readStep {
-	return func(r *pauseRig) {
-		r.reads[name].End()
-		delete(r.reads, name)
-	}
-}
-
-// timePasses moves the clock by d.
-func timePasses(d time.Duration) readStep {
-	return func(r *pauseRig) { r.now = r.now.Add(d) }
-}
-
-// timedStep is a step a row runs once the fill has been paused at.
-type timedStep struct {
-	at   time.Duration
-	step readStep
-}
-
-// observedPause is one pause of the fill: how many batches had begun when it paused, and how
-// long it lasted on the fake clock, until the next batch began.
-type observedPause struct {
-	after  int
-	lasted time.Duration
-}
-
-// pauseLines is the lines a fill of batches batches that each write one event logs among its
-// batches' lines when it pauses as pauses say: each pause's two lines after the batch lines of
-// the batches begun before it.
-func pauseLines(pauses []observedPause, batches int) []string {
-	var lines []string
-	for begun := 0; begun <= batches; begun++ {
-		for _, pause := range pauses {
-			if pause.after == begun {
-				lines = append(lines, pausedMessage, continuesMessage)
-			}
-		}
-		if begun < batches {
-			lines = append(lines, batchMessage)
-		}
-	}
-	return lines
-}
-
-// batchStarts is a pool that calls begins before each transaction it begins: as each batch
-// starts.
+// batchStarts calls begins before each batch's transaction.
 type batchStarts struct {
 	txBeginner
 	begins func()
@@ -245,13 +156,4 @@ type batchStarts struct {
 func (b batchStarts) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	b.begins()
 	return b.txBeginner.BeginTx(ctx, options)
-}
-
-// cursorAfter is the cursor a fill of one event a batch holds once begun batches committed over
-// written: the last event they wrote, 0 before any.
-func cursorAfter(written []int64, begun int) int64 {
-	if begun == 0 {
-		return 0
-	}
-	return written[begun-1]
 }

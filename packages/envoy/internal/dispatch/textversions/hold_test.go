@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -481,7 +480,7 @@ func startFillWith(t *testing.T, db *store.Store, released <-chan struct{}, serv
 	config := Config{
 		Leases:   storetest.Leases(t, db.Pool),
 		Horizon:  events.NewHorizon(db.Pool),
-		Latency:  sessionanswers.NewLatency(time.Now),
+		PoolWait: db.Pool,
 		Serving:  process.serving,
 		Released: released,
 	}

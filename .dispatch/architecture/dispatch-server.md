@@ -10,13 +10,14 @@ It also starts the background loops. The README sorts most of them into three sh
 
 The keyword fill (`textversions.Run`, `dispatch-textversions`) takes nothing and writes nothing until the server listens and the registry of live server processes admits the process.
 So the fill never runs inside a migration, and it never runs in a process that the registry refuses or has not admitted yet.
-The pause of the fill reads the answers reads that its process serves, and a process that the registry has not admitted serves none.
 The search coverage counts loop (`embedqueue.RunCounts`) also takes nothing and writes nothing until the server listens and the registry admits the process.
 `joinRegistry` starts the registry's prune (`processes.RunPrune`) and the announcer only after the registry admits the process.
 The fill is a held duty, and it has none of the three shapes above.
 One process at a time holds its `duty.Hold`, `search-text-versions-fill`, and writes `search_text_versions` from the event log, and every other process that runs the fill stands by.
 Its two wakes are on the shared listener: `dispatch_events` wakes the holder's next pass, and `dispatch_duty_holds` wakes a standby's next try for the hold.
-It continues from its cursor row in `search_text_versions_fill`, and before each batch it pauses while an answers read that its process serves has run longer than 800 ms, and for 10 s after such a read ends (`sessionanswers.SlowRead`, `sessionanswers.SlowWithin`).
+It continues from `search_text_versions_fill` and samples the holder's shared pool's cumulative acquisition wait (`store.Pool.SharedAcquireWait`, from `pgxpool.Stat().EmptyAcquireWaitTime()`) before each batch and once a second while paused.
+It pauses at 500 ms or more of wait in 10 s, above brief connection setup waits but enough to detect requests queuing behind the 64 shared connections.
+The fill's batches run on the lease pool and do not add to the signal.
 `store.TextVersionsAt` answers the table at a past time for a search, and refuses a time past the reach of the fill (`dispatch-store`).
 The shutdown waits for the fill, so the fill releases its hold before the pool closes.
 

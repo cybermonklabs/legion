@@ -243,10 +243,8 @@ func Handler(route string, next http.Handler) http.Handler {
 	return HandlerOn(route, next, nil)
 }
 
-// HandlerOn is Handler timing each request on clk, nil being clock.Real(): a server that times
-// work of its own inside the request on a clock a test drives (api's Deps.Clock, which the answers
-// read's sessionanswers.Latency shares in a test) times the request's line on that clock too, so
-// the line and that work read one clock.
+// HandlerOn is Handler timing each request on clk, nil being clock.Real(). The API passes its
+// own clock so its access logs and route code can read the same clock in tests.
 func HandlerOn(route string, next http.Handler, clk clock.Clock) http.Handler {
 	clk = cmp.Or[clock.Clock](clk, clock.Real())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

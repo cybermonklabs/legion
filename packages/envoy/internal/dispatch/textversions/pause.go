@@ -6,63 +6,78 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
-// pauseAskEvery is how often a paused fill asks again whether the answers reads are slow.
-const pauseAskEvery = time.Second
-
-// The lines a pause logs: one as it begins, one as it ends. Each names the threshold it holds to
-// by its attributes, slow_read (sessionanswers.SlowRead) and slow_within
-// (sessionanswers.SlowWithin), so its text stays the same when they change.
 const (
-	pausedMessage    = "dispatch: the keyword fill paused: an answers read took longer than slow_read within the last slow_within, or has run longer than that"
-	continuesMessage = "dispatch: the keyword fill continues: no answers read has taken or run longer than slow_read for slow_within"
+	pauseAskEvery = time.Second
+	pauseWindow   = 10 * time.Second
+	pauseBound    = 0.05
+
+	pausedMessage    = "dispatch: the keyword fill paused: shared pool wait reached the bound"
+	continuesMessage = "dispatch: the keyword fill continues: shared pool wait fell below the bound"
 )
 
-// pauser is the fill's pause (filler.pause), on the statistic of the answers reads this process
-// serves (sessionanswers.Latency), which the answers routes of both versions record and the fill
-// shares. Before each batch the fill asks it whether a read that took longer than
-// sessionanswers.SlowRead ended within the last sessionanswers.SlowWithin, or one has run longer
-// than that and not ended (Latency.Slow); while either holds the fill writes nothing and asks
-// again each pauseAskEvery, and it continues once neither has held for the last SlowWithin. It is
-// asked between batches alone, so a batch that runs as a read turns slow is not interrupted: it
-// commits, and the pause holds the next.
+// PoolWait reports the cumulative wait for successful acquisitions from the process's shared
+// connection pool. The keyword fill itself uses the lease pool.
+type PoolWait interface {
+	SharedAcquireWait() time.Duration
+}
+
+type waitSample struct {
+	at    time.Time
+	total time.Duration
+}
+
+// pauser samples the shared pool before each batch and each second while paused. Only the
+// fill's goroutine uses it. A batch already in flight is not interrupted.
 type pauser struct {
-	latency *sessionanswers.Latency
-	// now is the clock the pause asks Slow at, and wait waits between its asks, or until ctx ends
-	// with its error.
-	now    func() time.Time
-	wait   func(ctx context.Context, d time.Duration) error
+	pool   PoolWait
+	clock  clock.Clock
 	logger *slog.Logger
+
+	samples []waitSample
+	first   int // index of the oldest sample still in the window
 }
 
-// newPauser is the pause on latency's reads, logging to logger, on clock c: it asks Slow at
-// c.Now and waits between its asks on c.Sleep. Latency.Slow compares that now with the times
-// latency records on its own clock, so the two must be one clock. In a serving process both are
-// the wall clock (cmd/dispatch builds sessionanswers.NewLatency(time.Now) and leaves Config.clock
-// nil); a test that gives the fill a fake clock and records reads on latency gives latency that
-// clock too.
-func newPauser(latency *sessionanswers.Latency, logger *slog.Logger, c clock.Clock) pauser {
-	return pauser{latency: latency, now: c.Now, wait: c.Sleep, logger: logger}
+// waitShare is the growth between the oldest and newest samples in the last 10 s, divided by
+// 10 s even if there is not yet a full window of samples. A single sample measures no growth.
+func (p *pauser) waitShare(now time.Time) float64 {
+	total := p.pool.SharedAcquireWait()
+	cutoff := now.Add(-pauseWindow)
+	for p.first < len(p.samples) && p.samples[p.first].at.Before(cutoff) {
+		p.first++
+	}
+	if p.first > 0 && p.first >= len(p.samples)-p.first {
+		p.samples = p.samples[:copy(p.samples, p.samples[p.first:])]
+		p.first = 0
+	}
+	p.samples = append(p.samples, waitSample{at: now, total: total})
+	return float64(total-p.samples[p.first].total) / float64(pauseWindow)
 }
 
-// waitUntilFast returns at once while the answers reads are fast. Otherwise it logs that the fill
-// paused, asks again each pauseAskEvery until they are fast, and logs that it continues, with how
-// long it paused; ctx ending ends the pause with its error.
-func (p pauser) waitUntilFast(ctx context.Context) error {
-	paused := p.now()
-	if !p.latency.Slow(paused) {
+// waitUntilFast logs each transition and returns once the wait is below the bound or ctx ends.
+func (p *pauser) waitUntilFast(ctx context.Context) error {
+	paused := p.clock.Now()
+	share := p.waitShare(paused)
+	if share < pauseBound {
 		return nil
 	}
-	p.logger.Info(pausedMessage, "slow_read", sessionanswers.SlowRead, "slow_within", sessionanswers.SlowWithin)
+	p.logger.LogAttrs(ctx, slog.LevelInfo, pausedMessage,
+		slog.Float64("pool_wait_share", share), slog.Float64("bound", pauseBound))
 	for {
-		if err := p.wait(ctx, pauseAskEvery); err != nil {
+		if err := p.clock.Sleep(ctx, pauseAskEvery); err != nil {
 			return err
 		}
-		if now := p.now(); !p.latency.Slow(now) {
-			p.logger.Info(continuesMessage, "paused_ms", now.Sub(paused).Milliseconds(),
-				"slow_read", sessionanswers.SlowRead, "slow_within", sessionanswers.SlowWithin)
+		// The timer and cancellation can both be ready when Sleep returns.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		now := p.clock.Now()
+		share := p.waitShare(now)
+		if share < pauseBound {
+			p.logger.LogAttrs(ctx, slog.LevelInfo, continuesMessage,
+				slog.Float64("pool_wait_share", share), slog.Float64("bound", pauseBound),
+				slog.Int64("paused_ms", now.Sub(paused).Milliseconds()))
 			return nil
 		}
 	}

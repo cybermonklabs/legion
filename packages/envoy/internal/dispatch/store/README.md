@@ -122,7 +122,9 @@ A new version is a new row, and a row is updated in one case alone: the fill's r
 `search_text_versions_fill` holds the one cursor row of the keyword fill (`internal/dispatch/textversions`): every event at or below its `event_id` has its rows.
 Its `rules` is the lowest rules version that wrote the rows up to the cursor; a batch of a higher version that finds a lower one stored reads again what that version passed over before it writes past the cursor, and only that re-read raises the column.
 The fill writes both tables from the event log while Dispatch serves, under the hold `search-text-versions-fill`.
-It pauses while an answers read that its process serves takes longer than 800 ms (`../../../cmd/dispatch/README.md`, "Background loops").
+Before each batch and once a second while paused, it reads the cumulative acquisition wait on its process's shared pool (`Pool.SharedAcquireWait`, from `pgxpool.Stat().EmptyAcquireWaitTime()`).
+It divides the growth in the last 10 s by 10 s and pauses at or above 0.05 (500 ms in 10 s), above brief waits for new connections but sensitive to waits when all 64 connections are busy.
+The fill uses the lease pool, so it adds no wait to the signal (`../../../cmd/dispatch/README.md`, "Background loops").
 No migration writes a row of either table.
 
 `TextVersions.SQL()` is the relation of the version of each item that held at `TextVersions.Cut`, for a statement to join as `from <SQL()> v`.

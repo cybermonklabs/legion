@@ -2161,10 +2161,9 @@ Each fill, fold and recount takes one advisory lock inside its own transaction, 
 **The keyword fill** (`textversions.Run`) is a held duty, not a loop woken per pass, and it has none of the three shapes above.
 It writes `search_text_versions`, the keyword table of each past version of the searchable text, from the event log (Search, below).
 One process at a time holds its `duty.Hold`, named `search-text-versions-fill`, and fills the table for as long as it serves.
-A lease taken per pass would move the fill from one process to another at each pass, and the pause below reads only the answers reads of the process that writes.
+A lease taken per pass would move the fill from one process to another at each pass, and the pause below measures only the holder's shared pool.
 The fill starts only after the server listens and the registry of live server processes admits this process (Running more than one process, above).
 So the fill never runs inside a migration, and it never runs in a process that the registry refuses or has not admitted yet.
-A process that the registry has not admitted serves no answers read, so the pause below would read nothing.
 `DISPATCH_SEARCH_FILL=off`, read once at boot, defers the fill: the process starts no fill, takes no hold, writes no row of the table or its cursor, and logs `dispatch: the keyword fill is deferred; this process fills no keyword table` once (`setting=DISPATCH_SEARCH_FILL value=off`).
 The same line says whether each table holds a row: `search_text_versions_rows` and `search_text_versions_fill_rows`, each `none` or `some`, read by `select exists(select 1 from public.<table>)`.
 The read reads no column and stops at the first visible row, but it may scan dead rows before that one; the statement timeout below bounds that.
@@ -2201,11 +2200,12 @@ No route reads the table yet (Search, below), so search answers alike with the f
   An event write that rolls back ends with no notification, so nothing else wakes the fill for the events that wait behind it.
   A fill that is caught up holds no timer and sends no statement except the renewal of its hold.
 
-- Before each batch the fill asks `sessionanswers.Latency`, which times the answers reads (`GET /api/v1/agents/{session_id}/answers`) that this process serves.
-  The route times each read from the moment it enters the route's handler chain, as the access-log line times it.
-  The fill pauses while a read that took longer than 800 ms ended within the last 10 s, and while a read has run longer than 800 ms and has not ended.
-  It asks again each second, and it continues when neither condition has held for 10 s.
-  A batch that runs while a read becomes slow commits, and the pause holds back the next batch.
+- Before each batch and once a second while paused, the fill reads its process's cumulative wait for a shared connection (`store.Pool.SharedAcquireWait`, from `pgxpool.Stat().EmptyAcquireWaitTime()`).
+  An acquisition adds to the counter only after it succeeds; a request still waiting has not contributed yet.
+  It keeps samples from the last 10 s and divides the growth between the oldest and newest by 10 s. With no acquisitions in that window, the signal is 0.
+  The fill pauses at or above 0.05 (500 ms of waiting in 10 s) and takes the next batch when the signal falls below it. Each pause and continue logs the signal and bound.
+  Requests queue when all 64 shared connections are busy. The bound is above brief waits for new connections; the fill itself uses the lease pool and adds no wait to the signal.
+  The signal measures one process, not the fleet: with two replicas the holder's pool sees about half the requests. A batch already in flight is not interrupted.
 
 - The cursor row is the one row of `search_text_versions_fill`: every event at or below its `event_id` has its rows.
   The fill creates the row when it finds none.

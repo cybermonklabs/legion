@@ -872,7 +872,6 @@
   - TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks  # 1.0 s
   - TestTheGoingSweepEndsARunPastItsWindowOnce  # 0.3 s
   - TestTheIssueChildrenAnswerWhatMainsStatementDid  # 2.6 s
-  - TestTheKeywordFillPausesWhileTheAnswersReadIsSlow  # 44.2 s
   - TestTheLegionBoardQueuesByRankUntilADaemonRecordsItsWaitingLine  # 0.4 s
   - TestTheListedClosedIssueHoldsAnOpenAsk  # 3.4 s
   - TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle  # 3.5 s
@@ -1765,7 +1764,6 @@
   - TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies  # 1.7 s
   - TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries  # 1.4 s
   - TestTargetedReadsReadAUrnUuidIDAsTheCanonicalID  # 0.8 s
-  - TestTheAnswersReadIsTimedAsTheAccessLogTimesIt  # 0.1 s
   - TestTheBackfillLeavesEveryIndexedKindComplete  # 1.1 s
   - TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes  # 1.8 s
   - TestTheBackgroundWaitHoldsForAnOpenLiveSocket  # 0.4 s
