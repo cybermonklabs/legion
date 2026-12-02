@@ -493,8 +493,8 @@ func TokenOf(environ []string) TokenSource {
 //     a placeholder sent past it is a token GitHub refuses. Such a read works where the machine's
 //     store holds the airlock's roots, where agent-secrets writes no trust bundle, and fails
 //     verifying the airlock where it does not, as it did before a directory's token left the
-//     airlock out. token is not read for it: the placeholder rule above is a gh directory's, and
-//     the caller's own token keeps what it kept before that rule, a placeholder or not.
+//     airlock out. token is not read for it: the placeholder rule above is a gh directory's, so a
+//     placeholder in the caller's own token keeps what any caller's token keeps.
 //
 // The predicate takes the name and the value apart, so a predicate of the earlier shape, which
 // took a name or a whole entry, does not compile in its place. token is the token's own text,
@@ -503,8 +503,6 @@ func TokenOf(environ []string) TokenSource {
 func TokenChildKeeps(environ []string, source TokenSource, token string) func(name, value string) bool {
 	airlocked := source == DirectoryToken &&
 		(cipheraddr.NamesAirlockProxy(value(environ, "HTTPS_PROXY")) || cipheraddr.NamesAirlockProxy(value(environ, "https_proxy")))
-	// Where placeholder is false, the predicate below is the one every token had before the
-	// placeholder rule, case for case.
 	placeholder := airlocked && strings.HasPrefix(token, placeholderPrefix)
 	return func(name, val string) bool {
 		switch {

@@ -3585,6 +3585,8 @@ cat >"$work/instructions.md" <<'EOF'
 This is a throwaway workflow proof on the disposable __LEGION_E2E_PROJECT__ project. A tree's root architect
 starts its tree from the task its start carries and the daemon's `catch-up` notice, as its role
 says: it writes the spec in the issue's own primary document and registers the gate, then waits.
+It gives Legion no plan: it calls no `register_plan`, so each issue runs the project's default
+steps, which this proof walks from its planner on.
 Apart from that, do not act until
 a targeted human Dispatch message gives the next exact proof operation. A phase worker's first
 message is the daemon's task line (`Working copy: branch legion/<key>, directory <dir>.` on a line

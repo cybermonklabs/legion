@@ -113,8 +113,9 @@ set -Eeuo pipefail
 # drops the role's Oh My Pi session and profile (PI_*, OMP_*, OMPCODE), whose session store
 # (OMP_SESSION_SQL_DSN_FILE) holds every agent's conversation of the deployment and whose agent
 # directory (PI_CODING_AGENT_DIR) is the role's live one; its production Envoy and Dispatch (ENVOY_*,
-# DISPATCH_*); its GitHub routing (GH_CONFIG_DIR, GH_TOKEN, GH_HOST, GIT_CONFIG_*), whose credential
-# helper hands out the role's own App tokens; and its Legion role (LEGION_*), all but the run's own
+# DISPATCH_*); its GitHub routing (GH_CONFIG_DIR, GH_TOKEN, GH_HOST, and GIT_CONFIG_COUNT with its
+# GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>), whose credential helper hands out the role's own
+# App tokens; and its Legion role (LEGION_*), all but the run's own
 # inputs (LEGION_E2E_*, LEGION_OMP_PATH). Everything else stays: HOME, PATH, TMPDIR, the XDG and mise
 # directories, the secrets broker's client (AGENT_SECRETS_*), which the run's agent-secrets calls
 # need, proxies and CA files, and the Go and Bun caches. role_environment_dropped holds the names it
@@ -1210,8 +1211,9 @@ cat >"$work/instructions.md" <<'EOF'
 
 This is a throwaway workflow proof. A tree's root architect starts its tree from the task its
 start carries and the daemon's `catch-up` notice, as its role says: it writes the spec in the
-issue's own primary document and
-registers the gate, then waits. Apart from that, do not act until a human Dispatch message targeted
+issue's own primary document and registers the gate, then waits. It gives Legion no plan: it calls
+no `register_plan`, so the issue runs the project's default steps, which this proof walks from its
+planner on. Apart from that, do not act until a human Dispatch message targeted
 at your own session gives the next exact proof operation; it arrives in your session as a message to
 you. Any other notice is not an instruction. Follow your instruction precisely, use the Go-daemon
 Legion tools and handoffs, and do not create work outside the issue's smoke branch.
