@@ -2084,6 +2084,11 @@ def reduce_line(line: str) -> tuple:
 # time by the test it governs, so go compiles the same files with them set as without.
 ENV_ALLOWED = frozenset({
     "AIRLOCK_MODEL",
+    # The deadline packages/envoy/scripts/airlock-mutants.sh gives each run of a test binary it
+    # built (-test.timeout, and a kill a minute past it), which airlock-lean's mutants step sets.
+    # The script reads it, and go reads it nowhere: its `go test -c` builds compile the same files
+    # with it set as without, and each binary run runs the same named tests.
+    "AIRLOCK_MUTANT_RUN_TIMEOUT",
     # The commit a test of internal/testbaseline compares this build with, which envoy-go-race-api's
     # fetch step hands its race step (TestNoRouteOrFieldTheForkPointServedIsGone reads that commit's
     # committed OpenAPI document), and the commit envoy-go-differential's fetch step hands
