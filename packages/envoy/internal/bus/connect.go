@@ -417,10 +417,10 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 	// servers this client was configured with (urls) and the failure's class (natsconn.ConnectionClass),
 	// never a server's URL or the error's text, which names the server it failed at by its host
 	// (refuseRemoteNATS says why that host can be a piece of a credential). The line goes, through
-	// the connection's writer, to logger, the client's (WithLogger), which in a deployed process is
-	// followsDefault and so writes where slog.Default() points, like every other bus line, because a
-	// listener process test fails if a bus line stops being Go's text format
-	// (cmd/listener/startup_test.go, TestListenerLogsFromOtherPackagesKeepTheirHandlers, names the
+	// the connection's writer, to the writer's logger, the client's (WithLogger), which in a
+	// deployed process is followsDefault and so writes where slog.Default() points, like every
+	// other bus line, because a listener process test fails if a bus line stops being Go's text
+	// format (cmd/listener/startup_test.go, TestListenerLogsFromOtherPackagesKeepTheirHandlers, names the
 	// deployed metric filters). The NATS credential never reaches a line: options never sees it,
 	// since credential is applied to the options value afterwards (connect.go, connectTrying) and
 	// holds a public key and a signer, or a token reader, only. The throttle is read on the callback

@@ -22,8 +22,7 @@ const rowEndLine = "the lines the row's callbacks handed over end here"
 // logs that names name and came before it, oldest first. One writer writes its lines one at a
 // time, in the order they were handed over (callbackLines), so once that line is written every
 // line the callbacks handed over before it is written too, and a row that compares what this
-// returns with what it wants exactly fails on a line too many, as it did when each callback wrote
-// its line before it returned.
+// returns with what it wants exactly fails on a line too many.
 func recordsHandedBefore(t *testing.T, lines *callbackLines, logs *capturedLogs, name string) []map[string]any {
 	t.Helper()
 	lines.hand(slog.LevelInfo, rowEndLine, slog.String("name", name))
