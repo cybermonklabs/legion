@@ -100,7 +100,13 @@ describe("is_loopback_nats_url", () => {
     ["http", "nats://127.0.0.1:4222", 1],
   ] as const)("checks %s URL %s", (scheme, url, status) => {
     const check = Bun.spawnSync(
-      ["bash", "-c", `set -u\n${isLoopbackNatsURL}\nis_loopback_nats_url TEST_URL "$1"`, "bash", scheme],
+      [
+        "bash",
+        "-c",
+        `set -u\n${isLoopbackNatsURL}\nis_loopback_nats_url TEST_URL "$1"`,
+        "bash",
+        scheme,
+      ],
       { env: { ...process.env, TEST_URL: url } }
     );
     expect(check.stderr.toString()).toBe("");
