@@ -173,10 +173,11 @@ const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
 // testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS), a person's marks (the
 // api package's personMarksLockNamespace, "MARK"), a project's stored eval figures (the evals
 // package's lockProjectFigures, "FIGS"), the eval refresher's watch of a person's write (the
-// evals package's watchLockNamespace, "YELD") and the boot's repository rename pass
-// (store.repoRenameLockNamespace, "RNAM"), and with the hashtext of a name by the
-// issue-dependency locks (api's lockProjectIssueDependencies and the deployment's own,
-// lockDeploymentIssueDependencies); no two of those first keys are equal.
+// evals package's watchLockNamespace, "YELD"), the boot's repository rename pass
+// (store.repoRenameLockNamespace, "RNAM"), the delivery change log (the delivery package's
+// lockChangesStatement, 6900) and the Legion observations (legion.ObservationsLockKey, 6901), and
+// with the hashtext of a name by the issue-dependency locks (api's lockProjectIssueDependencies and
+// the deployment's own, lockDeploymentIssueDependencies); no two of those first keys are equal.
 const copiedAsksLockNamespace int32 = 0x434F5059
 
 // lockProjectCopies serialises, for a project document, its project's copy bookkeeping: a
@@ -213,9 +214,12 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // project's stored eval figures' (the evals package's lockProjectFigures), under which one
 // transaction at a time writes them, the eval refresher's watch of a person's write (the evals
 // package's watchLockNamespace), under which the line of a rollback a person's write caused waits
-// for the end of the transactions it rolled back, and the boot's repository rename pass's
-// (store.repoRenameLockNamespace), so a copy lock cannot collide with any of those. hashtext is 32
-// bits wide, so two projects can still share the second key.
+// for the end of the transactions it rolled back, the boot's repository rename pass's
+// (store.repoRenameLockNamespace), the delivery change log's (the delivery package's
+// lockChangesStatement, 6900), under which every insert into delivery_changes draws its seq, and
+// the Legion observations' (legion.ObservationsLockKey, 6901), under which every insert this build
+// makes into legion_observations draws its ids, so a copy lock cannot collide with any of those.
+// hashtext is 32 bits wide, so two projects can still share the second key.
 // They then take turns on their copy bookkeeping and on nothing else, and
 // cannot deadlock: a holder takes the copy lock before any doc_settlements_pending row and before
 // any event append (TestCopyLockComesBeforeEveryPendingRowAndEvent), and an append takes only its

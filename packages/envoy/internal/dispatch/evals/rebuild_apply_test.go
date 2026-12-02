@@ -516,6 +516,134 @@ func TestABatchThatMeetsAMovedDayFoldsItsSpanFromTheRowsInEveryCut(t *testing.T)
 	t.Logf("%d batches, %d of them fell back to the rows", batches, fellBack)
 }
 
+// TestTheChangeLogsReadFoldsAWrittenDayTheApplyHasPassed: over the settled delivery and Legion
+// histories, every stored figure of the main delivery project is put under another fold key
+// (foldOtherwise), and a release rebuilds it. Once the flip's first transaction has committed, the
+// first-paint batch of the project's own cut (FoldFirstPaint) and then batches of one end day each
+// (refoldStaleBatch) apply the cut's staged figures, newest end day first, until the newest end day
+// its refold has not applied is the newest day before today that holds an all-repositories row of
+// the project's deploy-frequency: every staged range of the eval in the cut over that day is
+// applied, so no batch left meets it, and one over the next such day back still stands as it was
+// staged against, for a later batch. A write of one row of each of the two days then moves its
+// values and writes no stored figure, as a write of a build that folds none leaves them, and each
+// day is recorded as moved since the rebuild began (eval_rebuild_moved). The next pass reads the
+// writes' changes (figureChanges) before its refold, the cut's mark still standing and applying
+// the staged figures, whose refold folds every day again first (cutMark.refoldsFirst) but those
+// the record names (movedSinceRebuilds): so the read leaves neither day to the refold
+// (leaveToRefolds) and folds both from the rows that stand, over which no later batch writes a
+// staged figure (stagedRangeApplies). Once the pass, whose refold applies every mark to its end,
+// has ended, every stored figure is the fold of the rows that stand (expectTruth). Red where the
+// read ignores the record: it leaves both days to the mark's apply, and the cut's stored figures
+// over them that the batches applied before the writes keep the staged ones, folded from the rows
+// before them, since no batch left meets them.
+func TestTheChangeLogsReadFoldsAWrittenDayTheApplyHasPassed(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	deliveries, _ := r.seedHistories(t)
+	r.settle(t)
+	main := deliveries.Project
+	r.foldOtherwise(t, main)
+	r.release("batched-flip-build")
+	rb := r.flipRelease(t, func(int) {})
+	own, evalID := staleCut{project: main}, EvalID(main, SlugDeployFrequency)
+	// Each day before today that holds an all-repositories row of the eval, of a key the project
+	// reads (eval_project_owners), newest first, by the first such row of the day.
+	type dayRow struct {
+		project, evalID, deployRepo, series string
+		day                                 time.Time
+	}
+	rows, err := r.database.Pool.Query(t.Context(), `
+		select distinct on (d.day) d.project_key, d.eval_id, d.deploy_repo, d.series, d.day
+		from eval_days d join eval_project_owners o on o.owner = d.project_key
+		where o.project_key = $1 and d.writer = 'computation' and d.listed and d.n > 0 and d.repo = '' and d.eval_id = d.project_key || '/' || $2
+			and d.day < $3
+		order by d.day desc, d.project_key collate "C", d.deploy_repo collate "C", d.series collate "C"
+	`, main, SlugDeployFrequency, refresherToday)
+	if err != nil {
+		t.Fatalf("read the all-repositories day rows %s's deploy-frequency reads: %v", main, err)
+	}
+	days, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (dayRow, error) {
+		var one dayRow
+		err := row.Scan(&one.project, &one.evalID, &one.deployRepo, &one.series, &one.day)
+		one.day = one.day.UTC()
+		return one, err
+	})
+	if err != nil {
+		t.Fatalf("read the all-repositories day rows %s's deploy-frequency reads: %v", main, err)
+	}
+	if len(days) < 2 {
+		t.Fatalf("%s's deploy-frequency reads all-repositories rows of %d days before %s, and the check needs two",
+			main, len(days), refresherToday.Format(time.DateOnly))
+	}
+	passed, ahead := days[0], days[1]
+	if paint, err := FoldFirstPaint(t.Context(), r.database.Pool, r.build, own.project, own.repo); err != nil || !paint.Folded || !paint.Applied {
+		t.Fatalf("the first paint of %s's own cut was %+v (%v), want the staged first paint applied", main, paint, err)
+	}
+	pass := r.registry.newRefresh(r.build, r.now, r.batch)
+	for batches := 0; ; batches++ {
+		mark, held := r.staleMarks(t)[own]
+		if !held {
+			t.Fatalf("%d batches applied %s's own cut to its end before its refold came down to %s, and the check needs its mark",
+				batches, main, passed.day.Format(time.DateOnly))
+		}
+		if mark.next != nil && !mark.next.After(passed.day) {
+			break
+		}
+		if batches == 200 {
+			t.Fatalf("200 batches left %s's own cut marked at %s", main, mark)
+		}
+		if _, err := pass.refoldStaleBatch(t.Context(), own, 1, 1); err != nil {
+			t.Fatalf("apply a batch of %s's own cut: %v", main, err)
+		}
+	}
+	if staged := r.count(t, `select count(*) from eval_figure_cuts_stale where project_key = $1 and repo = '' and generation = 1 and staged_rebuild = $2`,
+		main, rb); staged != 1 {
+		t.Fatalf("%s's own cut holds %d marks that apply the staged figures of rebuild %d, and the check needs one", main, staged, rb)
+	}
+	// unapplied is how many staged ranges of the eval in the project's own cut hold day, and how
+	// many of them no batch has applied: their stored figure stands as it was staged against (was_*).
+	unapplied := func(day time.Time) (int, int) {
+		t.Helper()
+		var staged, left int
+		if err := r.database.Pool.QueryRow(t.Context(), `
+			select count(*), count(*) filter (where (f.fold_key, f.figures, f.oldest_updated_at) = (s.was_fold_key, s.was_figures, s.was_oldest_updated_at))
+			from eval_rebuild_range_figures s
+			left join eval_range_figures f on f.project_key = s.project_key and f.repo = s.repo and f.days = s.days and f.end_day = s.end_day
+				and f.eval_id = s.eval_id and f.deploy_repo = s.deploy_repo
+			where s.rebuild_id = $1 and s.project_key = $2 and s.repo = '' and s.eval_id = $3 and s.op = 'u' and s.held
+				and s.end_day - s.days <= $4 and $4 < s.end_day
+		`, rb, main, evalID, day).Scan(&staged, &left); err != nil {
+			t.Fatalf("read the staged ranges of %s over %s: %v", evalID, day.Format(time.DateOnly), err)
+		}
+		return staged, left
+	}
+	if staged, left := unapplied(passed.day); staged == 0 || left != 0 {
+		t.Fatalf("%s's own cut holds %d staged ranges over %s, %d of them unapplied, and the check needs some, each applied",
+			main, staged, passed.day.Format(time.DateOnly), left)
+	}
+	if staged, left := unapplied(ahead.day); left == 0 {
+		t.Fatalf("each of the %d staged ranges of %s's own cut over %s is applied, and the check needs one a later batch applies",
+			staged, main, ahead.day.Format(time.DateOnly))
+	}
+	for _, one := range []dayRow{passed, ahead} {
+		r.exec(t, "move a row's values after the flip's first transaction, writing no stored figure", `
+			update eval_days set n = n + 3, sum = coalesce(sum, 0) + 3, updated_at = now()
+			where project_key = $1 and eval_id = $2 and writer = 'computation' and deploy_repo = $3 and series = $4 and repo = '' and day = $5`,
+			one.project, one.evalID, one.deployRepo, one.series, one.day)
+		if moved := r.count(t, `select count(*) from eval_rebuild_moved where rebuild_id = $1 and project_key = $2 and eval_id = $3 and day = $4`,
+			rb, one.project, one.evalID, one.day); moved != 1 {
+			t.Fatalf("the write's day %s is recorded moved %d times, want once", one.day.Format(time.DateOnly), moved)
+		}
+	}
+	r.pass(t)
+	if left := r.staleMarks(t); len(left) != 0 {
+		t.Errorf("the pass that read the writes' changes left %d cuts marked, and its refold applies every mark to its end", len(left))
+	}
+	expectTruth(t, "once the pass that read the writes' changes ended", r.storedFigures(t), r.truthFigures(t))
+	t.Logf("the batches left the refold of %s's own cut at the end day %s; the writes moved %s and %s",
+		main, passed.day.Format(time.DateOnly), passed.day.Format(time.DateOnly), ahead.day.Format(time.DateOnly))
+}
+
 // TestAnApplyBatchLooksUpEachStagedFiguresMovedDaysByIndex: a rebuild of EVAL that flipped holds
 // 3,840 staged ranges of one cut and end day to make (40 evals, 12 deploy repositories, every
 // length of FigureLengths), about what a first-paint batch of INFRA applies, and 16,425 days moved

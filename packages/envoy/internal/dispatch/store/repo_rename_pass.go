@@ -62,9 +62,10 @@ import (
 // package's testHookLockNamespace), a person's marks' (the api package's personMarksLockNamespace),
 // a conditional edit's admission's (docs.conditionalEditQueueLockNamespace), the stored eval
 // figures' (evals.lockProjectFigures), the eval refresher's watch of a person's write
-// (evals.watchLockNamespace), the issue dependencies' (api's lockProjectIssueDependencies) and the
-// deployment's own issue dependencies' (api's lockDeploymentIssueDependencies), none of them this
-// one.
+// (evals.watchLockNamespace), the issue dependencies' (api's lockProjectIssueDependencies), the
+// deployment's own issue dependencies' (api's lockDeploymentIssueDependencies), the delivery change
+// log's (delivery.lockChangesStatement, 6900) and the Legion observations'
+// (legion.ObservationsLockKey, 6901), none of them this one.
 const repoRenameLockNamespace int32 = 0x524E414D
 
 // repoRenameLockTimeout is how long a statement of the pass waits for a lock: the advisory lock
