@@ -3,6 +3,7 @@
 import { IDEMPOTENCY_KEY_COMMITTED, ISSUE_STATUSES } from "@legion/contracts";
 import type { Locator, Request, Route } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { agentRow, plannerSession, seedAgents, setInterests, setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -53,6 +54,8 @@ import {
 } from "./inbox-pane";
 import { asSession, isThreadRow, seedCommentThread } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
+import { gotoIssue, presetChooser, presetMenu } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
 import { hasReadingPane, isPhone } from "./reading-pane";
@@ -1593,6 +1596,63 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
     assigneeTrigger,
     "issue header: Tab out of the Assignee list's text box"
   ).toBeFocused();
+});
+
+// SLOW(>=2s): an ask seeded, the Inbox and the new issue page loaded, and the search bar opened
+// and closed over each.
+// INFRA-3135's round-41 tester, from the goal red team's item 1
+// (dispatch://INFRA-3135/comment/39ca3233-f128-4e22-b899-4fd7da85d154): a dialog that a key opens
+// while a shared panel is open closes the panel first, as a press outside does, and Escape then
+// closes the dialog alone. The search bar's `$mod+k` runs from a focused choice of the panel
+// (`app.tsx`, the binding is `inEditable`), and the panel's layer stands over every dialog, so a
+// panel left open stands over the bar: the Inbox's View menu at 1440 px, and the new issue page's
+// view chooser at 1024 px, which the old chooser drew in the page, under the bar.
+test("the search bar's key over an open shared panel closes the panel first, and Escape then closes the bar alone: the Inbox's View menu and the new issue page's view chooser @firefox @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  const { issueKey } = await seedAsk("Which lease holds?");
+  const main = page.getByTestId("main-content");
+  const search = page.getByRole("dialog", { name: "Search" });
+
+  await page.goto("/");
+  const mod = await modKey(page);
+  const viewTrigger = control(controlRow(main), CONTROL.displayMenu);
+  await viewTrigger.focus();
+  await page.keyboard.press("Enter");
+  const viewMenu = page.getByRole("dialog", { name: "View" });
+  await expect(viewMenu).toHaveCount(1);
+  await page.keyboard.press(`${mod}+k`);
+  await expect(search, "Inbox: the search bar's key did not open the bar").toBeVisible();
+  await expect
+    .soft(viewMenu, "Inbox: the search bar opened and left the View menu open")
+    .toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(search, "Inbox: Escape did not close the search bar").toHaveCount(0);
+  await expect.soft(viewMenu, "Inbox: Escape in the bar left the View menu open").toHaveCount(0);
+
+  // Each panel's check is soft, so a panel left open on the Inbox still lets the row read the
+  // chooser; the row fails on every check that fails.
+  if ((await viewMenu.count()) > 0) await page.keyboard.press("Escape");
+  await withIssuePage(page.context(), "alice");
+  await page.setViewportSize({ height: 900, width: 1024 });
+  await gotoIssue(page, presetPath(issueKey, "spec"));
+  await presetChooser(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(presetMenu(page)).toHaveCount(1);
+  await page.keyboard.press(`${mod}+k`);
+  await expect(search, "new issue page: the search bar's key did not open the bar").toBeVisible();
+  await expect
+    .soft(
+      presetMenu(page),
+      "new issue page: the search bar opened and left the view chooser's menu open"
+    )
+    .toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(search, "new issue page: Escape did not close the search bar").toHaveCount(0);
+  await expect
+    .soft(presetMenu(page), "new issue page: Escape in the bar left the view chooser's menu open")
+    .toHaveCount(0);
 });
 
 // SLOW(>=2s): an ask seeded, eight wheel steps over the panel, each scroll read once it has held
