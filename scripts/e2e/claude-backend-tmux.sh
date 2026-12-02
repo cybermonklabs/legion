@@ -1225,8 +1225,16 @@ answered the same way, with one line and no tool, until that message comes.
 EOF
 start_daemon
 note "project $project, profile $profile, plugins $(jq -r '.name + "@" + .version' "$envoy_manifest") and $(jq -r '.name + "@" + .version' "$manifest"), NATS/Dispatch/daemon ports $port_nats/$port_dispatch/$port_daemon"
-pane_watcher &
+# The watcher leads a process group of its own, as start_process starts each service (lib/rig.sh):
+# the teardown stops it with stop_tree, which stops it with SIGSTOP first, and a stopped member of
+# this shell's own group has the kernel hang up every member of that group once the group is
+# orphaned. In an issue pod on 2026-12-02, a run started from a Legion role's bash tool was hung up
+# (exit 129) at the first step of its teardown, which left every service and the smoke branch
+# behind. Its stdin is /dev/null, which monitor mode would otherwise not give it.
+set -m
+pane_watcher </dev/null &
 watcher_pid=$!
+set +m
 pass
 
 begin admission
