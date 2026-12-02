@@ -133,6 +133,14 @@ func serviceRequest(raw string) Request {
 	return Request{UserNkey: "UUSER", ServerID: "NSERVER", Nonce: "nonce", User: natscred.ServiceUser, Password: raw, Host: "10.0.0.7"}
 }
 
+// stepDownRequest is serviceRequest with the CONNECT user that asks for the account's stepdown
+// entry, natscred.StepDownUser, in place of natscred.ServiceUser.
+func stepDownRequest(raw string) Request {
+	req := serviceRequest(raw)
+	req.User = natscred.StepDownUser
+	return req
+}
+
 // The platform accounts this package's tests list in BROKER_NATS_SERVICES.
 const (
 	listenerAccount        = "system:serviceaccount:example-ns:example-listener"
@@ -141,6 +149,7 @@ const (
 	measureAccount         = "envoy-measure@example-project.iam.gserviceaccount.com"
 	edgeAccount            = "system:serviceaccount:example-ns:example-edge-listener"
 	jsreadAccount          = "system:serviceaccount:example-ns:example-jsread"
+	stepdownAccount        = "system:serviceaccount:example-ns:example-stepdown"
 )
 
 var exampleServices = []config.NATSService{
@@ -150,6 +159,7 @@ var exampleServices = []config.NATSService{
 	{Kind: config.NATSDaemon, Account: daemonAccount, AllProjects: true},
 	{Kind: config.NATSMeasure, Account: measureAccount, Google: true, AllProjects: true},
 	{Kind: config.NATSJSRead, Account: jsreadAccount, AllProjects: true},
+	{Kind: config.NATSStepDown, Account: stepdownAccount, AllProjects: true},
 	{Kind: config.NATSDaemon, Account: "system:serviceaccount:example-ns:held-daemon"},
 }
 
@@ -388,6 +398,89 @@ func TestAJSReadTokenGetsTheJSReadGrant(t *testing.T) {
 	}
 }
 
+// The leader step-down service's platform token, from an account a stepdown entry lists, sent
+// with the CONNECT user stepdown (natscred.StepDownUser), the one user that asks for a stepdown
+// entry, is answered with natsgrant.StepDown, named stepdown/<account>, expiring with the token. A
+// deployment may list more than one stepdown entry, each its own account, so beside
+// exampleServices' own, two more, a Kubernetes account and a Google one, are each answered the
+// same grant under their own name.
+func TestAStepDownTokenGetsTheStepDownGrant(t *testing.T) {
+	now := time.Now()
+	const (
+		second = "system:serviceaccount:example-other-ns:example-stepdown"
+		google = "example-stepdown@example-project.iam.gserviceaccount.com"
+	)
+	services := append(slices.Clone(exampleServices),
+		config.NATSService{Kind: config.NATSStepDown, Account: second, AllProjects: true},
+		config.NATSService{Kind: config.NATSStepDown, Account: google, Google: true, AllProjects: true},
+	)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"stepdown-token":        {account: stepdownAccount, issued: now, expiry: now.Add(time.Hour)},
+		"second-stepdown-token": {account: second, issued: now, expiry: now.Add(30 * time.Minute)},
+		"google-stepdown-token": {account: google, google: true, issued: now, expiry: now.Add(time.Hour)},
+	})}
+	for raw, want := range map[string]Decision{
+		"stepdown-token":        {Name: "stepdown/" + stepdownAccount, Grant: natsgrant.StepDown(), Expires: now.Add(time.Hour)},
+		"second-stepdown-token": {Name: "stepdown/" + second, Grant: natsgrant.StepDown(), Expires: now.Add(30 * time.Minute)},
+		"google-stepdown-token": {Name: "stepdown/" + google, Grant: natsgrant.StepDown(), Expires: now.Add(time.Hour)},
+	} {
+		t.Run(raw, func(t *testing.T) {
+			decision, err := Decide(t.Context(), deps, services, stepDownRequest(raw))
+			require.NoError(t, err)
+			require.Equal(t, want, decision)
+		})
+	}
+}
+
+// One account named in a jsread entry and in a stepdown entry, as the deployment names each
+// account its Legion pods run under, is answered by the CONNECT user its connection sends, one
+// entry's grant on each connection: the user stepdown with natsgrant.StepDown as
+// stepdown/<account>, and the user service with natsgrant.JSRead as jsread/<account>. Each is
+// decided under both orders of the two entries, the stepdown entry first and the jsread entry
+// first, so an answer from the account's first entry fails one order or the other. An account
+// whose one entry is a jsread entry refuses the user stepdown, and one whose one entry is a
+// stepdown entry refuses the user service, each service_not_listed: the user service never reaches
+// a stepdown entry, and the user stepdown reaches no other.
+func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testing.T) {
+	now := time.Now()
+	const both = "system:serviceaccount:example-ns:example-legion"
+	jsread := config.NATSService{Kind: config.NATSJSRead, Account: both, AllProjects: true}
+	stepdown := config.NATSService{Kind: config.NATSStepDown, Account: both, AllProjects: true}
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"both-token":     {account: both, issued: now, expiry: now.Add(time.Hour)},
+		"jsread-token":   {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
+		"stepdown-token": {account: stepdownAccount, issued: now, expiry: now.Add(time.Hour)},
+	})}
+	for order, services := range map[string][]config.NATSService{
+		"the stepdown entry first": append(slices.Clone(exampleServices), stepdown, jsread),
+		"the jsread entry first":   append(slices.Clone(exampleServices), jsread, stepdown),
+	} {
+		t.Run(order, func(t *testing.T) {
+			decision, err := Decide(t.Context(), deps, services, stepDownRequest("both-token"))
+			require.NoError(t, err, "the user stepdown was refused")
+			require.Equal(t, Decision{Name: "stepdown/" + both, Grant: natsgrant.StepDown(), Expires: now.Add(time.Hour)}, decision, "the user stepdown")
+			decision, err = Decide(t.Context(), deps, services, serviceRequest("both-token"))
+			require.NoError(t, err, "the user service was refused")
+			require.Equal(t, Decision{Name: "jsread/" + both, Grant: natsgrant.JSRead(), Expires: now.Add(time.Hour)}, decision, "the user service")
+		})
+	}
+	for name, row := range map[string]struct {
+		req    Request
+		reason string
+	}{
+		"the user stepdown for an account with a jsread entry alone":  {stepDownRequest("jsread-token"), "service not listed: " + jsreadAccount + " as user stepdown"},
+		"the user service for an account with a stepdown entry alone": {serviceRequest("stepdown-token"), "service not listed: " + stepdownAccount},
+	} {
+		t.Run(name, func(t *testing.T) {
+			decision, err := Decide(t.Context(), deps, exampleServices, row.req)
+			var refused *Refusal
+			require.True(t, errors.As(err, &refused), "it was admitted as %s: %v", decision.Name, err)
+			require.Equal(t, labelServiceNotListed, refused.Label)
+			require.Equal(t, row.reason, refused.Reason)
+		})
+	}
+}
+
 // The lane deny reaches the services the auth service admits (check l5 of dispatch://INFRA-3589):
 // a listener's grant denies a publish on Dispatch's lane and on GitHub's lane, the webhook
 // listener's, the listener that receives GitHub's webhook, denies Dispatch's lane alone, and
@@ -605,6 +698,7 @@ func TestRefusals(t *testing.T) {
 	rows := []refusalRow{
 		{"no credential", deps, nil, Request{UserNkey: "UUSER", ServerID: "NSERVER"}, labelNoCredential, "no credential this hub admits"},
 		{"a user and no password", deps, nil, Request{UserNkey: "UUSER", User: natscred.ServiceUser}, labelNoCredential, "no credential this hub admits"},
+		{"the step-down user and no password", deps, nil, Request{UserNkey: "UUSER", User: natscred.StepDownUser}, labelNoCredential, "no credential this hub admits"},
 		{"a token and no proof", deps, nil, Request{UserNkey: "UUSER", Token: a.token}, labelNoCredential, "no credential this hub admits"},
 		{"a token that is not live", deps, nil, expired.request(t, "nonce"), labelTokenNotLive, "token not live"},
 		{"a proof of another key", deps, nil, otherKey.request(t, "nonce"), labelKeyMismatch, "key mismatch"},

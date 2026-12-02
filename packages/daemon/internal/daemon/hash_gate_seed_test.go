@@ -133,7 +133,7 @@ func (d *seedDispatch) answer(artifact string, body []byte) {
 	d.bodies[artifact] = body
 }
 
-func (d *seedDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *seedDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	issue, ok := d.issues[key]
 	if !ok {
 		return dispatch.Issue{}, fmt.Errorf("no issue %s", key)
