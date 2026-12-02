@@ -314,8 +314,9 @@ nats-server, and they compile the hooked copy and what imports it as before.
 ## The envoy-smoke family
 
 go-envoy-smoke holds what ci.yaml's envoy-smoke compiles, and no more: the smoke test
-(`go test -tags smoke ./internal/smoke/`) in the root workspace, and envoy-infra's host live tests
-(`go test -tags pulumilive ./host/`) and plugin (`go build ./cmd/pulumi-resource-envoy-infra`) in
+(`go test -tags smoke ./internal/smoke/`) in packages/envoy's own workspace, and envoy-infra's host
+live tests (`go test -tags pulumilive ./host/`) and plugin
+(`go build ./cmd/pulumi-resource-envoy-infra`) in
 the infra module's go.work. Before it the job restored no build cache and compiled all three from
 nothing on every run. Over the 99 green merge-group
 jobs of 2026-11-26T12:00Z to 2026-11-27T07:30Z the job took 689 s at the median; in 20 of their

@@ -904,8 +904,8 @@ toolchain comes from the elan the job's action installs, and that action reads t
 Every file packages/envoy/docker/Dockerfile builds from, so envoy-smoke runs whenever
 the image it smokes changes, every file the held-port image built on top of it reads
 (packages/envoy/infra/host/heldportwrapper/Dockerfile and its .dockerignore), and what
-the job's tests compile: TestSmoke in the root workspace, and envoy-infra's host live
-tests and plugin in the infra one.
+the job's tests compile: TestSmoke in packages/envoy's own workspace, and envoy-infra's
+host live tests and plugin in the infra one.
 .github/scripts/check-image-trigger-paths.sh fails the build when this list misses a
 file the image build reads; it reads this filter only as a flat list, so the one
 anchor it names is ci_router, which stands for a single glob and leaves the list
