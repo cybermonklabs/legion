@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -33,13 +34,34 @@ func tableExists(t *testing.T, store *Store, table string) bool {
 	return exists
 }
 
-// TestTheRunReadsMigrationCreatesItsTableAndItsDownMigrationDropsIt: the census counts no row and
-// the table is not there before the migration; after it a recorded read and a refused read are
-// kept once under their key, and the table's checks refuse a repository not in lower case, a
-// refusal with no code or no words or a code in lower case, a refusal that counts results, and a
-// recorded read that names a reason. The down migration drops the table and deletes the version
-// row, so the next migrate applies it again.
-func TestTheRunReadsMigrationCreatesItsTableAndItsDownMigrationDropsIt(t *testing.T) {
+// runRunReadsDown runs 20261201131239_spec_check_run_reads.down.sql on store's database, as an
+// operator does by hand, and returns its error.
+func runRunReadsDown(t *testing.T, store *Store) error {
+	t.Helper()
+	down, err := migrationFiles.ReadFile("migrations/20261201131239_spec_check_run_reads.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.Pool.Exec(context.Background(), string(down))
+	return err
+}
+
+// runReadsVersionRecorded is whether schema_migrations records the migration's version.
+func runReadsVersionRecorded(t *testing.T, store *Store) bool {
+	t.Helper()
+	var recorded bool
+	if err := store.Pool.QueryRow(context.Background(), `select exists (select 1 from schema_migrations where version = $1)`, specCheckRunReadsVersion).Scan(&recorded); err != nil {
+		t.Fatalf("read whether %d is recorded: %v", specCheckRunReadsVersion, err)
+	}
+	return recorded
+}
+
+// TestTheSpecCheckRunReadsMigrationCreatesItsTable: the census counts no row and the table is not
+// there before the migration; after it a recorded read and a refused read are kept once under
+// their key, and the table's checks refuse a repository not in lower case, a refusal with no code
+// or no words or a code in lower case, a refusal that counts results, and a recorded read that
+// names a reason.
+func TestTheSpecCheckRunReadsMigrationCreatesItsTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, specCheckRunReadsVersion-1)
@@ -95,22 +117,50 @@ func TestTheRunReadsMigrationCreatesItsTableAndItsDownMigrationDropsIt(t *testin
 	if want := "1 recorded - 3, 2 refused CALLER_NOT_THE_SHAPE 0"; kept != want {
 		t.Fatalf("the table keeps %q, want %q", kept, want)
 	}
+}
 
-	down, err := migrationFiles.ReadFile("migrations/20261201131239_spec_check_run_reads.down.sql")
-	if err != nil {
-		t.Fatal(err)
+// TestTheSpecCheckRunReadsDownMigrationRefusesATableThatHoldsARead: with one read in the table the
+// down migration fails with SQLSTATE 55000 and words that say the results of the reads stay and
+// would be written again, and the read and the migration's version row both remain.
+func TestTheSpecCheckRunReadsDownMigrationRefusesATableThatHoldsARead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, specCheckRunReadsVersion)
+	if err := insertRunRead(ctx, store, "example-org/example-repo", 1, "recorded", nil, nil, 3); err != nil {
+		t.Fatalf("a recorded read: %v", err)
 	}
-	if _, err := store.Pool.Exec(ctx, string(down)); err != nil {
-		t.Fatalf("run the down migration: %v", err)
+
+	err := runRunReadsDown(t, store)
+	if !isSQLState(err, "55000") || !strings.Contains(err.Error(), "spec_check_results") || !strings.Contains(err.Error(), "a second time") {
+		t.Fatalf("the down migration over one read: %v, want SQLSTATE 55000 saying its results stay in spec_check_results and would be written a second time", err)
+	}
+	var kept string
+	if err := store.Pool.QueryRow(ctx, `
+		select string_agg(repository || ' ' || run_id || ' ' || attempt || ' ' || outcome || ' ' || results, ', ')
+		from spec_check_run_reads`).Scan(&kept); err != nil {
+		t.Fatalf("read the reads after the refused down migration: %v", err)
+	}
+	if want := "example-org/example-repo 41 1 recorded 3"; kept != want {
+		t.Fatalf("after the refused down migration the table keeps %q, want %q", kept, want)
+	}
+	if !runReadsVersionRecorded(t, store) {
+		t.Fatalf("schema_migrations no longer records %d after the refused down migration", specCheckRunReadsVersion)
+	}
+}
+
+// TestTheSpecCheckRunReadsDownMigrationDropsAnEmptyTable: on an empty table the down migration
+// drops the table and deletes the version row, so the next migrate applies it again.
+func TestTheSpecCheckRunReadsDownMigrationDropsAnEmptyTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, specCheckRunReadsVersion)
+	if err := runRunReadsDown(t, store); err != nil {
+		t.Fatalf("run the down migration over an empty table: %v", err)
 	}
 	if tableExists(t, store, "spec_check_run_reads") {
 		t.Fatal("spec_check_run_reads exists after the down migration")
 	}
-	var recorded bool
-	if err := store.Pool.QueryRow(ctx, `select exists (select 1 from schema_migrations where version = $1)`, specCheckRunReadsVersion).Scan(&recorded); err != nil {
-		t.Fatalf("read whether %d is recorded: %v", specCheckRunReadsVersion, err)
-	}
-	if recorded {
+	if runReadsVersionRecorded(t, store) {
 		t.Fatalf("schema_migrations still records %d after the down migration", specCheckRunReadsVersion)
 	}
 	if err := store.migrate(ctx, migrationsThrough(t, specCheckRunReadsVersion)); err != nil {
