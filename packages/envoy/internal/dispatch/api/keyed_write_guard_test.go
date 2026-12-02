@@ -270,6 +270,22 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	}
 }
 
+// TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes holds the guard to the
+// mention sender's lane worker, which a keyed comment or delivery route starts through the sender's
+// own duty.Work (queueLocked, unpark). Only the server's background tracker (server.detached) runs
+// its work after the handler's commit step has ended, so the guard follows the Go of every other
+// Work, as it followed the go statement that started the lane worker before the sender counted with
+// duty.Work.
+func TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes(t *testing.T) {
+	t.Parallel()
+	guard := newKeyedWriteGuard(t)
+	guard.offences()
+	if !guard.reaches("api.mentionSender.serve") {
+		t.Error("the guard does not follow a keyed handler into the mention sender's lane worker " +
+			"(api.mentionSender.serve): it skips every duty.Work's Go, not only server.detached's")
+	}
+}
+
 // reachesLiteralIn reports whether the guard reaches a function literal declared in name.
 func (g *keyedWriteGuard) reachesLiteralIn(name string) bool {
 	for fn := range g.reached {
