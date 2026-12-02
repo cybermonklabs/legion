@@ -58,7 +58,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -205,7 +205,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -318,10 +318,9 @@ jobs:
   envoy-go-race-impossible:
     name: envoy-go (race-impossible)
     runs-on: ubuntu-24.04-arm
-    # The step's three lines run one after another, each under its own 10-minute -timeout, 30
-    # minutes at most after about 2 of setup and the pg_stat_statements Postgres's own
-    # timeout-minutes of 3, so 35.
-    timeout-minutes: 35
+    # Four sequential Go test commands have a 10-minute timeout each. Allow another
+    # two minutes for setup and three for the Postgres startup step.
+    timeout-minutes: 45
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -330,7 +329,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -340,7 +339,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 35 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
@@ -404,7 +403,11 @@ jobs:
       # measures the heap a room keeps, which the detector's shadow memory and instrumentation move.
       # Those are out of the race build altogether (//go:build !race), and the two render-reuse
       # storms run fewer seeds and fewer edits under it (raceEnabled), so this is their full-size
-      # run. The API's line runs the four on the Postgres the step above starts
+      # run. The API's two tests of the work of the walks of the list of terms read raceEnabled
+      # too: the race build walks each of their sizes and holds what each walk found, and the API's
+      # first line here counts each walk's statements in a build of the package's tests with
+      # coverage counters (spec_form_terms_counted_test.go), on the service's Postgres. The API's
+      # second line runs the four on the Postgres the step above starts
       # (DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
       # pg_stat_statements, which a server loads only at its start, and the service starts on the
       # one command line every Postgres service is held to, which preloads nothing. The four assert
@@ -437,6 +440,7 @@ jobs:
       - name: Test what the race build cannot run at all or at full size
         run: |
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-bus.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestHoldsSeedAllocatesAtMostOneCopyPerDecoding)$' ./internal/bus
+          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-api.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms|TestTheWalksOfTheListGrowInProportionToWhatTheyRead)$' ./internal/dispatch/api
           DISPATCH_TEST_DATABASE_URL='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable' gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-api-pg-stat.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestThePrioritiesReadAnswersAsTheMergeBaseAnswers|TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan|TestThePrioritiesReadKeepsItsPlansWithAProjectNamed|TestThePrioritiesReadWalksIssuesOnceOnTheCorpus)$' ./internal/dispatch/api
           GODEBUG=checkfinalizers=1 gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-docs.jsonl" --format standard-verbose --raw-command -- go test -json -v -count=1 -timeout 10m -run '^(TestADocumentReadWeighsAboutTheHeapItHolds|TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound|TestRenderReuseARandomisedEditStorm|TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly|TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound|TestUploadsToARoomInUseKeepMemoryWithinTheBound)$' ./internal/dispatch/docs
         working-directory: packages/envoy
@@ -474,7 +478,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -554,6 +558,18 @@ jobs:
       - name: Vet agent-secrets' moto run (no moto)
         run: go vet -tags moto ./cmd/cipher/
         working-directory: packages/envoy
+      # A build can leave an identity provider out with -tags cipher_no_<kind>, which drops that
+      # kind's file of internal/cipher/identity/boot. Vetting each tag keeps every consumer of the
+      # registry compiling without each provider; a few seconds each on a warm cache.
+      - name: Vet the build with no kubernetes identity provider
+        run: go vet -tags cipher_no_kubernetes ./cmd/cipherd/ ./cmd/cipher/ ./cmd/cipher-helper/ ./internal/cipher/... ./internal/cipherclient/...
+        working-directory: packages/envoy
+      - name: Vet the build with no google identity provider
+        run: go vet -tags cipher_no_google ./cmd/cipherd/ ./cmd/cipher/ ./cmd/cipher-helper/ ./internal/cipher/... ./internal/cipherclient/...
+        working-directory: packages/envoy
+      - name: Vet the build with no github identity provider
+        run: go vet -tags cipher_no_github ./cmd/cipherd/ ./cmd/cipher/ ./cmd/cipher-helper/ ./internal/cipher/... ./internal/cipherclient/...
+        working-directory: packages/envoy
       # The route adopter's rows run under git and under jj, and those that need jj fail rather
       # than skip on GitHub Actions without it, so jj is installed first. -v names each row in the
       # log, which a leg's go test -json report does not; .github/go-legs.yaml puts the package
@@ -599,7 +615,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -653,7 +669,8 @@ jobs:
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
       # Every image the tests here start: testnats.HubImage, which the natslive step below runs
-      # Envoy on, testnats.Image (nats:2.10), which only the tests of that server itself and of the
+      # Envoy on, testnats.VMHubImage, which only natsgrant's rows of the VM hub's $JS.API. reaches
+      # start, testnats.Image (nats:2.10), which only the tests of that server itself and of the
       # listener's refusal of it start, and tests3.Image, pulled first for the reason the action
       # gives.
       - name: Pull test container images
@@ -662,31 +679,35 @@ jobs:
           consts: |
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
+            packages/envoy/internal/testnats/nats.go VMHubImage
             packages/envoy/internal/tests3/seaweedfs.go Image
       # internal/testnats runs its server in the test process, so its untagged tests, which a unit
-      # leg of envoy-go-legs runs, start no container. The real-server tests, a rendered authorization on the image the hub runs
-      # among them, are the one thing an in-process server cannot reproduce: they sit behind the
-      # natslive tag, and this step is where they run (INFRA-250). internal/bus has tests of its own
-      # there. One is the consumer cap: the module links nats-server v2.15.1 in process, which caps
-      # a stream that sets no cap at a default of its own and takes a change of MaxConsumers on a
-      # stream that already exists, so the raise of an uncapped ENVOY_NOTIFICATIONS to the consumer
-      # cap this binary compiles and the keeper's restore of a cap an operator lowered or unset are
-      # proved in process. What is left for a real image is the pair of 2.10 cases - the stream with
-      # no cap the binary must leave alone, and the refusal of the raise of a lower cap, naming the
-      # field, the cap and the first server taking the change - and the hub's own reconcile on the
-      # nats:2.15.1-alpine image the deployment runs (INFRA-1384). The others are a session
-      # consumer's own messages behind other sessions' traffic on the hub's image, the listener's
-      # refusal of nats:2.10 (natsversion), and that refusal's control: on 2.10, stepped past, the
-      # consumer loses its old-form message. internal/cipher/natscallout has one too: that the
-      # image the hub runs lets a user with an empty publish allow list publish anywhere, the
-      # fail-open its guard refuses, so the guard is shown able to fail on the server production
-      # runs. natsgrant and cmd/listener have the edge listener's: the server refuses the edge's
-      # user a Dispatch event, and the edge listener starts, relays a send and is reached by a
-      # role message through a shared listener under its rendered grant, with no violation, and
-      # ends its start, naming its inbox prefix, under a grant without it; a role message of the
-      # edge reaches no holder of another project's role; and the relay socket's rows, most of the
-      # step's time, run two edge listeners and the real broker with 30 s tokens, and carry frames
-      # and receipts, refuse other sessions' subjects, and close the socket at a token's expiry,
+      # leg of envoy-go-legs runs, start no container. The real-server tests, a rendered
+      # authorization on testnats.HubImage (nats-server 2.15.3, the clustered hub's) among them,
+      # are the one thing an in-process server cannot reproduce: they sit behind the natslive
+      # tag, and this step is where they run. internal/bus has tests of its own there. One is
+      # the consumer cap: the module links nats-server v2.15.1, the VM hub's, in process, which
+      # caps a stream that sets no cap at a default of its own and takes a change of MaxConsumers
+      # on a stream that already exists, so the raise of an uncapped ENVOY_NOTIFICATIONS to the
+      # consumer cap this binary compiles and the keeper's restore of a cap an operator lowered
+      # or unset are proved in process. What is left for a real image is the pair of 2.10 cases -
+      # the stream with no cap the binary must leave alone, and the refusal of the raise of a
+      # lower cap, naming the field, the cap and the first server taking the change - and the
+      # hub's own reconcile on the nats:2.15.3-alpine image the clustered hub runs. The others are
+      # a session consumer's own messages behind other sessions' traffic on testnats.HubImage,
+      # the listener's refusal of nats:2.10 (natsversion), and that refusal's control: on 2.10,
+      # stepped past, the consumer loses its old-form message. internal/cipher/natscallout has
+      # one too: that testnats.HubImage (2.15.3) lets a user with an empty publish allow list
+      # publish anywhere, the fail-open its guard refuses, so the guard is shown able to fail
+      # on the server production runs. natsgrant and cmd/listener have the edge listener's: the
+      # server refuses the edge's user a Dispatch event, and the edge listener starts, relays a
+      # send and is reached by a role message through a shared listener under its rendered grant,
+      # with no violation, and ends its start, naming its inbox prefix, under a grant without it;
+      # natsgrant's rows of the $JS.API. reaches run on nats-server 2.15.1 (testnats.VMHubImage),
+      # which has them, and on 2.15.3, which refuses them; a role message of the edge reaches
+      # no holder of another project's role; and the relay socket's rows, most of the step's
+      # time, run two edge listeners and the real broker with 30 s tokens, and carry frames and
+      # receipts, refuse other sessions' subjects, and close the socket at a token's expiry,
       # a revoke, a Reset, a person's removal, a changed answer and an unreachable broker. Each
       # package runs only the tests its tag adds: `-tags natslive ./pkg` would re-run
       # the package's untagged tests, which already run elsewhere - natsgrant in a unit leg,
