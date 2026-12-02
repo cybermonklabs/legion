@@ -936,3 +936,19 @@ func TestTheAuditRunsInAReadOnlyTransaction(t *testing.T) {
 		t.Error("the table the refused statement would have made exists")
 	}
 }
+
+// A statement that fails after Postgres has sent its header and its first row writes nothing of
+// its result to out; the result of the statement before it stays written, as psql's does.
+func TestAStatementThatFailsWritesNothingOfItsResult(t *testing.T) {
+	database := storetest.Open(t)
+	var out bytes.Buffer
+	err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
+		"select 1 as a;\nselect 1/(x-2) as b from generate_series(1,3) as g(x);\n", nil, &out)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
+		t.Fatalf("a statement that divides by zero: err = %v, want a *pgconn.PgError with SQLSTATE 22012", err)
+	}
+	if out.String() != "a\n1\n" {
+		t.Errorf("the runner wrote %q, want %q (only the first statement's result)", out.String(), "a\n1\n")
+	}
+}

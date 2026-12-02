@@ -9,7 +9,6 @@
 package deliveryaudit
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	_ "embed"
@@ -71,15 +70,10 @@ func Run(ctx context.Context, databaseURL, script string, variables map[string]s
 		return fmt.Errorf("open the read-only transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	written := bufio.NewWriter(out)
 	for index, statement := range statements {
-		if err := runStatement(ctx, conn.PgConn(), statement, written); err != nil {
-			_ = written.Flush()
+		if err := runStatement(ctx, conn.PgConn(), statement, out); err != nil {
 			return fmt.Errorf("statement %d of %d: %w", index+1, len(statements), err)
 		}
-	}
-	if err := written.Flush(); err != nil {
-		return fmt.Errorf("write the results: %w", err)
 	}
 	return nil
 }
@@ -177,31 +171,41 @@ func splitStatements(script string) []string {
 
 // runStatement runs one bound statement on conn, its parameters sent as text and every column of
 // its result read in Postgres's text format, the form psql receives each value in, and writes the
-// result to out: its column names, then each row. A statement that answers no rows, as a SET does,
-// writes nothing, as psql -q prints nothing for it.
-func runStatement(ctx context.Context, conn *pgconn.PgConn, s statement, out *bufio.Writer) error {
+// result to out once the statement succeeds: its column names, then each row. A statement that
+// answers no rows, as a SET does, writes nothing, as psql -q prints nothing for it; one that fails
+// after Postgres has sent its header or rows writes nothing either, as psql (with no FETCH_COUNT)
+// does.
+func runStatement(ctx context.Context, conn *pgconn.PgConn, s statement, out io.Writer) error {
 	result := conn.ExecParams(ctx, s.sql, s.values, nil, nil, nil)
+	var scratch bytes.Buffer
 	if fields := result.FieldDescriptions(); len(fields) > 0 {
 		header := make([][]byte, len(fields))
 		for index, field := range fields {
 			header[index] = []byte(field.Name)
 		}
-		writeRecord(out, header)
+		writeRecord(&scratch, header)
 	}
 	for result.NextRow() {
-		writeRecord(out, result.Values())
+		writeRecord(&scratch, result.Values())
 	}
-	_, err := result.Close()
-	return err
+	if _, err := result.Close(); err != nil {
+		return err
+	}
+	if scratch.Len() == 0 {
+		return nil
+	}
+	if _, err := out.Write(scratch.Bytes()); err != nil {
+		return fmt.Errorf("write the results: %w", err)
+	}
+	return nil
 }
 
 // writeRecord writes one line of CSV in the bytes psql --csv writes (csv_print_field in psql's
 // print.c): the fields joined by commas, and a LF at the end. A field is quoted, each double quote
 // in it doubled, when it holds a comma, a double quote, a CR or a LF, or is exactly \. (the line
 // COPY reads as the end of its data); every other field is written bare, as the server's text form
-// gives it, and a NULL and an empty text are both an empty field. A write error stays in out,
-// which reports it when it is flushed.
-func writeRecord(out *bufio.Writer, fields [][]byte) {
+// gives it, and a NULL and an empty text are both an empty field.
+func writeRecord(out *bytes.Buffer, fields [][]byte) {
 	for index, field := range fields {
 		if index > 0 {
 			_ = out.WriteByte(',')
