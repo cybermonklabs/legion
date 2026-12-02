@@ -190,7 +190,7 @@ const commitPullPages = 10
 
 // commitPullPageLimit bounds the body of one page of a commit's pull requests, in place of
 // githubapp's generic 1 MiB. Each pull request in that list is the whole pull request object,
-// its body included: #6358's, captured on 2026-12-02 (testdata/commit_pulls/merged.http), is
+// its body included: #6358's, captured on 2026-12-02 (githubcaptures/commit_pulls/merged.http), is
 // 24,678 bytes, so a full page of 100 such is about 2.4 MiB. Eight MiB is about three times that
 // page. A page is read whole and decoded as pullRequestPayload.
 const commitPullPageLimit = 8 << 20

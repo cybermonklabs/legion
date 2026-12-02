@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Dispatch now deletes a superseded `before_merge` check result once its check's issue and its
+  recording issue have both been done for 7 days, and only where its commit is the head of no
+  open or merged pull request, which it learns from a whole one-page read of GitHub's pull
+  requests of the commit, bracketed by two reads of the repository's default branch. Every result
+  at a merged head, every `after_merge` and `default_branch` result and each check's newest result
+  for each role are kept. The pass runs last in the once-a-minute maintenance sweep, in batches of
+  at most 1,000 results, and logs `dispatch: check result retention pass` and, once,
+  `dispatch: check result retention finished its first complete run`. Migrations
+  `20261202084234_check_results_retention` and `20261202084235_issues_done_closed` add its cursor
+  and held tables and the index it walks. A retraction of a result the pass deleted answers `404`.
+  A read of an issue's results at a past cut leaves out a result deleted since.
+time: 2026-12-02T10:51:26Z
+custom:
+    Issue: check-result-retention

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A new `artifact.version` event stores no `diff` and serves none; a named version's event once
+  carried the unified diff from the version before it, cut at 4 KiB. An event stored before this
+  release keeps its `diff`, and every reader of the event log still serves it. The load-test
+  replay plans a named version with no `diff` as an edit, as it plans an unnamed one.
+time: 2026-12-02T10:51:27Z
+custom:
+    Issue: version-event-no-diff

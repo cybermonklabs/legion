@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The four markdown round-trip routes, which write nothing, now keep only the status and headers
+  of their answer under an `Idempotency-Key`, and no body. A repeat with the same body is answered
+  `ANSWER_NOT_KEPT` under the first status, marked replayed, and a repeat with another body is
+  still refused `KEY_REUSED`. Each delete of expired keys, by the sweep or by a repeat that finds
+  its key past its 24 hours, logs one `dispatch: request key sweep` line for each UTC minute of
+  creation among the keys it deleted, with their count and the bytes of their kept answers.
+time: 2026-12-02T10:51:28Z
+custom:
+    Issue: round-trip-key-status
