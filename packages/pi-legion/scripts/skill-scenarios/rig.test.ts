@@ -4420,9 +4420,8 @@ describe("heads_fixture", () => {
 // fix_prompt and beside_prompt write the task the label's own daemon composes in a world of
 // fix-judge (fix_task, fix-task.go), here this checkout's, in a run directory whose path holds a
 // space, so each word of a command the daemon quotes is quoted. The row holds each prompt to the
-// task fix-task.go composes, run on its own, for the world the row states;
-// TestAFixWorldsTasksAreTheTasksTheEngineWrites (packages/daemon/internal/workflow) holds that
-// task to the one the engine writes.
+// task fix-task.go composes, run on its own, for the world the row states; the label's own tests
+// hold that task to the one its engine writes.
 const FIX_HEAD = "4f0c2b6a9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a";
 /** A host with no go composes no task of a fix's world. */
 const withoutGo = skipWithout("go");

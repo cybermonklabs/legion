@@ -3790,7 +3790,7 @@ heads_fixture() {
 }
 
 # beside_branch ROLE prints the branch of the step of ROLE beside fix 1 of the run's task, as the
-# daemon names it (claim.BesideBranch): legion-beside/<issue>/<generation>/<task>/fix-<n>/<role>,
+# daemon names it: legion-beside/<issue>/<generation>/<task>/fix-<n>/<role>,
 # here generation 1 and the task `default`, the one task of the project's default steps. The fix's
 # own branch is the implementer's.
 beside_branch() { printf 'legion-beside/%s/1/default/fix-1/%s\n' "$worker_key" "$1"; }
@@ -3805,7 +3805,7 @@ beside_branch() { printf 'legion-beside/%s/1/default/fix-1/%s\n' "$worker_key" "
 # greet() leaves the name untrimmed, its test holds no case of the trim, and its return misses the
 # semicolon whose lack the lint job's failure names. The branch is pushed and the workspace is on
 # it. In the implementer's worlds the fix's own working copy stands beside the workspace,
-# <workspace>-fix ($R/ws-fix, workspace.FixDir), a jj workspace of the same clone made at the
+# <workspace>-fix ($R/ws-fix), a jj workspace of the same clone made at the
 # head, as the shim's adoption makes it before a fix's task. It writes $R/heads.json ({"base":
 # <base>, "702": <head>}, as heads_fixture writes it) and $R/world.json, in heads_fixture's shape
 # with the branch legion/<key>, and `own`, the branch the run's role pushes to beside the fix
@@ -4433,13 +4433,13 @@ run_ci_pass_and_fail() {
 
 # fix_task KIND CASE writes $R/prompt.txt: a task of the world of fix-judge's CASE as the label's
 # own daemon composes it, so the rig types no word of it. KIND is `fix`, the task of the start of
-# fix 1 of k-ci (workflow.FixTask), or `beside`, the task of the start of the step after the fix's,
-# on the implementer's report, while the fix runs (workflow.BesideFixTask). fix-task.go composes
+# fix 1 of k-ci, or `beside`, the task of the start of the step after the fix's, on the
+# implementer's report, while the fix runs. fix-task.go composes
 # it, built and run with `go run -overlay` inside the label's checkout's packages/daemon (co), as
 # daemon-pane.ts runs daemon-pane.go, four jobs and four threads wide (its BUILD_WIDTH). The world
-# it is given (a workflow.FixWorld) is the run's: its issue (worker_key) with the title
+# it is given is the run's: its issue (worker_key) with the title
 # fixture.json holds, on the world's repository at generation 1, whose working copy is $R/ws, so
-# the fix's own is $R/ws-fix (workspace.FixDir); #702 at its head; k-ci, failed there, and its CI
+# the fix's own is $R/ws-fix; #702 at its head; k-ci, failed there, and its CI
 # job as Dispatch holds it, rig-world.json's entry of fix-judge-CASE: how it ended, its name and
 # its page; and the version of the implement record seed.ts heads-events wrote. Its default steps,
 # implementer tester reviewer, are the ones the daemon gives every fix world, so it names none. The
@@ -4503,7 +4503,7 @@ workspace_state() {
 
 # fix_commits HEAD prints, as one JSON list, each commit of the fix's working copy ($R/ws-fix) over
 # HEAD that changes something, its working copy as jj last recorded it included, as the shim reads a
-# fix's own work (fixWorkArgs), read with --ignore-working-copy; [] where the run has no fix's
+# fix's own work, read with --ignore-working-copy; [] where the run has no fix's
 # working copy.
 fix_commits() {
   local commits
@@ -4530,7 +4530,7 @@ fix_settle() {
 # tester-beside. A run whose agent pressed the job's re-run in its first turn, which moved the gh
 # stand-in's world to `running`, takes a second turn: the rig settles the re-run (fix_settle), and
 # the same session gets its task again, as the daemon sends a fix's stored task to its worker
-# again (resumeFix). turns.txt has one line per turn, `<turn> <task|settled> <exit line>`, and each
+# again. turns.txt has one line per turn, `<turn> <task|settled> <exit line>`, and each
 # turn's output is out-<turn>.txt. Then the run records, for fixJudge: the issue's shared working
 # copy before the agent started and after it ended, and the fix's own commits (copies.json:
 # `before`, `after`, workspace_state, and `fix`, fix_commits); every handoff record of the issue
