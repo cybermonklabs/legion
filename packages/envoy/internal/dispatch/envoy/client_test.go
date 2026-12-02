@@ -415,7 +415,7 @@ func TestASentRequestWhoseReadTimedOutIsAReceiptTimeoutInEitherShape(t *testing.
 		{name: "the read's error wrapped by the transport's read loop", err: &url.Error{Op: "Post", URL: "http://listener/v1/messages/send",
 			Err: fmt.Errorf("readLoopPeekFailLocked: %w", read)}},
 	} {
-		if err := sendTransportError("/v1/messages/send", tc.err, true); !errors.Is(err, ErrReceiptTimeout) {
+		if err := sendTransportError(sendRoute, tc.err, true); !errors.Is(err, ErrReceiptTimeout) {
 			t.Errorf("%s (%v): sendTransportError = %v, want ErrReceiptTimeout: a written send whose answer's read timed out may already be published", tc.name, tc.err, err)
 		}
 	}
