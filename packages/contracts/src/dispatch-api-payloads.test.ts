@@ -2,7 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { AskAnsweredEventPayloadSchema } from "./dispatch-api";
+import {
+  type ArtifactReferences,
+  ArtifactRemovedEventPayloadSchema,
+  AskAnsweredEventPayloadSchema,
+  DispatchEventSchema,
+  type ReferenceTarget,
+  VersionSchema,
+} from "./dispatch-api";
 
 /**
  * Every event payload is written once. Before this, each lived twice in `dispatch-api.ts` - a
@@ -355,5 +362,106 @@ describe("a client already deployed reads an answered event that names its parti
     });
     expect(read.data).not.toHaveProperty("named_targets");
     expect(read.data).toEqual(DeployedAskEventPayloadSchema.parse(unnamed));
+  });
+});
+
+describe("deleted file versions, artifact.removed with version, and image reference screenshots", () => {
+  const actor = { kind: "user", id: "alice" } as const;
+  const deletedVersion = {
+    number: 1,
+    named: false,
+    summary: null,
+    authors: [actor],
+    created_at: "2026-11-30T09:00:00Z",
+    size: 512,
+    mime: "image/png",
+    deleted_at: "2026-12-01T10:00:00Z",
+    deleted_by: actor,
+  };
+  const liveVersion = {
+    number: 2,
+    named: false,
+    summary: null,
+    authors: [actor],
+    created_at: "2026-11-30T09:00:00Z",
+    size: 640,
+    mime: "image/png",
+    sha256: "a".repeat(64),
+    token: `sha256:${"a".repeat(64)}`,
+  };
+  const image = {
+    id: "artifact-1",
+    issue_key: "DSP-1",
+    project: "DSP",
+    session_id: null,
+    slug: "diagram-png",
+    name: "diagram.png",
+    kind: "image" as const,
+    primary: false,
+    created_by: actor,
+    created_at: "2026-11-30T09:00:00Z",
+    versions: [deletedVersion, liveVersion],
+  };
+
+  test("VersionSchema parses deleted_at and deleted_by on a deleted version and omits them on a live one", () => {
+    expect(VersionSchema.parse(deletedVersion)).toMatchObject({
+      number: 1,
+      deleted_at: deletedVersion.deleted_at,
+      deleted_by: actor,
+    });
+    const live = VersionSchema.parse(liveVersion);
+    expect(live.deleted_at).toBeUndefined();
+    expect(live.deleted_by).toBeUndefined();
+  });
+
+  test("ArtifactRemovedEventPayloadSchema takes optional version for a version delete", () => {
+    expect(ArtifactRemovedEventPayloadSchema.parse({ artifact: image }).version).toBeUndefined();
+    expect(ArtifactRemovedEventPayloadSchema.parse({ artifact: image, version: 1 }).version).toBe(
+      1
+    );
+    expect(
+      ArtifactRemovedEventPayloadSchema.safeParse({ artifact: image, version: 1.5 }).success
+    ).toBe(false);
+    expect(
+      DispatchEventSchema.safeParse({
+        issue_key: "DSP-1",
+        artifact_id: null,
+        project: "DSP",
+        type: "artifact.removed",
+        actor,
+        payload: { artifact: image, version: 1 },
+      }).success
+    ).toBe(true);
+  });
+
+  test("ArtifactReferences carries screenshots and ReferenceTarget carries gone with the mark", () => {
+    const references = {
+      outgoing: [],
+      referenced_by: [],
+      screenshots: [
+        {
+          result_id: "res-1",
+          issue_key: "DSP-1",
+          check_issue_key: "DSP-1",
+          check_block_id: "k1",
+          ref: "dispatch://DSP-1/artifact/verification-md#b-k1",
+          screenshot: "dispatch://DSP-1/artifact/diagram-png@v1",
+        },
+      ],
+    } satisfies ArtifactReferences;
+    const target = {
+      ref: "dispatch://DSP-1/artifact/diagram-png@v1",
+      kind: "artifact",
+      name: "diagram.png",
+      gone: true,
+      deleted_at: deletedVersion.deleted_at,
+      deleted_by: actor,
+    } satisfies ReferenceTarget;
+    expect(references.screenshots?.[0]?.ref).toBe("dispatch://DSP-1/artifact/verification-md#b-k1");
+    expect([target.gone, target.deleted_at, target.deleted_by]).toEqual([
+      true,
+      deletedVersion.deleted_at,
+      actor,
+    ]);
   });
 });

@@ -652,6 +652,11 @@ function eventHead(event: DispatchEvent): string | undefined {
     case "artifact.human_edited":
       return textHead(humanEditHead(event.payload));
     case "artifact.removed":
+      return textHead(
+        event.payload.version === undefined
+          ? event.payload.artifact.name
+          : `${event.payload.artifact.name} v${event.payload.version}`
+      );
     case "artifact.restored":
       return textHead(event.payload.artifact.name);
     case "issue.created": {

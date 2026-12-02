@@ -3084,14 +3084,22 @@ export class DispatchClient {
     return this.#read(["api", "v1", "artifacts", id], undefined, read);
   }
 
-  /** `DELETE /api/v1/artifacts/{id}`: marks a document of an issue or a project deleted, as
-   *  `actor`. Dispatch keeps its rows and answers 204 with no body, and a second delete answers
-   *  the same and changes nothing, so the mark is read from `listIssueArtifacts` or
-   *  `listProjectArtifacts` with `includeDeleted`. */
+  /** `DELETE /api/v1/artifacts/{id}`: marks a document of an issue or a project deleted, or deletes
+   *  a file or an image with every version, as `actor`. Dispatch answers 204 with no body, and a
+   *  second delete answers the same and changes nothing, so the mark is read from
+   *  `listIssueArtifacts` or `listProjectArtifacts` with `includeDeleted`. */
   async deleteArtifact(id: string, actor: Actor): Promise<void> {
     await this.#json("DELETE", ["api", "v1", "artifacts", id], { actor });
   }
 
+  /** `DELETE /api/v1/artifacts/{id}/versions/{number}`: deletes one earlier version of a file or an
+   *  image of an issue or a project, as `actor`. Dispatch answers 204 with no body, and a second
+   *  delete answers the same and changes nothing. */
+  async deleteArtifactVersion(id: string, number: number, actor: Actor): Promise<void> {
+    await this.#json("DELETE", ["api", "v1", "artifacts", id, "versions", String(number)], {
+      actor,
+    });
+  }
   /** `POST /api/v1/artifacts/{id}/restores`: clears a deleted document's mark, as `actor`, and
    *  answers the document as the restore left it; a live document is answered as it is. */
   async restoreArtifact(id: string, actor: Actor): Promise<Artifact> {

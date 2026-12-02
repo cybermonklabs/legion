@@ -136,6 +136,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   artifact: (client) => client.artifact("DSP-1", file),
   getArtifact: (client) => client.getArtifact("artifact-1", AT),
   deleteArtifact: (client) => client.deleteArtifact("artifact-1", actor),
+  deleteArtifactVersion: (client) => client.deleteArtifactVersion("artifact-1", 1, actor),
   restoreArtifact: (client) => client.restoreArtifact("artifact-1", actor),
   docRead: (client) => client.docRead("artifact-1", undefined, AT),
   docReadWithBlocks: (client) => client.docReadWithBlocks("artifact-1", AT),

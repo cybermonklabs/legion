@@ -2425,6 +2425,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   artifact: "artifact",
   projectArtifact: "artifact",
   deleteArtifact: "artifact-delete",
+  deleteArtifactVersion: "artifact-delete",
   restoreArtifact: "artifact-restore",
   // `dispatch artifact` checks an inline text before it uploads the text.
   markdownRoundTrip: "artifact",

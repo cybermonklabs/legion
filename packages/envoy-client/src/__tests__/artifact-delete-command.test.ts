@@ -25,6 +25,32 @@ const SESSION = "ses-1";
 /** The time the stand-in records a delete at. */
 const DELETED_AT = "2026-11-30T10:00:00Z";
 
+interface StoredVersion {
+  readonly number: number;
+  readonly size: number;
+  readonly mime: string;
+  readonly bytes?: Uint8Array;
+  deleted?: { readonly at: string; readonly by: { readonly kind: string; readonly id: string } };
+}
+
+interface LinkedReference {
+  readonly kind: string;
+  readonly id: string;
+  readonly issue_key: string | null;
+  readonly project: string;
+  readonly excerpt: string;
+  readonly ref_key?: string;
+}
+
+interface LinkedScreenshot {
+  readonly result_id: string;
+  readonly issue_key: string;
+  readonly check_issue_key: string;
+  readonly check_block_id: string;
+  readonly ref: string;
+  readonly screenshot: string;
+}
+
 interface Document {
   readonly id: string;
   readonly slug: string;
@@ -33,6 +59,10 @@ interface Document {
   readonly primary: boolean;
   /** The issue that holds the document, or null for a project's own. */
   readonly issue: string | null;
+  readonly versions?: StoredVersion[];
+  referencedBy?: readonly LinkedReference[];
+  readonly screenshots?: readonly LinkedScreenshot[];
+  readonly agentOwned?: boolean;
   deleted?: { readonly at: string; readonly by: { readonly kind: string; readonly id: string } };
 }
 
@@ -61,6 +91,103 @@ beforeEach(() => {
       primary: false,
       issue: null,
     },
+    {
+      id: "tarball-4",
+      slug: "slot-replay-tar-gz",
+      name: "slot-replay.tar.gz",
+      kind: "file",
+      primary: false,
+      issue: "DSP-1",
+      versions: [
+        { number: 1, size: 128, mime: "application/gzip", bytes: new Uint8Array([1, 2, 3]) },
+        { number: 2, size: 256, mime: "application/gzip", bytes: new Uint8Array([4, 5, 6]) },
+      ],
+    },
+    {
+      id: "diagram-5",
+      slug: "diagram-png",
+      name: "diagram.png",
+      kind: "image",
+      primary: false,
+      issue: "DSP-1",
+      versions: [
+        { number: 1, size: 64, mime: "image/png", bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]) },
+        { number: 2, size: 96, mime: "image/png", bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]) },
+      ],
+      referencedBy: [
+        {
+          kind: "artifact",
+          id: "design-2",
+          issue_key: "DSP-1",
+          project: "DSP",
+          excerpt: "design.md",
+          ref_key: "DSP-1/design-md",
+        },
+        {
+          kind: "comment",
+          id: "comment-1",
+          issue_key: "DSP-1",
+          project: "DSP",
+          excerpt: "See the diagram.",
+        },
+        {
+          kind: "message",
+          id: "message-1",
+          issue_key: "DSP-1",
+          project: "DSP",
+          excerpt: "Review the diagram.",
+        },
+      ],
+      screenshots: [
+        {
+          result_id: "result-1",
+          issue_key: "DSP-1",
+          check_issue_key: "DSP-1",
+          check_block_id: "k1",
+          ref: "dispatch://DSP-1/artifact/verification-md#b-k1",
+          screenshot: "dispatch://DSP-1/artifact/diagram-png@v1",
+        },
+      ],
+    },
+    {
+      id: "rubric-6",
+      slug: "rubric-tar-gz",
+      name: "rubric.tar.gz",
+      kind: "file",
+      primary: false,
+      issue: null,
+      versions: [
+        { number: 1, size: 14618, mime: "application/gzip", bytes: new Uint8Array([7, 8]) },
+        { number: 2, size: 2570, mime: "application/gzip", bytes: new Uint8Array([9, 10]) },
+      ],
+    },
+    {
+      id: "huge-7",
+      slug: "huge-png",
+      name: "huge.png",
+      kind: "image",
+      primary: false,
+      issue: "DSP-1",
+      versions: [
+        {
+          number: 1,
+          size: 10_000_000,
+          mime: "image/png",
+          deleted: { at: "2026-11-29T08:00:00Z", by: { kind: "session", id: "ses-other" } },
+        },
+        { number: 2, size: 64, mime: "image/png", bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]) },
+      ],
+    },
+    {
+      id: "conv-8",
+      slug: "conv-bin",
+      name: "conv.bin",
+      kind: "file",
+      primary: false,
+      issue: "DSP-1",
+      agentOwned: true,
+      versions: [{ number: 1, size: 16, mime: "application/octet-stream" }],
+    },
   ];
   requests = [];
   refuseDeletedList = false;
@@ -69,9 +196,24 @@ beforeEach(() => {
   resetAdviceMemory();
 });
 
-/** A document as Dispatch answers it: with its mark where it is deleted. */
+/** Whether `document` is deleted: a document carries its own mark, a file or an image reads its
+ *  latest version's mark. */
+function deletedMarkOf(document: Document) {
+  if (document.kind === "doc") return document.deleted;
+  return document.versions?.at(-1)?.deleted;
+}
+
+/** A document or file as Dispatch answers it: with its mark where it is deleted. */
 function served(document: Document) {
-  const { deleted, ...rest } = document;
+  const {
+    deleted: _deleted,
+    referencedBy: _referencedBy,
+    screenshots: _screenshots,
+    agentOwned: _agentOwned,
+    versions,
+    ...rest
+  } = document;
+  const mark = deletedMarkOf(document);
   return {
     ...rest,
     issue_key: document.issue,
@@ -79,19 +221,42 @@ function served(document: Document) {
     session_id: null,
     created_by: { kind: "session", id: SESSION },
     created_at: "2026-11-01T00:00:00Z",
-    versions: [],
-    ...(deleted === undefined ? {} : { deleted_at: deleted.at, deleted_by: deleted.by }),
+    versions: (versions ?? []).map((version) => ({
+      number: version.number,
+      named: false,
+      summary: null,
+      authors: [{ kind: "session", id: SESSION }],
+      created_at: "2026-11-01T00:00:00Z",
+      size: version.size,
+      mime: version.mime,
+      ...(version.deleted === undefined
+        ? {}
+        : { deleted_at: version.deleted.at, deleted_by: version.deleted.by }),
+    })),
+    ...(mark === undefined ? {} : { deleted_at: mark.at, deleted_by: mark.by }),
   };
 }
 
-/** The 410 Dispatch answers a read of a deleted document, in its words. */
-function deletedAnswer(document: Document & { deleted: NonNullable<Document["deleted"]> }) {
+/** The 410 Dispatch answers a read of a deleted document or file, in its words. */
+function deletedAnswer(
+  document: Document,
+  deleted: NonNullable<Document["deleted"]>,
+  version?: number
+) {
+  const by = `${deleted.by.kind} ${deleted.by.id}`;
+  const error =
+    document.kind === "doc"
+      ? `artifact ${document.slug} (${document.name}) was deleted by ${by} at ${deleted.at}; dispatch artifact-restore brings it back`
+      : version === undefined
+        ? `${document.name} was deleted by ${by} at ${deleted.at}.`
+        : `Version ${version} of ${document.name} was deleted by ${by} at ${deleted.at}.`;
   return Response.json(
     {
       code: "ARTIFACT_DELETED",
-      error: `artifact ${document.slug} (${document.name}) was deleted by ${document.deleted.by.kind} ${document.deleted.by.id} at ${document.deleted.at}; dispatch artifact-restore brings it back`,
-      deleted_at: document.deleted.at,
-      deleted_by: document.deleted.by,
+      error,
+      deleted_at: deleted.at,
+      deleted_by: deleted.by,
+      ...(version === undefined ? {} : { version }),
     },
     { status: 410 }
   );
@@ -100,7 +265,9 @@ function deletedAnswer(document: Document & { deleted: NonNullable<Document["del
 /** The documents a list of `owner` gives: the live ones, and the deleted ones too where asked. */
 function listed(owner: (document: Document) => boolean, includeDeleted: boolean) {
   return documents
-    .filter((document) => owner(document) && (includeDeleted || document.deleted === undefined))
+    .filter(
+      (document) => owner(document) && (includeDeleted || deletedMarkOf(document) === undefined)
+    )
     .map(served);
 }
 
@@ -146,22 +313,57 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
         onProject(candidate) && (candidate.slug === reference || candidate.name === reference)
     );
     if (document === undefined) return notFound();
-    if (document.deleted !== undefined) {
-      return deletedAnswer({ ...document, deleted: document.deleted });
+    const mark = deletedMarkOf(document);
+    if (mark !== undefined) {
+      return deletedAnswer(document, mark);
     }
     return Response.json(served(document));
   }
-  const byId = /^\/api\/v1\/artifacts\/([^/]+)(\/restores)?$/.exec(pathname);
+  const byId = /^\/api\/v1\/artifacts\/([^/]+)(\/restores|\/references|\/versions\/(\d+))?$/.exec(
+    pathname
+  );
   const document = documents.find((candidate) => candidate.id === byId?.[1]);
   if (byId !== null && document === undefined) return notFound();
   if (byId !== null && document !== undefined) {
     if (request.method === "GET" && byId[2] === undefined) {
-      return document.deleted === undefined
-        ? Response.json(served(document))
-        : deletedAnswer({ ...document, deleted: document.deleted });
+      const mark = deletedMarkOf(document);
+      return mark === undefined ? Response.json(served(document)) : deletedAnswer(document, mark);
+    }
+    if (request.method === "GET" && byId[2] === "/references") {
+      return Response.json({
+        outgoing: [],
+        referenced_by: document.referencedBy ?? [],
+        ...(document.kind === "image" ? { screenshots: document.screenshots ?? [] } : {}),
+      });
+    }
+    if (request.method === "GET" && byId[3] !== undefined) {
+      const number = Number(byId[3]);
+      const version = document.versions?.find((entry) => entry.number === number);
+      if (version === undefined) {
+        return Response.json(
+          { code: "VERSION_NOT_FOUND", error: `${document.name} has no version ${number}` },
+          { status: 404 }
+        );
+      }
+      if (version.deleted !== undefined) {
+        return deletedAnswer(document, version.deleted, number);
+      }
+      return new Response(new Uint8Array(version.bytes ?? []), {
+        status: 200,
+        headers: { "Content-Type": version.mime },
+      });
     }
     const { actor } = (await request.json()) as { actor: { kind: string; id: string } };
     if (request.method === "DELETE" && byId[2] === undefined) {
+      if (document.agentOwned) {
+        return Response.json(
+          {
+            code: "ARTIFACT_AGENT_OWNED",
+            error: `${document.name} belongs to an agent's conversation and cannot be deleted`,
+          },
+          { status: 400 }
+        );
+      }
       if (document.primary) {
         return Response.json(
           {
@@ -171,7 +373,59 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
           { status: 409 }
         );
       }
-      document.deleted ??= { at: DELETED_AT, by: actor };
+      if (document.kind === "doc") {
+        document.deleted ??= { at: DELETED_AT, by: actor };
+      } else {
+        for (const version of document.versions ?? []) {
+          version.deleted ??= { at: DELETED_AT, by: actor };
+        }
+      }
+      return new Response(null, { status: 204 });
+    }
+    if (request.method === "DELETE" && byId[3] !== undefined) {
+      if (document.agentOwned) {
+        return Response.json(
+          {
+            code: "ARTIFACT_AGENT_OWNED",
+            error: `${document.name} belongs to an agent's conversation and cannot be deleted`,
+          },
+          { status: 400 }
+        );
+      }
+      if (document.kind === "doc") {
+        return Response.json(
+          {
+            code: "ARTIFACT_VERSION_DOCUMENT",
+            error: `${document.name} is a document: a document's versions cannot be deleted alone`,
+          },
+          { status: 409 }
+        );
+      }
+      const number = Number(byId[3]);
+      const versions = document.versions ?? [];
+      const version = versions.find((entry) => entry.number === number);
+      if (version === undefined) {
+        return Response.json(
+          { code: "VERSION_NOT_FOUND", error: `${document.name} has no version ${number}` },
+          { status: 404 }
+        );
+      }
+      if (version.deleted !== undefined) {
+        return new Response(null, { status: 204 });
+      }
+      const hasLaterLive = versions.some(
+        (later) => later.number > number && later.deleted === undefined
+      );
+      if (!hasLaterLive) {
+        return Response.json(
+          {
+            code: "ARTIFACT_VERSION_LATEST",
+            error: `version ${number} is the latest live version of ${document.name}: upload a new version first, or delete the whole file`,
+          },
+          { status: 409 }
+        );
+      }
+      version.deleted = { at: DELETED_AT, by: actor };
       return new Response(null, { status: 204 });
     }
     if (request.method === "POST" && byId[2] === "/restores") {
@@ -209,11 +463,20 @@ async function run(argv: readonly string[]): Promise<{ code: number; stdout: str
   return { code, stdout };
 }
 
-/** Marks a document deleted, as a delete by another session would have. */
-function deletedBefore(id: string) {
+/** Marks a document or every version of a file deleted, as a delete by another session would have. */
+function deletedBefore(id: string, version?: number) {
   const document = documents.find((candidate) => candidate.id === id);
   if (document === undefined) throw new Error(`no document ${id}`);
-  document.deleted = { at: "2026-11-29T08:00:00Z", by: { kind: "session", id: "ses-other" } };
+  const mark = { at: "2026-11-29T08:00:00Z", by: { kind: "session", id: "ses-other" } };
+  if (document.kind === "doc") {
+    document.deleted = mark;
+    return;
+  }
+  for (const entry of document.versions ?? []) {
+    if (version === undefined || entry.number === version) {
+      entry.deleted = mark;
+    }
+  }
 }
 
 const DESIGN_GONE =
@@ -261,11 +524,9 @@ describe("a command that names a deleted document", () => {
     deletedBefore("design-2");
 
     const { code, stdout } = await run(["doc-read", "--issue", "DSP-1", "--artifact", "notes-md"]);
-
     expect(code).not.toBe(0);
-    expect(stdout).toContain(
-      'document "notes-md" not found by slug; this issue\'s documents: spec (spec.md)'
-    );
+    expect(stdout).toContain('document "notes-md" not found by slug; this issue\'s documents:');
+    expect(stdout).toContain("spec (spec.md)");
     expect(stdout).not.toContain("ARTIFACT_DELETED");
   });
 
@@ -402,6 +663,270 @@ describe("dispatch artifact-restore", () => {
     expect(code, stdout).toBe(0);
     expect(stdout).toBe(
       "design.md (design-md) of DSP-1 is not deleted: the restore changed nothing. dispatch doc-read --issue DSP-1 --artifact design-md reads it.\n"
+    );
+  });
+});
+
+describe("dispatch artifact-delete for a file or an image", () => {
+  test.each([
+    ["its filename", "slot-replay.tar.gz"],
+    ["its slug", "slot-replay-tar-gz"],
+    ["its id", "tarball-4"],
+  ])("deletes a whole issue file by %s when nothing links to it", async (_by, reference) => {
+    const { code, stdout } = await run([
+      "artifact-delete",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      reference,
+    ]);
+
+    expect(code, stdout).toBe(0);
+    expect(stdout).toBe(
+      "Deleted slot-replay.tar.gz (dispatch://DSP-1/artifact/slot-replay-tar-gz).\n" +
+        "Nothing links to this file.\n"
+    );
+    expect(requests).toEqual([
+      "GET /api/v1/issues/DSP-1",
+      "DELETE /api/v1/artifacts/tarball-4",
+      "GET /api/v1/artifacts/tarball-4/references",
+    ]);
+  });
+
+  test("deletes a whole image and lists every linking edge and screenshot check result", async () => {
+    const { code, stdout } = await run([
+      "artifact-delete",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "diagram.png",
+    ]);
+
+    expect(code, stdout).toBe(0);
+    expect(stdout).toBe(
+      [
+        "Deleted diagram.png (dispatch://DSP-1/artifact/diagram-png).",
+        "4 items link to this file:",
+        "dispatch://DSP-1/artifact/design-md",
+        "dispatch://DSP-1/comment/comment-1",
+        "dispatch://DSP-1/message/message-1",
+        "dispatch://DSP-1/artifact/verification-md#b-k1",
+        "",
+      ].join("\n")
+    );
+  });
+
+  test("uses singular when exactly one item links to the file", async () => {
+    const target = documents.find((doc) => doc.id === "tarball-4");
+    if (target === undefined) throw new Error("missing tarball-4");
+    target.referencedBy = [
+      {
+        kind: "comment",
+        id: "comment-9",
+        issue_key: "DSP-1",
+        project: "DSP",
+        excerpt: "Uploaded tarball.",
+      },
+    ];
+
+    const { code, stdout } = await run([
+      "artifact-delete",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "slot-replay.tar.gz",
+    ]);
+
+    expect(code, stdout).toBe(0);
+    expect(stdout).toBe(
+      [
+        "Deleted slot-replay.tar.gz (dispatch://DSP-1/artifact/slot-replay-tar-gz).",
+        "1 item links to this file:",
+        "dispatch://DSP-1/comment/comment-9",
+        "",
+      ].join("\n")
+    );
+  });
+
+  test("deletes a project file with --project", async () => {
+    const { code, stdout } = await run([
+      "artifact-delete",
+      "--project",
+      "DSP",
+      "--artifact",
+      "rubric.tar.gz",
+    ]);
+
+    expect(code, stdout).toBe(0);
+    expect(stdout).toBe(
+      "Deleted rubric.tar.gz (dispatch://DSP/artifact/rubric-tar-gz).\n" +
+        "Nothing links to this file.\n"
+    );
+    expect(requests).toEqual([
+      "GET /api/v1/projects/DSP/artifacts/rubric.tar.gz",
+      "GET /api/v1/projects/DSP/artifacts?unlinked=true",
+      "DELETE /api/v1/artifacts/rubric-6",
+      "GET /api/v1/artifacts/rubric-6/references",
+    ]);
+  });
+
+  test("deletes one earlier version of an issue file with --version", async () => {
+    const { code, stdout } = await run([
+      "artifact-delete",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "slot-replay.tar.gz",
+      "--version",
+      "1",
+    ]);
+
+    expect(code, stdout).toBe(0);
+    expect(stdout).toBe(
+      "Deleted version 1 of slot-replay.tar.gz (dispatch://DSP-1/artifact/slot-replay-tar-gz).\n" +
+        "Nothing links to this file.\n"
+    );
+    expect(requests).toEqual([
+      "GET /api/v1/issues/DSP-1",
+      "DELETE /api/v1/artifacts/tarball-4/versions/1",
+      "GET /api/v1/artifacts/tarball-4/references",
+    ]);
+  });
+
+  test("deletes one earlier version of a project file with --project and --version", async () => {
+    const { code, stdout } = await run([
+      "artifact-delete",
+      "--project",
+      "DSP",
+      "--artifact",
+      "rubric-tar-gz",
+      "--version",
+      "1",
+    ]);
+
+    expect(code, stdout).toBe(0);
+    expect(stdout).toBe(
+      "Deleted version 1 of rubric.tar.gz (dispatch://DSP/artifact/rubric-tar-gz).\n" +
+        "Nothing links to this file.\n"
+    );
+    expect(requests).toEqual([
+      "GET /api/v1/projects/DSP/artifacts/rubric-tar-gz",
+      "GET /api/v1/projects/DSP/artifacts?unlinked=true",
+      "DELETE /api/v1/artifacts/rubric-6/versions/1",
+      "GET /api/v1/artifacts/rubric-6/references",
+    ]);
+  });
+
+  test("a second delete of a deleted whole file prints who deleted it and when and exits 0", async () => {
+    deletedBefore("tarball-4");
+
+    const { code, stdout } = await run([
+      "artifact-delete",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "slot-replay.tar.gz",
+    ]);
+
+    expect(code, stdout).toBe(0);
+    expect(stdout).toBe(
+      "slot-replay.tar.gz was already deleted by session ses-other at 2026-11-29T08:00:00Z.\n" +
+        "Nothing links to this file.\n"
+    );
+    expect(requests).toEqual([
+      "GET /api/v1/issues/DSP-1",
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
+      "DELETE /api/v1/artifacts/tarball-4",
+      "GET /api/v1/artifacts/tarball-4/references",
+    ]);
+  });
+
+  test("a second delete of a deleted version prints who deleted it and when and exits 0", async () => {
+    deletedBefore("tarball-4", 1);
+
+    const { code, stdout } = await run([
+      "artifact-delete",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "slot-replay.tar.gz",
+      "--version",
+      "1",
+    ]);
+
+    expect(code, stdout).toBe(0);
+    expect(stdout).toBe(
+      "Version 1 of slot-replay.tar.gz was already deleted by session ses-other at 2026-11-29T08:00:00Z.\n" +
+        "Nothing links to this file.\n"
+    );
+    expect(requests).toEqual([
+      "GET /api/v1/issues/DSP-1",
+      "DELETE /api/v1/artifacts/tarball-4/versions/1",
+      "GET /api/v1/artifacts/tarball-4/references",
+    ]);
+  });
+
+  test.each([
+    [
+      "the latest live version",
+      ["artifact-delete", "--issue", "DSP-1", "--artifact", "slot-replay.tar.gz", "--version", "2"],
+      "ARTIFACT_VERSION_LATEST: version 2 is the latest live version of slot-replay.tar.gz: upload a new version first, or delete the whole file",
+    ],
+    [
+      "a document's version",
+      ["artifact-delete", "--issue", "DSP-1", "--artifact", "design.md", "--version", "1"],
+      "ARTIFACT_VERSION_DOCUMENT: design.md is a document: a document's versions cannot be deleted alone",
+    ],
+    [
+      "a missing version",
+      ["artifact-delete", "--issue", "DSP-1", "--artifact", "slot-replay.tar.gz", "--version", "9"],
+      "VERSION_NOT_FOUND: slot-replay.tar.gz has no version 9",
+    ],
+    [
+      "a conversation file",
+      ["artifact-delete", "--issue", "DSP-1", "--artifact", "conv.bin"],
+      "ARTIFACT_AGENT_OWNED: conv.bin belongs to an agent's conversation and cannot be deleted",
+    ],
+  ])("exits non-zero with Dispatch's refusal for %s", async (_what, argv, expected) => {
+    const { code, stdout } = await run(argv);
+
+    expect(code).not.toBe(0);
+    expect(stdout).toContain(expected);
+  });
+
+  test("dispatch doc-read --version of a file's deleted version exits non-zero with the 410's words", async () => {
+    deletedBefore("tarball-4", 1);
+
+    const { code, stdout } = await run([
+      "doc-read",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "slot-replay.tar.gz",
+      "--version",
+      "1",
+    ]);
+
+    expect(code).not.toBe(0);
+    expect(stdout).toContain(
+      "ARTIFACT_DELETED: Version 1 of slot-replay.tar.gz was deleted by session ses-other at 2026-11-29T08:00:00Z."
+    );
+  });
+
+  test("dispatch doc-read --version of an oversize image's deleted version still exits non-zero with 410", async () => {
+    const { code, stdout } = await run([
+      "doc-read",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "huge.png",
+      "--version",
+      "1",
+    ]);
+
+    expect(code).not.toBe(0);
+    expect(stdout).toContain(
+      "ARTIFACT_DELETED: Version 1 of huge.png was deleted by session ses-other at 2026-11-29T08:00:00Z."
     );
   });
 });

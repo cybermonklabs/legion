@@ -2138,6 +2138,31 @@ describe("dispatchToolSpecs", () => {
     );
   });
 
+  test("dispatch_artifact_delete accepts an optional version >= 1 and describes files, versions and refusals", () => {
+    const schema = schemaFor("dispatch_artifact_delete");
+    expect(schema.safeParse({ issue: "DSP-1", artifact: "diagram.png", version: 1 }).success).toBe(
+      true
+    );
+    expect(schema.safeParse({ project: "CORE", artifact: "report.pdf", version: 2 }).success).toBe(
+      true
+    );
+    for (const bad of [0, -1, 1.5, "1"]) {
+      expect(
+        schema.safeParse({ issue: "DSP-1", artifact: "diagram.png", version: bad }).success,
+        String(bad)
+      ).toBe(false);
+    }
+    const description = specFor("dispatch_artifact_delete").description;
+    expect(description).toContain("a document, a file or an image");
+    expect(description).toContain("version");
+    expect(description).toContain("ARTIFACT_VERSION_LATEST");
+    expect(description).toContain("ARTIFACT_VERSION_DOCUMENT");
+    expect(description).toContain("ARTIFACT_AGENT_OWNED");
+    expect(description).toContain("cannot be undone");
+    expect(specFor("dispatch_artifact_restore").description).toContain(
+      "400 ARTIFACT_KIND_MISMATCH"
+    );
+  });
   test("no tool result subscribes the session to an issue; following an ask is the write's side effect", () => {
     expect(dispatchToolSpecs.every((spec) => !("subscribes" in spec))).toBe(true);
   });

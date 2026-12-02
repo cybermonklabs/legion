@@ -2800,25 +2800,34 @@ export const dispatchToolSpecs = [
     name: "dispatch_artifact_delete",
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
-      "Delete a document of an issue or of a project, on an open or a closed issue, written in or not. " +
-      "Dispatch keeps every row of it - its versions, comments, asks, reviews, check results and links - and marks it deleted with who deleted it and when, " +
+      "Delete a document, a file or an image of an issue or of a project, on an open or a closed issue, a document written in or not, or one earlier version of a file or an image with version. " +
+      "For a document, Dispatch keeps every row of it - its versions, comments, asks, reviews, check results and links - and marks it deleted with who deleted it and when, " +
       "and appends artifact.removed to the issue's history, or to a project document's own events. " +
       "The delete withdraws each open block ask of the document and each open approval request of it; an answered ask stays answered. " +
       "Every later read or write of the document, dispatch doc-read among them, is refused 410 ARTIFACT_DELETED, naming who deleted it and when, " +
       "while its events, comments, asks, reviews and links still read as for a live document; " +
-      "dispatch artifact-restore brings it back, and no upload can take its name or its slug until then. " +
-      "A second delete of a deleted document changes nothing and prints who deleted it and when. " +
+      "dispatch artifact-restore brings a document back, and no upload can take its name or its slug until then. " +
+      "For a file or an image, a delete cannot be undone: Dispatch deletes the bytes from the database and from the bucket, keeps the file's name and each deleted version's number, size, type, actor and time, " +
+      "changes no comment, ask, message, document or check result that links to it, prints each item that links to the file, and appends artifact.removed (with the version number for one version). " +
+      "An upload under a deleted file's name makes its next version and makes the file live again; its deleted versions stay deleted. " +
+      "A second delete of a deleted document, file or version changes nothing, prints who deleted it and when, and exits 0. " +
       "The issue's primary document and a document that plays a role, such as the issue's plan.md, are refused 409 ARTIFACT_NOT_DELETABLE, saying which; " +
-      "a file or an image is refused 400 ARTIFACT_KIND_MISMATCH. " +
+      "a file of an agent's conversation is refused 400 ARTIFACT_AGENT_OWNED; " +
+      "deleting a document's version is refused 409 ARTIFACT_VERSION_DOCUMENT; " +
+      "deleting a file's latest live version is refused 409 ARTIFACT_VERSION_LATEST (upload a new version first, or delete the whole file). " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
-      project: z.string().describe("Project key owning the document.").optional(),
+      project: z.string().describe("Project key owning the artifact.").optional(),
       artifact: z
         .string()
+        .describe("The artifact's id, slug, or filename; a deleted one is found by each too."),
+      version: z
+        .number({ int: true, min: 1 })
         .describe(
-          "The document's artifact id, slug, or filename; a deleted one is found by each too."
-        ),
+          "Optional version number of a file or an image to delete; must be earlier than the latest live version."
+        )
+        .optional(),
     }),
     validation: documentOwnerValidation(true),
     strict: true,

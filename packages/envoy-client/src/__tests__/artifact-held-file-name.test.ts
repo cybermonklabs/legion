@@ -36,6 +36,7 @@ interface StoredVersion {
   readonly mime: string;
   /** Whether the stub states this version's token: false for a version stored with no hash. */
   readonly hashed: boolean;
+  readonly deleted?: boolean;
 }
 
 interface StoredArtifact {
@@ -43,6 +44,7 @@ interface StoredArtifact {
   readonly name: string;
   readonly slug: string;
   readonly kind: Kind;
+  readonly projectOnly?: boolean;
   readonly versions: StoredVersion[];
 }
 
@@ -84,15 +86,23 @@ const versionOf = (artifact: StoredArtifact, version: StoredVersion) => ({
   created_at: "2026-11-24T00:00:00Z",
   size: version.bytes.length,
   mime: version.mime,
-  ...(artifact.kind !== "doc" && version.hashed ? { sha256: hexOf(version.bytes) } : {}),
-  ...(artifact.kind !== "doc" && version.hashed && statesTokens
+  ...(artifact.kind !== "doc" && version.hashed && !version.deleted
+    ? { sha256: hexOf(version.bytes) }
+    : {}),
+  ...(artifact.kind !== "doc" && version.hashed && statesTokens && !version.deleted
     ? { token: `sha256:${hexOf(version.bytes)}` }
+    : {}),
+  ...(version.deleted
+    ? {
+        deleted_at: "2026-11-29T08:00:00Z",
+        deleted_by: { kind: "session", id: "ses-other" },
+      }
     : {}),
 });
 
 const artifactOf = (artifact: StoredArtifact) => ({
   id: artifact.id,
-  issue_key: "DSP-1",
+  issue_key: artifact.projectOnly ? null : "DSP-1",
   project: "DSP",
   session_id: null,
   slug: artifact.slug,
@@ -210,7 +220,7 @@ function store(name: string, kind: Kind, bytes: Uint8Array, mime: string, precon
         "only a document has a version token; this upload is stored as a file"
       );
     }
-    if (standing === undefined || !standing.hashed) {
+    if (standing === undefined || !standing.hashed || standing.deleted) {
       return refusal(409, "PRECONDITION_FAILED", `"${name}" has no token for an upload to name`);
     }
     if (document !== `sha256:${hexOf(standing.bytes)}`) {
@@ -235,16 +245,56 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
   const { pathname } = new URL(request.url);
   // Every read command reads whoami first (`whoami-stand-in.ts`).
   if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
+  const isLive = (artifact: StoredArtifact) => artifact.versions.at(-1)?.deleted !== true;
   if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1/artifacts") {
-    return Response.json(held.map(artifactOf));
+    return Response.json(
+      held.filter((artifact) => !artifact.projectOnly && isLive(artifact)).map(artifactOf)
+    );
+  }
+  if (request.method === "GET" && pathname === "/api/v1/projects/DSP/artifacts") {
+    return Response.json(
+      held.filter((artifact) => artifact.projectOnly === true && isLive(artifact)).map(artifactOf)
+    );
   }
   if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") {
     return Response.json({
       key: "DSP-1",
       primary_artifact_id: null,
-      artifacts: held.map(artifactOf),
+      artifacts: held
+        .filter((artifact) => !artifact.projectOnly && isLive(artifact))
+        .map(artifactOf),
       open_asks: [],
     });
+  }
+  const projectBySlug = pathname.match(/^\/api\/v1\/projects\/DSP\/artifacts\/([^/]+)$/);
+  if (request.method === "GET" && projectBySlug !== null) {
+    const ref = decodeURIComponent(projectBySlug[1] ?? "");
+    const found = held.find(
+      (artifact) =>
+        artifact.projectOnly === true && (artifact.slug === ref || artifact.name === ref)
+    );
+    if (found === undefined) return refusal(404, "ARTIFACT_NOT_FOUND", "not found");
+    if (!isLive(found)) {
+      return refusal(
+        410,
+        "ARTIFACT_DELETED",
+        `${found.name} was deleted by session ses-other at 2026-11-29T08:00:00Z.`
+      );
+    }
+    return Response.json(artifactOf(found));
+  }
+  const byId = pathname.match(/^\/api\/v1\/artifacts\/([^/]+)$/);
+  if (request.method === "GET" && byId !== null) {
+    const found = held.find((artifact) => artifact.id === byId[1]);
+    if (found === undefined) return refusal(404, "ARTIFACT_NOT_FOUND", "not found");
+    if (!isLive(found)) {
+      return refusal(
+        410,
+        "ARTIFACT_DELETED",
+        `${found.name} was deleted by session ses-other at 2026-11-29T08:00:00Z.`
+      );
+    }
+    return Response.json(artifactOf(found));
   }
   const read = pathname.match(/^\/api\/v1\/artifacts\/([^/]+)\/versions\/(\d+)$/);
   if (request.method === "GET" && read !== null) {
@@ -255,7 +305,10 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
       headers: { "Content-Type": version.mime },
     });
   }
-  if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/artifacts") {
+  if (
+    request.method === "POST" &&
+    (pathname === "/api/v1/issues/DSP-1/artifacts" || pathname === "/api/v1/projects/DSP/artifacts")
+  ) {
     if (request.headers.get("content-type")?.startsWith("application/json") === true) {
       const body = (await request.json()) as {
         name: string;
@@ -585,4 +638,82 @@ describe("dispatch artifact over a role document Dispatch holds as a file", () =
       expect(plan?.versions).toHaveLength(2);
     }
   );
+});
+
+describe("dispatch artifact under the name of a deleted file", () => {
+  test("uploads the next version of a deleted issue file with no --force and no token", async () => {
+    held[1] = {
+      id: "file-1",
+      name: "notes",
+      slug: "notes",
+      kind: "file",
+      versions: [
+        { number: 1, bytes: textOf("first"), mime: "text/plain", hashed: true, deleted: true },
+      ],
+    };
+
+    const answer = await upload("notes", ["--path", pathOf("notes.txt", textOf("second"))]);
+
+    expect(answer.code, answer.stdout).toBe(0);
+    expect(answer.stdout).toContain("Uploaded notes as version 2");
+    expect(uploads).toEqual([{ name: "notes", precondition: undefined }]);
+    expect(held[1].versions).toHaveLength(2);
+    expect(held[1].versions[0]?.deleted).toBe(true);
+    expect(held[1].versions[1]?.deleted).toBeUndefined();
+  });
+
+  test("uploads the next version of a deleted project file with no --force and no token", async () => {
+    held.push({
+      id: "proj-file-1",
+      name: "bundle.bin",
+      slug: "bundle-bin",
+      kind: "file",
+      projectOnly: true,
+      versions: [
+        {
+          number: 1,
+          bytes: textOf("first"),
+          mime: "application/octet-stream",
+          hashed: true,
+          deleted: true,
+        },
+      ],
+    });
+
+    let stdout = "";
+    const code = await runDispatchCli(
+      [
+        "artifact",
+        "--project",
+        "DSP",
+        "--name",
+        "bundle.bin",
+        "--path",
+        pathOf("bundle.bin", textOf("second")),
+      ],
+      {
+        HOME: stateDir,
+        DISPATCH_HOST: "omp",
+        DISPATCH_SESSION_ID: "ses-1",
+        DISPATCH_URL: "http://127.0.0.1:9",
+        DISPATCH_TOKEN: TOKEN,
+        DISPATCH_STATE_DIR: stateDir,
+      },
+      {
+        stdout: (text) => {
+          stdout += text;
+        },
+        stderr: (text) => {
+          stdout += text;
+        },
+        readText: (filePath) => readFileSync(filePath, "utf-8"),
+        cwd: stateDir,
+        fetchImpl: stubDispatch,
+      }
+    );
+
+    expect(code, stdout).toBe(0);
+    expect(stdout).toContain("Uploaded bundle.bin as version 2");
+    expect(uploads).toEqual([{ name: "bundle.bin", precondition: undefined }]);
+  });
 });

@@ -68,6 +68,7 @@ export async function readUploadedFile(
   });
   if (
     artifact.kind === "image" &&
+    stated?.deleted_at === undefined &&
     stated?.size !== undefined &&
     stated.size > PICTURE_SHOWN_MAX_BYTES
   ) {
