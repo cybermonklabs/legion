@@ -55,8 +55,6 @@ plugin() {
   esac
 }
 
-# Copies each of `skills` from the repository's skills/ into <dest>, which must be new or empty so
-# that what it holds afterwards is the partition and nothing else.
 stage_skills() {
   local dest=$1 skill
   mkdir -p "$dest"

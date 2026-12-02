@@ -27,15 +27,17 @@ import {
   pageFocusedRow,
   pageHairBg,
   pageHairBorder,
-  pageInkText,
   pageKindBullet,
-  pageLineBorder,
-  pageMutedText,
   pagePaperBg,
-  pageQuietText,
   pageStateText,
   pageWordsText,
 } from "../../../theme/classes";
+import {
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+} from "../../../theme/shell-classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
