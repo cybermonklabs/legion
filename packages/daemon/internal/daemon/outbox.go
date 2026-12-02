@@ -2825,15 +2825,19 @@ func (r *outbox) updateAskLeftRound(row record.OutboxRow, payload record.UpdateA
 		"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "current", current, "claim", string(token), "role", payload.Role)
 }
 
-// workerToken is the claim a row of role on issue acts on, and whose Envoy topic a role message of
-// the row is published to (publishToRole and publishKeptToRole, under notify.RoleTopicPrefix): the
-// claim of the worker on role's step over the issue's phases rows as the record holds them when
-// the row runs, read in a standalone read-only transaction (store.ReadOnly around
+// workerToken is the claim of the worker on role's step over issue's phases rows as the record
+// holds them at the call, read in a standalone read-only transaction (store.ReadOnly around
 // record.ReadWorkerClaim, the read the API makes for a claim named by its issue and role, its
 // workerToken). A step's agent can be the agent of a key, which works the step in the claim it
 // started on an earlier step of another role, so the role's own token would reach no agent or the
-// wrong one. issue is the row's own (record.OutboxRow.Issue), or for a pause's stop keyed by the
-// project the issue its payload names (pauseStop).
+// wrong one.
+//
+// Its callers read it while an outbox row runs, each with that row's own issue
+// (record.OutboxRow.Issue), for the claim the row tells: phaseEnded and updateAsk, which publish
+// to the claim's Envoy topic (publishKeptToRole and publishToRole, under
+// notify.RoleTopicPrefix); mergeQueueRemoval, for the merger's step, which delivers to that
+// topic (deliverHeld); and roleDecline, which names the claim in the role message of a workspace
+// check's decline.
 func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role) (claim.Token, error) {
 	token, err := store.ReadOnly(ctx, r.pool, "read the claim that works its step", func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
 		return record.ReadWorkerClaim(ctx, r.records, tx, r.project, issue, role)
