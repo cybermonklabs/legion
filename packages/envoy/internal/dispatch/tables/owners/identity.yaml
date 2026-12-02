@@ -1,0 +1,3 @@
+owner: identity
+functions:
+  - broker_revocations_notify

@@ -1,0 +1,9 @@
+table: event_horizon
+owner: platform
+class: machinery
+lifecycle: lasting
+lifecycle_reason: >-
+  `D/events/horizon.go`
+as_of: refused-under-cut
+triggers: []
+functions: []

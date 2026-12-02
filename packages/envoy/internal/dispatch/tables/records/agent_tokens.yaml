@@ -1,0 +1,7 @@
+table: agent_tokens
+owner: identity
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

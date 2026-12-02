@@ -1,0 +1,16 @@
+table: delivery_runs
+owner: deploys
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+    - name: delivery_runs_changed
+      function: delivery_runs_changed
+      owner: deploys
+      writes:
+        - delivery_changes
+      notifies:
+        - delivery_changes
+functions:
+    - delivery_change_log
+    - delivery_runs_changed

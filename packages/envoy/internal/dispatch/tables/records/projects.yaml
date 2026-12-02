@@ -1,0 +1,27 @@
+table: projects
+owner: projects
+class: entity
+lifecycle: lasting
+as_of: shadowed
+triggers:
+    - name: projects_made_private_reached
+      function: record_project_made_private
+      owner: projects
+      writes:
+        - session_reached_projects
+    - name: projects_owner_from_default
+      function: projects_owner_from_default
+      owner: projects
+    - name: projects_owner_kept
+      function: projects_owner_kept
+      owner: projects
+    - name: projects_session_projects_swept
+      function: projects_session_projects_swept
+      owner: projects
+      writes:
+        - session_projects
+functions:
+    - projects_owner_from_default
+    - projects_owner_kept
+    - projects_session_projects_swept
+    - record_project_made_private

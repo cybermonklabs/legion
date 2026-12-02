@@ -1,0 +1,13 @@
+table: legion_observations
+owner: legion
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+    - name: legion_observations_current
+      function: legion_observations_current
+      owner: legion
+      writes:
+        - legion_current
+functions:
+    - legion_observations_current

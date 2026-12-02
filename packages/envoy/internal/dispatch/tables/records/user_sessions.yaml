@@ -1,0 +1,7 @@
+table: user_sessions
+owner: identity
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

@@ -1,0 +1,11 @@
+table: comment_fallback_copies
+owner: platform
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Find sessions reached by fallback copies and count the copies’ delivery tuples.

@@ -1,0 +1,7 @@
+table: pull_request_attribution_moves
+owner: deploys
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

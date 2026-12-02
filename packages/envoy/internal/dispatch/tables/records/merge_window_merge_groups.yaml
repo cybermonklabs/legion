@@ -1,0 +1,23 @@
+table: merge_window_merge_groups
+owner: deploys
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+    - name: merge_window_notify_delete
+      function: merge_window_notify
+      owner: deploys
+      notifies:
+        - dispatch_merge_window
+    - name: merge_window_notify_insert
+      function: merge_window_notify
+      owner: deploys
+      notifies:
+        - dispatch_merge_window
+    - name: merge_window_notify_update
+      function: merge_window_notify
+      owner: deploys
+      notifies:
+        - dispatch_merge_window
+functions:
+    - merge_window_notify

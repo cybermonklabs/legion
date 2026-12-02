@@ -1,0 +1,12 @@
+table: ask_followers
+owner: asks
+class: entity
+lifecycle: lasting
+as_of: shadowed
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Find sessions that have followed an ask and compare the follower relationships with their
+      tuples.

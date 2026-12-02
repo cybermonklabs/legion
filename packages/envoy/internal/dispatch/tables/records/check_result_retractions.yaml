@@ -1,0 +1,11 @@
+table: check_result_retractions
+owner: checks
+class: log
+lifecycle: lasting
+as_of: shadowed
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count result retractions for graph sizing.

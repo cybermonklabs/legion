@@ -1,2 +1,9 @@
 owner: platform
-functions: []
+functions:
+  - dashboard_builds_last_live
+  - events_notify
+  - owner_lock
+  - owner_lock_fleet
+  - owner_lock_fleet_read
+  - owner_lock_legacy_arrival
+  - owner_lock_legacy_registration

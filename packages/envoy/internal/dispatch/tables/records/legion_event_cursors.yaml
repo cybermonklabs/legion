@@ -1,0 +1,9 @@
+table: legion_event_cursors
+owner: legion
+class: cursor
+lifecycle: lasting
+lifecycle_reason: >-
+  the Legion intake's cursor of each project (`D/legion/cursor.go:4`)
+as_of: refused-under-cut
+triggers: []
+functions: []

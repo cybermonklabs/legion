@@ -1,0 +1,20 @@
+owner: graph
+functions:
+  - block_grammar_owe
+  - block_id_key
+  - block_pointer_targets
+  - block_ref_listed
+  - block_schema_changed
+  - document_block_versions_owe
+  - item_blocks_owe
+  - refs_excerpts_owed_notify
+  - refs_forms_owe
+  - refs_forms_owe_deleted
+  - refs_forms_owe_deleted_ask_block_refs
+  - refs_forms_owe_deleted_block_refs
+  - refs_forms_owe_deleted_comment_block_refs
+  - refs_forms_owe_deleted_message_block_refs
+  - refs_forms_owe_version
+  - refs_grammar_owe
+  - refs_grammar_owe_ask_scope
+  - refs_grammar_owe_version

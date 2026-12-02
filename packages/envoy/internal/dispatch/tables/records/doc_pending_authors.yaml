@@ -1,0 +1,9 @@
+table: doc_pending_authors
+owner: documents
+class: queue
+lifecycle: lasting
+lifecycle_reason: >-
+  the durable record of a browser edit's authors (`D/docs/pending_authors.go:23`)
+as_of: refused-under-cut
+triggers: []
+functions: []

@@ -1,0 +1,7 @@
+table: search_records
+owner: search
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

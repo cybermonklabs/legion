@@ -1,0 +1,13 @@
+table: search_coverage_issues
+owner: search
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+    - name: search_coverage_issue_classes
+      function: search_coverage_issue_classes
+      owner: search
+      writes:
+        - search_coverage_deltas
+functions:
+    - search_coverage_issue_classes

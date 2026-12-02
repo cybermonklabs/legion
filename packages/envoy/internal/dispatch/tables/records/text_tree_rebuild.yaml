@@ -1,0 +1,10 @@
+table: text_tree_rebuild
+owner: documents
+class: backfill
+lifecycle: lasting
+lifecycle_reason: >-
+  its pass runs again for each new display parser version (`D/texttreefill/texttreefill.go:9-17`,
+  keyed on `pmdoc.DisplayTreeVersionNow` at :213)
+as_of: refused-under-cut
+triggers: []
+functions: []

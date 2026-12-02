@@ -1,0 +1,12 @@
+table: user_threads
+owner: asks
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count thread participants, deliveries to participants, read marks, and dismissals for graph
+      sizing.

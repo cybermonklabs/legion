@@ -1,0 +1,7 @@
+table: priority_tuples
+owner: graph
+class: log
+lifecycle: lasting
+as_of: shadowed
+triggers: []
+functions: []

@@ -1,0 +1,7 @@
+table: comment_watermarks
+owner: posts
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

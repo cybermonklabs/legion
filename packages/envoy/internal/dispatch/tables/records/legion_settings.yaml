@@ -1,0 +1,7 @@
+table: legion_settings
+owner: legion
+class: settings
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

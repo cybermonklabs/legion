@@ -1,0 +1,11 @@
+table: issue_links
+owner: issues
+class: entity
+lifecycle: lasting
+as_of: shadowed
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count issue dependency tuples for graph sizing.

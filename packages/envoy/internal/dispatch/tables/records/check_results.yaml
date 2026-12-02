@@ -1,0 +1,34 @@
+table: check_results
+owner: checks
+class: log
+lifecycle: lasting
+as_of: shadowed
+triggers:
+    - name: search_coverage_check_results_delete
+      function: search_coverage_count_rows
+      owner: search
+      writes:
+        - search_coverage_deltas
+    - name: search_coverage_check_results_insert
+      function: search_coverage_count_rows
+      owner: search
+      writes:
+        - search_coverage_deltas
+    - name: search_coverage_check_results_truncate
+      function: search_coverage_truncated
+      owner: search
+      writes:
+        - search_coverage_counts
+        - search_coverage_deltas
+        - search_coverage_issues
+functions:
+    - issue_embedding_spec
+    - issue_embedding_text
+    - search_coverage_count_rows
+    - search_coverage_issue_inputs
+    - search_coverage_issue_refresh
+    - search_coverage_truncated
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count result nodes and the tuples their values and screenshots would write.

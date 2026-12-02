@@ -1,0 +1,7 @@
+table: delivery_changes
+owner: deploys
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

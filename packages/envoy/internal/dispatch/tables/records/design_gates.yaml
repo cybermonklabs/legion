@@ -1,0 +1,7 @@
+table: design_gates
+owner: issues
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

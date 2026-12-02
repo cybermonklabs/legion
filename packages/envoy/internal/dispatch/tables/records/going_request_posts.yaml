@@ -1,0 +1,7 @@
+table: going_request_posts
+owner: going
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

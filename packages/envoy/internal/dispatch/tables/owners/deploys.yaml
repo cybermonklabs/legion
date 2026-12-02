@@ -1,0 +1,15 @@
+owner: deploys
+functions:
+  - attribution_database_refusal
+  - attribution_keys
+  - attribution_reading
+  - delivery_change_log
+  - delivery_pull_requests_changed
+  - delivery_run_jobs_changed
+  - delivery_runs_changed
+  - delivery_session_groups_changed
+  - delivery_settings_changed
+  - merge_window_notify
+  - pull_request_heads_older_read
+  - pull_request_heads_unread_write
+  - pull_request_texts_keys

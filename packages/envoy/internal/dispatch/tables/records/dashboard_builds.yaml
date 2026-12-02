@@ -1,0 +1,13 @@
+table: dashboard_builds
+owner: platform
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+    - name: dashboard_builds_owner_lock_legacy_arrival
+      function: owner_lock_legacy_arrival
+      owner: platform
+      writes:
+        - owner_lock_legacy_mark
+functions:
+    - owner_lock_legacy_arrival

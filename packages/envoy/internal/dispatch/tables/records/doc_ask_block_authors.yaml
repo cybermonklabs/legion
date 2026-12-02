@@ -1,0 +1,7 @@
+table: doc_ask_block_authors
+owner: documents
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

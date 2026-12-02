@@ -1,0 +1,11 @@
+table: user_agent_thread_dismissed
+owner: asks
+class: settings
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count agent thread dismissals for graph sizing.

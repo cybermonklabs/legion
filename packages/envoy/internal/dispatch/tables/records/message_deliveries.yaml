@@ -1,0 +1,11 @@
+table: message_deliveries
+owner: posts
+class: log
+lifecycle: lasting
+as_of: shadowed
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Find sessions reached by messages and count their delivery attempts for graph sizing.

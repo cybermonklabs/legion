@@ -1,0 +1,34 @@
+table: components
+owner: architecture
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+    - name: search_coverage_components_delete
+      function: search_coverage_count_rows
+      owner: search
+      writes:
+        - search_coverage_deltas
+    - name: search_coverage_components_insert
+      function: search_coverage_count_rows
+      owner: search
+      writes:
+        - search_coverage_deltas
+    - name: search_coverage_components_truncate
+      function: search_coverage_truncated
+      owner: search
+      writes:
+        - search_coverage_counts
+        - search_coverage_deltas
+        - search_coverage_issues
+functions:
+    - issue_embedding_spec
+    - issue_embedding_text
+    - search_coverage_count_rows
+    - search_coverage_issue_inputs
+    - search_coverage_issue_refresh
+    - search_coverage_truncated
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count component nodes and their parent relationships from recent imports for graph sizing.

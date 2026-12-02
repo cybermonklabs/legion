@@ -1,0 +1,15 @@
+table: graph_backfill_horizon
+owner: graph
+class: cursor
+lifecycle: lasting
+lifecycle_reason: >-
+  written by the operator's graph backfill (`graphcensus.Backfill`, `D/graphcensus/backfill.go:255`;
+  `E/cmd/dispatch/subcommands.go:360`), read by the block index's roll
+  (`D/docs/block_index_roll.go:250`)
+as_of: refused-under-cut
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Measure the size and row count of the backfill horizon table.

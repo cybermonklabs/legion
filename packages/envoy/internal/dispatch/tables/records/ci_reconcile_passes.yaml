@@ -1,0 +1,9 @@
+table: ci_reconcile_passes
+owner: checks
+class: log
+lifecycle: lasting
+lifecycle_reason: >-
+  "the record every pass leaves" (`D/cireconcile/passes.go:14`)
+as_of: refused-under-cut
+triggers: []
+functions: []

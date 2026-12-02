@@ -1,0 +1,9 @@
+table: delivery_reconcile_progress
+owner: deploys
+class: cursor
+lifecycle: lasting
+lifecycle_reason: >-
+  each windowed reconcile step's progress (`D/delivery/reconcile.go:154`)
+as_of: refused-under-cut
+triggers: []
+functions: []

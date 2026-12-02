@@ -1,0 +1,11 @@
+table: document_indexed_versions
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: cut-read
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Find which markdown versions to replay when sizing block graph changes.

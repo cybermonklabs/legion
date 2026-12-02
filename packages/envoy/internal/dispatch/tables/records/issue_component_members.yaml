@@ -1,0 +1,11 @@
+table: issue_component_members
+owner: issues
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count issue-to-component tuples for graph sizing.

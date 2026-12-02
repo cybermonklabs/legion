@@ -1,0 +1,7 @@
+table: user_issue_state
+owner: issues
+class: settings
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

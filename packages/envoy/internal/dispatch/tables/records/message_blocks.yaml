@@ -1,0 +1,11 @@
+table: message_blocks
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: cut-read
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count message blocks created or removed for graph sizing.

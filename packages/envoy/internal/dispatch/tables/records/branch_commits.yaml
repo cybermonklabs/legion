@@ -1,0 +1,7 @@
+table: branch_commits
+owner: deploys
+class: cache
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

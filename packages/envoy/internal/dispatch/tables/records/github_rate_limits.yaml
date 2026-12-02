@@ -1,0 +1,7 @@
+table: github_rate_limits
+owner: github
+class: machinery
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

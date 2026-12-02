@@ -1,0 +1,95 @@
+table: asks
+owner: asks
+class: entity
+lifecycle: lasting
+as_of: shadowed
+triggers:
+    - name: asks_block_grammar_owed
+      function: block_grammar_owe
+      owner: graph
+      writes:
+        - block_grammar_owed
+    - name: asks_default_approval_requested_version
+      function: asks_default_approval_requested_version
+      owner: asks
+    - name: asks_item_blocks_owed
+      function: item_blocks_owe
+      owner: graph
+      writes:
+        - ask_block_state
+        - comment_block_state
+        - message_block_state
+    - name: asks_normalize_approval_documents
+      function: asks_normalize_approval_documents
+      owner: asks
+    - name: asks_refs_forms_owed_insert
+      function: refs_forms_owe
+      owner: graph
+      writes:
+        - refs_forms_owed
+    - name: asks_refs_forms_owed_update
+      function: refs_forms_owe
+      owner: graph
+      writes:
+        - refs_forms_owed
+    - name: asks_refs_grammar_owed_insert
+      function: refs_grammar_owe
+      owner: graph
+      writes:
+        - refs_grammar_owed
+    - name: asks_refs_grammar_owed_update
+      function: refs_grammar_owe
+      owner: graph
+      writes:
+        - refs_grammar_owed
+    - name: asks_refs_grammar_scope_insert
+      function: refs_grammar_owe_ask_scope
+      owner: graph
+      writes:
+        - refs_grammar_owed
+    - name: asks_refs_grammar_scope_update
+      function: refs_grammar_owe_ask_scope
+      owner: graph
+      writes:
+        - refs_grammar_owed
+    - name: asks_search
+      function: asks_search
+      owner: asks
+    - name: asks_search_term_queue
+      function: asks_search_term_queue
+      owner: search
+      writes:
+        - search_term_queue
+    - name: asks_written_version
+      function: asks_written_version
+      owner: asks
+    - name: user_threads_ask
+      function: user_threads_ask
+      owner: asks
+      writes:
+        - user_threads
+functions:
+    - ask_search_suffix
+    - asks_default_approval_requested_version
+    - asks_normalize_approval_documents
+    - asks_search
+    - asks_search_term_queue
+    - asks_written_version
+    - block_grammar_owe
+    - item_blocks_owe
+    - refs_forms_owe
+    - refs_grammar_owe
+    - refs_grammar_owe_ask_scope
+    - search_text
+    - search_vector
+    - user_threads_ask
+    - user_threads_login
+    - user_threads_record
+readers:
+  - package: packages/envoy/internal/dispatch/deliveryaudit
+    reason: >-
+      Read the ask thread and its current and historical routing facts for a comment audit.
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Compare ask nodes and scope with their rows, find authors and sessions, and count ask parts
+      copied between documents.

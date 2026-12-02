@@ -1,0 +1,14 @@
+table: route_roster
+owner: issues
+class: cache
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+    - name: route_roster_session_projects_sync
+      function: sync_route_roster_session_projects
+      owner: projects
+      writes:
+        - route_roster_session_projects
+        - session_reached_projects
+functions:
+    - sync_route_roster_session_projects

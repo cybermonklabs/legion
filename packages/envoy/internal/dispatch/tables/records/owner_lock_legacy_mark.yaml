@@ -1,0 +1,11 @@
+table: owner_lock_legacy_mark
+owner: platform
+class: machinery
+lifecycle: one-time
+retire: >-
+  No build older than the owner lock's legacy window runs.
+lifecycle_reason: >-
+  `D/store/ownerlock.go:57` (retire: no build older than the owner lock's legacy window runs)
+as_of: refused-under-cut
+triggers: []
+functions: []

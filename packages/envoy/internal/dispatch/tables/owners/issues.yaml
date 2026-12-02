@@ -1,0 +1,6 @@
+owner: issues
+functions:
+  - artifact_versions_issues_search
+  - issue_search_vector
+  - issues_open_notify
+  - issues_search

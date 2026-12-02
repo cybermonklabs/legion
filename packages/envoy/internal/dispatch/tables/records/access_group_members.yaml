@@ -1,0 +1,7 @@
+table: access_group_members
+owner: projects
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

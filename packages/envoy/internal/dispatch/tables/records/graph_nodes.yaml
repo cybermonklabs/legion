@@ -1,0 +1,27 @@
+table: graph_nodes
+owner: graph
+class: entity
+lifecycle: lasting
+as_of: cut-read
+triggers:
+    - name: graph_nodes_block_schema_removed
+      function: block_schema_changed
+      owner: graph
+      notifies:
+        - dispatch_block_schema
+    - name: graph_nodes_block_schema_written
+      function: block_schema_changed
+      owner: graph
+      notifies:
+        - dispatch_block_schema
+functions:
+    - block_schema_changed
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Compare graph nodes with source rows, check node scope, and measure the existing node store for
+      sizing.
+over_census_limit: true
+measured:
+  date: "2026-12-02T20:11:30Z"
+  source: dispatch://INFRA-7373/comment/bbf66913-bc94-49d9-a32c-d630f1a79af8

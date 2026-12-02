@@ -1,0 +1,13 @@
+table: pull_request_texts
+owner: deploys
+class: cache
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+    - name: pull_request_texts_keys
+      function: pull_request_texts_keys
+      owner: deploys
+functions:
+    - attribution_keys
+    - attribution_reading
+    - pull_request_texts_keys

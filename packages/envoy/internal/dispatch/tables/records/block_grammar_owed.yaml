@@ -1,0 +1,9 @@
+table: block_grammar_owed
+owner: graph
+class: queue
+lifecycle: lasting
+lifecycle_reason: >-
+  sources owed an index with the block grammar (`D/docs/block_index.go:162`)
+as_of: refused-under-cut
+triggers: []
+functions: []

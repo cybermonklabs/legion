@@ -1,0 +1,13 @@
+table: document_edit_notices
+owner: documents
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+    - name: document_edit_notices_notify
+      function: document_edit_notices_notify
+      owner: documents
+      notifies:
+        - dispatch_edit_notices
+functions:
+    - document_edit_notices_notify

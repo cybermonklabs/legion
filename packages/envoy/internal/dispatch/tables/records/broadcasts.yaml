@@ -1,0 +1,7 @@
+table: broadcasts
+owner: posts
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

@@ -1,0 +1,7 @@
+table: embedding_window_states
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

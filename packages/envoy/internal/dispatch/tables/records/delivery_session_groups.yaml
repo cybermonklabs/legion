@@ -1,0 +1,16 @@
+table: delivery_session_groups
+owner: deploys
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+    - name: delivery_session_groups_changed
+      function: delivery_session_groups_changed
+      owner: deploys
+      writes:
+        - delivery_changes
+      notifies:
+        - delivery_changes
+functions:
+    - delivery_change_log
+    - delivery_session_groups_changed

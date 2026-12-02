@@ -1,0 +1,8 @@
+owner: posts
+functions:
+  - comment_side_table_watermark
+  - comment_watermark_bump
+  - comments_search
+  - comments_watermark
+  - comments_written_version
+  - messages_search

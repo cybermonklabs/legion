@@ -1,0 +1,13 @@
+table: block_index_event_cursors
+owner: documents
+class: cursor
+lifecycle: lasting
+lifecycle_reason: >-
+  one row per build's block index pass (`D/docs/block_index_roll.go:154`)
+as_of: refused-under-cut
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Measure the size and row count of the block index cursor table.

@@ -1,0 +1,7 @@
+table: session_titles
+owner: agents
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

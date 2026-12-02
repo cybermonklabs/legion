@@ -1,0 +1,7 @@
+table: dashboard_build_assets
+owner: platform
+class: cache
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

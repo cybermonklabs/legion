@@ -1,0 +1,19 @@
+table: pull_request_heads
+owner: deploys
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+    - name: pull_request_heads_older_read
+      function: pull_request_heads_older_read
+      owner: deploys
+      writes:
+        - pull_request_reads_owed
+    - name: pull_request_heads_unread_write
+      function: pull_request_heads_unread_write
+      owner: deploys
+      writes:
+        - pull_request_reads_owed
+functions:
+    - pull_request_heads_older_read
+    - pull_request_heads_unread_write

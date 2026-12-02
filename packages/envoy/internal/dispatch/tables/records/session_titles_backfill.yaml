@@ -1,0 +1,15 @@
+table: session_titles_backfill
+owner: agents
+class: backfill
+lifecycle: one-time
+retire: >-
+  session_titles_backfill's loop left the server in dispatch://INFRA-7373. The first legion-envoy
+  release whose tag holds INFRA-7373's merge commit reads session_titles_backfill nowhere;
+  dispatch://INFRA-7378's move that empties store then drops session_titles_backfill under a contract
+  line naming that release.
+lifecycle_reason: >-
+  `store.FillSessionTitles` (`D/store/session_titles_fill.go:88`), called at boot
+  (`E/cmd/dispatch/main.go:590`)
+as_of: refused-under-cut
+triggers: []
+functions: []

@@ -1,0 +1,9 @@
+table: duty_passes
+owner: platform
+class: machinery
+lifecycle: lasting
+lifecycle_reason: >-
+  the leased passes' record (`D/duty/exclusive.go:167`)
+as_of: refused-under-cut
+triggers: []
+functions: []
