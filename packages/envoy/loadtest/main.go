@@ -48,8 +48,17 @@ commands:
                    a cgroup.jsonl, the file cgroup-merge reads
   cloudsql-cpu     a Cloud SQL instance's CPU over a step's window, from Cloud Monitoring; writes
                    the step's cloudsql-cpu.json, with the p95 and highest of its 1-minute means
+  scrape-processes resolve the Dispatch pods' headless Service each interval and scrape each one's
+                   /metrics; on SIGTERM write the step's envoy-processes.jsonl; runs in the Job
+  judge-input      assemble a step's files (per-process scrapes and final metrics logs, summary.json,
+                   the mix, pg-statements.json, restarts, probe lines) into judge-input.json; runs in the Job
+  job-files        write named step files to stdout as framed lines Cloud Logging keeps whole
+                   (loadtest-file <run> <name> begin/<i>/<n>/end); runs in the Job
+  job-files-fetch  read a Job pod's framed file lines back from Cloud Logging and reassemble each file,
+                   refusing a file with a missing chunk, a wrong byte count or a wrong sha256; runs in the issue pod
   judge            read a run's four series from each Dispatch process, the clone's CPU and the
                    probe report, and write report.json and REPORT.md; exit 0 pass, 1 fail, 2 unmeasured
+                   (-job reads the Job's files from its log and the clone's CPU, the run's second step)
   effects          judge a run's six effects from the step's effects.json (no lost or doubled write,
                    dense issue numbers, no cross-project cycle, every owed frame in owner order)
   prod-latency     a route family's p95 from production's latency histogram (Managed Prometheus) and
@@ -139,6 +148,14 @@ func main() {
 		err = runVMSample(os.Args[2:])
 	case "cloudsql-cpu":
 		err = runCloudSQLCPU(os.Args[2:])
+	case "scrape-processes":
+		err = runScrapeProcesses(os.Args[2:])
+	case "judge-input":
+		err = runJudgeInput(os.Args[2:])
+	case "job-files":
+		err = runJobFiles(os.Args[2:])
+	case "job-files-fetch":
+		err = runJobFilesFetch(os.Args[2:])
 	case "judge":
 		err = runJudge(os.Args[2:])
 	case "effects":

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -17,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
+
+	"golang.org/x/oauth2"
 )
 
 // loadgen judge reads a run's four series from each Dispatch process (metrics.go's sampler), the
@@ -501,13 +504,36 @@ func renderReportMarkdown(r report) string {
 }
 
 func runJudge(args []string) error {
+	return judgeCommand(context.Background(), args, googleTokenSource, loggingQuota)
+}
+
+// judgeCommand is loadgen judge with where its Google access tokens come from and how far apart its
+// Cloud Logging reads go: the command reads with googleTokenSource at loggingQuota, a test with a
+// static source and no wait. Without -job it judges the step as it is (today's judge -step). With
+// -job it first fetches the Job's files from the Job's log over [-from, -to) into -step (as
+// job-files-fetch does), reads the clone's CPU over the measured window (the window from
+// judge-input.json's run) into cloudsql-cpu.json (as cloudsql-cpu does), and then judges. Its exit
+// status stays the run's verdict (0 all pass, 1 a fail, 2 an unmeasured).
+func judgeCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
 	fs := flag.NewFlagSet("judge", flag.ExitOnError)
 	step := fs.String("step", "", "the step directory holding the sampler's series, the CPU and the probe report (required)")
 	out := fs.String("out", "", "where report.json and REPORT.md are written (default <step>)")
+	job := fs.String("job", "", "the Job's name; with -job, judge first fetches the step's files from the Job's log and reads the clone's CPU, then judges (the run's second step)")
+	namespace := fs.String("namespace", "", "the Job pod's namespace (with -job)")
+	project := fs.String("project", "", "the Google project of the Job's log and the clone's CPU (with -job)")
+	run := fs.String("run", "", "the run id the framed lines carry (with -job)")
+	instance := fs.String("instance", "", "the Cloud SQL instance whose CPU is read over the window (with -job)")
+	vcpus := fs.Float64("vcpus", cloudsqlDefaultVCPUs, "the instance's vCPUs, which the utilization fraction is of (with -job)")
+	fromFlag := fs.String("from", "", "the start of the Job log's time range, RFC3339 (with -job)")
+	toFlag := fs.String("to", "", "the end of the Job log's time range, RFC3339 (with -job)")
+	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server (with -job)")
+	monitoringAPI := fs.String("monitoring-api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server (with -job)")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>]")
+		fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> -instance <name> -from <t> -to <t>")
 		fmt.Fprintln(fs.Output(), "Reads the run's four series, the clone's CPU and the probe report from the step and writes")
-		fmt.Fprintln(fs.Output(), "report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each unmeasured.")
+		fmt.Fprintln(fs.Output(), "report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each unmeasured. With")
+		fmt.Fprintln(fs.Output(), "-job it first reads the Job's files from its log (Cloud Logging) and the clone's CPU (Cloud Monitoring).")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)
@@ -520,12 +546,56 @@ func runJudge(args []string) error {
 	if *out == "" {
 		*out = *step
 	}
-	in, run, err := readJudgeInput(*step)
+	var tokens oauth2.TokenSource
+	if *job != "" {
+		switch {
+		case *namespace == "":
+			return errors.New("-namespace is required with -job: the Job pod's namespace")
+		case *project == "":
+			return errors.New("-project is required with -job: the Google project of the Job's log and the clone's CPU")
+		case *run == "":
+			return errors.New("-run is required with -job: the run id the framed lines carry")
+		case *instance == "":
+			return errors.New("-instance is required with -job: the Cloud SQL instance whose CPU is read")
+		case *fromFlag == "" || *toFlag == "":
+			return errors.New("-from and -to are required with -job: the Job log's time range, RFC3339")
+		case *vcpus <= 0:
+			return fmt.Errorf("-vcpus must be above 0, not %g", *vcpus)
+		}
+		from, err := time.Parse(time.RFC3339, *fromFlag)
+		if err != nil {
+			return fmt.Errorf("-from: %w", err)
+		}
+		to, err := time.Parse(time.RFC3339, *toFlag)
+		if err != nil {
+			return fmt.Errorf("-to: %w", err)
+		}
+		tokens, err = tokenSource(ctx)
+		if err != nil {
+			return err
+		}
+		if err := fetchJobFiles(ctx, *loggingAPI, tokens, pacing, *project, *namespace, *job, *run, from, to, *step); err != nil {
+			return err
+		}
+	}
+	in, run2, err := readJudgeInput(*step)
 	if err != nil {
 		return err
 	}
+	if *job != "" {
+		cpuPath := filepath.Join(*step, "cloudsql-cpu.json")
+		if err := writeCloudSQLCPUForWindow(ctx, *monitoringAPI, tokens, *project, *instance, *vcpus, run2.Window.From, run2.Window.To, cpuPath); err != nil {
+			return err
+		}
+		if err := writeDiskOpsIntoJudgeInput(ctx, *monitoringAPI, tokens, *project, *instance, *step, run2.Window.From, run2.Window.To); err != nil {
+			return err
+		}
+		if in, run2, err = readJudgeInput(*step); err != nil {
+			return err
+		}
+	}
 	measures := runJudgeMeasures(in)
-	rep := report{Schema: reportSchema, Run: run, Measures: measures}
+	rep := report{Schema: reportSchema, Run: run2, Measures: measures}
 	rep.Run.FamiliesVersion = familiesVersion
 	b, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
@@ -557,6 +627,87 @@ func runJudge(args []string) error {
 	return nil
 }
 
+// writeCloudSQLCPUForWindow reads the instance's CPU and memory over [ws, we) from Cloud Monitoring
+// and writes outPath, the way loadgen cloudsql-cpu does, but over the measured window the judge
+// input names rather than a step's meta.json.
+func writeCloudSQLCPUForWindow(ctx context.Context, api string, tokens oauth2.TokenSource, project, instance string, vcpus float64, ws, we time.Time, outPath string) error {
+	databaseID := cloudsqlDatabaseID(project, instance)
+	points, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlCPUMetric, databaseID, ws, we)
+	if err != nil {
+		return err
+	}
+	if len(points) == 0 {
+		return errNoCloudSQLSample(cloudsqlCPUMetric, databaseID, ws, we)
+	}
+	memory, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlMemoryMetric, databaseID, ws, we)
+	if err != nil {
+		return err
+	}
+	if len(memory) == 0 {
+		return errNoCloudSQLSample(cloudsqlMemoryMetric, databaseID, ws, we)
+	}
+	quota, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlMemoryQuotaMetric, databaseID, ws, we)
+	if err != nil {
+		return err
+	}
+	f := summarizeCloudSQLCPU(project, instance, ws, we, vcpus, points, memory, quota)
+	b, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(outPath, append(b, '\n'), 0o644)
+}
+
+// cloudsqlDiskReadOpsMetric and cloudsqlDiskWriteOpsMetric are Cloud Monitoring's delta counts of
+// the instance's disk read and write operations. judge -job sums each over the window for R3's
+// disk-operations diagnostic (the plan, P-195 item 1: "CPU, disk operations, lock waits").
+const (
+	cloudsqlDiskReadOpsMetric  = "cloudsql.googleapis.com/database/disk/read_ops_count"
+	cloudsqlDiskWriteOpsMetric = "cloudsql.googleapis.com/database/disk/write_ops_count"
+)
+
+// writeDiskOpsIntoJudgeInput reads the instance's disk read and write operations over [ws, we)
+// from Cloud Monitoring (cloudsqlcpu.go's reader), sums each series over the window, and writes the
+// two sums into judge-input.json's disk_read_ops and disk_write_ops, so the judge's R3 diagnostics
+// hold them. It runs before the judge judges.
+func writeDiskOpsIntoJudgeInput(ctx context.Context, api string, tokens oauth2.TokenSource, project, instance, step string, ws, we time.Time) error {
+	databaseID := cloudsqlDatabaseID(project, instance)
+	readPts, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlDiskReadOpsMetric, databaseID, ws, we)
+	if err != nil {
+		return err
+	}
+	writePts, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlDiskWriteOpsMetric, databaseID, ws, we)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(step, judgeInputFile)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("the run's judge input: %w", err)
+	}
+	var j judgeInputJSON
+	if err := json.Unmarshal(b, &j); err != nil {
+		return fmt.Errorf("%s is not %s: %w", path, judgeInputFile, err)
+	}
+	readOps, writeOps := sumCloudSQLPoints(readPts), sumCloudSQLPoints(writePts)
+	j.DiskReadOps, j.DiskWriteOps = &readOps, &writeOps
+	nb, err := json.MarshalIndent(j, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(nb, '\n'), 0o644)
+}
+
+// sumCloudSQLPoints is the sum of the aligned points' values: each disk-ops point is a window-
+// minute delta, so their sum over the window is the total operations.
+func sumCloudSQLPoints(points []cloudsqlPoint) float64 {
+	var total float64
+	for _, p := range points {
+		total += p.Value
+	}
+	return total
+}
+
 // judgeInputFile is the assembled input a run writes into the step directory for the judge: the
 // window's series, the families the mix drove, the routes of more than 1,000 a day, the pod
 // restarts and the probe lines. The CPU is cloudsql-cpu.json beside it.
@@ -578,6 +729,10 @@ type judgeInputJSON struct {
 	DiskReadOps           *float64            `json:"disk_read_ops"`
 	DiskWriteOps          *float64            `json:"disk_write_ops"`
 	Entries               []replayEntryCounts `json:"entries"`
+	// RequestLineP95 is the exact p95 of the copy's request lines per family (series.agreement),
+	// which judge-input computes from the step's dispatch-requests.log and writes here so the Job
+	// need not ship millions of request lines; readJudgeInput prefers it over the log.
+	RequestLineP95 map[routeFamily]float64 `json:"request_line_p95,omitempty"`
 }
 
 // readJudgeInput reads judge-input.json and cloudsql-cpu.json from step into a judgeInput.
@@ -605,13 +760,18 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		DiskWriteOps:          j.DiskWriteOps,
 		Entries:               j.Entries,
 	}
-	if logFile, err := os.Open(filepath.Join(step, "dispatch-requests.log")); err == nil {
-		p95, perr := requestLineP95ByFamily(logFile)
-		logFile.Close()
-		if perr != nil {
-			return judgeInput{}, reportRun{}, fmt.Errorf("the copy's request lines: %w", perr)
+	switch {
+	case len(j.RequestLineP95) > 0:
+		in.RequestLineP95 = j.RequestLineP95
+	default:
+		if logFile, err := os.Open(filepath.Join(step, "dispatch-requests.log")); err == nil {
+			p95, perr := requestLineP95ByFamily(logFile)
+			logFile.Close()
+			if perr != nil {
+				return judgeInput{}, reportRun{}, fmt.Errorf("the copy's request lines: %w", perr)
+			}
+			in.RequestLineP95 = p95
 		}
-		in.RequestLineP95 = p95
 	}
 	if cpuBytes, err := os.ReadFile(filepath.Join(step, "cloudsql-cpu.json")); err == nil {
 		var cpu cloudsqlCPUFile
