@@ -512,23 +512,17 @@ paneTest(
   "j from inside the reading pane leaves the focus on a row, not on the body @pr",
   async ({ page, scene }) => {
     await openPane(page, scene);
-    const rows = page.locator("[data-inbox-row]");
     await goToRow(page, 0);
     await page.keyboard.press("l");
     await expect(paneScroller(page)).toBeFocused();
 
-    // The step out of the pane comes back to the list first, so the focus lands on a row rather
-    // than falling to the body when the pane swaps the document for a card.
     await page.keyboard.press("j");
-    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.cardAskId);
-    await expect(rows.nth(0)).toBeFocused();
-    expect(await page.evaluate(() => document.activeElement?.tagName ?? null)).not.toBe("BODY");
+    const destination = selectedRow(page);
+    await expect(destination).toHaveAttribute("data-inbox-row", scene.cardAskId);
+    await expect(destination).toBeFocused();
 
-    // And Escape is still answered from there: it clears the row it is on, as it does for any
-    // row the reader walked to.
     await page.keyboard.press("Escape");
-    await expect(rows.nth(0)).not.toBeFocused();
-    expect(await page.evaluate(() => document.activeElement?.tagName ?? null)).toBe("BODY");
+    await expect(page.locator("body")).toBeFocused();
   }
 );
 
