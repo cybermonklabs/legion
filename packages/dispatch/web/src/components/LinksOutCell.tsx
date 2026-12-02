@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { linkHoverText, linkText, textMutedOnCanvas } from "../theme/classes";
+import { textMutedOnCanvas } from "../theme/classes";
+import { linkHoverText, linkText } from "../theme/shell-classes";
 
 /** One of a row's links to another system: where it goes, what it is called, and how it stands
  *  to the row. */
@@ -15,7 +16,6 @@ export interface LinkOut {
 
 export interface LinksOutCellProps {
   readonly links: readonly LinkOut[];
-  /** What the cell says where the row has no link at all. */
   readonly empty?: ReactNode;
 }
 

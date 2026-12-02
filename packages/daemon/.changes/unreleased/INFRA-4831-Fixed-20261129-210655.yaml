@@ -1,0 +1,28 @@
+kind: Fixed
+body: |-
+  A second live daemon of a project on the same database no longer drives the project's store
+  beside the first. Once its store opens, before the claims check and the migrations, the boot
+  takes a hold on its project: a PostgreSQL session advisory lock on the key
+  `hashtextextended('legion.daemon:' || <project>, 0)`, on a connection of its own outside the
+  pool, so the daemon holds one connection more than `pool_max_conns`. While another daemon holds
+  it, the boot tries again until at least 90 seconds have passed and logs the holder at each try; then `legion start`
+  prints `project <PROJECT> is held by another live daemon on this database: …`, naming the
+  `daemon_boot` row its hold's session names, or that it names none, its pid, host and server session, and exits with status 1 having written
+  nothing to the store. The daemon checks its hold every 10 seconds, each check bounded at 5: it
+  takes a lost session's hold again on a new session, and when another daemon has taken the hold
+  it logs that daemon and its process exits with status 1 at once, with no drain and no stamp of
+  its boot. On PostgreSQL 14 and later the hold's session carries an `idle_session_timeout` of 60
+  seconds, so the server frees the hold of a daemon that went silent; on an older server the
+  daemon logs one warning that names the server's version. The stop releases the hold last, within
+  2 seconds, so a daemon returns at most 26 seconds after its stop begins, inside a pod's 30.
+  `postgres_dsn` must reach the server directly, with no pool between; a proxy that copies each
+  client connection's bytes to a server connection of its own, as Google's `cloud-sql-proxy` does,
+  is a direct route. A pool gives the server session that one client left to the next client,
+  with its pid and `backend_start`, so the daemon, which tells its own earlier sessions by the
+  server pid and `backend_start` it records at each dial, could not tell them from another
+  daemon's; in transaction mode a session advisory lock does not hold at all. The daemon does not
+  detect a pool. A daemon of an earlier release takes no hold, so stop it before the upgrade
+  (docs/kubernetes.md, "One daemon of a project on a database").
+time: 2026-11-29T21:06:55Z
+custom:
+    Issue: INFRA-4831

@@ -123,6 +123,9 @@ runtime:
 	return path
 }
 
+// burstableLiveRuntimeOption adjusts the sandbox options before the proof starts the runtime.
+type burstableLiveRuntimeOption func(*sandbox.Options)
+
 // burstableLiveRuntime builds the Sandbox runtime from cfg as boot does for a first launch:
 // sandboxOptions over the loaded configuration on the cluster client rc and the worker stream
 // listener, with the proof's stand-ins: the store answers as the daemon's does for an issue's
@@ -134,7 +137,7 @@ runtime:
 // outboxTokens under leakCheckAPI (serveLiveLeakCheck). It returns the options the runtime was
 // built from, which hold the issue pod's reservation as sandboxOptions translated it and the
 // runtime's reader of the leak check.
-func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Config, listener *stream.Listener, leakCheckAPI string, log *slog.Logger, cache ghrepo.Repository) (*sandbox.Runtime, sandbox.Options, error) {
+func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Config, listener *stream.Listener, leakCheckAPI string, log *slog.Logger, cache ghrepo.Repository, options ...burstableLiveRuntimeOption) (*sandbox.Runtime, sandbox.Options, error) {
 	k := *cfg.Runtime.Kubernetes
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
@@ -149,11 +152,15 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 	}
 	opts.Conns, opts.StreamURL, opts.Store = listener, listener.Addr(), firstLaunchStore{}
 	opts.Tokens = publicCloneTokens{}
-	opts.GitHubCredential = func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		rendered := ghconfig.Render("ghs_placeholder", string(appauth.AppRoleFor(role)), time.Now().Add(time.Hour))
+	opts.GitHubBundles = appauth.BundlesOf(func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		app, err := appauth.AppRoleFor(role, nil)
+		if err != nil {
+			return ghconfig.Bundle{}, err
+		}
+		rendered := ghconfig.Render("ghs_placeholder", string(app), time.Now().Add(time.Hour))
 		owner := strings.ToLower(repo.Owner())
 		return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: rendered}}, nil
-	}
+	})
 	// The controller's own bundle, which its launch and its refresh both ask for by owner
 	// (sandbox.Options.ControllerCredential, appauth.ControllerCredential): the review App's, over
 	// the proof's one owner, since the project serves cache alone.
@@ -174,6 +181,9 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 	// Each pod's launcher is pushed the check before any role of the pod starts, and a launch
 	// whose launcher names the image's pin is refused without a reader (launchers.serveLeakCheck).
 	opts.LeakCheck = leakCheckSource(outboxTokens{}, leakCheckAPI, opts.LeakCheckSetting)
+	for _, option := range options {
+		option(&opts)
+	}
 	rt, err := sandbox.New(ctx, rc, opts)
 	if err != nil {
 		return nil, sandbox.Options{}, fmt.Errorf("sandbox.New: %w", err)
@@ -328,6 +338,12 @@ func liveRootSpec(project, issue string, token claim.Token, bootToken, prompt st
 // passes the spawn-spec checks. shared_clone_kind_test.go and issue_pod_start_kind_test.go use it.
 func kindProofOptions(t *testing.T, project, slug string, repo ghrepo.Repository, defaultBranch, resources string, issues ...string) sandbox.Options {
 	t.Helper()
+	return kindProofOptionsWith(t, project, slug, repo, defaultBranch, resources, nil, issues...)
+}
+
+// kindProofOptionsWith checks the configured runtime with the supplied option overrides.
+func kindProofOptionsWith(t *testing.T, project, slug string, repo ghrepo.Repository, defaultBranch, resources string, options []burstableLiveRuntimeOption, issues ...string) sandbox.Options {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	server := httptest.NewServer(newIssueSandboxAPI())
 	t.Cleanup(func() { cancel(); server.Close() })
@@ -347,7 +363,7 @@ func kindProofOptions(t *testing.T, project, slug string, repo ghrepo.Repository
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, opts, err := burstableLiveRuntime(ctx, cfg, rc, listener, serveLiveLeakCheck(t), quietLogger(), repo)
+	_, opts, err := burstableLiveRuntime(ctx, cfg, rc, listener, serveLiveLeakCheck(t), quietLogger(), repo, options...)
 	if err != nil {
 		t.Fatalf("the proof's runtime: %v", err)
 	}

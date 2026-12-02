@@ -2,19 +2,18 @@ import { type ReactNode, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueAskRow, IssueCheckResults, IssueCoverage, IssueDetails } from "../../api/types";
+import { pageHairBorder, pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import {
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  pageSegmentBg,
   pageSegmentDoneBg,
-  pageSegmentProgressBg,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { MOVING_STATUSES } from "../issue-page/issue-status";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
+import { citesPost } from "../refs/post-citation";
 import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
 import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
@@ -144,8 +143,11 @@ function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
 }
 
 /** The list under a tile: each entry a link to the node, named as every link to it is named,
- *  20 at a time with a control that says how many are left. A name is the node's own, and the
- *  page's word for the node's type stands in until the batched name read answers. A name wraps
+ *  but a post, an ask, by its own words (`KnownReferences.pointers`), as a `#id` naming it reads
+ *  it, never by its citation, which reads the same for every question one asker asked; 20 at a
+ *  time with a control that says how many are left. A name is the
+ *  node's own, and the page's word for the node's type stands in until the batched name read
+ *  answers, and for an ask until its words have projected. A name wraps
  *  inside its entry, a long unbroken one included, and is never cut: Dashboard draws no tooltip
  *  to hold a cut name whole (the layout rule's point 2, `web/src/AGENTS.md`), and below the wide
  *  layout a link is `inline-flex` (styles.css's touch floor), where a cut would draw no ellipsis.
@@ -153,7 +155,7 @@ function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
  *  where the key is a flex item of its own whose trailing space is dropped. */
 function TileList({ id, name, tile }: { id: string; name: string; tile: TileView }): ReactNode {
   const [pages, setPages] = useState(1);
-  const { names } = useKnownReferences();
+  const { names, pointers } = useKnownReferences();
   const { left, shown } = tileList(tile.entries, pages);
   return (
     <div className="mt-2 space-y-2">
@@ -161,7 +163,7 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
         {shown.map((entry) => {
           const route = parseNodeReference(entry.ref);
           const href = route === undefined ? undefined : referenceHref(route);
-          const named = names.get(entry.ref);
+          const named = citesPost(route) ? pointers.get(entry.ref) : names.get(entry.ref);
           const words = named ?? entry.fallback;
           const mark = named === undefined ? pageChrome : authorText;
           return (

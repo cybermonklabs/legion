@@ -17,7 +17,8 @@ import {
 } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { inputClasses, textPrimaryOnSurface, textSecondaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { inputClasses, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
@@ -134,8 +135,8 @@ export function MentionField({
   readonly held?: boolean;
   /** A one-line field that grows with what is typed, as a reply's does. */
   readonly inline?: boolean;
-  /** The issue this box writes on, where it has one: the picker offers that issue's people. A
-   *  box with none offers everyone who has signed in (`DISPATCH_WRITING_BOXES`'s `issueRows`). */
+  /** The issue provides collaborators and the project for bare issue numbers.
+   *  Every box can find a person who has signed in. */
   readonly issueKey?: string;
   /** The field's accessible name, shown above it unless `labelHidden`. */
   readonly label: string;
@@ -243,20 +244,30 @@ export function MentionField({
   useEffect(() => {
     onPickerOpenChange?.(open);
   }, [onPickerOpenChange, open]);
+  const pendingPick = useRef<{ readonly text: string; readonly caret: number } | undefined>(
+    undefined
+  );
+  // Restore the caret after React writes the new value, before the reader can type again.
+  useLayoutEffect(() => {
+    const after = pendingPick.current;
+    const node = element.current;
+    if (after === undefined || node === null || body !== after.text) return;
+    pendingPick.current = undefined;
+    node.focus();
+    node.setSelectionRange(after.caret, after.caret);
+  }, [body]);
   /** A row taken: the picker says what to write and which stretch of the draft it replaces, and
    *  the field writes it. A party's pick writes the link that names it, which is what the body
    *  is read for; nothing is recorded beside the words. */
   const takePick = (insertion: RefPickerInsertion) => {
     const current = element.current?.value ?? body;
     const after = applyInsertion(current, insertion);
+    pendingPick.current = after;
     setCaret(after.caret);
     onChange({ body: after.text });
-    requestAnimationFrame(() => {
-      element.current?.focus();
-      element.current?.setSelectionRange(after.caret, after.caret);
-    });
   };
   const changed = (value: string, selectionStart: number | null) => {
+    pendingPick.current = undefined;
     const pending = pendingTextEdit.current;
     pendingTextEdit.current = undefined;
     onChange({ body: value, inputType: pending?.inputType, range: pending?.range });
