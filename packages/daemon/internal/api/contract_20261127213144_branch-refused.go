@@ -11,7 +11,7 @@ package api
 // field: no plugin code reads it (`LEGION_ANSWER_READS`), so a reader takes each member as
 // optional and each word as a string, and a kind a later daemon adds is read rather than refused.
 // The record of a refusal is the table `branch_refusals` of migration
-// `20261130081103_branch_refusals`, which is no part of this number.
+// `20261201223439_branch_refusals`, which is no part of this number.
 const branchRefusedContract = 20261127213144
 
 func init() {

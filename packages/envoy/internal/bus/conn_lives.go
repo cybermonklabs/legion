@@ -9,15 +9,17 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // lifeCheckEvery is how often connLife reads the connection's state itself, on a goroutine of its
 // own: to stop following a connection nats.go closed without reporting it, and to end a life whose
-// report nats.go dropped (connLife.check). It is read as each connection is first followed, and
-// is a variable so a row can keep the watch quiet and drive the check itself.
-var lifeCheckEvery atomic.Int64
-
-func init() { lifeCheckEvery.Store(int64(10 * time.Second)) }
+// report nats.go dropped (connLife.check). The period runs on the clock of the client that owns the
+// connection as it is first followed (WithClock, clockOwning), and on the wall clock for a
+// connection no client owns, so a row whose client's clock it never moves keeps the watch quiet and
+// drives the check itself.
+const lifeCheckEvery = 10 * time.Second
 
 // connLife follows one NATS connection through its lives. A life ends when nats.go reports the
 // connection reconnecting, disconnected or closed, which it does from inside its own status change
@@ -102,7 +104,7 @@ func lifeOf(conn *nats.Conn) *connLife {
 	connLives.of[conn] = life
 	connLives.mu.Unlock()
 	go life.drain()
-	go life.watch(time.Duration(lifeCheckEvery.Load()))
+	go life.watch(clockOwning(conn))
 	return life
 }
 
@@ -185,14 +187,18 @@ func (l *connLife) endReconnected(reconnects uint64) {
 	}
 }
 
-// watch runs check every interval until the connection is closed.
-func (l *connLife) watch(every time.Duration) {
-	ticker := time.NewTicker(every)
-	defer ticker.Stop()
-	for range ticker.C {
+// watch runs check every lifeCheckEvery on c until the connection is closed: each period is a tick
+// of a clock.Ticker on c, armed once the check of the tick before it has returned.
+func (l *connLife) watch(c clock.Clock) {
+	ticks := clock.NewTicker(c, lifeCheckEvery, false)
+	defer ticks.Stop()
+	for {
+		<-ticks.C()
+		ticks.Took()
 		if l.check() {
 			return
 		}
+		ticks.Next()
 	}
 }
 
