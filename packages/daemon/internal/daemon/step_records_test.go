@@ -207,13 +207,13 @@ var stepRecordsSeven = []stepWant{
 // first of those (rollBackOwnersPlans), which drops the issue's plan rows: kept, the place of its
 // task would stand at implementing while the earlier release moves the issue to testing. The
 // earlier release's move is then written as the rows this release reads of it: the issue in
-// testing, and the tester's entry raised again with its last
-// handoff cleared; none of that release's deliveries stands in the store. The newer image boots,
-// its Migrate applying the roll forward and those migrations again, which leaves the issue with no
-// plan rows, so it walks today's line. The walk ends at done, and the read holds the implementer's
-// run that the earlier release ended stopped at the moment the way back kept, under the id its
-// start wrote, the tester's run that release started as a record of its own at the next count,
-// started when its entry was raised, and the tester's run this release counted under its own id.
+// testing, and the tester's entry raised again with its last handoff cleared; none of that
+// release's deliveries stands in the store. The newer image boots, its Migrate applying the roll
+// forward and those migrations again, which leaves the issue with no plan rows, so it walks today's
+// line. The walk ends at done, and the read holds the implementer's run that the earlier release
+// ended stopped at the moment the way back kept, under the id its start wrote, the tester's run
+// that release started as a record of its own at the next count, started when its entry was
+// raised, and the tester's run this release counted under its own id.
 func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)

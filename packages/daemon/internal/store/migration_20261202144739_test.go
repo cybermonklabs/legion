@@ -95,22 +95,17 @@ func TestMigrationOutboxKindsKeepsEveryRowAndAdmitsTheKindsOfTheTable(t *testing
 	if got := rowsAsText(t, store, check); !slices.Equal(got, []string{"0"}) {
 		t.Fatalf("outbox_kind_check after the migration = %v constraints, want none: the foreign key stands in its place", got)
 	}
-	queue := func(kind string) error {
-		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind)
-		return err
-	}
-	if err := queue("nope"); !refusedForItsKind(err) {
+	if err := queueRowOfKind(store, "nope"); !refusedForItsKind(err) {
 		t.Fatalf("queueing a row of a kind that is none = %v, want the foreign key to refuse it (23503)", err)
 	}
 	const later = "a_later_releases_kind"
-	if err := queue(later); !refusedForItsKind(err) {
+	if err := queueRowOfKind(store, later); !refusedForItsKind(err) {
 		t.Fatalf("queueing a %s row before the table holds it = %v, want the foreign key to refuse it (23503)", later, err)
 	}
 	if _, err := store.Pool().Exec(ctx, `insert into outbox_kinds (kind) values ($1) on conflict do nothing`, later); err != nil {
 		t.Fatalf("insert the kind %s, as a later migration that adds a kind does: %v", later, err)
 	}
-	if err := queue(later); err != nil {
+	if err := queueRowOfKind(store, later); err != nil {
 		t.Fatalf("queue a %s row once the table holds its kind: %v", later, err)
 	}
 }
@@ -118,12 +113,14 @@ func TestMigrationOutboxKindsKeepsEveryRowAndAdmitsTheKindsOfTheTable(t *testing
 // The way back of 20261202144739, the last paragraph of its header (migrations.WayBack), writes
 // outbox_kind_check again from the rows of outbox_kinds, so the check admits exactly the kinds the
 // table holds, one a later migration inserted among them, and it drops the foreign key, the table
-// and the version row. The database is one at this version whose table holds a kind a later
-// migration inserted, with a pending row of that kind and one of issue_branch: the check, which
-// validates every row of the outbox as it is added, keeps both. The store is then the store the
-// release before migrated (schemaShape), but for the check's list, which names the table's kinds
+// and the version row. The database is built with every embedded migration but this one, whose
+// shape is the store the release before migrated (schemaShape), and then migrated through this one,
+// whose shape is a fresh database of this release. Its table then takes a kind a later migration
+// inserts, and the outbox a pending row of that kind and one of issue_branch: the check, which
+// validates every row of the outbox as it is added, keeps both. The store after the way back is
+// the store the release before migrated, but for the check's list, which names the table's kinds
 // in the order of their names, the later kind among them. The roll forward's Migrate applies the
-// file again: the version is recorded, and the store is a fresh database of this release.
+// file again: the version is recorded, and the store is the fresh database again.
 //
 // The negative controls are a way back that writes the task copies' list in place of the table's
 // rows, which the pending row of the later kind fails, one that keeps the table, and one that keeps
@@ -132,86 +129,76 @@ func TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAg
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
-	migrateThrough(t, store, migrations.OutboxKinds)
-	exec := func(statement string) {
-		t.Helper()
-		if _, err := store.Pool().Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+	migrateAllBut(t, store, migrations.OutboxKinds)
+	released := withoutTheKindCheck(schemaShape(t, store))
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through the outbox kinds: %v", err)
 	}
+	fresh := schemaShape(t, store)
 	const later = "a_later_releases_kind"
-	for _, seed := range []string{
-		`insert into outbox_kinds (kind) values ('` + later + `') on conflict do nothing`,
+	execAll(t, store,
+		`insert into outbox_kinds (kind) values ('`+later+`') on conflict do nothing`,
 		`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('issue_branch', 'LEGION-208', '{"generation": 1}', 0, now(), '')`,
 		`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('` + later + `', 'LEGION-208', '{}', 0, now(), '')`,
-	} {
-		exec(seed)
-	}
+			values ('`+later+`', 'LEGION-208', '{}', 0, now(), '')`,
+	)
 	held := rowsAsText(t, store, `select kind from outbox_kinds`)
 	slices.Sort(held)
 	if len(held) != 42 || !slices.Contains(held, later) {
 		t.Fatalf("outbox_kinds before the way back holds %v, want the migration's 41 kinds and %s", held, later)
 	}
 
-	exec(wayBackOf(t, migrations.OutboxKinds, outboxKindsRelease))
+	execAll(t, store, wayBackOf(t, migrations.OutboxKinds, outboxKindsRelease))
 	admitted := admittedOutboxKinds(t, store)
 	slices.Sort(admitted)
 	if !slices.Equal(admitted, held) {
 		t.Fatalf("the check after the way back admits %v, want exactly the kinds the table held: %v", admitted, held)
 	}
+	const key = `select count(*)::text from pg_constraint where conrelid = 'outbox'::regclass and conname = $1`
 	for _, gone := range []struct {
-		what, query string
-		args        []any
+		what   string
+		stands bool
 	}{
-		{what: "the table outbox_kinds", query: `select count(*)::text from information_schema.tables
-			where table_schema = current_schema() and table_name = 'outbox_kinds'`},
-		{what: "the foreign key " + outboxKindKey, query: `select count(*)::text from pg_constraint
-			where conrelid = 'outbox'::regclass and conname = $1`, args: []any{outboxKindKey}},
-		{what: "the version row", query: `select count(*)::text from schema_version where version = $1`, args: []any{migrations.OutboxKinds}},
+		{what: "the table outbox_kinds", stands: tableExists(t, store, "outbox_kinds")},
+		{what: "the foreign key " + outboxKindKey, stands: !slices.Equal(rowsAsText(t, store, key, outboxKindKey), []string{"0"})},
+		{what: "the version row", stands: timesRecorded(t, store, migrations.OutboxKinds) != 0},
 	} {
-		if got := rowsAsText(t, store, gone.query, gone.args...); !slices.Equal(got, []string{"0"}) {
-			t.Fatalf("%s after the way back = %v, want none", gone.what, got)
+		if gone.stands {
+			t.Fatalf("%s stands after the way back, want it gone", gone.what)
 		}
 	}
 	const queued = `select kind || ' ' || issue from outbox order by id`
 	if got, want := rowsAsText(t, store, queued), []string{"issue_branch LEGION-208", later + " LEGION-208"}; !slices.Equal(got, want) {
 		t.Fatalf("the queued rows after the way back = %v, want %v: the way back deletes no row", got, want)
 	}
-	queue := func(kind string) error {
-		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind)
-		return err
-	}
-	if err := queue("nope"); !refusedBy(err, "23514", "outbox_kind_check") {
+	if err := queueRowOfKind(store, "nope"); !refusedBy(err, "23514", "outbox_kind_check") {
 		t.Fatalf("queueing a row of a kind that is none after the way back = %v, want the check to refuse it (23514), as the release before's does", err)
 	}
-	released := emptyStore(t)
-	migrateAllBut(t, released, migrations.OutboxKinds)
-	if got, want := withoutTheKindCheck(schemaShape(t, store)), withoutTheKindCheck(schemaShape(t, released)); !slices.Equal(got, want) {
-		extra, missing := shapeDiff(got, want)
+	if got := withoutTheKindCheck(schemaShape(t, store)); !slices.Equal(got, released) {
+		extra, missing := shapeDiff(got, released)
 		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
 	}
 
 	// The roll forward inserts this file's forty-one kinds alone, and a pending row of any other kind
-	// would fail it, so the row of the later kind goes first, as the way back of the migration that
-	// added that kind deletes it.
-	exec(`delete from outbox where kind = '` + later + `'`)
+	// would fail it. The delete stands in for the way back of the later migration that inserted the
+	// kind, which deletes the queued rows of that kind first and in a real rollback runs before this
+	// one.
+	execAll(t, store, `delete from outbox where kind = '`+later+`'`)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
 	}
-	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = $1`, migrations.OutboxKinds); !slices.Equal(got, []string{"1"}) {
-		t.Fatalf("the version row after the roll forward = %v, want it recorded again", got)
+	if got := timesRecorded(t, store, migrations.OutboxKinds); got != 1 {
+		t.Fatalf("the version rows after the roll forward = %d, want it recorded again", got)
 	}
-	if got, want := schemaShape(t, store), schemaShape(t, migratedStore(t)); !slices.Equal(got, want) {
-		extra, missing := shapeDiff(got, want)
+	if got := schemaShape(t, store); !slices.Equal(got, fresh) {
+		extra, missing := shapeDiff(got, fresh)
 		t.Fatalf("the store after the roll forward is not a fresh database of this release:\nit holds besides: %q\nit lacks: %q", extra, missing)
 	}
 	if got, want := rowsAsText(t, store, queued), []string{"issue_branch LEGION-208"}; !slices.Equal(got, want) {
 		t.Fatalf("the queued rows after the roll forward = %v, want %v", got, want)
 	}
-	if err := queue("nope"); !refusedForItsKind(err) {
+	if err := queueRowOfKind(store, "nope"); !refusedForItsKind(err) {
 		t.Fatalf("queueing a row of a kind that is none after the roll forward = %v, want the foreign key to refuse it (23503)", err)
 	}
 }

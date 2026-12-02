@@ -5,10 +5,10 @@ body: |-
   `20261202144739_outbox_kinds` creates the table with the forty-one kinds the check admitted,
   drops the check and adds the key, and keeps every pending row. A row of a kind the table does
   not hold is refused with SQLSTATE 23503, where the check refused it with 23514. A later
-  migration that adds a kind inserts its one row and rewrites no list, so two changes that each
-  add a kind no longer conflict. Its way back, in its header and in
+  migration that adds a kind inserts its one row and rewrites no list, so two migrations that
+  each add a kind no longer conflict. Its way back, in its header and in
   `docs/rollbacks/20261202144739_outbox_kinds.md`, writes the check again from the table's rows,
-  and a rollback past an older migration that writes the check runs it first.
+  and a rollback past an older migration whose way back writes the check runs it first.
 time: 2026-12-02T15:55:00Z
 custom:
     Issue: outbox-kinds

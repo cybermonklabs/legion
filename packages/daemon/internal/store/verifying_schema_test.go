@@ -58,14 +58,13 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // the basis seeds' 20261122154643, the design news's 20261119203047 and the merge forward's
 // 20261119003157, which write it too. The outbox kinds' 20261202144739 stands above it, puts its
 // list in the table outbox_kinds and replaces the check with a foreign key to that table. So that
-// list is the last
-// word on every shape: it must name every kind 20261201223438 names, which are those of
-// 20261201022639, project_controller_publish among them, plus close_read, close_wait_publish and
-// merge_read, beside its own task_branch, and it must not name merge_holds_changed. The four
-// versions stand in thisRelease, so that the case of a database of every migration outside
-// thisRelease applies each of them after every other list: the first three because the lists
-// outside it leave out the four kinds, and the outbox kinds' because each list applied after it
-// would write the check again beside the foreign key.
+// list is the last word on every shape: it must name every kind 20261201223438 names, which are
+// those of 20261201022639, project_controller_publish among them, plus close_read,
+// close_wait_publish and merge_read, beside its own task_branch, and it must not name
+// merge_holds_changed. The four versions stand in thisRelease, so that the case of a database of
+// every migration outside thisRelease applies each of them after every other list: the first
+// three because the lists outside it leave out the four kinds, and the outbox kinds' because each
+// list applied after it would write the check again beside the foreign key.
 func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()

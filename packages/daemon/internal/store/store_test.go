@@ -1146,15 +1146,12 @@ var thisRelease = map[int]bool{
 	// The observed step role (20261130141611) fills issues.observed_step_role from 20261117034837's
 	// plan_tasks and plan_steps: applied as main's, before those tables exist, it fails on the
 	// missing table.
-	20261130141611:        true,
-	20261201022639:        true,
-	20261201022640:        true,
-	20261201223437:        true,
-	20261201223438:        true,
-	migrations.TaskCopies: true,
-	// The outbox kinds' 20261202144739 drops outbox_kind_check for a foreign key to outbox_kinds:
-	// left out, it would be applied before the lists above in the case of a database of every
-	// migration outside thisRelease, and each of them would write the check again beside the key.
+	20261130141611:         true,
+	20261201022639:         true,
+	20261201022640:         true,
+	20261201223437:         true,
+	20261201223438:         true,
+	migrations.TaskCopies:  true,
 	migrations.OutboxKinds: true,
 }
 

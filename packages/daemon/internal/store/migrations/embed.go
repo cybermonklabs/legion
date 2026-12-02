@@ -53,8 +53,9 @@ const StepRecordsRollForward = 20261117064152
 // its branch, keeps the names a generation gave to its tasks and admits the outbox's task_branch,
 // and whose header carries that release's way back (WayBack). It is the last migration that writes
 // outbox_kind_check, above 20261201223438_merged_new_work, the newest before it that writes the
-// check, and below OutboxKinds, which replaces the check with a foreign key, so a test that builds
-// the database of a release below it leaves this version out too, and OutboxKinds with it.
+// check, and below OutboxKinds, which replaces the check with a foreign key. So a test that builds
+// the database of a release below a migration that writes the check leaves this version out too,
+// and OutboxKinds with it.
 const TaskCopies = 20261202072600
 
 // OutboxKinds is the version of 20261202144739_outbox_kinds.up.sql, which puts the outbox's kinds

@@ -20,15 +20,17 @@
 -- ON_ERROR_STOP=1. It drops the foreign key, writes outbox_kind_check again from the table's rows
 -- through dynamic SQL, so the check admits exactly the kinds the table holds, one a later
 -- migration inserted among them, drops the table, and deletes this migration's schema_version
--- row, so the roll forward applies this file again. A rollback past an older migration that writes
--- outbox_kind_check, 20261202072600_task_copies, 20261201223438_merged_new_work,
+-- row, so the roll forward applies this file again. A rollback past an older migration whose way
+-- back writes outbox_kind_check, 20261202072600_task_copies, 20261201223438_merged_new_work,
 -- 20261201223437_done_by_checks or 20261129041016_drop_merge_holds, runs this transaction before
 -- the way back of that migration: the ways back of a rollback run newest first, and each of theirs
 -- writes the check again, so run while this version stayed recorded, it would leave the database
 -- with the check and the foreign key together. The roll forward inserts this file's forty-one
--- kinds alone, so the way back of a later migration that inserted a kind runs before this one too,
--- and deletes that kind's row and that migration's version row, so the roll forward inserts it
--- again. Each statement of the transaction runs again with no error.
+-- kinds alone, so the way back of a later migration that inserted a kind runs before this one: it
+-- deletes the queued outbox rows of that kind first, since the foreign key refuses the delete of a
+-- kind a row still carries, then that kind's row of outbox_kinds, and that migration's version
+-- row, so the roll forward inserts the kind again. Each statement of the transaction runs again
+-- with no error.
 --
 -- begin;
 -- alter table outbox drop constraint if exists outbox_kind_fkey;
