@@ -220,7 +220,8 @@ export function IssueTree({
   /** Whether every read the tree's rows come from has answered, with its data or its failure
    *  (`outline-reads.ts`): the page's first focus waits for it, so it lands once, where every
    *  read the rows come from has drawn them; a later read that draws rows above it takes no
-   *  focus from it. Settled unless the page says otherwise. */
+   *  focus from it. The tree reads `aria-busy` until it is. Settled unless the page says
+   *  otherwise. */
   readsSettled?: boolean;
   /** What the Contents list last asked of the outline (`outline-request.tsx`): go to a node, and
    *  draw that node's branch alone while Focus branch is on, or the whole outline again once it
@@ -1399,6 +1400,10 @@ export function IssueTree({
         </p>
       )}
       <div
+        // The tree says it is still being filled while a read its rows come from has not
+        // answered, as ARIA's `aria-busy` means, so assistive technology and a test wait for that
+        // rather than for a time.
+        aria-busy={readsSettled ? undefined : true}
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
         onBlur={releaseFocus}

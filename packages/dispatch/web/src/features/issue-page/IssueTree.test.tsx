@@ -7090,6 +7090,30 @@ test("the page's first focus waits for the reads and lands once, on the first ro
   }
 });
 
+// Until every read the rows come from has answered, a row may still be on its way, and a reader
+// or a browser row that reads the rows then reads a tree still being filled. The tree says so as
+// ARIA's `aria-busy` means it, so assistive technology and a test wait for that mark rather than
+// for a time, and it drops the mark once the reads have settled.
+test("the tree reads busy while a read its rows come from is out, and not once they settle", () => {
+  setViewport(1440);
+  const root = node({
+    children: [node({ id: "comment-1", text: "The first words.", type: "comment" })],
+    id: KEY,
+    type: "issue",
+  });
+  const view = renderTree(root, { readsHeld: false, readsSettled: false });
+  expect(
+    view.getByRole("tree", { name: CONTROL_LABELS.tree }),
+    "the tree does not read busy while a read its rows come from is out"
+  ).toHaveAttribute("aria-busy", "true");
+  view.settle(root);
+  expect(
+    view.getByRole("tree", { name: CONTROL_LABELS.tree }),
+    "the tree still reads busy once every read its rows come from has answered"
+  ).not.toHaveAttribute("aria-busy");
+  view.unmount();
+});
+
 // A read after the page opened on its first row can draw that row's node under a parent that
 // has arrived since, folded over it, which takes the row out of the page with the focus, and the
 // browser drops it to the body. The page then held the focus on no row (the browser row `an open

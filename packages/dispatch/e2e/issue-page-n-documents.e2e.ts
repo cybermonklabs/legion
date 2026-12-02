@@ -3200,19 +3200,32 @@ const STORED_TEXT_SEED_MS = 120_000;
  *  opened, its text waited for, and one reading. */
 const STORED_TEXT_READ_MS = 30_000;
 
-/** Unfolds every branch of the outline, and opens every deeper one, until it draws `target`, as
- *  INV-13's row (`e2e/issue-page-n.e2e.ts`) finds the row it focuses at 390 px. */
+/**
+ * Unfolds every branch of the outline, and opens every deeper one, once the outline's reads have
+ * settled, and asserts that it then draws `target`, as INV-13's row (`e2e/issue-page-n.e2e.ts`)
+ * finds the row it focuses at 390 px.
+ *
+ * It waits for the page's own mark, not for a time: the tree reads `aria-busy` while a read its
+ * rows come from has not answered (`IssueTree.tsx`'s `readsSettled`). It then presses each fold
+ * control and each deeper branch's control once, since each press waits for its own branch to
+ * open, and a settled tree draws no row after them.
+ *
+ * It used to press them all inside an `expect.poll` with the default 15 s timeout, and count the
+ * target after each pass. In builds Jobs with four Playwright workers (`e2e-rows-x5tz7` and
+ * `e2e-rows-22zkd`), each of the three places it reaches failed in 8 of 8 runs, though the page's
+ * reads had all answered within about 6 s of the load and none took over 1.8 s. The time went to
+ * the presses: a pass pressed 8 to 41 controls at 0.6 to 2.3 s a click, 18 to 20 s in all, so it
+ * outlived the poll. The poll then failed, and its callback went on pressing in the background
+ * while the row had moved on to the next place.
+ */
 async function unfoldUntilDrawn(page: Page, target: Locator, message: string): Promise<void> {
-  await expect
-    .poll(
-      async () => {
-        await unfoldEveryBranch(page);
-        await openEveryDeeperBranch(page);
-        return target.count();
-      },
-      { message }
-    )
-    .toBeGreaterThan(0);
+  await expect(tree(page), `${message}: the outline's reads never settled`).not.toHaveAttribute(
+    "aria-busy",
+    "true"
+  );
+  await unfoldEveryBranch(page);
+  await openEveryDeeperBranch(page);
+  await expect(target, message).not.toHaveCount(0);
 }
 
 /**
