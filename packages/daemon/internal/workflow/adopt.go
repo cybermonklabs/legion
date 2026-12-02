@@ -379,7 +379,7 @@ func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root
 	if len(decisions) == 0 && approval.Approved == 0 {
 		return nil
 	}
-	return CatchUpTheTreesOwed(ctx, tx, e.store, e.cfg.Steps, []string{root.Tree}, e.now())
+	return e.CatchUpTheTreesOwed(ctx, tx, []string{root.Tree}, e.now())
 }
 
 // AdoptMember moves member, a member of a closed tree AdoptionRefusal found adoptable

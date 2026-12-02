@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -427,12 +427,15 @@ func ScopeSources(ctx context.Context, q Queryer, doc string) ([]Target, error) 
 }
 
 // QuestionMap is the question map of the document doc: each question block id its latest version
-// declares (a `:::ask{#id …}` line outside fenced code) to the reference a `dispatch://` address of
-// its ask makes, as text.Extract reads that address, so a `#id` edge is stored as that address's
-// edge is. The ask is the row settlement made for the block on doc, or, for a copied block, the ask
-// settlement wrote into it as copied_from. A block with neither (not settled yet) is absent. It
-// reads the latest version's directive lines (questionBlocks), never parsing the document, and
-// takes no lock.
+// declares (a `:::ask{#id …}` block outside fenced and indented code, pmdoc.QuestionBlocks) to the
+// reference a `dispatch://` address of its ask makes, as text.Extract reads that address, so a
+// `#id` edge is stored as that address's edge is. The ask is the row settlement made for the block
+// on doc, or, for a copied block, the ask its block node's copied_from tuple names, which
+// settlement states (docs' claimCopies), or, for a block whose node holds none - a copy no
+// settlement of this build has claimed yet, in a version the release before wrote - the ask its
+// opening line names as copied_from. A block with neither (not settled yet) is absent. It reads
+// the latest version's text line by line for its blocks (pmdoc.QuestionBlocks), never parsing the
+// document into a tree, and takes no lock.
 //
 // The map is the document's as the reading transaction leaves it: the version and the block asks
 // it has queued and not written yet are read from what those statements write (Pending), since
@@ -463,28 +466,31 @@ func QuestionMap(ctx context.Context, q Queryer, who model.Actor, doc string) (m
 //  2. One statement, from a one-row values list left joined to artifacts, so a document whose
 //     row this write has only queued still gives a row: whether who may see the document, the
 //     owner columns its asks' addresses read, the markdown of its latest version that has
-//     markdown unless the text is queued, and, as three arrays, the block id, id and issue of
-//     every ask on a block of it that who may see.
+//     markdown unless the text is queued, as three arrays the block id, id and issue of every ask
+//     on a block of it that who may see, and, as two arrays, the block id and source ask of every
+//     block node of it holding a standing copied_from tuple.
 //  3. The rules each of those parts answered by, in their order, in Go: a reader is answered
 //     nothing for a document no row holds or one it may not see; a stored text is needed where
 //     none is queued; a queued block ask wins over the stored ask of its block; a block ask counts
 //     only for a block the latest version declares, and only where the artifacts row exists.
-//  4. The asks of the copied blocks with no ask of their own, read in a second statement.
+//  4. The asks of the copied blocks with no ask of their own, read in a second statement, each
+//     copy's source taken from its block node's standing copied_from tuple first and from its
+//     opening line only where the node holds none.
 func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (map[string]text.Ref, error) {
 	pending := pendingOf(ctx)
 	markdown, queued := "", false
 	if pending != nil {
 		markdown, queued = pending.PendingMarkdown(doc)
 	}
-	var blocks []questionBlock
+	var blocks []pmdoc.QuestionBlock
 	if queued {
-		if blocks = questionBlocks(markdown); len(blocks) == 0 {
+		if blocks = pmdoc.QuestionBlocks(markdown); len(blocks) == 0 {
 			return nil, nil
 		}
 	}
 	// Each statement is built before the call that sends it, as scopeOf's are. The three arrays of
 	// block asks are ordered alike, by block id, which is unique on a document, so their entries
-	// line up.
+	// line up; the two arrays of copied_from tuples are ordered alike too, by block id and ask id.
 	var args queryArgs
 	key := args.param(doc)
 	latest := `null::text`
@@ -494,7 +500,8 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 	}
 	query := `
 		select ` + args.visible(who, "artifact", `a.ref_key`) + `, a.id is not null, a.project_key, coalesce(a.slug, ''), ` + latest + `,
-		       coalesce(b.block_ids, '{}'), coalesce(b.ids, '{}'), coalesce(b.issue_keys, '{}')
+		       coalesce(b.block_ids, '{}'), coalesce(b.ids, '{}'), coalesce(b.issue_keys, '{}'),
+		       coalesce(cp.block_ids, '{}'), coalesce(cp.ask_ids, '{}')
 		from (values (` + key + `::uuid)) d (id)
 		left join artifacts a on a.id = d.id
 		cross join lateral (
@@ -503,17 +510,25 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 			       array_agg(k.issue_key order by k.block_id) as issue_keys
 			from asks k
 			where k.block_artifact_id = d.id and k.block_id is not null` + args.andVisible(who, "ask", `k.id::text`) + `
-		) b`
+		) b
+		cross join lateral (
+			select array_agg(db.block_id order by db.block_id, c.to_id) as block_ids,
+			       array_agg(c.to_id order by db.block_id, c.to_id) as ask_ids
+			from document_blocks db
+			` + copiedFromTupleJoin("db") + `
+			where db.artifact_id = d.id and db.node_address is not null and c.asserted
+		) cp`
 	var (
-		visible, stored  bool
-		project          *string
-		slug             string
-		storedMarkdown   *string
-		blockIDs, askIDs []string
-		issueKeys        []*string
+		visible, stored              bool
+		project                      *string
+		slug                         string
+		storedMarkdown               *string
+		blockIDs, askIDs             []string
+		issueKeys                    []*string
+		copiedBlockIDs, copiedAskIDs []string
 	)
 	if err := q.QueryRow(ctx, query, args.values...).Scan(
-		&visible, &stored, &project, &slug, &storedMarkdown, &blockIDs, &askIDs, &issueKeys,
+		&visible, &stored, &project, &slug, &storedMarkdown, &blockIDs, &askIDs, &issueKeys, &copiedBlockIDs, &copiedAskIDs,
 	); err != nil {
 		return nil, fmt.Errorf("read the question map of document %s: %w", doc, err)
 	}
@@ -524,7 +539,7 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 		if storedMarkdown == nil {
 			return nil, nil
 		}
-		if blocks = questionBlocks(*storedMarkdown); len(blocks) == 0 {
+		if blocks = pmdoc.QuestionBlocks(*storedMarkdown); len(blocks) == 0 {
 			return nil, nil
 		}
 	}
@@ -532,7 +547,7 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 	if stored {
 		declared := make(map[string]struct{}, len(blocks))
 		for _, block := range blocks {
-			declared[block.id] = struct{}{}
+			declared[block.ID] = struct{}{}
 		}
 		for index, blockID := range blockIDs {
 			if _, isDeclared := declared[blockID]; isDeclared {
@@ -550,16 +565,29 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 			}
 		}
 	}
+	stated := make(map[string]string, len(copiedBlockIDs))
+	for index, blockID := range copiedBlockIDs {
+		if ask, ok := canonicalUUID(copiedAskIDs[index]); ok {
+			stated[blockID] = ask
+		}
+	}
 	copiedBy := map[string][]string{}
 	sources := []string{}
 	for _, block := range blocks {
-		if _, own := questions[block.id]; own || block.copiedFrom == "" {
+		if _, own := questions[block.ID]; own {
 			continue
 		}
-		if _, listed := copiedBy[block.copiedFrom]; !listed {
-			sources = append(sources, block.copiedFrom)
+		source, held := stated[block.ID]
+		if !held {
+			source = block.CopiedFrom
 		}
-		copiedBy[block.copiedFrom] = append(copiedBy[block.copiedFrom], block.id)
+		if source == "" {
+			continue
+		}
+		if _, listed := copiedBy[source]; !listed {
+			sources = append(sources, source)
+		}
+		copiedBy[source] = append(copiedBy[source], block.ID)
 	}
 	if len(sources) == 0 {
 		return questions, nil
@@ -581,6 +609,50 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 		}
 	}
 	return questions, nil
+}
+
+// copiedFromTupleJoin is the lateral join c over graph_tuples that answers, for each block row
+// aliased by alias (document_blocks), the newest copied_from tuple from its block node to each ask
+// node, as c.to_id, with that tuple's asserted column, c.asserted: whether it asserts or retracts
+// (graphstore.CurrentTupleRead). So it answers retracted copies too, and each of its two callers,
+// questionMap and DocumentCopiedFrom, keeps only the rows where c.asserted. The cut is not in
+// CurrentTupleRead's narrow predicate, which filters before distinct on picks the newest tuple:
+// there a retraction would bring back an older assertion.
+func copiedFromTupleJoin(alias string) string {
+	return `cross join lateral (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
+		`t.from_kind = `+alias+`.node_kind and t.from_id = `+alias+`.node_address and t.kind = '`+graphstore.TupleCopiedFrom+`'
+			  and t.to_kind = '`+graphstore.KindAsk+`'`) + `
+		) c`
+}
+
+// DocumentCopiedFrom is, for every block of document doc whose block node the document's block
+// index holds, whatever the block's type now, the ask that node's copied_from tuple names as it
+// stands now (graphstore.TupleCopiedFrom, graphstore.CurrentTupleRead), keyed by block id.
+// Settlement reads it once, to retract the copied_from of each block that is no longer an ask
+// block copying an ask (docs' claimCopies): one a person retyped, or one the settlement's version
+// drops.
+func DocumentCopiedFrom(ctx context.Context, q Queryer, doc string) (map[string]string, error) {
+	rows, err := q.Query(ctx, `
+		select d.block_id, c.to_id
+		from document_blocks d
+		`+copiedFromTupleJoin("d")+`
+		where d.artifact_id = $1::uuid and d.node_address is not null and c.asserted
+	`, doc)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	stated := map[string]string{}
+	for rows.Next() {
+		var block, ask string
+		if err := rows.Scan(&block, &ask); err != nil {
+			return nil, err
+		}
+		if id, ok := canonicalUUID(ask); ok {
+			stated[block] = id
+		}
+	}
+	return stated, rows.Err()
 }
 
 // AskRef is the `dispatch://` address of one ask a question map holds, as every writer of an
@@ -627,136 +699,6 @@ func questionRef(id string, issueKey, project *string, slug string) text.Ref {
 		ref.Project, ref.Document = *project, slug
 	}
 	return ref
-}
-
-// questionBlock is one question block a document's text declares: its id and, for a copy, the
-// uuid of the ask settlement wrote into it as copied_from.
-type questionBlock struct {
-	id, copiedFrom string
-}
-
-// questionBlocks is every question block markdown declares, in document order, the first of each
-// id: each line that, past its containers' quote and list markers, opens a typed block named ask
-// holding an id, outside fenced code. A fenced example of a directive is code to pmdoc, so a
-// `copied_from` it carries names no question of this document.
-func questionBlocks(markdown string) []questionBlock {
-	blocks := []questionBlock{}
-	seen := map[string]struct{}{}
-	var fence codeFence
-	for line := range strings.Lines(markdown) {
-		rest := trimContainerMarkers(line)
-		if fence.run > 0 {
-			if fence.closedBy(rest) {
-				fence = codeFence{}
-			}
-			continue
-		}
-		if fence = openingFence(rest); fence.run > 0 {
-			continue
-		}
-		block, ok := askBlock(rest)
-		if !ok {
-			continue
-		}
-		if _, repeated := seen[block.id]; repeated {
-			continue
-		}
-		seen[block.id] = struct{}{}
-		blocks = append(blocks, block)
-	}
-	return blocks
-}
-
-// codeFence is the fence a fenced code block opened with: its character, a backtick or a tilde,
-// and how many of it the run holds, none when no fence is open.
-type codeFence struct {
-	char byte
-	run  int
-}
-
-// openingFence is the fence text, a line past its containers' markers, opens, as CommonMark reads
-// one: a run of three or more backticks or tildes, a backtick run followed by no other backtick
-// (such a line is an inline code span). Text that opens none is the zero codeFence.
-func openingFence(text string) codeFence {
-	fence := fenceRun(text)
-	if fence.run < 3 || fence.char == '`' && strings.ContainsRune(text[fence.run:], '`') {
-		return codeFence{}
-	}
-	return fence
-}
-
-// closedBy reports whether text, a line past its containers' markers, closes the fence: a run of
-// its character at least as long, followed by nothing but whitespace. A fence nothing closes runs
-// to the document's end.
-func (fence codeFence) closedBy(text string) bool {
-	closer := fenceRun(text)
-	return closer.char == fence.char && closer.run >= fence.run && strings.TrimRight(text[closer.run:], " \t\r\n") == ""
-}
-
-// fenceRun is the run of backticks or tildes text opens with, if any.
-func fenceRun(text string) codeFence {
-	if text == "" || text[0] != '`' && text[0] != '~' {
-		return codeFence{}
-	}
-	run := 1
-	for run < len(text) && text[run] == text[0] {
-		run++
-	}
-	return codeFence{char: text[0], run: run}
-}
-
-// askBlock is the question block one line opens, the line past its containers' markers
-// (trimContainerMarkers) and without its line ending, as pmdoc's parser is passed it: a typed
-// block named ask that holds an id, with the uuid of the ask its `copied_from` names where it
-// carries one. ok is false for every other line.
-//
-// The line is read by the one parser of a typed block's opening line
-// (pmdoc.ParseTypedDirectiveOpen), never by a grammar of its own, so this reads a line exactly
-// as the document's own parse reads it: an id written either way (`#id` and `id="…"`,
-// pmdoc.TypedBlockIDAttribute), and no block at all on a line that parser refuses. What stays
-// here is the line and fence scan alone (questionBlocks): refs parses no document.
-func askBlock(line string) (questionBlock, bool) {
-	name, attrs, ok := pmdoc.ParseTypedDirectiveOpen(strings.TrimRight(line, "\r\n"))
-	if !ok || name != "ask" {
-		return questionBlock{}, false
-	}
-	id, _ := attrs[pmdoc.BlockIDAttr].(string)
-	if id == "" {
-		return questionBlock{}, false
-	}
-	block := questionBlock{id: id}
-	// Only the one attribute carries an ask: every other value on the line - the state, the
-	// asker, the question's own wording - is left unread.
-	if copied, ok := attrs["copied_from"].(string); ok {
-		if parsed, err := uuid.Parse(copied); err == nil {
-			block.copiedFrom = parsed.String()
-		}
-	}
-	return block, true
-}
-
-// trimContainerMarkers drops the indentation, quote markers (`>`) and list markers (`-`, `*`, `+`,
-// or a number and `.` or `)`, each followed by a space) a block nested in a quote or a list item
-// is written after.
-func trimContainerMarkers(line string) string {
-	for {
-		line = strings.TrimLeft(line, " \t")
-		switch {
-		case strings.HasPrefix(line, ">"):
-			line = line[1:]
-		case len(line) > 1 && (line[0] == '-' || line[0] == '*' || line[0] == '+') && (line[1] == ' ' || line[1] == '\t'):
-			line = line[2:]
-		default:
-			digits := 0
-			for digits < len(line) && line[digits] >= '0' && line[digits] <= '9' {
-				digits++
-			}
-			if digits == 0 || digits+1 >= len(line) || (line[digits] != '.' && line[digits] != ')') || (line[digits+1] != ' ' && line[digits+1] != '\t') {
-				return line
-			}
-			line = line[digits+2:]
-		}
-	}
 }
 
 // canonicalUUID is id in the one spelling the graph and Postgres read it by, and false for a

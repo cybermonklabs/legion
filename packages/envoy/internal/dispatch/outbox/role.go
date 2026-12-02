@@ -668,8 +668,9 @@ func fallbackRoleForward(ctx context.Context, deps Deps, item contracts.Envelope
 //     is handed the copy inside the copy's hour (one hour from the keep);
 //   - a holder whose own record is past the gone horizon (session.Gone, dated by that record or
 //     by what the lookup remembers of it): kept as an unclaimed role is, as the listener keeps
-//     it (roleKeepable). The listener's role-claim reaper releases that claim - the one release
-//     there is - and the holder that claims the role next is handed the copy inside its hour;
+//     it (roleKeepable). The listener's role-claim reaper releases that claim, unless an
+//     unsubscribe, a deregistration or an edge listener's registration releases it first, and
+//     the holder that claims the role next is handed the copy inside its hour;
 //   - a holder past the live window and within that horizon (session.Unresponsive), which the
 //     listener's lane keeps for too (roleKeepable): pending, so the event waits for the session
 //     to answer again rather than being published to nobody, and nothing is kept, for the reason
@@ -729,7 +730,8 @@ func forwardOf(role string, item contracts.Envelope, resolution roles.Resolution
 // keptOrSkipped is how a role route no live holder can take reaches the role's next holder: a
 // keep of the copy on the role's kept lane, which the holder that claims the role next inside the
 // copy's hour is handed (cmd/listener/role_keep.go), and which the listener's walk drops at the end
-// of that hour with an expiry notice to Dispatch rather than a dead letter, so that the outbox
+// of that hour, or inside it when the role's live holder does not take its delivery mode, with an
+// expiry notice to Dispatch rather than a dead letter, so that the outbox
 // keeps it again or records it undelivered (readKeptExpiries), and which a holder that claimed the
 // role while the keep was in flight is handed by the keep itself (handOverKept). The keep carries
 // no holder, so the route is keyed on its role topic as the skip it replaced was, and holds back

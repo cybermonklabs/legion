@@ -872,7 +872,7 @@ func (r *keptRun) dropOpRank(tree *keptTree, op keptRaceOp) int {
 // has no task to give or the claim holds none already (a second is refused), and only once
 // (startRunningApplied); then one of an earlier generation than tree's, which the outbox finishes
 // without acting, whose settlement hands what it still claims (claimsKept) to a fresh catch-up
-// unless the claim took its task (the outbox's settleKept, workflow.HandOverKept); and -1 for any
+// unless the claim took its task (the outbox's settleKept, workflow.Engine.HandOverKept); and -1 for any
 // other row.
 func (r *keptRun) startDropRank(tree *keptTree, row record.OutboxRow) int {
 	request, ok := keptArchitectStart(tree, row)

@@ -725,16 +725,17 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	// The architect told is the one that owns the issue now (owningArchitect): the issue's own
-	// while its claim holds its role, else the nearest one above it that does, else the tree
-	// root's. A phase the architect itself holds (accepting) is that same architect's acceptance,
-	// so it is told once, as the owner; and an architect this settlement woke is that owner, which
-	// the same walk named in this transaction (settlementWaker), so its wake task tells it.
+	// Acceptance stays with the issue's own architect, even with no claim.
+	// In other phases the ordinary owner walk selects the architect. If this
+	// settlement already woke the architect, the wake delivers its task.
 	recipients := []roleRecipient{}
 	if woken != claim.RoleArchitect {
-		owner, err := e.owningArchitect(ctx, tx, *issue)
-		if err != nil {
-			return err
+		owner := issue.Key
+		if issue.Phase != phase.Accepting {
+			owner, err = e.owningArchitect(ctx, tx, *issue)
+			if err != nil {
+				return err
+			}
 		}
 		recipients = append(recipients, roleRecipient{issue: owner, role: claim.RoleArchitect, row: issue.Key})
 	}
@@ -1719,7 +1720,7 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	if err != nil || pr == nil {
 		return err
 	}
-	owed, err := e.mergeStateOwed(ctx, tx, pr, moved)
+	owed, _, err := e.mergeStateOwed(ctx, tx, pr, moved)
 	if err != nil || !owed {
 		return err
 	}
@@ -1728,23 +1729,23 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	return nil
 }
 
-// mergeStateOwed asks for a read when the head or base of an active issue's pull request moves.
-// When a technical review is recorded on the conflicting head but a merge is not yet owed,
-// a new fact such as CI settling can change whether a merge is needed. An approved review
-// can also need an updated merge state to advance.
-func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, moved bool) (bool, error) {
+// mergeStateOwed reports whether the pull request needs a read, and returns the issue it read,
+// if any. A read is owed only when the issue exists and is in the workflow. It is owed when
+// the head or base moves, when a new fact can change whether a reviewed conflict needs a merge,
+// or when a review needs an updated merge state to advance.
+func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, moved bool) (bool, *record.Issue, error) {
 	if pr.State != record.PullRequestOpen {
-		return false, nil
+		return false, nil, nil
 	}
 	issue, err := e.store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
-		return false, err
+		return false, issue, err
 	}
 	if !record.InWorkflow(*issue) {
-		return false, nil
+		return false, issue, nil
 	}
 	if moved {
-		return true, nil
+		return true, issue, nil
 	}
 	// The round's own answer matters only where the fact and the phase owe no read: every phase
 	// a round can wait on GitHub in already owes one on a head move or a base push. A round the
@@ -1754,13 +1755,13 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	// checks concluded, is the fact that ends it (mergeability, then settleRound).
 	reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
 	if err != nil {
-		return false, err
+		return false, issue, err
 	}
 	if e.technicalReviewReadOwed(*issue, reviewer, pr) {
-		return true, nil
+		return true, issue, nil
 	}
 	r := e.reviewRound(*issue, reviewer, pr)
-	return r.waitsOnMergeState || r.outcome == roundApproved, nil
+	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 
 // recordPass counts task one more pass through its steps from the one a move back goes to, which

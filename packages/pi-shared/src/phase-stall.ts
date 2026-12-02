@@ -148,19 +148,20 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  * `HANDOFF_ALREADY_RECORDED` answers a completion or a report under a key the daemon has already
  * processed (`if result.Duplicate`, `packages/daemon/internal/api/handoff.go`). For a phase's
  * completion, the daemon keeps one the workflow refused marked as processed (`ApplyFact`,
- * `packages/daemon/internal/intake/facts.go`), all but one refused for the plan's rating
- * (`Result.Unspent`), so a retry under the same key gets this answer while no completion is
- * recorded and the phase stays owed. The reminder comes only while the daemon's record holds the
- * work owed, so in a reminded turn this answer to a phase's completion always means that case,
- * and doing nothing more would leave the phase owed for ever. `ApplyFact` forgets a refused report
- * on a production check (its `(report && result.Refusal != nil) || result.Unspent` line), so for
- * a check's report this answer means that the report on that look was taken. A taken report ends
- * the look (`checkReported`, `packages/daemon/internal/workflow/check.go`), and the owed answer
- * then says that the claim owes nothing (`owedBy`, `packages/daemon/internal/api/owed.go`), so
- * "while this reminder still comes" does not occur for a check. Nor does it for the report of the
- * retro after a close: a refusal of it keeps nothing under its key (`retroReport`, and the
- * workflow's `retroReported` leaves its event unspent), and a taken one ends the retro, after which
- * the owed answer says that the claim owes nothing.
+ * `packages/daemon/internal/intake/facts.go`), except a refusal of a kind `Result.Unspent` names,
+ * which leaves the key unmarked so that a retry is judged again. So a retry of any other refusal
+ * under the same key gets this answer while no completion is recorded and the phase stays owed.
+ * The reminder comes only while the daemon's record holds the work owed, so in a reminded turn
+ * this answer to a phase's completion always means that case, and doing nothing more would leave
+ * the phase owed for ever. `ApplyFact` forgets a refused report on a production check (its
+ * `(report && result.Refusal != nil) || result.Unspent` line), so for a check's report this answer
+ * means that the report on that look was taken. A taken report ends the look (`checkReported`,
+ * `packages/daemon/internal/workflow/check.go`), and the owed answer then says that the claim owes
+ * nothing (`owedBy`, `packages/daemon/internal/api/owed.go`), so "while this reminder still comes"
+ * does not occur for a check. Nor does it for the report of the retro after a close: a refusal of
+ * it keeps nothing under its key (`retroReport`, and the workflow's `retroReported` leaves its
+ * event unspent), and a taken one ends the retro, after which the owed answer says that the claim
+ * owes nothing.
  *
  * A completion's key holds the handoff record it names (`reported`, `eventID` in
  * `answerCompletion`), and each `dispatch handoff-write` makes a record with a new id, so a new

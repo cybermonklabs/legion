@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  The dispatch search command says when it returned keyword results because meaning search timed out.
+time: 2026-11-30T00:26:54Z
