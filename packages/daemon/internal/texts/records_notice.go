@@ -73,30 +73,35 @@ type PhaseFinishedRecord struct {
 // keeps it as a field.
 //
 // Failure is the failure record, where the daemon recorded the failure's cause. Detail is the
-// sentence the failing site wrote, where the notice carries no failure record (the tree
-// architect's own notice, and a notice whose failure recorded no cause): on one line, cut where it
-// is longer than the bound of a pod end, which DetailCut marks. PodEnd is the pod end that the
-// claim's process was last found to have died of (an eviction, above all), as the runtime read it
-// off the pod. Death is the first line of the runtime's account of the process's death, where the
-// notice carries no failure record, the claim failed because its process died, and no pod end
-// was read: cut where it is longer than the same bound, which DeathCut marks.
+// sentence the failing site wrote, on the three notices that name what ended the process (the tree
+// architect's, the held phase's and the checking role's: workflow's diedOf), where the notice
+// carries no failure record: on one line, cut where it is longer than the bound of a pod end,
+// which DetailCut marks. PodEnd is the pod end that the claim's process was last found to have
+// died of (an eviction, above all), as the runtime read it off the pod. Death is the first line of
+// the runtime's account of the process's death, where the notice carries no failure record, the
+// claim failed because its process died, and no pod end was read: cut where it is longer than the
+// same bound, which DeathCut marks.
 //
-// A claim that does not start again by itself (NoStartOfItsOwn: one that failed on a refusal no
-// start of the daemon's own gets past) says so. The look of a production check that lost its
-// checking role says whether that look ended (LookEnded), and the checking role's notice says how
-// the check closed (ClosedAs) or, while it is open, the looks that failed (FailedLooks), whether
-// the retry has one attempt left of the budget the failure spent (OneAttemptLeft), and the look
-// that retries (RetryLook) and when (RetryAt), or that the retry comes at the check's bound
-// (RetryAtBound, at RetryAt). A worker whose claim failed while a merge forward was owed of it
-// names the merge forward's base and head (OwedMergeBase, OwedMergeHead), and the worker that
-// merge forward holds (MergeForwardHold). The failure of the claim of an issue's own architect while
-// the issue stands at its acceptance, which is that architect's own step and which no phase start
-// follows while the issue waits, says what the daemon did about it (OwnerRestart, OwnerRestartNow
-// or OwnerRestartQueued): it starts the claim again at once, or a start of it was queued already.
-// A notice with no OwnerRestart is of a claim that no start of the daemon's own brings back
-// (NoStartOfItsOwn) or, for a child's own architect away from its acceptance, one the daemon
-// starts again at the child's next phase start. The same notice of the architect of a tree's
-// root, which reaches the controller, names it the same way.
+// Three notices say that the claim does not start again by itself (NoStartOfItsOwn: one that
+// failed on a refusal no start of the daemon's own gets past): a child's own architect's, a role's
+// outside its issue's phase and the checking role's of a production check. The held phase's notice
+// and the tree architect's carry no such field (workflow's noStartOfItsOwn). The look of a
+// production check that lost its checking role says whether that look ended (LookEnded), and the
+// checking role's notice says how the check closed (ClosedAs) or, while it is open, the looks that
+// failed (FailedLooks), whether the retry has one attempt left of the budget the failure spent
+// (OneAttemptLeft), and the look that retries (RetryLook) and when (RetryAt), or that the retry
+// comes at the check's bound (RetryAtBound, at RetryAt). A role whose claim failed outside its
+// issue's phase while a merge forward was owed of it names the merge forward's base and head
+// (OwedMergeBase, OwedMergeHead), and the worker that merge forward holds (MergeForwardHold)
+// (workflow's owedAskOf). The failure of the claim of an issue's own architect while the issue
+// stands at its acceptance, which is that architect's own step and which no phase start follows
+// while the issue waits, says what the daemon did about it (OwnerRestart, OwnerRestartNow or
+// OwnerRestartQueued): it starts the claim again at once, or a start of it was queued already. A
+// child's own architect's notice with no OwnerRestart is of a claim that no start of the daemon's
+// own brings back (NoStartOfItsOwn) or, away from its acceptance, one the daemon starts again at
+// the child's next phase start. The tree architect's notice, which reaches the controller, names
+// OwnerRestart where the daemon starts the claim again at the root's acceptance or a start of it
+// was queued already, and carries no NoStartOfItsOwn.
 // Its builder is workflow's WorkerDied.
 type WorkerDiedRecord struct {
 	NoticeHead
@@ -221,7 +226,7 @@ type WorkerBackgroundStalledRecord struct {
 // HeldNotice): the role, the phase the hold came from, what held it (a Hold word, which the
 // urgency rule reads), the hold's reason word (escalated for an escalation, which both agents'
 // texts branch on), the architect's own words for its escalation, and why the claim failed.
-// Its builders are workflow's HeldFailureNotice and HeldEscalationNotice.
+// Its builders are workflow's HeldFailureNotice, HeldEscalationNotice and HeldNotice.
 type HeldRecord struct {
 	NoticeHead
 	Role       claim.Role           `json:"role,omitempty"`
@@ -441,11 +446,11 @@ const (
 // child that starts starts in (the first step of its plan: planning on today's default steps),
 // every issue it waited on, the root of the closed tree it came from (absent for the admission
 // queue), the status it left with and what that move leaves behind (LeftBehind), the ancestor
-// whose reviewed head the daemon accepted, and, for a reparented root, the root, its new Dispatch
-// parent, why it stays a tree of its own (a StaysOwn word) and, where the parent is not accepted
-// and its primary document stands approved, the version of it a person's approval stands for
-// (ParentBasisVersion): the root can be written as a view on the parent and register its design
-// gate on that approval (dispatch://INFRA-3320, R1).
+// whose head the daemon accepted (AcceptedAncestor), and, for a reparented root, the root, its new
+// Dispatch parent, why it stays a tree of its own (a StaysOwn word) and, where the parent is not
+// accepted and its primary document stands approved, the version of it a person's approval stands
+// for (ParentBasisVersion, dispatch://INFRA-3320 R1); what that version lets the root do is the
+// architect's prompt's (go/architect-common.md).
 // The notice of a child that left the workflow is built by workflow's ChildLeftNotice.
 type ChildStatusRecord struct {
 	NoticeHead
@@ -971,8 +976,9 @@ type RetroHeldRecord struct {
 // the task and sends it again every %s at most" or "the last of them ran no prompt of the daemon's
 // (a phase reminder, an Envoy message or a background job's result), so the daemon sends no task
 // again for it"), and R8 of dispatch://INFRA-3686 keeps each fact as a field. It reaches the
-// controller and, for a run of a phase worker's claim or of a child's own architect's claim, the
-// architect that owns the issue (the daemon's providerErrorRunReached): what each does for it is
+// controller and, for a run of a phase worker's claim, the architect that owns the issue, and for
+// a run of a child's own architect's claim, the architect above that child
+// (record.NoticeStartsAtParent; the daemon's providerErrorRunReached): what each does for it is
 // its prompt's (roles/controller-root.md, go/architect-common.md).
 type ProviderErrorsRecord struct {
 	NoticeHead

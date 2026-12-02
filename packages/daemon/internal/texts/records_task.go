@@ -84,7 +84,8 @@ const (
 // rest, or that more follows, the whole body is that review's on the pull request, the item's
 // reference dispatch://INFRA-3686's R1 has a cut text carry. A merger's task at the head that a
 // merge forward left names the base the merge brought forward (MergedForward) and that head
-// (Landed), the head it merges once the checks the repository requires pass, with no new review.
+// (Landed); that the merger merges that head once the checks the repository requires pass, with no
+// new review, is the merger's prompt's (go/merger.md).
 // A retry names who retried (architect, operator, or a
 // todo written on the held issue), and the architect's own words go in the reason block. A retry
 // of a review round that nothing on its way ends names the round's cause (StuckRound, a

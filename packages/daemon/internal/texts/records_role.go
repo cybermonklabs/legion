@@ -175,13 +175,14 @@ const ChecksOnHeadNone = "none"
 
 // MergeForwardHoldRecord is the message to the planner, the tester or the reviewer that holds the
 // phase, or to the merger of an issue that entered merging while the implementer's merge of the
-// head had not landed, that the implementer merges the base forward in the workspace they share
+// head had not landed, that the implementer is asked to merge the base forward
 // (record.MergeForwardMessage, its hold): the facts of the ask, and the role asked to merge the
 // base forward (Asked), which on every hold is the implementer: before merging the implementer is
 // the role asked (record.MergeForwardAsker), and the merger is held only behind an ask of the
 // implementer that has not landed (record.MergeForwardHolds). Main's hold said "The implementer is
 // asked to merge %s forward", and the merger's prompt says that such a message says the
-// implementer is asked (roles/merger.md, #4979), so it is a field.
+// implementer is asked (roles/merger.md, #4979), so it is a field. Which roles share the issue's
+// workspace with the implementer is the prompt's (go/worker-common.md).
 //
 // The reviewer shares no workspace with the implementer: it reads from a clone of its own, which
 // the merge does not change, and the daemon starts its process again in a clone at the new head

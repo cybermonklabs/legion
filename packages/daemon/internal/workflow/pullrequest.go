@@ -892,7 +892,8 @@ func PRClosedUnmergedNotice(issue string, pr record.PullRequest, at phase.Phase)
 }
 
 // ChildClosedNotice is the child-closed notice of issue, a child that is done, and what its move
-// out of the workflow leaves behind (leftBehind): nothing for a child that closed at its merge.
+// out of the workflow leaves behind (leftBehind): nothing for a child of a lingering tree that
+// closed at its merge (closeMerged).
 func ChildClosedNotice(issue string, left texts.LeftBehind) texts.ChildClosedRecord {
 	return texts.ChildClosedRecord{NoticeHead: texts.NoticeHead{Kind: texts.ChildClosed, Issue: issue}, LeftBehind: left}
 }

@@ -299,20 +299,19 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 //
 // Each shape names what starts the tree's next work, and every fact of it holds of the root the
 // shape is written for (dispatch://INFRA-2614, R3). Only the fresh tree is told that nothing else
-// starts it (and so that no message is coming), and only while no member of its tree runs: it
-// holds no gate row, so no person has a step of it to review, and a child released under its
-// closed gate waits for that gate (api's WaveReleaseResponse). A fresh tree whose member runs is
-// told instead that its own first phase waits for its gate. A carried root is told whether the
-// daemon starts the worker of the phase it stands in (admit's startMidPhaseMembers for the phase
-// that came with it, the transition that moved it for any phase after): it does, except where the
-// phase is the architect's own, no role works it, or its merge has ended it. A root whose gate
-// stands part way hears a person's review of a registered step as a notice. A root whose gate is
-// open has its first phase started by the daemon. A tree that ran at an earlier generation has its
-// members that stood mid-phase started again by its re-admission, whose notices reach the
-// architect. The text is for the architect alone, and no reader of a task reads it back: what
-// wrote an entry's task is a fact of the record (record.PhaseRow.EntryAwaiting, which
-// SendArchitectStart reads), and whether a held task carries the first-task instruction is the
-// entry it is of (NarrowRootTask).
+// starts it (nothing_else_starts_it), and only while no member of its tree runs: it holds no gate
+// row, so no person has a step of it to review, and a child released under its closed gate waits
+// for that gate (api's WaveReleaseResponse). A fresh tree whose member runs is told instead that
+// its own first phase waits for its gate. A carried root is told whether the daemon starts the
+// worker of the phase it stands in (admit's startMidPhaseMembers for the phase that came with it,
+// the transition that moved it for any phase after): it does, except where the phase is the
+// architect's own, no role works it, or its merge has ended it. A root whose gate stands part way
+// hears a person's review of a registered step as a notice. A root whose gate is open has its
+// first phase started by the daemon. A tree that ran at an earlier generation has its members that
+// stood mid-phase started again by its re-admission, whose notices reach the architect. The text
+// is for the architect alone, and no reader of a task reads it back: what wrote an entry's task is
+// a fact of the record (record.PhaseRow.EntryAwaiting, which SendArchitectStart reads), and
+// whether a held task carries the first-task instruction is the entry it is of (NarrowRootTask).
 //
 // Decided, the kept-decisions task (KeptDecisionsTask), leads every shape rather than replacing
 // it, a blank line between the two, since a person's decision is read first and a tree that owes

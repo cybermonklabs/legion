@@ -1365,9 +1365,9 @@ type PhaseMove struct {
 	// BackFrom is the phase a worker's backward move left (TriggerBackward). The role that works
 	// that phase asked for the move, and its words are Reason, given at At.
 	BackFrom phase.Phase
-	// BackBy is the role that asked for the move where phase.RoleFor names none for BackFrom: the
-	// role of the running step at step, read with the issue (record.Issue.RoleAt). Zero for every
-	// other phase, whose role is the one that works it.
+	// BackBy is the role that asked for the move, read with the issue before the move
+	// (record.Issue.RoleAt): the role of the running step at step, and phase.RoleFor(BackFrom) at
+	// every other phase. Where it is zero, PhaseAssignment reads phase.RoleFor(BackFrom).
 	BackBy claim.Role
 	// Review is the decision of the review round a request for changes ended
 	// (TriggerReviewRejected): the head it reviewed, and its body by its author.
@@ -1455,8 +1455,8 @@ type StuckRound struct {
 // (PlanVersion) and the stopped tasks it changed (StoppedTasks).
 //
 // A merger started in merging at the head a merge forward left (mergedForwardHead) is told the
-// base that merge brought forward and that head as the one it merges once the checks the
-// repository requires pass, with no new review. The merger's task is built at retro's completion,
+// base that merge brought forward (merged_forward) and that head (landed); what the merger does
+// with that head is its prompt's (go/merger.md). The merger's task is built at retro's completion,
 // the one move into merging, and at the retry of a held merging (retryPhase); each reads the pull
 // request in its own transaction, so pr says what
 // the record holds.
@@ -1624,8 +1624,8 @@ func handoffWord(role claim.Role) string {
 // spec is a view on, and where the worker's work stands, as a start's task names them
 // (PhaseAssignment), since a worker resumed in a fresh session has no earlier task to read them
 // from. No handoff begins that phase — the run that did is over — so the task names the phase,
-// which is what a resumed session needs to tell this phase from its last, and its kind says to
-// carry the work on.
+// which is what a resumed session needs to tell this phase from its last; that the worker carries
+// the work on from where it stands is its prompt's (go/worker-common.md).
 func PhaseResume(issue record.Issue, at Standing) texts.PhaseResumeRecord {
 	return texts.PhaseResumeRecord{TaskHead: texts.TaskHead{Kind: texts.PhaseResume, Issue: issue.Key}, Title: issue.Title, Phase: issue.Phase,
 		ViewOf: issue.ViewOf, Standing: at.facts, TaskText: at.text}

@@ -435,8 +435,8 @@ type PodUpdateOpen struct {
 // The steps a role takes on reading it are its role prompt's, five in this order
 // (dispatch://INFRA-4203 R2): push, let each subagent and each background job the role started
 // finish or stop it and push what it made, put a scratch file needed as evidence on Dispatch,
-// answer, and end the turn. The ask's own fields name the first, the second and the fourth
-// (push_to, background_work, answer). The push comes first, so a job that outlives endsAt never
+// answer, and end the turn. The ask names each of the five as a field (push_to, background_work,
+// evidence, answer, then). The push comes first, so a job that outlives endsAt never
 // keeps a role from pushing its own commits. The answer comes after the work, so a role that
 // follows the steps answers with nothing of its own running. A role whose work finishes after its
 // answer pushes what that work made and answers again with the same round, which
