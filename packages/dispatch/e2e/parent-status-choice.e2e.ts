@@ -1407,7 +1407,12 @@ async function seedTreeOverBacklogCards(name: string, count: number) {
   const tree = await seedTree(name, "todo");
   const lones: Issue[] = [];
   for (let at = 1; at <= count; at += 1) {
-    const lone = await createIssue({ project: "CORE", title: `${name} lone card ${at}` });
+    // Titles this alike read as duplicates to Dispatch's create, which `force` takes anyway.
+    const lone = await createIssue({
+      force: true,
+      project: "CORE",
+      title: `${name} lone card ${at}`,
+    });
     await patchIssue(lone.key, { status: "backlog" });
     lones.push(lone);
   }
@@ -1506,8 +1511,9 @@ test("parent-status-choice: a drop whose card below left the column while its ch
 // board-moves.ts). Here the reader drags a parent's card onto the second of two lone Backlog
 // cards, which puts it between them, chooses Move them with it and presses Escape while that
 // change is held at the route; both cards go to Todo through the API, and the board draws them
-// there; then the change lands. The assertion fails where the place is written somewhere the
-// reader never dropped it, or ends with nothing said.
+// there; the reader leaves the board for the Inbox, since the board says a refusal itself while it
+// is drawn (`inline`); then the change lands. The assertion fails where the place is written
+// somewhere the reader never dropped it, or ends with nothing said.
 // SLOW(>=2s): a seeded tree of four issues and two lone cards, a load of the board, a whole-card
 // drag, the question's dry runs, two writes through the API and the held change's landing.
 test("parent-status-choice: a drop whose two neighbour cards both left the column while its chosen change was out is said in the shell's Pending changes as not kept", async ({
@@ -1523,6 +1529,7 @@ test("parent-status-choice: a drop whose two neighbour cards both left the colum
   try {
     const page = await context.newPage();
     const change = await dropThenNeighboursLeave(page, parent, second, [first, second]);
+    await leaveBoardForInbox(page);
     change.land();
     await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
     await placeUnplannedSaid(
