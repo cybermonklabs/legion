@@ -3038,10 +3038,10 @@ async function drawnItems(items: Locator, list: string): Promise<DrawnItem[]> {
  * What R8's four lists drew at commit 9286c1c06c7d256a4760a2e55b38be759a9335d9, the merge base,
  * `fork_point(main@origin | @)`, since the forward merge b3e82776 brought that main commit in, in
  * each project the row runs in: `chromium` at 1440x900 and `iphone` at its own 390x664. Every
- * value is the one the first reading took at the earlier merge base,
- * 6ef60ff0ceeba4ccaf285f06f5bbe9b859b2e4d8, and the one a reading took at the merge base
- * bdbce69a (builds Job `infra-3135-krows-base-swts8`, 2026-11-23): the readings drew the same
- * parts and the same sizes, item by item, in both projects.
+ * value but the List's widths (below) is the one the first reading took at the earlier merge base,
+ * 6ef60ff0ceeba4ccaf285f06f5bbe9b859b2e4d8, and the one a reading took at the merge base bdbce69a
+ * (builds Job `infra-3135-krows-base-swts8`, 2026-11-23): the readings drew the same parts and the
+ * same sizes, item by item, in both projects.
  *
  * The List's widths were read again at the merge base 69a99304 (main's #5224 widened the List's
  * rows by 16 px) in builds Job `infra-3135-l-base2-9s2gg` on 2026-11-28, the same way, and every

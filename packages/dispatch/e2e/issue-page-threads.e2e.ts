@@ -39,6 +39,7 @@ import {
   phase,
   presetChooser,
   presetMenu,
+  presetMenuItem,
   presetRow,
   presetToggles,
   viewportAt,
@@ -518,9 +519,7 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
         await threadsToggle(page).click();
       } else {
         await presetChooser(page).click();
-        await presetMenu(page)
-          .getByRole("radio", { name: new RegExp(`^${PRESET_NAMES.conversation}( |$)`) })
-          .click();
+        await presetMenuItem(page, "conversation").click();
       }
       await expect(page, `the press that leaves Threads ${at} did not open Conversation`).toHaveURL(
         endsWith(presetPath(key, "conversation"))

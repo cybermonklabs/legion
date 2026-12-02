@@ -98,14 +98,14 @@ const pageChipColours: Record<ChipLook, string> = {
  *  where the chip warns; selected, its ink, or the page's colour of its tone. */
 const pagePillShape = `max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
 
-/** The class of the page's shape a host picks: the page's pill, in the page's colours of the
- *  chip's look, or the composer's kind chip, in its kind's colours at rest or pressed whatever
- *  the chip's tone and whether it warns, since its kind is its tone, and whose words
+/** The class of the page's shape a host picks: the page's pill, in `colours`, the page's colours
+ *  of the chip's look, or the composer's kind chip, in its kind's colours at rest or pressed
+ *  whatever the chip's tone and whether it warns, since its kind is its tone, and whose words
  *  `pageComposerControl` centres in the box's 24 px target (`styles.css`). */
-function pageShapeClass(shape: ChipPageShape, look: ChipLook, selected: boolean): string {
-  if (shape === "pill") return `${pagePillShape} ${pageChipColours[look]}`;
-  const colours = selected ? pageComposer.chipOn : pageComposer.chipOff;
-  return `${pageComposer.chip} ${pageComposerControl} ${colours[shape.composerKind]}`;
+function pageShapeClass(shape: ChipPageShape, colours: string, selected: boolean): string {
+  if (shape === "pill") return `${pagePillShape} ${colours}`;
+  const kindColours = selected ? pageComposer.chipOn : pageComposer.chipOff;
+  return `${pageComposer.chip} ${pageComposerControl} ${kindColours[shape.composerKind]}`;
 }
 
 /**
@@ -181,7 +181,7 @@ export function Chip({
   const className =
     shape === undefined
       ? `${wraps ? wrappingChipShape : chipShape} ${chipPadding[size]} ${colours}`
-      : pageShapeClass(shape, look, selected === true);
+      : pageShapeClass(shape, colours, selected === true);
   return (
     <button
       {...hooks}

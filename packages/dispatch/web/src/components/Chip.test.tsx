@@ -190,16 +190,18 @@ test.each([
   }
 );
 
+/** The page's pill's shape, type, focus ring and forced-colours outline, which its colours join. */
+const PAGE_PILL_SHAPE = [
+  "max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold",
+  focusVisibleRing,
+  forcedColorsPressedOutline,
+].join(" ");
+
 // Threads, Verification and the Plan switch inside `NoTooltips`: their host picks the page's
 // pill, which draws the prototype's chip whole - its shape, type, focus ring and forced-colours
 // outline - in the page's hairline, paper and muted words at rest and in its ink while pressed,
 // its words wrapping rather than cut.
 test("inside NoTooltips the page's pill draws its own shape and colours, at rest and pressed", () => {
-  const shape = [
-    "max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold",
-    focusVisibleRing,
-    forcedColorsPressedOutline,
-  ].join(" ");
   const pill = (selected: boolean) => (
     <NoTooltips>
       <Chip onClick={() => {}} pageShape="pill" selected={selected}>
@@ -211,13 +213,13 @@ test("inside NoTooltips the page's pill draws its own shape and colours, at rest
   try {
     const resting = screen.getByRole("button", { name: "All", pressed: false });
     expect(tokens(resting.className).sort()).toEqual(
-      tokens(`${shape} border-page-hair bg-page-paper text-page-muted`).sort()
+      tokens(`${PAGE_PILL_SHAPE} border-page-hair bg-page-paper text-page-muted`).sort()
     );
     expect(resting.querySelector(".truncate")).toBeNull();
     view.rerender(pill(true));
     const pressed = screen.getByRole("button", { name: "All", pressed: true });
     expect(tokens(pressed.className).sort()).toEqual(
-      tokens(`${shape} bg-page-ink text-page-paper border-page-ink`).sort()
+      tokens(`${PAGE_PILL_SHAPE} bg-page-ink text-page-paper border-page-ink`).sort()
     );
   } finally {
     view.unmount();
@@ -228,11 +230,6 @@ test("inside NoTooltips the page's pill draws its own shape and colours, at rest
 // filled in that urgency's colour on the page, as `Chip`'s own shape is, not in the ink of a
 // pressed pill with no urgency.
 test("inside NoTooltips a pressed page's pill with a Blocking tone keeps its shape and is filled in the failed red, not in the ink", () => {
-  const shape = [
-    "max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold",
-    focusVisibleRing,
-    forcedColorsPressedOutline,
-  ].join(" ");
   const view = render(
     <NoTooltips>
       <Chip onClick={() => {}} pageShape="pill" selected tone="blocking">
@@ -243,9 +240,8 @@ test("inside NoTooltips a pressed page's pill with a Blocking tone keeps its sha
   try {
     const pressed = screen.getByRole("button", { name: "Blocking", pressed: true });
     expect(tokens(pressed.className).sort()).toEqual(
-      tokens(`${shape} border-page-failed bg-page-failed text-page-paper`).sort()
+      tokens(`${PAGE_PILL_SHAPE} border-page-failed bg-page-failed text-page-paper`).sort()
     );
-    expect(pageColours(pressed.className)).not.toContain("bg-page-ink");
   } finally {
     view.unmount();
   }

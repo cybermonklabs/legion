@@ -16,6 +16,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
+import { keepFocusOnPress } from "../conversation/MentionComposer";
 import { buildIssuePath } from "../refs/page-routes";
 import { useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
@@ -105,7 +106,6 @@ export function IssuePresets({
   const row = !useMediaQuery(ONE_CONTROL_QUERY);
   // Where the header scrolls away, the row holds the one control and Outline alone.
   const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
-  // Whether the one control's menu is open.
   const [open, setOpen] = useState(false);
   const toggles = useRef<Partial<Record<Preset, HTMLButtonElement | null>>>({});
   // The ids a control's name and signal are read by; one prefix per drawn row, since two issue
@@ -143,7 +143,7 @@ export function IssuePresets({
   };
   const walk = (event: KeyboardEvent<HTMLElement>, from: Preset) => {
     const at = PRESET_ORDER.indexOf(from);
-    const to = step(event.key, at, PRESET_ORDER.length, "ArrowLeft", "ArrowRight");
+    const to = step(event.key, at, PRESET_ORDER.length);
     const next = to === undefined ? undefined : PRESET_ORDER[to];
     if (next === undefined) return;
     event.preventDefault();
@@ -186,18 +186,13 @@ export function IssuePresets({
       <div className="flex min-w-0 items-center gap-2 py-2" {...filterRow}>
         {/* Named by what it draws - "Spec 21" - since the signal is inside this control and
             nothing holds it to a name of its own (WCAG 2.5.3). As a toggle's press does (below),
-            a press on the control leaves the focus where it is, and the menu takes it once it
-            opens. The menu is drawn outside this box in the document, so only a press on the
-            control itself is held here. */}
+            a press on the control leaves the focus where it is (`keepFocusOnPress`), and the menu
+            takes it once it opens. */}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the control inside it from moving the focus, and the control is the keyboard's way in. */}
         <div
           className="relative flex min-w-0 max-[761px]:flex-1 min-[761px]:shrink"
           data-testid="issue-presets"
-          onMouseDown={(event) => {
-            if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
-              event.preventDefault();
-            }
-          }}
+          onMouseDown={keepFocusOnPress}
         >
           <DisplayMenu
             closeOnChoice
@@ -357,17 +352,11 @@ export function MenuMark(): ReactNode {
  *  1279 px, not `80rem`: the row's widths are the reader's pixels, as the header's are. */
 const ONE_CONTROL_QUERY = "(max-width: 1279px)";
 
-/** Where a roving focus goes from `at` of `count` controls on `key`: `back` and `forward` step
- *  one, wrapping, and Home and End go to the ends; undefined for any other key. */
-function step(
-  key: string,
-  at: number,
-  count: number,
-  back: string,
-  forward: string
-): number | undefined {
-  if (key === forward) return (at + 1) % count;
-  if (key === back) return (at - 1 + count) % count;
+/** Where a roving focus goes from `at` of `count` controls on `key`: Left and Right step one,
+ *  wrapping, and Home and End go to the ends; undefined for any other key. */
+function step(key: string, at: number, count: number): number | undefined {
+  if (key === "ArrowRight") return (at + 1) % count;
+  if (key === "ArrowLeft") return (at - 1 + count) % count;
   if (key === "Home") return 0;
   if (key === "End") return count - 1;
   return undefined;

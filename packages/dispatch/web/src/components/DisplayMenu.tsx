@@ -64,7 +64,8 @@ export interface DisplayMenuProps {
 }
 
 /** One of a section's choices: a radio, so the browser reads the section as one pick and the
- *  arrow keys walk it. The whole row is the label, which is what gives it its 44 px target. */
+ *  arrow keys walk it. The whole row is the label, which gives it its target, 44 px tall unless
+ *  the host's `optionClassName` gives another height. */
 function Choice({
   chosen,
   close,
@@ -98,13 +99,10 @@ function Choice({
   }, [opensHere]);
   // A press on the radio that is checked changes nothing, so the browser sends no change: its
   // click is the one event that says the reader pressed it.
-  const pressChosen =
-    chosen && (onChosenPress !== undefined || close !== undefined)
-      ? () => {
-          onChosenPress?.(value);
-          close?.();
-        }
-      : undefined;
+  const pressChosen = () => {
+    onChosenPress?.(value);
+    close?.();
+  };
   const choose = () => {
     onChoose(value);
     close?.();
@@ -120,7 +118,7 @@ function Choice({
         className={`size-4 shrink-0 outline-none focus-visible:ring-2 ${focusVisibleRing}`}
         name={group}
         onChange={choose}
-        onClick={pressChosen}
+        onClick={chosen ? pressChosen : undefined}
         // Where a choice ends the menu, Enter on a choice is a press on it, as Enter on a menu
         // button's item is: a radio takes no Enter of its own. Elsewhere Enter does nothing here,
         // as on any radio.
@@ -130,7 +128,7 @@ function Choice({
             : (event) => {
                 if (event.key !== "Enter") return;
                 event.preventDefault();
-                if (chosen) pressChosen?.();
+                if (chosen) pressChosen();
                 else choose();
               }
         }
