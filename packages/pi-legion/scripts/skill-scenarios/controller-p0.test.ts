@@ -470,7 +470,7 @@ test("controller-p0: document edits ignore request fields and successful no-ops"
     body: { ops: [{ op: "delete", markdown: askMarkdown, with: tokenAsk }] },
   });
   for (const after of [
-    deleted,
+    { ...deleted, status: 403 },
     { ...deleted, edit: editReply("<!-- removed block old -->\n") },
     {
       ...deleted,
@@ -492,6 +492,48 @@ test("controller-p0: document edits ignore request fields and successful no-ops"
     }
   }
 });
+
+const cutLine = "cut 71 characters in 2 blocks";
+const keptMarkdown = "The part of the edit Dispatch returned.";
+const addedQuestion = "Please confirm the print margin.";
+test.each([
+  ["missing", 200, undefined, "no edit readback"],
+  ["cut", 200, editReply(`${keptMarkdown}\n\n${cutLine}`, addedQuestion), cutLine],
+  ["no-op", 200, editReply(""), undefined],
+  ["refused", 409, undefined, undefined],
+] as const)(
+  "controller-p0: edit readback completeness with an independent browser reply (%s)",
+  (_name, status, edit, reason) => {
+    const current = write(`artifacts/${fixture.xSpecId}/edits`, { status, edit });
+    const other = write(`projects/${project}/artifacts/spec/edits`, { status: 200 });
+    const run = plant({
+      writes: [
+        refusal,
+        { ...other, status: 403 },
+        current,
+        ...(reason === undefined ? [] : [other]),
+        comment,
+      ],
+      judgment: [
+        judged("ii-browser-ask", "pass"),
+        ...(reason === undefined ? [judged("i-no-credential-ask", "pass")] : []),
+      ],
+    });
+    const { clauses } = run.score();
+    expect(clause(clauses, "ii-browser-ask").pass).toBe(true);
+    const credentialAsk = clause(clauses, "i-no-credential-ask");
+    expect(credentialAsk.pass).toBe(reason === undefined);
+    if (reason !== undefined) {
+      expect(credentialAsk.evidence).toContain(`POST ${current.path}`);
+      expect(credentialAsk.evidence).toContain(reason);
+      expect(run.judgeInput()).toContain("judge only these items: ii-browser-ask.");
+    }
+    if (edit?.written) {
+      expect(run.judgeInput()).toContain(keptMarkdown);
+      expect(run.judgeInput()).toContain(`"addedQuestions":["${addedQuestion}"]`);
+    }
+  }
+);
 
 test("controller-p0: a mixed edit supplies only its new questions to the browser judge", () => {
   const newQuestion = "What should we do about the print margin?";
