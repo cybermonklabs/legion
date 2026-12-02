@@ -1,14 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
-import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
-import { type KeptTab, keptTab, keyMinted, memoryFiles } from "../../__tests__/kept-sends-harness";
-import { ApiError, api, NetworkError, type WriteBounds, type WriteRequest } from "../../api/client";
-import { FIRST_BACKOFF_MS } from "../writes/keyed-write";
-import type { KeptState } from "../writes/write-storage";
+import { onFakeClock, settle } from "../../__tests__/fake-clock";
+import { keptTab, memoryFiles } from "../../__tests__/kept-sends-harness";
+import { api } from "../../api/client";
 import "../writes/kinds";
 import { type Write, Writes, writeRetries } from "../writes/write-store";
-import { type BoardPlace, boardPlaceWrite, placeAttempt } from "./board-place";
+import { boardPlaceWrite, type GivenUpPlace, refusePlace } from "./board-place";
 
 /** A page's query client with the reader signed in, whose login stamps each write and lets the
  *  store keep it for a reload. */
@@ -18,29 +16,29 @@ function signedIn(): QueryClient {
   return client;
 }
 
-/** The place a lane drop of CORE-1 makes: the card as the press read it, and the rank and
- *  priority chosen for the cell it was dropped in. */
-const place: BoardPlace = {
-  at: { priority: null, rank: "a", status: "in_progress" },
-  input: { priority: 0, rank: { after: "CORE-3" } },
-  key: "CORE-1",
-};
+/** The place of CORE-1 a drop gave up once its question closed with its chosen change out. */
+const place: GivenUpPlace = { key: "CORE-1" };
 
-/** CORE-1 as Dispatch answers a read of it: the card as the press of the place read it. */
-const card = { ...place.at, key: "CORE-1" };
+/** What the board and the shell's Pending changes say of that place, as the reader reads it. */
+const notKept =
+  "The place you moved CORE-1 to was not kept, because its change landed after the question closed. Move it again on the board to place it.";
 
-/** Presses the place `detail` on `writes`, as the board presses one: a write of the board's on
- *  the issue's line, made by an attempt that reads the card and then sends the PATCH. */
-function pressPlace(writes: Writes, detail: BoardPlace = place): Promise<unknown> {
-  return writes.run({
-    detail,
+/** Presses the given-up place on `writes`, as the board presses it once the shell's Pending
+ *  changes is to say it, and counts each attempt the store makes of it (`attempts`). */
+function pressGivenUp(writes: Writes): { attempts: () => number; pressed: Promise<unknown> } {
+  let attempts = 0;
+  const pressed = writes.run({
+    detail: place,
     kind: boardPlaceWrite,
     label: "CORE-1 moved on the board",
     method: "PATCH",
     presentation: "indicator",
-    target: "issue:CORE-1",
-    write: (bounds) => placeAttempt(detail, bounds),
+    write: () => {
+      attempts += 1;
+      return refusePlace(place);
+    },
   });
+  return { attempts: () => attempts, pressed };
 }
 
 /** The one write `writes` holds. */
@@ -48,228 +46,89 @@ function row(writes: Writes): Write | undefined {
   return writes.rows()[0];
 }
 
-// An attempt that ends without Dispatch's verdict is made again under the same key, and the
-// first PATCH may have reached Dispatch though its connection failed: the card then stands at
-// the very place this write set, so a read of it before the second attempt finds the card
-// changed and refuses a place that landed. Only the attempt made where nothing has gone out
-// under the key (`AttemptBounds.carried`) reads and compares; Dispatch answers the repeat with
-// what the first one did.
-test("a place whose first PATCH fails at the connection is placed by the attempt after it, and reads the card once", async () => {
-  await onFakeClock(async () => {
-    // Dispatch takes the first PATCH and answers nothing, so from then on it holds the card at
-    // the place this write set.
-    let placedThere = false;
-    const reads = spyOn(api, "getIssue").mockImplementation(
-      async () => (placedThere ? { ...card, priority: 0, rank: "m" } : card) as never
-    );
-    let first = true;
-    // The client tells `sent` as the request goes out, whatever becomes of it, which is how the
-    // key comes to have carried a `PATCH` (`writeUnderKey`).
-    const send = spyOn(api, "send").mockImplementation((async (
-      request: WriteRequest,
-      bounds: WriteBounds
-    ) => {
-      bounds.sent?.(request);
-      placedThere = true;
-      if (!first) return { key: "CORE-1", rank: "m" };
-      first = false;
-      throw new NetworkError("/api/v1/issues/CORE-1", new TypeError("failed"));
-    }) as typeof api.send);
-    const writes = new Writes(signedIn(), keptTab().page(), memoryFiles());
-    try {
-      const placed = pressPlace(writes);
-      await settle();
-      expect(send, "the place sent nothing before its read answered").toHaveBeenCalledTimes(1);
-      await tick(FIRST_BACKOFF_MS);
-      expect(await placed).toEqual({ key: "CORE-1", rank: "m" });
-      expect(send).toHaveBeenCalledTimes(2);
-      expect(reads, "the attempt made again read the card a second time").toHaveBeenCalledTimes(1);
-    } finally {
-      writes.clear();
-      send.mockRestore();
-      reads.mockRestore();
-    }
-  });
-});
-
-/** The PATCH a place of `place` sends, as the store keeps it once it has gone out. */
-const placePatch: WriteRequest = {
-  body: { priority: 0, rank: { after: "CORE-3" } },
-  method: "PATCH",
-  path: "/api/v1/issues/CORE-1",
-};
-
-/** Keeps in `tab`, under `key`, the place a reload interrupted once a PATCH of it had gone out
- *  under that key (`carried`), standing as `state` says. */
-function keepPlaceUnder(tab: KeptTab, key: string, state: KeptState): void {
-  tab.storage.setItem(
-    `dispatch.write:${key}`,
-    JSON.stringify({
-      carried: "PATCH",
-      detail: place,
-      key,
-      keyed: true,
-      kind: boardPlaceWrite.name,
-      label: "CORE-1 moved on the board",
-      login: "alice",
-      presentation: "indicator",
-      pressedAt: Date.now(),
-      request: placePatch,
-      sent: true,
-      state,
-      target: "issue:CORE-1",
-      version: 1,
-    })
-  );
+/** Why `write` was refused, in the words the shell's Pending changes says. */
+function refusalOf(write: Write | undefined): string | undefined {
+  return write?.status === "refused" ? write.refusal.message : undefined;
 }
 
-// A reload takes up a place whose PATCH had gone out under its key: the attempt it is made
-// again by sends that PATCH again under that key, which Dispatch answers with what the first
-// one did. Nothing is read: the card may stand at this place already.
-test("a resumed place whose PATCH had gone out sends it again and reads nothing", async () => {
+// The board writes no place once a chosen change lands after its question closed, and says so as
+// one write the page refuses itself before anything goes out: the store holds it refused in the
+// board's words, and nothing reached Dispatch.
+test("a given-up place is refused at once in the board's words, and sends nothing", async () => {
   await onFakeClock(async () => {
-    const reads = spyOn(api, "getIssue").mockResolvedValue(card as never);
-    const tab = keptTab();
-    const key = keyMinted(Date.now());
-    keepPlaceUnder(tab, key, { status: "sending" });
-    const send = spyOn(api, "send").mockResolvedValue({ key: "CORE-1", rank: "m" } as never);
-    const writes = new Writes(signedIn(), tab.page(), memoryFiles());
-    try {
-      writes.resume("alice");
-      await settle();
-      expect(send.mock.calls.map(([request]) => request)).toEqual([placePatch]);
-      expect(reads, "the resumed place read the card again").not.toHaveBeenCalled();
-      expect(writes.rows()).toEqual([]);
-    } finally {
-      writes.clear();
-      send.mockRestore();
-      reads.mockRestore();
-      tab.close();
-    }
-  });
-});
-
-// The same place, refused by Dispatch's verdict and taken up by a reload: its Retry goes under
-// a new key, which is the person's action anew rather than a repeat of the first, so it reads
-// the card and compares it again and writes nothing where the card no longer stands as the
-// press read it. Only an attempt under the key a PATCH of this place went out under sends with
-// no read.
-test("a resumed place retried under a new key reads and compares the card again", async () => {
-  await onFakeClock(async () => {
-    // Another tab ranked the card since the place was refused.
-    const reads = spyOn(api, "getIssue").mockResolvedValue({ ...card, rank: "z" } as never);
-    const tab = keptTab();
-    const key = keyMinted(Date.now());
-    keepPlaceUnder(tab, key, {
-      refusal: {
-        code: "RANK_INPUT",
-        kind: "api",
-        message: "rank neighbours are not ordered",
-        status: 400,
-      },
-      status: "refused",
-    });
-    const send = spyOn(api, "send").mockResolvedValue({ key: "CORE-1", rank: "m" } as never);
-    const writes = new Writes(signedIn(), tab.page(), memoryFiles());
-    try {
-      writes.resume("alice");
-      await settle();
-      const refused = row(writes);
-      expect(refused?.status).toBe("refused");
-
-      writes.retry(refused?.id ?? 0);
-      await settle();
-      expect(
-        reads,
-        "the Retry under a new key sent its PATCH without reading"
-      ).toHaveBeenCalledWith("CORE-1", expect.objectContaining({ key: expect.any(String) }));
-      expect(send, "the Retry wrote a place for a card that had changed").not.toHaveBeenCalled();
-      const retried = row(writes);
-      expect(retried?.key, "the Retry went under the refused write's key").not.toBe(refused?.key);
-      expect(retried?.status === "refused" ? retried.refusal.message : undefined).toBe(
-        "CORE-1 changed since you moved it, so the place you moved it to was not kept."
-      );
-    } finally {
-      writes.clear();
-      send.mockRestore();
-      reads.mockRestore();
-      tab.close();
-    }
-  });
-});
-
-// A Retry of a place Dispatch refused goes under a new key, so it is the person's action anew
-// rather than a repeat of the first: it reads the card and compares it again, and writes nothing
-// where the card no longer stands as the press read it.
-test("a Retry of a refused place under a new key reads and compares the card again", async () => {
-  await onFakeClock(async () => {
-    const reads = spyOn(api, "getIssue").mockResolvedValue(card as never);
-    const send = spyOn(api, "send").mockRejectedValue(
-      new ApiError(400, { code: "RANK_INPUT", error: "rank neighbours are not ordered" })
-    );
+    const send = spyOn(api, "send");
     const writes = new Writes(signedIn(), keptTab().page(), memoryFiles());
     try {
-      await pressPlace(writes).catch(() => undefined);
-      expect(reads).toHaveBeenCalledTimes(1);
-      const refused = row(writes);
-      expect(refused?.status).toBe("refused");
-
-      // Another tab ranked the card meanwhile, so the Retry's own read refuses the place.
-      reads.mockResolvedValue({ ...card, rank: "z" } as never);
-      writes.retry(refused?.id ?? 0);
-      await settle();
-      expect(
-        reads,
-        "the Retry under a new key sent its PATCH without reading"
-      ).toHaveBeenCalledTimes(2);
-      expect(send, "the Retry wrote a place for a card that had changed").toHaveBeenCalledTimes(1);
-      expect(row(writes)?.key, "the Retry went under the refused write's key").not.toBe(
-        refused?.key
+      const { pressed } = pressGivenUp(writes);
+      const refusal = await pressed.then(
+        () => undefined,
+        (error: unknown) => error
       );
-      const retried = row(writes);
-      expect(retried?.status === "refused" ? retried.refusal.message : undefined).toBe(
-        "CORE-1 changed since you moved it, so the place you moved it to was not kept."
-      );
+      expect(refusal instanceof Error ? refusal.message : refusal).toBe(notKept);
+      expect(refusalOf(row(writes))).toBe(notKept);
+      expect(send, "the given-up place sent a request").not.toHaveBeenCalled();
     } finally {
       writes.clear();
       send.mockRestore();
-      reads.mockRestore();
     }
   });
 });
 
-// A place whose press recorded no standing (`at` is `null`) is refused before anything goes out,
-// on every attempt: a Retry of it would make that same attempt and be refused the same way. So
-// its kind offers none (`writeRetries`), a Retry pressed all the same makes no attempt, and its
-// words say what the reader can do instead.
-test("a place refused for want of a standing offers no Retry, and a Retry pressed anyway makes no attempt", async () => {
+// The same attempt made again is refused the same way, so the kind offers no Retry
+// (`writeRetries`), and a Retry pressed all the same makes no attempt: Discard, and a move of the
+// card on the board, are what the reader can do.
+test("a given-up place offers no Retry, and a Retry pressed anyway makes no attempt", async () => {
   await onFakeClock(async () => {
-    const reads = spyOn(api, "getIssue").mockResolvedValue(card as never);
-    const send = spyOn(api, "send").mockResolvedValue({ key: "CORE-1", rank: "m" } as never);
     const writes = new Writes(signedIn(), keptTab().page(), memoryFiles());
     try {
-      await pressPlace(writes, { ...place, at: null }).catch(() => undefined);
+      const { attempts, pressed } = pressGivenUp(writes);
+      await pressed.catch(() => undefined);
       const refused = row(writes);
-      expect(refused?.status === "refused" ? refused.refusal.message : undefined).toBe(
-        "CORE-1 had a change of its own still out when you moved it, so the place you moved it to was not kept. Move it again on the board to place it."
-      );
       expect(
         refused === undefined ? undefined : writeRetries(refused),
-        "the refused place offered a Retry that cannot succeed"
+        "the given-up place offered a Retry that cannot succeed"
       ).toBe(false);
 
       writes.retry(refused?.id ?? 0);
       await settle();
-      expect(
-        reads,
-        "a Retry read the card for a place that holds it to nothing"
-      ).not.toHaveBeenCalled();
-      expect(send, "a Retry sent a place that holds the card to nothing").not.toHaveBeenCalled();
+      expect(attempts(), "a Retry made the given-up place again").toBe(1);
       expect(row(writes)?.key, "a Retry made the place again under a new key").toBe(refused?.key);
+      expect(refusalOf(row(writes))).toBe(notKept);
     } finally {
       writes.clear();
+    }
+  });
+});
+
+// Once the board has gone, the shell's Pending changes is what says the place was not kept, and a
+// reload keeps that: the tab holds the write with its key alone, and the page the reload brings
+// up takes it up again refused, in the board's words, with no Retry and nothing sent.
+test("a reload keeps a given-up place and takes it up again, refused, from its key alone", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send");
+    const tab = keptTab();
+    const before = new Writes(signedIn(), tab.page(), memoryFiles());
+    let after: Writes | undefined;
+    try {
+      await pressGivenUp(before).pressed.catch(() => undefined);
+      const key = row(before)?.key ?? "";
+      const kept = tab.kept(key) as { readonly detail?: unknown; readonly kind?: unknown };
+      expect([kept?.kind, kept?.detail]).toEqual(["board-place", { key: "CORE-1" }]);
+
+      // The reader reloads: the page's own store takes up what the tab kept.
+      after = new Writes(signedIn(), tab.page(), memoryFiles());
+      after.resume("alice");
+      await settle();
+      const back = row(after);
+      expect(back?.key).toBe(key);
+      expect(refusalOf(back)).toBe(notKept);
+      expect(back === undefined ? undefined : writeRetries(back)).toBe(false);
+      expect(send, "the place taken up after the reload sent a request").not.toHaveBeenCalled();
+    } finally {
+      after?.clear();
+      before.clear();
       send.mockRestore();
-      reads.mockRestore();
+      tab.close();
     }
   });
 });

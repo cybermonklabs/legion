@@ -677,11 +677,10 @@ export function IssueBoard({
     }
     // Each move function tells `placed` (its `onPlaced`) once it has placed the card in the cache:
     // in the call itself, before its request goes out, or, for a move the rule's question checks
-    // first, after the dry run or a choice of the question - a choice that lands once the
-    // question has closed included. So the announcement reads the optimistic position - the one
-    // the user sees - and, after a choice, each other issue it moved is already in its cell, so
-    // the count holds them. A move that ends without placing the card (kept, cancelled or
-    // refused) says nothing and takes no focus.
+    // first, after the dry run or a choice of the question. So the announcement reads the
+    // optimistic position - the one the user sees - and, after a choice, each other issue it
+    // moved is already in its cell, so the count holds them. A move that ends without placing
+    // the card (kept, cancelled or refused) says nothing and takes no focus.
     const lane: PriorityLane | undefined = laneId === null ? undefined : laneFromKey(laneId);
     /** Says where the card stands now - its position and count in the visible cell, the one the
      *  user sees, or nothing while it is not in that cell - and, while the focus stands in the
@@ -701,14 +700,10 @@ export function IssueBoard({
       // Read now, before the query observer notifies the board: the draw that follows takes the
       // focus off the press's card, so after it a focus on the body cannot tell that draw from a
       // reader's click. A choice of the question places the card while the question is still
-      // open, so `questionTookFocusFrom` still holds what the question took the focus from. A
-      // late place draws the card twice - at the status its chosen change landed, then in its
-      // cell at its own turn - and each draw remounts it, so the focus the first draw handed to
-      // the card drawn again counts as the press's card's own.
+      // open, so `questionTookFocusFrom` still holds what the question took the focus from.
       const active = document.activeElement;
-      const inCard = pressed.contains(active) || cardAround(active)?.dataset.boardCard === key;
-      const stood = inCard ? active : questionTookFocusFrom.current;
-      if (inCard || pressed.contains(stood)) {
+      const stood = pressed.contains(active) ? active : questionTookFocusFrom.current;
+      if (pressed.contains(stood)) {
         focusAfterMove.current = { from: stood, key, laneId, status: target.status };
       }
     };

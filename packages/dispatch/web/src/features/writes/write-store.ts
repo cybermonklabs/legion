@@ -2,14 +2,20 @@ import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useRef, useSyncExternalStore } from "react";
 
-import { ApiError, api, goesUnderKey, type WriteMethod, type WriteRequest } from "../../api/client";
+import {
+  ApiError,
+  api,
+  goesUnderKey,
+  type WriteBounds,
+  type WriteMethod,
+  type WriteRequest,
+} from "../../api/client";
 import { askSignInAgain } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
-  type AttemptBounds,
   endedWithoutVerdict,
   KEYED_SEND_ATTEMPT_MS,
   retriesUnderItsKey,
@@ -131,9 +137,9 @@ function baseOf<D>(write: Write<D>): WriteBase<D> {
   };
 }
 
-/** One attempt of a write, under the bounds the store gives it: its key, its login, its
- *  deadline and what its key has carried (`AttemptBounds`). */
-export type Attempt<T> = (bounds: AttemptBounds) => Promise<T>;
+/** One attempt of a write, under the bounds the store gives it: its key, its login and its
+ *  deadline. */
+export type Attempt<T> = (bounds: WriteBounds) => Promise<T>;
 
 /**
  * A kind of write: what its record is (`D`) and how it is kept (`K`), checked as a reload reads it

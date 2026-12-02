@@ -800,10 +800,10 @@ test("writing: a chosen write refused once the question closed and the surface h
 });
 
 // The question closed while its chosen write was out, so the move ended as `writing`, and the
-// write goes on. The end hands on what that write comes to (`landing`), so the surface can still do
-// what the change was for once it lands, as a board places its card, or say why it did not, as a
-// board says it on its own line: Dispatch's answer where it lands, the question's words for the
-// refusal where it is refused or stopped, and never a rejection.
+// write goes on. The end hands on what that write comes to (`landing`), so the surface can still
+// finish the move once it lands, as a board gives up the card's place and says so, or say why it
+// did not, as a board says it on its own line: Dispatch's answer where it lands, the question's
+// words for the refusal where it is refused or stopped, and never a rejection.
 const answerOfTheWrite = fixtureAnswer("changed");
 const refusalOfTheWrite = fixtureRefusal("browser-only");
 const stopOfTheWrite = new SendStoppedError();

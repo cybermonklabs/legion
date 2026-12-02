@@ -121,9 +121,10 @@ export type StatusMoveEnd =
   /** The question closed while a chosen write was still out: Close, Escape, the backdrop, a
    *  navigation, or the surface going away. The write goes on, and `landing` settles once it does
    *  (`ChosenLanding`): where it landed, after that landing has read the issues again, so the
-   *  surface can do what it does on `changed` (a board places the card); where it did not, with
-   *  why, which a surface that holds a line of its own (the board) shows there until the next
-   *  move. Once the surface has gone, the shell's Pending changes shows it. */
+   *  surface can finish the move (a board gives up the place the card was dropped at, writes
+   *  none, and says so); where it did not, with why, which a surface that holds a line of its own
+   *  (the board) shows there until the next move. Once the surface has gone, the shell's Pending
+   *  changes shows it. */
   | { readonly kind: "writing"; readonly landing: Promise<ChosenLanding> }
   /** The dry run was refused for another reason than the rule, so nothing was written. */
   | { readonly kind: "refused"; readonly refusal: unknown }
@@ -282,12 +283,12 @@ function closedWith(landing: Promise<ChosenLanding> | undefined): StatusMoveEnd 
  * `writing` and the write goes on untouched so the reader can reach Stop trying in Pending
  * changes. Once that write settles after the question closed, a landing still reads the issues
  * again (`landStatusChange`) without ending anything twice, and the move's end hands on what the
- * write came to (`landing`, `ChosenLanding`): its answer, so the surface finishes what the change
- * was for, as a board places its card; or its refusal (Dispatch's, a `PARENT_STATUS_CONFLICT` of a
- * later step, or the stop (`SendStoppedError`) after Stop trying) in `writeRefusal`'s words, which
- * a surface with a line of its own shows there. The refusal is kept in `refusal` too, until the
- * next move, while the surface is drawn; once it has gone, the shell's Pending changes shows it,
- * with Retry and Discard.
+ * write came to (`landing`, `ChosenLanding`): its answer, so the surface finishes the move, as a
+ * board gives up the card's place and says so; or its refusal (Dispatch's, a
+ * `PARENT_STATUS_CONFLICT` of a later step, or the stop (`SendStoppedError`) after Stop trying) in
+ * `writeRefusal`'s words, which a surface with a line of its own shows there. The refusal is kept
+ * in `refusal` too, until the next move, while the surface is drawn; once it has gone, the
+ * shell's Pending changes shows it, with Retry and Discard.
  * A move that needs no answer still makes its write once the surface has gone: its dry run runs,
  * and where the rule asks nothing the surface's `PATCH` goes. A `PATCH` the surface made for an
  * issue it knew no parent or open child of, refused by the rule all the same, opens the same

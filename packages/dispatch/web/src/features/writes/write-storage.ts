@@ -56,7 +56,7 @@ export type Presentation = (typeof PRESENTATIONS)[number];
 
 /** A refusal as it is kept: the reader stopped the write, a reload interrupted it too long ago to
  *  be made again on its own, Dispatch refused it, the page refused it itself in its own words
- *  (`here`, `WriteRefusedHere`: a board place the card no longer allows), or another error.
+ *  (`here`, `WriteRefusedHere`: a place the board gave up), or another error.
  *
  *  The page's own is the one member a release older than this one cannot read, and the format's
  *  version stands still for it all the same (`FORMAT_VERSION`): a version of its own would have
