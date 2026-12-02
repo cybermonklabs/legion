@@ -211,7 +211,7 @@ type State struct {
 	Webhook bool `json:"webhook,omitempty"`
 	// WebhookAt is when, in Unix milliseconds on the listener's clock, a listener's webhook last
 	// wrote the record (marked): the time of its mark, which Dispatch's pass tells the listener it
-	// runs beside by (markTime, Writer.ReadMarks). A read of Dispatch's written into the record
+	// runs beside by (Writer.ReadMarks). A read of Dispatch's written into the record
 	// keeps it, so no read or write of Dispatch's makes a mark newer. A listener of #6376's
 	// release that predates the field writes the mark without it and drops it at each write;
 	// such a record's mark is as old as its last event (LastEventAt), and the next read
@@ -738,20 +738,6 @@ func (s *Store) marked(source writeSource, mutate func(*State) bool) func(*State
 		st.WebhookAt = s.clock.Now().UnixMilli()
 		return true
 	}
-}
-
-// markTime is when a listener's webhook last wrote st's mark (State.WebhookAt), in Unix
-// milliseconds, and zero where st holds no mark. A marked record with no time is one a listener
-// that predates the time wrote last, at each of whose writes the record's last event moves, so its
-// last event (LastEventAt) is its mark's time.
-func markTime(st State) int64 {
-	if !st.Webhook {
-		return 0
-	}
-	if st.WebhookAt > 0 {
-		return st.WebhookAt
-	}
-	return st.LastEventAt
 }
 
 // Carriage is what the bucket's record of one head says to a reader deciding whether to read the

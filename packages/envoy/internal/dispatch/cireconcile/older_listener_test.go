@@ -318,7 +318,7 @@ func TestThePassLineSaysWhetherThePassRunsBesideAListenerThatMarksRecords(t *tes
 
 	h.pass()
 	if marks := marksOf("the first pass"); marks != false {
-		t.Fatalf("the first pass, which has read no marked record, ran beside a listener that marks records (%v), want false", marks)
+		t.Fatalf("the first pass, whose bucket holds no mark, ran beside a listener that marks records (%v), want false", marks)
 	}
 
 	// A listener of #6376's release writes the run's end, and its webhook marks the record.
@@ -332,7 +332,7 @@ func TestThePassLineSaysWhetherThePassRunsBesideAListenerThatMarksRecords(t *tes
 	advance(Interval)
 	h.pass()
 	if marks := marksOf("the pass after it"); marks != true {
-		t.Fatalf("the pass after one read a marked record says %v, want true", marks)
+		t.Fatalf("the pass after the one that found the mark says %v, want true", marks)
 	}
 
 	advance(MarkWindow)

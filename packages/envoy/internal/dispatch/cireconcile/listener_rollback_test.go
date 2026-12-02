@@ -18,11 +18,11 @@ import (
 // legion-envoy-v35.68.1, read every open head at each pass of its 5-minute Interval, so it brings
 // the run's end to the record within one round of the open heads. R1 lets the server keep #6376's
 // wait for the first hour after a rollback and no longer. The test asserts that the passes one hour
-// and one hour and one Interval after the last marked record it read run beside the older listener
-// again (the line says listener_marks false), read the head's check runs from GitHub, and the head
-// settles green. The control is a pass that takes up only the heads it has not stamped, as at
-// 7b639a61: the stamp stays, no pass takes the head up again, and the head stays held on a run
-// GitHub has finished for as long as its pull request stays at that commit.
+// and one hour and one Interval after the last mark a listener's webhook wrote run beside the older
+// listener again (the line says listener_marks false), read the head's check runs from GitHub, and
+// the head settles green. The control is a pass that takes up only the heads it has not stamped,
+// as at 7b639a61: the stamp stays, no pass takes the head up again, and the head stays held on a
+// run GitHub has finished for as long as its pull request stays at that commit.
 func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListenerIsReadAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
@@ -58,7 +58,7 @@ func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListener
 			"the release before, legion-envoy-v35.68.1, read every open head at each pass of its 5-minute Interval, and the older listener asks for no read")
 	}
 	if marks != false {
-		t.Fatalf("the pass an hour after the last marked record it read says listener_marks %v, want false: it runs beside the older listener", marks)
+		t.Fatalf("the pass an hour after the last mark a listener's webhook wrote says listener_marks %v, want false: it runs beside the older listener", marks)
 	}
 	if settled := h.settlement(settlements, "after the pass that found the run ended"); settled.Passed.Count != 1 {
 		t.Fatalf("settlement = %+v, want deploy passed", settled)
