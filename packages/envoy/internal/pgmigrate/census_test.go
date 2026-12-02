@@ -730,6 +730,41 @@ func TestCensusJudgesARenamedTableAgainstTheFirstLockByItsNewName(t *testing.T) 
 	}
 }
 
+// A foreign key added before a rename belongs to the renamed table when a later drop locks
+// the tables it references, whether that drop is in the rename's migration or the next one.
+func TestCensusFollowsForeignKeysAddedBeforeATableRename(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := renameCensusDatabase(t, ctx, `
+create table parents (id integer primary key);
+create table existing_things (id integer references parents);
+create table things (id integer);`)
+	const rename = `alter table things add foreign key (id) references parents not valid;
+alter table things rename to things_renamed;`
+	const drop = "drop table things_renamed;"
+	for _, row := range []struct {
+		name string
+		sql  []string
+	}{
+		{"the same migration", []string{"alter table existing_things rename to things_renamed;\n" + drop}},
+		{"the next migration", []string{rename, drop}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pending := censusOf(t, ctx, conn, row.sql)
+			entry := pending[len(pending)-1]
+			renamed, ok := tableNamed(entry, "things_renamed")
+			if !ok || !renamed.Exists {
+				t.Errorf("census tables %+v: want things_renamed resolved", entry.Tables)
+			}
+			if !slices.ContainsFunc(entry.Tables, func(table TableCensus) bool {
+				return table.Name == "parents" && table.Exists && table.Through == "things_renamed"
+			}) {
+				t.Errorf("census tables %+v: want parents reached through the drop of things_renamed", entry.Tables)
+			}
+		})
+	}
+}
+
 func TestCensusExemptsATableRenameAndRefusesOtherRenames(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

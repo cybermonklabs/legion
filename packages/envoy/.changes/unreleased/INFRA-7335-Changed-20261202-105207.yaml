@@ -5,4 +5,4 @@ body: |-
   Document writes no longer store display trees, and reads rebuild missing trees without changing what the API returns.
 time: 2026-12-02T10:52:07Z
 custom:
-    Issue: dispatch-display-tree-retention
+    Issue: INFRA-7335

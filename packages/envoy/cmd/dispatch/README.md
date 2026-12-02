@@ -4321,9 +4321,9 @@ It refuses:
     The lock lasts to the end of the migration, and the census must admit every other statement of the migration too, so the time the migration holds the lock does not grow with the table either.
     The runner's `lock_timeout` bounds its wait, as it bounds the wait of every statement.
 
-  The census reads the catalog of the database it judges, in its read-only transaction, for an added column's type, for the cast and the function of its default, and for whether the table of a created index is new.
-  No other kind needs a catalog read to be admitted.
-  The census reads no catalog to admit a statement of the migrations below, so it admits none of their added columns, `text` included, and none of their created indexes:
+  To admit a statement, the census reads the catalog in its read-only transaction for an added column's type and its default's cast and function, whether a created index goes on a new table, or whether a table rename names an ordinary or partitioned table.
+  While these reads are off, the census does not exempt added columns (`text` included), created indexes or table renames from the size limit.
+  The following migrations or statements turn the reads off:
 
   - a migration that sets or resets any setting other than `lock_timeout` and `statement_timeout`, `set local` included, or runs `reset all`.
     A setting can make the migration's names resolve to other objects than the census's names do, as `search_path`, `role` and `session_authorization` can, since the default `search_path` starts with `"$user"`.
@@ -4342,6 +4342,7 @@ It refuses:
     A `set local` ends with its migration's transaction, so the later migrations still read the catalog.
 
   - a migration that holds a statement that is not on the list below, and every migration after it.
+    A table rename is the exception: the census can read the catalog for the rename and the statements before it, if the reads are still on, but the rename turns the reads off for the rest of that migration and every later one.
     The census reads the catalog as it stands before any pending migration applies.
     So the catalog that a later migration meets is the catalog the census reads only while each earlier statement leaves type and function names as they are.
     The list holds the statements that this repository's migrations write and that are known to leave these names as they are:
@@ -8569,8 +8570,8 @@ Its server preloads `pg_stat_statements` (`-c shared_preload_libraries=pg_stat_s
 When `dispatch-pg` already exists on the pinned image, the script reads `shared_preload_libraries` from its server; where `pg_stat_statements` is missing (a container created before the script passed that argument), the script refuses it and prints the move-aside commands that dump its databases and restore them into a new container with the module preloaded.
 One test: `go test -run TestName ./internal/dispatch/api`, which needs no deadline of its own.
 
-Three suites build only under a tag, and the commands above run none of them.
-A claim about two processes, or two builds, on one database needs evidence from them.
+Four suites build only under a tag, and the commands above run none of them.
+Use the two-server and two-build suites for claims about two processes or two builds on one database.
 Each needs `DISPATCH_TEST_DATABASE_URL`.
 
 ```sh
@@ -8580,6 +8581,12 @@ bash scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-
 bash scripts/build-dispatch-build.sh --commit edb69e0d7588ec037847182e74a04a343a0664c9 --out "$TMPDIR/dispatch-first-rollout"
 DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD="$TMPDIR/dispatch-first-rollout" \
   go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # this build beside earlier ones
+go test -tags pgdump -count=1 -run '^TestARestoreOfTheRuledDatabaseServesTheSameTrees$' ./internal/dispatch/api/
 ```
 
 "Two builds at once", above, says what the two-build test runs and why it needs the first-rollout build.
+
+The `pgdump` suite is one test, `TestARestoreOfTheRuledDatabaseServesTheSameTrees` in `internal/dispatch/api/text_tree_rule_restore_test.go`.
+Run its command above from `packages/envoy` with `pg_dump` and `pg_restore` of the server's major version on `PATH`; the test fails rather than skips if either tool is missing or the version does not match.
+No CI job runs it: the tag keeps it out of `envoy-go`, whose host clients may not match its PostgreSQL 18 service and whose `scripts/database-skips.sh` fails a leg on any skip.
+The implementer and tester run it in the issue pod.

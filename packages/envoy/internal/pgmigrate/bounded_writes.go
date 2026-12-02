@@ -29,11 +29,11 @@ type writeReading struct {
 	// voided says why no table of the migration is admitted, in words that follow "and"; "" where
 	// nothing stops every admission of the migration.
 	voided string
-	// changedBy names, by table, the first earlier pending migration that touches the table with
-	// anything but bounded writes or a concurrent index build, where that migration is not a
+	// changedBy names, by catalog OID, the first earlier pending migration that touches the table
+	// with anything but bounded writes or a concurrent index build, where that migration is not a
 	// catalog-only one that only adds plain columns to the table or only references it by its
 	// primary key (Census keeps it).
-	changedBy map[string]string
+	changedBy map[uint32]string
 	// reviewed are the enabled triggers a table may be admitted beside
 	// (CensusOptions.reviewedTriggers).
 	reviewed []reviewedTrigger
@@ -145,8 +145,8 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 		return boundedVerdict{}, nil
 	case w.voided != "":
 		return boundedVerdict{why: w.voided}, nil
-	case w.changedBy[table] != "":
-		return boundedVerdict{why: fmt.Sprintf("the earlier pending migration %s touches %s with more than bounded writes, while the census reads the table's keys, rules and triggers as they stand before any pending migration applies", w.changedBy[table], table)}, nil
+	case w.changedBy[oid] != "":
+		return boundedVerdict{why: fmt.Sprintf("the earlier pending migration %s touches %s with more than bounded writes, while the census reads the table's keys, rules and triggers as they stand before any pending migration applies", w.changedBy[oid], table)}, nil
 	}
 	var facts boundedTable
 	found, err := w.c.read(w.c.census, boundedTableQuery, oid, &facts.primaryKey, &facts.keyTypes, &facts.referenced, &facts.ruled, &facts.rowSecurity, &facts.children, &facts.triggers)

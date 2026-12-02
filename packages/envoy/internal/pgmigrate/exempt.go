@@ -1311,6 +1311,7 @@ type statement struct {
 	node string
 	body json.RawMessage
 	text string
+	end  int
 }
 
 // parseStatements reads sql with Postgres's own parser into its statements, ok false where the
@@ -1348,7 +1349,7 @@ func parseStatements(sql string) (statements []statement, ok bool) {
 		if !ok || s.Location < 0 || s.Location > end || end > len(sql) {
 			return nil, false
 		}
-		statements[i] = statement{node: node, body: body, text: sql[s.Location:end]}
+		statements[i] = statement{node: node, body: body, text: sql[s.Location:end], end: end}
 	}
 	return statements, true
 }
@@ -1520,6 +1521,12 @@ func tableSizeExemption(ctx context.Context, census, catalog pgx.Tx, sql string)
 		if kind == "" {
 			allCatalogOnly = false
 			continue
+		}
+		if kind == "rename table" {
+			c.rename.end = s.end
+			if i+1 == len(statements) {
+				c.rename.end = len(sql)
+			}
 		}
 		if !slices.Contains(kinds, kind) {
 			kinds = append(kinds, kind)

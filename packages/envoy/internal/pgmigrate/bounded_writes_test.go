@@ -300,6 +300,11 @@ func TestCensusRefusesATableAboveTheLimitForEveryWriteThatIsNotBounded(t *testin
 	conn := boundedWritesDatabase(t, ctx)
 	oversized := tupleColumns + strings.Repeat("('issue', 'o', 'part_of', 'issue', 'p', now(), '{}', 1), ", BoundedWriteRows) +
 		"('issue', 'o', 'part_of', 'issue', 'p', now(), '{}', 1)"
+	const renameNodes = "alter table nodes rename to renamed_nodes;"
+	const insertRenamedNodes = "insert into renamed_nodes (kind, id, state) values ('issue', 'new', 'open');"
+	const addInsertTrigger = "create trigger pending_insert after insert on "
+	const triggerBody = " for each row execute function tuples_noop();"
+	const earlierChange = "the earlier pending migration 0002_row.up.sql touches renamed_nodes with more than bounded writes"
 	for _, row := range []struct {
 		name       string
 		migrations []string
@@ -327,6 +332,10 @@ func TestCensusRefusesATableAboveTheLimitForEveryWriteThatIsNotBounded(t *testin
 			"tuples", "and a statement of the migration can change what its names resolve to"},
 		{"a bounded insert after an earlier pending migration that alters the table", []string{"alter table tuples enable row level security", boundedInsert},
 			"tuples", "and the earlier pending migration 0002_row.up.sql touches tuples with more than bounded writes"},
+		{"a bounded insert after a trigger and a rename of its table",
+			[]string{addInsertTrigger + "nodes" + triggerBody, renameNodes, insertRenamedNodes}, "renamed_nodes", earlierChange},
+		{"a bounded insert after a rename and a trigger in the same pending migration",
+			[]string{renameNodes + addInsertTrigger + "renamed_nodes" + triggerBody, insertRenamedNodes}, "renamed_nodes", earlierChange},
 		{"a bounded insert into a table whose enabled trigger is not on the reviewed list", []string{boundedInsert},
 			"tuples", "and tuples has the enabled trigger tuples_noop, which is not on the census's reviewed list (reviewedTriggers)"},
 	} {

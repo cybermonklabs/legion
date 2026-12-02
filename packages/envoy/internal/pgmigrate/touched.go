@@ -1,6 +1,7 @@
 package pgmigrate
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -270,6 +271,41 @@ func censusTables(ctx context.Context, q Querier, text migrationText, matches []
 	return tables, nil
 }
 
+// censusTablesWithRenames reads the tables at one point in the pending migrations, before or
+// after a rename. Only the catalog lookup uses the old name; the report uses the written name.
+func censusTablesWithRenames(ctx context.Context, q Querier, text migrationText, matches []touch, keys []foreignKey, renames pendingTableRenames) ([]TouchedTable, error) {
+	tables, err := censusTables(ctx, q, text, matches, keys)
+	for i := range tables {
+		tables[i].catalogName = renames[tables[i].Name]
+	}
+	return tables, err
+}
+
+// mergeCensusTouches combines the tables read before and after a rename. A direct touch wins over
+// one through a foreign key; two equal written names that resolve to different tables stay apart.
+func mergeCensusTouches(before, after []TouchedTable) []TouchedTable {
+	tables := append(before, after...)
+	compare := func(a, b TouchedTable) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.catalogName, b.catalogName))
+	}
+	slices.SortStableFunc(tables, compare)
+	merged := tables[:0]
+	for _, table := range tables {
+		if len(merged) != 0 && compare(merged[len(merged)-1], table) == 0 {
+			last := &merged[len(merged)-1]
+			switch {
+			case last.Through != "" && table.Through == "":
+				*last = table
+			case last.Through == "" && table.Through == "":
+				last.Conditional = last.Conditional && table.Conditional
+			}
+			continue
+		}
+		merged = append(merged, table)
+	}
+	return merged
+}
+
 // indexTable names the table of the index named index, as its regclass prints it under q's
 // search_path with a public. qualifier stripped, or "" where the database holds no index of that
 // name: the pending migration that creates it names its table. censusTables and firstLockNames
@@ -533,6 +569,7 @@ func firstLockNames(ctx context.Context, q Querier, code string, matches []touch
 type tableRename struct {
 	source, schema, name string
 	visible              bool
+	end                  int // byte offset after the rename statement in its migration
 }
 
 // pendingTableRenames resolves a pending migration's name to the name the census can read.
