@@ -183,11 +183,25 @@ test("a run the map does not name is refused, not reported clean", () => {
   expect(search(stray).code).toBe(2);
 });
 
-/** The bwrap arguments of a view of the run, as launch builds them (rig.sh's agent_view): the
- *  system's /usr and the links at / into it, so find runs, the run's directory, each of `binds`,
- *  and a /proc and /dev of its own. */
+/** The bwrap arguments of a view of the run: /usr/bin and the host's /usr/lib* directories with
+ *  the links at / into them, the run's directory, each of `binds`, and a /proc and /dev of its
+ *  own. The view holds only the commands the rows run in it (find for the walk; env, bash and
+ *  sleep for the live sandboxes) and what they load, not the host's whole /usr, whose walk on a
+ *  GitHub runner is slow while it is cold: with the whole /usr, the view walk row, the first to
+ *  walk it, took 49,954 ms in run 46820208863 where each later view row took about 2.5 s, and its
+ *  walk ended at SCRIPT_RUN's bound of 120,000 ms in run 46831360900. The walk's work and the
+ *  rows' assertions are the same over any tree. rig.sh's agent_view still binds /usr whole for
+ *  the real agents. */
 function viewArgs(run: string, binds: readonly string[]): string[] {
-  const view = ["--ro-bind", "/usr", "/usr"];
+  const view = ["--ro-bind", "/usr/bin", "/usr/bin"];
+  for (const dir of ["/usr/lib", "/usr/lib32", "/usr/lib64", "/usr/libx32"]) {
+    try {
+      lstatSync(dir);
+      view.push("--ro-bind", dir, dir);
+    } catch {
+      // Not on this system.
+    }
+  }
   for (const dir of ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"]) {
     try {
       if (lstatSync(dir).isSymbolicLink()) view.push("--symlink", readlinkSync(dir), dir);
