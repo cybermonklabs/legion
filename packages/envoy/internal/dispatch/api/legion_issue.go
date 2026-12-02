@@ -166,7 +166,7 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 //     rows and the project's admission row and no other issue's);
 //   - in every case, the runs' revision (workflowstore.IssueRunsRevision).
 func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueResponse, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return legionIssueResponse{}, err
 	}

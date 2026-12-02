@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"sync"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The conditional-edit queue: how many conditional edits of one document may be admitted and not
@@ -165,10 +163,9 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 	if gate.full() {
 		return ErrPreconditionBusy
 	}
-	// Outside the commit step a keyed request's context carries (store.WithoutBeforeCommit): this
-	// transaction writes the queue's bookkeeping and commits before the request's own write, so a
-	// mark taken here would answer a repeat after a crash KEY_COMMITTED for a write nobody made.
-	tx, err := s.store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	// This transaction writes only bookkeeping. It commits before the request's own write
+	// without marking the key, so a repeat after a crash can still make that write.
+	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the conditional edit queue's admission: %w", err)
 	}

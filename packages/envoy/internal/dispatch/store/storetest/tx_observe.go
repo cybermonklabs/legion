@@ -49,7 +49,7 @@ const oracleSQL = txrecord.OracleComment + `
 
 func (o *writeOracle) check(ctx context.Context, tx pgx.Tx, recorded bool, statements []txrecord.Statement) error {
 	// An aborted transaction cannot commit. Do not replace its refusal with the oracle's.
-	conn := tx.Conn().PgConn()
+	conn := InnerConn(tx).PgConn()
 	if ctx.Err() != nil || conn.TxStatus() != 'T' || conn.IsBusy() {
 		return nil
 	}

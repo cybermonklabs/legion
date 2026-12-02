@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // read.go is everything this reading takes out of the database, and the shape it keeps it in.
@@ -98,7 +100,7 @@ func readPopulation(ctx context.Context, db Querier, scope Scope, window Window)
 	var tx pgx.Tx
 	if beginner, ok := db.(txBeginner); ok {
 		var err error
-		tx, err = beginner.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		tx, err = store.SnapshotOn(ctx, beginner)
 		if err != nil {
 			return nil, fmt.Errorf("begin repeatable-read snapshot of %s: %w", scope.Project, err)
 		}

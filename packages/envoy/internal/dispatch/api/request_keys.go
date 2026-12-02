@@ -74,13 +74,12 @@ import (
 //     the row finished in one statement; a 5xx, a 401 (a session that lapsed mid-write), a 408, a 429
 //     and a panic release the key, so the next attempt runs the handler again - unless the request
 //     committed a write (below).
-//   - Every transaction the handler commits marks the key committed in that same transaction, when
-//     it wrote anything (markRequestKeyCommitted, through the pool's store.WithBeforeCommit). A row
-//     whose holder never answered - its process died - is taken over by the first repeat past the
-//     lease only when it holds no such mark; one that does is answered 409 KEY_COMMITTED, since the
-//     write landed and its answer was lost, and the handler never runs twice. Every write the holder
-//     makes to the row is scoped to its own attempt number, so a holder that was only slow and lost
-//     its key commits nothing more: its next commit is refused.
+//   - Before a transaction commits, its statement record tells the store whether a write survived
+//     rollback. If it did and Postgres assigned a transaction ID, markRequestKeyCommitted marks
+//     the key in that same transaction. The first repeat past a dead holder's lease takes over
+//     only when no such mark exists. Otherwise it gets 409 KEY_COMMITTED and does not run the
+//     handler again. The mark is scoped to the holder's attempt number, so a slow holder that
+//     lost its key cannot commit a write after the takeover.
 //   - A write that also delivers to sessions keeps its own recovery point (Brandur Leach,
 //     "Implementing Stripe-like Idempotency Keys in Postgres"): it commits what it made into the
 //     row in its own transaction (bindRequestKeyRecovery, or queueRequestKeyRecovery where that
@@ -1580,17 +1579,12 @@ func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
 }
 
 // markRequestKeyCommitted is the step every transaction of claim's handler takes before its COMMIT
-// (store.WithBeforeCommit), while running holds: a transaction that wrote - it holds the ROW
-// EXCLUSIVE lock an INSERT, UPDATE, DELETE or MERGE takes on its target table, on any table but
-// request_keys and request_key_steps, the key's own bookkeeping (a status change's point is both),
-// and holds it until it ends - marks the key committed in that same transaction, so the mark
-// commits with the request's write or not at all, and a repeat that finds the key in flight and its
-// holder gone is answered KEY_COMMITTED instead of running the write again. A transaction that only
-// read marks nothing, and nor does one that only locked rows: a SELECT ... FOR UPDATE is given a
-// transaction id as a write is, but takes ROW SHARE, and a request whose claim's lock committed
-// before its write failed has made nothing a repeat must not make again. A holder whose key a
-// repeat has taken over is refused (errRequestKeyTakenOver) and its write rolls back, so the
-// request's write is made once.
+// (store.WithBeforeCommit), while running holds. The store runs the step only when its statement
+// record holds a write that survived rollback. The update also requires a transaction ID, so a
+// write that changed no rows and was never assigned an ID leaves no mark. The mark commits with
+// the write or not at all: a repeat that finds the mark answers KEY_COMMITTED instead of writing
+// again. If a repeat has already taken over the key, the step refuses the old holder's commit
+// (errRequestKeyTakenOver).
 //
 // running ends when the handler returns: a delivery the handler detached commits after its
 // answer, and is no write of the request's.
@@ -1603,19 +1597,10 @@ func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.
 		if !running.Load() {
 			return nil
 		}
-		// One statement: an update whose condition holds only for a transaction that wrote, and
-		// the same question asked beside it, so a read-only transaction writes and asks nothing
-		// more, and a written one learns whether its key is still its own. A transaction with no
-		// transaction id wrote nothing, and is not asked further. The locks are this backend's,
-		// which are this transaction's: a backend runs one transaction, and its locks end with it.
 		var wrote, marked bool
 		if err := tx.QueryRow(ctx, `
 			with wrote as (
-				select txid_current_if_assigned() is not null and exists (
-					select 1 from pg_locks l join pg_class c on c.oid = l.relation
-					where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.mode = 'RowExclusiveLock'
-					  and c.relkind in ('r', 'p') and c.oid not in ('request_keys'::regclass, 'request_key_steps'::regclass)
-				) as yes
+				select txid_current_if_assigned() is not null as yes
 			), marked as (
 				update request_keys set committed_at = coalesce(committed_at, now())
 				where login = $1 and idempotency_key = $2 and attempt = $3 and (select yes from wrote)
@@ -1625,6 +1610,7 @@ func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.
 		`, claim.login, claim.key, claim.attempt).Scan(&wrote, &marked); err != nil {
 			return fmt.Errorf("mark an idempotency key committed: %w", err)
 		}
+		store.RecordTransactionWrote(ctx, wrote)
 		if wrote && !marked {
 			return errRequestKeyTakenOver
 		}

@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -693,7 +692,14 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	answer := askListV2{}
 	var rows []askV2
 	var asOf time.Time
-	err = pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	ctx := r.Context()
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	err = func() error {
 		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
@@ -714,7 +720,10 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		var err error
 		rows, err = s.askV2Rows(r.Context(), tx, read, &query.pageQuery)
 		return err
-	})
+	}()
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

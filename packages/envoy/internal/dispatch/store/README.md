@@ -57,8 +57,9 @@ The generated list uses the migrations' apply order and treats a call as writing
 
 `Pool.Begin`, `Pool.BeginTx` and `BeginOn` return the same `pgx.Tx` wrapper.
 It records writes in the active savepoint, keeps them on release, and drops them on rollback.
-`WithBeforeCommit` appends a step; the steps run in order only when a recorded Write or Copy survives and PostgreSQL assigned the transaction an ID.
-`TransactionWrote` lets the step read that decision from its context.
+`WithBeforeCommit` appends a step; the steps run in order only when a recorded Write or Copy survives rollback.
+The request-key mark checks for a transaction ID in its update and shares that answer with later steps.
+If no step has checked for an ID, the first call to `TransactionWrote` asks PostgreSQL and caches the answer for that commit.
 `Pool.Snapshot` and `SnapshotOn` open repeatable-read, read-only transactions that refuse non-read statements and transaction-mode changes before sending them.
 The transaction refuses raw connection and prepared-statement access, rewritten SQL arguments, and transaction-control SQL; use its methods to begin, commit and roll back.
 On the bare pool, a batch of `BEGIN`, reads or locks, and `COMMIT` is allowed for the event horizon.

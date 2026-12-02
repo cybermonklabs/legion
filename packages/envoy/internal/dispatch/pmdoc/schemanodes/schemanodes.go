@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -116,7 +117,7 @@ type attributeAttributes struct {
 // all read one snapshot: a migration that commits between two of them is read whole by the next
 // Read and not at all by this one, never half.
 func Read(ctx context.Context, db Beginner) (pmdoc.BlockSchema, error) {
-	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := store.SnapshotOn(ctx, db)
 	if err != nil {
 		return pmdoc.BlockSchema{}, fmt.Errorf("begin the block schema read: %w", err)
 	}

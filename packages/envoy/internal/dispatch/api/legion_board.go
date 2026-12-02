@@ -273,7 +273,7 @@ func (s *server) readLegionBoard(ctx context.Context, project string) (*legionBo
 // read, and two reads at two moments would still let a commit between them put the header of one
 // record over the cards of another.
 func (p *legionBoardPopulation) readRecorded(ctx context.Context, pool *store.Pool) error {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return err
 	}

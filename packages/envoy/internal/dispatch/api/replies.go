@@ -643,7 +643,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	if limit != nil {
 		response.Limit = *limit
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return model.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}

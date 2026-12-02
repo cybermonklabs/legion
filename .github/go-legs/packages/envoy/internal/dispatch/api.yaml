@@ -883,6 +883,7 @@
   - TestTheLongestAcceptedSummaryFitsTheBoundAtEveryVersion  # 0.1 s
   - TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow  # 0.3 s
   - TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners  # 2.1 s
+  - TestTheMarkReadsTheTransactionsRecord  # 1.0 s (estimate)
   - TestTheModelSwitchToAStoppedSessionIsRefusedAndQueuesNothing  # 0.5 s
   - TestTheMountedServerAnswersEachReadOnlyTokenByItsClass  # 14.9 s
   - TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch  # 0.2 s

@@ -47,8 +47,8 @@ func ObserveStatements(ctx context.Context, fn func(RanStatement)) context.Conte
 	return context.WithValue(ctx, statementObserverKey{}, fn)
 }
 
-// BeforeCommit is a step a transaction that wrote takes before COMMIT. An error from
-// the step rolls back that transaction and is returned to the caller of Commit.
+// BeforeCommit is a step a transaction takes before COMMIT when its record holds a
+// Write or Copy that survived rollback. An error from the step rolls the transaction back.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 type beforeCommitKey struct{}
@@ -66,16 +66,35 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, next)
 }
 
-// WithoutBeforeCommit returns a context with no inherited before-commit steps.
-func WithoutBeforeCommit(ctx context.Context) context.Context {
-	return context.WithValue(ctx, beforeCommitKey{}, []BeforeCommit(nil))
+type transactionWriteCheck struct {
+	tx      pgx.Tx
+	checked bool
+	wrote   bool
+	err     error
 }
 
-// TransactionWrote reports whether the current before-commit step is running because
-// a Write or Copy survived rollback and Postgres assigned the transaction an ID.
+// TransactionWrote reports whether Postgres assigned an ID to the transaction whose
+// before-commit step is running. Only the first step that needs this answer asks Postgres.
+// A failed read returns false and causes Commit to roll back and return the read error.
 func TransactionWrote(ctx context.Context) bool {
-	wrote, _ := ctx.Value(transactionWroteKey{}).(bool)
-	return wrote
+	check, _ := ctx.Value(transactionWroteKey{}).(*transactionWriteCheck)
+	if check == nil {
+		return false
+	}
+	if !check.checked {
+		check.err = check.tx.QueryRow(ctx, `select txid_current_if_assigned() is not null`).Scan(&check.wrote)
+		check.checked = true
+	}
+	return check.err == nil && check.wrote
+}
+
+// RecordTransactionWrote shares the transaction-ID check from a before-commit step
+// that already read it in its own statement, so later steps need not ask Postgres again.
+func RecordTransactionWrote(ctx context.Context, assigned bool) {
+	if check, _ := ctx.Value(transactionWroteKey{}).(*transactionWriteCheck); check != nil && !check.checked {
+		check.checked = true
+		check.wrote = assigned
+	}
 }
 
 type transactionBeginner interface {
@@ -223,19 +242,21 @@ func (t *classedTx) Commit(ctx context.Context) error {
 	}
 	if wrote && (len(s.steps) != 0 || s.attempt.hasFault()) && t.inner.Conn().PgConn().TxStatus() == 'T' {
 		if len(s.steps) != 0 {
-			if err := t.inner.QueryRow(ctx, `select txid_current_if_assigned() is not null`).Scan(&wrote); err != nil {
-				endRead(ctx, t.inner)
-				s.attempt.refused(err, AtStatement)
-				return err
-			}
-			if wrote {
-				stepCtx := context.WithValue(ctx, transactionWroteKey{}, true)
-				for _, step := range s.steps {
-					if err := step(stepCtx, t); err != nil {
-						endRead(ctx, t.inner)
-						return err
-					}
+			check := &transactionWriteCheck{tx: t.inner}
+			stepCtx := context.WithValue(ctx, transactionWroteKey{}, check)
+			for _, step := range s.steps {
+				err := step(stepCtx, t)
+				if check.err != nil {
+					err = check.err
+					s.attempt.refused(err, AtStatement)
 				}
+				if err != nil {
+					endRead(ctx, t.inner)
+					return err
+				}
+			}
+			if check.checked {
+				wrote = check.wrote
 			}
 		}
 		if wrote {
@@ -438,15 +459,20 @@ func (t *classedTx) Conn() *pgx.Conn                { panic(t.refuse("Tx.Conn"))
 func (t *classedTx) LargeObjects() pgx.LargeObjects { panic(t.refuse("Tx.LargeObjects")) }
 
 // InnerConnForTest gives a test fixture the connection hidden by the transaction type.
-// Only tests and storetest may call it. It deliberately does not unwrap a cut.
+// Only tests and test helpers may call it. It deliberately does not unwrap a cut.
 func InnerConnForTest(tx pgx.Tx) *pgx.Conn {
 	if tx, ok := tx.(*classedTx); ok {
-		if tx.state.atCut {
-			return tx.Conn()
-		}
-		return tx.inner.Conn()
+		return tx.InnerConnForTest()
 	}
 	return tx.Conn()
+}
+
+// InnerConnForTest serves test helpers that cannot import store.
+func (t *classedTx) InnerConnForTest() *pgx.Conn {
+	if t.state.atCut {
+		return t.Conn()
+	}
+	return t.inner.Conn()
 }
 
 // CopyFromTextForTest records a fixture's text-protocol COPY, which pgx.Tx.CopyFrom
