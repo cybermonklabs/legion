@@ -1924,8 +1924,13 @@ func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 		t.Fatalf("Spawn: %v", err)
 	}
 	pid := panePid(t, loc)
-	if argv := procCmdline(pid); len(argv) < 2 || filepath.Base(argv[0]) != "legion" || argv[1] != "worker-shim" ||
-		!slices.Contains(argv, "claude-bridge") {
+	// tmux reports the pane's pid at the fork, and the pane's shell runs the owner marker before it
+	// execs the shim, so the root process is read once it runs the shim.
+	argv := testwait.Until(t, "pane process "+strconv.Itoa(pid)+" to exec the shim", paced(costlyPace, func() ([]string, bool) {
+		argv := procCmdline(pid)
+		return argv, len(argv) > 0 && filepath.Base(argv[0]) == "legion"
+	}))
+	if len(argv) < 2 || argv[1] != "worker-shim" || !slices.Contains(argv, "claude-bridge") {
 		t.Fatalf("the pane's root process is %q, want the shim it exec'd running the bridge", argv)
 	}
 	if obs := probe(t, r.rt, loc); obs.Kind != runtime.Alive {
