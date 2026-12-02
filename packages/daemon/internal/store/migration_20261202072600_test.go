@@ -221,7 +221,7 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 		}
 	}
 	released := emptyStore(t)
-	migrateAllBut(t, released, migrations.TaskCopies)
+	migrateAllBut(t, released, migrations.TaskCopies, taskNumbersVersion)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !slices.Equal(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
