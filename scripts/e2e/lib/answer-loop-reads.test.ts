@@ -1914,6 +1914,68 @@ produce_pre_change`);
     ).toBe(1);
   });
 
+  test("A26 waits for the last model record after the reply, then reads both calls' tools", () => {
+    const a26 = join(dir, "a26-recording");
+    mkdirSync(a26);
+    const marker = "(question architect-decision of run 4242, A26)";
+    const tools = ["gh", "dispatch", "web_search"];
+    const names = ["reply", ...tools];
+    const messages = [
+      {
+        role: "user",
+        content: [{ type: "text", text: `${marker}\nYour tools now: \`${names.join("`, `")}\`.` }],
+      },
+    ];
+    const call = (ordinal: number) =>
+      JSON.stringify({
+        label: "daemon-files",
+        ordinal,
+        path: "/v1/messages",
+        request_body: { tools: names.map((name) => ({ name })), messages },
+      });
+    const boot = shq(JSON.stringify({ msg: "answers: tools", tools }));
+    writeFileSync(join(a26, "model-calls.jsonl.daemon-files.started"), "1\n2\n");
+    writeFileSync(join(a26, "model-calls.jsonl"), `${call(1)}\n`);
+    const readTools = (setup: string) =>
+      run(`${rig("said_text")}
+${rig("proxy_recording_note")}
+${rig("a26_tools_read")}
+inbox=$(inbox_listing)
+evidence=${shq(a26)}
+${setup}
+a26_tools_read ${shq(marker)} event-one ${boot} "$inbox"
+printf '%s\\n' "$read_said"`);
+    const result = readTools(`soft_wait() {
+  [[ $1 == 30 && $3 == proxy_recording_settled ]] || return 1
+  shift 2
+  if "$@"; then return 1; fi
+  printf '%s\\n' ${shq(call(2))} >>"$evidence/model-calls.jsonl"
+  "$@"
+}`);
+    expect(result.code).toBe(0);
+    expect(result.out).toContain(`captured tools ${JSON.stringify([names, names])};`);
+    expect(result.out).not.toContain("the proxy had not finished recording");
+
+    const timedOut = readTools(`printf '3\\n' >>"$evidence/model-calls.jsonl.daemon-files.started"
+soft_wait() { return 1; }`);
+    expect(timedOut.code).toBe(0);
+    expect(timedOut.out).toContain(`captured tools ${JSON.stringify([names, names])};`);
+    expect(timedOut.out).toContain("the proxy had not finished recording daemon-files");
+
+    // A reply alone cannot make the control pass with answers removed and no model record.
+    const control = run(`${rig("said_text")}
+${rig("proxy_recording_note")}
+${rig("a26_tools_read")}
+inbox=$(inbox_listing); evidence=$bare_evidence
+soft_wait() { printf 'unexpected proxy wait\\n' >&2; return 1; }
+if a26_tools_read "control of A26" event-one ${boot} "$inbox"; then exit 2; fi
+printf '%s\\n' "$read_said"`);
+    expect(control.code).toBe(0);
+    expect(control.out).toContain("captured tools [];");
+    expect(control.out).not.toContain("the proxy had not finished recording");
+    expect(control.err).toBe("");
+  });
+
   test("omp_reasoning_items and omp_openai_summary read the reasoning a GPT-6.1 conversation stores", () => {
     const items = 'omp_reasoning_items "$(conversation_text gpt)"';
     // The pin retains faulted messages with tool calls. It does not discard entire turns.
@@ -2106,6 +2168,7 @@ echo "$read_said"`).out;
 
     const gpt = (args: string) =>
       run(`${rig("said_text")}
+${rig("proxy_recording_note")}
 ${rig("a10_gpt_read")}
 gpt_model=openai/gpt-6.1-sol; gpt_model_id=gpt-6.1-sol
 inbox=$(inbox_listing); evidence=$gpt_evidence
@@ -2476,6 +2539,30 @@ describe("the recording proxy's records", () => {
       code: 0,
       text: "0",
     });
+  });
+
+  test("proxy_recording_settled waits for the label's missing ordinal despite a later record", () => {
+    const pending = join(dir, "pending-proxy");
+    mkdirSync(pending);
+    const record = join(pending, "model-calls.jsonl");
+    writeFileSync(`${record}.daemon-files.started`, "1\n2\n3\n");
+    writeFileSync(`${record}.daemon-postgres.started`, "1\n");
+    const check = (label: string) =>
+      run(`evidence=${shq(pending)}; proxy_recording_settled ${label}`).code;
+    expect(check("daemon-files")).toBe(1);
+    expect(check("unused")).toBe(0);
+    const completed = [
+      { label: "daemon-files", ordinal: 1 },
+      { label: "daemon-files", ordinal: 3 },
+      { label: "daemon-postgres", ordinal: 1 },
+    ];
+    const write = (records: typeof completed) =>
+      writeFileSync(record, `${records.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+    write(completed);
+    expect(check("daemon-files")).toBe(1);
+    expect(check("daemon-postgres")).toBe(0);
+    write([...completed, { label: "daemon-files", ordinal: 2 }]);
+    expect(check("daemon-files")).toBe(0);
   });
 
   test("streaming proxy counts agree with the slurp counts on a fixture", () => {
@@ -4079,6 +4166,113 @@ describe("the daemon's own record and state", () => {
 });
 
 describe("A13: the branch's answer against the base commit's", () => {
+  test("run_a13 executes the guide's rollback block for each base project before probing it", () => {
+    const workspace = join(dir, "a13-guide");
+    const guide = readFileSync(join(e2e, "..", "..", "docs", "kubernetes.md"), "utf8");
+    const block = "   ```bash\n   # Disable this project's answer hand-offs before rollback.\n";
+    expect(guide).toContain(block);
+    mkdirSync(join(workspace, "docs"), { recursive: true });
+    // Changing the guide alone changes what the rig runs. A private copy of curl in the rig
+    // would omit this line even if it sent exactly the same requests.
+    writeFileSync(
+      join(workspace, "docs", "kubernetes.md"),
+      guide.replace(block, `${block}   printf 'from the rollback guide\\n'\n`)
+    );
+    const a13 = join(dir, "a13-guide-evidence");
+    mkdirSync(a13);
+    const result = run(`${rig("a13_disable_base_answers")}
+${rig("run_a13")}
+root=${shq(workspace)}; evidence=${shq(a13)}
+work=$root; printf 'listener-key\\n' >"$work/envoy-token"
+stores="files postgres"; base_commit=base; stack=branch
+base_home=base; base_profile=base; branch_home=branch; branch_profile=branch
+agent[files:architect.session]=session-files
+agent[postgres:architect.session]=session-postgres
+agent[files:architect.token]=legion-filetoken-alf4242-1-architect
+agent[postgres:architect.token]=legion-dbtoken-alp4242-1-architect
+export trace=$work/trace
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+begin() { :; }
+pass() { :; }
+sleep() { :; }
+start_nats() { :; }
+restart_nats_from() { :; }
+start_inbox() { :; }
+start_listener() { stack=\${1##*/}; }
+start_dispatch() { :; }
+start_daemon() { :; }
+stop_daemon() { :; }
+stop_service() { :; }
+await_reaper_pass() { :; }
+dispatch_human() { :; }
+map_repo() { :; }
+write_legion_config() { :; }
+check_boot_without_answers() { :; }
+run_controls() { :; }
+answers_begin() { :; }
+log_lines() { printf '0\\n'; }
+read_pass_answers() { :; }
+record_result() { printf '%s %s\\n' "$1" "$2"; }
+listener_url() { printf 'https://%s.test%s' "$stack" "$1"; }
+envoy() { printf '{"last_seen":1796161144431}\\n'; }
+curl() {
+  local auth method=GET body='' url=\${!#}
+  IFS= read -r auth
+  [[ $auth == 'Authorization: Bearer listener-key' && " $* " == *" --header @- "* ]] || return 1
+  while (( $# > 1 )); do
+    case $1 in
+      --request) method=$2; shift ;;
+      --data) body=$2; shift ;;
+    esac
+    shift
+  done
+  printf '%s %s\\n' "$method" "$url" >>"$trace"
+  if [ "$method" = PUT ]; then
+    jq -ce '. | select(.answering == false and (.updated_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\\\.[0-9]{3}Z$")))' <<<"$body"
+  else
+    printf '{"answering":false}\\n'
+  fi
+}
+export -f curl
+a13_probe() {
+  local capture=$evidence/a13/$1/$2 session=\${agent[$2:architect.session]} state=stopped delivery=queued
+  if [ "$1" = control ]; then state=''; delivery=sent; fi
+  printf 'probe %s %s\\n' "$1" "$2" >>"$trace"
+  mkdir -p "$capture"
+  printf '500000\\n' >"$capture/age.ms"
+  printf '200\\n' >"$capture/send.status"
+  printf '{"recipient":"%s","state":"%s"}\\n' "$session" "$state" >"$capture/send.body"
+  printf '202\\n' >"$capture/publish.status"
+  printf '{"kept":true}\\n' >"$capture/publish.body"
+  printf '[{"state":"%s"}]\\n' "$delivery" >"$capture/dispatch-session.json"
+  printf '[{"state":"failed"}]\\n' >"$capture/dispatch-role.json"
+}
+mkdir "$work/nats-store"
+run_a13`);
+    expect(result.code).toBe(0);
+    expect(result.out.match(/^A13 PASS$/gm)).toHaveLength(2);
+    expect(result.out.match(/^A13 control PASS$/gm)).toHaveLength(2);
+    expect(readFileSync(join(workspace, "trace"), "utf8").trimEnd().split("\n")).toEqual([
+      "PUT https://base.test/v1/legion/projects/filetoken",
+      "GET https://base.test/v1/legion/agents/roles/legion-filetoken-alf4242-1-architect",
+      "probe base files",
+      "PUT https://base.test/v1/legion/projects/dbtoken",
+      "GET https://base.test/v1/legion/agents/roles/legion-dbtoken-alp4242-1-architect",
+      "probe base postgres",
+      "probe branch files",
+      "probe branch postgres",
+      "probe control files",
+      "probe control postgres",
+    ]);
+    for (const store of ["files", "postgres"]) {
+      const log = readFileSync(join(a13, "a13", "base", store, "project-answering.log"), "utf8");
+      expect(log).toContain("from the rollback guide\n");
+      expect(log.match(/"answering":false/g)).toHaveLength(2);
+      expect(log).toContain("\nanswering: false\n");
+      expect(log).not.toContain("listener-key");
+    }
+  });
+
   test("a13_probe_age subtracts the snapshot's last_seen from the probe time", () => {
     expect(read(`a13_probe_age 1796161144431 '{"last_seen":1796158745702}'`)).toEqual({
       code: 0,
@@ -4475,6 +4669,7 @@ a7_alone_read '200 event-never' never-said-by-the-architect 0`).code
         `${proxy.map((row) => JSON.stringify(row)).join("\n")}\n`
       );
       return run(`${rig("a10_model_read")}
+${rig("proxy_recording_note")}
 ${rig("a10_signed_read")}
 questions_file=${shq(liveQuestions)}
 asker_session=asker-session

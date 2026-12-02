@@ -14,7 +14,7 @@ afterEach(() => {
 
 /** A stand-in provider that records what reached it and answers a fixed Messages response, as a
  * stream when the request asks for one. */
-function upstream(seen: Seen[]) {
+function upstream(seen: Seen[], streamEnd?: Promise<void>) {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -35,7 +35,17 @@ function upstream(seen: Seen[]) {
         usage: { input_tokens: 3, output_tokens: 1 },
       };
       if (JSON.parse(body || "{}").stream === true) {
-        return new Response(messageAsEvents(message), {
+        const events = messageAsEvents(message);
+        const stream = streamEnd
+          ? new ReadableStream<Uint8Array>({
+              async start(controller) {
+                controller.enqueue(new TextEncoder().encode(events));
+                await streamEnd;
+                controller.close();
+              },
+            })
+          : events;
+        return new Response(stream, {
           headers: { "content-type": "text/event-stream" },
         });
       }
@@ -49,9 +59,10 @@ function upstream(seen: Seen[]) {
 /** A proxy in front of the stand-in provider, its record and hold files in a scratch directory;
  * `recorded` resolves with the first entry the proxy appends, and `holding` once a request waits on
  * its hold file. */
-function rig(seen: Seen[], options: { apiKeyAsBearer?: boolean } = {}) {
+function rig(seen: Seen[], options: { apiKeyAsBearer?: boolean; streamEnd?: Promise<void> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "recording-proxy-test."));
-  const provider = upstream(seen);
+  const { streamEnd, ...proxyOptions } = options;
+  const provider = upstream(seen, streamEnd);
   let entered: (entry: Entry) => void = () => {};
   let waiting: (label: string) => void = () => {};
   const recorded = new Promise<Entry>((resolve) => {
@@ -66,7 +77,7 @@ function rig(seen: Seen[], options: { apiKeyAsBearer?: boolean } = {}) {
     record: join(dir, "record.jsonl"),
     holdDir: dir,
     standInDir: dir,
-    ...options,
+    ...proxyOptions,
     onRecord: (entry) => entered(entry as Entry),
     onHold: (label) => waiting(label),
   });
@@ -124,6 +135,20 @@ describe("recording proxy", () => {
     expect((await recorded).response_body).toBe(streamed);
   });
 
+  test("marks a streamed exchange as started before the response ends and its record is written", async () => {
+    const { promise: streamEnd, resolve: finish } = Promise.withResolvers<void>();
+    const { dir, base, recorded } = rig([], { streamEnd });
+    const answer = await post(`${base}/tag/agent/v1/messages`, { stream: true });
+    try {
+      expect(readFileSync(join(dir, "record.jsonl.agent.started"), "utf8")).toBe("1\n");
+      expect(() => readFileSync(join(dir, "record.jsonl"))).toThrow("ENOENT");
+    } finally {
+      finish();
+    }
+    expect(await answer.text()).toContain('"text":"pong"');
+    expect(await recorded).toMatchObject({ label: "agent", ordinal: 1 });
+  });
+
   test("answers from the label's stand-in file without reaching the provider", async () => {
     const seen: Seen[] = [];
     const { dir, base, recorded } = rig(seen);
@@ -174,6 +199,8 @@ describe("recording proxy", () => {
     expect(await holding).toBe("held");
     expect(seen).toEqual([]);
     expect(readFileSync(join(dir, "held.held"), "utf8")).toBe("1\n");
+    expect(readFileSync(join(dir, "record.jsonl.held.started"), "utf8")).toBe("1\n");
+    expect(() => readFileSync(join(dir, "record.jsonl"))).toThrow("ENOENT");
     writeFileSync(join(dir, "held"), "1");
     await (await pending).json();
     expect(seen).toHaveLength(1);

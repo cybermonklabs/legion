@@ -995,6 +995,18 @@ proxy_ordinal() {
   count=$(jq -n --arg l "$1" 'reduce (inputs | select(.label == $l)) as $_ (0; . + 1)' "$evidence/model-calls.jsonl" 2>/dev/null) || count=
   printf '%s\n' "${count:-0}"
 }
+# proxy_recording_settled LABEL: every exchange started on LABEL has a record, including requests
+# that are not model calls. Read the started ordinal first and count only records up to it: a
+# later exchange can finish before an earlier one, and must not count in its place.
+proxy_recording_settled() {
+  local records=$evidence/model-calls.jsonl started
+  [ -e "$records.$1.started" ] || return 0
+  [ -s "$records" ] || return 1
+  started=$(tail -n 1 "$records.$1.started") || return 1
+  jq -en --arg l "$1" --argjson started "$started" '
+    reduce (inputs | select(.label == $l and .ordinal <= $started)) as $_ (0; . + 1)
+    | . == $started' "$records" >/dev/null 2>&1
+}
 # first_request_after LABEL N prints the request body of LABEL's first model call after its first
 # N, counted as proxy_count counts them: the preflight and the model listing the proxy records for
 # the label are no model call of it, and neither is the body a check reads here.

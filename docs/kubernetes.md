@@ -3229,8 +3229,10 @@ So a rollback runs the way back while no daemon of the database runs, then start
 
 1. Stop every daemon of the database, for every project.
 
-   If the database recorded `20261201150008`, run its way back first (step 2 of [Rolling back below the release that answers for a stopped agent](#rolling-back-below-the-release-that-answers-for-a-stopped-agent)). It restores `20261201022639`'s kind check.
-   Before restoring the older check below, if the database recorded `20261201022639`, run the controller publication rollback transaction under **Rolling back or recovering controller publication**. It deletes queued publications, drops their partial unique index, and deletes `20261201022639`'s version row.
+   If the database recorded `20261201150008`, run its way back first (step 2 of [Rolling back below the release that answers for a stopped agent](#rolling-back-below-the-release-that-answers-for-a-stopped-agent)).
+   It restores `20261201022639`'s kind check.
+   Before restoring the older check below, if the database recorded `20261201022639`, run the controller publication rollback transaction under **Rolling back or recovering controller publication**.
+   It deletes queued publications, drops their partial unique index, and deletes `20261201022639`'s version row.
 
 2. Run the way back in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it.
    It is the last paragraph of the header of `20261129041016_drop_merge_holds.up.sql`:
@@ -4419,20 +4421,24 @@ Upgrade, and roll back, every daemon of one database in the same change.
 
 The release that runs a closed issue's retro after its close is the one whose `packages/daemon/internal/api` carries the contract entry `20261126014218` (`retro-after-close`).
 When an issue that Legion started closes and its last run had no retro, that release gives the retro to the agent that does the issue's retro, in its kept session, after the close, and the retro ends with its report or at 24 hours ([The retro after a close](https://cybermonklabs.github.io/legion/legion/concepts/#the-retro-after-a-close)).
-Its migration `20261126164240_run_retros` adds the table `run_retros`, one row for each issue and run: when the run started, when its retro started, and the retro after the issue's close, with when it opened, its bound, its agent, its end and its outcome.
+Its migration `20261126164240_run_retros` adds the table `run_retros`, one row for each issue and run:
+when the run started, when its retro started, and the retro after the issue's close, with when it opened, its bound, its agent, its end and its outcome.
 It adds the columns `claims.serving_retro_run` and `pending_task_deliveries.retro_run`, the run of the retro after a close that a claim serves and that a pending task is of.
 It writes the outbox's kind check (`outbox_kind_check`) again, as the list of `20261126163320_state_events` with `retro_bound` added, so the three state kinds, `merge_holds_changed` and every other kind of that list, of each of which a database the release before migrated can hold a pending row, stay in it.
 Its version stands above that list's, and so above the lists of `20261126110259_merge_holds_changed`, `20261122154643_outbox_kinds_with_the_basis_seeds`, `20261119203047_design_news`, `20261119003157_conflict_reads_and_merge_forward`, `20261117023932_outbox_kinds_with_the_plan_record` and `20261117000528_outbox_kinds_with_the_step_record`, none of which names `retro_bound`.
 The lists above it, `20261129041016_drop_merge_holds`, `20261201022639_project_controller_publish` and `20261201150008_outbox_kinds_with_the_agent_message`, all keep `retro_bound`.
-If the store recorded `20261201150008`, run its way back first: it deletes queued `agent_message` rows, restores `20261201022639`'s check and deletes `20261201150008`'s version row.
-If the store recorded `20261201022639`, also delete queued `project_controller_publish` rows, drop their partial unique index, and delete that version row before restoring or rerunning an older kind list. Use the transaction under **Rolling back or recovering controller publication**, with every publisher stopped.
+If the store recorded `20261201150008`, run its way back first:
+it deletes queued `agent_message` rows, restores `20261201022639`'s check and deletes `20261201150008`'s version row.
+If the store recorded `20261201022639`, also delete queued `project_controller_publish` rows, drop their partial unique index, and delete that version row before restoring or rerunning an older kind list.
+Use the transaction under **Rolling back or recovering controller publication**, with every publisher stopped.
 If the store recorded `20261129041016`, run its way back before the block below ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)).
 The block below deletes `20261126164240`'s version row, so roll-forward applies this list again.
 When roll-forward also reapplies `20261201022639` and `20261201150008`, it restores both new kinds and the publication index after the older lists.
 A `retro_bound` row ends a retro after a close that nobody reported at its bound, a `supervise` start that carries `retroRun` hands the retro's task to its agent, and one that carries `retroWake` wakes the architect of a closed tree's root for a message to its role topic while a retro of that tree is open or within the hour after the last one ended.
 A `linger_close` row that carries `retrosEnded` comes due once the hour after the last retro after a close of a tree ended has passed.
 In a tree whose linger still runs, it suspends the root architect that a finding woke, and it deletes the root's pod.
-In a tree past its linger, it is the close that the tree owes: the claims and the workspace of each issue whose retro its linger's end left open, and of the root architect that a finding woke.
+In a tree past its linger, it is the close that the tree owes:
+the claims and the workspace of each issue whose retro its linger's end left open, and of the root architect that a finding woke.
 
 **Those queued rows must go before the earlier image is pinned.**
 The release before decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields` in `record/outbox.go`) and knows neither the kind `retro_bound`, nor a `supervise` row's `retroRun` or `retroWake`, nor a `linger_close` row's `retrosEnded`.
@@ -4841,13 +4847,37 @@ The trimmer itself needs no statement either — `runtime.kubernetes.volume_trim
 Use `legion version --contracts` to identify the build that has the `questions-for-controller` entry `20261201073238`.
 Before you start an older image without the answer loop, stop the listener from handing it questions and remove the incompatible outbox rows.
 
-1. Remove `answers` from `legion.yaml` and restart the answering release once with its Envoy credential still configured.
-   Check that `GET /v1/legion/agents/sessions/<session>` for a registered session of the project returns `"answering": false`.
-   The last project record persists in the listener.
-   An older daemon does not clear that record or consume hand-offs.
+1. Stop every daemon that uses the database, for every project.
+   The listener keeps the last `answering` flag without an expiry.
+   An older daemon does not clear it or consume messages that the listener hands off.
+   Run this command once for each project before you start the older image.
+   Set `LISTENER_URL` to the internal listener's base URL and `LISTENER_BEARER` to its API bearer, not a session token.
+   Set `LEGION_PROJECT` to the lowercase Legion project token.
+   Set `LEGION_ROLE_TOKEN` to a role token of that project (`legion-<project>-<issue in lowercase>-<role>`).
 
-2. Stop every daemon that uses the database, for every project.
-   Run the following transaction before you start the older image.
+   ```bash
+   # Disable this project's answer hand-offs before rollback.
+   (
+     set -eo pipefail
+     put_url="${LISTENER_URL%/}/v1/legion/projects/${LEGION_PROJECT:?}"
+     read_url="${LISTENER_URL%/}/v1/legion/agents/roles/${LEGION_ROLE_TOKEN:?}"
+     updated_at=$(date -u +%FT%T.%3NZ)
+     body=$(jq -cn --arg time "$updated_at" '{answering: false, updated_at: $time}')
+     printf 'PUT %s\n%s\n' "$put_url" "$body"
+     printf 'Authorization: Bearer %s\n' "${LISTENER_BEARER:?}" |
+       curl -sS --fail-with-body --max-time 30 --header @- --header 'Content-Type: application/json' \
+         --request PUT --data "$body" "$put_url"
+     printf '\nGET %s\n' "$read_url"
+     printf 'Authorization: Bearer %s\n' "$LISTENER_BEARER" |
+       curl -sS --fail-with-body --max-time 30 --header @- "$read_url" |
+       jq -er 'select(.answering == false) | "answering: false"'
+   )
+   ```
+
+   The final read prints `answering: false`.
+   If the command fails or does not print that line, do not start the older image.
+
+2. Run the following transaction before you start the older image.
    Use the connection procedure in [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand).
    This is the rollback transaction in the header of `20261201150008_outbox_kinds_with_the_agent_message.up.sql`.
 
@@ -5582,7 +5612,8 @@ delete from schema_version where version = 20261201022639;
 commit;
 ```
 
-`20261201022639` has no way back of its own. Deleting its version row makes roll-forward reapply its kind check, and dropping the index lets that migration recreate it.
+`20261201022639` has no way back of its own.
+Deleting its version row makes roll-forward reapply its kind check, and dropping the index lets that migration recreate it.
 A broker-enabled daemon that supports publication queues the current controller at boot, even if no row was pending.
 
 20261201022640_controller_publication_revision adds `controllers.publication_revision`, a non-null `bigint` that starts at 1 on existing rows.

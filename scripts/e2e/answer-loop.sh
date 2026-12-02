@@ -2181,6 +2181,14 @@ soft_wait() {
   return 1
 }
 
+# Print a suffix for the row's detail on timeout, without changing its evidence read or verdict.
+proxy_recording_note() {
+  if ! proxy_recording_settled "$1" &&
+    ! soft_wait 30 "the proxy to finish recording $1" proxy_recording_settled "$1" >&2; then
+    printf '; the proxy had not finished recording %s' "$1"
+  fi
+}
+
 # hold_at LABEL N lets LABEL's calls through up to ordinal N and holds the next (recording proxy).
 hold_at() { printf '%s\n' "$2" >"$work/proxy-hold/$1"; }
 release() { rm -f "$work/proxy-hold/$1"; }
@@ -3470,7 +3478,7 @@ check_a9() {
 # gpt_answer_seconds, and each answer is waited for gpt_answer_wait.
 a10_gpt() {
   local session=${agent[$store:gpt.session]:-} token=${agent[$store:gpt.token]:-}
-  local id s e n m calls
+  local id s e n m calls recording_detail='' pending_recording
   local -a ids=(gpt-repository-module gpt-repository-go) pairs=() carries=()
   # The conversation each cache answer's first request replays, kept as it was just before its
   # question: the first beside save_conversations' gpt.jsonl, the second ten seconds after the
@@ -3496,6 +3504,8 @@ a10_gpt() {
     pairs+=("$id=$e")
     note "GPT-6.1: A10-gpt-$n ($id): listener $s"
     soft_wait "$gpt_answer_wait" "the GPT-6.1 merger's answer to $id (A10-gpt-$n)" inbox_reply "$e" || true
+    pending_recording=$(proxy_recording_note "daemon-$store")
+    recording_detail=${pending_recording:-$recording_detail}
     calls=$(answer_calls "daemon-$store" "A10-gpt-$n)" "A10-gpt-$((n + 1)))")
     carries+=("$(reasoning_carried "$calls")")
   done
@@ -3511,6 +3521,7 @@ a10_gpt() {
     a10_gpt_detail=$read_said
     verdict=1
   fi
+  a10_gpt_detail+="$recording_detail"
   suspend_agent gpt || true
   return "$verdict"
 }
@@ -3528,6 +3539,7 @@ a10_gpt_read() {
   local prefix=${1:-} m=${2:-} inbox='' slug k pair id event transcript='' second='' summary level want calls line reply missing request
   local replay1 replay2 rgot1 rof1 rmiss1 rgot2 rof2 rmiss2 carried owed cached1 cached2 counts='' want_counts='' exercised=''
   local unexercised='' uncarried='' unreplayed='' unkeyed='' ok_tools=0 ok_model=1 ok_effort=1 ok_replay=0 ok_carried=0 ok_cache=0 ok_keys=1 ok_resume=0
+  local recording_detail
   local -a ids=() answers=() lines=() carries=() reply_bodies=()
   [ "$#" -lt 3 ] || inbox=${!#}
   read_said=$(inbox_listing_fault "$inbox") || return 1
@@ -3554,6 +3566,7 @@ a10_gpt_read() {
     unexercised+=", so the clause that the replay carries each reasoning item byte for byte is unexercised"
   fi
   k=0
+  recording_detail=$(proxy_recording_note "daemon-$store")
   for pair in "$@"; do
     k=$((k + 1))
     id=${pair%%=*}
@@ -3608,13 +3621,16 @@ a10_gpt_read() {
   fi
   read_said="GPT-6.1: a tool call in the conversation $ok_tools, on the model $ok_model, effort $ok_effort, the transcript's reasoning replayed $ok_replay, earlier steps' reasoning carried $ok_carried (${carried:-0} of ${owed:-0} over ${#ids[@]} answers), the second answer read from cache $ok_cache (its first call $cached2 tokens, its cost line $(cache_read_tokens "${lines[1]:-}")), answer keys $ok_keys, resumed holding each question once $ok_resume (1 = shown)${unexercised:+; $unexercised}${unreplayed:+; $unreplayed}${uncarried:+; $uncarried}${unkeyed:+; $unkeyed}"
   read_pass_said="GPT-6.1: a conversation with $(jq -r .tool_calls <<<"$summary") tool call(s) answered ${#ids[@]} times on $gpt_model_id through /v1/responses (${ids[*]}), every request at effort $want, the level it last ran at; each cache answer's first request carried every reasoning item its transcript stored ($rof1, then $rof2) with its encrypted content byte for byte, and each later step the reasoning an earlier step returned, all $owed carried byte for byte ($exercised); the second answer's first call read $cached2 tokens from cache, its cost line $(cache_read_tokens "${lines[1]:-}"); every reply holds its keys; resumed in Oh My Pi on $gpt_model_id, its first request holding each question once"
+  read_said+="$recording_detail"
+  read_pass_said+="$recording_detail"
   [ "$ok_tools$ok_model$ok_effort$ok_replay$ok_carried$ok_cache$ok_keys$ok_resume" = 11111111 ]
 }
 
 # Read model identity, posted answer, persisted exchange and resume evidence across APIs.
 a10_model_read() {
   local name=$1 id=$2 marker=$3 event=$4 m=$5 label=$6 api_path=$7 model=$8 inbox=${9:-}
-  local calls request reply qid on_model=0 resumed=no kept=0 keyed=no
+  local calls request reply qid on_model=0 resumed=no kept=0 keyed=no recording_detail
+  recording_detail=$(proxy_recording_note "daemon-$store")
   calls=$(answer_calls "daemon-$store" "$(question_suffix "$id" "$run_tag" "$marker")")
   calls_on_model "$calls" "$api_path" "$model" && on_model=1
   reply=$(inbox_reply "$event" "$inbox" 2>/dev/null || true)
@@ -3626,16 +3642,19 @@ a10_model_read() {
     [ "$(question_occurrences "$request" "$id" "$run_tag" "$marker")" = 1 ] &&
     request_holds_reply "$request" "$(reply_message "$reply")"; then resumed=yes; fi
   read_said="$model $api_path: $(jq length <<<"$calls") daemon call(s), all on model $on_model, keyed reply $keyed, saved exchange count $kept, resumed with exchange $resumed"
+  read_said+="$recording_detail"
   [ "$on_model/$keyed/$kept/$resumed" = 1/yes/1/yes ]
 }
 
 a10_signed_read() {
-  local event=$1 marker=$2 m=$3 before=$4 inbox=${5:-} status=0 calls signatures session=''
+  local event=$1 marker=$2 m=$3 before=$4 inbox=${5:-} status=0 calls signatures session='' recording_detail
   a10_model_read pre_change pre-change-scan "$marker" "$event" "$m" agents /v1/messages "${web_search_model#anthropic/}" "$inbox" || status=1
+  recording_detail=$(proxy_recording_note "daemon-$store")
   calls=$(answer_calls "daemon-$store" "$(question_suffix pre-change-scan "$run_tag" "$marker")")
   [ ! -r "$before" ] || session=$(<"$before")
   signatures=$(omp_signed_replay "$session" "$(jq -c '.[0].request_body // null' <<<"$calls")")
   read_said+="; signed thinking replayed $signatures (present/required)"
+  read_said+="$recording_detail"
   [[ $signatures != 0/* && ${signatures%/*} = "${signatures#*/}" ]] && [ "$status" = 0 ]
 }
 
@@ -3832,7 +3851,7 @@ a12_provider_read() {
 
 check_a12() {
   criterion A12 "a reply past a bound or out of form is not posted; the daemon replies naming the fault and passes the question on" || return 0
-  local leg bounds fault sent event qid marker calls passed=0 ok_calls=0 said=''
+  local leg bounds fault sent event qid marker calls passed=0 ok_calls=0 said='' recording_detail
   for fault in no_reply model_calls answer_seconds length malformed over_limit; do
     leg=$(a12_leg "$fault")
     bounds=${leg%%|*}
@@ -3849,11 +3868,13 @@ check_a12() {
     # The delayed fixture must reach the proxy and still must not be posted after it returns.
     [ "$fault" != answer_seconds ] || sleep 16
     qid=$(answer_question_id "$(inbox_reply "$event" || true)")
+    recording_detail=$(proxy_recording_note "daemon-$store")
     calls=$(answer_calls "daemon-$store" "$marker")
     if a12_leg_read "$fault" "$event" && passed_to_controller "$qid" "$fault" &&
       a12_provider_read "$fault" "$calls"; then
       passed=$((passed + 1))
     fi
+    read_said+="$recording_detail"
     note "$read_said"
     said+="$read_said; "
     if [ "$fault" = model_calls ]; then
@@ -3994,10 +4015,12 @@ check_a16() {
 # The boot tools line lists optional tools; the host always adds reply. Inspect the actual model
 # requests rather than inferring a request's tools from how the daemon booted.
 a26_tools_read() {
-  local marker=$1 event=$2 tools=$3 inbox=${4:-} calls reply
+  local marker=$1 event=$2 tools=$3 inbox=${4:-} calls reply recording_detail
+  recording_detail=$(proxy_recording_note "daemon-$store")
   calls=$(answer_calls "daemon-$store" "$marker")
   reply=$(inbox_reply "$event" "$inbox" 2>/dev/null || true)
   read_said="captured tools $(jq -c '[.[] | [.request_body.tools[]? | .name // .function.name]]' <<<"$calls"); boot tools ${tools:-none}; reply $(said_text "$reply")"
+  read_said+="$recording_detail"
   calls_offer_only "$calls" "$tools" && calls_prompt_names_tools "$calls" "$tools" &&
     loop_answer_holds architect-decision "$reply" >/dev/null
 }
@@ -6283,6 +6306,30 @@ control_result() {
 }
 
 # ---- A13: refused exactly as today without answers --------------------------------------------------
+# Run the operator's rollback command verbatim against the base listener. The project token is
+# the first component of the architect's existing legion-<project>-<issue>-<role> token.
+a13_disable_base_answers() {
+  local probe_store=$1 role project_token rollback dir
+  role=${agent[$probe_store:architect.token]}
+  project_token=${role#legion-}
+  project_token=${project_token%%-*}
+  dir=$evidence/a13/base/$probe_store
+  mkdir -p "$dir"
+  rollback=$(awk '
+    before == "   ```bash" && $0 == "   # Disable this project\047s answer hand-offs before rollback." { inside = 1 }
+    inside && $0 == "   ```" { closed = 1; exit }
+    inside { sub(/^   /, ""); print }
+    { before = $0 }
+    END { if (!closed) exit 1 }
+  ' "$root/docs/kubernetes.md") && [ -n "$rollback" ] ||
+    fail "could not read the answering rollback command in docs/kubernetes.md"
+  LISTENER_URL=$(listener_url '') LISTENER_BEARER=$(<"$work/envoy-token") \
+    LEGION_PROJECT=$project_token LEGION_ROLE_TOKEN=$role \
+    bash -c "$rollback" >"$dir/project-answering.log" 2>&1 ||
+    fail "could not disable base project $project_token; see $dir/project-answering.log"
+  note "base $probe_store: disabled answering for $project_token; see $dir/project-answering.log"
+}
+
 # a13_probe LABEL STORE REGISTRY captures the four answers a stopped agent's message gets today
 # under $evidence/a13/<LABEL>/<STORE>/: an envoy_send to
 # its session, a Dispatch message to its session and to its role (the delivery records, their ids
@@ -6450,6 +6497,7 @@ run_a13() {
   sleep 65
   for probe_store in $stores; do
     await_reaper_pass "$live_window" "$reap_period"
+    a13_disable_base_answers "$probe_store"
     a13_probe base "$probe_store" "${architect_registry[$probe_store]}"
   done
   stop_daemon

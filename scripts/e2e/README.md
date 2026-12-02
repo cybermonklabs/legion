@@ -1736,6 +1736,7 @@ The gateway URL must be the LiteLLM root, not its Anthropic pass-through.
 
 The workflow runs `bash scripts/e2e/answer-loop.sh` and keeps the `answer-loop-evidence` artifact.
 Read `summary.txt` for each store's verdicts, and `model-calls.jsonl` for provider requests and responses.
+The files `model-calls.jsonl.<label>.started` list the ordinals the proxy assigned before it recorded the exchanges.
 The proxy redacts credential headers.
 Treat the conversation and request evidence as run data.
 Every workflow row must pass.
@@ -1751,8 +1752,12 @@ If none of the three sessions has signed thinking, bring-up fails with all three
 On the GPT-6.1 leg, the rig checks that the requests carry each stored or earlier-returned reasoning item's encrypted content byte for byte.
 The requests must include the stored id only for reasoning linked to a later `computer_call` with an id in the same response.
 A26 checks each request's tool names and checks that an extra tool prevents a model request and answer.
+Before reading calls for a reply, the rig waits up to 30 seconds for the proxy to finish recording that label.
+If the wait expires, the row still reads the records and reports that the proxy had not finished recording.
 The control rows repeat the answering rows' reads after the rig removes the `answers` block.
-A13 probes both stores on base, restores the same NATS snapshot, then probes both on the branch before any control runs.
+A13 runs the [documented answering rollback command](../../docs/kubernetes.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent) for each base probe's project so the listener does not use an earlier daemon's `answering: true`.
+It keeps the command output under `a13/base/<store>/project-answering.log`.
+After both base probes, the rig restores the unmodified NATS snapshot and probes both stores on the branch before any control runs.
 It logs each probe's age since the architect last registered and fails A13 if the ages are missing or differ by more than 10 minutes for either store.
 
 For debugging, `LEGION_E2E_ANSWER_LOOP_ONLY` selects criteria and `LEGION_E2E_ANSWER_LOOP_STORES` selects stores.

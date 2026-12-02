@@ -19,6 +19,9 @@
 // was answered (`forwarded` or `stand-in`) and its duration. The credential headers (x-api-key,
 // authorization, proxy-authorization, cookie, set-cookie) are recorded as `<redacted>`: the key
 // reaches the upstream and never the record.
+// At the start of each exchange, before reading the request or holding it, the proxy appends its
+// per-label ordinal to <record>.<label>.started. A reader can wait for every started ordinal to
+// have a record, even when the client acts on a streamed tool call before the response ends.
 //
 // --api-key-as-bearer is for one route alone: answer-loop.sh's `gateway` with
 // LEGION_E2E_MODEL_GATEWAY_TOKEN_COMMAND, whose gateway reads the caller's token from
@@ -218,7 +221,7 @@ function readStandIn(file: string): string | undefined {
 
 export function startProxy(options: ProxyOptions) {
   let seq = 0;
-  const ordinals: Record<string, number> = {};
+  const ordinals = new Map<string, number>();
   const upstream = options.upstream.replace(/\/+$/, "");
   const write = (entry: Record<string, unknown>) => {
     appendFileSync(options.record, `${JSON.stringify(entry)}\n`);
@@ -234,8 +237,9 @@ export function startProxy(options: ProxyOptions) {
       const url = new URL(request.url);
       const { label, path } = splitLabel(url.pathname);
       const number = ++seq;
-      const ordinal = (ordinals[label] ?? 0) + 1;
-      ordinals[label] = ordinal;
+      const ordinal = (ordinals.get(label) ?? 0) + 1;
+      ordinals.set(label, ordinal);
+      appendFileSync(`${options.record}.${label}.started`, `${ordinal}\n`);
       const requestText = await request.text();
       const base = {
         seq: number,
