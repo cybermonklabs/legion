@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -336,19 +337,154 @@ func (r *retentionRig) held() []string {
 	return held
 }
 
-// bytesAResult is the mean bytes the text of a stored result takes (the columns W0's production
-// read sums), and how many results are stored.
-func (r *retentionRig) bytesAResult() (float64, int) {
+// w0MergedHeadsRead is W0's read of the results at merged heads, statement 2 of the read
+// dispatch://INFRA-7337/comment/923023bd-a17d-4463-927f-e22c1a2cf2ff asks for (its read 1's third,
+// after the read_at and the tables' sizes), letter for letter, so the tests count a merged head as
+// the production read does. It counts each result once, and once each (repository, head) of its
+// check issue's own merged heads, attributed or linked, that a result of that check issue and
+// repository stands at; every name is read under its canonical name (repo_projects.renamed_to, as
+// store.ReadRepoRenames chooses it) but a head row's, which keeps the name it is stored under. It
+// answers the merged heads that hold a result, the results at merged heads, their text bytes and
+// the results of no repository.
+const w0MergedHeadsRead = `with recursive subjects as (select distinct check_issue_key as key from public.check_results),
+     repo_chain as (
+       select s.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
+         from subjects s join public.issues i on i.key = s.key
+       union all
+       select c.start, c.project_key, p.parent_key, p.repo, c.depth + 1
+         from repo_chain c join public.issues p on p.key = c.parent_key and p.project_key = c.project_key
+        where c.repo is null and c.depth < 32),
+     owned as (select start as key, max(repo) as repo from repo_chain group by start),
+     renames as (select distinct on (lower(repo)) lower(repo) as old_name, lower(renamed_to) as new_name
+                   from public.repo_projects
+                  where renamed_to is not null and repo <> '' and renamed_to <> '' and lower(repo) <> lower(renamed_to)
+                  order by lower(repo), lower(renamed_to) collate "C" desc),
+     issue_repo as (select i.key, coalesce(o.repo, d.default_repo) as repo
+                      from owned o join public.issues i on i.key = o.key
+                      left join public.projects d on d.key = i.project_key),
+     canon as (select ir.key, coalesce(n.new_name, lower(ir.repo)) as repo
+                 from issue_repo ir left join renames n on n.old_name = lower(ir.repo)),
+     links as (select l.issue_key as key, coalesce(n.new_name, lower(m[1] || '/' || m[2])) as repo, m[3]::int as number
+                 from public.issue_external_links l
+                 cross join lateral regexp_match(l.url,
+                   '^https://github\.com/([A-Za-z0-9][A-Za-z0-9_-]{0,38})/([A-Za-z0-9._-]+)/pull/([1-9][0-9]{0,8})$') m
+                 left join renames n on n.old_name = lower(m[1] || '/' || m[2])
+                where m is not null and m[2] not in ('.', '..')),
+     stored_heads as (select h.issue_key, lower(h.repo) as repo, h.number, h.head_sha
+                        from public.pull_request_heads h
+                       where h.state = 'merged'),
+     issue_heads as (select s.issue_key as key, s.repo, s.head_sha from stored_heads s where s.issue_key is not null
+                     union
+                     select l.key, s.repo, s.head_sha
+                       from links l join canon c on c.key = l.key
+                       join stored_heads s on s.repo = l.repo and s.number = l.number
+                      where c.repo is distinct from l.repo),
+     named as (select r.id, r.check_issue_key as key, r.commit_sha, lower(coalesce(r.commit_repo, ir.repo)) as repo,
+                      pg_column_size(r.observed) + pg_column_size(r.run) + pg_column_size(r.negative_control)
+                        + pg_column_size(r.surface) + pg_column_size(r.actor) + pg_column_size(r.screenshots) as text_bytes
+                 from public.check_results r join issue_repo ir on ir.key = r.check_issue_key),
+     results as (select x.id, x.key, x.commit_sha, coalesce(n.new_name, x.repo) as repo, x.text_bytes
+                   from named x left join renames n on n.old_name = x.repo),
+     matched as (select x.id, x.repo as result_repo, x.text_bytes, h.repo as head_repo, h.head_sha
+                   from results x join issue_heads h on h.key = x.key and h.head_sha = x.commit_sha
+                    and (x.repo is null or h.repo = x.repo)),
+     at_heads as (select distinct id, result_repo, text_bytes from matched)
+select (select count(distinct (head_repo, head_sha)) from matched) as merged_heads_with_results,
+       count(*) as results_at_merged_heads, sum(text_bytes)::bigint as text_bytes,
+       count(*) filter (where result_repo is null) as results_of_no_repository
+  from at_heads;`
+
+// The bounds of check_results' sizes after the retention's pass (sizesAfter), which the handoff
+// states. Each is the greatest figure the three tests that log their sizes measured after the
+// pass, the same way, rounded up to the next multiple of 64 bytes, a margin of less than 64 bytes
+// over it: 66 bytes a result in each of them, and 99 bytes a merged head in
+// TestEveryKeptResultAnswersTheSameAfterTheRetentionAndARestore (3 results at 2 merged heads).
+const (
+	retentionBytesAResultBound     = 128
+	retentionBytesAMergedHeadBound = 128
+)
+
+// retentionSizes is one reading of check_results' sizes (retentionRig.sizes), each figure as the
+// line the handoff quotes names it (String).
+type retentionSizes struct {
+	// totalBytes is the table's bytes with its indexes and TOAST (pg_total_relation_size), rows
+	// its rows, and bytesARow the one over the other.
+	totalBytes, rows, bytesARow int64
+	// bytesAResult is the mean bytes the text of a result takes: the columns W0's read sums
+	// (observed, run, negative_control, surface, actor and screenshots).
+	bytesAResult int64
+	// resultsAtMergedHeads and mergedHeads are W0's read's (w0MergedHeadsRead), and
+	// bytesAMergedHead the text bytes of the results at a merged head: the results at merged
+	// heads times the mean bytes a result over the merged heads, 0 where there is none.
+	resultsAtMergedHeads, mergedHeads, bytesAMergedHead int64
+}
+
+func (s retentionSizes) String() string {
+	return fmt.Sprintf("total_bytes=%d rows=%d bytes_a_row=%d bytes_a_result=%d results_at_merged_heads=%d merged_heads=%d bytes_a_merged_head=%d",
+		s.totalBytes, s.rows, s.bytesARow, s.bytesAResult, s.resultsAtMergedHeads, s.mergedHeads, s.bytesAMergedHead)
+}
+
+// mergedHeads is W0's read (w0MergedHeadsRead) on the rig's database: the merged heads that hold
+// a result, and the results at them.
+func (r *retentionRig) mergedHeads() (heads, results int64) {
 	r.t.Helper()
-	var bytes float64
-	var rows int
-	if err := r.database.Pool.QueryRow(context.Background(), `
-		select coalesce(avg(pg_column_size(observed) + pg_column_size(run) + pg_column_size(negative_control)
-		                    + pg_column_size(surface) + pg_column_size(actor) + pg_column_size(screenshots)), 0), count(*)
-		  from check_results`).Scan(&bytes, &rows); err != nil {
-		r.t.Fatalf("measure the stored results: %v", err)
+	var textBytes *int64
+	var noRepository int64
+	if err := r.database.Pool.QueryRow(context.Background(), w0MergedHeadsRead).Scan(&heads, &results, &textBytes, &noRepository); err != nil {
+		r.t.Fatalf("read the results at merged heads as W0 reads them: %v", err)
 	}
-	return bytes, rows
+	return heads, results
+}
+
+// sizes reads check_results' sizes: bytes a row by whole division, and the means rounded to a
+// whole byte.
+func (r *retentionRig) sizes() retentionSizes {
+	r.t.Helper()
+	var sizes retentionSizes
+	var mean float64
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		select pg_total_relation_size('check_results'), count(*),
+		       coalesce(avg(pg_column_size(observed) + pg_column_size(run) + pg_column_size(negative_control)
+		                    + pg_column_size(surface) + pg_column_size(actor) + pg_column_size(screenshots)), 0)
+		  from check_results`).Scan(&sizes.totalBytes, &sizes.rows, &mean); err != nil {
+		r.t.Fatalf("measure check_results: %v", err)
+	}
+	if sizes.rows > 0 {
+		sizes.bytesARow = sizes.totalBytes / sizes.rows
+	}
+	sizes.bytesAResult = int64(math.Round(mean))
+	sizes.mergedHeads, sizes.resultsAtMergedHeads = r.mergedHeads()
+	if sizes.mergedHeads > 0 {
+		sizes.bytesAMergedHead = int64(math.Round(float64(sizes.resultsAtMergedHeads) * mean / float64(sizes.mergedHeads)))
+	}
+	return sizes
+}
+
+// logSizes logs the rig's check_results sizes in the line the handoff quotes, `check_results
+// sizes: <test> <when>: <figures>`, where when is before or after the pass, and answers them.
+func (r *retentionRig) logSizes(when string) retentionSizes {
+	r.t.Helper()
+	sizes := r.sizes()
+	r.t.Logf("check_results sizes: %s %s: %s", r.t.Name(), when, sizes)
+	return sizes
+}
+
+// sizesAfter logs the rig's check_results sizes after the pass (logSizes), and fails where its
+// bytes a result or its bytes a merged head is past its bound.
+func (r *retentionRig) sizesAfter() {
+	r.t.Helper()
+	after := r.logSizes("after")
+	for _, figure := range []struct {
+		name         string
+		value, bound int64
+	}{
+		{"bytes_a_result", after.bytesAResult, retentionBytesAResultBound},
+		{"bytes_a_merged_head", after.bytesAMergedHead, retentionBytesAMergedHeadBound},
+	} {
+		if figure.value > figure.bound {
+			r.t.Errorf("check_results sizes: %s after: %s=%d, past its bound of %d", r.t.Name(), figure.name, figure.value, figure.bound)
+		}
+	}
 }
 
 // requireRetained fails naming each result of want that is not stored, and each stored result of
@@ -374,6 +510,222 @@ func requireRetained(t *testing.T, stored, all, want []string, names map[string]
 	}
 }
 
+// retentionState is one state of a result in the check_results read of 2026-12-01T23:52:36Z
+// (retentionProductionStates), and how many results of the read stood in it.
+type retentionState struct {
+	// when is the `when` the result's event recorded.
+	when string
+	// bothDone is whether its check's issue and its recording issue are both done, and closedAge
+	// how long ago the later of the two closed: open where neither did, under 7d, 7-14d or 14d+.
+	bothDone  bool
+	closedAge string
+	// atMergedHead is whether its commit is a merged pull request's head, in any repository and of
+	// any issue; issueMerged whether either issue merged a pull request; newest whether it is the
+	// newest result of its check and role.
+	atMergedHead, issueMerged, newest bool
+	results                           int
+}
+
+// retentionProductionStates is the check_results read of 2026-12-01T23:52:36Z, of a 20% page
+// sample of production's table (dispatch://INFRA-7337/comment/ef587d23-cfa7-4bae-91bf-20a80c5fbf3e,
+// its "check_results read (20% sample)"): each state the read grouped results by, and how many
+// results stood in it, row by row as the read answered them.
+var retentionProductionStates = []retentionState{
+	{"after_merge", false, "14d+", false, true, true, 1},
+	{"after_merge", false, "open", false, false, false, 6},
+	{"after_merge", false, "open", false, false, true, 16},
+	{"after_merge", false, "open", false, true, false, 49},
+	{"after_merge", false, "open", false, true, true, 56},
+	{"after_merge", false, "under 7d", false, true, true, 1},
+	{"after_merge", true, "14d+", false, false, true, 1},
+	{"after_merge", true, "14d+", false, true, false, 13},
+	{"after_merge", true, "14d+", false, true, true, 280},
+	{"after_merge", true, "14d+", true, true, true, 3},
+	{"after_merge", true, "7-14d", false, false, true, 5},
+	{"after_merge", true, "7-14d", false, true, false, 6},
+	{"after_merge", true, "7-14d", false, true, true, 153},
+	{"after_merge", true, "7-14d", true, true, true, 1},
+	{"after_merge", true, "under 7d", false, false, true, 4},
+	{"after_merge", true, "under 7d", false, true, false, 13},
+	{"after_merge", true, "under 7d", false, true, true, 263},
+	{"after_merge", true, "under 7d", true, true, false, 1},
+	{"after_merge", true, "under 7d", true, true, true, 1},
+	{"before_merge", false, "14d+", false, true, true, 1},
+	{"before_merge", false, "open", false, false, false, 10174},
+	{"before_merge", false, "open", false, false, true, 5070},
+	{"before_merge", false, "open", false, true, false, 4343},
+	{"before_merge", false, "open", false, true, true, 1438},
+	{"before_merge", false, "open", true, false, true, 8},
+	{"before_merge", false, "open", true, true, false, 224},
+	{"before_merge", false, "open", true, true, true, 245},
+	{"before_merge", false, "under 7d", false, true, false, 23},
+	{"before_merge", false, "under 7d", false, true, true, 8},
+	{"before_merge", true, "14d+", false, false, false, 75},
+	{"before_merge", true, "14d+", false, false, true, 94},
+	{"before_merge", true, "14d+", false, true, false, 7258},
+	{"before_merge", true, "14d+", false, true, true, 3679},
+	{"before_merge", true, "14d+", true, false, true, 2},
+	{"before_merge", true, "14d+", true, true, false, 97},
+	{"before_merge", true, "14d+", true, true, true, 2010},
+	{"before_merge", true, "7-14d", false, false, false, 5},
+	{"before_merge", true, "7-14d", false, false, true, 14},
+	{"before_merge", true, "7-14d", false, true, false, 9269},
+	{"before_merge", true, "7-14d", false, true, true, 2944},
+	{"before_merge", true, "7-14d", true, false, true, 3},
+	{"before_merge", true, "7-14d", true, true, false, 27},
+	{"before_merge", true, "7-14d", true, true, true, 1090},
+	{"before_merge", true, "under 7d", false, false, false, 1160},
+	{"before_merge", true, "under 7d", false, false, true, 399},
+	{"before_merge", true, "under 7d", false, true, false, 11313},
+	{"before_merge", true, "under 7d", false, true, true, 4519},
+	{"before_merge", true, "under 7d", true, false, true, 2},
+	{"before_merge", true, "under 7d", true, true, false, 144},
+	{"before_merge", true, "under 7d", true, true, true, 1660},
+	{"default_branch", false, "open", false, false, false, 2},
+	{"default_branch", false, "open", false, false, true, 3},
+	{"default_branch", false, "open", false, true, true, 1},
+	{"default_branch", true, "14d+", false, false, true, 1},
+	{"default_branch", true, "14d+", false, true, false, 1},
+	{"default_branch", true, "14d+", false, true, true, 9},
+	{"default_branch", true, "14d+", true, true, true, 1},
+	{"default_branch", true, "7-14d", false, true, true, 3},
+	{"default_branch", true, "under 7d", false, false, true, 3},
+	{"default_branch", true, "under 7d", false, true, true, 7},
+	{"default_branch", true, "under 7d", true, false, true, 1},
+}
+
+// retentionProductionDivisor divides the count of each state of retentionProductionStates into
+// the results of the production-shaped block (productionShape): 328 results of the read's
+// 68,203, in the 19 states that held 200 results or more, each with one result at least.
+const retentionProductionDivisor = 200
+
+// retentionClosedAges is how long ago an issue of each closed age of the 23:52 read closed.
+var retentionClosedAges = map[string]string{"under 7d": "3 days", "7-14d": "10 days", "14d+": "20 days"}
+
+// shapeChecks is, for each `when`, the id prefix and the attributes of the production-shaped
+// block's checks of that `when`, as retentionChecks writes k1, k2 and k5.
+var shapeChecks = map[string]struct{ prefix, attributes string }{
+	docs.CheckWhenBeforeMerge: {"b", ` surface="cli" run="go test ./..." negative_control="Break it and watch it fail."`},
+	"after_merge":             {"a", ` when="after_merge"`},
+	"default_branch":          {"d", ` when="default_branch"`},
+}
+
+// shapedResult is a result of the production-shaped block: its id, its name, which says its
+// state, and whether the rule keeps it.
+type shapedResult struct {
+	id, name string
+	kept     bool
+}
+
+// productionShape records the production-shaped block: of each state of
+// retentionProductionStates, its count over retentionProductionDivisor of results, each at a
+// commit of its own (retentionCommit, from 1001 up). The states of one (both done, closed age,
+// merged a pull request) are one issue's, the check's issue and the recording issue of each of
+// its results, whose Verification document holds a check of each `when` for each newest result
+// of that `when`; each superseded result is recorded, as the implementer, before the newest of
+// one of those checks, in turn. A result at a merged head stands at a merged pull request's
+// head, of the issue where it merged a pull request and of no issue otherwise, and an issue that
+// merged a pull request has a merged head at a commit of no result besides. No route writes a
+// pull request's head, a close of days ago or a reopen, so each is written as the rig's other
+// cases write it: writeHead, close, and the status set back to todo where the read's issues are
+// not both done, as a reopened issue is. It answers each result with its fate under the rule: a
+// superseded before_merge result of two issues done a week ago or more, at no merged or open
+// head, at a commit the stand-in GitHub names no pull request for and its default branch does
+// not carry, is deleted, and every other result is kept.
+func (r *retentionRig) productionShape() []shapedResult {
+	r.t.Helper()
+	type group struct {
+		bothDone    bool
+		closedAge   string
+		issueMerged bool
+	}
+	var groups []group
+	grouped := map[group][]retentionState{}
+	for _, state := range retentionProductionStates {
+		if state.results < retentionProductionDivisor {
+			continue
+		}
+		g := group{state.bothDone, state.closedAge, state.issueMerged}
+		if _, seen := grouped[g]; !seen {
+			groups = append(groups, g)
+		}
+		grouped[g] = append(grouped[g], state)
+	}
+	n := 1000
+	next := func() int {
+		n++
+		return n
+	}
+	var shaped []shapedResult
+	for _, g := range groups {
+		issue := r.issue(fmt.Sprintf("Production's shape: both done %t, closed %s, merged a pull request %t", g.bothDone, g.closedAge, g.issueMerged), "")
+		var whens []string
+		newest, superseded := map[string][]retentionState{}, map[string][]retentionState{}
+		for _, state := range grouped[g] {
+			if !slices.Contains(whens, state.when) {
+				whens = append(whens, state.when)
+			}
+			for range state.results / retentionProductionDivisor {
+				if state.newest {
+					newest[state.when] = append(newest[state.when], state)
+				} else {
+					superseded[state.when] = append(superseded[state.when], state)
+				}
+			}
+		}
+		check := func(when string, i int) string { return shapeChecks[when].prefix + strconv.Itoa(i+1) }
+		var document []string
+		for _, when := range whens {
+			if len(newest[when]) == 0 {
+				r.t.Fatalf("the %s results of %s supersede no newer result of their check: the block holds no newest %s result there", when, issue, when)
+			}
+			for i := range newest[when] {
+				document = append(document, fmt.Sprintf(":::check{#%s%s}\nCheck %s of production's shape holds.\n:::\n", check(when, i), shapeChecks[when].attributes, check(when, i)))
+			}
+		}
+		uploadDocument(r.t, r.handler, "/api/v1/issues/"+issue, "verification.md", strings.Join(document, "\n"))
+		if g.issueMerged {
+			number := next()
+			writeHead(r.t, r.database, retentionRepo, number, retentionCommit(number), "merged", issue)
+		}
+		record := func(state retentionState, check string) {
+			number := next()
+			if state.atMergedHead {
+				attributed := ""
+				if g.issueMerged {
+					attributed = issue
+				}
+				writeHead(r.t, r.database, retentionRepo, number, retentionCommit(number), "merged", attributed)
+			}
+			deleted := state.when == docs.CheckWhenBeforeMerge && state.bothDone && (state.closedAge == "7-14d" || state.closedAge == "14d+") &&
+				!state.atMergedHead && !state.newest
+			shaped = append(shaped, shapedResult{
+				id: r.record(issue, check, "implementer", retentionCommit(number)),
+				name: fmt.Sprintf("production's shape, result %d: %s, both done %t, closed %s, at a merged head %t, its issue merged a pull request %t, the newest of its check %t",
+					len(shaped)+1, state.when, state.bothDone, state.closedAge, state.atMergedHead, state.issueMerged, state.newest),
+				kept: !deleted,
+			})
+		}
+		for _, when := range whens {
+			for i, state := range superseded[when] {
+				record(state, check(when, i%len(newest[when])))
+			}
+			for i, state := range newest[when] {
+				record(state, check(when, i))
+			}
+		}
+		if age := retentionClosedAges[g.closedAge]; age != "" {
+			r.close(issue, age)
+			if !g.bothDone {
+				if _, err := r.database.Pool.Exec(context.Background(), `update issues set status = 'todo' where key = $1`, issue); err != nil {
+					r.t.Fatalf("reopen %s: %v", issue, err)
+				}
+			}
+		}
+	}
+	return shaped
+}
+
 // The rule, row by row: each fixture result is named by its case, and the test holds the store to
 // exactly the results the rule keeps after the run. Every superseded before_merge result of two
 // issues done a week ago, at a commit off the default branch that GitHub names no open or merged
@@ -384,7 +736,13 @@ func requireRetained(t *testing.T, stored, all, want []string, names map[string]
 // or closed less than a week ago, or recorded by such an issue against an old one's check, stays.
 // A check reworded after a result is judged by the `when` the result's event recorded, a result
 // closed exactly a week ago goes, re-runs at one commit leave the newest, and a retracted result
-// goes with its retraction.
+// goes with its retraction. Every result at a merged head W0's read counts stays, and that read
+// counts one result at one merged head for two merged pull requests at one head, one merged head
+// for two repositories with a merged head at one commit and a result in one of them, one result
+// at one merged head for an issue stored under a rename pair's old name and for the rename pairs
+// of store/repo_renames_test.go, and none for a child's result against its parent's check. A
+// block of production's shape (productionShape) keeps and deletes as the rule says, and the test
+// logs check_results' sizes before and after the run and holds them to their bounds (sizesAfter).
 func TestTheResultRetentionDeletesExactlyTheRowsItsRuleNames(t *testing.T) {
 	t.Parallel()
 	rig := newRetentionRig(t, "RETR")
@@ -501,7 +859,101 @@ func TestTheResultRetentionDeletesExactlyTheRowsItsRuleNames(t *testing.T) {
 		t.Fatalf("retract a result: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	for _, issue := range []string{superseded, mergedHead, openHead, squash, later, events, reworded, roles, reruns, retracted, reopened} {
+	// The merged heads W0's read counts (w0MergedHeadsRead), each case at commits of its own, so
+	// what a case adds to the read is what it counts. Each result here stands at a merged head or
+	// is its check's newest, so the rule keeps it.
+	ctx := context.Background()
+	exec := func(what, statement string, arguments ...any) {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(ctx, statement, arguments...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	mergedCase := func(what string, heads, results int64, build func()) {
+		t.Helper()
+		headsBefore, resultsBefore := rig.mergedHeads()
+		build()
+		headsAfter, resultsAfter := rig.mergedHeads()
+		if headsAfter-headsBefore != heads || resultsAfter-resultsBefore != results {
+			t.Errorf("W0's read counts %s as %d results at %d merged heads; want %d at %d",
+				what, resultsAfter-resultsBefore, headsAfter-headsBefore, results, heads)
+		}
+	}
+	var mergedCases []string
+	mergedCase("two merged pull requests of one repository at one head", 1, 1, func() {
+		issue := rig.issue("Two merged pull requests at one head", "")
+		writeHead(t, rig.database, retentionRepo, 61, c(61), "merged", issue)
+		writeHead(t, rig.database, retentionRepo, 62, c(61), "merged", issue)
+		add(rig.record(issue, "k1", "implementer", c(61)), "a superseded result at the one head of two merged pull requests", true)
+		add(rig.record(issue, "k1", "implementer", c(62)), "the newest result after two merged pull requests at one head", true)
+		mergedCases = append(mergedCases, issue)
+	})
+	mergedCase("merged heads of two repositories at one commit and a result in one of them", 1, 1, func() {
+		issue := rig.issue("Merged heads of two repositories at one commit", "")
+		writeHead(t, rig.database, retentionRepo, 63, c(63), "merged", issue)
+		writeHead(t, rig.database, "acme/gadgets", 63, c(63), "merged", issue)
+		add(rig.record(issue, "k1", "implementer", c(63)), "a superseded result at its repository's merged head, whose commit another repository's merged pull request heads too", true)
+		add(rig.record(issue, "k1", "implementer", c(64)), "the newest result after merged heads of two repositories at one commit", true)
+		mergedCases = append(mergedCases, issue)
+	})
+	// No route writes a rename pair, and this build stores an issue's repository under its new
+	// name, so the pairs and the old names are written by SQL, as a build before this one leaves
+	// them during a roll, after the results were recorded under the project's default.
+	mergedCase("an issue stored under a rename pair's old name, its result at a merged head under the new name", 1, 1, func() {
+		issue := rig.issue("Stored under its repository's old name", "")
+		writeHead(t, rig.database, retentionRepo, 65, c(65), "merged", issue)
+		add(rig.record(issue, "k1", "implementer", c(65)), "a superseded result of an issue stored under an old name, at a merged head under the new name", true)
+		add(rig.record(issue, "k1", "implementer", c(66)), "the newest result of an issue stored under an old name", true)
+		exec("seed the pair oldco/widgets -> acme/widgets", `
+			insert into repo_projects (repo, project, created_by, renamed_to)
+			values ('oldco/widgets', $1, '{"kind":"user","id":"alice"}', $2)`, rig.project, retentionRepo)
+		exec("store "+issue+" under oldco/widgets", `update issues set repo = 'oldco/widgets' where key = $1`, issue)
+		mergedCases = append(mergedCases, issue)
+	})
+	// The rename pairs of store/repo_renames_test.go: two spellings of one old name renamed to two
+	// new names, of which W0's read keeps acme/gizmos, the greater, as store.ReadRepoRenames does;
+	// a self rename and an empty name, which rename nothing; another pair; and a row of no pair.
+	// The issue is stored under the old name's second spelling, and its result and its pull
+	// request's merged head under the old name. W0's read counts no merged head for a head row
+	// that keeps an old name, as the server's read does not, and the boot's rename pass leaves no
+	// such row (store.RewriteRenamedRepositories): it counts the result at one merged head once
+	// the pull request's row stands under the new name the pairs keep, as that pass leaves it.
+	mergedCase("a result and its merged head stored under an old name of the rename pairs of store/repo_renames_test.go", 1, 1, func() {
+		exec("seed the rename pairs of store/repo_renames_test.go", `
+			insert into repo_projects (repo, project, created_by, renamed_to) values
+				('SJawhar/Legion', $1, '{"kind":"user","id":"alice"}', 'CybermonkLabs/Legion'),
+				('oldco/gadgets', $1, '{"kind":"user","id":"alice"}', 'acme/gadgets'),
+				('OldCo/Gadgets', $1, '{"kind":"user","id":"alice"}', 'Acme/Gizmos'),
+				('Acme/Widgets', $1, '{"kind":"user","id":"alice"}', 'acme/widgets'),
+				('acme/empty', $1, '{"kind":"user","id":"alice"}', ''),
+				('acme/plain', $1, '{"kind":"user","id":"alice"}', null)`, rig.project)
+		issue := rig.issue("Stored under an old name of two spellings", "")
+		add(rig.record(issue, "k1", "implementer", c(67)), "a superseded result of an issue stored under an old name of two spellings, at its merged head", true)
+		add(rig.record(issue, "k1", "implementer", c(68)), "the newest result of an issue stored under an old name of two spellings", true)
+		exec("store "+issue+" under OldCo/Gadgets", `update issues set repo = 'OldCo/Gadgets' where key = $1`, issue)
+		mergedCase("the merged head of that result stored under the old name", 0, 0, func() {
+			writeHead(t, rig.database, "oldco/gadgets", 67, c(67), "merged", issue)
+		})
+		exec("store the merged head of "+issue+" under the new name the pairs keep",
+			`update pull_request_heads set repo = 'acme/gizmos' where repo = 'oldco/gadgets' and number = 67`)
+		mergedCases = append(mergedCases, issue)
+	})
+	mergedCase("a child's result against its parent's check at the child's merged head", 0, 0, func() {
+		parent := rig.issue("A parent whose child merged", "")
+		child := rig.issue("A child that merged, recording its parent's check", parent)
+		writeHead(t, rig.database, retentionRepo, 69, c(69), "merged", child)
+		add(rig.record(child, "k1", "implementer", c(69)), "a child's superseded result against its parent's check at the child's merged head", true)
+		add(rig.record(parent, "k1", "implementer", c(70)), "the parent's newest result after its child merged", true)
+		mergedCases = append(mergedCases, parent, child)
+	})
+
+	// The production-shaped block: results in the states of production's table, in the shares the
+	// 23:52 read of it found (retentionProductionStates, over retentionProductionDivisor).
+	for _, result := range rig.productionShape() {
+		add(result.id, result.name, result.kept)
+	}
+
+	for _, issue := range append([]string{superseded, mergedHead, openHead, squash, later, events, reworded, roles, reruns, retracted, reopened}, mergedCases...) {
 		rig.close(issue, "8 days")
 	}
 	rig.close(week, "7 days")
@@ -511,14 +963,13 @@ func TestTheResultRetentionDeletesExactlyTheRowsItsRuleNames(t *testing.T) {
 			rig.close(issue, age)
 		}
 	}
-	if _, err := rig.database.Pool.Exec(context.Background(), `update issues set status = 'todo' where key = $1`, reopened); err != nil {
+	if _, err := rig.database.Pool.Exec(ctx, `update issues set status = 'todo' where key = $1`, reopened); err != nil {
 		t.Fatalf("reopen %s: %v", reopened, err)
 	}
 
-	before, rows := rig.bytesAResult()
+	rig.logSizes("before")
 	rig.runToItsEnd(5)
-	after, left := rig.bytesAResult()
-	t.Logf("the fixture's results: %d before the run at %.0f bytes a result, %d after it at %.0f bytes a result", rows, before, left, after)
+	rig.sizesAfter()
 
 	requireRetained(t, rig.stored(), all, keep, names)
 	var retractions int
@@ -970,7 +1421,8 @@ func requireSurvivors(t *testing.T, what, issue string, before, after resultAnsw
 // result's retraction reads with its reason, a new retraction of a kept result is taken, and a
 // retraction of a deleted result answers 404. The test's switch deleteMergedHeads makes the rule
 // delete merged heads' results too, and the test then fails, naming the issue and the check of
-// #69's result.
+// #69's result. The test logs check_results' sizes before and after the run and holds them to
+// their bounds (sizesAfter).
 func TestEveryKeptResultAnswersTheSameAfterTheRetentionAndARestore(t *testing.T) {
 	t.Parallel()
 	const deleteMergedHeads = false
@@ -1018,7 +1470,9 @@ func TestEveryKeptResultAnswersTheSameAfterTheRetentionAndARestore(t *testing.T)
 		return answers
 	}
 	beforeCut := cutRead(rig.handler)
+	rig.logSizes("before")
 	rig.runToItsEnd(5)
+	rig.sizesAfter()
 
 	survivors := []string{at69, at70, after, liveResult}
 	for _, read := range []struct {
@@ -1122,7 +1576,8 @@ func (r *retentionRig) countStored(ids ...string) int {
 // while the cursor moves on, and is deleted once the pull request closes unmerged, or kept for
 // good once it merges, the issue leaving the held table either way, once its last deletable
 // result is gone. With more held issues than one pass's held budget, a fresh issue's result is
-// still deleted, and every held issue is judged in turn.
+// still deleted, and every held issue is judged in turn. Each part logs check_results' sizes
+// before its first pass and after its last and holds them to their bounds (sizesAfter).
 func TestTheResultRetentionPassDeletesOneBatchAndResumesFromItsCursor(t *testing.T) {
 	t.Parallel()
 	c := func(n int) string { return retentionCommit(500 + n) }
@@ -1155,6 +1610,7 @@ func TestTheResultRetentionPassDeletesOneBatchAndResumesFromItsCursor(t *testing
 			t.Fatalf("close the twins at one moment: %v", err)
 		}
 		rig.close(agesIn, "6 days")
+		rig.logSizes("before")
 
 		for pass, want := range []int{3, 1, 0} {
 			rig.mustPass()
@@ -1206,6 +1662,7 @@ func TestTheResultRetentionPassDeletesOneBatchAndResumesFromItsCursor(t *testing
 		if rig.isStored(agesInOld) {
 			t.Fatal("the result of an issue that aged in is stored after its pass; want it deleted")
 		}
+		rig.sizesAfter()
 	})
 
 	t.Run("held issues", func(t *testing.T) {
@@ -1225,6 +1682,7 @@ func TestTheResultRetentionPassDeletesOneBatchAndResumesFromItsCursor(t *testing
 		for _, issue := range []string{closes, merges, many} {
 			rig.close(issue, "8 days")
 		}
+		rig.logSizes("before")
 		rig.mustPass()
 		for issue, commit := range map[string]string{closes: c(20), merges: c(22), many: c(24)} {
 			if reason := rig.heldReason(issue, retentionRepo, commit); reason != heldOpenPullRequest {
@@ -1257,6 +1715,7 @@ func TestTheResultRetentionPassDeletesOneBatchAndResumesFromItsCursor(t *testing
 			t.Fatalf("after later passes, %d of the re-runs are stored and the pair held for %q; want none and not held",
 				stored, rig.heldReason(many, retentionRepo, c(24)))
 		}
+		rig.sizesAfter()
 	})
 
 	t.Run("held issues past the held budget", func(t *testing.T) {
@@ -1271,6 +1730,7 @@ func TestTheResultRetentionPassDeletesOneBatchAndResumesFromItsCursor(t *testing
 			rig.close(issue, "9 days")
 			held = append(held, issue)
 		}
+		rig.logSizes("before")
 		rig.mustPass()
 		fresh := rig.issue("A fresh issue past the cursor", "")
 		freshOld, _ := rig.supersede(fresh, c(40), c(41))
@@ -1291,6 +1751,7 @@ func TestTheResultRetentionPassDeletesOneBatchAndResumesFromItsCursor(t *testing
 				t.Errorf("%s's held_at stayed at %v over three passes of a budget of 2; want every held issue judged in turn", issue, moved)
 			}
 		}
+		rig.sizesAfter()
 	})
 }
 
