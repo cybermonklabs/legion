@@ -236,7 +236,7 @@ func TestTheExecFormSaysWhenTheJudgeHandsARequestOver(t *testing.T) {
 	keyDir := newKeyDir(t)
 	broker, _ := fakeBroker(t)
 	_, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, nil,
-		"PENDING_HANDOVER", "--wait", "3s", "--", "sh", "-c", "echo the-child-ran")
+		"PENDING_HANDOVER", "--wait", "200ms", "--", "sh", "-c", "echo the-child-ran")
 	judging := "the model judge is deciding it; nobody is asked to approve it unless the judge cannot decide it"
 	handed := "the model judge could not decide it; waiting for ada@example.com to approve it on the secrets broker: " + broker.URL + "/approve/rec-pending-handover"
 	if exit != exitPending || !strings.Contains(stderr, judging) || !strings.Contains(stderr, handed) || strings.Index(stderr, judging) > strings.Index(stderr, handed) {
@@ -1450,18 +1450,20 @@ func TestEnrollWaitRidesOutTheLaunchersSetup(t *testing.T) {
 // which is present: the call stops there rather than go on to a later source of the chain. The
 // call says that it waits before it reads its deadline (awaitEnrollment), so the row requires that
 // line however late a loaded machine runs the call. The refusal says how long the call waited,
-// from the moment it set its deadline, and its bound: "(waited 1.004s, its bound 1s, while ...)".
+// from the moment it set its deadline, and its bound: "(waited 502ms, its bound 500ms, while ...)".
 // The row requires two spans each to be at least the bound, and neither can fail a correct call,
 // since load only lengthens them. The call's own time holds only its wait, so a call whose
 // deadline came early fails it however late it started. The row's own span, from before it starts
 // the call to the call's end, holds the call's start too, so it passes such a call that started
 // late; it is there for a call that cuts its wait short and reports its bound as the time it
-// waited, which the call's own time cannot see. The row reads no upper limit, which load could
-// pass; the call's end (call.end) stands against a call whose bound never ends its wait. The two
-// things that end a wait earlier are checked absent: the marker is still fresh, and key.pem never
-// came.
+// waited, which the call's own time cannot see. The bound is 500 ms, not less, so that a call's
+// start on a loaded machine still takes well under it, which that span needs. The row reads no
+// upper limit, which load could pass; the call's end (call.end) stands against a call whose bound
+// never ends its wait. The two things that end a wait earlier are checked absent: the marker is
+// still fresh, and key.pem never came.
 func TestEnrollWaitGivesUpAtItsBound(t *testing.T) {
 	t.Parallel()
+	const bound = 500 * time.Millisecond
 	binary := buildAgentSecrets(t)
 	broker, _ := fakeBroker(t)
 	defer broker.Close()
@@ -1469,23 +1471,23 @@ func TestEnrollWaitGivesUpAtItsBound(t *testing.T) {
 	marker := writePendingMarker(t, keyDir, 0)
 
 	start := time.Now()
-	exit, stderr := runExecForm(t, binary, broker.URL, keyDir, "AGENT_SECRETS_ENROLL_WAIT=1s")
+	exit, stderr := runExecForm(t, binary, broker.URL, keyDir, "AGENT_SECRETS_ENROLL_WAIT="+bound.String())
 	spanned := time.Since(start)
-	if exit != 1 || !strings.Contains(stderr, launcherWaitLine("AGENT_SECRETS_KEY_DIR", "1s")) || !strings.Contains(stderr, "AGENT_SECRETS_KEY_DIR holds enrollment.pending and no key.pem yet") ||
+	if exit != 1 || !strings.Contains(stderr, launcherWaitLine("AGENT_SECRETS_KEY_DIR", bound.String())) || !strings.Contains(stderr, "AGENT_SECRETS_KEY_DIR holds enrollment.pending and no key.pem yet") ||
 		strings.Contains(stderr, keyDir) || strings.Contains(stderr, "no broker identity for this process") {
 		t.Fatalf("exit = %d, stderr = %q, want exit 1 saying it waits, naming the launcher's marker and the wait, and no later source", exit, stderr)
 	}
 	_, said, found := strings.Cut(stderr, "(waited ")
-	said, _, bounded := strings.Cut(said, ", its bound 1s, while AGENT_SECRETS_KEY_DIR held enrollment.pending)")
+	said, _, bounded := strings.Cut(said, ", its bound "+bound.String()+", while AGENT_SECRETS_KEY_DIR held enrollment.pending)")
 	waited, err := time.ParseDuration(said)
 	if !found || !bounded || err != nil {
-		t.Fatalf("stderr = %q, want the refusal to say how long the call waited, \"(waited <time>, its bound 1s, while AGENT_SECRETS_KEY_DIR held enrollment.pending)\"", stderr)
+		t.Fatalf("stderr = %q, want the refusal to say how long the call waited, \"(waited <time>, its bound %s, while AGENT_SECRETS_KEY_DIR held enrollment.pending)\"", stderr, bound)
 	}
-	if waited < 1*time.Second {
-		t.Fatalf("the call says it waited %s, under its 1s bound: stderr = %q", waited, stderr)
+	if waited < bound {
+		t.Fatalf("the call says it waited %s, under its %s bound: stderr = %q", waited, bound, stderr)
 	}
-	if spanned < 1*time.Second {
-		t.Fatalf("the call ended %s after the row started it, under its 1s bound, though it says it waited %s: stderr = %q", spanned, waited, stderr)
+	if spanned < bound {
+		t.Fatalf("the call ended %s after the row started it, under its %s bound, though it says it waited %s: stderr = %q", spanned, bound, waited, stderr)
 	}
 	if !freshMarker(clock.Real(), keyDir) {
 		t.Fatalf("%s is no longer fresh, so the wait may have ended on the marker's age rather than its bound", marker)
@@ -1761,7 +1763,7 @@ func fakeLoginHelperAt(t *testing.T, code, verificationURI string, states []stri
 // confirmation code and, since AGENT_SECRETS_APPROVE_URL is unset, the generic Dispatch-page
 // line, then polls login-status through two pending answers before exiting 0 on "issued".
 func TestMachineLoginPrintsTheCodeAndWaits(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:1765).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	t.Setenv("AGENT_SECRETS_APPROVE_URL", "")
 	binary := buildAgentSecrets(t)
 	sock := fakeLoginHelper(t, "KQ7M-X4PZ", []string{"pending", "pending", "issued"})
@@ -2048,7 +2050,7 @@ func TestRequestAndExecFormSendSessionIDWithFallbackOrder(t *testing.T) {
 // TestRequestSessionIDCodex pins where CODEX_THREAD_ID stands: in Claude Code's place,
 // and, when both are set, the nearer of the two harness processes decides.
 func TestRequestSessionIDCodex(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:2069); it sets a package variable the package's other tests read (nearestHarness set at main_test.go:2074).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestHarness).
 	cases := []struct {
 		name          string
 		claude, codex string
@@ -2080,7 +2082,7 @@ func TestRequestSessionIDCodex(t *testing.T) {
 }
 
 func TestRequestSessionIDFallbackOrder(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:2098).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	cases := []struct {
 		name               string
 		omp, envoy, claude string
