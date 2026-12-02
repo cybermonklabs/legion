@@ -2590,7 +2590,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		// A suspension cancels the start in flight before it takes the lock, so a request made on
 		// a reading of the record judges it first (Standing): a start is never cancelled for a
 		// suspension the record no longer asks for. The cancel is the request's first act, so it
-		// passes the request (startCancelled): a request refused under the lock below cut no start.
+		// passes the request (startCancelled): a request refused for its standing cut no start.
 		if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 			return err
 		}
@@ -2643,6 +2643,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// below, where an act of it can pass.
 	if m.rereadOwed != "" {
 		return m.awaitRead(ctx, ev)
+	}
+	if close, ok := ev.(RequestTreeClose); ok && close.OnlyUnlaunched && (m.claim.State != StateQueued || m.claim.Locator != nil) {
+		return ErrNotUnlaunched
 	}
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 		return err

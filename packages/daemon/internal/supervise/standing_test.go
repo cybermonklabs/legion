@@ -3,9 +3,12 @@ package supervise
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A request made on a reading of the record is judged under the machine's lock at its first act,
@@ -59,13 +62,16 @@ func TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct(t *testing.T) {
 
 // startInTheRuntime kills the idle claim's process, so its relaunch is a start in flight that
 // holds the machine's lock inside the runtime's Resume until its context ends, which a
-// suspension's cancel does (stopStart), or until release is closed, which lets the start run to
-// its end. cut receives the context's error when the start was cut short, and dying what the
+// suspension's cancel does (stopStart), or until finish lets the start run to its end.
+// cut receives the context's error when the start was cut short, and dying what the
 // relaunch's decision answered.
-func startInTheRuntime(t *testing.T, h *harness) (release chan struct{}, cut, dying chan error) {
+func startInTheRuntime(t *testing.T, h *harness) (finish func(), cut, dying chan error) {
 	t.Helper()
 	started := make(chan struct{})
-	release, cut, dying = make(chan struct{}), make(chan error, 1), make(chan error, 1)
+	release := make(chan struct{})
+	finish = sync.OnceFunc(func() { close(release) })
+	t.Cleanup(finish)
+	cut, dying = make(chan error, 1), make(chan error, 1)
 	h.rt.OnResume = func(ctx context.Context) error {
 		close(started)
 		select {
@@ -79,8 +85,8 @@ func startInTheRuntime(t *testing.T, h *harness) (release chan struct{}, cut, dy
 	go func() {
 		dying <- h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}})
 	}()
-	<-started
-	return release, cut, dying
+	testwait.ReceiveWithin(t, helperWait(t), "the relaunch at the runtime", "it must hold the machine's lock", started)
+	return finish, cut, dying
 }
 
 // A suspension cancels a start in flight before it takes the lock (Handle), and a request refused
@@ -101,12 +107,12 @@ func TestARequestRefusedForItsStandingCutsNoStartInFlight(t *testing.T) {
 	t.Run("the step left before the suspension arrived", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateIdle)
-		release, cut, dying := startInTheRuntime(t, h)
+		finish, cut, dying := startInTheRuntime(t, h)
 		ctx := Standing(context.Background(), func(context.Context) (bool, error) { return false, nil })
 		if err := h.m.Handle(ctx, suspension); !errors.Is(err, ErrStepLeft) {
 			t.Fatalf("the suspension = %v, want ErrStepLeft", err)
 		}
-		close(release)
+		finish()
 		if err := <-dying; err != nil {
 			t.Fatalf("the relaunch answered %v, want the start run to its end", err)
 		}
@@ -127,12 +133,10 @@ func TestARequestRefusedForItsStandingCutsNoStartInFlight(t *testing.T) {
 		ctx := Standing(context.Background(), func(context.Context) (bool, error) { reads++; return reads == 1, nil })
 		suspended := make(chan error, 1)
 		go func() { suspended <- h.m.Handle(ctx, suspension) }()
-		if err := <-cut; err == nil {
-			t.Fatal("the start ran to its end, want it cut short by the suspension")
-		}
+		testwait.ReceiveWithin(t, time.Second, "the launch cancellation", "the suspension did not cancel the start in flight", cut)
 		<-dying
 		if err := <-suspended; err != nil {
-			t.Fatalf("the suspension that cut the start = %v after %d reads of its standing, want it decided: a refused request cuts no start", err, reads)
+			t.Fatalf("the suspension that cut the start = %v after %d reads of its standing, want it decided on the check at the cancel", err, reads)
 		}
 		if c := h.claim(); c.State != StateSuspended || c.SuspendedBy != SuspendedByController || reads != 1 {
 			t.Fatalf("the claim is %s by %q after %d reads, want it suspended by the controller on the one read made at the cancel", c.State, c.SuspendedBy, reads)

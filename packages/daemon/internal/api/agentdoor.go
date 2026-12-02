@@ -143,14 +143,12 @@ type claimTarget struct {
 // so neither can name it. That claim is read from the record once the grant is the controller's,
 // so nothing of any claim is read for another grant.
 //
-// The worker's claim is read before any lock an action's acts take, so the request this door
-// hands back carries its standing, which the two recoveries run on (worksStep,
-// supervise.Standing, claimTarget.request): the recovery's first act on the machine judges again
-// under the machine's lock that the record still names the claim on the role's step, and a step
-// that moved to another claim before it is refused there with nothing of the claim changed
-// (supervise.ErrStepLeft). A claim the body names must hold the role the body names (409
-// CLAIM_NOT_OF_ROLE); one that is not the step's worker runs on no standing, since no step's move
-// changes which claim the body names.
+// For the step's worker, compaction and fresh session check that the claim still works the
+// step (worksStep, supervise.Standing). The machine checks under its lock before acting,
+// except that a suspension checks before cancelling a start in flight.
+// If the step moved, the check refuses with ErrStepLeft.
+// A claim the body names must hold the role the body names (409 CLAIM_NOT_OF_ROLE). One
+// that is not the step's worker does not depend on which claim works the step.
 func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentAction) (claimTarget, bool) {
 	var req ClaimRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -203,17 +201,18 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		s.writeFailure(w, r, http.StatusNotFound, "NO_CLAIM", "no claim "+string(token))
 		return claimTarget{}, false
 	}
-	if req.Claim != "" {
-		if holds := m.Claim().Role; holds != role {
+	if req.Claim != "" || !op.controllerPassesHold {
+		view := m.View()
+		if req.Claim != "" && view.Claim.Role != role {
 			s.writeFailure(w, r, http.StatusConflict, "CLAIM_NOT_OF_ROLE", fmt.Sprintf(
-				"claim %s holds the role %s of %s, not %s: name the role it holds", token, holds, req.Issue, role))
+				"claim %s holds the role %s of %s, not %s: name the role it holds", token, view.Claim.Role, req.Issue, role))
 			return claimTarget{}, false
 		}
-	}
-	if !op.controllerPassesHold {
-		if err := m.View().HeldAgainst(by); err != nil {
-			s.refuseHold(w, r, token, op, by, err, nothingChanged)
-			return claimTarget{}, false
+		if !op.controllerPassesHold {
+			if err := view.HeldAgainst(by); err != nil {
+				s.refuseHold(w, r, token, op, by, err, nothingChanged)
+				return claimTarget{}, false
+			}
 		}
 	}
 	request := r

@@ -1,13 +1,19 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // agentDoor refuses every grant but the controller's 403 CONTROLLER_REQUIRED before the claim is
@@ -50,5 +56,63 @@ func TestAnArchitectsGrantIsRefusedBeforeTheClaimIsLookedUp(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAControllersNamedClaimSuspensionCancelsItsStart(t *testing.T) {
+	h := newHarness(t)
+	const issue = "LEGION-208"
+	role := claim.RoleImplementer
+	token := freshSessionToken(t, issue, role)
+	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, issue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the tree: %v", err)
+	}
+	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+		Token: token, Project: testProject, Tree: issue, Issue: issue, Role: role, State: supervise.StateQueued,
+	}, "role prompt")
+	if err != nil {
+		t.Fatalf("create %s: %v", token, err)
+	}
+	req := ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: issue, Role: string(role), Claim: string(token)}
+
+	started, release, cut := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	h.runtime.OnSpawn = func(ctx context.Context) error {
+		close(started)
+		select {
+		case <-ctx.Done():
+			close(cut)
+			return ctx.Err()
+		case <-release:
+			return nil
+		}
+	}
+	_, launchDone := m.HandleStart(h.ctx, supervise.RequestSpawn{Claim: token})
+	var suspensionDone chan struct{}
+	t.Cleanup(func() {
+		close(release)
+		testwait.ReceiveWithin(t, time.Second, "the launch decision", "cleanup released the runtime", launchDone)
+		if suspensionDone != nil {
+			testwait.ReceiveWithin(t, time.Second, "the suspension decision", "cleanup released the runtime", suspensionDone)
+		}
+	})
+	testwait.ReceiveWithin(t, time.Second, "the launch at the runtime", "the launch must hold the machine's lock", started)
+
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	suspensionDone = make(chan struct{})
+	go func() {
+		defer close(suspensionDone)
+		answer <- h.request(http.MethodPost, "/legion/v1/agents/suspend", req, nil)
+	}()
+	got := testwait.ReceiveWithin(t, time.Second, "the named suspension's answer", "it must cancel the blocked launch", answer)
+	if got.Code != http.StatusOK {
+		t.Fatalf("the named suspension = %d %s, want 200", got.Code, got.Body)
+	}
+	select {
+	case <-cut:
+	default:
+		t.Fatal("the suspension answered without cancelling the launch")
+	}
+	if c := h.stored(token); c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByController || c.Locator != nil {
+		t.Fatalf("the claim is %s by %q with locator %+v, want suspended by the controller without a locator", c.State, c.SuspendedBy, c.Locator)
 	}
 }

@@ -65,6 +65,10 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * (409 `CLAIM_NOT_OF_ROLE`). Leave it out for the step's worker: a daemon below that entry
  * refuses the member as unknown.
  *
+ * For the step's worker, compaction and fresh session check under the claim's lock that the
+ * claim still works the step. A fresh session that cancels a start in flight checks at the
+ * cancel, before taking the lock. If the step already moved, the daemon returns 409.
+ *
  * `fresh_session` has that claim leave the session it recorded behind and start again in a new
  * one, the effect `legion claims retry --fresh-session` runs for an operator. It reaches a claim
  * whose agent is registered, ready or idle, one that is suspended, failed or retired, and one

@@ -82,8 +82,8 @@ func secureBearerEqual(expected [sha256.Size]byte, given string) bool {
 // and role is the claim of the agent that works that role's step now (workerToken), a keyed agent
 // on a step of another role included. The claim is read before the machine's lock, so the launch
 // and the task run on its standing (worksStep, supervise.Standing): a step that moved to another
-// claim before the launch is refused 409 on the machine's refusal alone (operationFailure), with
-// nothing launched and no task given, once a claim this spawn stored for it is retired.
+// claim before the launch is refused 409 on the machine's refusal alone. That request launches
+// nothing and gives no task. If it stored the claim, it retires it only while still unlaunched.
 func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	var req SpawnRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
@@ -136,10 +136,18 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	// route that answered with a claim parked launching would read as a daemon that did nothing.
 	judged := supervise.Standing(ctx, s.worksStep(req.Issue, req.Role, token))
 	if err := m.Handle(judged, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil {
-		if created && errors.Is(err, supervise.ErrStepLeft) {
-			if err := m.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
-				s.logFailure("api: retire a claim the spawn stored for a step that moved", "claim", token, "error", err)
+		if errors.Is(err, supervise.ErrStepLeft) {
+			message := fmt.Sprintf("spawn refused: the step %s was read on is another claim's now (%v). This request launched no agent and sent no task, so ask again.", token, err)
+			if created {
+				switch err := m.Handle(ctx, supervise.RequestTreeClose{Claim: token, OnlyUnlaunched: true}); {
+				case err == nil:
+					message += " It retired the claim it stored."
+				case !errors.Is(err, supervise.ErrNotUnlaunched):
+					s.logFailure("api: retire a claim the spawn stored for a step that moved", "claim", token, "error", err)
+				}
 			}
+			s.refuse(w, r, http.StatusConflict, message)
+			return
 		}
 		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return

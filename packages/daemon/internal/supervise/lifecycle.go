@@ -447,31 +447,27 @@ func (m *Machine) Retree(ctx context.Context, tree string) error {
 // more. Nothing of the claim changed.
 var ErrStepLeft = errors.New("the record no longer asks this claim for the step the request was made for")
 
+// ErrNotUnlaunched is the refusal of a guarded close when the claim is not queued without a locator.
+var ErrNotUnlaunched = errors.New("the claim is not queued without a locator")
+
 // standingKey is the context key Standing puts a request's standing under.
 type standingKey struct{}
 
-// standing is a request's reading of the record (Standing), and whether an act of the request has
-// passed it under a machine's lock.
+// standing is a request's reading of the record (Standing), and whether its first act passed it.
 type standing struct {
 	stands func(context.Context) (bool, error)
 	mu     sync.Mutex
 	passed bool
 }
 
-// Standing is ctx carrying stands, the reading of the record a request on a claim was made on: the
-// claim a route read as the worker on a role's step (api's workerToken). The request reads the
-// record before any lock its acts take, so each act a machine decides for it under its lock —
-// Handle, and so Compact — judges that reading again there, before anything acts, and refuses with
-// ErrStepLeft where it no longer holds.
+// Standing is ctx carrying stands, the check that a claim still works the role's step.
+// The route reads the worker before taking any lock. The machine checks that reading again
+// before acting and returns ErrStepLeft if it no longer holds. It normally checks under its lock.
 //
-// A request is the record's from the first act that passes: stands is asked until it first answers
-// true under a machine's lock, and every later act of the same request reads nothing again. Its
-// acts are several decisions under several takings of the lock, so a move that commits after the
-// first finds the request under way, as it would had the whole request run before it, and no
-// request is left half done by a move after it began. A request whose first act is refused did
-// nothing at all. A suspension's cancel of a start in flight is the one act made before the lock
-// (Handle): the judgment before it passes the request where it cancels a start (startCancelled),
-// whose launch the suspension's own row then settles, and is a filter where it cancels none.
+// The first act that passes commits the request. Later acts of that request do not check again,
+// so a move after that act cannot leave the request half done. For a suspension that cancels a
+// start in flight, the check at the cancel commits the request before it takes the lock (Handle,
+// startCancelled). If the suspension cancels no start, it checks again under the lock.
 func Standing(ctx context.Context, stands func(context.Context) (bool, error)) context.Context {
 	return context.WithValue(ctx, standingKey{}, &standing{stands: stands})
 }
@@ -501,7 +497,7 @@ func judgeStanding(ctx context.Context, token claim.Token, pass bool) error {
 }
 
 // startCancelled passes the standing ctx carries (Standing): its request's suspension cancelled a
-// start in flight on a judgment that held, so the request is under way and is refused no more.
+// start in flight on a judgment that held, so later acts do not check the standing again.
 func startCancelled(ctx context.Context) {
 	if s, ok := ctx.Value(standingKey{}).(*standing); ok {
 		s.mu.Lock()

@@ -258,6 +258,56 @@ func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
 	}
 }
 
+// afterCreatingClaim lets another request use the machine after Create stores it but before
+// the creating request can ask it to launch.
+type afterCreatingClaim struct {
+	*testSupervisor
+	hook func()
+}
+
+func (s afterCreatingClaim) Create(ctx context.Context, c supervise.Claim, prompt string) (*supervise.Machine, bool, error) {
+	m, created, err := s.testSupervisor.Create(ctx, c, prompt)
+	if err == nil && created {
+		s.hook()
+	}
+	return m, created, err
+}
+
+func TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched(t *testing.T) {
+	h := newHarness(t)
+	const route = "/legion/v1/operator/claims"
+	if got := h.operator(http.MethodPost, route, spawnBody()); got.Code != http.StatusCreated {
+		t.Fatalf("spawn the tree's architect = %d %s, want 201", got.Code, got.Body)
+	}
+	body := SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleTester, Prompt: "Reply ready and wait."}
+	token := freshSessionToken(t, body.Issue, body.Role)
+	keyedTester(t, h, token)
+	sup := afterCreatingClaim{testSupervisor: h.supervisor, hook: func() {
+		if got := h.operator(http.MethodPost, route, body); got.Code != http.StatusOK {
+			t.Fatalf("spawn the claim the first request stored = %d %s, want 200", got.Code, got.Body)
+		}
+		movesTheTesterStep(t, h)
+	}}
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Supervisor: sup, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
+		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
+	}).Handler
+	first := body
+	first.Task = "This task must not be sent."
+
+	got := h.operator(http.MethodPost, route, first)
+
+	if got.Code != http.StatusConflict {
+		t.Fatalf("the creating spawn = %d %s after the step moved, want 409", got.Code, got.Body)
+	}
+	if c := h.stored(token); c.State != supervise.StateLaunching || c.Locator == nil || c.Pending != nil {
+		t.Fatalf("the claim is %s with locator %+v and task %+v, want the other spawn's launch with no task", c.State, c.Locator, c.Pending)
+	}
+	if spawns := h.runtime.CallsOf("Spawn"); len(spawns) != 2 || spawns[1].Spec.Claim != token {
+		t.Fatalf("spawns = %+v, want the architect's and the second request's only", spawns)
+	}
+}
+
 // A completion from a claim that does not work its role's step is refused before the route reads
 // GitHub (intake.StepWorkerFence). The implementer's row of LEGION-208 runs a step of the plan and
 // names key a's agent, `…-planner`, and the implementer's own claim, of an earlier version of the
