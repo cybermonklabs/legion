@@ -724,16 +724,19 @@ type Config struct {
 	// whitespace-separated <enroller service>=<pod service> entries, such as
 	// legion-daemon=legion-worker. A token login of service E (BROKER_SERVICE_LOGINS) enrols a pod
 	// whose account BROKER_SERVICES binds to service S where S is E, as with the setting unset, or
-	// where an entry lists E=S (enroll.Service.launches). A login ends only the pod enrollments it
-	// made, or a later login of its account and service made (enroll.Service.sameLauncher). Such a
-	// pod asks for secrets as S, never as E (enroll.PodService, read by
-	// requests.Machine.requester). Keyed by the enroller service, each answering the
-	// pod services its entries list, in the order given. Refused at start, naming the entry: one
-	// not of that form, an E that no BROKER_SERVICE_LOGINS entry logs in as, and an S that no
-	// BROKER_SERVICES entry binds an account to. E is read from the logins and not from
-	// BROKER_SERVICES, since a launcher's service need own no pod account: a deployment may bind
-	// its workers' accounts to legion-worker and no account to legion-daemon, the service its
-	// daemon logs in as. An entry given twice is one pair. A person's pod login
+	// where an entry lists E=S (enroll.Service.launches). Two logins can end the enrollment of
+	// such a pod that does not run as the login's own account: the login that made it, at any
+	// time, whatever the settings say, and another token login of the same ServiceAccount and
+	// service, such as a replaced daemon pod's, only while BROKER_SERVICES binds the pod's account
+	// to that service or to one this setting lists for it (enroll.Service.sameLauncher); every
+	// other login is refused NOT_ENROLLING_CREDENTIAL. Such a pod asks for secrets as S, never as
+	// E (enroll.PodService, read by requests.Machine.requester). Keyed by the enroller service,
+	// each answering the pod services its entries list, in the order given. Refused at start,
+	// naming the entry: one not of that form, an E that no BROKER_SERVICE_LOGINS entry logs in as,
+	// and an S that no BROKER_SERVICES entry binds an account to. E is read from the logins and
+	// not from BROKER_SERVICES, since a launcher's service need own no pod account: a deployment
+	// may bind its workers' accounts to legion-worker and no account to legion-daemon, the service
+	// its daemon logs in as. An entry given twice is one pair. A person's pod login
 	// (BROKER_POD_OPERATORS) enrols its own pod alone, whatever this lists. Unset or empty, each
 	// login enrols, beside its own pod, only the pods of its own service.
 	ServiceEnrollers map[string][]string

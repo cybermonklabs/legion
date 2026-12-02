@@ -365,8 +365,12 @@ type Service struct {
 	ServicesByAccount map[string]string
 	// ServiceEnrollers is BROKER_SERVICE_ENROLLERS: each service a token login logs in as,
 	// answering the services whose pods (BROKER_SERVICES) that login may enrol beside its own
-	// (launches). A login ends only the pod enrollments it made, or a later login of its account
-	// and service made (sameLauncher). Unset, a login launches only the pods of its own service.
+	// (launches). Two logins can end the enrollment of such a pod that does not run as the login's
+	// own account: the login that made it, at any time, whatever the settings say, and another
+	// token login of the same ServiceAccount and service, such as a replaced daemon pod's, only
+	// while launches holds for that service and the pod's account (sameLauncher); every other
+	// login is refused ErrNotEnrollingCredential. Unset, a login launches only the pods of its own
+	// service.
 	ServiceEnrollers map[string][]string
 	// VMServicesByAccount is BROKER_VM_SERVICES, keyed by a Google service account's email: the
 	// service the machines of that account are listed as. AuthenticateLauncher reads it for
@@ -2335,8 +2339,8 @@ func (s *Service) podUnderTokenLogin(cred Credential, claims PodClaims, in Enrol
 // launches reports whether service, the one a login logs in as, launches the pods of podAccount,
 // the ServiceAccount a pod runs as: whether PodService answers a service for the two. That is the
 // deployment's own statement that this service launches that pod. The one lookup, read by Create
-// through podUnderTokenLogin and by Revoke through sameLauncher, so the pods a later login of a
-// launcher's account and service may end are exactly the pods that login may enrol.
+// through podUnderTokenLogin and by Revoke through sameLauncher, so the pods another login of a
+// launcher's account and service may end are exactly the pods that service may enrol.
 func (s *Service) launches(service *string, podAccount string) bool {
 	if service == nil {
 		return false
@@ -2349,9 +2353,10 @@ func (s *Service) launches(service *string, podAccount string) bool {
 // logs in as launcherService, the service servicesByAccount (BROKER_SERVICES) binds podAccount
 // to, and true, where that service is launcherService or one enrollers
 // (BROKER_SERVICE_ENROLLERS) lists for launcherService; otherwise "" and false. It is the one
-// rule both launches (which pods a login enrols and ends) and requests.Machine.requester (the
-// service such a pod asks as) read, so a pod a login launches is exactly a pod that asks as the
-// service its account is bound to, never as the launcher's service when the two differ.
+// rule both launches (which pods a login enrols, and which of those another login of the same
+// account and service may end: sameLauncher) and requests.Machine.requester (the service such a
+// pod asks as) read, so a pod a login launches is exactly a pod that asks as the service its
+// account is bound to, never as the launcher's service when the two differ.
 func PodService(servicesByAccount map[string]string, enrollers map[string][]string, launcherService, podAccount string) (string, bool) {
 	bound, listed := servicesByAccount[podAccount]
 	if !listed || (bound != launcherService && !slices.Contains(enrollers[launcherService], bound)) {

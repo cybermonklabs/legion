@@ -168,13 +168,18 @@ An enrollment has **ended** once its launcher revokes it (the helper does
 as soon as a registered session's process exits), whoever may revoke its machine login revokes that
 login
 ([end a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login)), or its
-lease lapses. A `pod` enrollment's launcher is the one machine login that made it: another login,
-even another login of the same service, such as the Legion daemon's after a restart or after its
-login reached its expiry and it logged in again, is refused
-`NOT_ENROLLING_CREDENTIAL`, and that pod's enrollment ends with its lease or with that machine
-login. From the moment the lease lapses, its next renewal is refused
-`ENROLLMENT_NOT_LIVE`; other session calls remain `PROOF_INVALID`. The broker's sweep, which runs
-every `BROKER_SWEEP_SECONDS`, then ends the enrollment on its first run after the lapse.
+lease lapses. Two logins can end a `pod` enrollment that a launcher's login made for a pod that
+does not run as the login's own account: the login that made it, at any time, whatever the settings
+say, and another token login of the same ServiceAccount and service, such as a replaced Legion
+daemon pod's, only while `BROKER_SERVICES` binds the pod's account to that service or to one
+`BROKER_SERVICE_ENROLLERS` lists for it ([Operate](/legion/broker/operate/#what-to-run)). Every
+other login is refused `NOT_ENROLLING_CREDENTIAL`. A token login is per pod, so a Legion daemon
+that restarts in its pod, or logs in again after its login reached its expiry, keeps its credential
+and is the login that made the enrollment. Unless one of the two ends it, that pod's enrollment
+ends with its lease or with the machine login that made it. From the moment the lease lapses, its
+next renewal is refused `ENROLLMENT_NOT_LIVE`; other session calls remain `PROOF_INVALID`.
+The broker's sweep, which runs every `BROKER_SWEEP_SECONDS`, then ends the enrollment on its first
+run after the lapse.
 What an end does to what the enrollment still holds depends on who ended it.
 An end a person makes, revoking the machine login or their sign-in on a box, revokes every grant
 the enrollment held and cancels every request it still had pending, so those leave the approver's
