@@ -38,6 +38,7 @@ The validator refuses unknown fields.
 | `go_tests` | Optional array of Go checks with a unique `name`, a `module` directory containing `go.mod`, a `package` relative to that module, and a `run` pattern. Lean models may also name a `fuzz` target. Each Go check must be named by a property. |
 | `go_tests[].tags` | Optional array of Go build tags, each matching `[A-Za-z0-9_.]+`. |
 | `go_tests[].postgres` | Optional `true` for a Go check that needs PostgreSQL. Omit the field otherwise. |
+| `go_tests[].parallel` | Optional positive integer passed to `go test -parallel` for subtests within this check. |
 | `faults` | Array of planted faults, each with a unique `name`, a unified diff `patch` that applies with `-p1`, and a `violates` property name. |
 | `faults[].stage` | Optional `simulate` or `exhaustive` on a Quint fault, restricted to a stage that checks its property. |
 | `faults[].timeout` | Optional positive Go duration for this fault's TLC run, in place of the `fault` bound. A fault with no TLC run is refused: one in a Lean model, one on a Go property, one that runs only in `simulate`, by its own `stage` or by its property's, and one whose property no depth with `exhaustive` bounds checks. |
@@ -45,7 +46,7 @@ The validator refuses unknown fields.
 | `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the CI leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
 | `depths.<depth>.cases` | Optional positive integer for the number of fixed test cases. |
-| `depths.<depth>.legs` | Optional array of two or more legs for a Quint model's `ci` or `deep` depth, each with a unique `name` (lowercase words joined by `-`) and a non-empty array of `stages`. CI runs each leg as a job of its own, side by side, with `run <id> --leg <name>`, so the depth's wait is its slowest leg's. Each stage the depth runs must be in exactly one leg, except `typecheck`, which legs may repeat; a leg names only stages the depth runs, so no check drops out of the depth and none runs twice. A planted fault is checked against its property's results, so every stage that checks the property of a fault is in one leg. The depth's `limit` applies to each leg, and at `deep` each leg's bounds must fit the 350-minute budget. |
+| `depths.<depth>.legs` | Optional array of two or more legs for a Quint model's `ci` or `deep` depth, each with a unique `name` (lowercase words joined by `-`) and a non-empty array of `stages`. CI runs each leg as a job of its own, side by side, with `run <id> --leg <name>`, so the depth's wait is its slowest leg's. Each stage the depth runs must be in exactly one leg, except `typecheck`, which legs may repeat; a leg names only stages the depth runs, so no check drops out of the depth and none runs twice. Of the stages the depth runs, those that decide one property are in one leg: a non-temporal property without a `stage` is decided by `simulate` and `exhaustive` together where the depth runs both, while a temporal one is decided by `exhaustive` alone, and a property with a `stage` or a `go_test` by one stage. A planted fault is checked against its property's results, so it goes with them. The leg that runs `exhaustive` therefore runs every TLC check of the depth, so the 350-minute `deep` budget counts the depth as it does without legs. The depth's `limit` applies to each leg. |
 | `depths.<depth>.simulate` | Quint simulation settings: positive `samples` and `steps`, optional `main` and `module` overrides, and a `seed` string required at `ci` and forbidden at `deep`. The seed is a nonnegative integer string and accepts the same prefixes as `seeds`. |
 | `depths.<depth>.simulate.trace_module` | Optional module in the effective simulation main file for witnesses and non-temporal `violate` searches and their faults. Holds keep the stage's `module`. |
 | `depths.<depth>.faults` | Optional fault module at a Quint depth other than `deep` with `simulate` and no `exhaustive`: `main` relative to `dir`, the `module` in that file, and positive `samples` and `steps` that default to the depth's `simulate` values; the module declares a witness `caught_<fault>` (the fault's name with each `-` as `_`) for each planted fault of a Quint property that the depth checks; `validate` refuses such a fault when `deep` does not check its property, since its patch would then run at no scheduled depth; and "Planted faults" says how `run` uses it. |
@@ -79,6 +80,8 @@ After a combined violation, TLC reruns alone each invariant it left undecided, a
 A rerun with no time left, or one that reaches its share, returns `NORESULT` saying that it followed a combined violation.
 A run that reaches its bound returns `NORESULT`.
 The `transpile` bound is the bound of the entry's one transpile to TLA+, not of the check that happens to run it, so the order the checks reach it in decides no verdict; each check's own bound then covers its TLC run alone.
+It is one deadline, from when the transpile holds its slot of the `--jobs` pool: the wait for the run's Apalache server (another transpile's start of it, or its own, for the first transpile of a run and the first after the server exits) counts in the bound, `quint compile` ends at the deadline, and so does the check after a failed `quint compile` of whether the server still serves (the wait for the server and the connection that probes it), so each transpile takes at most one `transpile` bound, as the `deep` budget and the Job deadline count it.
+The wait for the slot does not count: it is time other checks spend inside their own bounds, so counting it would make a verdict depend on the machine's load without making the budget any tighter. While a checker waits for slots another holds them, and every holder is bounded, so the sum of the bounds still bounds the run.
 The transpile's time counts once, in the row of the check that ran it.
 A transpile that reaches the `transpile` bound gives every check of that entry `NORESULT` naming the bound and the field that raises it, and the entry is not transpiled again.
 
@@ -91,7 +94,7 @@ If simulation is absent or a property's effective main file or module differs, t
 The count excludes properties not selected at `deep`, their faults, and properties and faults checked by Go.
 When at least one selected non-temporal hold can run in `exhaustive`, the count adds each family's `timeout` once, because one shard runs per family.
 It also adds the `transpile` bound once for each entry the counted runs read, and once for each counted fault, which patches a tree of its own.
-The Job deadline, which `job` reads from the same count, covers those transpiles too.
+The Job deadline (see [Build Jobs](#build-jobs)) counts otherwise: `job` runs `exhaustive` alone, with no simulation to settle a check, so it counts the depth it runs as if simulation were absent, adding the TLC run of each check that a sampled witness or another simulated result would otherwise settle, with the transpiles those runs read. It adds no family, since `job` refuses a model whose depth runs families.
 
 ## Commands
 
@@ -121,7 +124,7 @@ It does not run the model checkers.
 `list --json` validates the manifest and prints its data without adding defaults.
 `reads` prints the generated CI input globs for the manifest.
 The globs include generator programs and tool pins that validation reads, but exclude family shard templates.
-`build-go [model...]` builds the test binary of each Go test of the named models, or of every model, as `run` builds it, and runs nothing: a Go build cache it fills holds what `run`'s `go test` then compiles, so a leg that restores the cache compiles only the packages that changed since the fill. No workflow at this head runs it.
+`build-go [model...]` builds the ordinary Go test binaries for the named models, or for every model, and starts them without running any tests. A CI leg that restores this cache reuses compiled packages that did not change. If a binary imports a module through an absolute replacement, `run` recompiles its test main because the scratch path changes (see [Scratch trees](#scratch-trees)). The cache fill does not build fuzz binaries. No workflow at this head runs `build-go`.
 The binary exits `0` on success, `1` for an operational failure and `2` for a usage or manifest error.
 On failure `go run` prints the binary's exit status, then exits `1` itself.
 
@@ -178,13 +181,16 @@ It builds the tests with `-trimpath`: each check runs in a scratch tree of its o
 A test that reads its own source path from `runtime.Caller` gets the module path followed by the file's path in the module, not a filesystem path.
 It sets `LEGION_MODEL_INPUTS` to the scratch paths of the selected Go inputs, one per line, or to an empty string.
 It sets `LEGION_MODEL_SEEDS` to comma-separated decimal seeds and `LEGION_MODEL_CASES` to the decimal case count.
-It leaves each variable unset when the corresponding depth field is absent.
+It leaves each variable unset when the corresponding depth field is absent, also where the caller's environment sets it.
 For `postgres: true`, set `LEGION_TEST_PG_DSN` or `DISPATCH_TEST_DATABASE_URL` to the test database connection string.
 If neither is set to a nonempty value, the check reports `NORESULT` without running Go.
+It sets `MODELS_DEPTH` to the selected depth and `LEGION_TEST_MODEL_TRACE_CACHE` to one private directory shared by all Go checks and fault trees in the run, and `GOWORK` to the tree's own workspace. A test that reuses generated traces reads the cache variable; no test in this repository reads it yet.
+Ordinary Go tests run side by side, up to `--jobs`, whatever their package: each is a `go test` of its own in a tree of its own, and their rows come in manifest order.
+Fuzz targets run serially and do not receive the entry's optional subtest `parallel` setting.
 `fuzz` reports the size of the target's corpus in Go's build cache.
 The runner saves new failing inputs next to `--report`, or under the system temporary directory without a report.
-`build-go` builds each Go test entry in a scratch tree, as `run` does, with the entry's tags, `-trimpath` and `-count=1`, and compiles the binary to a scratch path with `-c -o`, so nothing of the package runs: a `TestMain` or an initializer that needs what only `run` gives it cannot fail the build.
-It gives the build the environment `run` gives a check, except that it reads the `deep` depth's Go inputs, whichever depth then runs, and names no Lean executable, so a check that needs one still builds but cannot run from this cache alone.
+`build-go` builds each Go test entry in a scratch tree, as `run` does, with the entry's tags, `-trimpath` and `-count=1`, and starts the test binary with `-run '^$'`, so it runs no test. It starts the binary rather than writing it with `-c`: `go test` compiles the test main of a binary it runs without DWARF, and that of a binary `-c` writes with it, and the compile's action ID hashes that choice (`cmd/go/internal/test/test.go` and `cmd/go/internal/work/exec.go` at go1.27.3), so after a `-c` fill every check would compile its test main again. The binary's `TestMain` runs, so `build-go` fails, naming the entry and the binary's output, where a `TestMain` cannot start with what the fill gives it.
+What the binary's environment shares with `run --depth deep`'s check of the entry is `GOWORK` at its tree's own workspace, so both build the same build list, `MODELS_DEPTH=deep`, the `deep` depth's Go inputs, whichever depth then runs, and its `LEGION_MODEL_SEEDS` and `LEGION_MODEL_CASES`, in place of any the caller set; a `ci` run gives the `ci` depth's name, its Go inputs, which leave out the `deep`-only ones, and its seeds and cases instead. Its `LEGION_TEST_MODEL_TRACE_CACHE` is a directory of its own, not the run's. It does not share what `run` adds: `NO_COLOR`, `FORCE_COLOR`, the pinned Quint tools and the Lean executable. `build-go` starts from the caller's environment and names no Lean executable, so a check that needs one still builds but cannot run from this cache alone.
 An entry whose module, package and tags another entry shares is built once.
 It builds no fuzz binary: `-fuzz` instruments the build, so its objects are cache entries of their own.
 It prints one line per build, `models: built <module> <package> in <seconds>s`, with `(tags <a,b>)` after the package for an entry with tags.
@@ -251,9 +257,9 @@ A fault of a property checked by Go keeps its patch and runs in `go-tests`.
 A TLC run takes as many slots as its `workers`, and every other checker (a Quint test file, a simulation, a transpile, a Go test) takes one; a checker waits until its slots are free, in arrival order.
 Each TLC check always gets its declared worker count, even when that exceeds `--jobs`. For example, `--jobs 1` with three workers runs one check at a time with all three workers; it does not make TLC single-threaded.
 A Quint model runs `typecheck` first. Its `test`, `simulate`, `exhaustive` (with its families), `go-tests` and fault stages then run side by side on the pool.
-A Quint fault starts once the `simulate` and `exhaustive` stages have ended, which hold the baselines it is checked against, beside any Go test still running; a Go fault starts once the `go-tests` stage has ended.
+A Quint fault starts once each stage that checks its property has decided that property's unpatched row, `simulate` and `exhaustive` both where both check it, beside the checks of other properties still running; so a fault never starts on a sampled miss that TLC may still overturn, as it also waits for TLC's row. Where a passing simulated trace decides the property, so that TLC runs no check of it, the fault starts once that simulated row is decided, whatever else either stage still runs. A Go fault starts once the `go-tests` stage has ended. The `faults` stage starts with the first fault that is ready. With `--jobs 1` the faults start after both search stages, in manifest order, as each checker runs alone.
 The rows still come in stage order: the faults' after the Go tests'.
-An exhaustive check that a simulated trace in the same main file and module can decide waits for simulation; the stage's other checks start at once.
+An exhaustive check that a simulated trace in the same main file and module can decide waits for its own property's simulated row, not for the rest of `simulate`, and enters the stage's pool only once that row is decided, so it holds none of the stage's workers while it waits; the stage's other checks start at once.
 A Lean model runs its stages one after another, since each needs the build.
 Within a stage, a TLC search runs up to `max(1, jobs / workers)` checks at once, and Rust simulation and Quint test files up to `jobs`.
 A combined hold or witness run stays one task. Holds left undecided by a combined violation run in a second bounded batch.
@@ -278,6 +284,7 @@ The runner uses Go string quoting for values in diagnostic messages.
 `--report <file>` writes `go test -json` events.
 The report uses `models:<id>` for model events and the manifest's property names as test names.
 It also includes Go events from unpatched runs under their original package and test names.
+Passing Go checks print only their result line; their full logs remain in the report. Failure and unavailable-check logs still print.
 A property ends with `pass` only if its deciding stage passed and all its non-deferred rows passed.
 Any `FAIL` row ends the property with `fail`. An undecided property has no terminal event.
 A fault row counts toward the end event, but the summary does not count it as a deciding row.
@@ -334,15 +341,16 @@ Other changes select models whose model, code, fault, input or axioms script pat
 A path that is a symlink, or passes through one, also matches at every repository path its resolution passes through: each link it follows and the path it ends at, since validation and the scratch copy follow the whole chain, so retargeting a link in the middle changes what they read.
 So does each symlink inside the model's directory and inside each directory its code, inputs, fault patches or generator files name: the selection walks those directories as the scratch copy reads them, through linked directories inside the repository, leaving out `.git`, `.jj`, `__pycache__` and `.lake`, and stopping at a directory link that forms a cycle.
 It walks them only for `--changed-since`.
-For a family's `path` or generator argument with `{shard}`, take the text before `{shard}` and remove any trailing slash.
-If that prefix has a directory other than `.`, any change under that directory selects the model.
-Otherwise, the template matches a decimal shard number from `0` through `shards-1`, without a sign or leading zeroes.
+For a family's `path` or generator argument with `{shard}`, the template matches a decimal shard number from `0` through `shards-1`, without a sign or leading zeroes.
 The text on either side of the shard number must match the template.
 For example, with 16 shards, `data/{shard}.json` matches `data/3.json` but not `data/16.json`.
 Changes to the family's repository generator program or files named by arguments without `{shard}` also select its model.
-Changes to a Go test's module pins, package, compiled same-module dependencies or embedded files also select its model.
+Changes to a Go test's module pins, package, compiled repository-local dependencies or embedded files also select its model, including dependencies in local replacement modules. Manifest validation refuses a Go test whose workspace has a member (its module, the `tools` module or a module the root `go.work` uses) under a symbolic link (see [Scratch trees](#scratch-trees)), so `select` and `run` exit `2` before they select anything, naming the module and the link. The rule covers members only: a local replacement target may be reached through links.
+A change to a local replacement's declared path, any symlink used to resolve it, or a directory that a `..` in link text goes up from also selects the model.
 Changes to the PostgreSQL service settings select models with a PostgreSQL Go test.
-The runner uses `go list` only if a changed path is in the test's module.
+Changes to root `go.work` or `go.work.sum` select all matching models.
+A change to the `go.mod` or `go.sum` of a module in a Go test's workspace selects its model, because that module's requirements may be part of the test's build: the test's own module, each module the root `go.work` uses, and each module that a local replacement in the root `go.work` or in one of those modules' `go.mod` files names, at any version. Go decides which of those replacements apply, so a module Go never reads selects the model too: a selection too many, never one missed. A replacement target that is not a module, because its directory or its `go.mod` does not exist, is left out, and a change at or under the path found missing selects the model. Go reads no replacement in the `go.mod` of a module it reached through one, so a replacement there selects nothing, and its target is not copied. Another file of such a module selects the model only as a compiled dependency or an embedded file. A `go.mod` or `go.sum` that is a symlink is read at its target, so a change to the target or to any link on the way selects the model too, and manifest validation reads each `go.mod` there.
+A fault's patch can make a Go test's workspace reach a module the unpatched workspace does not, such as a target its patched `go.mod` names or a member its patched `go.work` adds, or make Go build a module the unpatched workspace only copies, such as a target the root `go.work` stands over. Selection reads each fault's patched workspace by the walk the runner reads the fault's tree with. A change under a target that walk found missing, or to a path it read on the way, selects the fault's model. Where the patch changes, creates or deletes a `go.mod` or `go.work`, or changes a pin or a path the unpatched walk reads on the way, such as a link, a change under any module of the patched workspace selects the model; otherwise the patched walk reaches what the unpatched one does, and only a module the unpatched workspace does not reach selects it so.
 If `go list` cannot find the packages, the runner selects the model and prints why.
 No matches select no models.
 
@@ -354,9 +362,15 @@ A family copies the model directory, the selected shard if present, and the gene
 Lean and Go checks, and faults that patch a `code` path, also copy the model's `code` paths.
 The axioms check uses the build's tree and copies the declared script.
 Lean fault trees copy the baseline build's `.lake` directory. Go-only faults reuse the baseline executable.
-Go checks copy the module pins, package and same-module dependency files, embeds, test data and selected Go inputs.
-Go checks of a Quint model also copy the tool pins for the replay harness.
-The runner refuses to copy a symlink that leaves the repository, a non-regular file, or a directory cycle.
+Go checks copy the module pins, package dependencies, embeds, test data and selected Go inputs, plus every module the root `go.work` uses and each repository-local module that a replacement in the root `go.work` or in a member's `go.mod` names, at any version. Go decides which of those replacements apply, so the tree may hold a module Go never reads, never lack one it reads. A replacement target that is not a module is not read as one and is not among those modules; its declared path is a manifest-validation input, which the tree carries, so a directory there that holds no `go.mod` is copied. Either way the tree holds what the checkout holds, and Go reports the target in the tree exactly when it reports it in the checkout. The copy takes each path where the kernel reads it and follows no link: it copies each link as a link, a link inside a copied directory too, and copies what the link leads to where the kernel reads that. So a file under a linked directory, such as test data under one, is placed there, and a test that reads a link as a link finds one.
+Each Go tree, including a fault's tree, gets its own `go.work` at the highest `go` line of the root `go.work` and the members, after any fault patch. A replacement target's line raises nothing: Go needs the `go.work` at least each member's line and no higher for a target (a target at `go 1.26` builds under a `go 1.22` workspace), and a target may be one Go never reads. Its `use` lines are the members: each module the root `go.work` uses, in its order, then the Go test's module and the `tools` module if the repository has one, where the root `go.work` does not use them, each named relative to the tree's root. Go looks a replacement up member by member in that order, which decides which one applies or whether two conflict. Its `replace` lines are the root `go.work`'s own, but one: Go refuses a workspace module the `go.work` replaces at every version, so where the root `go.work` replaces such an added module that way with the module's own directory, the line is left out, since the member builds that directory anyway; with any other target the line stays and Go refuses the workspace. The tree holds each member's `go.mod` as the checkout does, so Go applies the members' replacements itself, by its own rules: the `go.work`'s over theirs, and a conflict between two members refused where Go refuses it.
+
+A relative replacement in `go.work` or in a member's `go.mod` keeps its text. An absolute replacement changes only the checkout root prefix. For example, `/checkout/lib` and `/checkout/lib/` become `/scratch/lib` and `/scratch/lib/`. The walk uses the cleaned directory to copy and check the target, but Go compares the written paths when it decides whether replacements conflict (`replacementFrom` and `checkMultiplePathsUncached` in `cmd/go/internal/modload`). The runner refuses paths outside the repository or absolute paths it cannot relocate while preserving their spelling and destination. Go also records the written path in the test main's build information, so an absolute replacement requires that compile again in each tree. Local replacements, including different module identities and symlink aliases, resolve within the tree. The root `go.work.sum` is copied if present.
+A fault's patch may name a module no input of the model names: its patched workspace is read while the copy is still open, and each module it reaches that the workspace before the patch did not is copied then, also when the tree holds part of it, such as a `go.mod` the patch changes. The copy replaces no file the patch wrote and restores no path the patch deletes or renames away, as `git apply --summary` names them.
+The metadata reads are `go mod edit -json` and `go work edit -json`, under the caller's context, with `GOWORK=off` and `GOTOOLCHAIN=local` over the environment, so neither reads a workspace it was not given nor downloads a toolchain. They honour the `GOFLAGS` entries those two commands define, such as `-json`; `go` ignores the other entries, and an entry no `go` command defines fails the read. The rewrite of an absolute replacement is `go mod edit` under the same context and settings, with `GOFLAGS` cleared, because an entry such as `-json` would print the `go.mod` instead of writing it. A `-replace` without a version rewrites every line of its module, exact versions too, so the rewrite drops each line of a module it rewrites and writes each back by its exact key.
+Replacement symlink chains keep each link's immediate target, so fault patches can retarget an intermediate link. Relative target text is preserved; absolute targets are re-rooted into the scratch tree. A link's text is followed one component at a time, as the kernel does: a path that goes on after a file, or that follows more than 40 links in one lookup, is refused by name. An absolute target that holds a `..` is refused by name too, because such a target is measured against the repository boundary as text. A fault may retarget only a relative link: validation refuses a fault patch that touches a symlink with an absolute target, the runner refuses such a fault before it copies the tree, and both name the link. A replacement target may be reached through links, but a member of a Go test's workspace may not: manifest validation, and the runner where it runs without validation, refuse a Go test whose module, the `tools` module or a module the root `go.work` uses has a path, as the manifest or the `go.work` names it, that passes through a symbolic link, and name the module and the link. Go joins a member's relative replacement paths to that path, while the scratch tree names the member where the link leads, so the two could build different modules.
+Go trees also carry the model manifest, every model's manifest-validation inputs, model command sources, installer and tool pins, so nested commands can load the complete manifest before selecting a model.
+The runner refuses to copy a symlink that leaves the repository or a non-regular file. A Go tree follows each link as the kernel does, by the rules above. Any other tree copies what a link leads to through `os.Root`, so it also refuses a directory cycle, a link with an absolute target and a chain past eight links.
 If the runner refuses a copy, the check gives `NORESULT`.
 The runner removes its scratch trees after the checks.
 
@@ -387,8 +401,8 @@ The `exhaustive` stage runs TLC only with `MODELS_JAVA=1`, with `$JAVA_HOME/bin`
 A family that the stage or property filters exclude does not cause `run` to install Java.
 The stage transpiles each entry it checks to TLA+ once, with `quint compile --target=tlaplus --invariant true`, and runs TLC itself on that module for each check: the combined hold run, each property and each rerun.
 One Apalache server serves every transpile of a `run`: the run starts `apalache-mc server` from the pinned Apalache on a free local port it picks, never Apalache's default `8822`, when the first transpile needs it, gives each transpile that port with `--server-endpoint`, and stops the server when the run ends, also on an interrupt or a limit.
-The server's start has the bound of the transpile that starts it.
-Standard error says when the server accepts connections and, when it stops, how many transpiles it served and its CPU time; the server's CPU is in no check's `cpu`, as it was in none when Quint started a server for each transpile.
+The wait for the server's start counts in the bound of the transpile that waits for it (see [TLC time bounds](#tlc-time-bounds)).
+Standard error says when the server accepts connections and, when it stops, how many transpiles it served and its CPU time, or that its CPU is unknown where the wait for it failed; the server's CPU is in no check's `cpu`, as it was in none when Quint started a server for each transpile.
 A port another process holds, a server that exits before it accepts a connection, and a transpile that fails while its server exits or stops accepting connections give `NORESULT` naming the server, not a verdict on the model; the next transpile starts another server and standard error names the one that exited.
 Each TLC run reads a wrapper module that extends the transpiled one and defines the one operator that `quint verify --backend=tlc` would generate for that check (`q_inv`, `q_temporalProps` or `q_noObservation0`), and a config that names it, so TLC prints what it prints under `quint verify`.
 A wrapper is named `<n>_run`, for the entry's nth run. A Quint module name cannot begin with a digit, so a wrapper never replaces the transpiled module.
@@ -397,12 +411,12 @@ A failed transpile gives `NORESULT` for each check of that entry, naming the mod
 Without `MODELS_JAVA=1`, each check that still needs TLC reports `NOTRUN`.
 Use that option only in CI or a build Job, not in a development pod.
 
-The `internal/modelreplay/fixturelock` test needs the pinned Quint on `PATH` and the exported `QUINT_HOME`.
+The `modelreplay/fixturelock` test needs the pinned Quint on `PATH` and the exported `QUINT_HOME`.
 It fails if Quint or its pinned evaluator is missing.
 Run it from the repository root:
 
 ```sh
-go -C packages/envoy test -count=1 -v ./internal/modelreplay/fixturelock
+go -C packages/envoy test -count=1 -v ./modelreplay/fixturelock
 ```
 
 ### Build Jobs
@@ -451,9 +465,9 @@ Keep only the state that the properties read.
 Keep each Quint `step` disjunction small. Use a few top-level branches with a nondeterministic choice inside each branch.
 With a wide disjunction, Quint can spend most of a five-minute fast check parsing and checking types.
 
-For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages/envoy/internal/modelreplay/quint.go) to generate traces with a fixed seed and explicit bounds.
+For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages/envoy/modelreplay/quint.go) to generate traces with a fixed seed and explicit bounds.
 Use `modelreplay.Replay` to apply each recorded action in Go and compare the result with the model state.
 Traces contain only the actions that the model took, so test refused actions separately if Go could allow more actions than the model.
-The [lock test](../../packages/envoy/internal/modelreplay/fixturelock/lock_test.go) shows both comparisons.
+The [lock test](../../packages/envoy/modelreplay/fixturelock/lock_test.go) shows both comparisons.
 Declare the repository files the test reads with `//ci:reads` comments after the package clause.
 Name the Go check in `go_tests` and refer to it from a `hold` property's `go_test` field.

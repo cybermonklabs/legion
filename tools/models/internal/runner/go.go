@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,7 +12,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -26,28 +30,91 @@ var (
 )
 
 func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm string, depth manifest.Depth, fuzz bool, tasks faultTasks) error {
-	for _, test := range m.GoTests {
-		if err := interruptErr(ctx); err != nil {
-			return err
-		}
+	type result struct {
+		row    report.Row
+		events []string
+		output string
+		used   report.Usage
+		err    error
+	}
+	// Each Go check is a group of its own, so checks of one package run side by side as checks of
+	// different packages do: each go test is a process of its own, in a tree of its own, and each
+	// test binary names its own database template (testdb.RandomName). The fuzz checks are one
+	// group, run one after another, since each fuzz binary takes the machine's whole worker budget.
+	groups := make([][]int, 0)
+	fuzzGroup := -1
+	for i, test := range m.GoTests {
 		if fuzz && !selection.FuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
 			continue
 		}
-		type checked struct {
-			row report.Row
-			err error
+		if !fuzz {
+			groups = append(groups, []int{i})
+			continue
 		}
-		result, used := measure(ctx, func(ctx context.Context) checked {
-			row, err := s.checkGo(ctx, m, test, exe, depth, fuzz)
-			return checked{row, err}
+		if fuzzGroup < 0 {
+			fuzzGroup = len(groups)
+			groups = append(groups, nil)
+		}
+		groups[fuzzGroup] = append(groups[fuzzGroup], i)
+	}
+	results := make([]result, len(m.GoTests))
+	queue := make(chan []int, len(groups))
+	for _, group := range groups {
+		queue <- group
+	}
+	close(queue)
+	var workers sync.WaitGroup
+	for range min(len(groups), max(1, s.options.Jobs)) {
+		workers.Go(func() {
+			for group := range queue {
+				for _, i := range group {
+					// An interrupt starts no later check, and the check it cut
+					// short records no row; a limit still runs each check, which
+					// records NORESULT.
+					if err := interruptErr(ctx); err != nil {
+						results[i].err = err
+						continue
+					}
+					// Workers own their event buffers and write to no lane; the
+					// ordered emitter alone hands rows, timings, events and console
+					// output to the session's lane or results.
+					local := *s
+					local.lane = nil
+					local.results = report.Run{}
+					var output bytes.Buffer
+					local.Stdout = &output
+					// A check the interrupt cut short returns the interrupt; one
+					// whose processes ran to their end keeps its row, though the
+					// interrupt lands before it returns. Each check has a meter of
+					// its own.
+					type checked struct {
+						row report.Row
+						err error
+					}
+					got, used := measure(ctx, func(ctx context.Context) checked {
+						row, err := local.checkGo(ctx, m, m.GoTests[i], exe, depth, fuzz)
+						return checked{row, err}
+					})
+					results[i] = result{got.row, local.results.GoEvents, output.String(), used, got.err}
+				}
+			}
 		})
-		row, err := result.row, result.err
-		if err := interruptErr(ctx); err != nil {
-			return err
+	}
+	workers.Wait()
+	var interrupted error
+	for i, test := range m.GoTests {
+		result := results[i]
+		if result.err != nil {
+			interrupted = cmp.Or(interrupted, result.err)
+			continue // Leave out the check the interrupt cut short, and each one it stopped from starting.
 		}
-		if err != nil {
-			return err
+		if result.row.Model == "" {
+			continue
 		}
+		row := result.row
+		s.output(result.output)
+		s.goEvents(result.events)
+		used := result.used
 		used.Go = row.Go
 		s.time(row.Model, row.Stage, row.Bounds, row.Elapsed, used)
 		for _, prop := range m.Properties {
@@ -67,7 +134,7 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 			}
 		}
 	}
-	return nil
+	return interrupted
 }
 
 func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.GoTest, exe string, depth manifest.Depth, fuzzStage bool) (report.Row, error) {
@@ -121,20 +188,11 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 }
 
 func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.GoTest, exe, tree string, depth manifest.Depth, row report.Row, pattern, fuzz string) (report.Row, error) {
-	seeds, cases := row.Seed, depth.Cases.String()
 	row.Elapsed, row.Go = nil, nil
 
 	mod := filepath.Join(tree, test.Module)
 	pkg := selection.GoPackage(test.Package)
-	env := s.goEnv(m, tree, exe)
-	delete(env, "LEGION_MODEL_SEEDS")
-	delete(env, "LEGION_MODEL_CASES")
-	if seeds != "" {
-		env["LEGION_MODEL_SEEDS"] = seeds
-	}
-	if cases != "" {
-		env["LEGION_MODEL_CASES"] = cases
-	}
+	env := s.goEnv(m, tree, exe, depth)
 	var outputs []checker.Output
 	capture := func(args []string, timeout time.Duration, split bool) checker.Output {
 		out := s.capture(ctx, checker.Command{Args: args, Dir: mod, Env: env, Timeout: timeout, SplitStderr: split})
@@ -142,6 +200,9 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		return out
 	}
 	noresult := func(out checker.Output, detail string, testStarted bool) (report.Row, error) {
+		if out.Problem == checker.Interrupted {
+			return report.Row{}, context.Canceled
+		}
 		row.Verdict, row.Elapsed = verdict.Unavailable(out, detail), checker.Elapsed(outputs...)
 		if !testStarted && out.Problem != "" && out.Problem == limitDetail(ctx, "") {
 			row.Seed = ""
@@ -149,7 +210,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		return row, nil
 	}
 	goArgs := func(subcommand string, args ...string) []string { return goCommand(test, subcommand, args...) }
-	imported := capture(goArgs("list", "-f", "{{.ImportPath}}", pkg), 0, false)
+	imported := capture(goArgs("list", "-f", "{{.ImportPath}}", pkg), 0, true)
 	importPath := strings.TrimSpace(imported.Text)
 	if imported.Incomplete() || imported.Code != 0 || importPath == "" || strings.Contains(importPath, "\n") {
 		return noresult(imported, "go list did not report the package import path", false)
@@ -169,6 +230,9 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 	}
 	argv := goTestCommand(test, "-json", "-run", pattern)
+	if fuzz == "" && test.Parallel > 0 {
+		argv = append(argv, "-parallel", strconv.Itoa(test.Parallel))
+	}
 	timeout := checker.Timeout
 	var corpus string
 	var before []string
@@ -196,8 +260,10 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 	}
 	out := capture(append(argv, pkg), timeout, true)
-	if err := interruptErr(ctx); err != nil {
-		return report.Row{}, err
+	// The process's own outcome says whether the interrupt stopped it: a test
+	// that exited on its own keeps its outcome, though the interrupt lands now.
+	if out.Problem == checker.Interrupted {
+		return report.Row{}, context.Canceled
 	}
 	row.Go = goTime(out)
 	if out.Incomplete() && limitDetail(ctx, "") != "" {
@@ -217,11 +283,23 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	return row, nil
 }
 
-// goEnv is the environment of a model's Go test in its scratch tree, but for the depth's seeds
-// and cases.
-func (s *session) goEnv(m manifest.Model, tree, exe string) checker.Env {
+// goEnv is the environment of a model's Go test in its scratch tree at depth, the depth the
+// session's options name: the session's own, with GOWORK at the tree's own workspace, which tree()
+// writes for every tree it builds for a Go test, MODELS_DEPTH at the depth's name, the trace cache
+// under the session's work directory, the scratch paths of the depth's Go inputs, the Lean
+// executable where there is one, and the depth's seeds and cases in place of any the caller set.
+// Both the checks of run and the go test with which BuildGo fills the cache get it. BuildGo
+// always runs at deep, so with run --depth deep what they share is the tree's workspace, the
+// depth's name, its Go inputs, seeds and cases; a run at ci gets the ci depth's name, Go inputs,
+// seeds and cases instead, and its Go inputs leave out the deep-only ones (manifest.InputAt). The
+// session's own environment and the executable differ: run's adds NO_COLOR, FORCE_COLOR and a
+// Quint run's pinned tools (run.go:76-90), and run passes the Lean executable, where BuildGo
+// starts from the caller's environment and passes none.
+func (s *session) goEnv(m manifest.Model, tree, exe string, depth manifest.Depth) checker.Env {
 	env := maps.Clone(s.env)
-	env["GOWORK"] = "off"
+	env["GOWORK"] = filepath.Join(tree, "go.work")
+	env["MODELS_DEPTH"] = s.options.Depth
+	env["LEGION_TEST_MODEL_TRACE_CACHE"] = filepath.Join(s.work, "traces")
 	inputs := s.inputs(m, "go-test-data")
 	for i, p := range inputs {
 		inputs[i] = filepath.Join(tree, p)
@@ -229,6 +307,14 @@ func (s *session) goEnv(m manifest.Model, tree, exe string) checker.Env {
 	env["LEGION_MODEL_INPUTS"] = strings.Join(inputs, "\n")
 	if exe != "" {
 		env[m.Lean.ExeEnv] = exe
+	}
+	delete(env, "LEGION_MODEL_SEEDS")
+	delete(env, "LEGION_MODEL_CASES")
+	if seeds := strings.Join(depth.Seeds, ","); seeds != "" {
+		env["LEGION_MODEL_SEEDS"] = seeds
+	}
+	if cases := depth.Cases.String(); cases != "" {
+		env["LEGION_MODEL_CASES"] = cases
 	}
 	return env
 }
@@ -241,9 +327,10 @@ func goCommand(test manifest.GoTest, subcommand string, args ...string) []string
 // goTestCommand is the go test command line of an entry, built here for every caller, so a flag
 // added for one is in the other's build and both read the build cache entries the other filled.
 // Each caller adds what it does with the binary: -list to list its tests, -json and -run to run
-// them, -c and -o to compile it alone. Each check builds in a tree of its own, and without
-// -trimpath go keys every compiled package of the tree on its directory (cmd/go/internal/work
-// buildActionID), so no tree would reuse what another compiled, nor what BuildGo compiled.
+// them, and BuildGo -run '^$' to start it running none. Each check builds in a tree of its own, and
+// without -trimpath go keys every compiled package of the tree on its directory
+// (cmd/go/internal/work buildActionID), so no tree would reuse what another compiled, nor what
+// BuildGo compiled.
 func goTestCommand(test manifest.GoTest, args ...string) []string {
 	return append(goCommand(test, "test", "-trimpath", "-count=1"), args...)
 }

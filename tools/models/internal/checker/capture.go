@@ -40,10 +40,14 @@ func TimedOutAfter(timeout time.Duration) string {
 func (o Output) TimedOut() bool { return o.Timeout > 0 }
 
 type Command struct {
-	Args        []string
-	Dir         string
-	Env         Env
-	Timeout     time.Duration // zero uses Timeout
+	Args    []string
+	Dir     string
+	Env     Env
+	Timeout time.Duration // zero uses Timeout
+	// Deadline, when set, stops the command then, in place of Timeout after its start: the end of a
+	// bound that began before the command did. Timeout is then that bound, which a stopped command
+	// reports; a command whose deadline has passed does not start.
+	Deadline    time.Time
 	SplitStderr bool
 }
 
@@ -85,11 +89,17 @@ func (env Env) LookPath(name string) (string, error) {
 	return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
 }
 
+// Interrupted is the Problem of a command the interrupt stopped or kept from
+// starting. A command whose exit Capture collected before the interrupt came
+// reports its own outcome, so a caller reads from the outcome, not from the
+// context, whether the interrupt cut the command short.
+const Interrupted = "interrupted"
+
 func stopReason(ctx context.Context) string {
 	if ctx.Err() == context.DeadlineExceeded {
 		return context.Cause(ctx).Error()
 	}
-	return "interrupted"
+	return Interrupted
 }
 
 func Capture(ctx context.Context, command Command) Output {
@@ -121,7 +131,11 @@ func Capture(ctx context.Context, command Command) Output {
 	if timeout == 0 {
 		timeout = Timeout
 	}
-	deadline, cancel := context.WithTimeout(ctx, timeout)
+	end := command.Deadline
+	if end.IsZero() {
+		end = time.Now().Add(timeout)
+	}
+	deadline, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
 	cmd := exec.CommandContext(deadline, path, command.Args[1:]...)
 	cmd.Args[0], cmd.Dir = command.Args[0], command.Dir
@@ -153,8 +167,11 @@ func Capture(ctx context.Context, command Command) Output {
 	}
 	started := time.Now()
 	if err := cmd.Start(); err != nil {
-		if ctx.Err() != nil {
+		switch {
+		case ctx.Err() != nil:
 			return Output{Code: -1, Problem: stopReason(ctx)}
+		case errors.Is(err, context.DeadlineExceeded): // Start refuses a command whose deadline has passed.
+			return Output{Code: -1, Problem: TimedOutAfter(timeout), Timeout: timeout}
 		}
 		return Output{Code: -1, Problem: err.Error()}
 	}

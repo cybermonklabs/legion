@@ -3,6 +3,7 @@ package runner
 import (
 	"cmp"
 	"context"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -69,15 +70,16 @@ func (q *search) witnessBatch(ctx context.Context, tree string, props []manifest
 	return batch
 }
 
-// baseline runs a stage's unpatched checks. needs returns nil for a check this stage runs at once,
-// and otherwise a wait for what decides whether the stage still needs it; those checks start after
-// every other one.
-func (q *search) baseline(ctx context.Context, tree string, props []manifest.Property, follows bool, needs func(manifest.Property) func() bool) map[string]report.Row {
+// baseline runs a stage's unpatched checks. needs returns a nil wait for a check this stage runs at
+// once; otherwise it returns wait, closed once the stage can tell whether it still needs the check,
+// and needed, which then tells. Such a check enters the pool once wait is closed, after every check
+// that runs at once, so it holds no task worker while it waits.
+func (q *search) baseline(ctx context.Context, tree string, props []manifest.Property, follows bool, needs func(manifest.Property) (wait <-chan struct{}, needed func() bool)) map[string]report.Row {
 	if interruptErr(ctx) != nil {
 		return nil
 	}
 	if needs == nil {
-		needs = func(manifest.Property) func() bool { return nil }
+		needs = func(manifest.Property) (<-chan struct{}, func() bool) { return nil, nil }
 	}
 	var holds, witnesses []manifest.Property
 	for _, p := range props {
@@ -102,22 +104,29 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		return searchBatch{rows: []report.Row{row}, kind: searchKind(p), elapsed: row.Elapsed}
 	}
 	var waiting []func(context.Context) searchBatch
+	var waits []<-chan struct{}
 	for _, p := range props {
 		if groupedHolds && p.Kind == "hold" && !p.Temporal || groupedWitnesses && searchKind(p) == "witness" {
 			continue
 		}
-		if needed := needs(p); needed != nil {
-			waiting = append(waiting, func(ctx context.Context) searchBatch {
+		if wait, needed := needs(p); wait != nil {
+			waiting, waits = append(waiting, func(ctx context.Context) searchBatch {
 				if !needed() {
 					return searchBatch{kind: searchKind(p), settled: p.Name}
 				}
 				return one(ctx, p)
-			})
+			}), append(waits, wait)
 			continue
 		}
 		tasks = append(tasks, func(ctx context.Context) searchBatch { return one(ctx, p) })
 	}
-	tasks = append(tasks, waiting...)
+	now := make(chan struct{})
+	close(now)
+	ready := make([]<-chan struct{}, len(tasks), len(tasks)+len(waiting)+1)
+	for i := range ready {
+		ready[i] = now
+	}
+	tasks, ready = append(tasks, waiting...), append(ready, waits...)
 	var order []int
 	if q.faultModule != nil {
 		// The fault module's one call is independent of the baseline, so it starts first, beside
@@ -130,6 +139,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 			order = append(order, i)
 		}
 		tasks = append(tasks, func(ctx context.Context) searchBatch { return q.faultModule.batch(ctx, tree) })
+		ready = append(ready, now)
 	}
 	rows := make(map[string]report.Row, len(props))
 	var faultRows []report.Row
@@ -149,11 +159,41 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		}
 		held += batch.held
 	}
+	// finish gives a row the form the stage records: a simulated sample TLC follows is deferred
+	// where it missed, and a simulated pass that only TLC can end awaits it.
+	finish := func(p manifest.Property, row report.Row) report.Row {
+		if follows && p.ChecksStage("exhaustive") {
+			row = deferSample(row)
+			// A simulated pass of a hold, or of a check another entry decides, ends no property.
+			row.AwaitingTLC = row.Verdict.Status == verdict.Pass && (p.Kind == "hold" || q.backed == nil || !q.backed(p))
+		}
+		return row
+	}
+	// publish tells decided each row a batch decided as soon as the batch returns, before the
+	// stage's other checks end; a hold a combined violation left undecided waits for its rerun.
+	publish := func(batch searchBatch) searchBatch {
+		if q.decided == nil {
+			return batch
+		}
+		for _, row := range batch.rows {
+			if row.Fault != "" {
+				continue // A fault module's row names the property its fault breaks, but decides none.
+			}
+			if i := slices.IndexFunc(props, func(p manifest.Property) bool { return p.Name == row.Property }); i >= 0 {
+				final := finish(props[i], row)
+				q.decided(row.Property, &final)
+			}
+		}
+		if batch.settled != "" {
+			q.decided(batch.settled, nil)
+		}
+		return batch
+	}
 	workers := max(1, q.workers)
 	unfinished := func(batch searchBatch) bool {
 		return batch.settled == "" && !batch.completed && unfinishedRows(batch.rows)
 	}
-	runCheckPoolInOrder(ctx, q.options.Jobs, workers, len(tasks), order, func(ctx context.Context, i int) searchBatch { return tasks[i](ctx) }, unfinished, collect)
+	runCheckPoolWhenReady(ctx, q.options.Jobs, workers, ready, order, func(ctx context.Context, i int) searchBatch { return publish(tasks[i](ctx)) }, unfinished, collect)
 	// A combined violation can leave holds undecided; only these need a second wave.
 	var unresolved []manifest.Property
 	for _, p := range props {
@@ -165,17 +205,13 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	if q.tlc() && len(unresolved) != 0 {
 		rerun = q.holdReruns(unresolved, held, one)
 	}
-	runCheckPool(ctx, q.options.Jobs, workers, len(unresolved), rerun, unfinished, collect)
+	runCheckPool(ctx, q.options.Jobs, workers, len(unresolved), func(ctx context.Context, i int) searchBatch { return publish(rerun(ctx, i)) }, unfinished, collect)
 	for _, p := range props {
 		row, ok := rows[p.Name]
 		if !ok {
 			continue
 		} // A plain interruption does not start queued checks.
-		if follows && p.ChecksStage("exhaustive") {
-			row = deferSample(row)
-			// A simulated pass of a hold, or of a check another entry decides, ends no property.
-			row.AwaitingTLC = row.Verdict.Status == verdict.Pass && (p.Kind == "hold" || q.backed == nil || !q.backed(p))
-		}
+		row = finish(p, row)
 		rows[p.Name] = row
 		q.record(row)
 	}

@@ -186,6 +186,12 @@ func TestNonObjectManifestReportsNoField(t *testing.T) {
 	}
 }
 
+func TestModelIDWithWhitespaceUsesAnonymousPrefix(t *testing.T) {
+	f := newFixture(t)
+	f.model["id"] = "bad id"
+	f.refused("id", "expected [a-z][a-z0-9]*(-[a-z0-9]+)*", "models[0] (?)")
+}
+
 func TestProtocolIsRequiredAndNonempty(t *testing.T) {
 	f := newFixture(t)
 	delete(f.model, "protocol")
@@ -453,6 +459,13 @@ func TestLeanTheoremRequiresHold(t *testing.T) {
 	}
 }
 
+func TestLeanAcceptsIndentedPrivateTheorem(t *testing.T) {
+	f := newFixture(t)
+	f.addLean()
+	f.write(fixtureDir+"/Proofs.lean", " private\ttheorem verified {\n")
+	f.valid(2)
+}
+
 func TestLeanWithoutFuzzTargetsRefusesFuzz(t *testing.T) {
 	f := newFixture(t)
 	lean := f.addLean()
@@ -634,6 +647,20 @@ func TestJSONListingPreservesManifest(t *testing.T) {
 	}
 }
 
+func TestJSONListingKeepsUTF8AndHTMLCharacters(t *testing.T) {
+	f := newFixture(t)
+	f.model["protocol"] = "Café <𐐷> & tea"
+	m := f.load()
+	var out bytes.Buffer
+	if err := m.List(&out, true); err != nil {
+		t.Fatal(err)
+	}
+	const want = `"protocol": "Café <𐐷> & tea"`
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("listing does not contain %s:\n%s", want, out.String())
+	}
+}
+
 func TestGoTestWithoutPropertyNamesGoTests(t *testing.T) {
 	f := newFixture(t)
 	f.addGo(f.model, "replay")
@@ -702,6 +729,22 @@ func TestNonapplyingPatchNamesPatch(t *testing.T) {
 	f.write(path, fmt.Sprintf("--- a/%s\n+++ b/%s\n@@ -1,1 +1,1 @@\n-a line the fixture model does not hold\n+a line in its place\n", fixtureMain, fixtureMain))
 	f.fault()["patch"] = path
 	f.refused("faults[0].patch", "patch does not apply")
+}
+
+// A fault may retarget only a relative link: the scratch tree copies no
+// absolute link, and such a patch holds a path of the machine that wrote it.
+func TestFaultOnAbsoluteLinkNamesPatch(t *testing.T) {
+	f := newFixture(t)
+	f.write("lib/go.mod", "module example.com/lib\n")
+	f.write("lib-two/go.mod", "module example.com/lib\n")
+	old, retarget := filepath.Join(f.root, "lib"), filepath.Join(f.root, "lib-two")
+	if err := os.Symlink(old, filepath.Join(f.root, "choice")); err != nil {
+		t.Fatal(err)
+	}
+	path := fixtureDir + "/faults/retarget.patch"
+	f.write(path, fmt.Sprintf("--- a/choice\n+++ b/choice\n@@ -1 +1 @@\n-%s\n\\ No newline at end of file\n+%s\n\\ No newline at end of file\n", old, retarget))
+	f.fault()["patch"] = path
+	f.refused("faults[0].patch", "retargets choice, a symlink whose target "+old+" is absolute; a fault may retarget only a relative link")
 }
 
 func TestPatchLineEndingsReachGitApply(t *testing.T) {

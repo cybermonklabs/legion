@@ -13,8 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -190,7 +192,7 @@ func TestAnExitedApalacheServerIsNamedAndReplaced(t *testing.T) {
 // on the model: neither the baseline's FAIL nor a caught fault.
 func TestTranspileWhoseServerGoesAwayIsNoResultNamingTheServer(t *testing.T) {
 	for _, tc := range []struct{ name, how string }{
-		{"exits", "exited (signal: killed): fake server output"},
+		{"exits", "exited (signal: killed)"},
 		{"refuses connections", "stopped accepting connections"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -210,12 +212,12 @@ func TestTranspileWhoseServerGoesAwayIsNoResultNamingTheServer(t *testing.T) {
 			}
 			s.runSearchForTest(t, *m, []string{"exhaustive"})
 			f := servers.first(t)
-			want := fmt.Sprintf("quint compile --target=tlaplus main: the Apalache server on localhost:%d (pid 1000) %s; quint: error: Apalache server unavailable", f.port, tc.how)
+			name := fmt.Sprintf("the Apalache server on localhost:%d (pid 1000)", f.port)
 			rows := s.results.Rows
-			if len(rows) != 1 || rows[0].Verdict.Status != verdict.NoResult || rows[0].Verdict.Detail != want {
-				t.Fatalf("rows %+v, want one NORESULT %q", rows, want)
+			if len(rows) != 1 || rows[0].Verdict.Status != verdict.NoResult || !strings.Contains(rows[0].Verdict.Detail, name) || !strings.Contains(rows[0].Verdict.Detail, tc.how) {
+				t.Fatalf("rows %+v, want one NORESULT that names %s and says it %s", rows, name, tc.how)
 			}
-			if !f.wasStopped() && tc.name != "exits" || !strings.Contains(log.String(), fmt.Sprintf("the Apalache server on localhost:%d (pid 1000)", f.port)) {
+			if !f.wasStopped() && tc.name != "exits" || !strings.Contains(log.String(), name) {
 				t.Fatalf("server stopped %t; stderr:\n%s", f.wasStopped(), log)
 			}
 		})
@@ -234,6 +236,319 @@ func TestTranspileThatFailsOnALiveServerKeepsQuintsError(t *testing.T) {
 	if len(rows) != 1 || rows[0].Verdict.Detail != "quint compile --target=tlaplus main: error: [QNT404] Name 'missing' not found" || servers.first(t).wasStopped() {
 		t.Fatalf("rows %+v", rows)
 	}
+}
+
+// One deadline covers a transpile once it holds its slot: the start of the run's server and the
+// command, which ends at that deadline, so the run's first transpile takes one `transpile` bound, as
+// the deep budget and the Job deadline count it, and the next, on the running server, gets the whole
+// bound. A start and a command that pass the bound inside the slot report the transpile's bound,
+// and a start that takes the whole bound leaves the command no time. The fake clock runs the
+// server's start, and a command that times out runs to its deadline.
+func TestTranspileBoundCoversTheServersStart(t *testing.T) {
+	const detail = "quint compile --target=tlaplus main: timed out after 1s; raise depths.ci.exhaustive.timeouts.transpile"
+	for _, tc := range []struct {
+		name     string
+		start    time.Duration // The server's start, of the transpile's 1s.
+		timesOut bool          // The baseline's command reaches its bound.
+		bounds   []time.Duration
+		rows     []string
+	}{
+		{"the command gets what the start left", 600 * time.Millisecond, false, []time.Duration{400 * time.Millisecond, time.Second}, []string{"PASS", "PASS"}},
+		{"a command that reaches it reports the bound", 600 * time.Millisecond, true, []time.Duration{400 * time.Millisecond}, []string{"NORESULT " + detail}},
+		{"a start that takes the whole bound", time.Second, false, nil, []string{"NORESULT " + detail}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, servers, _ := twoTranspiles(t)
+			m.Depths["ci"].Exhaustive.Timeouts["transpile"] = "1s"
+			if len(tc.rows) == 1 {
+				m.Faults = nil
+			}
+			s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
+				time.Sleep(tc.start)
+				return servers.start(ctx, c, port)
+			}
+			var mu sync.Mutex
+			var bounds []time.Duration // The time each command had left, to its deadline.
+			synctest.Test(t, func(t *testing.T) {
+				s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+					switch {
+					case c.Args[0] == "git":
+						return checker.Capture(ctx, c)
+					case isTranspile(c):
+						if c.Timeout != time.Second {
+							t.Errorf("command reports a bound of %v, want the transpile's 1s", c.Timeout)
+						}
+						mu.Lock()
+						bounds = append(bounds, time.Until(c.Deadline))
+						mu.Unlock()
+						if tc.timesOut {
+							time.Sleep(time.Until(c.Deadline))
+							return timedOut(c)
+						}
+						return transpiledFrom(t, c)
+					case tlcSourceOf(t, c) == "baseline":
+						return checker.Output{Text: tlcOK}
+					}
+					return checker.Output{Text: tlcBad, Code: 1}
+				}
+				s.runSearchForTest(t, *m, []string{"exhaustive"})
+			})
+			var rows []string
+			for _, row := range s.results.Rows {
+				got := row.Verdict.Status
+				if got != verdict.Pass {
+					got += " " + row.Verdict.Detail
+				}
+				rows = append(rows, got)
+			}
+			if !slices.Equal(bounds, tc.bounds) || !slices.Equal(rows, tc.rows) {
+				t.Fatalf("command bounds %v, rows %q; want %v, %q", bounds, rows, tc.bounds, tc.rows)
+			}
+		})
+	}
+}
+
+// transpileFixture is a session with a search of the fixture's exhaustive entry, a --jobs pool of
+// jobs slots, and the fake servers it starts, whose start takes start, for tests that call a
+// transpile directly.
+func transpileFixture(t *testing.T, jobs int, start time.Duration) (*session, *search, *fakeServers) {
+	t.Helper()
+	s, m := searchFixture(t)
+	servers := withFakeServers(t, s)
+	s.slots = newSlots(jobs)
+	s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
+		time.Sleep(start) // Whatever its context says, as a start that hangs.
+		return servers.start(ctx, c, port)
+	}
+	q, err := s.newSearch(t.Context(), *m, "exhaustive", *m.Depths["ci"].Exhaustive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file(t, s.work, "tree/model.qnt", "baseline\n")
+	return s, q, servers
+}
+
+// A transpile's bound starts once it holds its slot of the --jobs pool: the wait for the slot is
+// time another check spends inside its own bound, so a transpile that waits long for it still has
+// its whole bound for the server's start and the command. On the fake clock another check holds
+// the one slot for 5s.
+func TestTranspileBoundStartsOnceItHoldsItsSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, q, _ := transpileFixture(t, 1, 600*time.Millisecond)
+		began := time.Now()
+		var startAt, left time.Duration
+		start := s.StartServer
+		s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
+			startAt = time.Since(began)
+			return start(ctx, c, port)
+		}
+		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+			left = time.Until(c.Deadline)
+			time.Sleep(300 * time.Millisecond)
+			return transpiledFrom(t, c)
+		}
+		if err := s.slots.acquire(t.Context(), 1); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			time.Sleep(5 * time.Second) // The other check's run, inside its own bound.
+			s.slots.release(1)
+		}()
+		dir := filepath.Join(s.work, "tree")
+		_, out, err := q.transpile(t.Context(), dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
+		if err != nil || startAt != 5*time.Second || left != 400*time.Millisecond {
+			t.Fatalf("transpile: %v (%+v); server start at +%v, command had %v left; want the start at +5s, once the slot is free, and 400ms left of the 1s bound",
+				err, out, startAt, left)
+		}
+	})
+}
+
+// A transpile that waits for the server's lock, while another transpile's start holds it past this
+// one's bound, stops waiting at its deadline and gives the bound and the field that raises it.
+func TestTranspileStopsWaitingForTheServerAtItsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, q, _ := transpileFixture(t, 2, 3*time.Second)
+		s.Capture = func(_ context.Context, c checker.Command) checker.Output { return transpiledFrom(t, c) }
+		dir := filepath.Join(s.work, "tree")
+		first := make(chan error, 1)
+		go func() {
+			_, _, err := s.transpiled(t.Context(), q, dir, filepath.Join(dir, "model.qnt"), "main", time.Minute)
+			first <- err
+		}()
+		synctest.Wait() // The first transpile holds the server's lock, in its 3s start.
+		file(t, s.work, "other/model.qnt", "other\n")
+		other := filepath.Join(s.work, "other")
+		began := time.Now()
+		_, ran, err := s.transpiled(t.Context(), q, other, filepath.Join(other, "model.qnt"), "main", time.Second)
+		waited := time.Since(began)
+		const want = "quint compile --target=tlaplus main: no Apalache server accepted a connection within the transpile bound of 1s; raise depths.ci.exhaustive.timeouts.transpile"
+		if err == nil || err.Error() != want || !ran.TimedOut() || waited != time.Second {
+			t.Fatalf("second transpile after %v: %v (%+v); want %q after 1s", waited, err, ran, want)
+		}
+		if err := <-first; err != nil {
+			t.Fatalf("first transpile: %v", err)
+		}
+	})
+}
+
+// A transpile whose command fails while another transpile restarts the run's server waits to learn
+// whether its own server still serves only within its bound: at its deadline it ends with the
+// bound and the field that raises it, though the restart still holds the server's lock. On the
+// fake clock the restart takes 3s and the bound is 1s.
+func TestFailedTranspileStopsWaitingForARestartAtItsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, q, servers := transpileFixture(t, 2, 0)
+		s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
+			if len(servers.all()) != 0 {
+				time.Sleep(3 * time.Second) // The restart, whatever its context says.
+			}
+			return servers.start(ctx, c, port)
+		}
+		file(t, s.work, "other/model.qnt", "other\n")
+		dir, other := filepath.Join(s.work, "tree"), filepath.Join(s.work, "other")
+		restarted := make(chan error, 1)
+		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+			if c.Dir == other {
+				return transpiledFrom(t, c)
+			}
+			servers.first(t).kill() // The server crashes under this transpile's command,
+			go func() {
+				_, _, err := s.transpiled(t.Context(), q, other, filepath.Join(other, "model.qnt"), "main", time.Minute)
+				restarted <- err
+			}()
+			synctest.Wait() // and another transpile restarts it, holding the server's lock 3s.
+			return checker.Output{Code: 1, Stderr: "error: Apalache server unavailable\n"}
+		}
+		began := time.Now()
+		_, ran, err := s.transpiled(t.Context(), q, dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
+		waited := time.Since(began)
+		want := fmt.Sprintf("quint compile --target=tlaplus main: timed out after 1s waiting to check the Apalache server on localhost:%d (pid 1000); quint: error: Apalache server unavailable; raise depths.ci.exhaustive.timeouts.transpile", servers.first(t).port)
+		if err == nil || err.Error() != want || !ran.TimedOut() || waited != time.Second {
+			t.Fatalf("failed transpile after %v: %v (%+v); want %q after 1s", waited, err, ran, want)
+		}
+		if err := <-restarted; err != nil {
+			t.Fatalf("the restart's transpile: %v", err)
+		}
+	})
+}
+
+// A transpile whose command fails on a server whose probe answers nothing stops probing at its
+// deadline: it ends with the bound and the field that raises it, and keeps the server, which it
+// could not show had stopped serving. On the fake clock the command takes 600ms of the 1s bound.
+func TestFailedTranspileStopsProbingItsServerAtItsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, q, servers := transpileFixture(t, 1, 0)
+		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+			time.Sleep(600 * time.Millisecond)
+			servers.first(t).hang()
+			return checker.Output{Code: 1, Stderr: "error: Apalache server unavailable\n"}
+		}
+		dir := filepath.Join(s.work, "tree")
+		began := time.Now()
+		_, ran, err := s.transpiled(t.Context(), q, dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
+		waited := time.Since(began)
+		f := servers.first(t)
+		want := fmt.Sprintf("quint compile --target=tlaplus main: timed out after 1s waiting to check the Apalache server on localhost:%d (pid 1000); quint: error: Apalache server unavailable; raise depths.ci.exhaustive.timeouts.transpile", f.port)
+		if err == nil || err.Error() != want || !ran.TimedOut() || waited != time.Second || f.wasStopped() {
+			t.Fatalf("failed transpile after %v: %v (%+v), server stopped %t; want %q after 1s and the server kept", waited, err, ran, f.wasStopped(), want)
+		}
+	})
+}
+
+// A transpile whose command fails at its deadline takes no lock to learn how its server fared, even
+// where the lock is free: the deadline has passed, so the row gives the bound and the field that
+// raises it, not the exit of a server that crashed under the command. On the fake clock the
+// command runs its whole 1s bound and fails.
+func TestFailedTranspileTakesNoFreeLockAfterItsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, q, servers := transpileFixture(t, 1, 0)
+		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+			servers.first(t).kill()
+			time.Sleep(time.Until(c.Deadline)) // Its output is read once the deadline has passed.
+			return checker.Output{Code: 1, Stderr: "error: Apalache server unavailable\n"}
+		}
+		dir := filepath.Join(s.work, "tree")
+		_, ran, err := s.transpiled(t.Context(), q, dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
+		want := fmt.Sprintf("quint compile --target=tlaplus main: timed out after 1s waiting to check the Apalache server on localhost:%d (pid 1000); quint: error: Apalache server unavailable; raise depths.ci.exhaustive.timeouts.transpile", servers.first(t).port)
+		if err == nil || err.Error() != want || !ran.TimedOut() {
+			t.Fatalf("failed transpile: %v (%+v); want %q", err, ran, want)
+		}
+	})
+}
+
+// A start whose context has ended starts no launcher: its probe of the port, which the context cut
+// short, tells nothing of the port. A launcher it started would name its pid in the error.
+func TestStartApalacheStartsNothingAfterItsDeadline(t *testing.T) {
+	dir := t.TempDir()
+	file(t, dir, "apalache-mc", "#!/bin/sh\nexec sleep 600\n")
+	ended, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	proc, err := startApalache(ended, checker.Command{Args: []string{filepath.Join(dir, "apalache-mc"), "server", "--port=1"}, Dir: dir}, 1)
+	if proc != nil || err == nil || err.Error() != "started nothing: context deadline exceeded" {
+		t.Fatalf("start after the deadline: %v, %v; want no process and %q", proc, err, "started nothing: context deadline exceeded")
+	}
+}
+
+// The probe of a real server dials within its context: one whose context has ended connects to
+// nothing, though the port accepts, so the start's probes and a failed transpile's end with the
+// transpile's bound.
+func TestApalacheProbeDialsWithinItsContext(t *testing.T) {
+	l, err := net.Listen("tcp", "localhost:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	p := apalacheProcess{addr: l.Addr().String()}
+	if !p.Accepts(t.Context()) {
+		t.Fatal("a probe within a live context did not connect to a port that accepts")
+	}
+	ended, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	if p.Accepts(ended) {
+		t.Fatal("a probe whose deadline had passed connected")
+	}
+}
+
+// A transpile that arrives at the server's lock while another waits for it writes nothing that the
+// waiter reads once the lock's release wakes it. A woken waiter reads the lock of the server's
+// condition before it holds the server's mutex (sync.Cond.Wait), so the condition has its lock from
+// when the server is made. The race detector cannot see that read: go builds sync without race
+// instrumentation of its memory (noRaceFuncPkgs in cmd/internal/objabi/pkgspecial.go, read by
+// cmd/compile/internal/ssagen/ssa.go:339-341, at go1.27.3). So a goroutine of the test makes the
+// same read as the waiter does, outside the mutex and ordered after nothing the arrival did; under
+// -race an arrival that writes the condition's lock is a data race with it.
+func TestApalacheServerLockWakesAWaiterAnotherArrivedBeside(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := (&session{}).apalacheServer()
+		if err := a.lock(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var took atomic.Int32
+		var transpiles sync.WaitGroup
+		take := func() {
+			if err := a.lock(t.Context()); err != nil {
+				t.Error(err)
+				return
+			}
+			took.Add(1)
+			a.unlock()
+		}
+		transpiles.Go(take)
+		synctest.Wait() // The waiter waits on the server's condition.
+		transpiles.Go(func() {
+			time.Sleep(time.Second) // On the fake clock: once the arrival and the waiter have both taken the lock.
+			if a.free.L != sync.Locker(&a.mu) {
+				t.Error("the server's condition does not wait on the server's mutex")
+			}
+		})
+		transpiles.Go(take) // The arrival, beside the waiter.
+		synctest.Wait()
+		a.unlock() // The release wakes both.
+		transpiles.Wait()
+		if took.Load() != 2 {
+			t.Fatalf("%d of the two transpiles took the lock", took.Load())
+		}
+	})
 }
 
 // launcherFixture puts script where the run looks for the Apalache launcher, and uses the real
@@ -292,23 +607,65 @@ func TestApalacheServerOnATakenPortIsNoResult(t *testing.T) {
 }
 
 // A server that never accepts a connection reaches the transpile's own bound, which names the
-// field that raises it, and the run kills it.
+// field that raises it: on the fake clock, the start's context ends at the bound.
 func TestApalacheServerThatNeverAcceptsReachesTheTranspileBound(t *testing.T) {
-	pidFile := filepath.Join(t.TempDir(), "pid")
-	s, m, _ := launcherFixture(t, "echo $$ > '"+pidFile+"'\nexec sleep 600\n")
+	s, m := searchFixture(t)
 	m.Depths["ci"].Exhaustive.Timeouts["transpile"] = "1s"
-	s.runSearchForTest(t, *m, []string{"exhaustive"})
-	onlyNoResult(t, s, "quint compile --target=tlaplus main: the Apalache server on localhost:")
-	if detail := s.results.Rows[0].Verdict.Detail; !strings.HasSuffix(detail, " did not accept a connection within 1s; raise depths.ci.exhaustive.timeouts.transpile") {
-		t.Fatalf("detail %q", detail)
+	var waited time.Duration
+	s.StartServer = func(ctx context.Context, _ checker.Command, _ int) (Server, error) {
+		began := time.Now()
+		<-ctx.Done() // It never accepts a connection.
+		waited = time.Since(began)
+		return nil, fmt.Errorf("pid 1000 did not accept a connection: %w", ctx.Err())
 	}
-	data, err := os.ReadFile(pidFile)
+	synctest.Test(t, func(t *testing.T) {
+		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+			t.Errorf("a checker ran without a server: %v", c.Args)
+			return checker.Output{}
+		}
+		s.runSearchForTest(t, *m, []string{"exhaustive"})
+	})
+	onlyNoResult(t, s, "quint compile --target=tlaplus main: the Apalache server on localhost:")
+	if detail := s.results.Rows[0].Verdict.Detail; !strings.HasSuffix(detail, " did not accept a connection within the transpile bound of 1s; raise depths.ci.exhaustive.timeouts.transpile") ||
+		waited != time.Second || len(tlcPorts.held) != 0 {
+		t.Fatalf("detail %q, start waited %v, ports held %v", detail, waited, tlcPorts.held)
+	}
+}
+
+// The real start stops a launcher that has not accepted a connection when its context ends. The
+// test ends the context only once the launcher has written its pid, its own start signal, so no
+// clock decides whether the launcher ran before the start gave up on it.
+func TestStartApalacheStopsALauncherThatNeverAccepts(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "pid")
+	file(t, dir, "apalache-mc", "#!/bin/sh\necho $$ > '"+pidFile+".new'\nmv '"+pidFile+".new' '"+pidFile+"'\nexec sleep 600\n")
+	port, err := probePort()
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := startApalache(ctx, checker.Command{Args: []string{filepath.Join(dir, "apalache-mc")}, Dir: dir}, port)
+		result <- err
+	}()
+	for !manifest.RegularFile(pidFile) {
+		select {
+		case err := <-result:
+			t.Fatalf("the start returned before the launcher started: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	err = <-result
+	data, readErr := os.ReadFile(pidFile)
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) || len(tlcPorts.held) != 0 {
-		t.Fatalf("launcher pid %d still exists (%v), or ports stay held: %v", pid, err, tlcPorts.held)
+	if err == nil || !strings.HasSuffix(err.Error(), " did not accept a connection: context canceled") || readErr != nil || pid == 0 {
+		t.Fatalf("start: %v; pid file %q (%v)", err, data, readErr)
+	}
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("launcher pid %d still exists (%v)", pid, err)
 	}
 }
 
@@ -316,40 +673,44 @@ func TestApalacheServerThatNeverAcceptsReachesTheTranspileBound(t *testing.T) {
 func TestRunStopsItsApalacheServer(t *testing.T) {
 	for _, end := range []string{"done", "interrupt", "limit"} {
 		t.Run(end, func(t *testing.T) {
-			s, m := searchFixture(t)
-			servers := withFakeServers(t, s)
 			t.Setenv("MODELS_JAVA", "1")
-			s.env["APALACHE_VERSION"] = "0.62.4"
-			s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
-			options := Options{Depth: "ci", Jobs: 1}
-			if end == "limit" {
-				ci := m.Depths["ci"]
-				ci.Limit = "200ms"
-				m.Depths["ci"] = ci
-				options.EnforceLimit = true
-			}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-				if isTranspile(c) {
-					return checker.Output{Text: transpiled}
+			// On the fake clock the limit ends only once every goroutine of the run waits, so the
+			// run reaches its server's start first, however loaded the machine is.
+			synctest.Test(t, func(t *testing.T) {
+				s, m := searchFixture(t)
+				servers := withFakeServers(t, s)
+				s.env["APALACHE_VERSION"] = "0.62.4"
+				s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+				options := Options{Depth: "ci", Jobs: 1}
+				if end == "limit" {
+					ci := m.Depths["ci"]
+					ci.Limit = "200ms"
+					m.Depths["ci"] = ci
+					options.EnforceLimit = true
 				}
-				if end == "done" {
-					return checker.Output{Text: tlcOK}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+					if isTranspile(c) {
+						return checker.Output{Text: transpiled}
+					}
+					if end == "done" {
+						return checker.Output{Text: tlcOK}
+					}
+					if end == "interrupt" {
+						cancel()
+					}
+					<-ctx.Done()
+					return checker.Output{Code: -1, Problem: "interrupted"}
 				}
-				if end == "interrupt" {
-					cancel()
+				if _, err := s.Run(ctx, []selection.Model{selected(*m, "exhaustive")}, options); err != nil {
+					t.Fatal(err)
 				}
-				<-ctx.Done()
-				return checker.Output{Code: -1, Problem: "interrupted"}
-			}
-			if _, err := s.Run(ctx, []selection.Model{selected(*m, "exhaustive")}, options); err != nil {
-				t.Fatal(err)
-			}
-			started := servers.all()
-			if len(started) != 1 || !started[0].wasStopped() || tlcPorts.held[started[0].port] {
-				t.Fatalf("servers %d, stopped %t, ports held %v", len(started), len(started) == 1 && started[0].wasStopped(), tlcPorts.held)
-			}
+				started := servers.all()
+				if len(started) != 1 || !started[0].wasStopped() || tlcPorts.held[started[0].port] {
+					t.Fatalf("servers %d, stopped %t, ports held %v", len(started), len(started) == 1 && started[0].wasStopped(), tlcPorts.held)
+				}
+			})
 		})
 	}
 }

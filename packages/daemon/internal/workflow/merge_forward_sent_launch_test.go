@@ -25,8 +25,7 @@ import (
 // askRowEnds is the daemon's executor ending LEGION-208's queued ask row, whatever role it asks:
 // under the fact lock (intake.SerializeFacts) the row leaves the outbox, and the workflow settles
 // its end (MergeForwardAskEnded) with delivered and told, the launch the delivery reached (0 for
-// an undelivered row, and for a delivery the listener named no holder of), and launch, the
-// claim's launch as the executor reads it at the end.
+// an undelivered row), and launch, the claim's launch as the executor reads it at the end.
 func askRowEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, delivered bool, told, launch uint64) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -87,11 +86,11 @@ func TestAnAskRowEndedUndeliveredLeavesItsLaunchToBeToldAgain(t *testing.T) {
 	}
 }
 
-// The row sent again at launch 2 is delivered while the listener names no holder, so the delivery
-// names no launch told. It is still taken as told to the launch it was sent at: the record's ask
-// names launch 2, and the end sends launch 2 nothing more. Recording nothing for it would send the
-// ask to launch 2 again at this end, and at the end of every such row after it.
-func TestASentAgainRowDeliveredWithNoHolderIsToldItsLaunch(t *testing.T) {
+// The row sent again at launch 2 is delivered and its end names no launch told. It is still taken
+// as told to the launch it was sent at: the record's ask names launch 2, and the end sends launch 2
+// nothing more. Recording nothing for it would send the ask to launch 2 again at this end, and at
+// the end of every such row after it.
+func TestASentAgainRowDeliveredWithNoLaunchToldIsToldItsLaunch(t *testing.T) {
 	t.Parallel()
 	pool := sentAgainAtLaunch2(t)
 	askRowEnds(t, pool, readsAfter(3*time.Minute), true, 0, 2)
@@ -128,13 +127,11 @@ func TestAnOlderAskRowDeliveredRecordsNothingOnANewerAsk(t *testing.T) {
 	}
 }
 
-// A newer ask of the same head and role was made after the row was queued for launch 2 - as a
-// daemon before this one made one when the pull request was reopened at that head, which drops the
-// record's ask, and two reads confirmed the conflict again - and the newer ask's own row told
-// launch 2. The older row then ends undelivered while the claim is still at launch 2: launch 2 was
-// told, by the newer ask's row, so the end sends it nothing and the record keeps launch 2. An end
-// that read the newer ask as the row's own and took its launch back would send launch 2 the ask a
-// second time.
+// The record holds a newer ask of the same head and role, as made by a daemon before this one.
+// The newer ask's own row told launch 2. The older row then ends undelivered while the claim is
+// still at launch 2: launch 2 was told, by the newer ask's row, so the end sends it nothing and
+// the record keeps launch 2. An end that read the newer ask as the row's own and took its launch
+// back would send launch 2 the ask a second time.
 func TestAnOlderAskRowEndedUndeliveredLeavesANewerAskOfItsHeadAsItIs(t *testing.T) {
 	t.Parallel()
 	pool := sentAgainAtLaunch2(t)
@@ -153,11 +150,11 @@ func TestAnOlderAskRowEndedUndeliveredLeavesANewerAskOfItsHeadAsItIs(t *testing.
 }
 
 // The pull request closes while the row sent again at launch 2 is queued, and the row ends
-// undelivered on the closed pull request, which sends nothing. A reopen drops the record's ask (the
-// reopened record carries none), and the conflict two reads confirm on the reopened head asks
-// nothing afresh: the issue stands in the tester's round, which no conflict interrupts
-// (classify.ConflictDefersForRound), so the ask the earlier daemon made is not made again.
-func TestAnAskRowEndedOnAClosedPullRequestIsNotAskedAgainAfterTheReopen(t *testing.T) {
+// undelivered on the closed pull request, which sends nothing. A same-head reopen keeps the
+// recorded ask and sends it again to launch 2 with the tester held (askAtReopen). Reconfirming
+// the conflict asks nothing afresh: the merge is still owed and a new ask does not interrupt
+// the tester's round (classify.ConflictDefersForRound).
+func TestAnAskRowEndedOnAClosedPullRequestIsAskedAgainAfterTheReopen(t *testing.T) {
 	t.Parallel()
 	pool := sentAgainAtLaunch2(t)
 	closed := firstConflictRead.Add(4 * time.Minute)
@@ -168,17 +165,21 @@ func TestAnAskRowEndedOnAClosedPullRequestIsNotAskedAgainAfterTheReopen(t *testi
 	}
 	applyRefusingNothing(t, pool, readsAfter(6*time.Minute), intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/LEGION-208", HeadSHA: conflictHead, UpdatedAt: closed.Add(2 * time.Minute), Reopened: true})
-	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf != nil {
-		t.Fatalf("after the reopen the record's ask is %+v, want none: the reopen drops it", mf)
+	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Asked() != claim.RoleImplementer || mf.SentLaunch != 1 {
+		t.Fatalf("after the reopen the record's ask is %+v, want the implementer's ask kept, still told launch 1", mf)
 	}
-	before := len(mergeForwardMessages(t, pool))
+	after := mergeForwardMessages(t, pool)
+	if got := toldWho(after); !reflect.DeepEqual(got, []string{"tester hold", "implementer ask", "tester hold"}) {
+		t.Errorf("after the reopen the merge-forward messages are %v, want the existing [tester hold] followed by [implementer ask tester hold]", got)
+	}
 	applyRefusingNothing(t, pool, readsAfter(10*time.Minute), conflictingRead(requiresCurrent))
 	applyRefusingNothing(t, pool, readsAfter(10*time.Minute+conflictConfirmWait), conflictingRead(requiresCurrent))
-	if got := toldWho(mergeForwardMessages(t, pool)[before:]); len(got) != 0 {
-		t.Errorf("after the reopened head's conflict was confirmed the merge-forward messages queued are %v, want none: the tester's round is asked nothing", got)
+	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, after) {
+		t.Errorf("after the reopened head's conflict was confirmed the merge-forward messages are %v, want the reopen's %v with no further messages", toldWho(got), toldWho(after))
 	}
-	if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != conflictHead || pr.MergeForward != nil {
-		t.Errorf("after the reopened head's conflict the record holds %q conflicting and the ask %+v, want the conflict recorded and no ask",
+	if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != conflictHead ||
+		pr.MergeForward == nil || pr.MergeForward.Asked() != claim.RoleImplementer || pr.MergeForward.SentLaunch != 1 {
+		t.Errorf("after the reopened head's conflict the record holds %q conflicting and the ask %+v, want the conflict recorded and the implementer's ask kept, told launch 1",
 			pr.ConflictingHead, pr.MergeForward)
 	}
 }

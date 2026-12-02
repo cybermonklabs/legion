@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode"
-	"unicode/utf16"
 )
 
 const Path = "tests/models/manifest.json"
@@ -121,7 +121,7 @@ func read(root string) (Manifest, error) {
 	return Manifest{document: document, models: models, root: root}, nil
 }
 
-var rootMarkers = [...]string{"tools/go.mod", ToolRows}
+var rootMarkers = [...]string{"tools/go.mod", ToolRows, "go.work", "go.work.sum"}
 
 // Root walks up from the working directory. A checkout made with git archive need not hold .git.
 func Root(start string) (string, error) {
@@ -158,10 +158,11 @@ func load(ctx context.Context, root string, record func(string)) (Manifest, erro
 		return Manifest{}, err
 	}
 	ids := make(set)
+	uses := sync.OnceValues(func() ([]string, error) { return workUses(ctx, resolved) })
 	for i, item := range m.models {
 		model, ok := item.(object)
 		v := modelValidator(i, model)
-		v.root, v.git, v.record = resolved, git, record
+		v.root, v.git, v.record, v.workUses = resolved, git, record, uses
 		if !ok {
 			return Manifest{}, v.error("model", "expected an object")
 		}
@@ -260,8 +261,15 @@ func effectiveFaults(depth object) object {
 	return module
 }
 
-// Use json.dumps's separators and ASCII escapes, preserving key order at every level.
+// writeJSON preserves key order and the listing's separators, using Go's JSON
+// quoting without escaping HTML characters.
 func writeJSON(w *bytes.Buffer, value any) {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	writeJSONValue(w, enc, value)
+}
+
+func writeJSONValue(w *bytes.Buffer, enc *json.Encoder, value any) {
 	switch v := value.(type) {
 	case object:
 		w.WriteByte('{')
@@ -269,9 +277,9 @@ func writeJSON(w *bytes.Buffer, value any) {
 			if i > 0 {
 				w.WriteString(", ")
 			}
-			writeJSON(w, key)
+			writeJSONValue(w, enc, key)
 			w.WriteString(": ")
-			writeJSON(w, v.get(key))
+			writeJSONValue(w, enc, v.get(key))
 		}
 		w.WriteByte('}')
 	case []any:
@@ -280,38 +288,13 @@ func writeJSON(w *bytes.Buffer, value any) {
 			if i > 0 {
 				w.WriteString(", ")
 			}
-			writeJSON(w, item)
+			writeJSONValue(w, enc, item)
 		}
 		w.WriteByte(']')
 	case string:
-		w.WriteByte('"')
-		for _, r := range v {
-			switch {
-			case r > 0xffff:
-				a, b := utf16.EncodeRune(r)
-				fmt.Fprintf(w, `\u%04x\u%04x`, a, b)
-			case r >= 0x7f:
-				fmt.Fprintf(w, `\u%04x`, r)
-			case r == '\\' || r == '"':
-				w.WriteByte('\\')
-				w.WriteRune(r)
-			case r == '\t':
-				w.WriteString(`\t`)
-			case r == '\r':
-				w.WriteString(`\r`)
-			case r == '\n':
-				w.WriteString(`\n`)
-			case r == '\f':
-				w.WriteString(`\f`)
-			case r == '\b':
-				w.WriteString(`\b`)
-			case r < ' ':
-				fmt.Fprintf(w, `\u%04x`, r)
-			default:
-				w.WriteRune(r)
-			}
-		}
-		w.WriteByte('"')
+		// Encoding a string into a bytes.Buffer cannot fail. Drop Encode's newline.
+		_ = enc.Encode(v)
+		w.Truncate(w.Len() - 1)
 	case nil:
 		w.WriteString("null")
 	default:

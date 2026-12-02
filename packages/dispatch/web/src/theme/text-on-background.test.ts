@@ -5,6 +5,7 @@ import * as ts from "typescript";
 
 import * as classes from "./classes";
 import type * as P from "./palette";
+import * as shellClasses from "./shell-classes";
 
 /**
  * `palette.test.ts` verifies every *registered* foreground/background pair meets WCAG AA.
@@ -27,10 +28,9 @@ import type * as P from "./palette";
  * Deliberately out of scope, and why:
  * - A text composite with no background-setting ancestor anywhere in its own file (e.g. a `<p>`
  *   rendered straight into whatever the *caller* wraps it in) inherits a background this test
- *   cannot see without full cross-file component-tree analysis. These are recorded as
- *   `UNRESOLVED_FILES` below for visibility, not failed — the export's own name (`OnCanvas`,
- *   `OnSurface`, `OnSurfaceMuted`) documents the developer's intent, and `palette.test.ts`
- *   already verifies that composite against the background its name claims.
+ *   cannot see without full cross-file component-tree analysis. The scan skips these
+ *   compositions. `palette.test.ts` verifies each composite against the background its name
+ *   claims (`OnCanvas`, `OnSurface`, `OnSurfaceMuted`).
  * - `checkboxAccent` sets a checkbox's `accent-color`, not text color — WCAG contrast math for
  *   text doesn't apply to it, so it's excluded from the text-composite set entirely.
  * - `disclosureButtonText`'s resting state deliberately reuses `TEXT_DISABLED`'s WCAG-exempt
@@ -49,13 +49,17 @@ const THEME_DIR = import.meta.dir;
 const WEB_SRC_ROOT = join(THEME_DIR, "..");
 
 // ------------------------------------------------------------------------------------------
-// Step 1: classify every string-valued `classes.ts` export as a background and/or text role,
-// by parsing its own source text (not the evaluated module — the tokens must appear literally
-// for Tailwind's scanner to see them, exactly `no-raw-colors.test.ts`'s premise).
+// Step 1: classify the literal strings and templates exported by the theme's two modules of
+// classes (`classes.ts`, and `shell-classes.ts`, the strings of the shell) as background and/or
+// text roles. Read their source, not the evaluated modules: Tailwind needs to see the tokens
+// literally, so each interpolation must refer to a class string already written there.
+// `shell-classes.ts` is read first, since templates of `classes.ts` interpolate its strings.
 // ------------------------------------------------------------------------------------------
 
-const classesSource = readFileSync(join(THEME_DIR, "classes.ts"), "utf8");
-const EXPORT_PATTERN = /export const ([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"([^"]*)";/g;
+const classesSource = ["shell-classes.ts", "classes.ts"]
+  .map((name) => readFileSync(join(THEME_DIR, name), "utf8"))
+  .join("\n");
+const classesFile = ts.createSourceFile("classes.ts", classesSource, ts.ScriptTarget.Latest);
 
 interface SwatchPair {
   readonly light: string;
@@ -109,12 +113,38 @@ function classifyComposite(value: string): { bg?: SwatchPair; text?: SwatchPair 
 
 const bgComposites = new Map<string, SwatchPair>();
 const textComposites = new Map<string, SwatchPair>();
-for (const match of classesSource.matchAll(EXPORT_PATTERN)) {
-  const [, name, value] = match;
-  if (EXEMPT_TEXT_IDENTIFIERS.has(name)) continue;
-  const { bg, text } = classifyComposite(value);
-  if (bg !== undefined) bgComposites.set(name, bg);
-  if (text !== undefined) textComposites.set(name, text);
+const classStrings = new Map<string, string>();
+for (const statement of classesFile.statements) {
+  if (
+    !ts.isVariableStatement(statement) ||
+    !(statement.declarationList.flags & ts.NodeFlags.Const)
+  ) {
+    continue;
+  }
+  const exported = statement.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword);
+  for (const { name, initializer } of statement.declarationList.declarations) {
+    if (!ts.isIdentifier(name) || initializer === undefined) continue;
+    let value: string;
+    if (ts.isStringLiteralLike(initializer)) {
+      value = initializer.text;
+    } else if (ts.isTemplateExpression(initializer)) {
+      value = initializer.head.text;
+      for (const { expression, literal } of initializer.templateSpans) {
+        const part = ts.isIdentifier(expression) ? classStrings.get(expression.text) : undefined;
+        if (part === undefined) {
+          throw new Error(`Could not resolve ${expression.getText(classesFile)} in ${name.text}`);
+        }
+        value += part + literal.text;
+      }
+    } else {
+      continue;
+    }
+    classStrings.set(name.text, value);
+    if (!exported || EXEMPT_TEXT_IDENTIFIERS.has(name.text)) continue;
+    const { bg, text } = classifyComposite(value);
+    if (bg !== undefined) bgComposites.set(name.text, bg);
+    if (text !== undefined) textComposites.set(name.text, text);
+  }
 }
 /** `export const badgeMed = { bg: "...", text: "..." };` — an object-valued composite whose
  * `.bg`/`.text` properties are each classified exactly like a standalone string export, then
@@ -144,12 +174,12 @@ test("classifies a non-trivial number of background and text composites", () => 
 test("reads a page token through the swatch pair PAGE_COLORS says it renders", () => {
   // `pageInkFill` is `bg-page-ink text-page-paper`: neither token names a Tailwind shade, so
   // only the page-token branch can resolve them.
-  expect(classes.pageInkFill).toBe("bg-page-ink text-page-paper");
+  expect(shellClasses.pageInkFill).toBe("bg-page-ink text-page-paper");
   const expected = {
     bg: { dark: "slate-100", light: "page-ink" },
     text: { dark: "slate-950", light: "page-paper" },
   };
-  expect(classifyComposite(classes.pageInkFill)).toEqual(expected);
+  expect(classifyComposite(shellClasses.pageInkFill)).toEqual(expected);
   expect(bgComposites.get("pageInkFill")).toEqual(expected.bg);
   expect(textComposites.get("pageInkFill")).toEqual(expected.text);
 });
@@ -318,21 +348,9 @@ interface Offender {
   readonly textIdentifier: string;
 }
 
-const offenders: Offender[] = [];
-const unresolved: { file: string; line: number; textIdentifier: string }[] = [];
-
-for (const file of componentFiles) {
-  const relativePath = file.slice(WEB_SRC_ROOT.length + 1);
-  const source = readFileSync(file, "utf8");
-  for (const finding of scanFile(file, source)) {
-    if (finding.bgIdentifiers.length === 0) {
-      unresolved.push({
-        file: relativePath,
-        line: finding.line,
-        textIdentifier: finding.textIdentifier,
-      });
-      continue;
-    }
+function findOffenders(file: string, findings: readonly Finding[]): Offender[] {
+  const offenders: Offender[] = [];
+  for (const finding of findings) {
     const text = textComposites.get(finding.textIdentifier);
     if (text === undefined) continue;
     for (const bgIdentifier of finding.bgIdentifiers) {
@@ -343,13 +361,23 @@ for (const file of componentFiles) {
       if (!registeredPairs.has(key)) {
         offenders.push({
           bgIdentifier,
-          file: relativePath,
+          file,
           line: finding.line,
           textIdentifier: finding.textIdentifier,
         });
       }
     }
   }
+  return offenders;
+}
+
+const offenders: Offender[] = [];
+
+for (const file of componentFiles) {
+  const relativePath = file.slice(WEB_SRC_ROOT.length + 1);
+  const source = readFileSync(file, "utf8");
+  const findings = scanFile(file, source);
+  offenders.push(...findOffenders(relativePath, findings));
 }
 
 describe("every text-on-background composition with a statically resolvable background is registered", () => {
@@ -359,4 +387,42 @@ describe("every text-on-background composition with a statically resolvable back
   test("no component composes a text role onto a background role the contrast table doesn't cover", () => {
     expect(offenders).toEqual([]);
   });
+});
+
+test("a template-literal export of the theme's modules of classes is classified and its pairs are checked", () => {
+  expect(bgComposites.get("kbdHint")).toEqual({ dark: "slate-800", light: "slate-100" });
+  expect(textComposites.get("kbdHint")).toEqual({ dark: "slate-400", light: "slate-600" });
+  expect(bgComposites.get("pageHeaderControl")).toEqual({ dark: "slate-950", light: "page-paper" });
+  expect(textComposites.get("pageHeaderControl")).toEqual({
+    dark: "slate-300",
+    light: "page-muted",
+  });
+
+  // Each resting pair is registered. The inherited muted text of a different surface is not.
+  const file = "controls.tsx";
+  const findings = scanFile(
+    file,
+    [
+      "<>",
+      "  <kbd className={kbdHint}><span className={textMutedOnSurface} /></kbd>",
+      "  <button className={pageHeaderControl}><span className={textMutedOnSurface} /></button>",
+      "  <div className={surfaceMutedBg}><span className={textMutedOnSurface} /></div>",
+      "</>",
+    ].join("\n")
+  );
+  expect(findings).toContainEqual({
+    bgIdentifiers: ["kbdHint"],
+    line: 2,
+    textIdentifier: "kbdHint",
+  });
+  expect(findings).toContainEqual({
+    bgIdentifiers: ["pageHeaderControl"],
+    line: 3,
+    textIdentifier: "pageHeaderControl",
+  });
+  expect(findOffenders(file, findings)).toEqual([
+    { bgIdentifier: "kbdHint", file, line: 2, textIdentifier: "textMutedOnSurface" },
+    { bgIdentifier: "pageHeaderControl", file, line: 3, textIdentifier: "textMutedOnSurface" },
+    { bgIdentifier: "surfaceMutedBg", file, line: 4, textIdentifier: "textMutedOnSurface" },
+  ]);
 });

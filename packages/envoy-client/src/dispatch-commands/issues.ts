@@ -24,6 +24,7 @@ import {
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { relatedCheckLines } from "../related-check";
+import { printableJson } from "../runner-log";
 import { pageSummaryText, searchAnswer } from "../search-answer";
 import { otherAdviceLines, renderAdvice } from "./advice";
 import {
@@ -51,6 +52,12 @@ import {
   writeMayHaveLanded,
 } from "./failures";
 import { linkFor } from "./links";
+import {
+  refuseServerWithoutAdvances,
+  refuseServerWithoutDueDate,
+  refuseUnsavedDueDate,
+  refuseUnsavedRepository,
+} from "./older-server";
 import {
   claimText,
   holdsSession,
@@ -132,30 +139,6 @@ function duplicateCandidates(error: DispatchServiceError): DuplicateCandidate[] 
   if (error.candidates === undefined || !error.candidates.every(isDuplicateCandidate)) throw error;
   return error.candidates;
 }
-/** A Dispatch server from before the repository fields that takes a write naming `repo` answers
- *  without the field: it did not save the repository, and that must not pass as a success. The
- *  error says what the server did do, so the agent does not repeat the rest of the write. */
-function refuseUnsavedRepository(
-  verb: "created" | "updated" | "already holds",
-  issue: { readonly key: string; readonly repo?: string | null },
-  repo: string | undefined
-): void {
-  if (repo === undefined || issue.repo !== undefined) return;
-  const lost = repo === "" ? "the repository was not cleared" : `${repo} was not saved`;
-  throw new Error(
-    `Dispatch ${verb} ${issue.key} without its repository: this Dispatch server predates repository fields, so ${lost}; upgrade the server`
-  );
-}
-
-/** A Dispatch server from before priorities answers a read without `advances_revision` and
- *  refuses a write naming `advances`, so a call that names `advances` says so and sends nothing,
- *  the closing reason included. */
-function refuseServerWithoutAdvances(issue: IssueDetails): void {
-  if (issue.advances_revision !== undefined) return;
-  throw new Error(
-    `Dispatch read ${issue.key} without its advances: this Dispatch server predates priorities, so nothing was sent; upgrade the server`
-  );
-}
 
 /** The clause a 409 ADVANCES_REVISION adds to the refusal: how the caller answers it, since the
  *  server's sentence speaks of the API's field and not of this command's flags. In both of the
@@ -181,6 +164,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
   const assignee = optionalString(args, "assignee");
   const components = optionalComponents(args, "components");
   const repo = optionalString(args, "repo");
+  const dueDate = optionalNullableString(args, "due_date");
   const labels = args.labels;
   const blockedBy = args.blocked_by;
   const advances = optionalStringArray(args, "advances");
@@ -198,10 +182,12 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
       ...(assignee === undefined ? {} : { assignee }),
       ...(components === undefined ? {} : { components }),
       ...(repo === undefined ? {} : { repo }),
+      ...(dueDate === undefined ? {} : { due_date: dueDate }),
       ...(Array.isArray(labels) ? { labels: labels as string[] } : {}),
       actor,
     });
     refuseUnsavedRepository(created.created ? "created" : "already holds", created, repo);
+    refuseUnsavedDueDate(created.created ? "created" : "already holds", created, dueDate);
     const adviceLines = await otherAdviceLines(async () => {
       const componentGuidance = await architectureGuidance(
         client,
@@ -282,6 +268,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const parent = optionalNullableString(args, "parent");
   const components = optionalComponents(args, "components");
   const repo = optionalString(args, "repo");
+  const dueDate = optionalNullableString(args, "due_date");
   const rankBefore = optionalString(args, "before");
   const rankAfter = optionalString(args, "after");
   const priority = optionalPriority(args, "priority");
@@ -304,6 +291,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     throw refusalWithCode(error);
   }
   if (advances !== undefined) refuseServerWithoutAdvances(before);
+  if (dueDate !== undefined) refuseServerWithoutDueDate(before);
   // The command replaces the issue's own set. The revision it carries is the caller's alone: a
   // revision says which read the whole set answers, and only a read the caller saw can be that
   // read. The revision of this command's own read would let the set retract a relation another
@@ -397,6 +385,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ...advancesWrite,
       ...(components === undefined ? {} : { components }),
       ...(repo === undefined ? {} : { repo: repo === "" ? null : repo }),
+      // `--due-date ''` clears as `--clear-due-date` does, as an empty `--parent` does: the server
+      // clears the day on JSON null and refuses a blank one (400 DUE_DATE_INPUT).
+      ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
       ...(sentLinks === undefined ? {} : { external_links: sentLinks }),
       ...(rank === undefined ? {} : { rank }),
       actor,
@@ -434,6 +425,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     throw withAccount(error, [taken, landed].filter((clause) => clause !== "").join("; "));
   }
   refuseUnsavedRepository("updated", after, repo);
+  refuseUnsavedDueDate("updated", after, dueDate);
   const links = after.external_links ?? [];
   const linkCount = `(${links.length} ${links.length === 1 ? "link" : "links"})`;
   // What the issue states itself after the write: the answer carries the inherited ones beside
@@ -503,6 +495,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
             ? `repo cleared (resolves to ${after.resolved_repo ?? "none"})`
             : `repo -> ${after.repo}`,
         ]),
+    ...(dueDate === undefined
+      ? []
+      : [after.due_date === null ? "due date cleared" : `due date -> ${after.due_date}`]),
   ];
   const adviceLines = renderAdvice(input.tool, after.key, after.advice, {
     setsStatus: status !== undefined,
@@ -742,12 +737,13 @@ function issueListingLine(row: IssueSummary, agents: LiveAgents | undefined): st
   );
 }
 
-/** Whether the whole output of a call is one JSON object a program reads: `dispatch issues
- *  --json`. The CLI prints such an output whole, also on a host that cuts long output, since a cut
- *  object is no JSON object, and prints its own notes on standard error. */
+/** Whether a call prints JSON that a program reads without the CLI's own lines. */
 export function printsJson(tool: string, args: Readonly<Record<string, unknown>>): boolean {
-  const { json } = args;
-  return tool === "dispatch_issues" && json === true;
+  const { project, json } = args;
+  return (
+    json === true &&
+    (tool === "dispatch_issues" || (tool === "dispatch_results" && project === undefined))
+  );
 }
 
 /** `dispatch issues`: one project's issues, filtered and paged as the arguments ask, as lines or,
@@ -950,9 +946,16 @@ export async function resultsCommand(
   }
   const issue = stringArg(args, "issue");
   const at = optionalString(args, "at");
-  const brief = optionalBoolean(args, "brief") === true;
+  const json = optionalBoolean(args, "json") === true;
   const results = await client.issueResults(issue, at, reading.cut);
   const checks = results.checks ?? [];
+  const details = {
+    issue,
+    checks: checks.length,
+    results: checks.reduce((total, check) => total + (check.results ?? []).length, 0),
+  };
+  if (json) return { text: printableJson(JSON.stringify(results, null, 2)), details };
+  const brief = optionalBoolean(args, "brief") === true;
   // A basis omits the issue's own repository. Resolve it only for the two answers that name
   // that repository, once per check owner, including a check inherited from an ancestor.
   const repositories: Record<string, string> = {};
@@ -972,11 +975,7 @@ export async function resultsCommand(
     })
   );
   return {
-    text: formatCheckResults(results, { brief, repositories, asOf: reading.cut?.asOf }),
-    details: {
-      issue,
-      checks: checks.length,
-      results: checks.reduce((total, check) => total + (check.results ?? []).length, 0),
-    },
+    text: formatCheckResults(results, { brief, repositories, asOf: reading.cut?.asOf, at }),
+    details,
   };
 }

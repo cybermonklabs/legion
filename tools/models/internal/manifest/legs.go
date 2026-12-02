@@ -10,13 +10,13 @@ import (
 var QuintStages = []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}
 
 // quintStagesAt returns the stages a Quint model runs at a depth: typecheck always, test where it
-// has Quint tests, a search stage where the depth has its bounds and a property it checks, and
-// go-tests where a property it checks names a Go test.
+// has Quint tests, its own or an input the depth reads (InputAt), a search stage where the depth
+// has its bounds and a property it checks, and go-tests where a property it checks names a Go test.
 func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 	stages := []string{"typecheck"}
 	inputs, _ := m.get("inputs").([]any)
 	if len(texts(facts.config, "tests")) != 0 || slices.ContainsFunc(inputs, func(in any) bool {
-		return in.(object).text("use") == "quint-test" && in.(object).text("depth") == name
+		return in.(object).text("use") == "quint-test" && InputAt(in.(object).text("depth"), name)
 	}) {
 		stages = append(stages, "test")
 	}
@@ -34,8 +34,13 @@ func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 // legs checks each depth's legs: CI runs each leg as a job of its own, side by side, so the legs
 // must split the depth's checks without dropping one or running one twice. Every stage the depth
 // runs is in exactly one leg, except typecheck, which a leg may repeat; a leg names only stages
-// the depth runs; and a planted fault's leg runs every stage that checks its property, since the
-// fault is checked against that property's results.
+// the depth runs; and of the stages the depth runs, those that decide one property
+// (Property.DecidingStages) are in one leg. An unstaged non-temporal property is decided by
+// simulate and exhaustive together where the depth runs both: a witness the samples miss waits for
+// TLC, and a run selects the property into each leg that runs either stage. An unstaged temporal
+// property is decided by exhaustive alone, and a property with a stage or a Go test by one stage,
+// so neither ties two legs. A planted fault is checked against its property's results, so it goes
+// with them.
 func (v validator) legs(m object, facts modelFacts) error {
 	depths := m.obj("depths")
 	for _, name := range []string{"ci", "deep"} {
@@ -114,22 +119,15 @@ func (v validator) legs(m object, facts modelFacts) error {
 			}
 			return v.error(field, fmt.Sprintf("no leg runs %s, which depths.%s runs, so no leg decides %s", stage, name, decides))
 		}
-		for j, f := range facts.faults {
-			i := slices.IndexFunc(facts.props, func(p property) bool { return p.name == f.violates })
-			p := facts.props[i]
+		for i, p := range facts.props {
 			if !p.routing().ChecksAt(name) {
 				continue
 			}
-			var checking []string
-			for _, stage := range runs {
-				if stage != "typecheck" && slices.Contains(p.routing().DecidingStages(), stage) {
-					checking = append(checking, stage)
-				}
-			}
-			for _, stage := range checking[min(1, len(checking)):] {
-				if in[stage] != in[checking[0]] {
-					return v.error(fmt.Sprintf("faults[%d]", j), fmt.Sprintf("%s[%d] runs %s and %s[%d] runs %s, which both check properties[%d] (%s); a fault goes with its property's stages, so put them in one leg",
-						field, in[checking[0]], checking[0], field, in[stage], stage, i, p.name))
+			deciding := slices.DeleteFunc(slices.Clone(runs), func(stage string) bool { return !slices.Contains(p.routing().DecidingStages(), stage) })
+			for _, stage := range deciding[min(1, len(deciding)):] {
+				if in[stage] != in[deciding[0]] {
+					return v.error(field, fmt.Sprintf("%s[%d] runs %s and %s[%d] runs %s, which together decide properties[%d] (%s); put the stages that decide a property in one leg",
+						field, in[deciding[0]], deciding[0], field, in[stage], stage, i, p.name))
 				}
 			}
 		}

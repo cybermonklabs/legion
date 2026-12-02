@@ -98,13 +98,19 @@ func (s *Server) Tail() string {
 }
 
 // Stop kills the process group, waits for the process, and returns the process's CPU time, with
-// that of each child it waited for. On a process that has exited it only reads that time.
-func (s *Server) Stop() time.Duration {
+// that of each child it waited for; nil where the wait failed, which leaves no process state, and
+// Exit then gives the wait's error. On a process that has exited it only reads that time.
+func (s *Server) Stop() *time.Duration {
 	select {
 	case <-s.done:
 	default:
 		_ = syscall.Kill(-s.pid, syscall.SIGKILL)
 		<-s.done
 	}
-	return s.cmd.ProcessState.UserTime() + s.cmd.ProcessState.SystemTime()
+	state := s.cmd.ProcessState
+	if state == nil {
+		return nil
+	}
+	cpu := state.UserTime() + state.SystemTime()
+	return &cpu
 }

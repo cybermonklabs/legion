@@ -190,7 +190,7 @@ func TestDerivedReadsCoverTheFaultModule(t *testing.T) {
 	if !slices.Contains(checked, module) {
 		t.Fatalf("validation did not read %s: %v", module, checked)
 	}
-	reads, err := DerivedReads(f.root)
+	reads, err := DerivedReads(t.Context(), f.root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `@legion/envoy-client/inbound-card`'s `readInboundCard` now also returns a structured Envoy
+  message's object payload (`structured`) and its `summary` line (`summary`).
+time: 2026-11-30T09:39:42Z
+custom:
+    Issue: INFRA-4382

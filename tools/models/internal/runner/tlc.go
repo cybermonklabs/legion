@@ -147,15 +147,29 @@ func (s *session) removeTree(tree string) {
 }
 
 // transpile runs `quint compile --target=tlaplus` against the run's one Apalache server, which it
-// starts first where none runs. The server's start has the transpile's bound and the command its
-// whole bound, as when quint started a server inside the command. The TLA+ is stdout, which begins
-// with its `---- MODULE` line; `--out` would write quint's JSON.
+// starts first where none runs. The transpile holds one slot of the --jobs pool throughout, and its
+// one deadline, limit from when it holds that slot, covers all that follows: the wait for the
+// server's lock, the server's start and its probes, the command, which ends at the deadline, and
+// after a failed command the wait for the lock and the probe that tell whether the server still
+// serves. So a transpile takes at most one `transpile` bound, also the first of a run and the first
+// after a restart, as the deep budget and the Job deadline count it; a deadline passed gives that
+// bound and its field. The wait for the slot is outside the bound: it is time other checks spend
+// inside their own bounds, so counting it would make a verdict depend on the machine's load without
+// making the budget any tighter. While a checker waits for slots another holds them, and every
+// holder is bounded, so the sum of the bounds still bounds the run. The TLA+ is stdout, which
+// begins with its `---- MODULE` line; `--out` would write quint's JSON.
 func (q *search) transpile(ctx context.Context, dir, file, module string, limit time.Duration) (string, checker.Output, error) {
 	if ctx.Err() != nil {
 		return "", checker.Output{}, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
 	}
+	release, out := q.session.holdSlots(ctx, 1)
+	if release == nil {
+		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
+	}
+	defer release()
+	deadline := time.Now().Add(limit)
 	server := q.session.apalacheServer()
-	port, proc, err := server.endpoint(ctx, q, limit)
+	port, proc, err := server.endpoint(ctx, q, deadline, limit)
 	if err != nil {
 		out := checker.Output{Code: -1, Problem: manifest.OneLine(err.Error())}
 		if errors.As(err, new(lateServer)) {
@@ -163,9 +177,13 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 		}
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
 	}
+	if !time.Now().Before(deadline) { // The wait for the server took the whole bound.
+		out := checker.Output{Code: -1, Problem: checker.TimedOutAfter(limit), Timeout: limit}
+		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
+	}
 	args := []string{q.env["QUINT"], "compile", "--target=tlaplus", "--main", module,
 		"--invariant", "true", "--apalache-version", q.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", port), "--verbosity=0", file}
-	out := q.session.capture(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: limit, SplitStderr: true})
+	out = q.session.captureHeld(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: limit, Deadline: deadline, SplitStderr: true})
 	// Quint writes this notice to stdout at any verbosity, before the TLA+.
 	if tool := verdict.Fetched(out); tool != "" {
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: Quint tried to fetch %s", module, tool)
@@ -176,8 +194,16 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 			detail = manifest.OneLine(cmp.Or(strings.TrimSpace(out.Stderr), strings.TrimSpace(out.Text), "no TLA+ on stdout"))
 		}
 		// A command that failed while the server went away failed for the server, not the model.
+		// Learning which waits for the server's lock and probes it, both within the bound.
 		if out.Problem == "" {
-			if gone := server.gone(port, proc); gone != "" {
+			gone, err := server.gone(ctx, deadline, port, proc)
+			if err != nil {
+				gone = limitDetail(ctx, "interrupted")
+				if ctx.Err() == nil { // The bound ended before the server could be checked.
+					gone, out.Timeout = fmt.Sprintf("%s waiting to check %s", checker.TimedOutAfter(limit), serverName(port, proc)), limit
+				}
+			}
+			if gone != "" {
 				out.Code, out.Problem = -1, manifest.OneLine(gone+"; quint: "+detail)
 				detail = out.Problem
 			}
