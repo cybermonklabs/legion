@@ -313,7 +313,7 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 		}
 		list = append(list, p)
 	}
-	profiles := Profiles{list: list, digests: make([]string, len(list)), index: make(map[string]int, len(list)), legacy: legacy, declared: declared, namespaces: sortedOnce(namespaces)}
+	profiles := Profiles{list: make([]Profile, 0, len(list)), digests: make([]string, 0, len(list)), index: make(map[string]int, len(list)), declared: declared, namespaces: sortedOnce(namespaces)}
 	profiles.fileRules.Kinds = kinds
 	for _, k := range kinds {
 		if k.Allow != nil {
@@ -323,9 +323,13 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 			profiles.kindAllow[k.Name] = allowForm(k.Allow)
 		}
 	}
-	for i, profile := range list {
-		profiles.digests[i] = digestOf(profile, profiles.fileServed(i))
-		profiles.register(i)
+	for i := range list {
+		var block *ProxyBlock
+		if legacy != nil {
+			block = legacy[i]
+		}
+		profile := &list[i]
+		profiles.add(*profile, digestOf(*profile, profiles.fileServed(profile)), block)
 		if profile.Proxy != nil {
 			profiles.fileRules.Names = append(profiles.fileRules.Names, profile.Proxy.binding(profile.Name))
 		}
@@ -333,10 +337,35 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 	return profiles, nil
 }
 
+// add appends entry to p.list, with its fingerprint digest (digestOf) and its legacy block, nil
+// for none, and registers it (register). p.legacy stays nil until an entry has a block, and then
+// holds one for each entry, so it is nil exactly where LegacyProxy has nothing to answer.
+// readProfiles reads the file's entries through it, and withWords the entries it derives and the
+// file's it keeps, so the two build list, digests, legacy, index and of alike.
+func (p *Profiles) add(entry Profile, digest string, block *ProxyBlock) {
+	i := len(p.list)
+	p.list = append(p.list, entry)
+	p.digests = append(p.digests, digest)
+	if block != nil && p.legacy == nil {
+		p.legacy = make([]*ProxyBlock, i, cap(p.list))
+	}
+	if p.legacy != nil {
+		p.legacy = append(p.legacy, block)
+	}
+	p.register(i)
+}
+
+// legacyAt is the legacy block of the entry at index i of p.list (LegacyProxy), nil for none.
+func (p Profiles) legacyAt(i int) *ProxyBlock {
+	if p.legacy == nil {
+		return nil
+	}
+	return p.legacy[i]
+}
+
 // register records the profile at index i of p.list in p.index and p.of: its name's index, the
 // first where the file repeats a name, and, where its source is another name, its name among that
-// source's profiles, in the file's order. readProfiles reads the file's entries through it, and
-// withWords the entries it derives, so the two build index and of alike.
+// source's profiles, in the file's order. add registers every entry it appends through it.
 func (p *Profiles) register(i int) {
 	profile := &p.list[i]
 	if _, repeated := p.index[profile.Name]; !repeated {
@@ -963,8 +992,8 @@ func (p Profiles) proxyRules(secrets map[string]Secret) proxyrules.Rules {
 // it goes once no profiles file in force before the kinds is left for the broker or `--against`
 // to read, which is once every deployment's file in force declares kinds.
 func (p Profiles) LegacyProxy(name string) *ProxyBlock {
-	if i, held := p.index[name]; held && p.legacy != nil {
-		return p.legacy[i]
+	if i, held := p.index[name]; held {
+		return p.legacyAt(i)
 	}
 	return nil
 }
@@ -999,12 +1028,12 @@ type servedAs struct {
 	scopes    string
 }
 
-// fileServed is how the profile at index i is served by its file alone: behind the kind its own
+// fileServed is how profile, an entry of p, is served by its file alone: behind the kind its own
 // proxy string names, or the kind its proxy block is served behind in a file of no kinds
 // (ProfileKind), with that kind's allow, under no proxy-narrowed tag, no judge tag and no scopes
 // tag. Its fingerprint is the file's own (Digest).
-func (p Profiles) fileServed(i int) servedAs {
-	kind := ProfileKind(&p.list[i], "")
+func (p Profiles) fileServed(profile *Profile) servedAs {
+	kind := ProfileKind(profile, "")
 	return servedAs{kind: kind, kindAllow: p.kindAllow[kind]}
 }
 
@@ -1012,7 +1041,7 @@ func (p Profiles) fileServed(i int) servedAs {
 // served so, which is its file's own fingerprint (Digest), computed once, while it is served as its
 // file alone serves it (fileServed).
 func (p Profiles) servedDigest(i int, served servedAs) string {
-	if served == p.fileServed(i) {
+	if served == p.fileServed(&p.list[i]) {
 		return p.digests[i]
 	}
 	return digestOf(p.list[i], served)

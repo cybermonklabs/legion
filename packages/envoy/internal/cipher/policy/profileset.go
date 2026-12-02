@@ -67,28 +67,28 @@ func (p Profiles) apply(set *Set, prefix string, uppercaseOff bool) *Set {
 	if len(p.list) == 0 && !servesAny(set, func(s Secret) bool { return ServesGitHubTokens(s.Type()) || s.ProxyNarrowed }) {
 		return set
 	}
-	derived, wordStart, rejected := p.withWords(set)
+	derived, rejected := p.withWords(set)
 	served := maps.Clone(set.Secrets)
 	versions := maps.Clone(set.versions)
 	refused := make(map[string]Refusal, len(set.Refused)+len(derived.list)+len(rejected))
 	maps.Copy(refused, set.Refused)
+	maps.Copy(refused, rejected)
 	byName := map[string]Refusal{}
-	for _, rej := range rejected {
-		owner := cmp.Or(set.Secrets[rej.profile.Source].Owner, set.Secrets[rej.profile.Name].Owner)
-		refused[profileKey(rej.profile.Name)] = Refusal{Reason: rej.reason, Owner: owner, Detail: rej.detail}
-	}
 	narrowedProfiles, sources := derived.narrowed(set)
 	var redundant []string
 	for i := range derived.list {
 		profile := &derived.list[i]
 		delete(served, profile.Name)
 		delete(versions, profile.Name)
-		secret, refusal := derived.serve(i, set, prefix, uppercaseOff, i >= wordStart)
 		// The narrowed rule's refusal comes before every rule of serve that reads the profile's
-		// source, and after the two that read none: a dpop profile, and a profile of an uppercase
-		// name where the uppercase names are off.
-		if narrowedRefusal, held := narrowedProfiles[profile.Name]; held && refusal.Reason != ReasonProfileMinted && refusal.Reason != ReasonNameMalformed {
-			secret, refusal = Secret{}, narrowedRefusal
+		// source, and after the two that read none (sourcelessRefusal).
+		secret, refusal := Secret{}, sourcelessRefusal(profile, set, uppercaseOff)
+		switch narrowedRefusal, narrowed := narrowedProfiles[profile.Name]; {
+		case refusal.Reason != "":
+		case narrowed:
+			refusal = narrowedRefusal
+		default:
+			secret, refusal = derived.serve(i, set, prefix)
 		}
 		if refusal.Reason == "" {
 			served[profile.Name] = secret
@@ -139,7 +139,7 @@ func (p Profiles) apply(set *Set, prefix string, uppercaseOff bool) *Set {
 		delete(versions, name)
 		// An uppercase App, a dotted one whose first label is not github, and a dotted one tagged
 		// proxy-narrowed=true have no access words (hasAccessWords): each is served through the
-		// profiles that name it alone, as an uppercase App was before the words.
+		// profiles that name it alone.
 		reason, detail := ReasonGitHubAppByName, "no profile names it, and an uppercase name has no access words"
 		if isDotted(name) {
 			detail = "no profile names it, and it has no access words"
@@ -179,32 +179,24 @@ func hasAccessWords(secret Secret) bool {
 	return secret.Type() == TypeGitHubApp && dotted && kind == accessWordKind && !secret.ProxyNarrowed
 }
 
-// rejectedFileProfile is a file entry withheld from the derived Profiles because its name is a
-// reserved access word (WordName) or a served dotted github-app secret's own name.
-type rejectedFileProfile struct {
-	profile Profile
-	reason  string
-	detail  string
-}
-
 // ProfileNameFault is the fault for which the policy load refuses a file profile by its name
 // alone, before it holds the profile to its source (withWords), and the zero ProfileFault for a
 // name it does not refuse: a name of an access word's shape (WordName) is ReasonNameIsAccessWord,
 // whether or not an App of that name is stored, and the own name of a dotted github-app secret
-// that stored answers is ReasonGitHubAppByName, which names the App's five access words where it
-// gets them (hasAccessWords). stored answers the stored secret of a name and whether there is one:
-// the load asks the secrets it serves, and `envoy-broker profiles check` the secrets its store
-// list reads (Profiles.SecretOfTags), so a lookup that finds nothing leaves the word's shape alone
-// to decide. The load and the check both refuse through it, so they refuse the same names in the
+// that stored holds is ReasonGitHubAppByName, which names the App's five access words where it
+// gets them (hasAccessWords). stored is the stored secrets by name: the load passes the secrets
+// it serves, and `envoy-broker profiles check` the secrets its store list reads
+// (Profiles.SecretOfTags), so a name stored holds nothing of leaves the word's shape alone to
+// decide. The load and the check both refuse through it, so they refuse the same names in the
 // same words.
-func ProfileNameFault(name string, stored func(name string) (Secret, bool)) ProfileFault {
-	if _, word, isWord := WordName(name); isWord {
-		return ProfileFault{Reason: ReasonNameIsAccessWord, Detail: wordNameDetail(word)}
+func ProfileNameFault(name string, stored map[string]Secret) ProfileFault {
+	if fault := wordNameFault(name); fault.Reason != "" {
+		return fault
 	}
 	if !isDotted(name) {
 		return ProfileFault{}
 	}
-	app, held := stored(name)
+	app, held := stored[name]
 	if !held || app.Type() != TypeGitHubApp {
 		return ProfileFault{}
 	}
@@ -218,76 +210,69 @@ func ProfileNameFault(name string, stored func(name string) (Secret, bool)) Prof
 // withWords returns a derived Profiles over set: p's file entries without any whose name is a
 // reserved access word (WordName) or a served dotted github-app secret's own name
 // (ProfileNameFault), followed by five word entries (AccessWords) for each served secret that
-// gets words (hasAccessWords). wordStart is the index in the derived list where the generated
-// words begin, and rejected holds each withheld file entry for apply to refuse under profileKey.
-// When no served secret gets words and p holds no entry to withhold, p is returned as it is.
-func (p Profiles) withWords(set *Set) (derived Profiles, wordStart int, rejected []rejectedFileProfile) {
+// gets words (hasAccessWords). rejected holds the refusal of each withheld file entry, keyed as
+// apply keys a profile's refusal (profileKey), with the owner of the entry's source, or else of
+// the stored secret of its name. When no served secret gets words and p holds no entry to
+// withhold, p is returned as it is, with no refusal.
+func (p Profiles) withWords(set *Set) (derived Profiles, rejected map[string]Refusal) {
 	var wordApps []string
 	for name, secret := range set.Secrets {
 		if hasAccessWords(secret) {
 			wordApps = append(wordApps, name)
 		}
 	}
-	served := func(name string) (Secret, bool) {
-		secret, ok := set.Secrets[name]
-		return secret, ok
-	}
-	var skip []bool
-	for i, profile := range p.list {
-		if fault := ProfileNameFault(profile.Name, served); fault.Reason != "" {
-			if skip == nil {
-				skip = make([]bool, len(p.list))
-			}
-			skip[i] = true
-			rejected = append(rejected, rejectedFileProfile{profile: profile, reason: fault.Reason, detail: fault.Detail})
+	slices.Sort(wordApps)
+	derived = p
+	// derived is p itself until the pass finds a reason to differ: a word to add, which holds from
+	// the first entry, or an entry to withhold, from which the entries kept before it are added.
+	building := false
+	keep := func(i int) { derived.add(p.list[i], p.digests[i], p.legacyAt(i)) }
+	begin := func(kept int) {
+		total := len(p.list) + len(wordApps)*len(accessWordList)
+		derived.list = make([]Profile, 0, total)
+		derived.digests = make([]string, 0, total)
+		derived.index = make(map[string]int, total)
+		derived.of, derived.legacy = nil, nil
+		building = true
+		for i := range kept {
+			keep(i)
 		}
 	}
-	if len(wordApps) == 0 && len(rejected) == 0 {
-		return p, len(p.list), nil
-	}
-	slices.Sort(wordApps)
-	total := len(p.list) - len(rejected) + len(wordApps)*len(accessWordOrder)
-	derived = p
-	derived.list = make([]Profile, 0, total)
-	derived.digests = make([]string, 0, total)
-	derived.index = make(map[string]int, total)
-	derived.of = nil
-	derived.legacy = nil
-	if p.legacy != nil {
-		derived.legacy = make([]*ProxyBlock, 0, total)
+	if len(wordApps) > 0 {
+		begin(0)
 	}
 	for i, profile := range p.list {
-		if skip != nil && skip[i] {
+		fault := ProfileNameFault(profile.Name, set.Secrets)
+		if fault.Reason == "" {
+			if building {
+				keep(i)
+			}
 			continue
 		}
-		idx := len(derived.list)
-		derived.list = append(derived.list, profile)
-		derived.digests = append(derived.digests, p.digests[i])
-		if derived.legacy != nil {
-			derived.legacy = append(derived.legacy, p.legacy[i])
+		if !building {
+			begin(i)
 		}
-		derived.register(idx)
+		if rejected == nil {
+			rejected = map[string]Refusal{}
+		}
+		owner := cmp.Or(set.Secrets[profile.Source].Owner, set.Secrets[profile.Name].Owner)
+		rejected[profileKey(profile.Name)] = Refusal{Reason: fault.Reason, Owner: owner, Detail: fault.Detail}
 	}
-	wordStart = len(derived.list)
+	if !building {
+		return p, nil
+	}
 	for _, appName := range wordApps {
 		accounts := set.Secrets[appName].GitHubOwnerLogins()
-		for _, word := range accessWordOrder {
-			perms, _ := AccessWord(word)
+		for _, w := range accessWordList {
 			entry := Profile{
-				Name:   appName + "." + word,
+				Name:   appName + "." + w.word,
 				Source: appName,
-				GitHub: &GitHubBlock{Accounts: accounts, Permissions: perms, Value: githubname.ValueToken},
+				GitHub: &GitHubBlock{Accounts: accounts, Permissions: maps.Clone(w.permissions), Value: githubname.ValueToken},
 			}
-			idx := len(derived.list)
-			derived.list = append(derived.list, entry)
-			derived.digests = append(derived.digests, digestOf(entry, derived.fileServed(idx)))
-			if derived.legacy != nil {
-				derived.legacy = append(derived.legacy, nil)
-			}
-			derived.register(idx)
+			derived.add(entry, digestOf(entry, derived.fileServed(&entry)), nil)
 		}
 	}
-	return derived, wordStart, rejected
+	return derived, rejected
 }
 
 // narrowed is the narrowed rule over set's stored secrets tagged proxy-narrowed=true (Secret.
@@ -368,28 +353,50 @@ func scopedOnlyByProxy(secretType string) bool {
 	return false
 }
 
-// serve checks the profile at index i against its source among set's stored secrets and answers
-// the Secret it is served as, or the refusal of the first rule it fails, in R2's order, after the
-// two rules that read no source: a profile of kind dpop is never served, and with uppercaseOff
-// (Loader.UppercaseNamesOff) neither is a profile of an uppercase name. Then: its source is no
-// stored secret set serves; its name is another stored secret's; its dotted name's namespace does
-// not take its owner, which is its source's (namespaceFault), so a file cannot serve one person's
-// source in another's namespace; its github or google block does not fit the source; the tag
-// rules (TagRules) refuse its tags, the profile's own over its source's, so a profile of an admin
-// source is held to the admin rules; it is looser than its source; or it does not fit Cipher's
-// proxy (proxied), which holds the first label of its dotted name to its kind too.
-func (p Profiles) serve(i int, set *Set, prefix string, uppercaseOff, word bool) (Secret, Refusal) {
-	profile := &p.list[i]
-	if profile.Proxy != nil {
+// sourcelessRefusal is the refusal of profile by the two rules of R2 that read no source, which
+// come before every other: a profile of kind dpop is never served (ReasonProfileMinted), and with
+// uppercaseOff (Loader.UppercaseNamesOff) neither is a profile of an uppercase name
+// (ReasonNameMalformed). It is the zero Refusal for any other profile.
+func sourcelessRefusal(profile *Profile, set *Set, uppercaseOff bool) Refusal {
+	switch {
+	case profile.Proxy != nil:
 		// Proxy configuration for a capability the broker mints for a grant of its own and holds:
 		// no stored secret is ever its value, so a stored secret of its name is not served
 		// through it, and nothing of it can be requested or approved. This branch goes with the
 		// dpop block, once the minted capabilities are a kind of the file.
-		return Secret{}, Refusal{Reason: ReasonProfileMinted, Detail: "a profile of kind " + ProxyBlockKindDPoP + " is a capability the broker mints and holds, never a secret the policy serves"}
+		return Refusal{Reason: ReasonProfileMinted, Detail: "a profile of kind " + ProxyBlockKindDPoP + " is a capability the broker mints and holds, never a secret the policy serves"}
+	case uppercaseOff && !isDotted(profile.Name):
+		return Refusal{Reason: ReasonNameMalformed, Owner: set.Secrets[profile.Source].Owner, Detail: "the profile's name is uppercase, and this broker serves dotted names alone"}
 	}
-	if uppercaseOff && !isDotted(profile.Name) {
-		return Secret{}, Refusal{Reason: ReasonNameMalformed, Owner: set.Secrets[profile.Source].Owner, Detail: "the profile's name is uppercase, and this broker serves dotted names alone"}
+	return Refusal{}
+}
+
+// NamespaceFault is the namespace rule for profile, a profile of p, served from source: its dotted
+// name's namespace must take its owner, which is its source's (namespaceFault), so a file cannot
+// serve one person's source in another's namespace. The load holds each profile to it after its
+// source and its name are found servable and before its blocks (serve), and `envoy-broker profiles
+// check` holds each profile to it under its source as Profiles.SecretOfTags reads the store's
+// tags, which leave a secret with no owner tag no owner: such a source takes no rule here, as no
+// secret the load serves lacks one.
+func (p Profiles) NamespaceFault(profile *Profile, source Secret) ProfileFault {
+	if source.Owner == "" {
+		return ProfileFault{}
 	}
+	reason, detail := namespaceFault(profile.Name, source.Owner, source.ownership, p.namespaces)
+	return ProfileFault{Reason: reason, Detail: detail}
+}
+
+// serve checks the profile at index i against its source among set's stored secrets and answers
+// the Secret it is served as, or the refusal of the first rule it fails, in R2's order, after the
+// two rules that read no source (sourcelessRefusal). Its source is no stored secret set serves;
+// its name is another stored secret's; its dotted name's namespace does not take its owner, which
+// is its source's (namespaceFault), so a file cannot serve one person's source in another's
+// namespace; its github or google block does not fit the source; the tag rules (TagRules) refuse
+// its tags, the profile's own over its source's, so a profile of an admin source is held to the
+// admin rules; it is looser than its source; or it does not fit Cipher's proxy (proxied), which
+// holds the first label of its dotted name to its kind too.
+func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
+	profile := &p.list[i]
 	source, ok := set.Secrets[profile.Source]
 	if !ok {
 		return Secret{}, p.sourceMissing(profile, set, prefix)
@@ -397,11 +404,16 @@ func (p Profiles) serve(i int, set *Set, prefix string, uppercaseOff, word bool)
 	refuse := func(reason, detail string) (Secret, Refusal) {
 		return Secret{}, Refusal{Reason: reason, Owner: source.Owner, Detail: detail}
 	}
-	if !word && profile.Name != profile.Source && storeHolds(set, profile.Name, prefix) && !supersededBy(set, profile, prefix) {
-		return refuse(ReasonProfileNameTaken, "the stored secret "+profile.Name+" holds this name")
+	if profile.Name != profile.Source && storeHolds(set, profile.Name, prefix) {
+		// An entry of a word's shape that reaches serve is a generated word (withWords withholds
+		// every file entry of that shape, ProfileNameFault), and no stored secret can hold its
+		// name: the load refuses one that does (ReasonNameIsAccessWord).
+		if _, _, word := WordName(profile.Name); !word && !supersededBy(set, profile, prefix) {
+			return refuse(ReasonProfileNameTaken, "the stored secret "+profile.Name+" holds this name")
+		}
 	}
-	if reason, detail := namespaceFault(profile.Name, source.Owner, source.ownership, p.namespaces); reason != "" {
-		return refuse(reason, detail)
+	if fault := p.NamespaceFault(profile, source); fault.Reason != "" {
+		return refuse(fault.Reason, fault.Detail)
 	}
 	if detail := blockMismatch(profile, source); detail != "" {
 		return refuse(ReasonProfileBlockMismatch, detail)

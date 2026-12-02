@@ -556,19 +556,16 @@ func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
 }
 
 // secret reads one secret under the prefix at now, answering the reason it is refused when it is,
-// and that refusal's detail where it has one: the namespace rule's (namespaceFault), a proxy
-// tag's (proxyTags), or the kind rule's (nameKindFault). It asks the store whether the secret is
-// on the agent-secrets key only after every tag check, so a secret refused for its name or tags
-// costs no key lookup; a failed lookup is an error.
+// and that refusal's detail where it has one: the namespace rule's (namespaceFault), or a proxy
+// tag's or the kind rule's (proxyTags). It asks the store whether the secret is on the
+// agent-secrets key only after every tag check, so a secret refused for its name or tags costs no
+// key lookup; a failed lookup is an error.
 func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing, now time.Time) (Secret, string, string, error) {
 	s, reason, detail, err := l.storedSecret(ctx, slug, ls)
 	if err != nil || reason != "" {
 		return Secret{}, reason, detail, err
 	}
 	if reason, detail := proxyTags(l.Profiles, &s, ls.Tags); reason != "" {
-		return Secret{}, reason, detail, nil
-	}
-	if reason, detail := nameKindFault(s); reason != "" {
 		return Secret{}, reason, detail, nil
 	}
 	if !ls.HasCurrentValue {
@@ -585,21 +582,22 @@ func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing,
 	return s, "", "", nil
 }
 
-// proxyTags reads the secret's proxy tags into s against rules' kinds (the profiles file's,
-// Loader.Profiles), after every other tag, so the type and max-grant they weigh are read, and
-// before the value, which only a fault no tag can fix is checked after: proxy-narrowed, whose one
-// value is "true" (ReasonProxyNarrowedMalformed); and proxy, which names a kind the file declares
-// (Profiles.Kinds, ReasonProxyKindUnknown), never a kind a file of no kinds serves a proxy block
-// behind (readsBlocks), whose ways hold the way the secret's type takes (WayOf, ReasonProxyWay)
-// and whose max_grant the secret's max-grant is within (kindMaxGrant, ReasonProxyMaxGrant). A
-// secret behind a kind takes that kind, its way, and the fingerprint of its proxy tags, its kind's
-// allow and its scopes tag (proxyDigest), which ends the grants of its name when either tag, that
-// allow or its scopes change; a secret behind no kind takes the fingerprint of its scopes tag
-// alone (scopesDigest), "" for none. It answers the reason and detail of the first refusal, or ""
-// for a secret its tags serve. A secret that carries a proxy tag and no kinds rollback guard in its
-// requesters tag (KindsRollbackGuard) is served all the same, as one that carries a project tag
-// without the project tags' guard is: the guard keeps an older broker from serving it, and
-// `agent-secrets secret list --json` reports a secret written without it.
+// proxyTags reads the secret's proxy tags into s, a secret whose Name is set, against rules'
+// kinds (the profiles file's, Loader.Profiles), after every other tag, so the type and max-grant
+// they weigh are read, and before the value, which only a fault no tag can fix is checked after:
+// proxy-narrowed, whose one value is "true" (ReasonProxyNarrowedMalformed); and proxy, which names
+// a kind the file declares (Profiles.Kinds, ReasonProxyKindUnknown), never a kind a file of no
+// kinds serves a proxy block behind (readsBlocks), whose ways hold the way the secret's type
+// takes (WayOf, ReasonProxyWay) and whose max_grant the secret's max-grant is within
+// (kindMaxGrant, ReasonProxyMaxGrant). A secret behind a kind takes that kind, its way, and the
+// fingerprint of its proxy tags, its kind's allow and its scopes tag (proxyDigest), which ends the
+// grants of its name when either tag, that allow or its scopes change, and is then held to the
+// kind rule (nameKindFault); a secret behind no kind takes the fingerprint of its scopes tag alone
+// (scopesDigest), "" for none, and no kind rule. It answers the reason and detail of the first
+// refusal, or "" for a secret its tags serve. A secret that carries a proxy tag and no kinds
+// rollback guard in its requesters tag (KindsRollbackGuard) is served all the same, as one that
+// carries a project tag without the project tags' guard is: the guard keeps an older broker from
+// serving it, and `agent-secrets secret list --json` reports a secret written without it.
 func proxyTags(file Profiles, s *Secret, tags map[string]string) (reason, detail string) {
 	if raw, tagged := tags[TagProxyNarrowed]; tagged {
 		if raw != ProxyNarrowedTrue {
@@ -625,15 +623,16 @@ func proxyTags(file Profiles, s *Secret, tags map[string]string) (reason, detail
 	}
 	s.Proxy, s.Way = kind.Name, way
 	s.ProfileDigest = proxyDigest(kind.Name, s.ProxyNarrowed, file.kindAllowForm(kind.Name), s.Scopes)
-	return "", ""
+	return nameKindFault(*s)
 }
 
 // nameKindFault is the kind rule of the stored secret s, whose proxy tags proxyTags has read: the
 // reason and detail it is refused for where the first label of its dotted name is not the kind its
 // proxy tag names (ReasonNameKindMismatch), and "" for a secret the rule serves, which is one
-// behind no kind, one of an uppercase name, or a dotted name whose first label is its kind. The
-// load (Loader.secret) and SecretOfTags both hold a secret to it after its proxy tags, so
-// `envoy-broker profiles check` refuses a secret for it as the load does.
+// behind no kind, one of an uppercase name, or a dotted name whose first label is its kind.
+// proxyTags holds a secret behind a kind to it, so the load (Loader.secret) and SecretOfTags, which
+// both read the tags through it, refuse a secret for it alike, and `envoy-broker profiles check`
+// refuses one for it as the load does.
 func nameKindFault(s Secret) (reason, detail string) {
 	label, mismatch := kindMismatch(s.Name, s.Proxy)
 	if !mismatch {
@@ -643,28 +642,37 @@ func nameKindFault(s Secret) (reason, detail string) {
 }
 
 // SecretOfTags is the stored secret a session asks for as name, whose store source is storeSource
-// and whose store tags are tags, as far as Cipher's proxy reads it, read as the policy load reads
-// it under p (Loader.secret), through the load's own readers: its max-grant, default-grant and
-// type tags, the type with the old kind tag beside it, frozen into its Source (grantAndType), its
-// proxy-narrowed and proxy tags against p's kinds (proxyTags), which give it its kind, its way and
-// its fingerprint, and then its name against that kind (nameKindFault). It answers the reason and
-// detail the load refuses the secret for by one of those tags or by its name's kind, in the load's
-// order (ReasonMaxGrantMalformed, ReasonDefaultGrantMalformed, ReasonTypeUnknown, proxyTags'
-// reasons, then ReasonNameKindMismatch), and "" for none. It reads no other tag, so a secret it
-// answers no reason for may still be refused for its owner, tier or the rest; and it writes no
-// line where the load writes LegacyTypeTagMessage. storeSource is not "": a typed secret's Source
-// holds it after its type, and Secret.Type reads none from a Source with no store source.
-// `envoy-broker profiles check` reads a store's names and tags through it, so a source it holds a
-// profile to (ProxyFaults) is the Secret the load would hold it to.
+// and whose store tags are tags, as far as Cipher's proxy and the name rules read it, read as the
+// policy load reads it under p (Loader.storedSecret, Loader.secret), through the load's own
+// readers, in the load's order: its name against the access words' shape (wordNameFault); its
+// owner tag, where it has one, as the load classifies it (ownershipOf), held to its name's
+// namespace under p's (namespaceFault); its max-grant, default-grant and type tags, the type with
+// the old kind tag beside it, frozen into its Source (grantAndType); and its proxy-narrowed and
+// proxy tags against p's kinds (proxyTags), which give it its kind, its way and its fingerprint,
+// and hold its name to that kind (nameKindFault). It answers the reason and detail the load
+// refuses the secret for by one of those, and "" for none. It reads no other tag, so a secret it
+// answers no reason for may still be refused for its tier or the rest, and one with no owner tag,
+// which the load refuses for it and this does not report, takes no namespace rule; and it writes
+// no line where the load writes LegacyTypeTagMessage. The check lists no registered service, so an
+// owner of no other form is read as a service, which is no person. storeSource is not "": a typed
+// secret's Source holds it after its type, and Secret.Type reads none from a Source with no store
+// source. `envoy-broker profiles check` reads a store's names and tags through it, so a source it
+// holds a profile to (ProxyFaults, NamespaceFault) is the Secret the load would hold it to.
 func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string) (Secret, string, string) {
+	if fault := wordNameFault(name); fault.Reason != "" {
+		return Secret{}, fault.Reason, fault.Detail
+	}
 	s := Secret{Name: name, Source: storeSource}
+	if owner, tagged := tags[TagOwner]; tagged {
+		s.Owner, s.ownership = owner, ownershipOf(owner)
+		if reason, detail := namespaceFault(name, s.Owner, s.ownership, p.namespaces); reason != "" {
+			return Secret{}, reason, detail
+		}
+	}
 	if _, reason := grantAndType(&s, tags, func() string { return TypeFromTags(tags) }); reason != "" {
 		return Secret{}, reason, ""
 	}
 	if reason, detail := proxyTags(p, &s, tags); reason != "" {
-		return Secret{}, reason, detail
-	}
-	if reason, detail := nameKindFault(s); reason != "" {
 		return Secret{}, reason, detail
 	}
 	return s, "", ""
@@ -728,37 +736,45 @@ func kindMaxGrant(kind proxyrules.Kind, maxGrant time.Duration) string {
 	return ""
 }
 
+// ownershipOf is the kind of owner the owner tag owner names: shared, a group (ValidGroupOwner), a
+// person (ValidPersonOwner), and else a service. The load registers its services (Loader.Services)
+// and refuses an owner of no form that none of them is (ReasonOwnerTagMalformed), so the one it
+// leaves a service is a registered one; SecretOfTags lists none, so for the check an owner of no
+// other form is a service, which is no person.
+func ownershipOf(owner string) ownerKind {
+	switch {
+	case owner == OwnerShared:
+		return ownerShared
+	case ValidGroupOwner(owner):
+		return ownerGroup
+	case ValidPersonOwner(owner):
+		return ownerPerson
+	}
+	return ownerService
+}
+
 // storedSecret is secret up to its proxy tags and its value: the secret's name and every tag but
 // proxy and proxy-narrowed, answering the reason it is refused when it is, and the detail for a
 // refusal of the word-name or namespace rule. Its name is the one its slug gives back
 // (SlugToName), of either form; a slug that gives back none, and an uppercase name in a
 // deployment whose uppercase names are off (Loader.UppercaseNamesOff), is ReasonNameMalformed; a
-// dotted name of a GitHub access word's shape (WordName) is ReasonNameIsAccessWord, whatever else
-// the store holds. Its owner is then held to its name's namespace (namespaceFault), before any
-// other tag, since which owner may hold a name is the name's own rule.
+// dotted name of a GitHub access word's shape (wordNameFault) is ReasonNameIsAccessWord, whatever
+// else the store holds. Its owner is then held to its name's namespace (namespaceFault), before
+// any other tag, since which owner may hold a name is the name's own rule.
 func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Listing) (Secret, string, string, error) {
 	name, named := NameOfSlug(slug)
 	if !named || l.UppercaseNamesOff && !isDotted(name) {
 		return Secret{}, ReasonNameMalformed, "", nil
 	}
-	if _, word, isWord := WordName(name); isWord {
-		return Secret{}, ReasonNameIsAccessWord, wordNameDetail(word), nil
+	if fault := wordNameFault(name); fault.Reason != "" {
+		return Secret{}, fault.Reason, fault.Detail, nil
 	}
 	s := Secret{Name: name, Source: ls.Source}
 	var ok bool
 	if s.Owner, ok = ls.Tags[TagOwner]; !ok {
 		return Secret{}, ReasonOwnerTagMissing, "", nil
 	}
-	switch {
-	case s.Owner == OwnerShared:
-		s.ownership = ownerShared
-	case ValidGroupOwner(s.Owner):
-		s.ownership = ownerGroup
-	case ValidPersonOwner(s.Owner):
-		s.ownership = ownerPerson
-	case slices.Contains(l.Services, s.Owner):
-		s.ownership = ownerService
-	default:
+	if s.ownership = ownershipOf(s.Owner); s.ownership == ownerService && !slices.Contains(l.Services, s.Owner) {
 		return Secret{}, ReasonOwnerTagMalformed, "", nil
 	}
 	if reason, detail := namespaceFault(name, s.Owner, s.ownership, l.Profiles.namespaces); reason != "" {

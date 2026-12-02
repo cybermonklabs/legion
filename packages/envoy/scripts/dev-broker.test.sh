@@ -57,10 +57,11 @@
 # outside any cluster although the run was started as a pod's, and stops that front on exit; (l)
 # DEV_BROKER_PROXIED_GITHUB_IP puts the proxied GitHub on that address's port 443 and points the
 # proxy at it, and DEV_BROKER_GITHUB_PERMISSIONS reaches the stands one owner at a time; (m)
-# DEV_BROKER_BROKER_BIN is the broker started, and no broker is built, and a broker whose
-# profiles check refuses a file that declares namespaces is started on the file without them and
-# without github.demo.app; (n) each of those two
-# settings, malformed, is refused with exit 2 before anything is created; and (o) lib/pg-url.sh
+# DEV_BROKER_BROKER_BIN is the broker started, and no broker is built, and
+# DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes the profiles file without the namespaces list and
+# without github.demo.app; (n) a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a
+# DEV_BROKER_BROKER_BIN that is no executable file are each refused with exit 2 before anything is
+# created; and (o) lib/pg-url.sh
 # gives psql a URL without its password and the password, decoded, in PGPASSWORD, so a
 # DEV_BROKER_POSTGRES_URL run's password is in no argument of any call it makes and no line it
 # prints.
@@ -1201,14 +1202,10 @@ instance_pid[1]=""
 printf 'PASS: DEV_BROKER_PROXIED_GITHUB_IP serves the proxied GitHub on that address'"'"'s port 443 and points the proxy at it, and DEV_BROKER_GITHUB_PERMISSIONS reaches the stands one owner at a time\n'
 
 # --- DEV_BROKER_BROKER_BIN is the broker the stack starts, and no broker is built: every other
-# binary is, and the stack comes up on that one as on its own. Its stub answers a profiles check
-# as a broker that reads the namespaces list does. ---
+# binary is, and the stack comes up on that one as on its own. ---
 override_broker="${temporary_dir}/override-broker"
 cat >"$override_broker" <<'OVERRIDE'
 #!/usr/bin/env bash
-if [[ "${1:-}" == profiles ]]; then
-  exit 0
-fi
 echo "override broker: started with profiles=${BROKER_PROFILES_FILE:-}" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"airlock proxy listening","addr":"127.0.0.1:1%s"}\n' "$$" >&2
@@ -1237,49 +1234,30 @@ wait "${instance_pid[1]}" 2>/dev/null || true
 instance_pid[1]=""
 printf 'PASS: DEV_BROKER_BROKER_BIN is the broker the stack starts, and the other five are built as before\n'
 
-# --- A DEV_BROKER_BROKER_BIN from before the namespaces list, whose profiles check refuses a file
-# that declares one, is started on the profiles file without the list and without github.demo.app,
-# the two things it cannot read, and with every other profile as before. The banner names that
-# file, and the one the script wrote keeps both. ---
-older_broker="${temporary_dir}/older-broker"
-cat >"$older_broker" <<'OLDER'
-#!/usr/bin/env bash
-if [[ "${1:-}" == profiles ]]; then
-  jq -e 'has("namespaces") | not' "$3" >/dev/null 2>&1 && exit 0
-  echo "profiles check: $3: unknown field \"namespaces\"" >&2
-  exit 1
-fi
-echo "older broker: started with profiles=${BROKER_PROFILES_FILE:-}" >&2
-printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
-printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"airlock proxy listening","addr":"127.0.0.1:1%s"}\n' "$$" >&2
-printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker metrics listening","addr":"127.0.0.1:2%s"}\n' "$$" >&2
-exec sleep 999999
-OLDER
-chmod +x "$older_broker"
-DEV_BROKER_BROKER_BIN="$older_broker" run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
+# --- DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes the profiles file without the namespaces list and
+# without github.demo.app, the two things a broker from before the namespaces list cannot read,
+# and with every other profile as every run above writes it. The banner names that file, as it
+# names the one of a run without the switch. ---
+DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
 if ! wait_for_ready "$log1"; then
   cat "$log1" >&2
-  echo "FAIL: a DEV_BROKER_BROKER_BIN run from before the namespaces list never reached ready" >&2
+  echo "FAIL: a DEV_BROKER_PROFILES_WITHOUT_NAMESPACES run never reached ready" >&2
   exit 1
 fi
-older_workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log1" | head -n1 | cut -d' ' -f3 || true)"
-older_file="${older_workdir}/profiles-no-namespaces.json"
-older_names="$(jq -r '[.profiles[].name] | join(" ")' "$older_file" 2>/dev/null || true)"
-full_names="$(jq -r '[.profiles[].name] | join(" ")' "${older_workdir}/profiles.json" 2>/dev/null || true)"
-if ! grep -qF "older broker: started with profiles=${older_file}" "$log1" \
-  || ! grep -qF "export DEV_BROKER_PROFILES_FILE=${older_file}" "$log1" \
-  || ! jq -e 'has("namespaces") | not' "$older_file" >/dev/null 2>&1 \
-  || [[ "$older_names" != "DEMO_GITHUB_APP DEMO_GITHUB_READ DEMO_GITHUB_ADMIN_READ DEMO_GITHUB_APP_CASE_PAIR DEMO_GITHUB_APP_HUMAN" ]] \
-  || [[ "$full_names" != "$older_names github.demo.app" ]] \
-  || ! jq -e '.namespaces == ["demo"]' "${older_workdir}/profiles.json" >/dev/null 2>&1; then
+without_workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log1" | head -n1 | cut -d' ' -f3 || true)"
+without_file="${without_workdir}/profiles.json"
+without_names="$(jq -r '[.profiles[].name] | join(" ")' "$without_file" 2>/dev/null || true)"
+if ! jq -e 'has("namespaces") | not' "$without_file" >/dev/null 2>&1 \
+  || [[ "$without_names" != "DEMO_GITHUB_APP DEMO_GITHUB_READ DEMO_GITHUB_ADMIN_READ DEMO_GITHUB_APP_CASE_PAIR DEMO_GITHUB_APP_HUMAN" ]] \
+  || ! grep -qF "export DEV_BROKER_PROFILES_FILE=${without_file}" "$log1"; then
   cat "$log1" >&2
-  echo "FAIL: a DEV_BROKER_BROKER_BIN from before the namespaces list was not started on a profiles file without the list and without github.demo.app (profiles: ${older_names:-unread})" >&2
+  echo "FAIL: DEV_BROKER_PROFILES_WITHOUT_NAMESPACES did not write a profiles file without the namespaces list and without github.demo.app (profiles: ${without_names:-unread})" >&2
   exit 1
 fi
 kill -TERM "${instance_pid[1]}"
 wait "${instance_pid[1]}" 2>/dev/null || true
 instance_pid[1]=""
-printf 'PASS: a DEV_BROKER_BROKER_BIN from before the namespaces list is started on a profiles file without the list and without github.demo.app\n'
+printf 'PASS: DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes a profiles file without the namespaces list and without github.demo.app\n'
 
 # --- A DEV_BROKER_PROXIED_GITHUB_IP outside loopback, and a DEV_BROKER_BROKER_BIN that is no
 # executable file, are each refused with exit 2 before anything is created. ---

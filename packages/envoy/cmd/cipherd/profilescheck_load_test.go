@@ -322,6 +322,132 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 	}
 }
 
+// TestTheProfilesCheckRefusesWhatTheLoadRefusesOfANameRule runs each refusal the policy load makes
+// by the name, namespace and word rules through the load and through the check with the store's
+// tags: a stored secret in another person's namespace (namespace-owner-mismatch), a stored secret
+// of no person's in a namespace the file does not declare (namespace-undeclared), a stored secret
+// named as an access word whose App is not stored (name-is-access-word), a stored secret whose
+// first label is not the kind its proxy tag names (name-kind-mismatch), and a profile in a
+// namespace its source's owner does not hold. The last stored row is a change that removes a
+// namespace while a shared secret still stands in it: the check, given the file in force with
+// --against, exits 1 naming that secret, where the report alone would print the namespace as
+// removed and exit 0. Each row holds the load to the refusal first, then the check, which must
+// exit 1 naming the subject with the load's reason and detail, and no other reason for it. The
+// control, the same kinds of secret in namespaces that fit their owners, passes the check.
+func TestTheProfilesCheckRefusesWhatTheLoadRefusesOfANameRule(t *testing.T) {
+	t.Parallel()
+	const appBlock = `"github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}`
+	kinds := policytest.KindsFileOf(faultKinds)
+	for _, c := range []struct {
+		name string
+		// file is the profiles file the check reads and the load serves, and against the file in
+		// force the check compares it with, "" for none.
+		file, against string
+		store         []memory.Secret
+		// profile is the refused profile's name, or "" for a stored secret refused by its own
+		// name, secret; reason is the load's reason for it, "" for the control.
+		profile, secret, reason string
+	}{
+		{
+			"a stored secret in another person's namespace",
+			policytest.ProfilesFile(), "",
+			[]memory.Secret{policytest.Secret("github.alice", "bob@example.com", policy.TierAgent, "value")},
+			"", "github.alice", policy.ReasonNamespaceOwnerMismatch,
+		},
+		{
+			"a shared secret in a namespace the file does not declare",
+			policytest.ProfilesFile(), "",
+			[]memory.Secret{policytest.Secret("slack.spend", policy.OwnerShared, policy.TierAgent, "value")},
+			"", "slack.spend", policy.ReasonNamespaceUndeclared,
+		},
+		{
+			"a stored secret named as an access word of an App that is not stored",
+			policytest.ProfilesFile(), "",
+			[]memory.Secret{policytest.Secret("github.carol.read", "carol@example.com", policy.TierAgent, "value")},
+			"", "github.carol.read", policy.ReasonNameIsAccessWord,
+		},
+		{
+			"a dotted secret whose first label is not the kind its proxy tag names",
+			policytest.Declaring(kinds, "legion"), "",
+			[]memory.Secret{policytest.Proxied(policytest.Secret("slack.legion", policy.OwnerShared, policy.TierAgent, "value"), "github")},
+			"", "slack.legion", policy.ReasonNameKindMismatch,
+		},
+		{
+			"a change that removes the namespace a shared secret stands in",
+			policytest.ProfilesFile(), policytest.Declaring(policytest.ProfilesFile(), "acme"),
+			[]memory.Secret{policytest.Secret("typesafe.acme", policy.OwnerShared, policy.TierAgent, "value")},
+			"", "typesafe.acme", policy.ReasonNamespaceUndeclared,
+		},
+		{
+			"a profile in a namespace its source's owner does not hold",
+			policytest.ProfilesFile(`{"name": "github.bob.read-all", "source": "github.alice", ` + appBlock + `}`), "",
+			[]memory.Secret{policytest.TypeSecret("github.alice", "alice@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))},
+			"github.bob.read-all", "", policy.ReasonNamespaceOwnerMismatch,
+		},
+		{
+			"the control: each secret in a namespace that fits its owner",
+			policytest.Declaring(kinds, "acme", "engineering", "legion", "spend"), policytest.Declaring(kinds, "legion"),
+			[]memory.Secret{
+				policytest.Secret("github.alice", "alice@example.com", policy.TierAgent, "value"),
+				policytest.Secret("slack.spend", policy.OwnerShared, policy.TierAgent, "value"),
+				policytest.Secret("typesafe.acme", policy.OwnerShared, policy.TierAgent, "value"),
+				policytest.Proxied(policytest.Secret("slack.legion", policy.OwnerShared, policy.TierAgent, "value"), "slack"),
+				policytest.Secret("group.engineering", "group:engineering@example.com", policy.TierAgent, "value"),
+			},
+			"", "", "",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			set := policytest.ProfiledCurrent(t, memory.New(c.store...), c.file).Get()
+			var key, subject string
+			switch {
+			case c.reason == "":
+			case c.profile != "":
+				key, subject = "profile:"+c.profile, `profile "`+c.profile+`"`
+			default:
+				key, subject = policytest.ID(c.secret), `secret "`+c.secret+`"`
+			}
+			refusal, refused := set.Refused[key]
+			if c.reason == "" {
+				if len(set.Refused) != 0 {
+					t.Fatalf("the load refuses the control's secrets: %+v", set.Refused)
+				}
+			} else if !refused || refusal.Reason != c.reason {
+				t.Fatalf("the load refuses %s %+v (refused %t); the row means %s", subject, refusal, refused, c.reason)
+			}
+
+			args := []string{profilesFile(t, c.file), "--secrets-json", gcloudList(t, c.store)}
+			if c.against != "" {
+				args = append(args, "--against", profilesFile(t, c.against))
+			}
+			code, stdout, stderr := runCheck(t, args...)
+			if c.reason == "" {
+				if code != 0 || stderr != "" {
+					t.Fatalf("the check of the control = exit %d, stderr %q; want exit 0, as the load serves each secret", code, stderr)
+				}
+				return
+			}
+			if code != 1 || stdout != "" {
+				t.Fatalf("the check = exit %d with stdout %q; want exit 1 and no report, as the load refuses %s", code, stdout, subject)
+			}
+			want := subject + ": " + refusal.Reason + ": " + refusal.Detail + "\n"
+			if !strings.Contains(stderr, want) {
+				t.Fatalf("the check does not refuse %s with the load's reason and detail: no %q in %q", subject, want, stderr)
+			}
+			var reasons []string
+			for _, line := range strings.Split(strings.TrimSpace(stderr), "\n") {
+				if _, rest, ok := strings.Cut(line, ": "+subject+": "); ok {
+					reason, _, _ := strings.Cut(rest, ": ")
+					reasons = append(reasons, reason)
+				}
+			}
+			if !slices.Equal(reasons, []string{c.reason}) {
+				t.Fatalf("the check refuses %s for %q; want %q alone", subject, reasons, c.reason)
+			}
+		})
+	}
+}
+
 // TestProfilesCheckReadsASourceWaitingForItsValueAsServed is the fourth state of a source the load
 // does not serve, which the check cannot see: a secret `agent-secrets secret create` made before
 // its value is waiting for it, and the load refuses a profile of it naming pending-value. The

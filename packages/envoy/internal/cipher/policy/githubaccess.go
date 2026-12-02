@@ -2,7 +2,6 @@ package policy
 
 import (
 	"maps"
-	"slices"
 	"strings"
 )
 
@@ -26,13 +25,18 @@ const (
 // WordName reserves a name of it, and a github-app secret of it gets the words (hasAccessWords).
 const accessWordKind = "github"
 
-// accessWordOrder is the five GitHub access words in the order AccessWords returns and the
-// App's own-name refusal names them.
-var accessWordOrder = []string{"read", "admin-read", "review", "push", "write"}
+// accessWord is one GitHub access word and the permission map it asks GitHub for, in GitHub's
+// permission names.
+type accessWord struct {
+	word        string
+	permissions map[string]string
+}
 
-// accessWordPermissions is the permission map of each access word, in GitHub's permission names.
-var accessWordPermissions = map[string]map[string]string{
-	"read": {
+// accessWordList is the five GitHub access words, in the order AccessWords returns them and the
+// App's own-name refusal names them. It is the one place they are held: AccessWords, AccessWord,
+// WordName, appWordsDetail and withWords all read it.
+var accessWordList = []accessWord{
+	{"read", map[string]string{
 		"contents":      "read",
 		"metadata":      "read",
 		"pull_requests": "read",
@@ -41,8 +45,8 @@ var accessWordPermissions = map[string]map[string]string{
 		"checks":        "read",
 		"statuses":      "read",
 		"attestations":  "read",
-	},
-	"admin-read": {
+	}},
+	{"admin-read", map[string]string{
 		"contents":                         "read",
 		"metadata":                         "read",
 		"pull_requests":                    "read",
@@ -60,8 +64,8 @@ var accessWordPermissions = map[string]map[string]string{
 		"organization_administration":      "read",
 		"organization_self_hosted_runners": "read",
 		"members":                          "read",
-	},
-	"review": {
+	}},
+	{"review", map[string]string{
 		"contents":      "read",
 		"metadata":      "read",
 		"pull_requests": "write",
@@ -70,8 +74,8 @@ var accessWordPermissions = map[string]map[string]string{
 		"checks":        "read",
 		"statuses":      "read",
 		"attestations":  "read",
-	},
-	"push": {
+	}},
+	{"push", map[string]string{
 		"contents":      "write",
 		"metadata":      "read",
 		"pull_requests": "write",
@@ -80,8 +84,8 @@ var accessWordPermissions = map[string]map[string]string{
 		"checks":        "read",
 		"statuses":      "read",
 		"attestations":  "read",
-	},
-	"write": {
+	}},
+	{"write", map[string]string{
 		"contents":      "write",
 		"metadata":      "read",
 		"pull_requests": "write",
@@ -91,23 +95,35 @@ var accessWordPermissions = map[string]map[string]string{
 		"statuses":      "read",
 		"attestations":  "read",
 		"workflows":     "write",
-	},
+	}},
+}
+
+// permissionsOfWord is the permission map accessWordList holds for word, not copied, and false for
+// any string that is not one of the five words.
+func permissionsOfWord(word string) (map[string]string, bool) {
+	for _, w := range accessWordList {
+		if w.word == word {
+			return w.permissions, true
+		}
+	}
+	return nil, false
 }
 
 // AccessWords is the five GitHub access words in order: read, admin-read, review, push, write.
 // It returns a fresh slice each call.
 func AccessWords() []string {
-	return slices.Clone(accessWordOrder)
+	words := make([]string, len(accessWordList))
+	for i, w := range accessWordList {
+		words[i] = w.word
+	}
+	return words
 }
 
 // AccessWord is the GitHub App permission map of word, as a fresh map each call, and false for
 // any string that is not one of AccessWords.
 func AccessWord(word string) (map[string]string, bool) {
-	perms, ok := accessWordPermissions[word]
-	if !ok {
-		return nil, false
-	}
-	return maps.Clone(perms), true
+	perms, ok := permissionsOfWord(word)
+	return maps.Clone(perms), ok
 }
 
 // WordName reports whether name has the shape of a GitHub access word: a valid dotted name
@@ -120,7 +136,7 @@ func WordName(name string) (app, word string, ok bool) {
 		return "", "", false
 	}
 	word = d.Rest[len(d.Rest)-1]
-	if _, ok = accessWordPermissions[word]; !ok {
+	if _, ok = permissionsOfWord(word); !ok {
 		return "", "", false
 	}
 	return name[:len(name)-len(word)-1], word, true
@@ -129,15 +145,21 @@ func WordName(name string) (app, word string, ok bool) {
 // appWordsDetail is the detail of a dotted github-app secret's own-name refusal
 // (ReasonGitHubAppByName), naming its five access words in AccessWords order.
 func appWordsDetail(app string) string {
-	names := make([]string, len(accessWordOrder))
-	for i, word := range accessWordOrder {
-		names[i] = app + "." + word
+	names := make([]string, len(accessWordList))
+	for i, w := range accessWordList {
+		names[i] = app + "." + w.word
 	}
 	return "ask for one of its access words: " + strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
 }
 
-// wordNameDetail is the detail of a ReasonNameIsAccessWord refusal for a stored secret or file
-// profile whose name ends in word.
-func wordNameDetail(word string) string {
-	return "the name ends in the GitHub access word " + word + ", which is reserved for a GitHub App's access words"
+// wordNameFault is the fault of a name of an access word's shape (WordName): ReasonNameIsAccessWord,
+// whether or not an App of the word's prefix is stored, and the zero ProfileFault for any other
+// name. It is the one rule that refuses a stored secret (Loader.storedSecret, Profiles.SecretOfTags)
+// and a file profile (ProfileNameFault) of such a name, and the one wording of its detail.
+func wordNameFault(name string) ProfileFault {
+	_, word, isWord := WordName(name)
+	if !isWord {
+		return ProfileFault{}
+	}
+	return ProfileFault{Reason: ReasonNameIsAccessWord, Detail: "the name ends in the GitHub access word " + word + ", which is reserved for a GitHub App's access words"}
 }

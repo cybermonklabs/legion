@@ -99,8 +99,10 @@
 # space-separated <owner>=<permission>:<level>[,<permission>:<level>...], which the stands take as
 # --installation-permissions. DEV_BROKER_BROKER_BIN names a broker binary this script starts in
 # place of building one, which is how a check's control swaps the broker. A binary from before the
-# namespaces list reads no file that declares it (its profiles check refuses the member), so it is
-# given the file without the list and without github.demo.app, the profile of the App's own token.
+# namespaces list reads no file that declares it (its profiles check refuses the member), so the
+# control that swaps one in sets DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 as well: with it, set to
+# any non-empty value, the profiles file is written without the namespaces list and without
+# github.demo.app, the profile of the App's own token.
 #
 # The broker's approval routes, and its introspection route, take the calling service's own
 # Kubernetes ServiceAccount token (BROKER_API_ACCOUNTS, verified against BROKER_K8S_OIDC_ISSUER),
@@ -611,11 +613,12 @@ echo "$APPROVER_LOGIN" >"$OPERATOR_FILE"
 # map does not hold (issues, workflows, statuses at write), so even a stack driven with no
 # DEV_BROKER_GITHUB_PERMISSIONS names a cut in its release. Under DEV_BROKER_GCP_* the file
 # declares no kind and names no profile, as the store holds no secret of this stack's: the demo
-# github-app secrets are not there for a profile to name. ---
+# github-app secrets are not there for a profile to name. DEV_BROKER_PROFILES_WITHOUT_NAMESPACES
+# (the header) leaves out the namespaces list and github.demo.app. ---
 if [ -z "$MEMORY_SECRETS_FILE" ]; then
   printf '{"profiles": []}\n' >"$PROFILES_FILE"
 else
-  jq -n \
+  jq -n --arg without "${DEV_BROKER_PROFILES_WITHOUT_NAMESPACES:-}" \
     --arg app "$GITHUB_SECRET" --arg casepair "$GITHUB_CASE_SECRET" --arg human "$GITHUB_HUMAN_SECRET" \
     --arg proxied "$GITHUB_PROXIED_SECRET" --arg kind "$GITHUB_KIND" \
     --arg read "$GITHUB_READ_PROFILE" --arg adminread "$GITHUB_ADMIN_READ_PROFILE" \
@@ -640,19 +643,9 @@ else
          {name: $human, github: {accounts: [$owner], permissions: {"contents": "read", "metadata": "read"}}},
          {name: "github.demo.app", source: "github.demo",
           github: {accounts: [$owner], permissions: {"metadata": "read"}, value: "app"}}
-       ]}' >"$PROFILES_FILE"
-  # A broker from before the namespaces list refuses a file that declares it, so the control that
-  # swaps the broker (the header) is given the file without the list and without github.demo.app.
-  # The probe is the one thing that tells such a broker from a current one before it starts.
-  if [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
-    printf '{"namespaces": ["probe"], "profiles": []}\n' >"$WORK_DIR/namespaces-probe.json"
-    if ! "$BROKER_BIN" profiles check "$WORK_DIR/namespaces-probe.json" >/dev/null 2>&1; then
-      jq 'del(.namespaces) | .profiles |= map(select(.name != "github.demo.app"))' \
-        "$PROFILES_FILE" >"$WORK_DIR/profiles-no-namespaces.json"
-      PROFILES_FILE="$WORK_DIR/profiles-no-namespaces.json"
-      echo "dev-broker: DEV_BROKER_BROKER_BIN reads no namespaces list: its profiles file has none, and no github.demo.app" >&2
-    fi
-  fi
+       ]}
+     | if $without != "" then del(.namespaces) | .profiles |= map(select(.name != "github.demo.app")) else . end' \
+    >"$PROFILES_FILE"
 fi
 
 # --- The broker's sign-in client's secret, which the issuer and the broker each read from this

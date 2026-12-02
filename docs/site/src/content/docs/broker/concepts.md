@@ -1337,7 +1337,10 @@ The broker evaluates every name
   one that holds more (`502 MINT_FAILED`). A target is an entry of the signed request's
   `locations`, so the record a
   person approves holds it and the approval page prints it beside the profile's source,
-  permissions, accounts, repositories and proxy hosts, and a Google profile's scopes. The values
+  permissions, accounts, repositories and proxy hosts, and a Google profile's scopes. For a
+  `value: app` profile, whose token has no account, repository, permission or target, the page
+  prints in their place what the profile grants: the App's own JSON Web Token, `GET` and `HEAD`
+  under `/app` on the GitHub API host, for every installation of the App. The values
   answer carries the grant's target back in `locations`, as the request signed it and sorted, and
   leaves the key out for a grant with no target, so a client that signed a target can see that the
   broker applied it. A target
@@ -1971,10 +1974,21 @@ the list holds (`github-app-by-name`), and a profile named as one of a GitHub Ap
 [access words](#github-app-access-words) (`name-is-access-word`, which the name alone decides, so
 the check refuses it without the list too); the load refuses these two for the profile's name
 before it reads the profile's source, so the check reports one of them alone for that profile,
-whatever its source and kind. It exits 1 when a name behind the proxy under the old file is
-behind none under the new one (`<n> name(s) leaving the proxy: ...`). Without the list, a profile
-with no `proxy` string in a file that declares a kind takes its kind from its source's tag,
-which the file does not hold, so the check writes an `UNKNOWN:` line for it; and with `--against`,
+whatever its source and kind. It refuses the name, namespace and word rules of the load the same
+way, in the load's words: a secret in another person's namespace (`namespace-owner-mismatch`), or
+a secret of no person's (`shared`, a service or a `group:`) in a namespace the file does not
+declare (`namespace-undeclared`), a secret named as an access word (`name-is-access-word`), a
+dotted secret whose first label is not the kind its `proxy` tag names (`name-kind-mismatch`), and
+a profile in a namespace its source's owner does not hold (`namespace-owner-mismatch` or
+`namespace-undeclared`), which it reports alone for that profile. It reads a secret's owner from
+its `owner` tag, reads an owner that is neither a person, `shared` nor a group as a service, which
+it cannot list, and takes no namespace rule for a secret with no `owner` tag. So a run with
+`--against` of a change that removes a namespace, while a secret of a non-person owner still
+stands in it, exits 1 and names that secret. It exits 1 when a name behind the proxy under the old
+file is behind none under the new one (`<n> name(s) leaving the proxy: ...`). Without the list, a
+profile with no `proxy` string in a file that declares a kind takes its kind from its source's
+tag, which the file does not hold, so the check writes an `UNKNOWN:` line for it; and with
+`--against`,
 a secret behind a kind by its own tag is no name the check can see, so it compares each kind both
 files declare instead (`widens kind "<kind>": <row>`, `hosts kind "<kind>": <host> added`) and
 counts each such kind as not read. A run that refuses nothing it read but left something unread

@@ -581,13 +581,11 @@ func TestLoadRefusesAMalformedNATSServiceAccount(t *testing.T) {
 //
 // A row per path, not per setting: a setting refuses several classes of input, and the six
 // sentences a side-by-side run of the two binaries caught all sat on a path no per-setting row
-// reached. Every sentence here but one was read from main itself, not written by this test's
-// author: in a worktree of 824cea7ea76f9c1e580ba168b2110aa0af98d4cb, this branch's base, each row's
-// env was handed to that commit's config.Load and the error it answered was taken whole. The
-// exception is the row BROKER_SERVICE_ACCOUNT_SECRETS/secret-name: this change rewrote that
-// refusal on purpose, since a secret's name now takes two forms, uppercase or dotted, so its
-// sentence is the one this branch's config.Load gives, and its site is a line of this branch's
-// config.go, not of 824cea7ea76f's.
+// reached. Every sentence here was read from main itself, not written by this test's author: in a
+// worktree of 824cea7ea76f9c1e580ba168b2110aa0af98d4cb, this branch's base, each row's env was
+// handed to that commit's config.Load and the error it answered was taken whole. The one sentence
+// not read so is the row BROKER_SERVICE_ACCOUNT_SECRETS/secret-name's, which is the current
+// config.Load's, because a name may be dotted.
 //
 //	git worktree add --detach <tmp>/main 824cea7ea76f9c1e580ba168b2110aa0af98d4cb
 //	# in <tmp>/main/packages/envoy: config.Load(func(name string) string { return env[name] })
@@ -599,18 +597,13 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 		// whose format string produced the sentence, so `git show
 		// 824cea7ea76f:packages/envoy/internal/cipher/config/config.go` reads it back; this input
 		// had to reach that line, since one refused earlier would pin another path's words and
-		// leave its own unheld. The row marked reworded is the exception: its site is a line of this
-		// branch's config.go.
+		// leave its own unheld.
 		path string
 		site string
 		env  map[string]string
 		// nats is a row whose setting the broker reads only with the hub the auth service answers.
 		nats bool
-		// reworded is a row whose refusal this change rewrote on purpose, so that its refusal is
-		// the sentence this branch's config.Load gives and not main's.
-		reworded bool
-		// refusal is the whole sentence main's config.Load gave that input, or, for a reworded row,
-		// this branch's.
+		// refusal is the whole sentence main's config.Load gave that input.
 		refusal string
 	}{
 		// A provider's own check against the broker's settings refuses before every setting the
@@ -1017,17 +1010,12 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 			nats:    false,
 			refusal: "BROKER_SERVICE_ACCOUNT_SECRETS must bind each secret to a user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, which is the only address the minter impersonates, got \"GCP_ADMIN=someone@example.com\"",
 		},
-		// The one row whose sentence is not 824cea7ea76f's: this change rewords that refusal, since a
-		// secret's name may now be uppercase or dotted (policy.NameToSlug), so this is the sentence
-		// this branch's config.Load gives, written whole, and its site is the line of this branch's
-		// config.go whose format string makes it, config.go:1330, where main's was config.go:1595.
 		{
-			path:     "BROKER_SERVICE_ACCOUNT_SECRETS/secret-name",
-			site:     "config.go:1330",
-			env:      map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "gcp-admin=gcp-admin@example-project.iam.gserviceaccount.com"},
-			nats:     false,
-			reworded: true,
-			refusal:  "BROKER_SERVICE_ACCOUNT_SECRETS names the secret \"gcp-admin\", which is not an agent secret name: it is neither an uppercase name (uppercase letters, digits and single underscores, starting with a letter) nor a dotted name (two or more labels joined by dots), got \"gcp-admin=gcp-admin@example-project.iam.gserviceaccount.com\": write the name a session asks for, such as GCP_ADMIN, not the secret's store id or its slug",
+			path:    "BROKER_SERVICE_ACCOUNT_SECRETS/secret-name",
+			site:    "config.go:1595",
+			env:     map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "gcp-admin=gcp-admin@example-project.iam.gserviceaccount.com"},
+			nats:    false,
+			refusal: "BROKER_SERVICE_ACCOUNT_SECRETS names the secret \"gcp-admin\", which is not an agent secret name: it is neither an uppercase name (uppercase letters, digits and single underscores, starting with a letter) nor a dotted name (two or more labels joined by dots), got \"gcp-admin=gcp-admin@example-project.iam.gserviceaccount.com\": write the name a session asks for, such as GCP_ADMIN, not the secret's store id or its slug",
 		},
 		{
 			path:    "BROKER_SERVICE_ACCOUNT_SECRETS/secret-twice",
@@ -1320,11 +1308,7 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 				t.Fatalf("Load took this input, want the refusal of %s: %q", c.site, c.refusal)
 			}
 			if err.Error() != c.refusal {
-				source := "824cea7ea76f"
-				if c.reworded {
-					source = "this branch's config.go"
-				}
-				t.Errorf("Load refused with\n  %q\nwant the sentence %s of %s gives\n  %q", err.Error(), c.site, source, c.refusal)
+				t.Errorf("Load refused with\n  %q\nwant the sentence %s of 824cea7ea76f gives\n  %q", err.Error(), c.site, c.refusal)
 			}
 		})
 	}

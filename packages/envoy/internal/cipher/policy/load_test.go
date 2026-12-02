@@ -964,8 +964,8 @@ func TestAFirstLabelThatIsNotTheKindIsRefused(t *testing.T) {
 	})
 }
 
-// TestAnUppercaseNameLoadsWhileTheMoveRuns: a loader that sets nothing serves each uppercase name
-// as before, a stored secret and a file profile alike. With uppercase names off
+// TestAnUppercaseNameLoadsWhileTheMoveRuns: a loader that sets nothing serves each uppercase name,
+// a stored secret and a file profile alike. With uppercase names off
 // (Loader.UppercaseNamesOff, BROKER_UPPERCASE_NAMES=off), each load refuses each stored secret of
 // an uppercase name, name-malformed, under its own id, a reread of it answers the same, and each
 // file profile of an uppercase name is refused name-malformed too, one the narrowed rule would

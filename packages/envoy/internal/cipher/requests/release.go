@@ -25,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -38,10 +39,11 @@ import (
 // type= (the secret's type), slot= (which of the name's values: a GitHub account's slot, or
 // "value"), what the release minted it from where it knows it (mintedFrom): app= (the GitHub
 // App's id) and account= (the GitHub account of the slot, or the service account the token was
-// minted as), the repositories= of that account and the permissions= the mint asked for, and
-// sha256=, the hex SHA-256 of the credential. No field holds the credential or any part of it: the
-// hash is what a scan of a pod's files compares against, to tell a minted token that reached the
-// pod.
+// minted as), the repositories= of that account and the permissions= the mint asked for (none of
+// the three for a name whose github.value is app, whose JSON Web Token has no account, repository
+// or permission), and sha256=, the hex SHA-256 of the credential. No field holds the credential
+// or any part of it: the hash is what a scan of a pod's files compares against, to tell a minted
+// token that reached the pod.
 const MintMessage = "broker: a token was minted for a call"
 
 // mintedFrom is what a release minted a value from, as its MintMessage lines name it: the GitHub
@@ -89,13 +91,18 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 // logMinted writes one MintMessage line for each slot of a value a minter made for name (its
 // split, or the split a release that holds nothing back would take of it, as redact.go takes it),
 // with what the release minted it from: a GitHub account's slot names that account, and the
-// repositories of it alone, since each account's token names its own repositories.
+// repositories of it alone, since each account's token names its own repositories. The line of a
+// name whose github.value is githubname.ValueApp names the App alone: its JSON Web Token has no
+// account, repository or permission, whatever the profile names.
 func logMinted(grantID, enrollmentID, name, way string, released releasedName) {
 	split := released.split
 	if !released.behindAirlock() {
 		split, _ = airlockSplitOf("", released.secretType, released.gitHubValue, released.value)
 	}
 	from := released.from
+	if released.gitHubValue == githubname.ValueApp {
+		from.account, from.repositories, from.permissions = "", nil, nil
+	}
 	var permissions string
 	for _, permission := range slices.Sorted(maps.Keys(from.permissions)) {
 		permissions = strings.TrimSpace(permissions + " " + permission + ":" + from.permissions[permission])

@@ -508,8 +508,10 @@ Its negative control swaps the broker alone: `DEV_BROKER_BROKER_BIN`, which it p
 to `dev-broker.sh`, names a broker binary that script starts in place of the one it
 builds, and a broker built before dotted names fails `p5`, `p6` and the two lines of `p1` that
 want the namespace and the reason `github-app-by-name`. Such a broker reads no `namespaces` list,
-so `dev-broker.sh` gives it the profiles file without the list and without `github.demo.app`,
-which it tells by a `profiles check` of a file that declares one. It needs bash, curl 7.84 or
+so the control sets `DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1` too, which `dev-broker.sh` takes to
+write the profiles file without the list and without `github.demo.app`:
+`DEV_BROKER_BROKER_BIN=<a broker built from before this change>
+DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 scripts/github-profile-check.sh`. It needs bash, curl 7.84 or
 later, jq, go and setsid, and a machine that
 lets this user bind port 443 of a loopback address, as a Legion pod does; elsewhere the stand-in
 cannot bind it and the run is `UNKNOWN`. It takes a few minutes once Go's build cache

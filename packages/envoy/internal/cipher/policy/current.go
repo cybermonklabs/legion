@@ -296,9 +296,12 @@ var ErrValueUnchecked = errors.New("the reread merged the secret's tags, and its
 // refused, or a reason of the profiles file's (ReasonGitHubAppByName, ReasonGitHubInstallationsNoProfile, ReasonProfileNameTaken).
 // A stored secret profiles of other names use answers as the store holds it, served, since what
 // a reread tells its caller is whether the write it made took; a request names one of its
-// profiles. A profile's name (Profiles.Lookup) rereads the profile's source, which is the secret
-// the store holds for it, and answers the profile as the live policy then serves or refuses it.
-// The value read waits for
+// profiles. A profile's name (Profiles.Lookup), or a name of an access word's shape (WordName),
+// rereads the profile's source or the word's App, which is the secret the store holds for it, and
+// answers the profile or word as the live policy then serves or refuses it; a name of a word's
+// shape that the live policy neither serves nor refuses, because its App gets no words, is
+// answered as the store holds that name itself (Loader.LoadOne): the refusal of a stored secret
+// of it, or absent, and never the App's own lookup. The value read waits for
 // the writer lock to record that read only while ctx lives, and records nothing once ctx has
 // ended: a caller may be waiting on it, and a reread nobody waits on is bounded by ctx's own
 // deadline. When ctx ends before that read is recorded - its Store.Read cut
@@ -332,14 +335,7 @@ func (c *Current) RefreshOne(ctx context.Context, name string) (Lookup, error) {
 func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 	// A profile's or access word's name is no secret in the store: the secret a reread of it reads
 	// is its source, and the answer is the profile or word as the policy then serves or refuses it.
-	// A word's source is its App by the word's shape alone (WordName), so a reread of a word of an
-	// App the live set does not hold yet, one created since the last load, reads that App.
-	read, profile := c.Get().profiles.SourceOf(name)
-	if !profile {
-		if app, _, word := WordName(name); word {
-			read, profile = app, true
-		}
-	}
+	read, profile := rereadSource(c.Get().profiles, name)
 	lk, reads, err := c.reread(ctx, read)
 	if err != nil {
 		return Lookup{}, err
@@ -355,7 +351,10 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 		if refusal, refused := live.Refused[c.storeID(read)]; refused {
 			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, nil
 		}
-		return lk, nil
+		// The live set neither serves nor refuses the name as a profile or word, as when the App a
+		// word's shape names gets no words, so the name is whatever the store holds under it: the
+		// App's own lookup, which reread answers, is the answer for no name but the App's.
+		return c.loader.LoadOne(ctx, name)
 	}
 	if lk.Served {
 		if refusal, refused := live.Refused[c.storeID(name)]; refused {
@@ -366,6 +365,20 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 		}
 	}
 	return lk, nil
+}
+
+// rereadSource is the stored secret a reread of name reads, and whether name is a profile's or an
+// access word's: a profile's source (Profiles.SourceOf), the App a name of a word's shape names
+// (WordName) where p holds no profile of it, so a reread of a word of an App the live set does not
+// hold yet, one created since the last load, reads that App; and name itself for any other name.
+func rereadSource(p Profiles, name string) (source string, profile bool) {
+	if source, profile = p.SourceOf(name); profile {
+		return source, true
+	}
+	if app, _, word := WordName(name); word {
+		return app, true
+	}
+	return name, false
 }
 
 // profileLookup is the Lookup of the profile name as set holds it: served, as the Secret its
@@ -379,9 +392,10 @@ func profileLookup(set *Set, name string) Lookup {
 }
 
 // RereadNames is every name a reread of name may have given a new value: the stored secret the
-// reread reads, which is name or, for a profile's name, the profile's source (RefreshOne), and
-// each profile of that source (Profiles.Of), since every one of them is served from that one
-// stored value. The airlock's proxy holds a grant's values by the name the grant was released
+// reread reads, which is name or, for a profile's name, the profile's source, or, for a name of
+// an access word's shape, the word's App (RefreshOne, rereadSource), and each profile of that
+// source (Profiles.Of), since every one of them is served from that one stored value. The
+// airlock's proxy holds a grant's values by the name the grant was released
 // under, a profile's own name for a profile, so a reread that moved that value (Lookup.Moved)
 // drops each of these from it (cmd/cipherd), and a new value of a source reaches every profile of
 // it rather than only a grant of the name that was reread. A name no profile is of, or that the
@@ -390,10 +404,10 @@ func (c *Current) RereadNames(name string) []string {
 	return rereadNames(c.Get().profiles, name)
 }
 
-// rereadNames is the names associated with name under p: name's source, every profile or access
-// word of that source, and name itself.
+// rereadNames is the names associated with name under p: the stored secret a reread of it reads
+// (rereadSource), every profile or access word of that source, and name itself.
 func rereadNames(p Profiles, name string) []string {
-	source, _ := p.SourceOf(name)
+	source, _ := rereadSource(p, name)
 	names := []string{source}
 	for _, profile := range p.Of(source) {
 		if !slices.Contains(names, profile) {

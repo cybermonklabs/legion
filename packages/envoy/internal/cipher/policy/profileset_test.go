@@ -659,7 +659,12 @@ func TestRereadingAProfileNameRereadsItsSource(t *testing.T) {
 
 // TestRereadingAWordRereadsItsApp: a reread of a dotted App's word describes the App alone,
 // updates every word in the live policy, and reports the App and its five words in Moved when the
-// App's value version moves. Deleting the App withdraws its words and moves them too.
+// App's value version moves. Deleting the App withdraws its words and moves them too. Where the
+// secret the word's shape names gets no words (a stored secret of no type, a dotted
+// github-installations secret served through a profile, a github-app secret tagged
+// proxy-narrowed=true), the reread answers the word as the live policy answers it, absent, as
+// Evaluate answers no secret, and never as the App's own served lookup; its Moved holds the App's
+// names, since the App's value is what it read.
 func TestRereadingAWordRereadsItsApp(t *testing.T) {
 	store := memory.New(aliceApp(policy.TierAgent))
 	described := &describedIDs{Store: store}
@@ -718,6 +723,65 @@ func TestRereadingAWordRereadsItsApp(t *testing.T) {
 	if ids := described.take(); !slices.Equal(ids, []string{policytest.ID("github.alice")}) {
 		t.Errorf("the reread of a word of a new App described %v; want its App alone, %s", ids, policytest.ID("github.alice"))
 	}
+
+	// A name of a word's shape whose App gets no words is answered as the policy answers it.
+	installations := policytest.TypeSecret("github.alice", alice, policy.TierAgent, policy.TypeGitHubInstallations, policytest.TypeValue(policy.TypeGitHubInstallations))
+	installations.Tags[policy.TagGitHubOwners] = "acme"
+	narrowed := policytest.Narrowed(policytest.Proxied(aliceApp(policy.TierAgent), "github"))
+	for _, row := range []struct {
+		name   string
+		app    memory.Secret
+		file   string
+		reload memory.Secret
+		want   []string
+	}{
+		{
+			name:   "a stored secret of no type",
+			app:    policytest.Secret("github.alice", alice, policy.TierAgent, "plain-v1"),
+			file:   policytest.ProfilesFile(),
+			reload: policytest.Secret("github.alice", alice, policy.TierAgent, "plain-v2"),
+			want:   []string{"github.alice", "github.alice.read"},
+		},
+		{
+			name:   "a github-installations secret served through a profile",
+			app:    installations,
+			file:   policytest.ProfilesFile(`{"name": "TOKENS_READ", "source": "github.alice", "github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`),
+			reload: withValue(installations, policytest.TypeValue(policy.TypeGitHubInstallations)+" "),
+			want:   []string{"TOKENS_READ", "github.alice", "github.alice.read"},
+		},
+		{
+			name:   "a github-app secret tagged proxy-narrowed=true",
+			app:    narrowed,
+			file:   policytest.KindsFile(`{"name": "github.alice.ci", "source": "github.alice", "github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}}, "allow": [{"method": "GET", "pathPrefix": "/repos/"}]}`),
+			reload: withValue(narrowed, policytest.TypeValue(policy.TypeGitHubApp)+" "),
+			want:   []string{"github.alice", "github.alice.ci", "github.alice.read"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			store := memory.New(row.app)
+			cur := policytest.ProfiledCurrent(t, store, row.file, daemonService)
+			if _, served := cur.Get().Secrets["github.alice.read"]; served {
+				t.Fatalf("the load serves github.alice.read; this row needs an App that gets no words")
+			}
+			store.Put(row.reload)
+			lk, err := cur.RefreshOne(t.Context(), "github.alice.read")
+			if err != nil || lk.Served || lk.Reason != policy.ReasonAbsent {
+				t.Errorf("RefreshOne(github.alice.read) = %+v, %v; want it absent, as no secret of that name is served", lk, err)
+			}
+			if _, err := cur.Get().Evaluate("github.alice.read", policy.Requester{Operator: alice}); !errors.Is(err, policy.ErrUnknownSecret) {
+				t.Errorf("Evaluate(github.alice.read) = %v; want ErrUnknownSecret, which the reread must answer alike", err)
+			}
+			if got := slices.Sorted(slices.Values(lk.Moved)); !slices.Equal(got, row.want) {
+				t.Errorf("RefreshOne(github.alice.read).Moved = %v; want %v", got, row.want)
+			}
+		})
+	}
+}
+
+// withValue is s with the value value, the new version of the same secret.
+func withValue(s memory.Secret, value string) memory.Secret {
+	s.Value = value
+	return s
 }
 
 // TestTheFirstPublishWritesTheProfilesLine: the pod's first publish writes one profiles-applied

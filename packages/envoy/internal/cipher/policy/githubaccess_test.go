@@ -249,7 +249,8 @@ func TestAnAppByItsOwnNameIsRefusedAndNamesItsWords(t *testing.T) {
 
 // TestAStoredSecretNamedAsAWordIsRefused: a stored secret whose name has a word's shape is refused
 // name-is-access-word whether or not its App exists, while the App's word of that name is still
-// served; names outside that shape load as stored secrets.
+// served, and a reread of it answers the same refusal; names outside that shape load as stored
+// secrets.
 func TestAStoredSecretNamedAsAWordIsRefused(t *testing.T) {
 	store := memory.New(
 		aliceApp(policy.TierAgent),
@@ -259,7 +260,8 @@ func TestAStoredSecretNamedAsAWordIsRefused(t *testing.T) {
 		policytest.Secret("github.alice.read-all", alice, policy.TierAgent, "pat-v1"),
 		policytest.Secret("github.read", "read@example.com", policy.TierAgent, "pat-v1"),
 	)
-	set := policytest.ProfiledCurrent(t, store, policytest.Declaring(policytest.ProfilesFile(), "acme"), accessTestServices...).Get()
+	cur := policytest.ProfiledCurrent(t, store, policytest.Declaring(policytest.ProfilesFile(), "acme"), accessTestServices...)
+	set := cur.Get()
 
 	if refusal := set.Refused[policytest.ID("github.alice.read")]; refusal.Reason != policy.ReasonNameIsAccessWord || refusal.Owner != alice {
 		t.Errorf("Refused[github.alice.read] = %+v; want %s owned by %s", refusal, policy.ReasonNameIsAccessWord, alice)
@@ -270,6 +272,9 @@ func TestAStoredSecretNamedAsAWordIsRefused(t *testing.T) {
 	}
 	if refusal := refusedSecret(t, set, "github.carol.read", policy.ReasonNameIsAccessWord); refusal.Owner != carol {
 		t.Errorf("Refused[github.carol.read] = %+v; want owner %s", refusal, carol)
+	}
+	if lk, err := cur.RefreshOne(t.Context(), "github.carol.read"); err != nil || lk.Served || lk.Reason != policy.ReasonNameIsAccessWord || lk.Owner != carol {
+		t.Errorf("RefreshOne(github.carol.read) = %+v, %v; want %s owned by %s, as the load refuses it", lk, err, policy.ReasonNameIsAccessWord, carol)
 	}
 	for _, kept := range []string{"datadog.acme.read", "github.alice.read-all", "github.read"} {
 		servedSecret(t, set, kept)
@@ -383,7 +388,7 @@ func TestAnUppercaseAppKeepsTodaysRule(t *testing.T) {
 	})
 
 	// The narrowed rule would refuse it too, for no profile naming it, but the App's own rule is
-	// weighed first, as it was before the words.
+	// weighed first.
 	t.Run("tagged proxy-narrowed=true with no profile", func(t *testing.T) {
 		set := policytest.ProfiledCurrent(t, memory.New(policytest.Narrowed(upperApp())), policytest.ProfilesFile(), accessTestServices...).Get()
 		if refusal := set.Refused[policytest.ID("GITHUB_APP_TEST")]; refusal.Reason != policy.ReasonGitHubAppByName || !strings.Contains(refusal.Detail, "no profile") {

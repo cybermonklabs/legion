@@ -108,7 +108,16 @@ source's type, which `--secrets-json` gives), an `allow` whose source lacks `pro
 a row on a host the kind does not bind, rows outside the kind's `allow`, a tag naming no kind, the
 narrowed rule
 (`Profiles.NarrowedFaults`) for a secret tagged `proxy-narrowed=true`, and a profile whose source
-the load does not serve: refused, absent, or another profile, which is never a source. It reads the
+the load does not serve: refused, absent, or another profile, which is never a source. With
+`--secrets-json` it holds the name, namespace and word rules of the load the same way, in its
+words: a secret in another person's namespace (`namespace-owner-mismatch`), a secret of no
+person's in a namespace the file does not declare (`namespace-undeclared`), a secret named as an
+access word (`name-is-access-word`), a dotted secret whose first label is not the kind its `proxy`
+tag names (`name-kind-mismatch`), and a profile in a namespace its source's owner does not hold.
+It reads a secret's owner from its `owner` tag, reads an owner that is neither a person, `shared`
+nor a group as a service, which it cannot list, and takes no namespace rule for a secret with no
+`owner` tag; so a change that removes a namespace, while a secret of a non-person owner still
+stands in it, exits 1 with `--against` and names that secret. It reads the
 store's tags and not its values, so a source the load refuses for its value, or one still waiting
 for its value, reads as a served one. A profile's kind is its own `proxy` string, or else its
 source's `proxy` tag, which is in the secret store, not the file: `--secrets-json` reads the tags
