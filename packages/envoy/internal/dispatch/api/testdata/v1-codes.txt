@@ -295,6 +295,12 @@ DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
 DOCUMENT_WRITER_NOT_ARCHITECT 403 # #4725, only a person or an architect of its tree writes the spec or Verification document of an issue Legion runs
+EPOCH_INPUT 400 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
+EPOCH_NOT_RAISED 409 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
+FENCE_BUSY 503 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
+FENCE_INPUT 400 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
+FENCE_NOT_CHECKED 503 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
+FENCE_WRITER 403 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 FOREIGN_CHILD_OPEN 409 # #4884, an acceptance write waits for an open child of another project
 FORWARDED_FOR_INVALID 400 # #5550, a request from a trusted proxy whose X-Forwarded-For that proxy could not have written is refused before any route runs
@@ -320,6 +326,7 @@ REPLACE_FIELDS 400 # #4610, a doc-edit replace with no with, or a member it does
 REPOSITORY_NOT_THE_PROJECTS 403 # #4184, a CI run's token writes its project's results and nothing else
 RESULTS_ONLY_TOKEN 403 # #4184, a CI run's token writes its project's results and nothing else
 RESULTS_SCOPE_REQUIRED 403 # #4184, a CI run's token writes its project's results and nothing else
+ROLE_HOLDERS_CHANGED 409 # dispatch://INFRA-7307, a write of an issue's role-holder set that names an older revision is refused
 ROLE_HOLDER_FORBIDDEN 403 # #4228, the Legion daemon publishes the session of each role of an issue
 ROLE_HOLDER_NOT_PROVEN 403 # #4725, a project's proven-sessions setting takes a role-holder publication only on a credential that proves the daemon's session
 SEARCH_BUSY 503 # #6358, meaning search refuses work above its concurrent request limit
@@ -329,6 +336,7 @@ SEARCH_COVERAGE_TIMEOUT 503 # #4378, the search coverage route reads two indexes
 SEARCH_TIMEOUT 503 # #5293, search bounds each statement at 15 s
 SPEC_FILES_REFUSED 409 # #4184, a CI run's token writes its project's results and nothing else
 SPEC_FORM 409 # #4179, refuse an approval request that breaks the form of The Spec
+STALE_EPOCH 409 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
 STATUS_CHANGE_INPUT 400 # #4631, an invalid status-change request
 STEP_INPUT 400 # #4400, record each phase of an issue as a step
 STEP_OTHER_ISSUE 409 # #4400, record each phase of an issue as a step

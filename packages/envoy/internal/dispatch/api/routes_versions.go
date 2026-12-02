@@ -467,6 +467,12 @@ type routeRow struct {
 	// RefusesClosedOwner is an upload the owner's closed state refuses before its body is
 	// spooled (refuseUploadToAClosedIssue).
 	RefusesClosedOwner bool
+	// RaisesFence is the raise of a project's Legion fence (PUT /projects/{key}/legion/fence),
+	// which the fence's first check passes over and whose caller it checks instead
+	// (fenceDaemonWrites), and whose body's epoch is checked just outside the keyed layer
+	// (refuseFenceInput); false for every other route, each write of which the first check
+	// compares.
+	RaisesFence bool
 	// Replay is how a repeat of a keyed write that commits a recovery point is answered
 	// (keyedReplay): the writes that also deliver to sessions. Nil for every other route.
 	Replay keyedReplay

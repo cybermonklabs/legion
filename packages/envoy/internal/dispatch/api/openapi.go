@@ -997,8 +997,12 @@ var callerCodes = []apicode.Code{
 //   - a write: the login check's LOGIN_CHANGED and the sign-in check's SIGN_IN_REQUIRED, the
 //     project check's PROJECT_SCOPE for a project's write (a row that names its project in its
 //     body declares its own 404 for a project out of reach instead) or PROJECT_SCOPE_DEPLOYMENT
-//     by the row's class, and the drain's 413 for a body past the route's bound, a write that
-//     reads no body among them;
+//     by the row's class, the drain's 413 for a body past the route's bound, a write that
+//     reads no body among them, and the Legion fence's STALE_EPOCH, EPOCH_NOT_RAISED and
+//     EPOCH_INPUT, which its first check answers a daemon's write and its transaction step
+//     (STALE_EPOCH, and INTERNAL above for a transaction at another isolation level) a
+//     transaction of one as it commits, on every write but the raise of the fence, which the
+//     first check passes over and whose row declares its own refusals (fenceDaemonWrites);
 //   - a write into one session's rows, by its path or by its body: the session check's
 //     SESSION_SCOPE;
 //   - a route that reads a JSON body or an upload: the body decoder's;
@@ -1077,6 +1081,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		if tooLarge != nil {
 			// The bound a body is held to, and its refusal, are the route's own (routeRow.bodyLimit).
 			codes = append(codes, tooLarge.code)
+		}
+		if !route.RaisesFence {
+			codes = append(codes, apicode.StaleEpoch, apicode.EpochNotRaised, apicode.EpochInput)
 		}
 	}
 	if addressesOneSession(route) || addressesSessions(route.Body) {

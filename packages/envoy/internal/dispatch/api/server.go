@@ -598,7 +598,23 @@ type server struct {
 	// resultRolesNamed counts the result writes whose body named a role (noteResultRoleNamed); nil,
 	// which counts nothing, where Deps.Metrics is nil.
 	resultRolesNamed *metrics.Counter
-	adviceQueryHook  func(context.Context, pgx.Tx, string) error
+	// legionFenceChecks and legionFenceRaises count the Legion fence's checks and its raises
+	// (registerLegionFenceMetrics, legion_fence.go); nil, which counts nothing, where Deps.Metrics
+	// is nil. fenceTransactionCount is the count the fence's step calls in each transaction of a
+	// daemon's write (legion.TransactionStep), made once by register so no write makes its own.
+	legionFenceChecks, legionFenceRaises *metrics.Counter
+	fenceTransactionCount                func(outcome string)
+	// afterFenceCheck runs in fenceDaemonWrites once a daemon's write has passed the fence's first
+	// check, before its handler and so before its first transaction asks for the fence's gate;
+	// afterFenceGate runs in each transaction of such a write once its step holds the gate shared
+	// and has passed, before its COMMIT; and afterRaiseGate runs in a raise once it holds the gate
+	// exclusively, before it writes the fence and commits (legion.TransactionStep,
+	// legion.RaiseFence). nil, which every server the deployment builds leaves each, runs nothing.
+	// Only a test sets them (testServerOptions' afterFenceCheck, afterFenceGate and
+	// afterRaiseGate), as barriers that hold a write or a raise at that point while it sends the
+	// other.
+	afterFenceCheck, afterFenceGate, afterRaiseGate func()
+	adviceQueryHook                                 func(context.Context, pgx.Tx, string) error
 	// suggestionTimeout overrides the allowance the related-item check runs under; zero, which
 	// every server the deployment builds leaves it, means relatedCheckAllowance. Only tests set it
 	// (newFailingAdviceHandler, and the check's bound tests), so a case's outcome is its own choice
@@ -1159,6 +1175,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
+	s.legionFenceChecks, s.legionFenceRaises = registerLegionFenceMetrics(deps.Metrics)
+	s.fenceTransactionCount = func(outcome string) { s.countFenceCheck(fenceCheckTransaction, outcome) }
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
@@ -1264,6 +1282,13 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		handler = s.gateApproveOnlyAskAnswer(route, handler)
 	}
+	if route.RaisesFence {
+		// Just outside the keyed layer, as the approve-only ask check sits, so a raise of the
+		// Legion fence whose epoch is no whole number from 1 is refused 400 FENCE_INPUT before the
+		// layer looks its key up or claims it; at /api/v1, where no PUT is keyed, it is the first
+		// check the raise's handler meets. The decoder outside has read the body (legion_fence.go).
+		handler = s.refuseFenceInput(handler)
+	}
 	if route.RefusesClosedOwner {
 		handler = s.refuseUploadToAClosedIssue(handler)
 	}
@@ -1286,6 +1311,14 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// object, into another session's own rows, or by a machine's credential that names no
 		// person claims no idempotency key and costs no body (withinProjectScope,
 		// withinSessionScope, writeNeedsASignedInPerson).
+		//
+		// The Legion fence's first check is just inside the three, so each keeps its code for a
+		// daemon's write too, and outside the body's decoder, the authority gate, the closed-issue
+		// check, an upload's spool and the keyed layer, so a daemon's write of an older epoch is
+		// refused 409 STALE_EPOCH before its body is read, any key claimed or its handler run; a
+		// raise of the fence has its caller checked there instead (fenceDaemonWrites,
+		// legion_fence.go).
+		handler = s.fenceDaemonWrites(route, handler)
 		handler = s.withinProjectScope(route, handler)
 		handler = s.withinSessionScope(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,

@@ -257,7 +257,16 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					assertUnchanged(t, step.name()+" with an undeclared key", before, databaseFingerprint(t, tour.database))
+					after := databaseFingerprint(t, tour.database)
+					if request.As.Broker != nil {
+						// A broker-issued token's proof is spent as the request arrives, before any
+						// layer of the route (decideBrokerToken, store.DPoPProofs): the caller's own
+						// bookkeeping, which every request on such a token writes, and no write of
+						// the refused request's.
+						delete(before, "dpop_proofs")
+						delete(after, "dpop_proofs")
+					}
+					assertUnchanged(t, step.name()+" with an undeclared key", before, after)
 				}
 			})
 		}

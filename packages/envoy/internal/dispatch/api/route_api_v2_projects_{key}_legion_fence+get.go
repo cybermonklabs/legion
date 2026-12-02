@@ -1,0 +1,23 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodGet, Pattern: "/projects/{key}/legion/fence", Auth: authAny,
+		Read: readNoHistory,
+		Description: "The Legion fence of the project its path names, {project, epoch, raised_at, raised_by}: the " +
+			"highest epoch a leader of the project's Legion daemon raised it to (PUT /projects/{key}/legion/fence), " +
+			"when that raise committed and the session that made it; epoch 0 with raised_at and raised_by null where " +
+			"no raise set it. A write of the daemon whose Legion-Epoch is below it, or that names none once it is " +
+			"above 0, is refused 409 STALE_EPOCH. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+		Handler:  s.getLegionFence,
+		Resource: "fence", Kind: kindSingleton,
+		Shape:    routeShape{Status: http.StatusOK, Response: legionFenceAnswer{}},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},
+	}
+})

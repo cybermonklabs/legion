@@ -116,6 +116,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PUT /api/v1/projects/{key}/default-repository",
 	"PUT /api/v1/projects/{key}/gated-steps",
 	"PUT /api/v1/projects/{key}/legion/daemon",
+	// The raise of a project's Legion fence, which only that project's daemon makes, as its new
+	// leader: no proposal of the bar's raises a fence.
+	"PUT /api/v1/projects/{key}/legion/fence",
 	// The proven-sessions setting's other route, kept here for the reason its DELETE above is.
 	"PUT /api/v1/projects/{key}/proven-sessions",
 	// The spec sources setting's other write, kept here for the reason its DELETE above is.
