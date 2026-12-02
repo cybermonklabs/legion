@@ -176,6 +176,8 @@ It carries:
   `<the write>: GitHub answers 404 for <repo>, …` is a wrong name or a credential that cannot see it.
   `LEAK CHECK SETUP ERROR: <the write>: <what could not be made to run>` is a broken pod and not a name in the write at all.
   `legion leak-check` exits 0 for a write the guard cleared, 3 for one it refused and 2 for either of the other two — the shared check's own statuses — and 128 plus the signal when a SIGINT, SIGTERM or SIGHUP reaches it before it reports the guard's answer, whatever that answer was, and git stops the push on any of them but the first.
+  A push can also print one `legion leak-check:` line on standard error if the guard could not read a fork's parent, and one if it could not remove a scratch repository.
+  Neither line refuses the push or counts as one of the three answers.
   `legion leak-check pre-push` exits 0 with nothing printed for a push that can only write to a local path, which it clears before the guard runs;
 
 - `mise` at `/usr/local/bin/mise`, the binary the Dockerfile's `tools` stage checks against `ARG MISE_SHA256` (the build itself resolves no pin with it):
@@ -206,6 +208,19 @@ It carries:
   No package runner in the image reaches any of the four, and `busybox`, which installs no applet links, puts no `xz` or `bzip2` on `PATH`.
   A role cannot install them in its pod either:
   the pod's `/usr/local/bin` and `/opt` are read-only, and `apt-get` cannot take dpkg's lock;
+
+- GNU tar at `/usr/bin/tar`, which is not Debian's binary but the Dockerfile's `tar` stage's static build on musl of Ubuntu's tar source package, at the version `ARG TAR_VERSION` pins:
+  Debian 13's tar follows a link that an earlier archive left and writes outside the extraction folder (CVE-2025-45582), while Ubuntu's own fixed tar, which calls glibc's `openat2`, fails every extraction of a nested member where `openat2` answers `ENOSYS`.
+  This build carries gnulib's `openat2`, whose fallback walks the member's path itself when the call answers `ENOSYS`, so it refuses that write and extracts nested members both where `openat2` answers and where it answers `ENOSYS`.
+  This tar refuses to extract through a link already in the folder that points outside the folder, or through any absolute link, even one that points inside the folder.
+  Debian's tar follows both kinds of link.
+  `dpkg-divert` keeps a later install of Debian's `tar` package off `/usr/bin/tar`:
+  Debian's binary then lands at `/usr/libexec/tar.debian`, on no `PATH`.
+  Against Debian's tar it lacks SELinux context support (`--selinux` says "SELinux support is not available", and no caller in this repository passes it) and message catalogues, and it resolves user and group names through `/etc/passwd` and `/etc/group` alone, the one source the image's `/etc/nsswitch.conf` names for them.
+  The build fails unless the image's `tar` is that binary, by path and by SHA-256, the diversion holds, and the checks in `packages/daemon/docker/tar/` pass (the tar gate, which the Dockerfile's header describes).
+  `tar-check.sh` runs the tar commands and link cases both where `openat2` answers and where it answers `ENOSYS`.
+  `tar-options.sh` runs every tar option this repository calls where `openat2` answers `ENOSYS`.
+  `scripts/e2e/tar-pin.sh`, which `e2e.yaml` runs each night, fails when Ubuntu's security pocket holds a newer fix, printing the three `ARG` lines to paste, and when the stock tar of Debian 13 or of Ubuntu 26.04 no longer needs replacing;
 
 - `busybox` from Debian trixie's archive, `/usr/bin/busybox` alone:
   the `broker/` tests of example-org/deployment run their scripts under `busybox sh`, and without it they fail with "busybox is not on PATH".
@@ -6843,6 +6858,19 @@ Each is the operator's to name, so every write the guard runs over gets one of f
 Before the rules read a push's commits, the guard reads the destination's branches and tags with one `git ls-remote --heads --tags` of the URL git hands the hook, run outside the clone with no git configuration but the pod's GitHub credential settings on its command line, for at most two minutes (`Guard.advertised`, `packages/daemon/internal/leakguard/held.go`).
 A commit counts as one the destination holds only where the clone has a tip the destination advertises, or the update's remote commit, that reaches it, so no remote-tracking ref of the clone counts, and a read that fails refuses the push as a setup failure, exit 2.
 
+For a GitHub destination with a public fork parent, each commit a parent branch tip reaches also counts as held (`Guard.readParent`, `packages/daemon/internal/leakguard/parent.go`).
+A commit a parent tag tip reaches counts as held if the clone has that tip.
+The guard reads the destination afresh at each push, with one REST read and its own token, and the parent counts only where GitHub reports a fork whose parent is public and an anonymous `git ls-remote --heads --tags` of `https://github.com/<parent>.git` succeeds.
+The parent's listing and fetch send no credential and read no configuration of the clone, and the lookup, the listing and the fetch each run for at most two minutes.
+For each parent branch tip the clone lacks, the guard fetches every commit that tip reaches, without trees or blobs, into a scratch repository named `legion-leak-parent-…` under `$TMPDIR`.
+The fetch writes nothing into the clone, and the guard fetches no parent tag tip that the clone lacks.
+The guard removes that repository after the read, and one is left behind only where its removal fails or a SIGKILL, an out-of-memory kill among them, stops the guard first.
+
+A failed read of the parent refuses nothing: the guard writes one `legion leak-check:` line on standard error, which names what failed, and reads the push without it.
+Where the clone is not SHA-1, or the lookup, the listing or the check of which parent tips the clone has fails, only the destination's tips count.
+Where the scratch repository's setup, the fetch or the check of the fetched tips fails, the parent tips the clone has still count.
+Where listing the push's commits with the parent's tips fails, the guard lists every update again with the destination's tips alone.
+
 The key and the variable below work the same way under `runtime: tmux` (`docs/deployment.md`, "What a pane's Dispatch credential is").
 
 **Where the file is named.**
@@ -7961,8 +7989,11 @@ reviewer, merger):
    `jj git fetch --branch <name>`, `jj git fetch --tag <name>`, or
    `git fetch origin <ref>:refs/remotes/origin/<ref>`.
    Until then a revset naming another branch's `<branch>@origin` or a tag fails.
-   The leak guard counts a commit as published only where an advertised tip or the update's remote
-   commit reaches it in the clone: a push built on a branch the clone lacks can scan more commits.
+
+   - The leak guard counts a commit as published only where an advertised tip or the update's remote commit reaches it in the clone ([The deployment's private-name rules](#the-deployments-private-name-rules)).
+     For a fork, commits reached by a branch tip of its public parent also count, as do commits reached by a parent tag tip the clone has.
+     The guard reads the parent with no credential and fetches the commits of missing branch tips, not missing tag tips.
+     A push built on a destination branch the clone lacks can scan more commits, unless those commits count as published through the parent.
 
    The init container takes no lock and waits on no other issue pod.
    A kubelet retry finds a clone already in place and fetches its GitHub delta, after removing the

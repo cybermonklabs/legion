@@ -667,7 +667,10 @@ jobs:
       # why: .github/ci-notes/ci-job-test.md#why-the-live-proofs-libraries-run-as-one-bun-step-after-setup-go
       - id: e2e-lib-tests
         name: Test the live proofs' libraries (the GitHub ingress bridge, the proof human's check, the model gateway key command, the design-gate verdict, the held-port helper)
-        run: .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
+        run: >-
+          .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib
+          --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
+          --path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts
 
       # The verdict on the script harnesses the steps above queued: it waits for the last of them,
       # prints each one's log in a group of its own with its wall and CPU seconds, and fails naming

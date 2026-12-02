@@ -260,6 +260,13 @@ YAML
 #!/usr/bin/env bash
 docker run --rm --cpus 1 --memory 256m "\$kind_busybox" true
 YAML
+  # The shape of the real tar-pin.sh: each container's image is a variable the same file assigns
+  # a literal reference to.
+  cat > "$root/scripts/e2e/tar-pin.sh" <<YAML
+#!/usr/bin/env bash
+alpine_image=$REGISTRY@$NATS
+docker run --rm --cpus 1 --memory 1g "\$alpine_image" true
+YAML
   echo "$root"
 }
 
