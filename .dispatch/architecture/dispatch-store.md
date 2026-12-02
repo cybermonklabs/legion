@@ -55,7 +55,8 @@ Migration `20261202012639_priority_members` creates and fills the projection for
 An issue has `own` when the newest `advances` tuple for the pair asserts the relation, and `carried` when an ancestor within 32 links states it.
 The row also holds its project, status, close time, whether it is claimed and the time of its event at `last_seq` (`priority_members_event_at`).
 `chain_projects` holds the distinct projects, in byte order, from the nearest issue that states the priority through the member issue, including both.
-The policy of dispatch://INFRA-6168 checks every project in that chain so an assertion in a hidden project does not add visible descendants to the reader's counts.
+It is for row security: under the policy that dispatch://INFRA-6168 gives this table, a reader counts a row only where it may read every project of the chain, so an assertion in a hidden project adds no visible descendants to its counts.
+The table has no policy until that issue's migration adds one.
 `priority_members_expected()` computes the rows from the base tables for the backfill, and `priority_members_rebuild()` replaces the projection with those rows when a restore or copy bypassed the triggers.
 Run the rebuild with no writers active.
 

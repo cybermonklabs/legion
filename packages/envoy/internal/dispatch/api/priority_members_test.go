@@ -184,8 +184,9 @@ func TestThePriorityMembersCarryTheProjectsOfEachChain(t *testing.T) {
 	}
 }
 
-// TestThePriorityMembersKeepingFunctionsRunAsTheirOwner checks that writes keep membership
-// across the writer's row security boundary, but neither form of the read names an owner-run function.
+// TestThePriorityMembersKeepingFunctionsRunAsTheirOwner holds that each function that keeps
+// priority_members runs as its owner with search_path pinned, so a writer's row security hides no
+// issue from it, and that neither form of the read names an owner-run function.
 func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -17,7 +17,8 @@
 -- A parent link can cross projects. chain_projects holds the distinct projects from the
 -- nearest issue that states the priority through the member issue, inclusive, in byte order.
 -- Without that chain, a hidden project's stating issue could add visible descendants to a
--- reader's counts. The row policy in dispatch://INFRA-6168 checks every project in it.
+-- reader's counts. The row policy that dispatch://INFRA-6168 gives this table is to check
+-- every project in it; this migration adds no policy.
 --
 -- priority_members_event_at takes the time of last_seq, from the cached pair when it matches
 -- or from events otherwise. priority_members_expected computes the rows from the base tables
