@@ -86,7 +86,7 @@ func (r *issueRig) wantHeldUntilTheTurnEnds(conn *fake.Conn, task string, adopti
 	})
 }
 
-// A fix works a working copy of its own (the shim's FixDir), so its task's adoption takes nothing
+// A fix works a working copy of its own (workspace.FixDir), so its task's adoption takes nothing
 // from a role in a turn in the issue's shared working copy: the implementer's fix's task is adopted
 // and sent at once while the reviewer works, as a failed CI check starts the fix at once. The
 // control is two tasks on the shared copy, the reviewer working and a tester's task pending: the
