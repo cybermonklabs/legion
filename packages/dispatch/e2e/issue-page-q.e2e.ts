@@ -392,7 +392,7 @@ test("only a decision that changed a statement waits for review @phone", async (
 // The tester's F6, under R7 and R35: a Change sent on a decision is a comment anchored to the
 // decision's words. Once it is sent the decision says a change was asked for, leaves the review
 // list for the reader's own decisions, takes no Keep and no Change, and draws the change under
-// its words with a link to it; the Decisions control's flag drops by one. At 390 px a new load
+// its words with a link to it; the Decisions header's flag drops by one. At 390 px a new load
 // draws the decision the same way. An address that names the change opens the view on the
 // change's own row, first and in no part, with the focus on it. With no filter on the decision
 // says the same and the change hangs under it.
@@ -456,7 +456,7 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
 
     // At 390 px, from a new load and with no second Change, the decision stands with the
     // reader's own, says so, takes no Keep and no Change, and draws the change under its words.
-    // The flag is not read here: the view row draws it from 1280 px up alone.
+    // The flag in the Decisions header reads one here too, as it does at every width.
     await page.setViewportSize(PHONE);
     await openPreset(page, seeded.key, "decisions");
     await expect
@@ -464,6 +464,7 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
         message: "the changed decision is not among the reader's own at 390 px",
       })
       .toEqual([changed]);
+    await expect(reviewFlag(page), "the flag did not move at 390 px").toHaveText("1");
     expect(rowOf(await drawnRows(page), changed), "the changed decision at 390 px").toMatchObject({
       state: "change_requested",
       stateWord: NODE_STATE_WORDS.decision.change_requested,
