@@ -680,6 +680,77 @@ func TestAFreshRecoverOfANewerBuildsCurrentCreatesTheNextGenerationWithItsSettin
 	}
 }
 
+// A fresh take-over at the stream's consumer cap keeps a newer build's settings as an uncapped
+// replace does (TestAFreshTakeOverOfANewerBuildsCurrentCreatesTheNextGenerationWithItsSettings).
+// The current carries the configuration generation after this build's, with an ack wait and a
+// pending bound this build does not set, and fills the stream's cap of one consumer; once its
+// holder stops, another process's take-over is refused at the cap, deletes the current to free its
+// slot and creates the next generation after that delete (consumernames.Names.launch). That
+// generation carries the newer build's settings and delivers every message published since the
+// stop. A create that read its predecessor only once the delete had removed it would find it gone
+// and create the generation with this build's settings.
+func TestAFreshTakeOverOfANewerBuildsCurrentAtAFullCapCreatesTheNextGenerationWithItsSettings(t *testing.T) {
+	newerGeneration := strconv.Itoa(consumerConfigGeneration + 1)
+	const newerAckWait, newerMaxAckPending = 7 * time.Minute, 9
+	const capacity = 1
+	for _, kind := range durableKinds {
+		t.Run(kind.logical, func(t *testing.T) {
+			logs := captureIntakeLogs(t)
+			hub, pool := freshRig(t, capacity)
+			spy := spyConsumerCalls(t, hub)
+			first := startDurableProcess(t, hub, pool, kind, freshNames)
+			current := awaitDelivering(t, hub, pool, kind.logical)
+			_, js := hub.admin(t)
+			info, err := js.ConsumerInfo(bus.Stream, current)
+			if err != nil {
+				t.Fatalf("read the current %s: %v", current, err)
+			}
+			newer := info.Config
+			newer.Metadata = bus.OwnMetadata(info.Config.Metadata, 1)
+			newer.Metadata[generationKey] = newerGeneration
+			newer.AckWait, newer.MaxAckPending = newerAckWait, newerMaxAckPending
+			if _, err := js.UpdateConsumer(bus.Stream, &newer); err != nil {
+				t.Fatalf("give the current %s the newer build's settings: %v", current, err)
+			}
+			sent := hub.publish(t, kind, 3)
+			awaitHandled(t, sent, first)
+
+			first.stop()
+			stream, err := js.StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatalf("read the stream: %v", err)
+			}
+			if stream.Config.MaxConsumers != capacity || stream.State.Consumers != capacity {
+				t.Fatalf("control: the stream holds %d consumers under a cap of %d, want its cap of %d full with the current %s",
+					stream.State.Consumers, stream.Config.MaxConsumers, capacity, current)
+			}
+			sent = hub.publish(t, kind, 3)
+			second := startDurableProcess(t, hub, pool, kind, freshNames)
+			waitFor(t, 40*time.Second, func() bool { return successorOf(t, pool, kind.logical, current) != "" }, func() string {
+				return fmt.Sprintf("no generation replaced %s, a newer build's current at a full cap: record %+v; logged %q",
+					current, selectionRecord(t, pool, kind.logical), loggedMessages(logs()))
+			})
+			next := awaitDelivering(t, hub, pool, kind.logical)
+			if !strings.HasPrefix(next, kind.logical+"~") || next == current {
+				t.Fatalf("the record selects %q after %s, want the next fresh generation of %s", next, current, kind.logical)
+			}
+			if refused := slices.DeleteFunc(spy.createdNames(), func(name string) bool { return name == current || name == next }); len(refused) == 0 {
+				t.Fatalf("control: the take-over sent no create but %s's, so the cap refused none and the current was not deleted before the create", next)
+			}
+			created, err := js.ConsumerInfo(bus.Stream, next)
+			if err != nil {
+				t.Fatalf("read the next generation %s: %v", next, err)
+			}
+			if created.Config.Metadata[generationKey] != newerGeneration || created.Config.AckWait != newerAckWait || created.Config.MaxAckPending != newerMaxAckPending {
+				t.Errorf("the take-over at the cap created %s at generation %q, ack_wait %s, max_ack_pending %d, want the newer build's %q %s %d",
+					next, created.Config.Metadata[generationKey], created.Config.AckWait, created.Config.MaxAckPending, newerGeneration, newerAckWait, newerMaxAckPending)
+			}
+			sent = append(sent, hub.publish(t, kind, 3)...)
+			awaitHandled(t, sent, second)
+		})
+	}
+}
+
 // A fresh take-over of a current whose floor lies past the stream's end creates the next
 // generation at the first message the stream holds, and says so at ERROR, as the fixed take-over
 // does (TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessage). The first

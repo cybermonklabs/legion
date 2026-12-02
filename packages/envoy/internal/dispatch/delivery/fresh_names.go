@@ -251,8 +251,15 @@ type freshNaming struct {
 	// creates. The run loop alone reads and writes them, as it does the take-over.
 	candidates map[string]*candidateConn
 	// read is each consumer's info as this intake last read it, by physical name: what a replace
-	// creates its candidate from when the predecessor carries a higher configuration generation.
+	// creates its candidate from when the predecessor carries a higher configuration generation. A
+	// consumer this intake deleted, or read as gone, is dropped from it.
 	read map[string]*natsgo.ConsumerInfo
+	// replaced is the predecessor of the take-over under way as this intake last read it, once the
+	// take-over deleted it, as a replace at the stream's max_consumers does before its next create
+	// to free a slot (consumernames.Names.launch): that create still takes a newer build's settings
+	// from it (predecessorOf). It holds one consumer at the most, and the take-over drops it when it
+	// ends (takeOverFresh).
+	replaced *natsgo.ConsumerInfo
 	// current is the physical name this intake delivers from while it delivers, else "".
 	current string
 	// refusals throttles the ERROR line of a refused call, per message, as standbys are.
@@ -450,7 +457,9 @@ func (s freshServer) Info(ctx context.Context, name string) (*jetstream.Consumer
 }
 
 // Delete implements consumernames.Server: it deletes name on a connection granted its delete. A
-// consumer the server does not hold is no error.
+// consumer the server does not hold is no error. A deleted consumer is dropped from
+// freshNaming.read, and one a candidate of the take-over under way replaces is kept as
+// freshNaming.replaced, for that candidate's create.
 func (s freshServer) Delete(ctx context.Context, name string) error {
 	if err := s.d.freshStep(stepDelete, name); err != nil {
 		return err
@@ -463,7 +472,16 @@ func (s freshServer) Delete(ctx context.Context, name string) error {
 	if err := client.JS().DeleteConsumer(bus.Stream, name, natsgo.Context(ctx)); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		return err
 	}
-	delete(s.d.fresh.read, name)
+	f := s.d.fresh
+	if info := f.read[name]; info != nil {
+		for _, candidate := range f.candidates {
+			if candidate.old == name {
+				f.replaced = info
+				break
+			}
+		}
+	}
+	delete(f.read, name)
 	return nil
 }
 
@@ -615,10 +633,11 @@ var errCreateRefused = &jetstream.APIError{Code: 403, Description: "the connecti
 // mode's take-over does, so the candidate is push-bound from the moment it exists. Its config is
 // this build's, or the predecessor's when that carries a higher configuration generation
 // (createConfig, newestConfig), named name and marked with its logical name. The predecessor is
-// the one this process read, or, where this process has not read it, the one the server answers
-// on the candidate's connection (predecessorOf): a predecessor the server does not hold leaves
-// this build's config, and a read that fails sends no create, so the operation stays open for the
-// next attempt rather than create the generation without a newer build's settings. A start by
+// the one this process read, kept across the delete that frees its slot at the stream's
+// max_consumers, or, where this process has not read it, the one the server answers on the
+// candidate's connection (predecessorOf): a predecessor the server does not hold leaves this
+// build's config, and a read that fails sends no create, so the operation stays open for the next
+// attempt rather than create the generation without a newer build's settings. A start by
 // sequence -- a replace's, at the predecessor's ack floor + 1, or a recover's or a lost current's,
 // at the record's saved start -- that lies past the stream's end is moved back to the first
 // message the stream holds, as the fixed take-over moves one (withinStream), since nats-server
@@ -693,17 +712,21 @@ func (d *heldDurable) createFresh(ctx context.Context, name string, start consum
 }
 
 // predecessorOf is the consumer candidate replaces as this process last read it, nil for a
-// candidate that replaces none. One this process has not read -- the current of a replace another
-// holder left open, whose start Step 0 finds saved, so it recovers the replace without reading the
-// current -- is read on the candidate's connection, which its generation's grant gives the
-// predecessor's info, and kept in freshNaming.read as freshServer.Info keeps it. A predecessor the
-// server does not hold is nil.
+// candidate that replaces none: its info in freshNaming.read, or, once the take-over deleted it
+// before this create, as a replace at the stream's max_consumers does, the one freshNaming.replaced
+// keeps. One this process has not read -- the current of a replace another holder left open, whose
+// start Step 0 finds saved, so it recovers the replace without reading the current -- is read on
+// the candidate's connection, which its generation's grant gives the predecessor's info, and kept
+// in freshNaming.read as freshServer.Info keeps it. A predecessor the server does not hold is nil.
 func (d *heldDurable) predecessorOf(ctx context.Context, candidate *candidateConn) (*natsgo.ConsumerInfo, error) {
 	if candidate.old == "" {
 		return nil, nil
 	}
 	if info := d.fresh.read[candidate.old]; info != nil {
 		return info, nil
+	}
+	if replaced := d.fresh.replaced; replaced != nil && replaced.Name == candidate.old {
+		return replaced, nil
 	}
 	info, err := candidate.client.JS().ConsumerInfo(bus.Stream, candidate.old, natsgo.Context(ctx))
 	if errors.Is(err, natsgo.ErrConsumerNotFound) {
@@ -777,7 +800,8 @@ func (d *heldDurable) firstCreate(ctx context.Context) (consumernames.Start, err
 // a stop of the process does not cut a step in half and no step acts once another process can take
 // the hold. A take-over that fails leaves what the record says -- an operation open, its start
 // saved before anything was deleted -- for the next attempt's Step 0, and drops every connection
-// it opened.
+// it opened. However it ends, it drops the info it kept of a predecessor it deleted
+// (freshNaming.replaced).
 func (d *heldDurable) takeOverFresh(context.Context) {
 	if !d.holds() {
 		return
@@ -787,6 +811,7 @@ func (d *heldDurable) takeOverFresh(context.Context) {
 	ctx, cancelHeld := context.WithDeadline(finish, d.hold.Deadline())
 	defer cancelHeld()
 	f := d.fresh
+	defer func() { f.replaced = nil }()
 	if !d.admitted(ctx) {
 		return
 	}
