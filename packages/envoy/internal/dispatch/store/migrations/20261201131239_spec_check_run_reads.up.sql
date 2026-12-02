@@ -31,7 +31,8 @@
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
 -- migrations"). The census answers 0, and rolling back past it is an image rollback alone; by
--- hand, 20261201131239_spec_check_run_reads.down.sql drops the table.
+-- hand, 20261201131239_spec_check_run_reads.down.sql drops an empty table and refuses one that
+-- holds a read, whose results stay.
 create table spec_check_run_reads (
     repository text not null check (repository = lower(repository)),
     run_id bigint not null check (run_id > 0),
