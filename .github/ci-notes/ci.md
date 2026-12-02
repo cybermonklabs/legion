@@ -1593,6 +1593,9 @@ tree after a change outside its filter (which is a missing read in that job's ga
 input: its diff selects every job that reads what it changed. A branch with an open pull request
 gets its result from the pull request's run and the merge group, and needs no dispatch at all.
 
+The `round-trips` string input sets how a selected envoy-go job [measures its Postgres round trips](#the-round-trips-of-each-envoy-go-jobs-postgres).
+It does not select jobs; use `every-job` when the branch's diff does not select envoy-go.
+
 The changes job's step "Read whether this run selects every job" decides it, and writes
 every_job=true on a workflow_dispatch run whose ref step read exactly refs/heads/main, whose
 `every-job` input is true, or whose ref is no branch: a tag's checkout can hold a tag named main,
@@ -3635,6 +3638,24 @@ nothing. So envoy-go-race-impossible's step "Start a Postgres that preloads pg_s
 which the runner already holds, on port 5433, with the settings those checks name, and holds it
 to preloading the module before the step "Test what the race build cannot run at all or at full
 size" runs the four on it. Its 3 minutes bound the seconds a server takes to start.
+
+## The round trips of each envoy-go job's Postgres
+
+"Time round trips to the idle service and start the round-trip probe" builds the probe and measures each Postgres service before the tests start.
+It measures the published `localhost` port the tests use and the direct container address, so their difference can show the cost of the published port's proxy.
+It then starts one sampler per service, with a round trip on each path every 200 ms.
+"Report the round trips" runs even if a test failed, stops the samplers, and prints their summaries and the file row counts.
+The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
+`pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
+The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
+`pg/mode.txt` records the mode because the run API does not return dispatch inputs.
+
+Leave `round-trips` empty for `default`, the mode used on pull requests, merge groups and the daily run.
+`plain`, `delay-0.5ms`, `delay-1ms` and `sample-alone` add a mixed SQL and wall-time control to the idle measurements, except in `alone`.
+The delay modes add 0.5 ms or 1 ms of delay after the first idle measurement and repeat it with the delay in place.
+They put the delay on the host end of each Postgres container's virtual Ethernet link: both the published port and the direct address reach the container over that link, so the tests and the probe take the same delay without any URL changes.
+The `alone` job normally takes only the idle measurements so the sampler does not compete with tests that measure time on an otherwise idle runner.
+`sample-alone` starts the sampler in that job too, so a dispatched comparison can measure what adding it costs.
 
 ## The CPU time of each envoy-go test binary
 

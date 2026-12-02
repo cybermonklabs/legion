@@ -1771,7 +1771,8 @@ So a `go test` step gives its tests no secret, whether through the workflow's, t
 Each `go test` and `go run` of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) runs its binary through `.github/scripts/go-cpu-exec.py`, which the workflow's `GOFLAGS` names as go's `-exec`.
 The wrapper runs the binary unchanged and exits as it did, and then writes one JSON row for it.
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
-So a reader of the test events reads only the artifact's top-level `*.jsonl` files, and a reader of the CPU record reads only `cpu/`.
+The artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
+`go-test-events-check` and the `coverage` command read only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`.
 
 A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
 Those CPU seconds are the binary's own and those of every process it started and waited for: the `go build` that a test runs, a database it starts, a `go run` it makes.
@@ -1806,6 +1807,14 @@ python3 .github/scripts/go_cpu_record.py coverage --run <run id>
 `cpu` prints each package's CPU seconds, its own and its children's apart, and each job's total, and fails when a job's total differs from its log's `go-cpu job:` line or its artifact holds no row.
 `coverage` fails, naming the job and the package, when the events show a package that ran a test binary and the rows hold none for it.
 `python3 .github/scripts/go_cpu_record.py spread --runs <id> <id> <id> <id> <id>` gives each job's minimum, median and maximum wall time over five or more runs of one commit, and `factors --runs` gives the factors weighed against it.
+`python3 .github/scripts/go_cpu_record.py roundtrips --runs <id>` reports idle and loaded Postgres round trips by service and test invocation.
+It uses each job's latest execution, not a newer job ID that a failed-jobs rerun gives to an earlier execution.
+With both delayed arms, the binding test extrapolates the median walls back to zero added round-trip time and checks whether the result agrees with the plain median within the largest arm's range.
+For a package row or the mixed control, each delayed run's axis value is its serial burst total minus the plain median serial total, divided by its trip count; an arm uses the median of those values.
+The package row uses its service's localhost path, and the mixed control uses its own service and path and must read not binding.
+The chain control splits each serial burst by file order: the odd trips' mean growth over the plain median sets the axis, and the sum of the even trips is the wall that must read binding.
+When the full arm adds no more than the half arm, the binding test has insufficient evidence.
+The sleep control holds when a delayed sleep is less than 5 ms longer than the longest plain sleep for the same job, service and path.
 
 The rows hold each binary's arguments, directory, times and exit status, and not its output.
 Of the environment, a row holds three values: `job` from `GITHUB_JOB`, `step` from `GITHUB_ACTION` (the step's `id`, or a name such as `__run_2` for a step with none) and `parent` from `GO_CPU_PARENT`.
