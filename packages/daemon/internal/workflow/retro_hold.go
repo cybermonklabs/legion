@@ -40,7 +40,8 @@ type endHold struct {
 // task with no wait at its end, because nothing opens a fix for a CI failure of such a run and its
 // testing step read those checks itself (judgeStates). A release changes no issue that runs
 // (dispatch://INFRA-3570 R20): a run takes a fix only where its tasks are marked
-// (record.Store.MarkRunFixesCI).
+// (record.Store.MarkRunFixesCI), which only the first step of a run writes (takeFirstPlan), so a
+// run that started before the mark was written takes none.
 //
 // Each hold stands in place of the retro, from retro (holdBeforeRetro), which keeps no slot
 // (record.KeepsSlot reads record.StandsAt), so the issue holds none of the slots the work it

@@ -75,10 +75,10 @@ func newFixRig(t *testing.T, engine *Engine, words []string, moves ...TriggerKin
 }
 
 // markRunFixesCI marks every task of the plan of key's run generation as one whose run takes a
-// fix, through the store's own write of the mark (record.Store.MarkRunFixesCI). No start of a step
-// writes the mark, so a test whose run must take a fix marks it itself, as newFixRig does; a test
-// whose task reaches a step by move alone calls this (check_states_move_test.go's
-// TestATestingStepPassesWhenItsChecksPass).
+// fix, as the first step of a run marks it (takeFirstPlan), through the store's own write of the
+// mark (record.Store.MarkRunFixesCI). A test whose task reaches a step by move alone, which runs
+// transition and not planFirstStep, marks its own run: nothing on that path writes the mark
+// (check_states_move_test.go's TestATestingStepPassesWhenItsChecksPass).
 func markRunFixesCI(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {

@@ -189,8 +189,9 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 // takeFirstPlan writes stored, the plan the first step of issue's run walks, at the run's
 // generation, and tells what passed over earlier (tellPassedOver): the project's default steps for
 // none (defaultRows), a plan of another generation carried from its start (CarryPlan without
-// carried), and the generation's own rows kept as they are. It marks no task as one that takes a
-// fix (record.PlanTask.FixesCI), so the run's testing step and its task's end read every check.
+// carried), and the generation's own rows kept as they are. Each task of the run then takes a fix
+// (MarkRunFixesCI): a check that a CI job runs and that fails at a task's head starts the task's
+// first implementation step again beside its other steps.
 // planFirstStep and the stop of a task before that step (taskStopped) take the first plan through
 // it.
 func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {

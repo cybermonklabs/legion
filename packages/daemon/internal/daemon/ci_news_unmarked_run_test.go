@@ -27,8 +27,8 @@ const (
 // report of the runs it observed (tellChecks, internal/workflow/review.go) rather than as a
 // settlement message. It names no reader, so it is a role message in all but kind. tellChecks
 // reads the run's mark (record.Store.RunFixesCI) and hands a run that takes a fix to reportRuns,
-// so this row is the one a run that takes none queues: a run whose tasks no write of the mark
-// reached (record.Store.MarkRunFixesCI).
+// so this row is the one a run that takes none queues: a run that started before its plan's mark
+// was written, since the first step of a run marks its plan (takeFirstPlan).
 func unmarkedSettlementNews(t *testing.T) record.CINews {
 	t.Helper()
 	return record.CINews{

@@ -118,11 +118,11 @@ func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
 	})
 }
 
-// A run that takes no fix names the commits of its steps as a run that takes one does: the start
-// of its first step names the head of the task's open pull request (StartCommit), and the end of
-// that step the commit its completion reports (EndCommit). The rig is built without newFixRig's
-// mark, so its task reads fixes_ci false, as a run's first step leaves it. Its red is the commits
-// written only for a run that takes a fix: the start and the end then name none.
+// A run that takes no fix names the commits of its steps as a run that takes one does: the end of
+// a step names the commit its completion reports (EndCommit), and the start of the next the head of
+// the task's open pull request (StartCommit). The first step of a run marks it (takeFirstPlan), so
+// the test writes the mark false after it, as a run the release before started reads. Its red is
+// the commits written only for a run that takes a fix: the end and the start then name none.
 func TestARunThatTakesNoFixNamesItsStepsCommits(t *testing.T) {
 	t.Parallel()
 	const ended = "3333333333333333333333333333333333333333"
@@ -131,18 +131,19 @@ func TestARunThatTakesNoFixNamesItsStepsCommits(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	firstStep(t, pool, engine, root.Key)
-	if task := taskOf(t, pool, engine, root.Key); task.FixesCI {
-		t.Fatalf("the task after the first step = %+v, want it unmarked", task)
+	if _, err := pool.Exec(t.Context(), `update plan_tasks set fixes_ci = false where issue = $1`, root.Key); err != nil {
+		t.Fatalf("write the run as one that takes no fix: %v", err)
 	}
 	r := &fixRig{t: t, pool: pool, engine: engine}
 
 	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, HandoffCommit: ended})
 
-	start, end := runRecords(t, r, record.PlaceStep, 1, 1)
-	if start == nil || commitOf(start.StartCommit) != "head" {
-		t.Fatalf("the start of the implementer's run = %+v, want it at head, the pull request's head", start)
-	}
+	_, end := runRecords(t, r, record.PlaceStep, 1, 1)
 	if end == nil || commitOf(end.EndCommit) != ended {
 		t.Fatalf("the end of the implementer's run = %+v, want it at %s, the commit its completion reports", end, ended)
+	}
+	start, _ := runRecords(t, r, record.PlaceStep, 2, 1)
+	if start == nil || commitOf(start.StartCommit) != "head" {
+		t.Fatalf("the start of the reviewer's run = %+v, want it at head, the pull request's head", start)
 	}
 }
