@@ -278,17 +278,21 @@ check "the fixture leg reads the fixture replay" \
   "$(contains "$model_runs" '^fixture packages/envoy \./modelreplay/fixturelock \^TestTheLockAgreesWithTheFixtureModel\$$')"
 check "the airlock leg reads all three comparisons" \
   "$(contains "$model_runs" '^airlock packages/envoy \./internal/cipher/proxyrules \^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)\$$')"
-without_limit=$(py '
+model_refusals=$(py '
 found = ex.documents()
 steps = found[ex.MODELS_WORKFLOW]["jobs"]["formal-models-legs"]["steps"]
 step = next(s for s in steps if s.get("name") == ex.MODELS_STEP)
-step["run"] = step["run"].replace(" --enforce-limit", "", 1)
-try:
-    ex.steps_of(found)
-except ex.Refused as refusal:
-    print(refusal)')
+script = step["run"]
+for name, arg in (("leg", " ${MODEL_LEG:+--leg \"$MODEL_LEG\"}"), ("limit", " --enforce-limit")):
+    step["run"] = script.replace(arg, "", 1)
+    try:
+        ex.steps_of(found)
+    except ex.Refused as refusal:
+        print(f"{name}: {refusal}")')
+check "the model command without the optional --leg expansion is refused" \
+  "$(contains "$model_refusals" '^leg: .*expected the command to run the selected model with optional --leg and required --enforce-limit$')"
 check "the model command without --enforce-limit is refused" \
-  "$(contains "$without_limit" 'expected the command to run the selected model with --enforce-limit$')"
+  "$(contains "$model_refusals" '^limit: .*expected the command to run the selected model with optional --leg and required --enforce-limit$')"
 
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT

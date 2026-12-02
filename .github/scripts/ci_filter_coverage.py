@@ -2130,7 +2130,7 @@ ENV_ALLOWED = frozenset({
     # Select uses this prefix to name the fuzz cache, not to configure Go.
     "FUZZ_KEY_PREFIX",
     # These inputs select model checks or locate pinned tools, and do not change a Go build.
-    "MERGE_GROUP_BASE", "MODEL_ID", "MODEL_IDS", "MODELS_DEPTH", "MODELS_JAVA", "MODELS_TOOLS_DIR",
+    "MERGE_GROUP_BASE", "MODEL", "MODEL_LEG", "MODEL_IDS", "MODELS_DEPTH", "MODELS_JAVA", "MODELS_TOOLS_DIR",
     "PREVIOUS_COMMIT",
     "TESTCONTAINERS_RYUK_DISABLED",
     # .github/scripts/check-private-names.sh's public-only switch. The private-names jobs of

@@ -162,7 +162,11 @@ def check_fuzz_cache(repo):
         model_cmd = tmp / "models"
         model_cmd.write_text("""#!/usr/bin/env bash
 [[ "$#" == 3 && "$1 $2" == "select --depth" ]] || exit 2
-printf '%s\\n' '[{"id":"airlock","fuzz":true},{"id":"airlock-v2","fuzz":true},{"id":"fixture","fuzz":false}]'
+printf '%s\\n' '[
+  {"id":"airlock/fuzz","model":"airlock","leg":"fuzz","fuzz":true},
+  {"id":"airlock-v2","model":"airlock-v2","leg":"","fuzz":true},
+  {"id":"fixture","model":"fixture","leg":"","fuzz":false}
+]'
 """)
         model_cmd.chmod(0o755)
         output = tmp / "output"
@@ -182,6 +186,7 @@ printf '%s\\n' '[{"id":"airlock","fuzz":true},{"id":"airlock-v2","fuzz":true},{"
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             assert (outputs.get("save-fuzz-corpus") == "true") == can_save, (event, depth, ref, outputs)
         airlock, airlock_v2, fixture = json.loads(outputs["models"])
+        assert airlock["id"] == "airlock/fuzz"
         airlock_prefix = airlock["fuzz_cache_prefix"]
         assert airlock_prefix == "formal-models-fuzz-Linux-ARM64-airlock:"
         assert airlock_v2["fuzz_cache_prefix"] == "formal-models-fuzz-Linux-ARM64-airlock-v2:"

@@ -3109,7 +3109,7 @@ def formal_model_runs(workflow, legs):
         return []
     return [
         script_run("tools/models/internal/runner/go.go",
-                   'argv := goArgs("test", "-json", "-count=1", "-run", pattern)',
+                   'argv := goTestCommand(test, "-json", "-run", pattern)',
                    at(legs, "Run the formal models", workflow), module, [package],
                    tags=",".join(tags), env={"GOWORK": "off", "GOOS": "linux", "GOARCH": "arm64"})
         for _, module, package, _, tags in tests

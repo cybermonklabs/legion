@@ -333,17 +333,18 @@ def documents() -> dict:
 
 
 def model_steps(path: str, job: str, name: str, script: str) -> list[Step]:
-    """The per-model leg reads its Go packages and test patterns from the model manifest."""
-    if not re.search(r'(?m)^\s*"\$RUNNER_TEMP/models" run "\$MODEL_ID" --depth "\$MODELS_DEPTH"'
-                     r' --enforce-limit(?:\s|$)', script):
-        raise Refused(f"{path}'s {job} / {name}: expected the command to run the selected model with --enforce-limit")
+    """List the manifest's Go tests across all legs of each model."""
+    if not re.search(r'(?m)^\s*"\$RUNNER_TEMP/models" run "\$MODEL" \$\{MODEL_LEG:\+--leg "\$MODEL_LEG"\}'
+                     r' --depth "\$MODELS_DEPTH" --enforce-limit(?:\s|$)', script):
+        raise Refused(f"{path}'s {job} / {name}: expected the command to run the selected model "
+                      "with optional --leg and required --enforce-limit")
     try:
         steps = []
         for model, module, package, pattern, tags in model_test_specs(ROOT):
             if module not in MODULE_DIRS:
                 continue
             argv = ["go", "test", *(["-tags", ",".join(tags)] if tags else []),
-                    "-json", "-count=1", "-run", pattern, package]
+                    "-trimpath", "-count=1", "-json", "-run", pattern, package]
             steps.append(Step(path, job, name, module, shlex.join(argv), row=model))
         return steps
     except (KeyError, OSError, ValueError, TypeError, AttributeError, RecursionError) as exc:

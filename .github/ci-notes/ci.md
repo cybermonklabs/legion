@@ -4097,8 +4097,10 @@ IDs, or selects every model. A change to a Go comparison's package or import sel
 model too. When `go list` cannot resolve a comparison's packages, select includes that model
 and prints why. An empty matrix skips the legs. The select job reports ci-ok only for the router.
 
-Each model has an independent leg. The `ci` legs use the bounds and seeds in the manifest
-and time out after 25 minutes with setup included. Deep legs time out after 350 minutes;
+Each model has an independent leg.
+A model whose depth has `legs` has one job for each of them, which runs with `--leg <name>`.
+The `ci` legs use the bounds and seeds in the manifest and time out after 25 minutes with setup included.
+Deep legs time out after 350 minutes;
 the simulator draws and reports a fresh seed and deep input families use `GITHUB_RUN_NUMBER`
 to choose a shard. One leg's failure does not stop the others.
 
