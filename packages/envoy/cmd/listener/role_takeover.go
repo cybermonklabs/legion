@@ -62,10 +62,15 @@ import (
 // subject.
 const takeoverRecordLife = roleKeepWindow
 
-// takeoverRecoveryWindow is bus.TakeoverRecoveryWindow: the one-hour takeover deadline plus the
-// three five-minute recovery sweeps R17 permits after it. The deadline belongs to the claim that
-// bound the record, not a later claim, renewal, relay or retry.
+// takeoverRecoveryWindow is the kept-role hour plus three five-minute recovery sweeps. The
+// deadline belongs to the claim that bound the record, not a later claim, renewal, relay or retry.
 const takeoverRecoveryWindow = bus.TakeoverRecoveryWindow
+
+// recoveryFrameEligible reports whether the broker stored a frame strictly before the first hour
+// of a claim ended. A frame stored at the boundary belongs to no recovery copy.
+func recoveryFrameEligible(claimedAt, storedAt time.Time) bool {
+	return storedAt.Before(claimedAt.Add(roleKeepWindow))
+}
 
 // takeoverRecordWindow bounds the write of a takeover record before a try of a claim's write. The
 // claim route writes it inside its own request budget (sendRequestBudget), and a record the stream
@@ -411,12 +416,13 @@ func narrowFormerHolder(ctx context.Context, d *listenerDeps, logger *logging.Lo
 }
 
 // publishTakeover writes the takeover record of role taken from previous, on a subject of its own
-// (bus.TakeoverSubject with a fresh attempt id), with the claim's time on the listener's clock. A
-// previous holder whose id no session consumer can be named for (bus.SessionConsumerName) has no
-// subject of its own to copy from, so it gets none. An edge listener writes none (cfg.edge): its
-// grant publishes no takeover lane and no kept role lane (natsgrant.Edge), so its claim of a role
-// another session holds lands with no record, and no pass copies what the previous holder had not
-// read: that stays on the previous holder's own subject, which its relay sends it.
+// (bus.TakeoverSubject with a fresh attempt id). It returns the broker's timestamp of that record
+// for the claim binding. A previous holder whose id no session consumer can be named for
+// (bus.SessionConsumerName) has no subject of its own to copy from, so it gets none. An edge
+// listener writes none (cfg.edge): its grant publishes no takeover lane and no kept role lane
+// (natsgrant.Edge), so its claim of a role another session holds lands with no record, and no pass
+// copies what the previous holder had not read: that stays on the previous holder's own subject,
+// which its relay sends it.
 func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous string) (string, int64, error) {
 	if cfg.edge != nil {
 		return "", 0, nil
@@ -429,15 +435,21 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 			return "", 0, fmt.Errorf("record role %s's takeover from %s: %w", role, previous, err)
 		}
 	}
+	attempt := id.New()
+	subject := bus.TakeoverSubject(role, previous, attempt)
 	writeCtx, cancel := context.WithTimeout(ctx, sendRequestBound(takeoverRecordWindow))
 	defer cancel()
-	attempt := id.New()
-	claimedAt := cfg.now().UnixMilli()
-	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: claimedAt, Bound: cfg.takeoverRecovery}
-	if err := cfg.client.WriteTakeoverRecord(writeCtx, bus.TakeoverSubject(role, previous, attempt), record); err != nil {
+	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), Bound: cfg.takeoverRecovery}
+	if err := cfg.client.WriteTakeoverRecord(writeCtx, subject, record); err != nil {
 		return "", 0, fmt.Errorf("record role %s's takeover from %s: %w", role, previous, err)
 	}
-	return attempt, claimedAt, nil
+	readCtx, cancelRead := context.WithTimeout(ctx, sendRequestBound(takeoverRecordWindow))
+	defer cancelRead()
+	stored, err := cfg.client.NextStoredMessage(readCtx, subject, 0)
+	if err != nil {
+		return "", 0, fmt.Errorf("read role %s's stored takeover record: %w", role, err)
+	}
+	return attempt, stored.Time.UnixMilli(), nil
 }
 
 // runTakenRoleDrain is runKeptRoleDrain for a role the claim route has just granted: under the
@@ -723,13 +735,9 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		return result, fmt.Errorf("read recovery binding for role %s: %w", record.Role, err)
 	}
 	if !committed {
-		if lifeOver {
-			cfg.logger.Warn("listener takeover pass could not resolve the recovery binding of its expired record",
-				slog.String("role", record.Role),
-				slog.String("record", stored.Subject))
-			record.Finished = true
-			return settle(record, true, nil)
-		}
+		cfg.logger.Warn("listener takeover pass could not resolve the recovery binding of its record",
+			slog.String("role", record.Role),
+			slog.String("record", stored.Subject))
 		result.done = true
 		return result, nil
 	}
@@ -785,6 +793,10 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
 		if kind == takenRoleCopy && message.Time.Before(since) {
+			kind = takenNone
+		}
+		if kind == takenRoleCopy && !recoveryDeadline.IsZero() &&
+			!recoveryFrameEligible(recoveryDeadline.Add(-takeoverRecoveryWindow), message.Time) {
 			kind = takenNone
 		}
 		if kind == takenNone {
@@ -1030,43 +1042,83 @@ func takeoverRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerCo
 	return time.UnixMilli(claim.ClaimedAt).Add(takeoverRecoveryWindow), true, nil
 }
 
-// currentRecoveryDeadline returns the deadline of the takeover record that took role from
-// previous. It resolves a matching live claim before listing takeover records, and a replaced
-// claim through TakeoverClaim. Among matching committed records, it takes the one with the latest
-// ClaimedAt.
-func currentRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous string, live store.RoleClaim) (time.Time, error) {
+var errRecoveryBindingUnproven = errors.New("the recovery claim binding cannot be proved")
+
+// recoveryClaimContainsFrame reports whether the original frame was stored after claim started
+// and strictly before its first hour ended. A frame at or after the hour is terminal.
+func recoveryClaimContainsFrame(claimedAt, storedAt time.Time) (contains, ended bool) {
+	if storedAt.Before(claimedAt) {
+		return false, false
+	}
+	return recoveryFrameEligible(claimedAt, storedAt), !recoveryFrameEligible(claimedAt, storedAt)
+}
+
+// currentRecoveryDeadline returns the deadline of the committed bound claim whose first-hour
+// window contains storedAt. A frame stored before the claim uses the first bound claim in the next
+// hour. It leaves old unbound claims on the ordinary path. A bound claim with missing evidence is
+// unresolved, and a frame after every matched window is terminal.
+func currentRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous string, live store.RoleClaim, storedAt time.Time) (time.Time, error) {
 	if !cfg.takeoverRecovery {
 		return time.Time{}, nil
 	}
 	if live.HolderSessionID == previous {
 		return time.Time{}, nil
 	}
+	var (
+		deadline  time.Time
+		claimedAt int64
+		following time.Time
+		afterHour bool
+	)
+	consider := func(claim store.RoleClaim) {
+		start := time.UnixMilli(claim.ClaimedAt)
+		if storedAt.Before(start) {
+			if start.Sub(storedAt) <= roleKeepWindow && (following.IsZero() || start.Before(following)) {
+				following = start
+			}
+			return
+		}
+		contains, ended := recoveryClaimContainsFrame(start, storedAt)
+		if ended {
+			afterHour = true
+		}
+		if contains && (deadline.IsZero() || claim.ClaimedAt > claimedAt) {
+			deadline = start.Add(takeoverRecoveryWindow)
+			claimedAt = claim.ClaimedAt
+		}
+	}
 	if live.TakeoverAttempt != "" && live.TakeoverPrevious == previous {
-		return time.UnixMilli(live.ClaimedAt).Add(takeoverRecoveryWindow), nil
+		consider(live)
 	}
 	records, err := cfg.client.TakeoverRecords(ctx, role)
 	if err != nil {
 		return time.Time{}, err
 	}
-	var (
-		deadline  time.Time
-		claimedAt int64
-	)
 	for _, record := range records {
 		_, takeover := bus.TakeoverAttempt(record.Subject)
 		if !takeover || record.Record.Previous != previous || !record.Record.Bound {
 			continue
 		}
-		candidate, committed, err := takeoverRecoveryDeadline(ctx, cfg, record)
+		attempt, _ := bus.TakeoverAttempt(record.Subject)
+		claim, committed, err := cfg.registry.TakeoverClaim(ctx, role, attempt, previous)
 		if err != nil {
 			return time.Time{}, err
 		}
-		if committed && (deadline.IsZero() || record.Record.ClaimedAt > claimedAt) {
-			deadline = candidate
-			claimedAt = record.Record.ClaimedAt
+		if !committed {
+			return time.Time{}, errRecoveryBindingUnproven
 		}
+		consider(claim)
 	}
-	return deadline, nil
+	if !deadline.IsZero() {
+		return deadline, nil
+	}
+	if !following.IsZero() {
+		return following.Add(takeoverRecoveryWindow), nil
+	}
+	if afterHour {
+		return time.Time{}, errRecoveryCopyEnded
+	}
+	return time.Time{}, nil
 }
 
 // withdrawnFrameKeyPrefix begins the dedupe key of a withdrawal mark on a role's kept lane
@@ -1221,6 +1273,16 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 	return err == nil && isWithdrawnFrame(dedupeKey, stored.MsgID, role), nil
 }
 
+// recoveryCopyEndedAt reports whether the broker stored the kept copy at or after its recovery
+// deadline. A read failure leaves the duplicate send unresolved.
+func recoveryCopyEndedAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (bool, error) {
+	stored, err := readStoredAt(ctx, cfg.client, bus.KeptRoleSubject(role), seq)
+	if err != nil {
+		return false, err
+	}
+	return !stored.RecoveryDeadline.IsZero() && !stored.Time.Before(stored.RecoveryDeadline), nil
+}
+
 // takeOverFrame judges a frame of session sessionID's consumer before the relay sends it, and
 // reports whether it took the frame, which the relay then does not send. It reads the frame's role
 // first (readRoleFrame), from its topic and its role mark alone, each by its exact key, keeping its
@@ -1283,9 +1345,31 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 	if claim.HolderSessionID == sessionID {
 		return false
 	}
-	deadline, err := currentRecoveryDeadline(ctx, m.cfg, role, sessionID, claim)
+	deadline, err := currentRecoveryDeadline(ctx, m.cfg, role, sessionID, claim, msg.StoredAt)
+	if errors.Is(err, errRecoveryCopyEnded) {
+		if ackErr := msg.Ack(); ackErr != nil {
+			return giveBack("its post-hour role message could not be acknowledged", ackErr)
+		}
+		m.logger.Info("listener session relay ended a role message stored after the claim hour",
+			slog.String("session_id", sessionID),
+			slog.String("role", role),
+			slog.String("event_id", eventID),
+			slog.Uint64("stream_seq", msg.StreamSeq))
+		return true
+	}
 	if err != nil {
 		return giveBack("its recovery claim could not be read", err)
+	}
+	if !deadline.IsZero() && !recoveryFrameEligible(deadline.Add(-takeoverRecoveryWindow), msg.StoredAt) {
+		if err := msg.Ack(); err != nil {
+			return giveBack("its post-hour role message could not be acknowledged", err)
+		}
+		m.logger.Info("listener session relay ended a role message stored after the claim hour",
+			slog.String("session_id", sessionID),
+			slog.String("role", role),
+			slog.String("event_id", eventID),
+			slog.Uint64("stream_seq", msg.StreamSeq))
+		return true
 	}
 	item := frame.envelope()
 	if err := relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, deadline); err != nil {

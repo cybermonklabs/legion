@@ -1202,7 +1202,7 @@ func (r *Registry) TakeoverClaim(ctx context.Context, role, attempt, previous st
 	if !binding.valid() {
 		return RoleClaim{}, false, nil
 	}
-	claim, err := r.RoleClaim(ctx, role)
+	claim, err := r.RoleClaimFromLeader(ctx, role)
 	if err != nil {
 		return RoleClaim{}, false, err
 	}
@@ -1211,7 +1211,7 @@ func (r *Registry) TakeoverClaim(ctx context.Context, role, attempt, previous st
 	}
 	roles := r.roles()
 	entry, answered, err := bus.Bounded(ctx, roles.Conn(), func() (nats.KeyValueEntry, error) {
-		return roles.Get(takeoverClaimEvidenceKey(attempt))
+		return roles.GetFromLeader(ctx, takeoverClaimEvidenceKey(attempt))
 	})
 	if !answered {
 		return RoleClaim{}, false, fmt.Errorf("read takeover evidence %s: %w", attempt, err)

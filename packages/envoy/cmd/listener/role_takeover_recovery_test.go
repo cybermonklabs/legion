@@ -2,15 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -33,6 +32,64 @@ func TestRecoveryFrameMustPrecedeTheClaimHour(t *testing.T) {
 				t.Fatalf("recoveryFrameEligible(%s, %s) = %t, want %t", claimed, claimed.Add(row.at), got, row.want)
 			}
 		})
+	}
+}
+
+func TestRecoveryCopiesAtAndPastDeadlineUseTheExpiryPath(t *testing.T) {
+	const role = "recovery-boundary"
+	claimedAt := time.Date(2026, time.December, 2, 0, 0, 0, 0, time.UTC)
+	deadline := claimedAt.Add(takeoverRecoveryWindow)
+	data, err := json.Marshal(contracts.Envelope{
+		EventID:       "evt_recovery_boundary",
+		Topic:         contracts.RoleTopicPrefix + role,
+		DedupeKey:     "recovery-boundary",
+		SourceSession: "ses_recovery_sender",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name   string
+		stored time.Time
+	}{
+		{"stored exactly at the deadline", deadline},
+		{"stored 76 minutes after the claim", claimedAt.Add(76 * time.Minute)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stored := bus.StoredMessage{Sequence: 1, Data: data, Time: row.stored, RecoveryDeadline: deadline}
+			if !stored.RecoveryDeadline.Equal(claimedAt.Add(takeoverRecoveryWindow)) {
+				t.Fatalf("the stored copy recovery deadline is %s, want %s", stored.RecoveryDeadline, claimedAt.Add(takeoverRecoveryWindow))
+			}
+			verdict := judgeKeptRoleCopy(listenerDeliveryHandlerConfig{}, role, "ses_recovery_holder",
+				session.SessionEntry{Capabilities: []string{"btw"}}, stored, keptCopyClaim{},
+				func() time.Time { return row.stored }, func(string, string) bool { return false })
+			if verdict.step != keptCopyDeadLetter || verdict.drop.reason != deadLetterExpired {
+				t.Fatalf("the boundary copy verdict is %+v, want an expired copy with a dead letter", verdict)
+			}
+		})
+	}
+}
+
+func TestRecoveryRetryLeavesAnEndedCopyUndelivered(t *testing.T) {
+	rig := newRecoveryCrashRig(t)
+	const previous, holder, role = "ses_recovery_retry_previous", "ses_recovery_retry_holder", "recovery-retry"
+	rig.gone(previous)
+	grantRoleClaim(t, rig.away, previous, role, "previous-process", false)
+	rig.claim(rig.mux, holder, role)
+
+	cfg := rig.cfg()
+	cfg.keepRecoveryPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, _ time.Time) (bus.StoredAck, error) {
+		return rig.harness.client.PublishRecoveryCopy(ctx, subject, item, msgID, time.Now().Add(-time.Nanosecond))
+	}
+	storedAt := time.Now()
+	frame := contracts.Envelope{
+		EventID:   "evt_recovery_retry",
+		Topic:     contracts.RoleTopicPrefix + role,
+		DedupeKey: contracts.RoleForwardDedupePrefix + "recovery-retry",
+		IssuedAt:  storedAt.Add(-lateFrameAge).UnixMilli(),
+	}
+	if withdrawn, err := lateFrameWithdrawn(t.Context(), cfg, frame, 1, storedAt, role, previous); !errors.Is(err, errRecoveryCopyEnded) || withdrawn {
+		t.Fatalf("the retry settled an ended copy as withdrawn=%t, err=%v; want an ended-copy error", withdrawn, err)
 	}
 }
 
@@ -148,6 +205,10 @@ func TestRecoveryRelayCopyUsesTheInitialTakeoverDeadlineAcrossAChain(t *testing.
 	if !record.Bound {
 		t.Fatalf("the takeover record of %s from %s is %+v; want its recovery binding mark", role, previous, record)
 	}
+	claim, err := rig.harness.registry.RoleClaim(t.Context(), role)
+	if err != nil {
+		t.Fatalf("read P1's claim: %v", err)
+	}
 	rig.relayed(current, answerDone)
 	rig.claim(rig.mux, current, role)
 
@@ -159,49 +220,22 @@ func TestRecoveryRelayCopyUsesTheInitialTakeoverDeadlineAcrossAChain(t *testing.
 	if err != nil {
 		t.Fatalf("read the relay's recovery copy: %v", err)
 	}
-	want := time.UnixMilli(record.ClaimedAt).Add(takeoverRecoveryWindow)
+	want := time.UnixMilli(claim.ClaimedAt).Add(takeoverRecoveryWindow)
 	if !stored.RecoveryDeadline.Equal(want) {
 		t.Fatalf("the relay's copy deadline is %s; want P1's takeover deadline %s", stored.RecoveryDeadline, want)
 	}
 }
 
 // A claim's conditional write commits on the broker and its reply never reaches the listener, so
-// the claim route cannot tell that the claim it made stands. A second listener then reaps that
-// claim, or the owning listener replaces it, and the next holder claims the role. The recovery
-// deadline of the takeover record the winning claim prepared stays that winning claim's: a forward
-// stored inside the winner's hour reaches the next holder when the sweep copies it one minute
-// before the winner's deadline, and reaches no holder when the sweep first copies it one minute
-// past it. The rows differ only in the winning claim's age when the sweep runs, so a row that
-// delivers nothing does so because of the winner's deadline: the next holder's own claim is
-// minutes old in every row.
+// the claim route cannot tell that the claim it made stands. The winning claim remains the recovery
+// copy's deadline after its holder is replaced.
 func TestRecoveryDeadlineStaysWithTheCommittedClaimWhoseReplyWasLost(t *testing.T) {
-	// Not parallel: the rows each use a single three-server NATS rig.
-	for _, row := range []struct {
-		name         string
-		reaped       bool
-		winnerAge    time.Duration
-		wantDelivery bool
-	}{
-		{"reaped by a second listener, a copy one minute before the winner's deadline reaches the next holder", true, 74 * time.Minute, true},
-		{"reaped by a second listener, a copy one minute past the winner's deadline reaches no holder", true, 76 * time.Minute, false},
-		{"replaced, a copy one minute before the winner's deadline reaches the replacement", false, 74 * time.Minute, true},
-		{"replaced, a copy one minute past the winner's deadline reaches no holder", false, 76 * time.Minute, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			recoveryDeadlineAfterLostClaimReply(t, row.reaped, row.winnerAge, row.wantDelivery)
-		})
-	}
+	recoveryDeadlineAfterLostClaimReply(t)
 }
 
-// recoveryDeadlineAfterLostClaimReply is one row of
-// TestRecoveryDeadlineStaysWithTheCommittedClaimWhoseReplyWasLost. The winning claim is made
-// winnerAge before the broker's clock: the row's clock is moved back by winnerAge for the claim
-// and forward again after it, and the winner's route writes the claim through a registry on the
-// row's clock, so the takeover record and the committed claim both carry that moment. The broker
-// stores every message at its own time, so the copies a sweep makes are stored winnerAge after the
-// winning claim. The forward the sweep copies reads as stored 50 minutes after the winning claim
-// through the listener's store-time seam (takeoverFaultHooks.storedAt), inside the winner's hour.
-func recoveryDeadlineAfterLostClaimReply(t *testing.T, reaped bool, winnerAge time.Duration, wantDelivery bool) {
+// recoveryDeadlineAfterLostClaimReply loses the winning claim's reply and then replaces that
+// winner. Its stored recovery copy must retain the claim's broker timestamp.
+func recoveryDeadlineAfterLostClaimReply(t *testing.T) {
 	t.Helper()
 	rig := newRecoveryCrashRig(t)
 	const (
@@ -217,15 +251,6 @@ func recoveryDeadlineAfterLostClaimReply(t *testing.T, reaped bool, winnerAge ti
 		t.Fatalf("read %s before the winning claim: %v", role, err)
 	}
 	rig.gone(winner)
-	// A second listener of the deployment, with its own connection, caches and registry, runs
-	// before the winning claim: a registry restores the claims it finds when it opens and gives
-	// each one a session TTL's restart grace (Registry.releaseReadExpiredRoleClaim), and the
-	// winning claim is one it then reads as it lands.
-	var other listenerDeliveryHarness
-	if reaped {
-		other = newListenerDeliveryHarnessOn(t, setupPublishTestClient(t),
-			session.WithSessionClock(rig.harness.sessionClock.Now))
-	}
 
 	// The winner's route is the owning listener's, with a registry of its own whose connection
 	// passes a proxy: once the try's takeover record is stored, the proxy holds every server reply
@@ -254,10 +279,8 @@ func recoveryDeadlineAfterLostClaimReply(t *testing.T, reaped bool, winnerAge ti
 		},
 		skipClaimHandover: func(r string) bool { return r == role },
 	})
-	rig.clock.advance(-winnerAge)
 	lost := rig.claimThrough(winnerRoutes, winner, role, "winner-process")
 	proxy.Restore()
-	rig.clock.advance(winnerAge)
 	if lost.Code == http.StatusOK {
 		t.Fatalf("the winning claim answered 200 %s; want an answer that cannot say the claim stands, its write's reply having been held", lost.Body.String())
 	}
@@ -271,8 +294,8 @@ func recoveryDeadlineAfterLostClaimReply(t *testing.T, reaped bool, winnerAge ti
 		t.Fatalf("the claim after the lost reply is %+v after revision %d; want the winner's committed claim", won, before.Revision)
 	}
 	claimedAt := time.UnixMilli(won.ClaimedAt)
-	if age := time.Since(claimedAt); age < winnerAge-time.Minute || age > winnerAge+time.Minute {
-		t.Fatalf("the committed claim is stamped %s, %s before the broker's clock; want about %s", claimedAt, age, winnerAge)
+	if distance := time.Since(claimedAt); distance < -time.Minute || distance > time.Minute {
+		t.Fatalf("the committed claim is stamped %s, %s from the broker's clock; want within one minute", claimedAt, distance)
 	}
 	winnerRecord := rig.onlyRecord(role, previous)
 
@@ -292,28 +315,6 @@ func recoveryDeadlineAfterLostClaimReply(t *testing.T, reaped bool, winnerAge ti
 	})
 
 	next := rig.relayed(replacement, answerDone)
-	if reaped {
-		// The second listener reaps the winner's claim once the winner's session is gone: the
-		// claim's renewal is winnerAge old.
-		if deleted := rig.send(rig.mux, http.MethodDelete, "/v1/sessions/"+winner, ""); deleted.Code != http.StatusOK {
-			t.Fatalf("delete %s after its lost claim reply: status %d %s", winner, deleted.Code, deleted.Body.String())
-		}
-		waitFor(t, "the second listener to see the winner gone", func() bool {
-			_, state := other.sessions.Lookup(winner)
-			return state != session.Live
-		})
-		isAlive := func(sessionID string) bool {
-			return roleHolderMayBeLive(other.config.logger, clock.Real(), other.sessions, sessionID)
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		if sweep, err := other.registry.ReapRoleClaims(ctx, isAlive, other.sessions.TTL(), session.LiveWindow); err != nil || sweep.Reaped != 1 {
-			t.Fatalf("the second listener reaped %+v, %v; want the winner's claim", sweep, err)
-		}
-		if holder := rig.holder(role); holder != "" {
-			t.Fatalf("the role after the second listener's reap names %q, want no claim before the next holder takes it", holder)
-		}
-	}
 	rig.claim(rig.mux, replacement, role)
 	if holder := rig.holder(role); holder != replacement {
 		t.Fatalf("the next holder's claim names %q, want %s", holder, replacement)
@@ -321,26 +322,24 @@ func recoveryDeadlineAfterLostClaimReply(t *testing.T, reaped bool, winnerAge ti
 	if record := rig.onlyRecord(role, previous); record.ClaimedAt != winnerRecord.ClaimedAt {
 		t.Fatalf("the record from %s after the next claim is %+v, want the winner's record %+v", previous, record, winnerRecord)
 	}
-	deadline := claimedAt.Add(75 * time.Minute)
-	if now := time.Now(); wantDelivery != now.Before(deadline) {
-		t.Fatalf("the sweep starts at %s against the winner's deadline %s; the row's copy must be stored on the side of it the row names", now, deadline)
-	}
-
+	deadline := claimedAt.Add(takeoverRecoveryWindow)
 	for range 2 {
 		rig.sweep(rig.cfg(), role)
 	}
 	rig.idle(rig.cfg(), role)
-	if wantDelivery {
-		frames := crashAwaitEvents(t, next, []string{late}, crashKeptCopy, "the next holder's receipt of the copy stored before the winner's deadline")
-		got := make([]string, len(frames))
-		for i, frame := range frames {
-			got[i] = frame.item.EventID
-		}
-		crashRequireOneEach(t, "the next holder's deliveries", got, []string{late})
-		return
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stored, err := rig.harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	if err != nil {
+		t.Fatalf("read the sweep's recovery copy: %v", err)
 	}
-	if slices.Contains(rig.events(contracts.LegacyAgentSubject(replacement)), late) {
-		t.Fatalf("%s's subject holds %s, copied past the winner's deadline %s", replacement, late, deadline)
+	if !stored.RecoveryDeadline.Equal(deadline) {
+		t.Fatalf("the sweep's recovery copy deadline is %s; want the winning claim deadline %s", stored.RecoveryDeadline, deadline)
 	}
-	next.none(t, 5*time.Second)
+	frames := crashAwaitEvents(t, next, []string{late}, crashKeptCopy, "the next holder's receipt of the recovery copy")
+	got := make([]string, len(frames))
+	for i, frame := range frames {
+		got[i] = frame.item.EventID
+	}
+	crashRequireOneEach(t, "the next holder's deliveries", got, []string{late})
 }

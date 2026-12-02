@@ -419,17 +419,18 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 }
 
 // takeoverClaimEvidencePrefix reserves role-bucket keys that retain the binding of a claim after
-// a replacement or deletion. The holder watch leaves this key family out, and role scans reap it
-// once a takeover record has aged out of the notification stream.
+// a replacement or deletion. The holder watch leaves this key family out. The reaper keeps each
+// record through the last time a retained original frame can ask it to make a recovery copy.
 const takeoverClaimEvidencePrefix = "_envoy_takeover_evidence."
 
 // takeoverRecoveryWindow is bus.TakeoverRecoveryWindow: how long a preserved claim can bind a
 // recovery copy.
 const takeoverRecoveryWindow = bus.TakeoverRecoveryWindow
 
-// takeoverClaimEvidenceLife is the longer of a recovery deadline and the notification stream's
-// record lifetime, so a recovery copy can resolve every takeover record the stream can still pass.
-const takeoverClaimEvidenceLife = max(takeoverRecoveryWindow, contracts.DeliveryDuplicateWindow)
+// takeoverClaimEvidenceLife keeps evidence through the notification stream's retained original
+// frames. A frame can be stored immediately before the claim's first hour ends and can be retried
+// for the duplicate window after that.
+const takeoverClaimEvidenceLife = bus.KeptRoleWindow + contracts.DeliveryDuplicateWindow
 
 func takeoverClaimEvidenceKey(attempt string) string {
 	return takeoverClaimEvidencePrefix + attempt
@@ -478,7 +479,7 @@ func (r *Registry) preserveClaimEvidence(ctx context.Context, role string, claim
 		return fmt.Errorf("write takeover evidence %s: %w", key, err)
 	}
 	entry, answered, err := bus.Bounded(ctx, roles.Conn(), func() (nats.KeyValueEntry, error) {
-		return roles.Get(key)
+		return roles.GetFromLeader(ctx, key)
 	})
 	if !answered {
 		return fmt.Errorf("read takeover evidence %s: %w", key, err)
