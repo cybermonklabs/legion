@@ -12,10 +12,13 @@
 # Its one rule set so far: Dispatch's server (internal/dispatch and cmd/dispatch, not
 # cmd/dispatch-seed) imports no package under internal/ but its own and those of the allow list
 # below, and uses none of the bus client's raw NATS handles (dispatch://INFRA-7180,
-# dispatch://INFRA-7342). Each file that does either today is excluded by path, under
-# linters.exclusions.rules, with the issue that removes what it excludes. Each pull request that
-# removes an excluded import or handle deletes that file's exclusion once the file holds no other;
-# golangci-lint warns of an exclusion that no finding matches (warn-unused below).
+# dispatch://INFRA-7342). A file that imports a denied package or uses a raw handle is excluded,
+# under linters.exclusions.rules, by its path and by a text that names only those
+# packages or those handles, with the issue that removes them: a new denied import or a new raw
+# handle in an excluded file fails the step as it does in any other. Each pull request that
+# removes one of a file's packages or handles takes it out of that text, and deletes the exclusion
+# with the last one; golangci-lint warns of an exclusion that no finding matches (warn-unused
+# below).
 # dispatch://INFRA-7175 and dispatch://INFRA-7058 add their own rule sets to this file.
 #
 # Each rule names its own files here, not through the step's package patterns alone:
@@ -96,16 +99,23 @@ linters:
     forbidigo:
       # With type information forbidigo reads a selector as <package name>.<type>.<name>, a
       # pointer taken off, beside the package's import path, so the pattern names bus.Client's
-      # methods and field alone: a Conn of net.Conn or of pgx.Conn stays allowed. forbidigo has
-      # no list of files: the first two exclusion rules below give this rule the depguard rule's.
+      # methods and field alone: a Conn of net.Conn or of pgx.Conn stays allowed. Each of the five
+      # gives its caller the raw NATS connection or JetStream context: JS, Connection and the
+      # field Conn return it, and AddReconnectHook (internal/bus/recovery.go) and ConfirmMarkedBy
+      # (internal/bus/sever.go) hand it to the callback they take. forbidigo has no list of
+      # files: the first two exclusion rules below give this rule the depguard rule's.
       analyze-types: true
       forbid:
-        - pattern: ^bus\.Client\.(JS|Connection|Conn)$
+        - pattern: ^bus\.Client\.(JS|Connection|Conn|AddReconnectHook|ConfirmMarkedBy)$
           pkg: ^github\.com/sjawhar/envoy/internal/bus$
           msg: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles (dispatch://INFRA-7180)
   exclusions:
-    # A file's exclusion that no finding matches excludes what its file no longer holds: the pull
-    # request that made it so deletes it. The two scope rules first below are no such exclusion.
+    # A file's exclusion is one rule per linter: its path, and a text that names only the
+    # packages it imports (depguard's finding, "import '<package>' is not allowed ...") or the
+    # handles it uses (forbidigo's, "use of `<selector>` forbidden ..."), so any other denied
+    # import or raw handle in that file is still a finding. An exclusion that no finding matches
+    # excludes what its file no longer holds: the pull request that made it so deletes it. The
+    # two scope rules first below are no such exclusion.
     warn-unused: true
     rules:
       # The forbidigo rule's files, those of the depguard rule: these two drop each of its
@@ -122,70 +132,111 @@ linters:
         path: _test\.go$
       # dispatch://INFRA-7179 deletes cireconcile, the redeliver sweep and the window's cistore
       # reads.
-      - path: ^cmd/dispatch/cireconcile\.go$ # bus and cistore, and bus.Client's Connection() and JS(): dispatch://INFRA-7179
-        linters: [depguard, forbidigo]
-      - path: ^cmd/dispatch/redeliver\.go$ # bus, and bus.Client's JS() and Conn: dispatch://INFRA-7179
-        linters: [depguard, forbidigo]
+      - path: ^cmd/dispatch/cireconcile\.go$ # bus and cistore: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
+      - path: ^cmd/dispatch/cireconcile\.go$ # bus.Client's Connection() and JS(): dispatch://INFRA-7179
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(Connection|JS)`
+      - path: ^cmd/dispatch/redeliver\.go$ # bus: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/redeliver\.go$ # bus.Client's JS() and Conn: dispatch://INFRA-7179
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JS|Conn)`
       - path: ^internal/dispatch/cireconcile/heads\.go$ # bus: dispatch://INFRA-7179
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/cireconcile/verify\.go$ # bus: dispatch://INFRA-7179
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/redeliver/index\.go$ # kvwatch: dispatch://INFRA-7179
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(kvwatch)'
       - path: ^internal/dispatch/redeliver/state\.go$ # bus and kvwatch: dispatch://INFRA-7179
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|kvwatch)'
       - path: ^internal/dispatch/redeliver/sweep\.go$ # bus: dispatch://INFRA-7179
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/delivery/window_checks\.go$ # cistore: dispatch://INFRA-7179
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
       - path: ^internal/dispatch/delivery/window_facts\.go$ # cistore: dispatch://INFRA-7179
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
       - path: ^internal/dispatch/delivery/window_reconcile\.go$ # cistore: dispatch://INFRA-7179
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
       # dispatch://INFRA-7347 sends role intents through Envoy's role send and moves the
       # subscriber route onto the filtered queries.
       - path: ^internal/dispatch/api/subscribers\.go$ # routing: dispatch://INFRA-7347
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(routing)'
       - path: ^internal/dispatch/outbox/role\.go$ # roles, session and bus: dispatch://INFRA-7347
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles|session)'
       - path: ^internal/dispatch/outbox/role_expiry_notices\.go$ # roles and bus: dispatch://INFRA-7347
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles)'
       # A file with an import of each kind: dispatch://INFRA-7347 removes the one, and
       # dispatch://INFRA-7349 the other.
       - path: ^cmd/dispatch/main\.go$ # roles and envconf: dispatch://INFRA-7347; bus: dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|envconf|roles)'
       - path: ^internal/dispatch/outbox/publisher\.go$ # roles: dispatch://INFRA-7347; bus: dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles)'
       # dispatch://INFRA-7349 moves every other bus import and raw handle onto the bus operations
       # Envoy publishes.
       - path: ^internal/dispatch/agentstream/agentstream\.go$ # bus: dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/api/message_delivery\.go$ # bus: dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
-      - path: ^internal/dispatch/delivery/held_durable\.go$ # bus, and bus.Client's JS(): dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/held_durable\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/held_durable\.go$ # bus.Client's JS(): dispatch://INFRA-7349
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JS)`
       - path: ^internal/dispatch/delivery/held_durable_export\.go$ # bus: dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/delivery/intake\.go$ # bus: dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/delivery/intake_delivery\.go$ # bus: dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/delivery/intake_tuning\.go$ # bus: dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/delivery/intakes\.go$ # bus: dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/delivery/jobs\.go$ # bus: dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
-      - path: ^internal/dispatch/delivery/takeover_start\.go$ # bus, and bus.Client's JS(): dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/takeover_start\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/takeover_start\.go$ # bus.Client's JS(): dispatch://INFRA-7349
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JS)`
       - path: ^internal/dispatch/legion/intake\.go$ # bus: dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/outbox/batch\.go$ # bus: dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/outbox/mentions\.go$ # bus: dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/outbox/send_answer\.go$ # bus: dispatch://INFRA-7349
-        linters: [depguard, forbidigo]
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
 
 issues:
   # A capped list would name fewer of a change's findings than it holds.

@@ -2755,15 +2755,19 @@ packages/envoy over `./internal/dispatch/...` and `./cmd/dispatch/...`, Dispatch
 second pattern does not reach cmd/dispatch-seed), with the configuration
 `packages/envoy/.golangci-boundaries.yml`. Its depguard rule refuses an import of a package under
 packages/envoy/internal that is neither Dispatch's own nor on the file's allow list, and its
-forbidigo rule a use of the bus client's raw NATS handles, the methods `JS` and `Connection` and
-the field `Conn` of bus.Client. Neither reads a test file. The step has no `continue-on-error`, so
-a new such import or use fails the lint job, and with it ci-ok, on the pull request and in the
-merge group: Dispatch reaches Envoy only through its public packages (dispatch://INFRA-7180,
-dispatch://INFRA-7342). Each file that has such an import or handle today is excluded there by
-path, with a comment naming the issue that removes it, and the pull request that removes it
-deletes the exclusion. The root .golangci.yml stays the quality report's, which blocks nothing
-(.github/ci-notes/ci.md#the-quality-report-in-the-lint-job), so the boundary changes none of the
-report's counts.
+forbidigo rule a use of the bus client's raw NATS handles: the methods `JS` and `Connection` and
+the field `Conn` of bus.Client, which return the connection or the JetStream context, and its
+methods `AddReconnectHook` and `ConfirmMarkedBy`, which hand the connection to the callback they
+take. Neither reads a test file. The step has no `continue-on-error`, so a new such import or use
+fails the lint job, and with it ci-ok, on the pull request and in the merge group: Dispatch
+reaches Envoy only through its public packages (dispatch://INFRA-7180, dispatch://INFRA-7342). A
+file that has such an import or handle is excluded there by its path and by a `text:` that names
+only the packages it imports or the handles it uses, one rule per linter, with a comment naming
+the issue that removes them: a new denied import or a new raw handle in that file still fails the
+step. The pull request that removes one of them takes it out of that text, and deletes the
+exclusion with the last one. The root .golangci.yml stays the quality report's, which blocks
+nothing (.github/ci-notes/ci.md#the-quality-report-in-the-lint-job), so the boundary changes none
+of the report's counts.
 
 Each rule names its own files in the configuration, not through the step's package patterns
 alone: dispatch://INFRA-7373 widens those patterns to more of Dispatch's packages and adds rules
