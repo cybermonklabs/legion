@@ -95,9 +95,8 @@ import {
 import { drawnIds } from "./inbox-view";
 import { focusRow, focusThePage, nodeRow, nodeRows, rowAct } from "./issue-page-g";
 import { pendingWrites } from "./keyed-writes";
-import { startMainWeb } from "./main-web";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
-import { settledState } from "./settled";
+import { settledState, settledValue } from "./settled";
 import {
   chromium,
   expect,
@@ -5755,8 +5754,8 @@ const SWIPE_WINDOWS = [
 /** Swipes one finger `way` across the middle of the opened item, from one side of it to the
  *  other: real touch through Chromium's own input (`e2e/touch.ts`), so the browser's own
  *  scrolling runs under it as it does under a reader's thumb. The middle of the item is the
- *  question's words at every item the row opens: the one code block it seeds is at the foot of
- *  its question, below the fold (`seedSwipeItems`). */
+ *  question's words at every item the row opens: the code block and the table it seeds stand at
+ *  the foot of one question, below the fold (`seedSwipeItems`). */
 async function swipeItem(page: Page, way: "left" | "right"): Promise<void> {
   const box = await boxOf(paneScroller(page), "the opened item");
   const down = box.y + box.height / 2;
@@ -5775,9 +5774,9 @@ async function scrollItemByThumb(page: Page): Promise<void> {
   await touchDrag(page, { x: across, y: down }, { x: across - 60, y: down - 320 }, 0);
 }
 
-/** Pans one finger sideways inside `code`, from near its right edge to near its left. */
-async function panCodeBlock(page: Page, code: Locator): Promise<void> {
-  const box = await boxOf(code, "the code block");
+/** Pans one finger sideways inside `block`, from near its right edge to near its left. */
+async function panBlock(page: Page, block: Locator, named: string): Promise<void> {
+  const box = await boxOf(block, named);
   const down = box.y + box.height / 2;
   await touchDrag(page, { x: box.x + box.width - 8, y: down }, { x: box.x + 8, y: down }, 0);
 }
@@ -5786,8 +5785,8 @@ async function panCodeBlock(page: Page, code: Locator): Promise<void> {
 // the owner's words of 2026-12-01 17:37Z, "You can't swipe between items in the inbox" (spec v10
 // R10, c-swipe): in the Inbox's phone layout a horizontal swipe on an opened item opens the item
 // beside it - a swipe to the left the next, a swipe to the right the previous - as Previous and
-// Next do; a vertical scroll opens no other item; and a sideways scroll inside a code block
-// scrolls that block and opens no other item.
+// Next do; a vertical scroll opens no other item; and a sideways scroll inside a code block or
+// a table scrolls that block and opens no other item.
 //
 // Each window is a desktop Chromium context with touch on and no mobile mode, which is what a
 // tri-fold phone's browser is at 1022 px: there Chromium read a swipe to the right as its own
@@ -5804,7 +5803,8 @@ async function panCodeBlock(page: Page, code: Locator): Promise<void> {
 // Chromium, because the headless shell makes no overscroll back gesture at all and would read
 // a page that still had the fault as a pass (Verification v48, c-swipe).
 // SLOW(>=2s): five items seeded, then two windows, each opened, swiped through five times,
-// stepped with Previous and Next, scrolled with a thumb and panned inside its code block.
+// stepped with Previous and Next, scrolled with a thumb and panned inside its code block and
+// its table.
 test("a swipe on an opened item opens the next or the previous item @phone", async ({
   baseURL,
   browser,
@@ -5960,30 +5960,48 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
       // read first, two frames after the finger lifted: a step the handler took wrongly has
       // been drawn by then, and it also puts the item back at its top, which the reading of
       // the scroll below would then fail on instead.
-      await page.goto(`/?item=${seed.code.askId}&assignee=everyone`);
-      await opened("the item whose question holds the code block is open", seed.code.askId);
+      await page.goto(`/?item=${seed.wide.askId}&assignee=everyone`);
+      await opened("the item whose question holds the wide blocks is open", seed.wide.askId);
       await scrollItemByThumb(page);
       await nextFrames(page);
-      await opened("a scroll down opens no other item", seed.code.askId);
+      await opened("a scroll down opens no other item", seed.wide.askId);
       expect(
         await settledScrollTop(paneScroller(page)),
         `${named}: the thumb scrolled the item down`
       ).toBeGreaterThan(0);
 
-      // A pan inside a code block wider than the screen moves that block and opens nothing.
-      const code = inboxCard(page, seed.code.askId).locator("pre").first();
-      await code.scrollIntoViewIfNeeded();
-      expect(
-        await code.evaluate((node) => node.scrollWidth - node.clientWidth),
-        `${named}: the code block holds more across than its box shows`
-      ).toBeGreaterThan(0);
-      await panCodeBlock(page, code);
-      await nextFrames(page);
-      await opened("a pan inside the code block opens no other item", seed.code.askId);
-      expect(
-        await code.evaluate((node) => node.scrollLeft),
-        `${named}: the pan scrolled the code block`
-      ).toBeGreaterThan(0);
+      // A pan inside a block that holds more across than its box shows moves that block, opens
+      // no other item and makes no navigation: the block keeps its own sideways pan under a
+      // finger, and the swipe is not read inside one (`inbox/swipe-between-items.ts`'s
+      // `pansSideways`). A code block and a table, which R10 names together (c-swipe v52).
+      const wideBlocks = [
+        ["the code block", inboxCard(page, seed.wide.askId).locator("pre").first()],
+        ["the table", inboxCard(page, seed.wide.askId).locator("table").first()],
+      ] as const;
+      for (const [what, block] of wideBlocks) {
+        await block.scrollIntoViewIfNeeded();
+        expect(
+          await block.evaluate((node) => node.scrollWidth - node.clientWidth),
+          `${named}: ${what} holds more across than its box shows`
+        ).toBeGreaterThan(0);
+        const went: string[] = [];
+        const record = (frame: { url: () => string }) => {
+          if (frame === page.mainFrame()) went.push(addressOf(frame.url()));
+        };
+        page.on("framenavigated", record);
+        try {
+          await panBlock(page, block, what);
+          await nextFrames(page);
+          await opened(`a pan inside ${what} opens no other item`, seed.wide.askId);
+        } finally {
+          page.off("framenavigated", record);
+        }
+        expect(went, `${named}: a pan inside ${what} makes no navigation`).toEqual([]);
+        expect(
+          await block.evaluate((node) => node.scrollLeft),
+          `${named}: the pan scrolled ${what}`
+        ).toBeGreaterThan(0);
+      }
 
       // Sequence B, the owner's own case (c-swipe v46 and v48): two reply threads of the
       // default Inbox, no filter and no view. The one the list draws first is opened by its
@@ -6450,53 +6468,133 @@ async function referenceTitlesOf(page: Page) {
     const scroller = document.querySelector('[data-testid="inbox-pane-scroller"]');
     if (pane === null || scroller === null) return null;
     const round = (value: number) => Math.round(value * 10) / 10;
-    const titles = [...pane.querySelectorAll(".dispatch-reference")].flatMap((title) => {
-      const box = title.getBoundingClientRect();
-      // A title in a part of the page that draws nothing has no place to read.
-      if (box.width === 0 && box.height === 0) return [];
-      const stored = title.closest(".dispatch-reference-text") ?? title.nextElementSibling;
-      // The box the run's words are drawn in: a run that begins at the end of the line its
-      // text was pushed off has an empty box there first, and `fitTitles` passes it by too.
-      const boxes = stored === null ? [] : [...stored.getClientRects()];
-      const first = boxes.find((rect) => rect.width > 0) ?? boxes[0];
-      // Where the words before the stored text end, which is where the title stands while
-      // nothing moves it. A title drawn as the stored text's own sibling rather than inside it
-      // stands between the two, and it is the words before that one that say where the line
-      // above ended.
-      let words = stored === null ? null : stored.previousSibling;
-      while (
-        words !== null &&
-        words instanceof Element &&
-        words.classList.contains("dispatch-reference")
-      ) {
-        words = words.previousSibling;
+    // Which drawing of the document panel this reading is of, and how wide that panel stands.
+    // The window change at the split width swaps the Inbox's layout, and the panel can be
+    // mounted again and draw its references afresh; a panel drawn again carries a number of
+    // its own, since the mark is written once per element and a new element has none.
+    const counters = window as unknown as { dispatchPanelMarks?: number };
+    const panelNode = document.querySelector<HTMLElement>("[data-approval-panel]");
+    if (panelNode !== null && panelNode.dataset.readMark === undefined) {
+      counters.dispatchPanelMarks = (counters.dispatchPanelMarks ?? 0) + 1;
+      panelNode.dataset.readMark = String(counters.dispatchPanelMarks);
+    }
+    const editorNode = document.querySelector<HTMLElement>(".milkdown");
+    const panel =
+      panelNode === null
+        ? null
+        : {
+            drawing: panelNode.dataset.readMark ?? "none",
+            editor: editorNode === null ? -1 : round(editorNode.clientWidth),
+            width: round(panelNode.clientWidth),
+          };
+    // The blocks the stored texts are drawn in, numbered in the order they are met, so the
+    // addresses of one paragraph are told from another's in the reading below.
+    const blocks = new Map<Element, number>();
+    const titles = [...pane.querySelectorAll<HTMLElement>(".dispatch-reference")].flatMap(
+      (title) => {
+        const box = title.getBoundingClientRect();
+        // A title in a part of the page that draws nothing has no place to read.
+        if (box.width === 0 && box.height === 0) return [];
+        const stored = title.closest(".dispatch-reference-text") ?? title.nextElementSibling;
+        // The box the run's words are drawn in: a run that begins at the end of the line its
+        // text was pushed off has an empty box there first, and `fitTitles` passes it by too.
+        const boxes = stored === null ? [] : [...stored.getClientRects()];
+        const first = boxes.find((rect) => rect.width > 0) ?? boxes[0];
+        // Where the words before the stored text end, which is where the title stands while
+        // nothing moves it. A title drawn as the stored text's own sibling rather than inside it
+        // stands between the two, and it is the words before that one that say where the line
+        // above ended.
+        let words = stored === null ? null : stored.previousSibling;
+        while (
+          words !== null &&
+          words instanceof Element &&
+          words.classList.contains("dispatch-reference")
+        ) {
+          words = words.previousSibling;
+        }
+        let before: { right: number; top: number } | null = null;
+        if (words !== null) {
+          const range = document.createRange();
+          range.selectNodeContents(words);
+          const ends = [...range.getClientRects()].at(-1);
+          if (ends !== undefined) before = { right: round(ends.right), top: round(ends.top) };
+        }
+        // Where every line of the block the stored text is drawn in begins. A run drawn there
+        // was pushed off the line above, which is the reading the row holds: the words before it
+        // end on that line, so the title's own static place is up there. The left edge is read
+        // rather than the end of the words before it, since a line broken at the space between
+        // two addresses leaves that space a box of its own on the line below, where the words
+        // before and the address pushed down read as one line.
+        const block = stored === null ? null : stored.parentElement;
+        let lineStart: number | null = null;
+        let blockWidth = -1;
+        let inBlock = -1;
+        if (block !== null) {
+          const around = block.getBoundingClientRect();
+          const padding = Number.parseFloat(getComputedStyle(block).paddingLeft) || 0;
+          lineStart = round(around.left + block.clientLeft + padding);
+          blockWidth = round(block.clientWidth);
+          inBlock = blocks.get(block) ?? blocks.size;
+          blocks.set(block, inBlock);
+        }
+        return [
+          {
+            before,
+            blockWidth,
+            down: round(box.top + box.height / 2),
+            // Whether `fitTitles` has placed this title over its stored text yet: it writes the
+            // place as the element's own style, and a title drawn by an editor that has just
+            // mounted carries none until the measure after it (`proof-editor`).
+            fitted: title.style.left !== "",
+            inBlock,
+            left: round(box.left),
+            lineStart,
+            right: round(box.right),
+            stored:
+              first === undefined
+                ? null
+                : {
+                    down: round(first.top + first.height / 2),
+                    left: round(first.left),
+                    top: round(first.top),
+                  },
+            text: (stored?.textContent ?? "").slice(0, 48),
+            top: round(box.top),
+          },
+        ];
       }
-      let before: { right: number; top: number } | null = null;
-      if (words !== null) {
-        const range = document.createRange();
-        range.selectNodeContents(words);
-        const ends = [...range.getClientRects()].at(-1);
-        if (ends !== undefined) before = { right: round(ends.right), top: round(ends.top) };
-      }
-      return [
-        {
-          before,
-          down: round(box.top + box.height / 2),
-          left: round(box.left),
-          right: round(box.right),
-          stored:
-            first === undefined
-              ? null
-              : {
-                  down: round(first.top + first.height / 2),
-                  left: round(first.left),
-                  top: round(first.top),
-                },
-          text: (stored?.textContent ?? "").slice(0, 48),
-          top: round(box.top),
-        },
-      ];
-    });
+    );
+    // The block that holds the most addresses, which is the seed's own run of them
+    // (`wrappingReferences`), and where its lines are actually drawn: a range over its
+    // contents answers one box a line, so a reading in which no address starts a line says
+    // whether the lines begin where the block's content box does.
+    const held = new Map<Element, number>();
+    for (const [block] of blocks) held.set(block, 0);
+    for (const node of pane.querySelectorAll(".dispatch-reference-text")) {
+      const block = node.parentElement;
+      if (block !== null && held.has(block)) held.set(block, (held.get(block) ?? 0) + 1);
+    }
+    const crowdedBlock = [...held.entries()].sort((left, right) => right[1] - left[1])[0]?.[0];
+    let runLines: { left: number; right: number; top: number }[] = [];
+    let runWords = "";
+    let runSpans: number[] = [];
+    if (crowdedBlock !== undefined) {
+      const over = document.createRange();
+      over.selectNodeContents(crowdedBlock);
+      runLines = [...over.getClientRects()]
+        .filter((rect) => rect.width > 0)
+        .map((rect) => ({
+          left: round(rect.left),
+          right: round(rect.right),
+          top: round(rect.top),
+        }))
+        .slice(0, 24);
+      runWords = (crowdedBlock.textContent ?? "").slice(0, 260);
+      runSpans = [...crowdedBlock.querySelectorAll(".dispatch-reference-text")].map(
+        (node) => (node.textContent ?? "").length
+      );
+    }
+
     // The content box of the scroller, which is what its own overflow is measured against, and,
     // where it holds more than it shows, what carries that: a box inside it that holds more
     // across than it shows and does not cut it, and a run of text that hangs out of a box that
@@ -6543,7 +6641,11 @@ async function referenceTitlesOf(page: Page) {
     return {
       column: { left: round(content.left), right: round(edge) },
       overflow,
+      panel,
       past: widest.sort((left, right) => right.over - left.over).slice(0, 6),
+      runLines,
+      runSpans,
+      runWords,
       titles,
     };
   });
@@ -6557,9 +6659,27 @@ async function referenceTitlesOf(page: Page) {
  * reach is read with them: at least one stored address starts a line below the words before it,
  * which is where the title would stand with nothing to move it, so the reading is of the fault
  * and not of a document in which no address wrapped.
+ *
+ * The reach is read by the line a stored address is drawn at the start of, and not by comparing
+ * its box with the box of the words before it. Read the second way at 1022 px, the row failed
+ * on its reach in one run of five with every box the same as in the four that passed
+ * (`logs/infra-6758-e2e-rwhole-mx4tk.log`, `logs/infra-6758-e2e-t-r26-vbsmw.log`): where the
+ * line breaks at the space between two addresses, that space is drawn as a box of its own on
+ * the line below, so the words before and the address pushed down read as one line, and only
+ * the paragraph's first address - whose words before are a sentence - could ever be counted,
+ * on whether that sentence left 286 px of room.
+ *
+ * The layout is read once it has settled all the same: a window change lays the document out
+ * again at the new width and places every title over its stored text once more (`fitTitles`),
+ * over more frames than the two a viewport change is followed by, and a webfont that lands
+ * later moves the same lines. `settledValue` answers the reading two reads a poll apart agree
+ * on, so the assertions below are of the settled layout and no weaker for it.
  */
 async function expectReferenceTitlesPlaced(page: Page, named: string): Promise<void> {
-  const read = await referenceTitlesOf(page);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const read = await settledValue(`${named}: the pane's reference titles`, () =>
+    referenceTitlesOf(page)
+  );
   if (read === null) throw new Error(`${named}: the pane drew no scroller`);
   expect(
     read.titles.length,
@@ -6588,25 +6708,32 @@ async function expectReferenceTitlesPlaced(page: Page, named: string): Promise<v
     ),
     `${named}: each title stands inside the pane`
   ).toEqual([]);
-  const wrapped = read.titles.filter(
-    (title) =>
-      title.stored !== null && title.before !== null && title.stored.top > title.before.top + 1
-  );
-  const nearest = read.titles
-    .filter((title) => title.stored !== null && title.before !== null)
-    .sort(
-      (left, right) =>
-        (right.stored?.top ?? 0) -
-        (right.before?.top ?? 0) -
-        ((left.stored?.top ?? 0) - (left.before?.top ?? 0))
-    )
-    .slice(0, 3);
-  const starting = read.titles.filter(
-    (title) => title.stored !== null && Math.abs(title.stored.left - read.column.left) <= 2
-  ).length;
+  /** Whether this stored address is drawn at the start of a line of its own block. */
+  const startsLine = (title: (typeof read.titles)[number]) =>
+    title.stored !== null && title.lineStart !== null && title.stored.left - title.lineStart <= 2;
+  const wrapped = read.titles.filter((title) => title.before !== null && startsLine(title));
+  // The seed's own run of addresses, which is the block that holds the most of them
+  // (`wrappingReferences`): where each is drawn, where its block's lines begin and how wide
+  // that block stands, with the drawing of the panel they were read in. A reading in which
+  // none of these starts a line says which of the two it was: a document drawn in a narrower
+  // block than the pane, or a block as wide as the pane whose lines break elsewhere.
+  const inBlocks = new Map<number, typeof read.titles>();
+  for (const title of read.titles) {
+    inBlocks.set(title.inBlock, [...(inBlocks.get(title.inBlock) ?? []), title]);
+  }
+  const crowded = [...inBlocks.values()].sort((left, right) => right.length - left.length)[0] ?? [];
+  const run = crowded.map((title) => ({
+    at: title.stored?.left ?? -1,
+    block: title.blockWidth,
+    lineStart: title.lineStart,
+    text: title.text.slice(0, 24),
+    titleWidth: Math.round((title.right - title.left) * 10) / 10,
+    top: title.stored?.top ?? -1,
+  }));
+  const starting = read.titles.filter(startsLine).length;
   expect(
     wrapped.length,
-    `${named}: at least one stored address starts a line below the words before it, of ${read.titles.length} titles read in a column of ${read.column.right - read.column.left} px, ${starting} of them at the start of a line, the nearest to a line below ${JSON.stringify(nearest)}`
+    `${named}: at least one stored address starts a line below the words before it, of ${read.titles.length} titles read in a column of ${read.column.right - read.column.left} px, ${starting} of them at the start of a line; the panel was ${JSON.stringify(read.panel)}, that block holds ${JSON.stringify(read.runWords)} with stored runs of ${JSON.stringify(read.runSpans)} characters, its own lines ran ${JSON.stringify(read.runLines)} and its ${run.length} addresses stood ${JSON.stringify(run)}`
   ).toBeGreaterThan(0);
 }
 
@@ -6938,21 +7065,31 @@ test("row 28: on the new page the breadcrumb keeps the header's controls on its 
   }
 });
 
-// Rows 29, 30 and 31 of Verification v49 hold what the owner found lost against `main` on the
+// Rows 29, 30 and 31 of Verification v53 hold what the owner found lost against `main` on the
 // preview of `019accc8` (dispatch://INFRA-1196/ask/b3a37684-e6e4-46e1-8ee3-0a052995442c, relayed
-// in dispatch://INFRA-6758/comment/a543ee36-bb7a-44d2-82a3-85a85e65b864). Rows 29 and 31 read
-// `main` in the same run, on the same seed and against the same database: `e2e/main-web.ts`
-// serves a web build of `main`'s tip at an origin of its own, whose pages are `main`'s and whose
-// every other request is this run's own server, so one browser drives the two builds against one
-// Inbox. The build is the run's input (`DISPATCH_E2E_WEB_DIST_MAIN`), and a run that names none
-// is refused with the step that makes one.
+// in dispatch://INFRA-6758/comment/a543ee36-bb7a-44d2-82a3-85a85e65b864). Each reads this part
+// alone: after the merge `main` is this part, so a row that built `main` beside it would compare
+// the part with itself. What `main` did is held here as what the rows assert - the step the keys
+// take in row 29, and the heights `main`'s own build measured in row 31 - from the Job that ran
+// the two builds side by side at `main`'s `9286c1c0`
+// (dispatch://INFRA-6758/comment/92bd7d99-300c-44f5-b7d0-474c2881ee4b).
 
 /** Row 29's widths: a phone's, two widths of the phone layout, the split width, the widest
  *  middle width and a desktop's. On the `iphone` project the row reads 390 px alone, where that
  *  project gives it touch. */
 const ROW_29_WIDTHS = [390, 820, 1022, SPLIT_WIDTH, 1180, 1440] as const;
 
-/** What a key left behind, read the same way from either build. */
+/** The widths row 29 reads with touch on, where the reader places the focus by a tap: the two
+ *  widths of the phone layout, since the owner's own device has a coarse pointer. */
+const ROW_29_TOUCH_WIDTHS = [820, 1022] as const;
+
+/** The widths row 29 reads with a click inside the opened item before the keys: the two that
+ *  draw the reading column beside the list, where INFRA-1196's architect's `probe-jk3` read the
+ *  pane scrolling 253 px and no item opening
+ *  (dispatch://INFRA-6758/comment/4d4ff24d-67a8-45d7-8880-5b2a531b6893). */
+const ROW_29_CLICK_WIDTHS = [1180, 1440] as const;
+
+/** What a key left behind. */
 interface KeyReading {
   /** The item the address names open, or null where it names none. */
   readonly item: string | null;
@@ -6986,8 +7123,8 @@ function keyReading(page: Page): Promise<KeyReading> {
   });
 }
 
-/** One build's reading of the keys: where the reader stood before them, and after `j` and after
- *  `k`, with the rows the list drew. */
+/** One reading of the keys: where the reader stood before them, and after `j` and after `k`,
+ *  with the rows the list drew. */
 interface KeySteps {
   readonly before: KeyReading;
   readonly j: KeyReading;
@@ -7000,21 +7137,26 @@ interface KeySteps {
 interface KeyState {
   /** The item the address opens, or undefined for the list alone. */
   readonly openId?: string;
-  /** Where the reader stands: on the list's first row, where the load left them, or in the
-   *  reading pane's own scroller, the focus stop `l` moves to. */
-  readonly start: "the list's first row" | "where the load leaves it" | "the reading pane";
+  /** Where the reader stands: on the list's first row, where the load left them, in the reading
+   *  pane's own scroller (the focus stop `l` moves to, and where the phone layout's view lands
+   *  them), on the row a tap opened, or in the opened item's own words, where a click leaves
+   *  the page with no row and no scroller holding the focus. */
+  readonly start:
+    | "the list's first row"
+    | "where the load leaves it"
+    | "the reading pane"
+    | "a tap on the list's first row"
+    | "a click in the item's words";
 }
 
-/** Opens the Inbox of one build at `width` in `state` and presses `j` and then `k`, reading
- *  where the reader stands at each step.
+/** Opens the Inbox at `width` in `state` and presses `j` and then `k`, reading where the reader
+ *  stands at each step.
  *
  *  With no item open the reader is put on the list's first row first, as a reader who has
- *  clicked or tabbed into the list stands: the two builds would otherwise start a row apart,
- *  since the reading column has a row selected from its first draw and `main`'s list, which
- *  draws no column below 1280 px, has nothing selected until a key lands (c-two-layouts, R7). */
+ *  clicked or tabbed into the list stands: a step is read from the row the reader is on, and a
+ *  list nothing in is focused has no such row. */
 async function inboxKeys(
   page: Page,
-  origin: string,
   width: number,
   state: KeyState,
   named: string
@@ -7022,7 +7164,7 @@ async function inboxKeys(
   const openId = state.openId;
   await page.setViewportSize({ height: 900, width });
   const item = openId === undefined ? "" : `&item=${openId}`;
-  await page.goto(`${origin}/?assignee=everyone${item}`);
+  await page.goto(`/?assignee=everyone${item}`);
   await expect(
     page.getByRole("status", { name: INBOX_LOADING }),
     `${named}: the Inbox's own read answers`
@@ -7037,10 +7179,30 @@ async function inboxKeys(
     await page.locator("[data-inbox-row]").filter({ visible: true }).first().focus();
     await nextFrames(page);
   }
+  if (state.start === "a tap on the list's first row") {
+    await page.locator("[data-inbox-row]").filter({ visible: true }).first().tap();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get("item"), {
+        message: `${named}: the tap opens the row's own item`,
+        timeout: INBOX_READ_WAIT,
+      })
+      .not.toBeNull();
+    await nextFrames(page);
+  }
   if (state.start === "the reading pane") {
     const scroller = paneScroller(page).filter({ visible: true }).first();
     await expect(scroller, `${named}: the reading pane's scroller`).toBeVisible();
     await scroller.focus();
+    await nextFrames(page);
+  }
+  if (state.start === "a click in the item's words") {
+    if (openId === undefined) throw new Error(`${named}: the click needs an item open`);
+    // The card's own words, near their top left: plain text, which takes no focus of its own,
+    // so the page is left with neither a row nor the pane's scroller focused - where the
+    // architect's probe saw the keys scroll instead of stepping.
+    const words = inboxCard(page, openId).locator(".dispatch-markdown").first();
+    await expect(words, `${named}: the opened item's words`).toBeVisible();
+    await words.click({ position: { x: 8, y: 8 } });
     await nextFrames(page);
   }
   const order = await drawnIds(page);
@@ -7061,77 +7223,116 @@ async function inboxKeys(
 
 // Row 29, "j and k do in the Inbox what they do on main": the owner's words of 2026-12-02
 // 16:28Z, "J and k on the live site move up and down an item in an inbox, but on this site, it
-// doesn't. It just scrolls the thing." Each width and each state is read on both builds in this
-// one run, on the one seeded Inbox, and the two readings must agree: the keys take the reader
-// to the same item of the list, and where `main` opens or focuses, this part does not scroll
+// doesn't. It just scrolls the thing." `j` takes the reader one row down the list and `k` one
+// row back up, at every width and in every state - the list alone, an item open with the focus
+// where the load left it, the focus in the reading pane's own scroller, the focus placed by a
+// tap, and a click inside the opened item - and neither key scrolls the list or the pane
 // instead.
 //
-// Which of the two ways a build shows where the reader now stands is the layout's, not the
-// keys': from the split width this part draws the reading column beside the list, where a step
-// opens the item it lands on, and `main` draws no column below 1280 px, where the same step
-// moves the focus to that item's row (c-two-layouts, R7). So the row reads the item the keys
-// land on - the one the address opens, or the one whose row holds the focus where the layout
-// opens none - and below the split width, where both builds draw the one layout, it reads the
-// pair itself: the same item open and the same row focused.
-// SLOW(>=2s): two builds, six widths, three states and two keys in each.
-test("row 29: j and k do in the Inbox what they do on main @phone", async ({ page }) => {
+// Which of the two ways the Inbox shows where the reader now stands is the layout's, not the
+// keys': from the split width the reading column is drawn beside the list, where a step opens
+// the item it lands on, and below it the list alone draws, where a step with an item open opens
+// the next one and a step with none moves the focus to its row (c-two-layouts, R7).
+// SLOW(>=2s): six widths and three states, then two widths with touch and two with a click.
+test("row 29: j and k do in the Inbox what they do on main @phone", async ({
+  baseURL,
+  browser,
+  page,
+}) => {
   test.slow();
-  const asks = await seedFiveItems();
-  const first = asks[0];
-  if (first === undefined) throw new Error("the five items were not seeded");
-  const mainWeb = await startMainWeb();
-  const mainPage = await page.context().newPage();
-  try {
-    const phone = test.info().project.name === "iphone";
-    for (const width of phone ? [390] : ROW_29_WIDTHS) {
-      // Three states: the list alone with the reader on its first row, the opened item where
-      // the load leaves the focus, and the opened item with the reader in the reading pane's
-      // own scroller - the focus stop `l` moves to, and where the phone layout's view lands
-      // them, which is the place a scroller that ate the keys would hide in.
-      const states: readonly KeyState[] = [
-        { start: "the list's first row" },
-        { openId: first.askId, start: "where the load leaves it" },
-        { openId: first.askId, start: "the reading pane" },
-      ];
-      for (const state of states) {
-        const where =
-          state.openId === undefined
-            ? "with no item open"
-            : `with an item open, the reader on ${state.start}`;
-        const named = `${width} px ${where}`;
-        const main = await inboxKeys(mainPage, mainWeb.origin, width, state, `main at ${named}`);
-        const part = await inboxKeys(page, "", width, state, `this part at ${named}`);
-        expect(part.order, `${named}: both builds list the same rows in the same order`).toEqual(
-          main.order
-        );
-        for (const key of ["j", "k"] as const) {
-          const from = key === "j" ? "before" : "j";
-
-          expect(
-            landed(part[key]),
-            `${named}: ${key} takes the reader to ${landed(main[key]) ?? "no item"} on main, and to ${landed(part[key]) ?? "none"} here`
-          ).toBe(landed(main[key]));
-          if (width < SPLIT_WIDTH) {
-            expect(
-              [part[key].item, part[key].focused],
-              `${named}: ${key} leaves the same item open and the same row focused as on main`
-            ).toEqual([main[key].item, main[key].focused]);
-          }
-          const moved =
-            main[key].item !== main[from].item || main[key].focused !== main[from].focused;
-          if (moved) {
-            const scrolled = Math.round(Math.abs(part[key].scroll - part[from].scroll));
-            expect(
-              scrolled,
-              `${named}: ${key} opens or focuses on main, so here it does not scroll instead; it scrolled ${scrolled} px`
-            ).toBeLessThanOrEqual(1);
-          }
-        }
+  await seedFiveItems();
+  const phone = test.info().project.name === "iphone";
+  /** The list's own order, read once: the item the row opens is the first of it, so a step down
+   *  the list has a row to land on from every state. */
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/?assignee=everyone");
+  await expect(
+    page.getByRole("status", { name: INBOX_LOADING }),
+    "the Inbox's own read answers"
+  ).toHaveCount(0, { timeout: INBOX_READ_WAIT });
+  await expect(page.locator("[data-inbox-row]").first(), "the list draws its rows").toBeAttached({
+    timeout: INBOX_READ_WAIT,
+  });
+  const openId = (await drawnIds(page))[0];
+  if (openId === undefined) throw new Error("the list drew no row");
+  /** Presses `j` and `k` in `state` at `width` and reads what each took: the row of the list the
+   *  step landed on, and whether anything scrolled in its place. */
+  const readKeys = async (keysPage: Page, width: number, state: KeyState): Promise<void> => {
+    const named = `${width} px, ${state.openId === undefined ? "with no item open" : "with an item open"}, the reader on ${state.start}`;
+    const steps = await inboxKeys(keysPage, width, state, named);
+    const standsOn = (reading: KeyReading) => {
+      const id = landed(reading);
+      return id === null ? -1 : steps.order.indexOf(id);
+    };
+    const at = standsOn(steps.before);
+    expect(
+      at,
+      `${named}: the reader stands on a row of the list before the keys`
+    ).toBeGreaterThanOrEqual(0);
+    expect(
+      at + 1,
+      `${named}: the row the reader stands on, row ${at} of ${steps.order.length}, has a row under it`
+    ).toBeLessThan(steps.order.length);
+    const wanted = { j: at + 1, k: at } as const;
+    for (const key of ["j", "k"] as const) {
+      const reading = steps[key];
+      const want = steps.order[wanted[key]];
+      expect(
+        landed(reading),
+        `${named}: ${key} takes the reader to row ${wanted[key]} of ${steps.order.length}, ${want}; the reader stands on row ${standsOn(reading)}, ${landed(reading) ?? "no row"}`
+      ).toBe(want);
+      // Where the reading column is drawn, and wherever an item is already open, the step opens
+      // the item it lands on; with the list alone and nothing open, it moves the focus to that
+      // item's row and opens none.
+      if (width >= SPLIT_WIDTH || steps.before.item !== null) {
+        expect(reading.item, `${named}: ${key} opens the item it lands on`).toBe(want);
+      } else {
+        expect(
+          [reading.focused, reading.item],
+          `${named}: ${key} moves the focus to that item's row and opens no item`
+        ).toEqual([want, null]);
       }
+      const scrolled = Math.round(Math.abs(reading.scroll - steps.before.scroll));
+      expect(
+        scrolled,
+        `${named}: ${key} steps rather than scrolling; the page scrolled ${scrolled} px under it`
+      ).toBeLessThanOrEqual(1);
+    }
+  };
+  for (const width of phone ? [390] : ROW_29_WIDTHS) {
+    // Three states: the list alone with the reader on its first row, the opened item where the
+    // load leaves the focus, and the opened item with the reader in the reading pane's own
+    // scroller - the focus stop `l` moves to, and the place a scroller that ate the keys would
+    // hide in.
+    const states: readonly KeyState[] = [
+      { start: "the list's first row" },
+      { openId, start: "where the load leaves it" },
+      { openId, start: "the reading pane" },
+    ];
+    for (const state of states) await readKeys(page, width, state);
+  }
+  if (phone) return;
+  // A click inside the opened item leaves neither a row nor the pane's scroller focused, and
+  // the keys step all the same (Verification v53, row 29).
+  for (const width of ROW_29_CLICK_WIDTHS) {
+    await readKeys(page, width, { openId, start: "a click in the item's words" });
+  }
+  // The same keys with touch on, the focus placed by a tap: the owner reads his Inbox on a
+  // device with a coarse pointer. The project's own context has no touch at these widths, so
+  // the reading takes a context of its own.
+  const context = await browser.newContext({
+    baseURL,
+    hasTouch: true,
+    viewport: { height: 900, width: ROW_29_TOUCH_WIDTHS[0] },
+  });
+  await signIn(context, "alice");
+  const touchPage = await context.newPage();
+  try {
+    for (const width of ROW_29_TOUCH_WIDTHS) {
+      await readKeys(touchPage, width, { start: "a tap on the list's first row" });
     }
   } finally {
-    await mainPage.close();
-    await mainWeb.stop();
+    await context.close();
   }
 });
 
@@ -7268,11 +7469,25 @@ test("row 30: the hover card at the middle width draws its title whole", async (
 /** Row 31's widths: the Inbox's middle widths, two below the split width and two from it. */
 const ROW_31_WIDTHS = [820, 1022, SPLIT_WIDTH, 1180] as const;
 
-// Verification v49 lets a row below the split width pass `main`'s height where R9's own parts
-// need it, and asks the row to name the height they take. They need none: at 820 and 1022 px
-// this part's phone row measured 72 px against `main`'s 78 px for an ask and 102 px for a
-// thread, and from the split width up 51 to 62 px against the same (the Job named in this
-// part's report). So the row holds every width to `main`'s own height and takes no exception.
+/** What `main`'s own list drew a row of each kind at, in pixels, at every width row 31 reads:
+ *  78 px for an ask and 102 px for a thread, the same at 820, 1022, 1024 and 1180 px. The Job
+ *  that ran `main`'s build beside this part's on one seed and one database measured them at
+ *  `main`'s `9286c1c0` (`logs/infra-6758-e2e-rows2931b-j57xq.log`, read on
+ *  dispatch://INFRA-6758/comment/92bd7d99-300c-44f5-b7d0-474c2881ee4b). After the merge `main`
+ *  is this part, so the heights are held here rather than measured again in the run.
+ *
+ *  Verification v53 lets a row below the split width pass `main`'s height where R9's own parts
+ *  need it, and asks the row to name the height they take. They need none: that Job read 72 px
+ *  at 820 and 1022 px and 51 to 62 px from the split width up, under `main`'s own at every
+ *  width. So the row holds every width to these heights and takes no exception. */
+const MAIN_ROW_HEIGHTS: Readonly<Record<string, number>> = {
+  "a decision block's question": 78,
+  "a question": 78,
+  "a question on a document": 78,
+  "a reply thread": 102,
+  "an agent message": 102,
+  "an approval request": 78,
+};
 
 /** Each listed row's height, by its own id. */
 function rowHeights(page: Page): Promise<Record<string, number>> {
@@ -7288,15 +7503,14 @@ function rowHeights(page: Page): Promise<Record<string, number>> {
   });
 }
 
-/** Opens one build's Inbox list at `width` and reads every row's height. */
+/** Opens the Inbox list at `width` and reads every row's height. */
 async function listHeights(
   page: Page,
-  origin: string,
   width: number,
   named: string
 ): Promise<Record<string, number>> {
   await page.setViewportSize({ height: 900, width });
-  await page.goto(`${origin}/?assignee=everyone`);
+  await page.goto("/?assignee=everyone");
   await expect(
     page.getByRole("status", { name: INBOX_LOADING }),
     `${named}: the Inbox's own read answers`
@@ -7312,36 +7526,24 @@ async function listHeights(
 
 // Row 31, "an Inbox row is no taller than main's": the owner's words of 2026-12-02 16:28Z,
 // "each item seems to take up more vertical space". One row of each kind `list-row.ts` lists is
-// seeded once and read on both builds in this one run, at each middle width.
-// SLOW(>=2s): two builds and four widths, with six rows read at each.
+// seeded once and read at each middle width, against the height `main`'s own build drew that
+// kind at (`MAIN_ROW_HEIGHTS`).
+// SLOW(>=2s): four widths, with six rows read at each.
 test("row 31: an Inbox row is no taller than main's", async ({ page }) => {
   test.slow();
   const seed = await seedRowKinds();
-  const mainWeb = await startMainWeb();
-  const mainPage = await page.context().newPage();
-  try {
-    for (const width of ROW_31_WIDTHS) {
-      const main = await listHeights(mainPage, mainWeb.origin, width, `main at ${width} px`);
-      const part = await listHeights(page, "", width, `this part at ${width} px`);
-      const read = seed.rows.map(
-        ({ id, kind }) =>
-          `${kind}: main ${Math.round(main[id] ?? 0)} px, this part ${Math.round(part[id] ?? 0)} px`
-      );
-      console.log(`row 31 at ${width} px — ${read.join("; ")}`);
-      for (const { id, kind } of seed.rows) {
-        const named = `${kind} at ${width} px`;
-        const onMain = main[id] ?? 0;
-        const here = part[id] ?? 0;
-        expect(onMain, `${named}: main's list draws the row`).toBeGreaterThan(0);
-        expect(here, `${named}: this part's list draws the row`).toBeGreaterThan(0);
-        expect(
-          Math.round(here),
-          `${named}: the row is ${Math.round(here)} px tall against main's ${Math.round(onMain)} px`
-        ).toBeLessThanOrEqual(Math.round(onMain));
-      }
+  for (const width of ROW_31_WIDTHS) {
+    const part = await listHeights(page, width, `this part at ${width} px`);
+    for (const { id, kind } of seed.rows) {
+      const named = `${kind} at ${width} px`;
+      const onMain = MAIN_ROW_HEIGHTS[kind];
+      if (onMain === undefined) throw new Error(`${named}: main's own height for it is unread`);
+      const here = part[id] ?? 0;
+      expect(here, `${named}: this part's list draws the row`).toBeGreaterThan(0);
+      expect(
+        Math.round(here),
+        `${named}: the row is ${Math.round(here)} px tall against main's ${onMain} px`
+      ).toBeLessThanOrEqual(onMain);
     }
-  } finally {
-    await mainPage.close();
-    await mainWeb.stop();
   }
 });

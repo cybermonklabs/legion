@@ -2042,26 +2042,44 @@ export async function seedNamedAgents(): Promise<NamedAgentsSeed> {
  *  `web/src/AGENTS.md`). */
 const WIDE_CODE_LINE = `legion-ledger replay --mirror=eastern --window=${"0123456789".repeat(20)}`;
 
+/** A reading table of six columns, every cell one word of a name, a column and 50 digits with
+ *  no space and no hyphen in it: nothing wraps a cell, so the table holds over 2,000 px across
+ *  at the card's type and pans sideways inside its own box at every width the row reads, as the
+ *  code block does (`.dispatch-markdown table`, `web/src/styles.css`). A pan of a screen's width
+ *  never reaches its far edge, so no pan inside it overscrolls. */
+function wideTable(name: string): string {
+  const columns = ["window", "opened", "closed", "drift", "cap", "replay"];
+  const line = (cells: readonly string[]) => `| ${cells.join(" | ")} |`;
+  return [
+    line(columns),
+    line(columns.map(() => "---")),
+    ...[1, 2, 3].map((reading) =>
+      line(columns.map((column) => `${name}_${column}_${reading}_${"0123456789".repeat(5)}`))
+    ),
+  ].join("\n");
+}
+
 /** What one of the five swiped items asks: twenty readings, so the opened item is taller than
  *  the screen at both widths the row reads and a scroll of the reader's moves it; and, for the
- *  one item that holds it, a code block wider than the screen at the foot, below the fold, so a
- *  swipe across the middle of the screen lands on the question's words on every item. */
-function swipeQuestion(name: string, code: boolean): string {
+ *  one item that holds them, a code block and a table, each wider than the screen, at the foot,
+ *  below the fold, so a swipe across the middle of the screen lands on the question's words on
+ *  every item. */
+function swipeQuestion(name: string, wide: boolean): string {
   const parts = [`Do we replay the ${name} mirror now, or wait for the freeze?`];
   for (let reading = 1; reading <= 20; reading += 1) {
     parts.push(
       `Reading ${reading} of the ${name} window: the drift held through the night, and the ledger's cap stood where the last freeze left it.`
     );
   }
-  if (code) parts.push(["```sh", WIDE_CODE_LINE, "```"].join("\n"));
+  if (wide) parts.push(["```sh", WIDE_CODE_LINE, "```"].join("\n"), wideTable(name));
   return parts.join("\n\n");
 }
 
 export interface SwipeItemsSeed {
   /** The five questions, in the order they were seeded. */
   readonly asks: readonly OpenAskSeed[];
-  /** The one whose question ends in a code block wider than the screen. */
-  readonly code: OpenAskSeed;
+  /** The one whose question ends in a code block and a table, each wider than the screen. */
+  readonly wide: OpenAskSeed;
   /** The two Reply rows of the list, in the order they were seeded: the kind of item the owner
    *  had open when a swipe to the right took him out of it (c-swipe v46). A thread is marked
    *  read as the reader opens it, and the read drops it from the unread state of
@@ -2070,22 +2088,22 @@ export interface SwipeItemsSeed {
 }
 
 /** Five open questions, each taller than a phone's screen and one of them holding a code block
- *  wider than it, and the reader's own reply thread: the Inbox a reader swipes through on a
- *  phone and at the middle widths (c-swipe). */
+ *  and a table, each wider than it, and the reader's own reply thread: the Inbox a reader swipes
+ *  through on a phone and at the middle widths (c-swipe). */
 export async function seedSwipeItems(): Promise<SwipeItemsSeed> {
   const names = ["eastern", "northern", "western", "southern", "coastal"];
   const asks: OpenAskSeed[] = [];
   for (const [index, name] of names.entries()) {
-    const holdsCode = index === 2;
+    const holdsWideBlocks = index === 2;
     asks.push(
       await seedOpenAsk({
-        question: swipeQuestion(name, holdsCode),
+        question: swipeQuestion(name, holdsWideBlocks),
         title: `Hold the ${name} ledger's cost under its monthly cap`,
       })
     );
   }
-  const [first, , code] = asks;
-  if (code === undefined || first === undefined) {
+  const [first, , wide] = asks;
+  if (wide === undefined || first === undefined) {
     throw new Error("the five swiped items were not seeded");
   }
   const replies: string[] = [];
@@ -2107,7 +2125,7 @@ export async function seedSwipeItems(): Promise<SwipeItemsSeed> {
     );
     replies.push(replyRowId(thread));
   }
-  return { asks, code, replies };
+  return { asks, replies, wide };
 }
 
 /** A PNG of `width` by `height`, grey and uncompressed-in-the-zlib-sense, built here because a
@@ -2199,19 +2217,28 @@ function documentSection(
  *  of them on one line, whatever its width, so a line of that paragraph begins with one. */
 const WRAPPING_ADDRESSES = 8;
 
+/** The name of the project document the wrapping run cites, with no hyphen in it: a hyphen is
+ *  a line's break opportunity, so an address holding one is broken across two lines wherever
+ *  the room on a line is larger than its first piece, and it then begins no line at all. A
+ *  comment's address carries the hyphens of its id and an issue's the hyphen of its key, so
+ *  the run cites a document of the project, whose address is `dispatch://HAC/artifact/<name>`
+ *  and holds none (row 26, read at 1022 px: every address of the run was broken after a
+ *  hyphen of its id and the row's reach failed, `logs/infra-6758-e2e-t6-diag-tgpvg.log`). */
+const WRAPPING_DOCUMENT = "mirrorwindowreadings.md";
+
 /**
- * A section whose one paragraph writes the same long `dispatch://` address of the comment the
- * document cites over and over, with a comma and a space between them. The address is one word
- * no line breaks, and a comma stays with the address before it, so every line break of that
- * paragraph falls right before an address: the words before it end at the line above, and the
- * address stands at the start of the next line while the title's own static place is where
- * those words ended. A title left at that place stands past the pane's edge and widens its
- * scroller (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775; c-fixes
- * row 26). Eight of them reach the wrap at every width the row reads, where a run of
- * sentences of different lengths only reaches it at some of them.
+ * A section whose one paragraph writes the same long `dispatch://` address over and over, with
+ * a comma and a space between them. The address is one word with no break in it, and a comma
+ * stays with the address before it, so every line break of that paragraph falls right before an
+ * address: the words before it end at the line above, and the address stands at the start of
+ * the next line while the title's own static place is where those words ended. A title left at
+ * that place stands past the pane's edge and widens its scroller
+ * (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775; c-fixes row 26). Eight
+ * of them reach the wrap at every width the row reads, where a run of sentences of different
+ * lengths only reaches it at some of them.
  */
-function wrappingReferences(cited: DocumentReferences): string {
-  const readings = Array.from({ length: WRAPPING_ADDRESSES }, () => cited.comment).join(", ");
+function wrappingReferences(address: string): string {
+  const readings = Array.from({ length: WRAPPING_ADDRESSES }, () => address).join(", ");
   return [
     "## The readings the drain was decided on",
     `The drain was decided in these readings, in the order they were taken: ${readings}, and the cap held through every one of them.`,
@@ -2287,7 +2314,17 @@ export async function seedLongRealDocument(): Promise<LongDocumentSeed> {
   );
   // The run that reaches the wrap stands after the first section, on the reader's first
   // screens at every width, where its titles are drawn with the document's first frame.
-  sections.splice(1, 0, wrappingReferences(cited));
+  // The run that reaches the wrap cites a document of the project, whose address holds no
+  // hyphen and so is never broken across two lines (`WRAPPING_DOCUMENT`).
+  const readings = await createProjectDocument(await project(), {
+    content: "# The mirror's window\n\nEvery reading the drain was decided on.\n",
+    name: WRAPPING_DOCUMENT,
+  });
+  sections.splice(
+    1,
+    0,
+    wrappingReferences(`dispatch://${await project()}/artifact/${readings.artifact.slug}`)
+  );
   await editArtifact(
     spec,
     { ops: [{ after: "end", markdown: sections.join("\n\n"), op: "insert" }], summary: "v2" },

@@ -396,15 +396,17 @@ test("the reading-pane row for an approval request with replies on its ask: each
     await expect(thread.getByText(PERSON_REPLY, { exact: true })).toBeVisible();
     await expect(thread.getByText(AGENT_REPLY, { exact: true })).toBeVisible();
 
-    // The version the request asks about is still drawn, and the replies stand between the two:
-    // under the question, above the document.
+    // The version the request asks about is still drawn, and each reply stands under the
+    // question, below that document: the card draws the question, the request's state, the
+    // document and then the thread (dispatch://INFRA-6758; the design's Part 2, 9.6 rows 3
+    // and 4, "The document, inside the card, after the question and before the thread").
     const drawn = pane.getByRole("region", { name: "Document version 1" });
     await expect(drawn).toBeVisible();
     expect(
       await drawnInOrder(page, [
         '[data-testid="pane-approval-question"]',
-        `[data-testid="thread-${seed.askId}"]`,
         '[aria-label="Document version 1"]',
+        `[data-testid="thread-${seed.askId}"]`,
       ])
     ).toBe(true);
 
@@ -420,10 +422,19 @@ test("the reading-pane row for an approval request with replies on its ask: each
       .poll(async () => ((await getAsk(seed.askId)).replies ?? []).map((reply) => reply.body))
       .toEqual([PERSON_REPLY, AGENT_REPLY, READER_REPLY]);
 
-    // The head's controls and the version stand as they were.
+    // The answer controls and the version stand as they were. This part answers the request
+    // under the thread, in the card's own answer line, and its pane head draws no Approve
+    // (dispatch://INFRA-6758; the design's Part 2, 9.6 row 4, "The discussion and the answer
+    // controls, after the document", and 9.4).
+    await expect(
+      pane.locator("[data-ask-box-controls]").first().getByRole("button", {
+        exact: true,
+        name: "Approve",
+      })
+    ).toBeVisible();
     await expect(
       pane.locator("header").getByRole("button", { exact: true, name: "Approve" })
-    ).toBeVisible();
+    ).toHaveCount(0);
     await expect(drawn).toBeVisible();
   } finally {
     await alice.close();
@@ -469,13 +480,15 @@ test("a reply typed in the approval pane and not sent is not read as a reply to 
     await unsent();
 
     // The drawer draws the request as its card, over another page: the card reads the draft
-    // and says nothing of a reply that was not sent.
+    // and says nothing of a reply that was not sent. The card is read by what answers an
+    // approval, which is a button and no option row (dispatch://INFRA-6758; the design's Part
+    // 2, 9.2 row 10d, "An approval: 'Approve' (the one primary) and 'Request changes'").
     await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await navigateInApp(page, `/issues/${seed.issueKey}`);
     await peekTrigger(page).click();
     const card = drawer(page).getByTestId(`ask-${seed.askId}`);
     await expect(card).toBeVisible();
-    await expect(card.getByRole("radio", { name: /^Approve/ })).toBeVisible();
+    await expect(card.getByRole("button", { name: /^Approve/ })).toBeVisible();
     await unsent();
     await page.keyboard.press("Escape");
     await expect(drawer(page)).toHaveCount(0);
