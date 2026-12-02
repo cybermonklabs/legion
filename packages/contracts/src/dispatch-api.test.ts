@@ -110,12 +110,10 @@ test("a project.access_changed payload names the project and the change, and no 
 
 test("delivery modes are exactly the closed capability list", () => {
   expect([...DELIVERY_CAPABILITIES]).toEqual(["aside", "btw", "steer"]);
-  // The event payload's delivery mode admits every capability and nothing else.
   for (const mode of DELIVERY_CAPABILITIES) {
     expect(MessageDeliveryEventPayloadSchema.parse({ delivery: mode }).delivery).toBe(mode);
   }
   expect(MessageDeliveryEventPayloadSchema.safeParse({ delivery: "shout" }).success).toBe(false);
-  // A delivery mode is a capability and vice versa (compile-time).
   const asCapability: DeliveryCapability = "steer" satisfies MessageDeliveryMode;
   const asMode: MessageDeliveryMode = asCapability satisfies DeliveryCapability;
   expect(asMode).toBe("steer");
@@ -810,7 +808,6 @@ test("models a snooze's state event and a document named in references_changed",
   ] satisfies ChangedReference[];
 
   expect(DispatchEventSchema.safeParse(event)).toMatchObject({ success: true });
-  // A reader that declares no references_changed still reads the comment around a document entry.
   expect(CommentEventPayloadSchema.parse({ id: "comment-1", references_changed })).toMatchObject({
     id: "comment-1",
   });
@@ -826,7 +823,6 @@ test("a truncated write names the kinds it cut beside the targets of the others"
     references_changed_truncated: true,
     references_changed_truncated_kinds: ["artifact"],
   } satisfies ReferenceChangesPayload;
-  // A reader validating a comment's payload still sees which kinds were cut and what was named.
   expect(CommentEventPayloadSchema.parse({ id: "comment-1", ...changes })).toMatchObject(changes);
 });
 
@@ -1312,7 +1308,6 @@ test("a reply names the block it answers, and an event recorded before reads no 
     replyInput.in_reply_to_block,
   ]).toEqual(["b2", "b2", "b2", "b2"]);
 
-  // A quote of a post its author edited carries the edit; a quote of an unedited one, none.
   const block: ReplyBlock = {
     block_id: "b2",
     edited_at: "2026-09-10T00:00:00.5Z",
@@ -1374,7 +1369,6 @@ test("a reply names the block it answers, and an event recorded before reads no 
   expect(MessageEventPayloadSchema.parse(reply).reply_block).toEqual(directBlock);
   expect(MessageEventPayloadSchema.parse({ ...reply, reply_block: null }).reply_block).toBeNull();
 
-  // An event recorded before replies named blocks carries no reply_block at all.
   const before = { id: "comment-3", author: actor, body: "Older.", reply_to: "comment-1" };
   expect(CommentEventPayloadSchema.parse(before).reply_block).toBeUndefined();
   expect(
@@ -1585,7 +1579,6 @@ test("models a comment's and a direct message's blocks", () => {
       { id: "b1", type: "paragraph", text: "Where?", from: 0, to: 6, embedding: "embedded" },
     ],
   };
-  // An item owed an index lists no block.
   const owed: ItemBlocks = { ...commentBlocks, indexed: false, blocks: [] };
 
   expect(commentBlocks.blocks?.[0]?.to).toBe(9);
@@ -1642,7 +1635,6 @@ test("a client's wait for a request already aborted rejects at once", async () =
  *  each client has its own error class, and `retryNoRoute` knows none of them. */
 class NoRouteAnswer extends Error {}
 
-/** A wait that returns at once, recording each wait it was asked for and the signal it was given. */
 function recordedWait(): {
   wait: Sleep;
   waits: number[];
@@ -1683,7 +1675,6 @@ test("a no-route answer is attempted again, and the next answer resolves the cal
 
   expect(answer).toBe("the page");
   expect(attempts).toBe(3);
-  // Waits of 1 s and 2 s, each jittered by a quarter either way, each given the caller's signal.
   expect(recorded.waits).toHaveLength(2);
   for (const [index, base] of [1_000, 2_000].entries()) {
     expect(recorded.waits[index]).toBeGreaterThanOrEqual(base * 0.75);
@@ -1726,7 +1717,6 @@ test("every attempt answered with no route throws what the caller builds", async
       { exhausted: () => rollingRelease, sleep: recorded.wait }
     )
   ).rejects.toBe(rollingRelease);
-  // One attempt more than the waits between them: waits of 1 s, 2 s and 4 s, each jittered.
   expect(attempts).toBe(NO_ROUTE_RETRY_DELAYS_MS.length + 1);
   expect([...NO_ROUTE_RETRY_DELAYS_MS]).toEqual([1_000, 2_000, 4_000]);
   expect(recorded.waits).toHaveLength(NO_ROUTE_RETRY_DELAYS_MS.length);
@@ -1751,7 +1741,6 @@ test("a request aborted during a wait rejects at once with the abort, and is not
       {
         exhausted: () => new Error("the attempts were not exhausted"),
         signal: controller.signal,
-        // The shared wait, with the caller's abort arriving once the wait has begun.
         sleep: (ms, signal) => {
           const waiting = sleep(ms, signal);
           controller.abort(reason);

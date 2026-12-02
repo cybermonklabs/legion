@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -214,6 +216,34 @@ func (e scratchEvent) version() int {
 // factID is the event as the daemon's processed_events names it.
 func (e scratchEvent) factID() string { return fmt.Sprintf("dispatch-%d", e.ID) }
 
+// scratchIssueOf is key as the scratch Dispatch at baseURL shows it now.
+func scratchIssueOf(t *testing.T, baseURL, key string) scratchIssue {
+	t.Helper()
+	var read scratchIssue
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
+	return read
+}
+
+// movedByPerson moves key to status as the person at the dashboard does, and answers the issue as
+// Dispatch shows it after the move, its last_seq the sequence of the event the move made.
+func movedByPerson(t *testing.T, baseURL, key, status string) scratchIssue {
+	t.Helper()
+	var moved scratchIssue
+	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}, &moved, asPerson)
+	if moved.Status != status {
+		t.Fatalf("Dispatch answered the person's move of %s to %s with %s", key, status, moved.Status)
+	}
+	return moved
+}
+
+// scratchEventsOf is key's whole Dispatch event log, oldest first, read with the agent token.
+func scratchEventsOf(t *testing.T, baseURL, key string) []scratchEvent {
+	t.Helper()
+	var events []scratchEvent
+	dispatchCallAs(t, baseURL, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, &events, asSession)
+	return events
+}
+
 // scratchReview is one review of a document as Dispatch's review routes serve it, with Dispatch's
 // time of it (created_at), which the approval read's at and the review's event share.
 type scratchReview struct {
@@ -228,11 +258,13 @@ type scratchReview struct {
 // database, the daemon once booted (boot), the fake runtime it launches on, and the JSON log it
 // writes. The spec document every issue is created with gives its primary document a settled
 // version 1 to approve. architects keeps, by tree, the launch and the registered session of each
-// architect admit launched, which ready reports ready; tune, when set, adjusts the daemon's test
-// overrides at each boot, as a proof that holds the outbox or a registration sets them.
-// experimentSource, set before boot, is the random source the booted daemon draws a `random`
-// experiment with; nil is the daemon's own. daemonLog, set before boot, also receives the
-// daemon's log, as a live proof keeps it for its evidence; nil keeps it in logs alone.
+// architect admit launched, which ready reports ready; handovers holds the start task of an
+// architect the proof names at its hand-over until the proof reads that claim (handoverHold,
+// heldStartTask); tune, when set, adjusts the daemon's test overrides at each boot, as a proof
+// that holds the outbox or a registration sets them. experimentSource, set before boot, is the
+// random source the booted daemon draws a `random` experiment with; nil is the daemon's own.
+// daemonLog, set before boot, also receives the daemon's log, as a live proof keeps it for its
+// evidence; nil keeps it in logs alone.
 type personHandoverRig struct {
 	t                *testing.T
 	baseURL          string
@@ -243,6 +275,7 @@ type personHandoverRig struct {
 	rt               *fake.Runtime
 	d                *daemon
 	architects       map[string]rigArchitect
+	handovers        handoverHold
 	tune             func(*overrides)
 	experimentSource func(uint64) (uint64, error)
 	daemonLog        io.Writer
@@ -254,6 +287,161 @@ type rigArchitect struct {
 	launch  runtime.SpawnSpec
 	session string
 	secret  string
+}
+
+// handoverHold holds the start task of an architect at the daemon's hand-over
+// (overrides.beforeStartTask) until the proof has read that architect's claim once. A start asks
+// the claim's machine to launch the architect and hands the task over after, while the proof
+// registers the launch's session on its own goroutine as soon as the launch is made, so the proof
+// can read the claim before or after the hand-over. CI met the first order (run 46248668748 of
+// cybermonklabs/legion#6207), where the claim of a re-admitted root's architect still held the
+// first generation's task. The hold puts every run in that order, so a read that does not wait
+// for the hand-over fails in every run. It holds only an architect's start of the generation the
+// proof names, on the issue it names (hold), and records the first start row whose hand-over it
+// met, the row whose delivery the claim must then hold.
+type handoverHold struct {
+	mu   sync.Mutex
+	held map[string]*heldHandover
+}
+
+// heldHandover is one issue's hold: the generation whose architect start it holds, read, which the
+// proof's first read of the claim closes, and row, the first start row whose hand-over it met.
+type heldHandover struct {
+	generation uint64
+	read       chan struct{}
+	once       sync.Once
+	row        int64
+}
+
+// hold holds the next hand-over of issue's architect start of generation.
+func (h *handoverHold) hold(issue string, generation uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.held == nil {
+		h.held = map[string]*heldHandover{}
+	}
+	h.held[issue] = &heldHandover{generation: generation, read: make(chan struct{})}
+}
+
+// before is the daemon's overrides.beforeStartTask: it records the start row of a held issue and
+// generation and waits for the proof's first read of the claim, or for the lane's context to end.
+func (h *handoverHold) before(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) {
+	if payload.Role != claim.RoleArchitect {
+		return
+	}
+	h.mu.Lock()
+	held := h.held[row.Issue]
+	if held != nil && held.generation != payload.Generation {
+		held = nil
+	}
+	if held != nil && held.row == 0 {
+		held.row = row.ID
+	}
+	h.mu.Unlock()
+	if held == nil {
+		return
+	}
+	select {
+	case <-held.read:
+	case <-ctx.Done():
+	}
+}
+
+// readOnce lets issue's held hand-over go: the proof has read the claim once.
+func (h *handoverHold) readOnce(issue string) {
+	h.mu.Lock()
+	held := h.held[issue]
+	h.mu.Unlock()
+	if held != nil {
+		held.once.Do(func() { close(held.read) })
+	}
+}
+
+// row is the first start row of issue whose hand-over the hold met, 0 before it met one.
+func (h *handoverHold) row(issue string) int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if held := h.held[issue]; held != nil {
+		return held.row
+	}
+	return 0
+}
+
+// generation is the generation whose architect start of issue the hold holds, 0 for none.
+func (h *handoverHold) generation(issue string) uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if held := h.held[issue]; held != nil {
+		return held.generation
+	}
+	return 0
+}
+
+// storedTask is the task a claim holds as the claim store keeps it (pending_task_deliveries): its
+// delivery id, the generation of the run it is of, and what it names of the decisions its tree
+// keeps (record.KeptDecisions), the structured record the task's text is written from
+// (workflow.KeptDecisionsTask).
+type storedTask struct {
+	ID         string
+	Generation int64
+	Kept       record.KeptDecisions
+}
+
+// storedTask is the task token's claim holds in the claim store, and the zero storedTask when it
+// holds none.
+func (r *personHandoverRig) storedTask(token claim.Token) storedTask {
+	t := r.t
+	t.Helper()
+	var task storedTask
+	var kept []byte
+	err := r.pool.QueryRow(t.Context(), `select delivery_id, generation, kept_decisions from pending_task_deliveries where claim_token = $1`,
+		string(token)).Scan(&task.ID, &task.Generation, &kept)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storedTask{}
+	}
+	if err != nil {
+		t.Fatalf("read the task claim %s holds: %v", token, err)
+	}
+	if len(kept) > 0 {
+		if err := json.Unmarshal(kept, &task.Kept); err != nil {
+			t.Fatalf("decode the kept decisions of the task claim %s holds: %v", token, err)
+		}
+	}
+	return task
+}
+
+// heldStartTask waits until the claim of key's architect holds a start task of the generation the
+// rig holds key's architect start of (handovers.hold, which the caller sets before the act that
+// queues the start), and answers that task as the claim store keeps it. It reads the claim store
+// once before the held hand-over goes, and then until the task is of that generation. It reports
+// an error, and goes on, unless the task is the delivery of the start row the hold met, so a run
+// that reads a stale task, or none, names each start that read one. The caller calls it once the
+// daemon has launched that architect and the rig has registered the launch.
+func (r *personHandoverRig) heldStartTask(key string) storedTask {
+	t := r.t
+	t.Helper()
+	generation := r.handovers.generation(key)
+	if generation == 0 {
+		t.Fatalf("the rig holds no architect start of %s", key)
+	}
+	if recorded := r.record(key).Generation; recorded != generation {
+		t.Fatalf("%s stands at generation %d, want %d, the generation whose architect start the rig holds", key, recorded, generation)
+	}
+	token := r.architectToken(key)
+	task := testwait.Until(t, fmt.Sprintf("the claim of the architect of %s to hold the start task of generation %d", key, generation), func() (storedTask, bool) {
+		held := r.storedTask(token)
+		r.handovers.readOnce(key)
+		return held, held.Generation == int64(generation)
+	})
+	switch row := r.handovers.row(key); {
+	case row == 0:
+		t.Errorf("no architect start of generation %d of %s had reached the hand-over when its claim was read, and the claim holds delivery %q of generation %d",
+			generation, key, task.ID, task.Generation)
+	case task.ID != fmt.Sprintf("%s%d", outboxDeliveryPrefix, row):
+		t.Errorf("the claim of the architect of %s holds delivery %q of generation %d, want %s%d, the start row the hand-over held",
+			key, task.ID, task.Generation, outboxDeliveryPrefix, row)
+	}
+	return task
 }
 
 // personHandoverSpec is the spec every issue of these proofs is created with.
@@ -328,6 +516,7 @@ func (r *personHandoverRig) boot() {
 	o.githubAPI = r.github
 	o.controllerFirstWake = time.Hour
 	o.experimentSource = r.experimentSource
+	o.beforeStartTask = r.handovers.before
 	if r.tune != nil {
 		r.tune(&o)
 	}
@@ -355,12 +544,10 @@ func (r *personHandoverRig) create(identity scratchIdentity, title string, field
 	return created
 }
 
-// issue reads key as Dispatch shows it now.
+// issue reads key as Dispatch shows it now (scratchIssueOf).
 func (r *personHandoverRig) issue(key string) scratchIssue {
 	r.t.Helper()
-	var read scratchIssue
-	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
-	return read
+	return scratchIssueOf(r.t, r.baseURL, key)
 }
 
 // patch edits key through Dispatch's API as identity and answers the issue as Dispatch shows it
@@ -382,14 +569,11 @@ func (r *personHandoverRig) addLabel(key string, identity scratchIdentity, label
 	return patched
 }
 
-// setStatus moves key as the person at the dashboard does, and answers the issue after the move.
+// setStatus moves key as the person at the dashboard does, and answers the issue after the move
+// (movedByPerson).
 func (r *personHandoverRig) setStatus(key, status string) scratchIssue {
 	r.t.Helper()
-	patched := r.patch(key, asPerson, map[string]any{"status": status})
-	if patched.Status != status {
-		r.t.Fatalf("Dispatch answered the move of %s to %s with %s", key, status, patched.Status)
-	}
-	return patched
+	return movedByPerson(r.t, r.baseURL, key, status)
 }
 
 // comment comments on key as the person, as a note at the dashboard is: an event of the issue that
@@ -750,30 +934,6 @@ func (r *personHandoverRig) processed(source, id string) bool {
 	return marked
 }
 
-// roleMessages is the body of every message the daemon has queued to a role of key, oldest
-// first, still in its outbox, as notices are.
-func (r *personHandoverRig) roleMessages(key string) []string {
-	r.t.Helper()
-	rows, err := r.pool.Query(r.t.Context(), `select payload->>'body' from outbox where kind = $1 and issue = $2 order by id`,
-		string(record.OutboxKindRoleMessage), key)
-	if err != nil {
-		r.t.Fatalf("read the role messages queued on %s: %v", key, err)
-	}
-	defer rows.Close()
-	var bodies []string
-	for rows.Next() {
-		var body string
-		if err := rows.Scan(&body); err != nil {
-			r.t.Fatalf("scan a role message queued on %s: %v", key, err)
-		}
-		bodies = append(bodies, body)
-	}
-	if err := rows.Err(); err != nil {
-		r.t.Fatalf("read the role messages queued on %s: %v", key, err)
-	}
-	return bodies
-}
-
 // record is the daemon's own record of key, which it must hold.
 func (r *personHandoverRig) record(key string) record.Issue {
 	r.t.Helper()
@@ -792,27 +952,6 @@ func (r *personHandoverRig) gates(key string) map[record.DesignStep]record.Desig
 		r.t.Fatalf("read the design gates of %s: %v", key, err)
 	}
 	return gates
-}
-
-// entryTask is the work the daemon raised role's entry of key's current phase with (the phases
-// row's EntryTask): the task its start gave the role.
-func (r *personHandoverRig) entryTask(key string, role claim.Role) string {
-	r.t.Helper()
-	var rows []record.PhaseRow
-	if err := store.Transact(r.t.Context(), r.pool, func(_ context.Context, tx pgx.Tx) error {
-		var err error
-		rows, err = record.NewStore().Phases(r.t.Context(), tx, key)
-		return err
-	}); err != nil {
-		r.t.Fatalf("read the phases of %s: %v", key, err)
-	}
-	for _, row := range rows {
-		if row.Role == role {
-			return row.EntryTask
-		}
-	}
-	r.t.Fatalf("the daemon records no %s phase of %s among %+v", role, key, rows)
-	return ""
 }
 
 // quiet waits until the daemon has applied the newest event of each of keys among those it always
@@ -903,12 +1042,11 @@ func (r *personHandoverRig) carriedReview(artifactID string, from int) scratchRe
 	return newest
 }
 
-// issueEvents is key's whole Dispatch event log, oldest first, read with the agent token.
+// issueEvents is key's whole Dispatch event log, oldest first, read with the agent token
+// (scratchEventsOf).
 func (r *personHandoverRig) issueEvents(key string) []scratchEvent {
 	r.t.Helper()
-	var events []scratchEvent
-	dispatchCallAs(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, &events, asSession)
-	return events
+	return scratchEventsOf(r.t, r.baseURL, key)
 }
 
 // newestEvent is the newest event of kind on key, which the log must hold; want, when not nil,

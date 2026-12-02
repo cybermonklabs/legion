@@ -77,12 +77,10 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
 #                                      # its phase's task again; 30 by default, and a value under 16 is
 #                                      # refused, since a healthy worker that says it is waiting stays
 #                                      # quiet for 15 minutes before its own reminder comes again
-# worker_background_hours: 4           # how long the background work a phase worker's own session
-#                                      # reports may stand before the daemon names that worker to its
-#                                      # architect, once and with nothing sent: nothing can tell a job
-#                                      # that hung from a long one, so the architect decides. 4 by
-#                                      # default, and a value at or below worker_silence_minutes is
-#                                      # refused
+# worker_background_hours: 4           # age of a running activity report before the daemon tells the
+#                                      # architect, including when the report blocks working-copy
+#                                      # adoption. The notice does not release the hold. Default 4.
+#                                      # The value must exceed worker_silence_minutes.
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
 dispatch_url: https://dispatch.example.com
@@ -313,15 +311,17 @@ github_apps:
     app_id: "100002"
     private_key_command: cat ./review-app.pem
 # worker_backends:                     # a phase worker's role (planner, implementer, tester, reviewer,
-#   implementer: claude                # merger) on omp, the default, or claude: Claude Code under
-#                                      # `legion claude-bridge`, which runs under either runtime. In a pod,
-#                                      # as in this file, it runs out of the worker image, which carries
-#                                      # Claude Code and the claude-envoy plugin; under runtime: tmux it
-#                                      # needs LEGION_CLAUDE_PLUGIN_DIR (and LEGION_CLAUDE_PATH,
-#                                      # LEGION_BUN_PATH, else PATH) in the daemon's environment. Legion
-#                                      # holds no model route for it either: put ANTHROPIC_API_KEY in
-#                                      # provider_keys (pod.env refuses a credential-shaped name) and
-#                                      # ANTHROPIC_BASE_URL and ANTHROPIC_MODEL in runtime.kubernetes.pod.env.
+#   implementer: claude                # merger, or a role of roles) on omp, the default, or claude:
+#                                      # Claude Code under `legion claude-bridge`, which runs under either
+#                                      # runtime. In a pod, as in this file, the worker image carries the
+#                                      # claude-envoy plugin and Claude Code's pin, not Claude Code. Each
+#                                      # launch there installs the pinned release. Under runtime: tmux it
+#                                      # needs LEGION_CLAUDE_PLUGIN_DIR (and
+#                                      # LEGION_CLAUDE_PATH, LEGION_BUN_PATH, else PATH) in the daemon's
+#                                      # environment. Legion holds no model route for it either: put
+#                                      # ANTHROPIC_API_KEY in provider_keys (pod.env refuses a
+#                                      # credential-shaped name) and ANTHROPIC_BASE_URL and
+#                                      # ANTHROPIC_MODEL in runtime.kubernetes.pod.env.
 # role_config_files:                   # Oh My Pi overlays one role names and no other: here a model
 #   implementer: [/etc/legion-operator-roles/fallback.yml] # fallback chain (retry.modelFallback and
 #   tester: [/etc/legion-operator-roles/fallback.yml]      # retry.fallbackChains) for the roles whose
@@ -342,9 +342,10 @@ github_apps:
 #                                      # turn was serving goes back to waiting and the session comes
 #                                      # back and is sent it again, with nothing charged to the
 #                                      # claim. Keys: an issue role (architect, planner, implementer,
-#                                      # tester, reviewer, merger), or controller; values: a decimal
-#                                      # number of hours, and 0 the backstop off for that role, which
-#                                      # nothing else does. A role left out runs on twice the bound
+#                                      # tester, reviewer, merger, or a role of roles), or controller;
+#                                      # values: a decimal number of hours, and 0 the backstop off for
+#                                      # that role, which nothing else does. A role left out runs on
+#                                      # twice the bound
 #                                      # that worker's plugin holds a tool call no deadline judges
 #                                      # to — 8 hours for an implementer and a reviewer, 2 for every
 #                                      # other role and the controller — so the worker's own
@@ -614,7 +615,7 @@ runtime:
         # - {volume: operator-experiments, mount_path: /etc/legion-experiments} # a variant's config_files overlays
 
 # The daemon reports, at boot, in `legion state` and to the controller on every tick, each worker
-# capability the deployment's own configuration closes or leaves open (LEGION-578): the secrets
+# capability the deployment's own configuration closes or leaves open: the secrets
 # broker (runtime.kubernetes.agent_secrets), model fallback (retry.modelFallback in the operator's
 # overlay, read by the image probe) and every pod's reservation (resources above, which the
 # daemon's defaults fill for every pod, so that row is present on every Kubernetes deployment). A
@@ -623,4 +624,4 @@ runtime:
 # that one.
 capabilities:
   decided:
-    secrets: "pods are enrolled with the secrets broker once dispatch://LEGION-205 lands; until then no pod reads a secret"
+    secrets: "this example configures no runtime.kubernetes.agent_secrets, so no pod is enrolled with the secrets broker or asks it for a secret"

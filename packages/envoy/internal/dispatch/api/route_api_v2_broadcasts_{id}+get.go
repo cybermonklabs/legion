@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/broadcasts/{id}", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/broadcasts/{id}"),
 		Description: "One broadcast, which needs the person scope, with every recipient: " +
 			"the copy it was sent with its delivery attempts, and the replies threaded under it, recipients in the order " +
 			"the send named them (a broadcast from before that order was stored falls back to created_at, id). 404 " +

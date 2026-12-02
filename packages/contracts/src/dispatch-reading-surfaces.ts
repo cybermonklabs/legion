@@ -26,7 +26,6 @@
  * text the dashboard draws as its characters with no excluded row named beside it.
  */
 
-/** Where a reader reads a stored record: one id per surface, whatever route draws it. */
 export type DispatchReadingSurface =
   | "activity-event-body"
   | "event-line"
@@ -153,7 +152,6 @@ export const DISPATCH_READING_FORMS = [
 
 export type DispatchReadingForm = (typeof DISPATCH_READING_FORMS)[number];
 
-/** One row of DISPATCH_READING_SURFACES: one surface a reader reads a record on. */
 export interface DispatchReadingSurfaceRow {
   readonly surface: DispatchReadingSurface;
   /** The source files that draw it, from the repository root. A rendered surface is found in
@@ -207,20 +205,15 @@ export interface DispatchReadingArm {
   /** The arm's id: its driver's title opens with the row's id, a `/` and this, and then a
    *  colon (`agents-row-message/direct-message:`). */
   readonly arm: string;
-  /** How a test reaches the arm, as the row's own `reach` says it for the row. */
   readonly reach: string;
-  /** What the arm's records cannot carry, and why. */
   readonly cannotCarry: DispatchReadingUncarried;
 }
 
-/** The forms a surface cannot carry, and what about the surface's text makes that so. */
 export interface DispatchReadingUncarried {
   readonly forms: readonly DispatchReadingForm[];
   readonly why: string;
 }
 
-/** What a rendered surface whose text is no record cannot carry, which is what each such row's
- *  `reason` says of its own text. */
 const NO_QUESTION_ID: DispatchReadingUncarried = {
   forms: ["question-id"],
   why: "The text is no record, so the renderer is given no `source` for it and a `#id` in it names nothing.",
@@ -233,41 +226,26 @@ const NO_DOCUMENT: DispatchReadingUncarried = {
   why: "A message sent to one session on no issue belongs to no document whose question a `#id` could name (`refs.ScopeOf`), so a `#id` in it, or in a reply to it, names nothing.",
 };
 
-/** How a test reaches an Agents row's message sent to its session alone, and a reply to one. */
 const DIRECT_MESSAGE_REACH =
   "/agents, a row's message sent to its session on no issue (`POST /api/v1/agents/{session_id}/messages`), and the session's reply to it";
 
-/** The one test that holds the Decisions panel's projected links to the reader: an open
- *  question's link (and the name its Change is given, which is `decision-heading-words`). */
 const DECISIONS_PANEL_PROOF: DispatchReadingProof = {
   file: "packages/dispatch/web/src/features/issue/DecisionsPanel.test.tsx",
   test: "an open question and the Change's name read their text's plain-text projection",
 };
 
-/** Why a broadcast's own text is no record: the graph holds the copy each recipient got, never
- *  the broadcast, which is what the three broadcast surfaces say. */
 const BROADCAST_REASON =
   "A broadcast is no record of the reference graph - the graph holds the copy each recipient got, never the broadcast - so a `#id` in it declares nothing and names nothing.";
 
-/** Why a title bar and an `<option>` hold the characters they are given: each is an element that
- *  can hold no markup, and what goes in it is one line of text already. */
 const NO_MARKUP_REASON =
   "The element holds no markup, and the line it shows is one line of text already - no markdown body to render or strip - so it goes in as the characters it is.";
 
-/** Why the delivery settings lists take neither the renderer nor the picker, which is the same
- *  reason `DISPATCH_WRITING_BOXES` gives their three boxes. */
 const SETTINGS_REASON =
   "One setting per line rather than prose: a job name, a login or an owner/repo, which is stored and shown as the characters it is.";
 
-/** Why an issue's reason for touching no component is no record, which is what the two surfaces
- *  that draw it say: the Architecture page's Not architectural list and the issue header's
- *  Components line. */
 const NOT_ARCHITECTURAL_REASON =
   "An issue's reason for touching no component is no record of the reference graph: it is none of the four kinds a `TextSource` names (an artifact, an ask, a comment, a message), and the components write stores it as an attribute of the issue's attachment and indexes nothing from it - so a `#id` in it declares nothing and names nothing.";
 
-/** Why a link's words, a `title` and a control's name draw a stored text as plain words: none of
- *  the three can hold markup, so each takes the one reader's plain-text projection of the text
- *  rather than the text as its writer wrote it. */
 const PLAIN_WORDS_REASON =
   "The place holds no markup, so it draws the text's plain-text projection (`PlainText`, `usePlainHeadline`): its words with the formatting gone and each reference read as its target's name, never the text's source.";
 
@@ -276,21 +254,14 @@ const PLAIN_WORDS_REASON =
 const LOAD_STATE_REASON =
   "Until the reader's engine has answered, the place carries the text as written, which is a load state rather than a second reader.";
 
-/** What a node's one line on the new issue page cannot carry: a row of the outline reads no
- *  question map, and its one line names a reference by the same rule its row does
- *  (`node-row-words`), so the two draw a `#id` alike. */
 const NODE_LINE_NO_QUESTION_ID: DispatchReadingUncarried = {
   forms: ["question-id"],
   why: "A node's one line names its references by the rule its row does: a `#id` is read against its document's questions, one read for each document, which no row of the outline makes (`row-references.ts`), so it is drawn as written, in the line as in the row.",
 };
 
-/** Why what a check says and what a run of it printed are shown as written, which is what the
- *  five surfaces of the Verification tab that draw them say. */
 const COMMAND_OUTPUT_REASON =
   "A check's words and a result's report are commands and what running them printed - a shell line, a log, a diff - where a `*`, a `_` or a `[` is a character of the output, so reading them as markdown would change what they say. They are shown as the characters they are.";
 
-/** Why a one-line field a writer fills in is shown as written, which is what a version's
- *  summary and a credential request's reason say. */
 const ONE_LINE_FIELD_REASON =
   "It is a one-line field its writer fills in, which the reference framework leaves out, as it leaves a title: it is stored and shown as the characters its writer gave it.";
 
@@ -323,9 +294,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "event-line",
   },
-  // The Agents page: a reply under a row's exchange, and the targeted message a row shows. A row
-  // shows a message sent on an issue and one sent to the session alone, on no issue, and only
-  // the first belongs to a document a `#id` could name a question of.
   {
     arms: [{ arm: "direct-message", cannotCarry: NO_DOCUMENT, reach: DIRECT_MESSAGE_REACH }],
     files: ["packages/dispatch/web/src/features/agents/AgentsPage.tsx"],
@@ -384,8 +352,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "agent-held-send",
   },
-  // A broadcast's page: a recipient's reply is a message and a record; the broadcast's own body
-  // is not. The reply answers the copy the recipient got, which is a message on no issue.
   {
     cannotCarry: {
       forms: ["question-id"],
@@ -424,9 +390,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "broadcasts-list-body",
   },
-  // The Answers page: the subject a row answers, the options an answer chose, the answer, and
-  // the reply that carried it. The options an answer chose are drawn the same way on the new
-  // issue page, under the question of an ask that offers no list to mark them in.
   {
     files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
     reach: "/answers, a row's subject line",
@@ -458,7 +421,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "answers-reply",
   },
-  // A component's prose, which belongs to the architecture model rather than to Dispatch.
   {
     cannotCarry: NO_QUESTION_ID,
     files: ["packages/dispatch/web/src/features/architecture/ComponentDetails.tsx"],
@@ -469,8 +431,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "component-prose",
   },
-  // An issue's reason for touching no component, on its row of the Not architectural list. The
-  // issue header's Components line draws the same reason (`issue-components-reason`).
   {
     cannotCarry: NO_QUESTION_ID,
     files: ["packages/dispatch/web/src/features/architecture/AttachmentLists.tsx"],
@@ -480,7 +440,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "not-architectural-reason",
   },
-  // An issue's Conversation tab: a reply, a message turn and a targeted message turn.
   {
     files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
     reach: "/issues/<ISSUE>/conversation, a reply turn's body",
@@ -502,8 +461,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "conversation-targeted-message",
   },
-  // A handoff's card, whose body is the JSON its phase wrote: the words a session wrote in it,
-  // and the data beside them.
   {
     cannotCarry: NO_QUESTION_ID,
     files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
@@ -523,7 +480,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "conversation-handoff-data",
   },
-  // The line a reply quotes of what it answers, wherever a reply is drawn.
   {
     files: ["packages/dispatch/web/src/features/conversation/ReplyQuote.tsx"],
     reach: "/issues/<ISSUE>/conversation, the quoted line above a reply",
@@ -697,9 +653,9 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     cannotCarry: NO_QUESTION_ID,
     files: ["packages/dispatch/web/src/features/issue-page/HistoryHandoff.tsx"],
     reach:
-      "/issues/<ISSUE>/activity with the new issue page on, a handoff's opened fields in Details' History",
+      "/issues/<ISSUE>/activity with the new issue page on, a handoff's opened fields in Details' History, in its own entry or in the entry of the run that reports it",
     reason:
-      "A handoff is no record of the reference graph (`textSourceKind`): the renderer draws the words its session wrote - each string field, each proof entry, a body that is no JSON object - from the reading the server sends for each (`field_trees`), and is given no `source`, so a `#id` in them names nothing.",
+      "A handoff is no record of the reference graph (`textSourceKind`): the renderer draws the words its session wrote - each string field at the top of its body, each proof entry, a body that is no JSON object - from the reading the server sends for each (`field_trees`), and is given no `source`, so a `#id` in them names nothing.",
     record: false,
     rendered: true,
     surface: "issue-page-history-handoff-body",
@@ -707,9 +663,9 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   {
     files: ["packages/dispatch/web/src/features/issue-page/HistoryHandoff.tsx"],
     reach:
-      "/issues/<ISSUE>/activity with the new issue page on, a handoff's field of JSON in Details' History",
+      "/issues/<ISSUE>/activity with the new issue page on, a handoff's field of data in Details' History, in its own entry or in the entry of the run that reports it",
     reason:
-      "A handoff field that holds an array, an object, a number, a boolean or null is the data its session wrote, not words: it is shown as the JSON it is.",
+      "A handoff field that holds a list, an object, a number, a boolean or null is the data its session wrote, not words: a list is drawn as one numbered entry for each item and an object as each key with its value, each value inside them by the same rule, to 8 levels of lists and objects, past which the rest of the value is its JSON text in a box, and a string inside them, a number, a boolean or null as its plain text.",
     record: false,
     rendered: false,
     surface: "issue-page-history-handoff-data",
@@ -815,7 +771,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "resolved-ask",
   },
-  // An ask's options, on its card and under its question on the new issue page's row.
   {
     files: [
       "packages/dispatch/web/src/features/ask-body/ask-text.tsx",
@@ -833,7 +788,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "ask-thread-reply",
   },
-  // The Inbox's list and its reading column.
   {
     files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
     reach: "/, an ask row's one-line question",
@@ -914,7 +868,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "issue-open-question",
   },
-  // The list an address shows when its short id names more than one item of the issue.
   {
     files: ["packages/dispatch/web/src/features/issue/ItemMatchList.tsx"],
     proof: {
@@ -927,10 +880,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "item-match-first-line",
   },
-  // A decision's heading, where it names a write, a form or a card, or words a link: on the
-  // Decisions panel, on a margin card, and in the Keep and the Change of a decision's row on the
-  // new issue page. All three read it through one hook (`useDecisionHeadingWords`), and a test
-  // drives each of them.
   {
     files: [
       "packages/dispatch/web/src/features/issue/decision-heading.ts",
@@ -956,7 +905,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "decision-heading-words",
   },
-  // The words a Change of a decision is anchored to, quoted over the box on the new issue page.
   {
     files: ["packages/dispatch/web/src/features/issue-page/DecisionActions.tsx"],
     proof: {
@@ -970,9 +918,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "decision-change-quote",
   },
-  // A statement a decision shaped, as a link by its first line on the decision card: on the
-  // Decisions tab, in the margin and wherever the card is drawn. The link's words are the
-  // statement's own, read as plain words, never by its block's id.
   {
     cannotCarry: {
       forms: ["question-id"],
@@ -995,7 +940,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     files: ["packages/dispatch/web/src/features/issue/SpecRequirements.tsx"],
     reach: "/issues/<ISSUE>/spec, a requirement's line under Requirements",
     reason:
-      "A requirement's line is the server's flattened words of a block of the stored spec (`blockWords`, `api/results.go`): its links' addresses and its mentions are dropped and a bare key is left as the characters it is, so the line holds no markdown to render and no reference to read. The spec block itself is drawn by the document's editor (`document-body`).",
+      "A requirement's line is the server's flattened words of a block of the stored spec (`blockWords`, `api/results.go`): its links' addresses are dropped and their words kept, and a bare key or a bare `dispatch://` address is left as the characters it is, so the line holds no markdown to render, and a reference it names reads as its characters, unlinked. The spec block itself is drawn by the document's editor (`document-body`).",
     record: false,
     rendered: false,
     surface: "spec-requirement-words",
@@ -1032,9 +977,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "change-view-diff",
   },
-  // The reason an agent gave for a credential it asks for: on the machine-login page as it is
-  // looked up and once it is decided, in a pending Dispatch sign-in's Inbox row, and on the
-  // machine-logins list, where it tells one sign-in of a host from another.
   {
     files: [
       "packages/dispatch/web/src/features/credentials/CredentialRecordFacts.tsx",
@@ -1048,7 +990,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "credential-request-reason",
   },
-  // The issue header's Components line, which shows the reason an issue touches no component.
   {
     cannotCarry: NO_QUESTION_ID,
     files: ["packages/dispatch/web/src/features/issue/IssueComponentsLine.tsx"],
@@ -1137,7 +1078,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "kept-draft",
   },
-  // A document's own body, live and at a past version, which the Proof editor draws.
   {
     files: [
       "packages/dispatch/web/src/features/doc/ProofDocument.tsx",
@@ -1169,7 +1109,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "document-open-decision",
   },
-  // The Verification tab: what a check says, and what a result of it reports.
   {
     files: ["packages/dispatch/web/src/features/verification/VerificationTab.tsx"],
     reach: "/issues/<ISSUE>/verification, a check's text",
@@ -1214,7 +1153,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "check-retraction-reason",
   },
-  // The Referenced by panel: what cites a node, each with the head of its text the graph holds.
   {
     files: ["packages/dispatch/web/src/features/refs/ReferencedBy.tsx"],
     reach: "/issues/<ISSUE>, the Referenced by panel, a citing comment's excerpt",
@@ -1257,10 +1195,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "person-node-title",
   },
-  // A priority's description: drawn whole, on its own page and on the open row of the priorities
-  // table, in the documents' editor (`PriorityDescription`), which paints it and draws its
-  // references as a document's body is drawn, and its start, in plain words, on a closed row of
-  // that table (`priorities-columns.tsx`), through the projection.
   {
     cannotCarry: NO_QUESTION_ID,
     files: [
@@ -1360,7 +1294,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "reference-hover-card-ask",
   },
-  // The search palette, which Ctrl+K opens on every route.
   {
     files: ["packages/dispatch/web/src/features/search/AskHitStatus.tsx"],
     reach: "Ctrl+K, an ask hit's question and answer",

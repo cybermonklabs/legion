@@ -5,37 +5,45 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useNavigationType } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import { issueResultsQuery } from "../../api/queries";
+import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
 import type { IssueDetails, UserState } from "../../api/types";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/classes";
+import { compareTimestamps } from "../../lib/timestamps";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
-import { scrollElementToTop } from "../doc/scroll-block";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
+import { useCatchUp } from "../steps/StepsTab";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead } from "./details-error";
 import { ENTRY_CONTROLS, SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
+import type { HandoffFold } from "./HistoryHandoff";
+import { useHandoffBodies } from "./handoff-band";
 import { Entry, runKeys } from "./history-entries";
-import { drawnTurn, useHistoryLanding } from "./history-landing";
+import {
+  type AddressedHistory,
+  type AddressedTurn,
+  useHistoryLanding,
+  useHistoryLandings,
+} from "./history-landing";
 import { historyLogKey, issueUnreadBoundaryQuery } from "./history-log";
 import {
+  addressedPlace,
   buildHistory,
-  comparePlaces,
   HISTORY_EXCLUDED_TYPES,
   HISTORY_PAGE,
-  type HistoryPlace,
   historyBlocks,
   historyDownTo,
   placeUnder,
   turnPlace,
 } from "./history-model";
+import { comparePlaces, type HistoryPlace } from "./history-place";
+import { HistoryTasks } from "./history-tasks";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -45,23 +53,9 @@ import { nearestScroll, scrollingAncestor } from "./scroll-box";
 /** How many events a page of the log holds, as the server answers it. */
 const PAGE = 200;
 
-/** The event the history's heading raises, bubbling, once a following of `/activity`
- *  (`useFollowing`) has brought it to the top of Details' view. That scroll is the landing that
- *  following asked for, not a move that takes the reader from their place: the hold of the place
- *  `t v` lands the focus at keeps the focused history where this scroll leaves it
- *  (`details-more.tsx`). */
-export const HISTORY_HEADING_LANDED_EVENT = "history-heading-landed";
-
 /** A day's line, the prototype's `.hdl`: 12 px on 18 px at weight 600 in the muted grey, 5 px
  *  above and below, its words as written. */
 const DAY_LINE = `py-[5px] text-xs leading-[18px] font-semibold ${pageMutedText}`;
-
-/** A turn of a thread the history holds that an address names (`/issues/<key>/comments/<id>` or
- *  `/messages/<id>`), with the following of that address it was named at (`useFollowing`). */
-export interface AddressedTurn {
-  readonly following: string;
-  readonly id: string;
-}
 
 /**
  * The issue's history, a list in the panel (`history-model.ts`): newest first, every day drawn
@@ -69,24 +63,35 @@ export interface AddressedTurn {
  * entries, and one control under the last entry drawn draws the next ones (Show more); each of
  * those draws first reads older pages of the log until more entries are read than it draws, or
  * the log has ended, so Show more says how many entries are left while any may be. An event
- * is one line with its pin, and a handoff's line holds its fields, open until the reader folds
- * them (`HistoryHandoff`); a run of uploads - one author's newest upload and their uploads made at
- * most a minute before it, with no other author's upload between them - is one entry that opens
- * each file, each with its own upload's pin, drawn under one key as the run grows or a newer
- * upload splits it (`runKeys`); a thread the history holds (`agents-only.ts`: a thread the Legion
- * daemon began, whoever wrote in it, or an agents' post tied to no text) is one entry drawn
- * whole, each turn's words whole at any length, with the marks of a post its author corrected
- * and with its Reply, which sets the line at the foot of the outline to reply to it. What the
- * line then sends lands here, not in the outline (`HeldLanding`): the reader's new turn in that
- * thread takes the focus once a read draws it, wholly in Details' view. Once a person has written
- * in an agents' post, the outline draws it and this list no longer does.
+ * is one line with its pin; a run of the issue's steps is one entry with its task and its fields,
+ * and holds the handoff it reports; a handoff no run reports is an entry of its own; each handoff
+ * holds its fields, open until the reader folds them (`HistoryHandoff`), and that fold lasts as
+ * long as `DetailsHistory` holds it (`fold`); a run of uploads - one author's newest upload and
+ * their uploads made at most a minute before it, with no other author's upload between them - is
+ * one entry that opens each file, each with its own upload's pin, drawn under one key as the run
+ * grows or a newer upload splits it (`runKeys`); a thread the history holds (`agents-only.ts`: a
+ * thread the Legion daemon began, whoever wrote in it, or an agents' post tied to no text) is one
+ * entry drawn whole, each turn's words whole at any length, with the marks of a post its author
+ * corrected and with its Reply, which sets the line at the foot of the outline to reply to it.
+ * What the line then sends lands here, not in the outline (`HeldLanding`): the reader's new turn
+ * in that thread takes the focus once a read draws it, wholly in Details' view. Once a person has
+ * written in an agents' post, the outline draws it and this list no longer does. The list waits
+ * for its first answer of the runs and of the handoffs, and says under its heading where either
+ * read failed, with a Retry, above the line of the newest run's experiment; under that line and
+ * above the list stands one group for each task of the runs read that the plan says something of
+ * or that has no run (`HistoryTasks`), in the server's order.
  *
- * `/activity`, `t v` and the address of a turn of such a thread open Details here:
+ * `/activity`, `t v`, the address of a turn of such a thread, a handoff's page address and
+ * `/steps` open Details here:
  * at `/activity` the heading is brought into Details' view once for each following of that
  * address (`useFollowing`), `t v` pressed there among them, except a reader's coming back to the
  * history they left drawn, who finds it where they left it;
  * `item` is the turn such an address names, which is marked, drawn with every entry above its
- * thread, and brought into view once for each following of its address. It writes no read mark.
+ * thread, and brought into view once for each following of its address;
+ * `addressed` is the handoff or the newest run the other two name, whose entry is drawn however
+ * old it is, with no page of the log read for it, and brought into view once for each following
+ * of its address, the handoff's entry marked; a handoff the list does not hold is said to be
+ * none, and an address that names no entry lands on the heading. It writes no read mark.
  * The line that says what is new is drawn at `visitMark`,
  * where the reader's mark stood as the history first drew in this visit, which
  * `DetailsHistory` holds while Details is shut and this list is not drawn: so a later move of
@@ -106,8 +111,11 @@ export interface AddressedTurn {
  */
 export function IssueHistory({
   activityFollowing,
+  addressed,
+  fold,
   issue,
   item,
+  open,
   state,
   visitMark,
 }: {
@@ -115,10 +123,20 @@ export function IssueHistory({
    *  address: each following of `/activity` brings the history's heading into Details' view
    *  once. */
   activityFollowing: string | undefined;
+  /** The handoff or the newest run the address names, which the list draws and brings into view
+   *  once for each following of that address, the handoff's entry marked. */
+  addressed: AddressedHistory | undefined;
+  /** The handoffs the reader folded on the issue's page, which `DetailsHistory` holds
+   *  (`useHandoffFold`), so a fold outlives this list. */
+  fold: HandoffFold;
   issue: IssueDetails;
   /** The turn the address names, which the list marks, draws and brings into view once for each
    *  following of that address. */
   item: AddressedTurn | undefined;
+  /** Whether Details is open (`DetailsHistory`): where it is a column of the page rather than a
+   *  drawer, wherever it is drawn. The runs are read and the handoffs' bodies are read only while
+   *  it is. */
+  open: boolean;
   state: UserState | undefined;
   /** The reader's read mark for this visit (`DetailsHistory`), where the line that says what is
    *  new is drawn. */
@@ -177,6 +195,20 @@ export function IssueHistory({
     queryKey: ["asks", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
+  // The runs of the issue's steps, each one entry, read as the Steps tab reads them: through its
+  // catch-up while Details is open (`useCatchUp`), and through Retry, never on their own - the
+  // query is never enabled and has no retry policy, so the catch-up's read is the one request
+  // an opening sends, and nothing reads after Details shuts. Each refresh the event feed sends
+  // the read, and each move of the runs' revision (`LegionRunsFollower`), starts the catch-up
+  // again. A write of a run appends no event, so a run arrives by those reads alone.
+  const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
+  useCatchUp(issueKey, open);
+  // The bodies of the handoffs it draws, read only while Details is open, for the entries within
+  // one screen of its view, once the history has landed (`useHandoffBodies`).
+  const bodies = useHandoffBodies(issueKey, open);
+  // Every handoff of the issue, with no body: each is drawn from its entry here, never from its
+  // event, whose arrival reads the list again (`api/event-refresh.ts`).
+  const handoffs = useQuery(handoffsQuery(issueKey));
   const issueState = stateForIssue(state, issueKey);
   const events = useMemo(() => log.data?.pages.flat() ?? [], [log.data]);
   // Whether the log holds a refused check's line, the one line that names a check's block.
@@ -205,6 +237,11 @@ export function IssueHistory({
         : undefined,
     [events, older]
   );
+  // What the address names in the history, kept once the reader follows another address of the
+  // issue, so the entry it drew stays drawn there however old it is (`HistoryInput.addressed`),
+  // and no page of the log is read for it then either.
+  const [kept, setKept] = useState<AddressedHistory | undefined>(undefined);
+  if (addressed !== undefined && kept?.following !== addressed.following) setKept(addressed);
   // The day the reader is in, read every render so a midnight rollover moves the `Today` label;
   // the model is rebuilt only when one of its reads changes.
   const today = dateKey(new Date().toISOString());
@@ -221,9 +258,13 @@ export function IssueHistory({
       blocks: answered ? historyBlocks(issueKey, everyAsk, results.data?.checks ?? []) : undefined,
       comments: comments.data,
       events,
+      handoffs: handoffs.data,
+      issueCreatedAt: issue.created_at,
       lastReadSeq: visitMark,
+      ...(kept === undefined ? {} : { addressed: kept }),
       ...(loadedFrom === undefined ? {} : { loadedFrom }),
       messages: messages.data,
+      runs: runs.data,
       today,
       ...(unreadFrom === undefined ? {} : { unreadFrom }),
     });
@@ -231,13 +272,17 @@ export function IssueHistory({
     asks.data,
     comments.data,
     events,
+    handoffs.data,
     issue.artifacts,
+    issue.created_at,
     issue.open_asks,
     issueKey,
+    kept,
     loadedFrom,
     messages.data,
     refusesCheck,
     results.data,
+    runs.data,
     today,
     unreadFrom,
     visitMark,
@@ -256,11 +301,18 @@ export function IssueHistory({
   const [end, setEnd] = useState<HistoryPlace | undefined>(undefined);
   const firstEnd = useMemo(() => placeUnder(days, undefined, HISTORY_PAGE), [days]);
   const shownEnd = end ?? firstEnd;
+  // The runs and the list of handoffs have each answered: an answer, or a failure, which is an
+  // answer too (`standsFailed`). Until both have, the history draws its loading line and holds no
+  // place, so no entry moves on its first draw as a run takes a handoff into its entry.
+  const timelineAnswered =
+    (runs.data !== undefined || runs.errorUpdateCount > 0) &&
+    (handoffs.data !== undefined || handoffs.errorUpdateCount > 0);
   const settled =
     log.data !== undefined &&
     comments.status !== "pending" &&
     messages.status !== "pending" &&
-    asks.status !== "pending";
+    asks.status !== "pending" &&
+    timelineAnswered;
   // Whether a press of the control, or of the next page's Retry in its place, waits for the next
   // entries it asked for, which are drawn once the log holds enough of them (`short`).
   const [asked, setAsked] = useState(false);
@@ -271,6 +323,18 @@ export function IssueHistory({
     () => (itemId === undefined ? undefined : turnPlace(days, itemId)),
     [days, itemId]
   );
+  // The entry the address names, or last named on this page (`kept`): the one that holds the
+  // handoff, or the newest run. It is drawn however far under the entries drawn it stands, with
+  // every entry above it, and where it is older than the log read so far (`loadedFrom`) it stands
+  // under every entry read, and the history reads on for none of them until a press asks.
+  const keptPlace = useMemo(
+    () => (kept === undefined ? undefined : addressedPlace(days, kept)),
+    [days, kept]
+  );
+  const keptBeyond =
+    keptPlace !== undefined &&
+    loadedFrom !== undefined &&
+    compareTimestamps(keptPlace.at, loadedFrom) < 0;
   // The writer's landing where it is the history's (`HeldLanding.in`), which this list lands
   // (`useHistoryLanding`), and the thread one the writer opened Details for answers
   // (`HeldLanding.opensDetails`), which is drawn however far under the entries drawn it stands, as
@@ -300,8 +364,10 @@ export function IssueHistory({
   // address or of the writer's landing that the history does not hold yet): a history drawn down
   // to every entry read, as to the thread of the turn an address names where that thread is the
   // oldest entry read, reads the next page only when Show more is pressed, and Show more says
-  // "0+" until then (R9).
-  const short = asked ? pressReads : end === undefined && older && drawn.left === 0;
+  // "0+" until then (R9). Nor do the first entries read on where the history is drawn down to the
+  // entry a handoff's address or `/steps` names that stands older than the log read so far
+  // (`keptBeyond`), whose pages between are read at a press.
+  const short = asked ? pressReads : end === undefined && older && drawn.left === 0 && !keptBeyond;
   // The failure of the last read of the log's next page, which the history holds itself until a
   // next page lands. TanStack Query derives `isFetchNextPageError` from the log's last fetch, so
   // a refetch of the log, which a live event sends, would take that failure away, and with it the
@@ -333,13 +399,14 @@ export function IssueHistory({
   // The first entries wait under the loading line while the history reads on for them; a press
   // of Show more made before the threads' reads answer finds them drawn, and keeps them.
   const firstFill = end === undefined && !asked && short && !stopped;
-  const listDrawn = log.data !== undefined && !firstFill;
+  const listDrawn = log.data !== undefined && !firstFill && timelineAnswered;
   // Whether a press waits for the pages its next entries are read from.
   const pressWaits = asked && !stopped;
   // Each move of the place is drawn in the render that finds it, before React commits anything:
-  // to the thread of the turn the address names, else to the thread of the writer's landing,
+  // to the thread of the turn the address names, else, once the threads' reads have settled, to
+  // the entry a handoff's address or `/steps` names, else to the thread of the writer's landing,
   // where it stands under the entries drawn.
-  const reach = [itemPlace, landingPlace].find(
+  const reach = [itemPlace, settled ? keptPlace : undefined, landingPlace].find(
     (place) => place !== undefined && (shownEnd === undefined || comparePlaces(place, shownEnd) < 0)
   );
   let nextEnd = end;
@@ -403,68 +470,38 @@ export function IssueHistory({
       id: eventItemId({ id: eventId }),
       op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
     }));
-  // The turn an address names is brought into view once for each following of that address
-  // (`AddressedTurn`), as the list first draws it there: the same address followed again, a
-  // link to it pressed in the history among them, brings it into view again however far the
-  // reader has read since. A turn with no box yet - not drawn yet, or Details still closed around
-  // the list, which the page opens a commit after this one mounts - is not landed on, so the
-  // render that draws it lands it. A turn taller than Details' view lands at the top of that
-  // view, so its head is read first; a shorter one in the middle of it. The history's anchor
-  // keeps the landed turn where this scroll left it, from the landing on: its own place, inside
-  // the entry of the history it stands in (`keepRow`'s `element`). A change of height in the same
-  // frame, whether the scroll's event is read before it or after it, then moves Details by as
-  // much rather than moving the turn, until the reader's next act names their place. That holds
-  // for a change inside the entry too, such as a turn above a reply whose words finish drawing
-  // after the scroll, which leaves the entry's top where it was and moves the reply. The place
-  // the reader's hand was on before the landing is often wholly outside the view after it, and
-  // is no place they can see (`rowToKeep`).
-  const landed = useRef<string | undefined>(undefined);
   // The history's anchor, which keeps the reader's place in Details (`ViewportAnchor` below).
   const anchor = useRef<ViewportAnchor>(null);
-  useEffect(() => {
-    if (item === undefined || landed.current === item.following) return;
-    const entry = drawnTurn(document, item.id);
-    if (entry === undefined) return;
-    landed.current = item.following;
-    const box = scrollingAncestor(entry);
-    const tall = box !== null && entry.getBoundingClientRect().height > box.clientHeight;
-    entry.scrollIntoView({ block: tall ? "start" : "center" });
-    anchor.current?.keepRow(entry.closest<HTMLElement>(`[${HISTORY_ENTRY_ATTRIBUTE}]`), entry);
-  });
-  // `/activity` opens Details at the history: its heading is brought into Details' view once for
-  // each following of that address (`useFollowing`), on the first render it has a box and the log
-  // under it is drawn - Details still closed around it, or the panel not yet placed in the drawer,
-  // gives it no box, and before the log is drawn Details has nothing to scroll the heading up by.
-  // Each entry the page makes at the address is a following of its own - `t v` pressed there, a
-  // link to it followed there - so each brings the heading back to the top of Details' view,
-  // however far down Details the reader has read. A following the browser steps to itself (`POP`)
-  // once this list has landed a heading brings nothing: a reader who comes back with Back or
-  // Forward to the history this list drew there before - Details left open beside a view, or at a
-  // turn's address - finds Details where they left it, and so does one who types a fragment at
-  // the address. Only the box Details scrolls in moves, never the page under it; the reader's own
-  // scroll after that is theirs. Once the heading has landed it says so
-  // (`HISTORY_HEADING_LANDED_EVENT`).
-  const navigation = useNavigationType();
   const heading = useRef<HTMLHeadingElement>(null);
-  const headingLanded = useRef<string | undefined>(undefined);
+  // The handoff the page address names, where it names one, and the entry of the list that holds
+  // it, or the newest run at `/steps`: marked (`Entry`'s `addressed`) where it holds a handoff,
+  // and its fields drawn open (`useHandoffFold`).
+  const addressedHandoff = addressed?.kind === "handoff" ? addressed : undefined;
+  const addressedHere = addressed === undefined ? undefined : keptPlace;
+  // What an address names - a turn, the heading at `/activity`, or the entry a handoff's address
+  // or `/steps` names - is brought into Details' view once for each following of that address,
+  // as the list first draws it there, and kept there by the history's anchor
+  // (`useHistoryLandings`).
+  const landed = useHistoryLandings({
+    activityFollowing,
+    addressed,
+    addressedEntry: addressedHere?.id,
+    anchor,
+    heading,
+    item,
+    listDrawn,
+  });
+  // The bodies' loader starts once the history has landed where the address it is at lands it,
+  // after the landings above; the handoff such an address names, where the history draws it, is
+  // the first it asks for.
   useEffect(() => {
-    const element = heading.current;
-    if (
-      activityFollowing === undefined ||
-      headingLanded.current === activityFollowing ||
-      element === null ||
-      element.getClientRects().length === 0 ||
-      !listDrawn
-    ) {
-      return;
+    if (listDrawn && landed()) {
+      bodies.band.landed(
+        addressedHandoff !== undefined && addressedHere !== undefined
+          ? addressedHandoff.id
+          : undefined
+      );
     }
-    const comingBack = navigation === "POP" && headingLanded.current !== undefined;
-    headingLanded.current = activityFollowing;
-    if (comingBack) return;
-    const box = scrollingAncestor(element);
-    if (box === null) return;
-    scrollElementToTop(element, box);
-    element.dispatchEvent(new CustomEvent(HISTORY_HEADING_LANDED_EVENT, { bubbles: true }));
   });
   // The history is newest first, so every event the feed prepends lands above a reader who is
   // down in it: the anchor holds the entry they are on where it was, in the box it scrolls in -
@@ -477,6 +514,12 @@ export function IssueHistory({
   useLayoutEffect(() => {
     if (listDrawn) scroller.current = scrollingAncestor(anchorRoot.current);
   }, [listDrawn]);
+  // The band of the handoffs' bodies is the view of that box, one screen above and below it.
+  useLayoutEffect(() => {
+    if (!listDrawn) return;
+    bodies.band.observeIn(scroller.current);
+    return () => bodies.band.stop();
+  }, [bodies.band, listDrawn]);
   // A reader whose focus is on another control of the box the history scrolls in - a chord
   // left it on the collaborators, a field of Details is being edited - is reading that control,
   // not the history: the history holds no place then, or holding one would scroll the box off
@@ -494,13 +537,15 @@ export function IssueHistory({
   // The control under the last entry drawn, Show more, draws the next entries and moves the
   // focus to the first entry it added, as Show more under every other list of Details does
   // (`details-leaves.tsx`'s `useListPages`), whether the control stays or goes: to that entry's
-  // first control, wherever it stands. Only a press that adds no entry - a page whose events are
-  // all events the outline draws - hands the focus on otherwise: to a control the press added
-  // that the reader can see, one under the entries drawn before the press before one above them,
-  // as the next entries are drawn where the control stood; else any the press added; else the
-  // control again, where entries or pages are left; else the last control drawn before the press,
-  // which stood just above it; and only then the heading, above the whole list. A press that
-  // reads older pages first moves it once they have landed and its entries are drawn.
+  // first control, wherever it stands, and where it holds none - a run that reports no handoff -
+  // to the entry itself, which takes a focus moved to it and names its run (`Entry`). Only a
+  // press that adds no entry - a page whose events are all events the outline draws - hands the
+  // focus on otherwise: to a control the press added that the reader can see, one under the
+  // entries drawn before the press before one above them, as the next entries are drawn where the
+  // control stood; else any the press added; else the control again, where entries or pages are
+  // left; else the last control drawn before the press, which stood just above it; and only then
+  // the heading, above the whole list. A press that reads older pages first moves it once they
+  // have landed and its entries are drawn.
   // A control of the history that goes away under the reader's focus so leaves the focus in the
   // history, never on the page, as Details' Unpin does (`IssuePins.tsx`). The Retry of a failed
   // next page, which stands where the control stood, hands it on the same way; the Retry of a
@@ -624,9 +669,8 @@ export function IssueHistory({
     const isBelow = (element: HTMLElement) =>
       lastBefore === undefined ||
       (lastBefore.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-    const first = entriesOfList()
-      .find((entry) => !entries.has(entry) && isBelow(entry))
-      ?.querySelector<HTMLElement>(ENTRY_CONTROLS);
+    const firstAdded = entriesOfList().find((entry) => !entries.has(entry) && isBelow(entry));
+    const first = firstAdded?.querySelector<HTMLElement>(ENTRY_CONTROLS) ?? firstAdded;
     if (first != null) {
       handTo(first);
       return;
@@ -672,6 +716,7 @@ export function IssueHistory({
     handTo,
     landing,
     list: anchorRoot,
+    open,
     readsOnForThread: landingUnread && log.hasNextPage && !readFailed,
   });
   // The history draws the log it holds whatever the last read's outcome. The log's own line
@@ -738,7 +783,13 @@ export function IssueHistory({
         {CONTROL_LABELS.history}
       </h2>
       {nextPageFailed ? null : failed}
-      {(log.isPending && !logFailed) || firstFill ? (
+      <HistoryTasks
+        handoffId={addressedHandoff?.id}
+        handoffs={handoffs}
+        heading={heading}
+        runs={runs}
+      />
+      {!listDrawn && !logFailed ? (
         <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
           {ANSWER_LINES.loading_history}
         </p>
@@ -764,7 +815,10 @@ export function IssueHistory({
                     const drawnId = drawnIds.get(entry.id) ?? entry.id;
                     return (
                       <Entry
+                        addressed={addressedHandoff === undefined ? undefined : addressedHere?.id}
+                        bodies={bodies.value}
                         drawnId={drawnId}
+                        fold={fold}
                         entry={entry}
                         issueKey={issueKey}
                         item={item?.id}
@@ -816,9 +870,11 @@ export function IssueHistory({
             // the entries drawn next (`short`; `seeksThread` still reads on for the thread of an
             // address or of the writer's landing that the history does not hold yet): the history
             // drawn down to the thread of the turn an address names, or of the writer's landing,
-            // where that thread is the oldest entry read; a first view whose reading on a refetch
-            // that failed over the pages held stopped; or the entries left under the last one
-            // drawn gone from the history, as a thread a person wrote in goes to the outline.
+            // where that thread is the oldest entry read; the history drawn down to the entry a
+            // handoff's address or `/steps` names that stands older than the log read so far
+            // (`keptBeyond`); a first view whose reading on a refetch that failed over the pages
+            // held stopped; or the entries left under the last one drawn gone from the history,
+            // as a thread a person wrote in goes to the outline.
             // Where the next page's read failed, its Retry stands in this control's place instead.
             // The control stands only while an entry read is left to draw or an older page is
             // unread, so it always says a count, and it goes once the log has ended with every

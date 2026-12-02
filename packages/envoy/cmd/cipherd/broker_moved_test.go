@@ -5,7 +5,7 @@
 // session's next ask there ends it and asks afresh. Two brokers of two BROKER_PUBLIC_URLs share a
 // database while a deployment moves to a new broker: a session asks the old one, its person has
 // not answered yet, and the session comes up again against the new one. The session's next
-// enrollment there adopts the request it left waiting (enroll.adopt), so the request now hangs off
+// enrollment there adopts the request it left waiting (enroll.Service.adopt), so the request now hangs off
 // the new broker's enrollment, but its record is a request object signed for the old broker's
 // address. Nobody on the new broker can decide that record: its approval page verifies every
 // record for its own address and leaves this one out (requests.PendingLeftOutMessage), and its
@@ -88,6 +88,7 @@ var brokerMovedLogKeys = []string{"enrollment", "message", "new_request", "recor
 //
 // It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestAPendingRequestFollowsItsSessionToTheNewBroker(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	// The issuers TestASessionsGrantFollowsItToANewBox starts its broker with, one set shared by
 	// both brokers, as two brokers of one deployment trust the same issuers: the cluster's, which

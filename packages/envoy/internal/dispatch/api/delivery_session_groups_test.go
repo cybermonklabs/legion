@@ -327,6 +327,7 @@ func TestDeleteSessionGroup(t *testing.T) {
 // nothing holds, and /api/v1 the 404 NOT_FOUND it has always answered. A trigger that keeps every
 // group row from its delete stands in for the delete that lands between the two.
 func TestAGroupGoneMidRequestIsAMissingGroup(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	for _, statement := range []string{
 		`create function keep_session_groups() returns trigger language plpgsql as $$ begin return null; end $$`,

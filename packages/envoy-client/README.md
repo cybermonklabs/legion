@@ -864,10 +864,9 @@ token. `dispatch-execute.ts` validates a call against its shared spec, derives
 the caller's session origin and Legion issue reference, executes the operation,
 and returns its text and typed details. No result carries a subscription topic:
 `dispatch ask` and an ask reply through `dispatch comment` return
-`details.follows = { ask }` (the session follows that ask server-side). A write's text names the
-`envoy_subscribe notifications.dispatch.issue.<KEY>.>` line an agent passes to subscribe to the
-whole issue itself only when none of the session's subscriptions, as the Envoy listener records
-them, covers the issue; with Envoy off or no answer from the listener it names none.
+`details.follows = { ask }` (the session follows that ask server-side).
+A write can print `envoy_subscribe notifications.dispatch.issue.<PROJECT>.<KEY>.>` to suggest a subscription to the whole issue.
+It prints no hint if an existing subscription covers the issue or if the client cannot read the session's subscriptions.
 `dispatch-subscribe.ts` turns `details.follows` into the one-time host notice.
 `dispatch-first.ts` reads the `dispatch-first` skill from a plugin's staged `skills/` and wraps it in
 `DISPATCH_FIRST_MARKER`, the text pi-envoy and claude-envoy inject into a session with Dispatch.
@@ -880,8 +879,11 @@ write's own attempts, the re-send after `401 BROKER_TOKEN_NOT_ACTIVE`, and each 
 build's answer of no route. So Dispatch runs the write once however many attempts reach it and
 answers a repeat from that run without running it again
 (`packages/envoy/cmd/dispatch/README.md`, "Keyed writes", says with what); a `GET`, `PUT` or
-`DELETE` carries none and is sent once, the `DELETE` of `deleteComment` and `deleteMessage`
-included. No Dispatch request follows a redirect (`redirect: "manual"`): Dispatch's API
+`DELETE` carries none, the `DELETE` of `deleteComment` and `deleteMessage` included, and is sent
+again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
+runs, and a `GET` also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, each time once the
+answer's `Retry-After` passes, three sends at most. No Dispatch request follows a redirect
+(`redirect: "manual"`): Dispatch's API
 answers none, and followed, a 301, 302 or 303 turns a write's `POST` into a `GET` whose 2xx would
 read as the write's answer, while a 307 or 308 sends it again to another origin without its
 credential. The body is encoded once
@@ -1083,9 +1085,13 @@ throws a transport failure as a `DispatchUnreachableError`, naming the configure
 failure's class, never the runtime's message, and the advice for a moved URL ("Dispatch at <url>
 is unreachable: …"): a read prints it as it stands, and an unsettled write quotes it whole as its
 failure. A PUT or a DELETE, and `dispatch api`'s write through `sendRoute` (any method but GET, a
-POST or a PATCH among them), carry no key, and each goes once but for a resend after
-`401 BROKER_TOKEN_NOT_ACTIVE` and, for a PUT or a DELETE, after an old build's answer of no route,
-neither of which Dispatch ran. Each is unsettled the same way, with one attempt and no `key`, when
+POST or a PATCH among them), carry no key, and each is sent again only where Dispatch ran none of
+it: after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
+runs, each time once the answer's `Retry-After` passes, three sends at most; once more after
+`401 BROKER_TOKEN_NOT_ACTIVE`; and, for a PUT or a DELETE, after an old build's answer of no
+route. Unlike a GET, none is sent again after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, which
+can follow an earlier commit of the write. Each is unsettled the same way, with one attempt and no
+`key`, when
 its transport fails after it went out, its answer's body breaks off after the status came, the
 call's deadline ends it in flight or Dispatch answers its own 5xx (`#send`, which reads such a
 write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE`, which it answers
@@ -1326,12 +1332,15 @@ sends only a review with (`dispatch review`, below). Dispatch gives `p0` to one 
 token only: a Dispatch sign-in's whose person ticked `p0` (`dispatch login --device --scope`,
 below), never this trade's. So an answer to an approval request, a machine login's decision and a
 personal token's mint need the person's browser, or a personal token (`DISPATCH_TOKEN`) the person
-gave `approve`, and a write that makes work P0 needs the person's browser, a personal token the
-person gave `p0`, or a Dispatch sign-in the person ticked `p0` for: one that makes an issue's own
-priority `0`, and a move, a clear or a new issue with no priority that makes an issue P0 by the
-priority it takes from an issue above it, though the session of a P0 parent's own architect files
-a new issue under it without `p0` (`dispatch issue-update` and `dispatch issue`, below). A read
-trade's token (`DISPATCH_TOKEN_BROKER_READ`, below) holds `person` too, and writes nothing.
+gave `approve`.
+
+A browser sign-in, a personal token with `p0`, or a Dispatch sign-in with `p0` can make work P0.
+These credentials can set priority `0`, move an issue under a P0 parent, clear its priority to inherit P0,
+or file a child with no priority under a P0 parent.
+The project's registered Legion controller can make all four writes in its own project without `p0`.
+Its broker credential must prove the registered session.
+The parent's own architect can also file a child with no priority under a P0 parent without `p0`.
+A read trade's token (`DISPATCH_TOKEN_BROKER_READ`, below) holds `person` too, and writes nothing.
 
 The client reads the sign-ins as the Go client reads them (`signins.ts`). The directory is
 `AGENT_SECRETS_SIGNIN_DIR`, else `$XDG_STATE_HOME/agent-secrets/signins`, else
@@ -1536,8 +1545,9 @@ every check at the commit. `dispatch issue --parent ""` made the issue under no 
 refused at once `dispatch open-asks --project ""`, an empty `--commit` of `dispatch results`, and
 an empty `--check` or `--commit` of `dispatch result`. To search every project, leave `--project`
 out.
-`dispatch issue-update --parent ""` clears the parent, as its help says, so it is not refused. No
-URL path of this client holds a value that names nothing either: empty, only Go's white space, or
+`dispatch issue-update --clear-parent` sends `parent: null` to clear the parent.
+The executor also maps `dispatch issue-update --parent ""` to `parent: null` for compatibility.
+No URL path of this client holds a value that names nothing either: empty, only Go's white space, or
 only dots and slashes (`pathNamesNothingPattern`). `DispatchClient` refuses one before any request,
 for every caller (`DispatchEmptyPathError`), which a model's tool call can reach. No argument of
 the command reaches it, since the command refuses each such value of a path flag first: a program
@@ -1795,9 +1805,13 @@ query after `?`. The spec refuses, before anything is sent, a path that does not
 ASCII, one that holds `"`, `<`, `>`, `^`, `` ` ``, `{` or `}` before its query, which a URL parser
 would send percent-encoded, and one with a `.` or `..` segment, plain or percent-encoded, since a
 URL parser would resolve any of those out of `/api/v1`; each refusal names the path, so the
-credential goes to no other server and no other route. It sends the request once, and once more
-only after Dispatch answers that the token it presented is not live (Dispatch authenticated
-nothing, so nothing ran), with no redirect followed and no `Idempotency-Key`. A write may or may
+credential goes to no other server and no other route. It sends the request again after
+`429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
+GET also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, each time once the answer's
+`Retry-After` passes (1 s where it names none), at most three sends and no wait past the
+command's deadline; and once more after Dispatch answers that the token it presented is not live
+(Dispatch authenticated nothing, so nothing ran). It follows no redirect and sends no
+`Idempotency-Key`. A write may or may
 not have taken effect when it failed in transport after it went out, its answer's body broke off
 after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx
 other than its `503 BROKER_UNAVAILABLE`: it
@@ -2206,11 +2220,10 @@ session actor: `status` (a Legion lifecycle status), `title`, `labels` (`--label
 set), `labels_add` (`--labels-add`, repeated, adding to the labels the issue holds inside
 Dispatch's write and keeping the others; never beside `labels`, which is refused before any
 request), `priority` (`0` for P0 down to `3` for P3, or `null` to clear it, `--clear-priority`; a
-write that makes the issue's own priority `0` needs the `p0` scope, as `dispatch issue --priority 0`
-does, and so does a clear where the issue's own priority is `1` to `3` and the issue would then take
-P0 from an issue above it), `parent` (an issue key of any project, or an empty string for none: a
-move under a parent needs the `p0` scope where it makes the issue, or an issue under it that takes
-its priority from it, P0 when it was not, and a move that sets no parent needs none), `route`,
+write that sets priority `0` or clears a priority to inherit P0 follows the scope rule below),
+`parent` (an issue key of any project, or an empty string for none;
+a move that makes the issue or a descendant inherit P0 follows the same scope rule),
+`route`,
 and `external_links`: a non-empty list merges into the issue's existing links by URL rather than
 replacing them, and an explicit empty list (`--clear-external-links`) clears every link instead;
 `before` and `after` (`--before <KEY>` / `--after <KEY>`) move the issue on its project's board —
@@ -2224,12 +2237,16 @@ a PATCH that fails after the post names the posted message. The result is one li
 `priority cleared` on a clear and `reason posted as message <id> (<ref>)` ahead of a close — and a
 server refusal keeps its `code` (`INVALID_STATUS`, `ISSUE_CLOSED`, `EXTERNAL_LINK_TAKEN`) at the
 head of the thrown message.
-`dispatch issue` with no `--priority` under a `--parent` that reads P0 needs the `p0` scope unless
-the session is that parent's own architect, since the new issue takes the priority its parent
-reads. Dispatch refuses a move, a clear or a new child that needs `p0` from a credential without it
-with `403 OAUTH_SCOPE_REQUIRED` and writes nothing of the request; the command prints
-`OAUTH_SCOPE_REQUIRED: <Dispatch's words>` and exits 1. Each flag's help, from the specs, says
-when the write needs `p0`.
+Changing an issue's own priority to `0` requires `p0` unless an exception below applies.
+Moves and clears that make work inherit P0 follow the same rule.
+So does `dispatch issue` with no `--priority` under a `--parent` that reads P0.
+The project's registered Legion controller can make all four writes without `p0` in its own project.
+Its broker credential must prove the registered session.
+The parent's own architect can also file the child without `p0`.
+Detaching an issue from its parent does not make it P0.
+If the credential lacks `p0` and no exception applies, Dispatch refuses the write with `403 OAUTH_SCOPE_REQUIRED`.
+The command prints `OAUTH_SCOPE_REQUIRED: <Dispatch's words>` and exits 1.
+Each flag's help, from the specs, states the rule.
 `dispatch read --issue <KEY>` prints on its `Priority:` line the priority the issue works at:
 `Priority: P2` for its own, `Priority: P0 (from ACME-1)` where it has none of its own and takes it
 from ACME-1, the nearest issue above it that has one, and no line where it resolves none
@@ -2305,10 +2322,11 @@ document header's Approve and Request changes record (`reviewCommand`,
 `src/dispatch-commands/reviews.ts`). The verdict is `approved` or `changes_requested`. The
 document is the issue's spec unless `--artifact` names another, resolved as `dispatch doc-read`
 resolves it. `changes_requested` needs `--reason`, and the command refuses it without one before
-it sends anything. It posts `{state, reason?}` to
+it sends anything. It posts `{actor, state, reason?}` to
 `POST /api/v1/artifacts/{id}/versions/{number}/reviews` (`DispatchClient.reviewArtifact`), the
-review route that names the version in its path, and asks no other review route. A Dispatch route
-ignores a body member it does not declare, so a version sent in the body of the older
+review route that names the version in its path, and asks no other review route. The actor names
+the calling session. Dispatch takes the person and scopes from the credential, not that actor.
+A Dispatch route ignores a body member it does not declare, so a version sent in the body of the older
 `POST /api/v1/artifacts/{id}/reviews` would be dropped by a build that predates the guard, and
 the review recorded at a version that build chooses. A build without the versioned route answers
 no route instead: once the client's no-route retries are spent, the command fails `NOT_FOUND`,

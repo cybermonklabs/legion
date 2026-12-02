@@ -210,7 +210,9 @@ func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []priorit
 //
 // The walk is priorityMemberTerms' descent from the relations down the parent links: the plan
 // of the CTE members_spread, which each form's one statement holds. Its node's time and buffers
-// count every node below it.
+// count every node below it; the children term the walk steps through
+// (priorityMemberChildrenCTE) is a CTE beside it, so its one scan of issues is counted in the
+// walk's share only where the walk's own scan of the term ran it first.
 //
 // The parts are every subplan of the statement, each CTE and each subquery the select list runs
 // once (InitPlan), with its time and shared buffers. A node's counts take in every node below it,

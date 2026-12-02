@@ -301,8 +301,9 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 	}
 }
 
-// The worker image is proven after the runtime is built and before the boot is recorded; a refusal
-// refuses the boot.
+// The worker image is proven after the runtime is built and before the daemon is ready, so before
+// a daemon without the workflow, as this one is, records its boot; a refusal refuses the boot,
+// which then records none.
 func TestAKubernetesDaemonRefusesTheBootItsWorkerImageProbeRefuses(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
@@ -346,7 +347,7 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 				return
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 				body = []any{}
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGSMOKE-9":
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/LEGSMOKE-9" && r.URL.RawQuery == "exclude=artifacts":
 				body = map[string]any{"key": "LEGSMOKE-9", "title": "an operator's claim", "status": "in_progress", "labels": []string{},
 					"last_seq": 1, "project": project, "resolved_repo": "acme/widgets"}
 			default:
@@ -867,10 +868,10 @@ current-context: legion-daemon
 }
 
 // A Kubernetes daemon refuses, before its boot, an operator pod that collides with Legion's own —
-// a mount at Legion's launcher token projection (the LEGION-270 plan's negative control), a provider key
-// or pod variable a launch secret's pointer names (the Envoy bearer's, the NATS nkey seed's), and,
-// under dispatch_token_broker, a provider key named for the Dispatch token — so no pod is ever
-// built with it.
+// a mount at Legion's launcher token projection, a volume named as a volume of the slot of one of
+// Legion's roles, a provider key or pod variable a launch secret's pointer names (the Envoy
+// bearer's, the NATS nkey seed's), and, under dispatch_token_broker, a provider key named for the
+// Dispatch token — so no pod is ever built with it.
 func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -887,6 +888,13 @@ func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(
 				}
 			},
 			want: "runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/launcher overlaps /var/run/legion/launcher, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's",
+		},
+		{
+			name: "a volume of the slot of a role",
+			change: func(cfg *config.Config) {
+				cfg.Runtime.Kubernetes.Pod.Volumes = []corev1.Volume{{Name: "launcher-implementer", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+			},
+			want: "runtime.kubernetes.pod.volumes[0].name launcher-implementer is a volume Legion puts in every pod",
 		},
 		{
 			name: "a provider key the Envoy bearer's pointer names",
@@ -985,7 +993,7 @@ func TestTheDaemonLeavesTheExchangeNamesToTheOperatorWhileTheExchangeIsOff(t *te
 		t.Run(name, func(t *testing.T) {
 			cfg := kubernetesConfig(t, "https://127.0.0.1:1")
 			cfg.Runtime.Kubernetes.AgentSecrets, cfg.Runtime.Kubernetes.Pod = tc.agentSecrets, pod
-			err := checkOperatorConfig(cfg, lookup(nil))
+			_, err := checkOperatorConfig(cfg, lookup(nil))
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("checkOperatorConfig = %v, want the operator's pod accepted as it was before the key existed", err)
@@ -994,6 +1002,49 @@ func TestTheDaemonLeavesTheExchangeNamesToTheOperatorWhileTheExchangeIsOff(t *te
 			}
 		})
 	}
+}
+
+// At its boot the daemon takes an operator's pod volume named as the slot volume of an agent an
+// issue's plan can name beside its role's own, such as state-implementer-2: it logs a warning for
+// each such volume that names the volume, the form and the agent, and says that Kubernetes refuses
+// a pod with two volumes of one name. A volume no agent of a plan can collide with, such as
+// gh-cache, is taken with no warning.
+func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
+	t.Parallel()
+	boot := func(t *testing.T, names ...string) (string, error) {
+		t.Helper()
+		cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+		cfg.EnvoyTokenFile = filepath.Join(t.TempDir(), "envoy-token")
+		if err := os.WriteFile(cfg.EnvoyTokenFile, []byte("envoy-bearer\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
+		for _, name := range names {
+			cfg.Runtime.Kubernetes.Pod.Volumes = append(cfg.Runtime.Kubernetes.Pod.Volumes,
+				corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+		}
+		var logged syncBuffer
+		_, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), overrides{environ: []string{}})
+		return logged.String(), err
+	}
+	t.Run("volumes of the form of a slot's volume", func(t *testing.T) {
+		logged, err := boot(t, "gh-cache", "operator-extra", "state-implementer-2")
+		if err != nil {
+			t.Fatalf("prepare = %v, want the volumes taken with a warning", err)
+		}
+		var warned []string
+		for _, entry := range loggedMessages(t, logged, "runtime.kubernetes.pod.volumes[") {
+			if entry["level"] == "WARN" {
+				warned = append(warned, fmt.Sprint(entry["msg"]))
+			}
+		}
+		want := []string{
+			"runtime.kubernetes.pod.volumes[2].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume",
+		}
+		if !slices.Equal(warned, want) {
+			t.Errorf("the boot warned %q, want %q", warned, want)
+		}
+	})
 }
 
 // runtime.kubernetes.pod and provider_keys reach the runtime's Options, each piece of the pod
@@ -1059,14 +1110,15 @@ func TestTheNatsSeedReachesTheSandboxRuntimeAsTheProvidersSecrets(t *testing.T) 
 	}
 }
 
-// awaitHealthz returns once the daemon answers /healthz, and fails if it exits first. It waits up
-// to a minute, or what the test binary's deadline leaves (testwait.Bounded): a daemon that boots
-// beside six busy loops on a two-CPU pod took 14 s to reach its intake stage, after which a 15 s
-// bound failed the idle rig in its setup in 6 of 7 runs.
+// awaitHealthz returns once the daemon answers /healthz, and fails at once if it exits first. The
+// wait sets no span of its own: it asks until the test binary's deadline less testwait's margin
+// (testwait.Remaining), so a daemon a loaded machine boots slowly is waited for (one beside six
+// busy loops on a two-CPU pod took 14 s to reach its intake stage), and one that never answers
+// fails naming the last error its poll read.
 func awaitHealthz(t *testing.T, cfg config.Config, done chan error) {
 	t.Helper()
 	var err error
-	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), 20*time.Millisecond, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
 		var response *http.Response
 		response, err = pollClient.Get("http://127.0.0.1:" + strconv.Itoa(cfg.Port) + "/healthz")
 		if err == nil {

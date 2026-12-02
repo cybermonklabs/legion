@@ -81,8 +81,8 @@ import (
 // record in hand says, because that copy may have been read before the release wrote the mark,
 // and a departure is rare enough that one statement costs nothing.
 //
-// Nor does its pull request keep a merge forward (clearMergeForward): the ask, its landing and
-// the review it asked for are of the run that is leaving, and a run that comes back asks about a
+// Nor does its pull request keep a merge forward (clearMergeForward): the ask and its landing
+// are of the run that is leaving, and a run that comes back asks about a
 // conflict afresh. This is the one place an issue leaves the workflow, so it is the one clear of
 // a departure.
 //
@@ -470,29 +470,6 @@ func awaitsMerge(issue record.Issue) bool {
 // added to it moves admission, the linger, the production check and the release gate together.
 func InWorkflow(issue record.Issue) bool {
 	return issue.Standing().InWorkflow(record.OutOfWorkflow)
-}
-
-// runningTree is issue's tree's root, and whether the daemon is running that tree: the root is
-// recorded, holds an admission slot, and does not linger. byKey and slotted are one read of the
-// issues and one of the slots, indexed (indexIssues). The boot's resume and the status repair both
-// ask it, so the rule is stated once: a root waiting for a slot can carry a workflow phase of its
-// own, and a lingering tree runs nothing.
-func runningTree(byKey map[string]record.Issue, slotted map[string]bool, issue record.Issue) (record.Issue, bool) {
-	root, ok := byKey[issue.Tree]
-	return root, ok && slotted[root.Key] && !root.Lingers()
-}
-
-// indexIssues is issues by key and the keys slots holds, the pair runningTree reads.
-func indexIssues(issues []record.Issue, slots []record.Slot) (map[string]record.Issue, map[string]bool) {
-	byKey := make(map[string]record.Issue, len(issues))
-	for _, issue := range issues {
-		byKey[issue.Key] = issue
-	}
-	slotted := make(map[string]bool, len(slots))
-	for _, slot := range slots {
-		slotted[slot.Issue] = true
-	}
-	return byKey, slotted
 }
 
 // beginLinger suspends the root's whole tree and arms its linger deadline, ending the root's hold

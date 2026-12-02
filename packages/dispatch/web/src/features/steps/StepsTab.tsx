@@ -15,14 +15,16 @@ import {
 } from "../../components/TableShell";
 import {
   badgeMed,
-  card,
-  dangerText,
   successText,
   textMutedOnCanvas,
-  textMutedOnSurface,
   textPrimaryOnSurface,
-  textSecondaryOnCanvas,
 } from "../../theme/classes";
+import {
+  card,
+  dangerText,
+  textMutedOnSurface,
+  textSecondaryOnCanvas,
+} from "../../theme/shell-classes";
 import {
   type PlannedStep,
   type ShownState,
@@ -207,6 +209,8 @@ function PlannedState({ step }: { step: PlannedStep }): ReactNode {
  *  recorded` where its plan node recorded none (`needs` null while the plan gives it steps), and
  *  null - no line - for a task that needs none (`needs` []) or that the plan does not hold
  *  (`needs` null and no planned step). */
+// `DetailsSteps.tsx` is gone: Details now draws this line once for each task, in the task's
+// group above the entries of its history (`issue-page/history-tasks.tsx`'s `TaskGroup`).
 export function taskNeedsLine({
   needs,
   planned,
@@ -222,12 +226,16 @@ export function taskNeedsLine({
 
 /** The name of the list of the steps the plan gives `task`, as a reader hears it, here and in
  *  Details' steps. */
+// Details' steps are gone: Details now names this list in each task's group above the entries of
+// its history (`issue-page/history-tasks.tsx`'s `PlannedSteps`).
 export function plannedStepsName(task: string): string {
   return `Planned steps of task ${task}`;
 }
 
 /** What a task none of whose steps has run says in place of its runs, here and in Details'
  *  steps. */
+// Details' steps are gone: Details now draws this line in each task's group above the entries of
+// its history (`issue-page/history-tasks.tsx`'s `TaskGroup`).
 export function noRunLine(task: string): string {
   return `No step of task ${task} has run yet.`;
 }

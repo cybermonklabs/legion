@@ -20,7 +20,11 @@ Read, against the goal, every check and every requirement:
 
 3. where a reviewer step comes before your acceptance, the reviewer's approval of the head its Legion footer names, never its `commit_id` (`skill://legion-worker/references/merge-gate.md`), and each claim of its prose, against the code at that head;
 
-4. `gh pr view <n> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
+4. `gh pr view <n> -R <owner>/<repo> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
+
+- Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch.
+  A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
+  Read 4 does not hold for it after a change of base: a `CONFLICTING` head goes back, as your prompt says.
 
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
 
@@ -34,12 +38,6 @@ Read, against the goal, every check and every requirement:
   a closed issue hides its open questions from the controller.
 
 - No `after_merge` result is asked here; the production check records it after the close.
-
-## A merge hold
-
-Before every `sign_off`, read the project's merge holds, `merge-holds-md`: a line that names the pull request's repository, or `all`, and whose end is not past holds the sign-off.
-While one holds, end the turn with a WAITING line that names it, and send the controller no message about a hold: it lifts a hold by deleting its line.
-Read "A merge hold" in acceptance-steps.md before every `sign_off`: it says how to read the document and a line, and what each wake does.
 
 ## The last round
 
@@ -77,6 +75,10 @@ When the merger reports:
 - a required approving review that no reviewer step gave: open a `dispatch ask` naming the base rule.
   Do not wait for a reviewer phase the task does not have;
 
+- a required check that fails on the base too:
+  the change does not fail it, so send nothing back; the merger holds the merge with a `WAITING` line naming the check.
+  The base's fix is yours to track and to tell the merger of, as "A check that fails on the base" in acceptance-steps.md says.
+
 - a squash into a base other than the default branch:
   tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.
   Past `implementing`, the daemon asks for that merge itself (*A conflicting head*, below).
@@ -91,10 +93,8 @@ and a check the base's newer code breaks is the merger's to fix in that merge to
 When it asks, the daemon tells you once by `checks-red`, naming the phase the issue stays in, the role asked, the head, the base and why; in `implementing` no notice comes.
 You start nothing for the merge.
 
-Where the task's reviewer step already ran, the daemon asks the reviewer to read the merge and approve the new head by its SHA, or request changes; the merger merges the new head only once that approval is on the pull request.
-In `accepting`, wait for that approval before `sign_off`, and send the issue back with `request_backward_move` when the reviewer requests changes.
+A forward merge after the reviewer's approval asks no new review: in `accepting`, read the head it left and sign it off with no wait for a new approval, and the merger merges that head once the checks the repository requires pass.
 A reviewer step after yours reviews the new head when it runs.
-A task with no reviewer step has no review to await.
 
 ## A review thread GitHub will not resolve
 

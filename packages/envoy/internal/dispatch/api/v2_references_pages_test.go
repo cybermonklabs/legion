@@ -25,6 +25,7 @@ import (
 // moves that page's ETag and leaves the second page's: an ETag that hashed the page's place in its
 // list and not its rows would keep both. With no relation the read is of members.
 func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")

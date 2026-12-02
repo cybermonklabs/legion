@@ -26,7 +26,7 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack), run with every daemon of the database
 -- stopped, before the earlier image is pinned, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1;
--- a rollback past 20261128210914_task_copies too runs this block before that migration's own,
+-- a rollback past 20261201163533_task_copies too runs this block before that migration's own,
 -- since this block reads plan_tasks.branch, which that one drops. The release before writes each
 -- row with `on conflict (issue)`, which needs the key of one row for each issue, and its record
 -- reads and writes the settled heads by the issue alone. So the block keeps, of each issue, the row

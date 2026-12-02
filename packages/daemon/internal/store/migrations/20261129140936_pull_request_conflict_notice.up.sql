@@ -1,0 +1,33 @@
+-- 20261129140936_pull_request_conflict_notice.up.sql — the notice of a confirmed conflict that no
+-- merge forward covers keeps its delivery state on the pull request.
+--
+-- pull_requests.conflict_notice is record.PullRequest.ConflictNotice: the head and the issue
+-- generation the notice is of, the owner it is assigned to (the phase the issue stood at and the
+-- claim token of that phase's role or of the owning architect), whether a row of it reached that
+-- owner, and the latest launch of the owner's claim a delivered row reached. It is a nullable
+-- jsonb, null where no notice was assigned, which is every row the table holds now: no release
+-- before this one tells the phase's owner of such a conflict. A write of a different head clears
+-- the notice. A new issue generation leaves the previous assignment ineligible.
+--
+-- This release also queues role_message rows whose payload carries conflict, one per notice it
+-- sends (record.RoleMessage.Conflict). The release before this one decodes an outbox payload
+-- strictly (record.DecodeOutboxPayload, DisallowUnknownFields), so it refuses such a row on every
+-- attempt. It names each column of pull_requests it reads and writes (record's pullRequestColumns
+-- and PutPullRequest), so it neither reads nor writes this one, and its update of a row keeps it.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. The delete of the
+-- queued notices is owed to the release before, which would refuse each of them for ever; each
+-- deleted row costs its owner one notice. The drop and the delete of this migration's row go
+-- together: the delete is what makes the version the store reports, its highest recorded row
+-- (store.SchemaVersionTx), that release's own again, and with the row deleted store.apply runs this
+-- file again at the roll-forward, which adds the column again, null on every row.
+--
+-- begin;
+-- delete from outbox where kind = 'role_message' and payload ? 'conflict';
+-- alter table pull_requests drop column if exists conflict_notice;
+-- delete from schema_version where version = 20261129140936;
+-- commit;
+alter table pull_requests add column conflict_notice jsonb;

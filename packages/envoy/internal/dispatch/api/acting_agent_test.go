@@ -139,9 +139,11 @@ func TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem
 	requirePersonActor(t, "the review's", review.Actor, "alice")
 	requireActingToken(t, "the review's", review.Actor.Act, actingSession, token, model.ScopePerson, model.ScopeApprove)
 
+	// The route judges a snooze against the database's now() (putAskSnooze), so the snooze is set
+	// past the run on that clock, and no gap between it and the test process's can make it passed.
 	snoozed := agentRequest(t, handler, http.MethodPut,
 		"/api/v1/me/asks/"+named+"/snooze?session="+actingSession,
-		map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, token.Token)
+		map[string]any{"snoozed_until": databaseNow(t, database.Pool).Add(pastTheRun).UTC().Format(time.RFC3339)}, token.Token)
 	if snoozed.Code != http.StatusOK {
 		t.Fatalf("snooze with a personal token: status=%d body=%s", snoozed.Code, snoozed.Body.String())
 	}
@@ -668,6 +670,7 @@ func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 // refused 403 OAUTH_SCOPE_REQUIRED naming approve, with its challenge,
 // rather than told its approval stands.
 func TestTheV2NoOpAnswerOfAnApprovalAskNeedsTheApproveScope(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	handler, database := rig.handler, rig.database
 	issue := createInteractionIssue(t, handler, "ACT", "Approving again needs approve", "A spec")

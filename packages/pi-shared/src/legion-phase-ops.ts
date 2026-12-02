@@ -356,8 +356,8 @@ export const PHASE_OP_SENTENCES = {
 
 /**
  * What a worker whose completion is refused HANDOFF_STALE_ENTRY does, word for word the text the
- * daemon ends that refusal with (`staleEntryInstruction` in
- * `packages/daemon/internal/api/handoff.go`), so the worker reads one instruction in its tool and
+ * daemon ends that refusal with (`StaleEntryInstruction` in
+ * `packages/daemon/internal/intake/facts.go`), so the worker reads one instruction in its tool and
  * in the refusal. The daemon's golden test writes its constant to
  * `packages/contracts/fixtures/daemon-api/stale-entry.json`, and `legion-phase-ops.test.ts` holds
  * the description below to that file.
@@ -648,6 +648,19 @@ export async function executePhaseOp(
       if (named !== "" && named !== claim.issue) {
         throw new Error(
           `handoff_complete reports this session's own issue ${claim.issue}; leave issue out, or name ${claim.issue}, not ${named}`
+        );
+      }
+      // The daemon refuses a phase completion that gives a look id (CHECK_LOOK_ID_UNEXPECTED)
+      // before it refuses a return_to without the verdict fail, a pending verdict or a wake
+      // (answerCompletion in the daemon's internal/api/handoff.go). So this refuses it before each
+      // of those here too, the return_to just below and completeHandoff's pending verdict and wake,
+      // and a call that gives a look id beside any of them is told of its look id, as the daemon
+      // would tell it, without the round trip. Three checks of the tool's still come before it: the
+      // form of each field (PhaseOpArguments, a return_to below 1 among them), a root architect's
+      // completion, and the issue above, which is never sent.
+      if (!namesCheck(args) && args.look_id !== undefined) {
+        throw new Error(
+          `handoff_complete's look_id reports a production check. ${LOOK_REPORT_RULE} A step's completion gives no look id.`
         );
       }
       // Only a step that failed names the step its task returns to, and the daemon refuses one on
@@ -947,13 +960,6 @@ async function completeHandoff(
   if (args.wake_at !== undefined) {
     throw new Error(
       `handoff_complete's wake_at reports a production check. ${LOOK_REPORT_RULE} A step's completion carries no wake.`
-    );
-  }
-  // The daemon refuses a phase completion that gives a look id (CHECK_LOOK_ID_UNEXPECTED), as it
-  // refuses one that carries a wake; this says so without the round trip.
-  if (args.look_id !== undefined) {
-    throw new Error(
-      `handoff_complete's look_id reports a production check. ${LOOK_REPORT_RULE} A step's completion gives no look id.`
     );
   }
   const record = await recordFrom(daemon, claim.issue);

@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -29,8 +30,9 @@ const (
 )
 
 // isLegionHandoffSubject reports whether subject is a hand-off's: notifications.legion.<project>.
-// agents.<session>. The notification stream retains it for the daemon's consumer, so it reaches
-// every listener's durable too, which holds no envelope to deliver there.
+// agents.<session>. The notification stream retains it for a prospective daemon reader, which no
+// daemon opens yet, so it reaches every listener's durable too, which holds no envelope to deliver
+// there.
 func isLegionHandoffSubject(subject string) bool {
 	rest, ok := strings.CutPrefix(subject, legionHandoffPrefix)
 	project, sessionID, agents := strings.Cut(rest, legionHandoffAgents)
@@ -156,7 +158,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	// bucket leader's, as every read that takes something from a session on a miss is
 	// (liveSessionEntry): a copy that has not applied a registration made a moment ago would hand a
 	// live session's message to its daemon.
-	_, _, err = liveSessionEntry(ctx, h.sessions, agent.SessionID, roleHolderReadTimeout, notGone, h.sessions.RefreshFromLeader)
+	_, _, err = liveSessionEntry(ctx, clock.Real(), h.sessions, agent.SessionID, roleHolderReadTimeout, notGone, h.sessions.RefreshFromLeader)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 	case err != nil:
@@ -182,7 +184,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	}
 	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
 	msgID := "legion.handoff." + handoff.Envelope.DedupeKey + ":" + subject
-	ack, err := publishPastInProcess(ctx, func() (bus.StoredAck, error) {
+	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 		return h.client.PublishRetained(ctx, subject, data, msgID)
 	})
 	if err != nil {
@@ -283,7 +285,7 @@ func answerHandedOff(ctx context.Context, reader storedReader, record *requestRe
 		*item = handed.Envelope
 		return false, nil
 	}
-	held, err := storedCopy(ctx, handoffCopies{reader}, handed.subject, handed.Envelope, handed.ack.Sequence)
+	held, _, err := storedCopy(ctx, handoffCopies{reader}, handed.subject, handed.Envelope, handed.ack.Sequence)
 	if err != nil {
 		if handed.ack.Resent {
 			return false, mayBeOwnUnread{err}

@@ -211,13 +211,21 @@ test("a source whose text belongs to no document leaves its `#id` as plain text"
   );
   restore = () => getReferenceQuestions.mockRestore();
   const source: TextSource = { id: "message-1", issue: "CORE-1", kind: "message" };
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
-    withQueries(<MarkdownBody markdown="See #q2 for the rollout." source={source} />)
+    withQueries(<MarkdownBody markdown="See #q2 for the rollout." source={source} />, queryClient)
   );
 
   try {
     await waitFor(() => expect(getReferenceQuestions).toHaveBeenCalledWith("message", "message-1"));
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(["references", "questions", "message", "message-1"])?.status
+      ).toBe("error")
+    );
     expect(linked(view.container)).toEqual([]);
+    // A text that belongs to no document has no document whose map it would read.
+    expect(getReferenceQuestions.mock.calls.filter(([kind]) => kind === "artifact")).toEqual([]);
   } finally {
     view.unmount();
   }

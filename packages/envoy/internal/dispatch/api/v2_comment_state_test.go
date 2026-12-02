@@ -15,6 +15,7 @@ import (
 // and that person's own repeat of {state: accepted} stays a no-op too, answering lost null, since
 // the repeat checked nothing.
 func TestResolvingADecidedSuggestionKeepsItsDecision(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	route := tour.requireMounted(t, http.MethodPut, "/comments/{id}/state")
 	alice, bob := tourPerson("alice"), tourPerson("bob")

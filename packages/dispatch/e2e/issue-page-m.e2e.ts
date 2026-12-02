@@ -6,10 +6,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { type LegionRole, roleToken } from "@legion/contracts";
+import { HANDOFF_BODIES_MAX_IDS, type LegionRole, roleToken } from "@legion/contracts";
 
-import type { DispatchEvent, IssueAskThreadRow, IssueSteps } from "../web/src/api/types";
+import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
+import { referencedByControlName } from "../web/src/features/issue-page/details-names";
 import { KEY_REPORTS, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
@@ -17,6 +18,7 @@ import {
   DELIVERY_STATE_WORDS,
   NODE_REFERENCES_WORDS,
   NODE_TYPE_NAMES,
+  PHASE_WORDS,
   sentenceCase,
 } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
@@ -124,20 +126,29 @@ import {
 } from "./issue-page-l";
 import {
   askFacts,
+  bandPlaces,
   daemonOf,
   drawnInstant,
   expectDashboardDrawn,
   expectShowMoreCounts,
+  fieldsPastTheirEntry,
   focusedNodeFacts,
   focusedRowFacts,
+  handoffFieldsOf,
+  handoffFoldControl,
+  handoffLineOf,
   historyDayOf,
+  historyDaysNotOpen,
   historyEntries,
   historyHeading,
   historyItem,
   historyNextPage,
   historyPanel,
+  historyRuns,
   historyShowMore,
   historyShowMoreState,
+  holdBodiesReads,
+  isOlderPageRead,
   isReadMarkRead,
   newestHistoryEntry,
   olderPageAnswered,
@@ -146,22 +157,26 @@ import {
   putStepExperiment,
   referencesTo,
   rowFacts,
+  runValuesUnread,
+  type StepsReads,
   seededHistoryEntry,
   stepRun,
-  stepsSection,
-  stepsUnread,
   stepTask,
+  taskRuns,
   watchStepsReads,
+  whollyInHistoryView,
 } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
 import { tabWalk } from "./issue-page-v";
+import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
-import { setCreatedAt, setEventCreatedAt } from "./seed";
+import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import {
   type Browser,
@@ -989,10 +1004,11 @@ async function handoffLinesDrawn(page: Page, key: string): Promise<void> {
   }
 }
 
-// The conversation's handoff cards are the history's lines (the
+// The conversation's handoff cards are the history's entries (the
 // Design's "Where each thing goes": "The conversation's handoff cards, and the Activity tab -
-// The history in the panel"), and each line keeps what the card opened: its fields and every
-// proof entry, drawn open, which the reader folds by the line and opens again by it.
+// The history in the panel"), each drawn from the list of the issue's handoffs, and each keeps
+// what the card opened: its fields and every proof entry, drawn open, which the reader folds by
+// its fold control and opens again by it; a list in them is one numbered entry for each item.
 test("the history lists each handoff version, and opening one shows its fields and every proof entry", async ({
   browser,
 }, testInfo) => {
@@ -1033,9 +1049,9 @@ test("the history lists each handoff version, and opening one shows its fields a
     await expect(field("issue")).toContainText(key);
     await expect(field("verified")).toContainText("true");
     await expect(field("summary")).toContainText("Second pass, review addressed");
-    // An array field is indented JSON.
-    await expect(field("files").locator("pre")).toContainText('"web/src/a.ts"');
-    await expect(field("files").locator("pre")).toContainText('"web/src/b.ts"');
+    // A list field is one numbered entry for each item.
+    await expect(field("files").locator("ol > li")).toHaveText(["web/src/a.ts", "web/src/b.ts"]);
+    await expect(field("files").locator("pre")).toHaveCount(0);
     // The proof list is one row per entry, each named by the page's word for it and counted.
     const proof = field("proof");
     await expect(proof).toHaveCount(2);
@@ -1058,8 +1074,8 @@ test("the history lists each handoff version, and opening one shows its fields a
 });
 
 // A handoff written while the history is open reaches it over the event stream: the write's
-// `handoff.recorded` is prepended to the issue's `["events", key]` log the history reads
-// (`prependEventToLog`), so the new version's line arrives with no reload.
+// `handoff.recorded` reads the list of the issue's handoffs again (`api/event-refresh.ts`), from
+// which the history draws each handoff, so the new version's entry arrives with no reload.
 test("a handoff written while the history is open arrives without a reload", async ({
   browser,
 }) => {
@@ -1102,7 +1118,8 @@ test("a handoff written while the history is open arrives without a reload", asy
   }
 });
 
-// One line per version, and no second drawing of either anywhere on the page.
+// One entry per version, drawn from the list of handoffs, and no second drawing of either
+// anywhere on the page: the event of a recorded handoff is no line of its own.
 test("the history has one line per recorded handoff version", async ({ browser }) => {
   const key = await seedHandoffs();
 
@@ -1117,6 +1134,8 @@ test("the history has one line per recorded handoff version", async ({ browser }
     for (const version of [1, 2]) {
       await expect(handoffLine(page, version)).toHaveCount(1);
     }
+    await expect(page.locator("[data-handoff-line]")).toHaveCount(2);
+    await expect(historyPanel(page).locator('[data-history-entry^="event:"]')).toHaveCount(1);
   } finally {
     await alice.close();
   }
@@ -2541,8 +2560,8 @@ test("a read mark moving in a narrow history keeps the lower entry fixed", async
 // ---------------------------------------------------------------------------------------------
 
 // Each handoff is drawn open, its fields and every proof entry under its line with no press, as
-// the conversation's handoff card showed them once opened; it folds only when the reader folds
-// it by its line, and folding one leaves the others open.
+// the conversation's handoff card showed them once opened; it folds only when the reader presses
+// its fold control, and folding one leaves the others open.
 // SLOW(>=2s): two handoff versions written, a sign-in and one load of the history.
 test("each handoff in the history is drawn open, and the reader folds it", async ({ browser }) => {
   const key = await seedHandoffs();
@@ -2573,12 +2592,12 @@ test("each handoff in the history is drawn open, and the reader folds it", async
       );
     }
 
-    // A press on version 2's line folds it, and version 1 stays open.
+    // A press on version 2's fold control folds it, and version 1 stays open.
     const v2 = handoffLine(page, 2);
     await v2.getByRole("button", { name: CONTROL_LABELS.hide_fields }).click();
     await expect(
       v2.locator("[data-handoff-field]"),
-      "a press on the handoff's line did not fold it"
+      "a press on the handoff's fold control did not fold it"
     ).toHaveCount(0);
     await expect(v2.getByRole("button", { name: CONTROL_LABELS.show_fields })).toHaveAttribute(
       "aria-expanded",
@@ -5014,10 +5033,11 @@ test("the address of a short reply under a long agents' turn keeps the reply in 
 
 // Each turn of the history is drawn whole, and a node's words keep a wide block - a table of
 // many columns, a long line of code - scrolling sideways inside itself (`styles.css`, the rule on
-// `[data-node-words] .dispatch-markdown table` and `pre`), so Details' own box never scrolls
-// sideways. Found by the tester on a running build with a copy of a large real issue: an agent's
-// turn holding a table 565 px wide made Details' box 605 px wide in a box of 368 px at 1440 px
-// and of 389 px at 390 px, so the whole of Details, its headings included, moved sideways.
+// `.dispatch-markdown table` and `[data-node-words] .dispatch-markdown pre`), so Details' own box
+// never scrolls sideways. Found by the tester on a running build with a copy of a large real
+// issue: an agent's turn holding a table 565 px wide made Details' box 605 px wide in a box of
+// 368 px at 1440 px and of 389 px at 390 px, so the whole of Details, its headings included,
+// moved sideways.
 test("a wide table or a long line of code in a history turn scrolls inside itself, and Details never scrolls sideways", async ({
   browser,
 }) => {
@@ -6590,7 +6610,7 @@ for (const [group, places] of READER_PLACE_GROUPS) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The runs of the issue's steps, under the history in Details: new rows.
+// The runs of the issue's steps and its handoffs, each run an entry of the history in Details.
 // ---------------------------------------------------------------------------------------------
 
 /** One run the seed writes: the record's id, what the daemon writes of it (`putStep`), each
@@ -6622,7 +6642,7 @@ async function seedSteps(): Promise<{ key: string; never: string; runs: readonly
   const { none, step_results: results } = CONTROL_LABELS;
   const run = (input: SeededRun["input"], fields: SeededRun["fields"]): SeededRun => ({
     ended: input.ended_at ?? null,
-    fields,
+    fields: { ...fields, task: input.task ?? "" },
     id: crypto.randomUUID(),
     input,
     started: input.started_at ?? null,
@@ -6744,96 +6764,141 @@ async function seedSteps(): Promise<{ key: string; never: string; runs: readonly
   return { key: issue.key, never: never.key, runs };
 }
 
-// Details lists every run of the issue's steps under the history, headed by how many it lists:
-// one group per task in the server's order, each run in the order of the server's read, and each
-// run's step, role, type, agent, model, attempt, start, end and result - and the step a failed
-// review sent the task back to - as the record holds them, None where it holds none, as labelled
-// values and never as a table. At 1440 px and at 390 px every value is whole: Details' box
-// scrolls no way but down, and no value is wider than its own box, stands out of Details or is
-// cut. It carries `@phone` for that width claim, a layout claim "Phone acceptance" in
-// `packages/dispatch/AGENTS.md` tags `@phone` for; the phone reads 390 px alone.
+/** The ids of `runs` in the order the history draws them, newest first: each at its start, and a
+ *  run with none at its end. */
+function newestFirst(runs: readonly SeededRun[]): string[] {
+  const placeOf = (run: SeededRun) => run.started ?? run.ended ?? "";
+  return [...runs]
+    .sort((one, other) => placeOf(other).localeCompare(placeOf(one)))
+    .map((run) => run.id);
+}
+
+// The history lists every run of the issue's steps as one entry, newest first, each at its
+// start: each run's task, step, role, type, agent, model, attempt, start, end and result - and the
+// step a failed review sent the task back to - as the record holds them, None where it holds
+// none, as labelled values and never as a table, and no Steps section beside it. At 1440 px and
+// at 390 px every value is whole: Details' box scrolls no way but down, and no value is wider
+// than its own box, stands out of Details or of its entry, or is cut. It carries `@phone` for
+// that width claim, a layout claim "Phone acceptance" in `packages/dispatch/AGENTS.md` tags
+// `@phone` for; the phone reads 390 px alone.
 // SLOW(>=2s): five step records written, and the issue loaded and Details opened at two widths.
-test("Steps in Details lists each run of each task as its record holds it, whole at every width @phone", async ({
+test("the history draws each run of each task as its record holds it, whole at every width @phone", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedSteps, async (page, seeded) => {
-    // The server's own read, whose order of tasks and of runs the section keeps.
-    const read = await page.request.get(`/api/v1/issues/${seeded.key}/steps`);
-    expect(read.status()).toBe(200);
-    const answer = (await read.json()) as IssueSteps;
-    const tasks = (answer.tasks ?? []).map((task) => task.task);
-    const order = (answer.tasks ?? []).flatMap((task) => (task.steps ?? []).map((step) => step.id));
-    expect(
-      tasks,
-      "the server's read does not hold the seed's two tasks, the merge's first"
-    ).toEqual(["default", "docs"]);
-    expect(order, "the server's read holds another set of runs than the seed").toHaveLength(
-      seeded.runs.length
-    );
     const desktopProject = test.info().project.name !== "iphone";
     for (const width of desktopProject ? [1440, 390] : [390]) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${seeded.key}`);
       await openDetails(page);
-      const section = stepsSection(page);
+      for (const run of seeded.runs) await expectRunDrawn(page, run, `at ${width} px`);
       for (const run of seeded.runs) {
-        const drawn = stepRun(page, run.id);
-        await expect(drawn, `Details draws no run ${run.id} at ${width} px`).toHaveCount(1);
-        for (const [field, value] of Object.entries(run.fields)) {
-          await expect(
-            drawn.locator(`[data-step-field="${field}"] > dd`),
-            `the ${field} of run ${run.id} at ${width} px`
-          ).toHaveText(value);
-        }
-        await expect(
-          drawn.locator('[data-step-field="returned_to"]'),
-          `run ${run.id} names a step it went back to that its record does not, at ${width} px`
-        ).toHaveCount(run.fields.returned_to === undefined ? 0 : 1);
-        for (const [field, at] of [
-          ["started", run.started],
-          ["ended", run.ended],
-        ] as const) {
-          const value = drawn.locator(`[data-step-field="${field}"] > dd`);
-          await expect(value, `the ${field} of run ${run.id} at ${width} px`).toHaveText(
-            at === null ? CONTROL_LABELS.none : await drawnInstant(page, at)
-          );
-          await expect(value.locator("time")).toHaveCount(at === null ? 0 : 1);
-          if (at !== null) await expect(value.locator("time")).toHaveAttribute("datetime", at);
-        }
+        const times = stepRun(page, run.id).locator("time");
+        await expect(times).toHaveCount(
+          [run.started, run.ended].filter((at) => at !== null).length
+        );
       }
-      await expect(section.getByRole("heading", { level: 2 })).toHaveText(
-        `${CONTROL_LABELS.steps} (${seeded.runs.length})`
-      );
-      await expect(section.getByRole("heading", { level: 3 })).toHaveText(
-        tasks.map((task) => `${CONTROL_LABELS.steps_task} ${task}`)
-      );
       expect(
-        await section
-          .locator("[data-step-run]")
-          .evaluateAll((runs) => runs.map((run) => run.getAttribute("data-step-run"))),
-        `the runs are not in the order of the server's read at ${width} px`
-      ).toEqual(order);
-      await expect(section.getByRole("table")).toHaveCount(0);
-      expect(await stepsUnread(page), `a value of the steps is not whole at ${width} px`).toEqual(
+        await historyRuns(page),
+        `the runs are not newest first, each at its start, at ${width} px`
+      ).toEqual(newestFirst(seeded.runs));
+      await expect(historyPanel(page).getByRole("table")).toHaveCount(0);
+      await expect(marginShell(page).getByTestId("issue-steps")).toHaveCount(0);
+      expect(await runValuesUnread(page), `a value of a run is not whole at ${width} px`).toEqual(
         []
       );
+      expect(
+        await fieldsPastTheirEntry(page),
+        `a field does not fit its entry at ${width} px`
+      ).toEqual([]);
       await assertPageFits(page);
     }
   });
 });
 
-// The steps are read only once Details opens. A read Dispatch refuses is not asked again on its
-// own: Details says so at once with its Retry under the heading, which has no count yet, and only
-// the catch-up's next reads, 2 and 5 s after the opening, ask again - refused here too - never
-// retries 500 ms apart. Retry, pressed after those two reads and long before the catch-up's next
-// at 15 s, reads the steps again and draws every run. An issue no step ran on reads None under
-// its heading.
-// SLOW(>=2s): five step records written, the catch-up's two refused reads, and two issues loaded.
-test("Steps in Details says a refused read with a Retry that reads it again, and None where no step ran", async ({
-  browser,
-}) => {
-  await phase(browser, seedSteps, async (page, seeded) => {
+/**
+ * An issue whose runs Legion's daemon wrote after the issue was made, so each stands above the
+ * issue's own creation in the history, with a handoff of the tester's that no run reports: an
+ * implementation that passed, a review that failed and sent the task back to step 2, and the
+ * implementation's second run, which runs.
+ */
+async function seedRecentRuns(): Promise<{
+  handoff: string;
+  key: string;
+  runs: readonly string[];
+}> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Runs whose read is refused" });
+  const handoff = await createHandoff(
+    issue.key,
+    "test",
+    { phase: "test", summary: "A test pass no run reports." },
+    implementer
+  );
+  const agent = (role: string) => `legion-core-${issue.key.toLowerCase()}-${role}`;
+  const later = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+  const inputs: Parameters<typeof putStep>[2][] = [
+    {
+      agent: agent("implementer"),
+      ended_at: later(2),
+      generation: 1,
+      kind: "step",
+      model: "anthropic/claude-opus-5",
+      result: "passed",
+      role: "implementer",
+      started_at: later(1),
+      step: 2,
+      task: "default",
+      type: "implementation",
+    },
+    {
+      agent: agent("reviewer"),
+      ended_at: later(4),
+      generation: 1,
+      kind: "step",
+      model: "openai/gpt-6.1-sol",
+      result: "failed",
+      returned_to: 2,
+      role: "reviewer",
+      started_at: later(3),
+      step: 4,
+      task: "default",
+      type: "review",
+    },
+    {
+      agent: agent("implementer"),
+      generation: 1,
+      kind: "step",
+      role: "implementer",
+      started_at: later(5),
+      step: 2,
+      task: "default",
+      type: "implementation",
+    },
+  ];
+  const runs: string[] = [];
+  for (const input of inputs) {
+    const id = crypto.randomUUID();
+    await putStep(issue.key, id, input);
+    runs.push(id);
+  }
+  return { handoff: handoff.id, key: issue.key, runs };
+}
+
+// The runs are read only once Details opens. A read Dispatch refuses is not asked again on its
+// own: the history says so at once with its Retry under its heading, and every other entry it
+// reads stays drawn - the issue's creation and the handoff no run reports - with no run entry.
+// Only the catch-up's next reads, 2 and 5 s after the opening, ask again - refused here too -
+// never retries 500 ms apart. Retry, pressed after those two reads and long before the
+// catch-up's next at 15 s, reads the runs again, and each run's entry is drawn above the entries
+// drawn before, as each is newer than all of them (the check b-c-runs-failed, its runs half).
+// Then, on a load of its own, a read of the bodies Dispatch refuses says so in the entry of the
+// handoff it was for, with a Retry, and the handoff's phase, version, author and time stay; its
+// Retry, with the read let through, reads the body and the fields appear (its bodies half).
+// SLOW(>=2s): three step records and a handoff written, and the catch-up's two refused reads.
+test("the history says when the runs fail to read, with a Retry", async ({ browser }) => {
+  await phase(browser, seedRecentRuns, async (page, seeded) => {
     const reads: number[] = [];
     let refusing = true;
     await page.route(`**/api/v1/issues/${seeded.key}/steps`, (route) => {
@@ -6848,13 +6913,21 @@ test("Steps in Details says a refused read with a Retry that reads it again, and
     const settling = watchApiRequests(page);
     await gotoIssue(page, `/issues/${seeded.key}`);
     await expectLoadSettled(settling);
-    expect(reads, "the steps were read on a load that left Details shut").toEqual([]);
+    expect(reads, "the runs were read on a load that left Details shut").toEqual([]);
 
     await openDetails(page);
-    const section = stepsSection(page);
-    await expect(section.getByRole("alert")).toHaveText(ANSWER_LINES.steps_unreadable);
-    await expect(section.getByRole("heading", { level: 2 })).toHaveText(CONTROL_LABELS.steps);
-    await expect(section.locator("[data-step-run]")).toHaveCount(0);
+    const history = historyPanel(page);
+    await expect(history.getByRole("alert")).toHaveText(ANSWER_LINES.steps_unreadable);
+    await expect(historyHeading(page)).toBeVisible();
+    await expect(
+      handoffLineOf(page, seeded.handoff),
+      "the handoff no run reports went with the runs' failed read"
+    ).toBeVisible();
+    await expect(
+      historyEntries(page).filter({ hasText: "created the issue" }),
+      "the issue's creation went with the runs' failed read"
+    ).toHaveCount(1);
+    await expect(history.locator("[data-step-run]")).toHaveCount(0);
     // The catch-up's reads 2 and 5 s after the opening, inside the default wait of 15 s.
     await expect
       .poll(() => reads.length, { message: "the catch-up did not read again after the refusal" })
@@ -6864,25 +6937,75 @@ test("Steps in Details says a refused read with a Retry that reads it again, and
       gaps.every((gap) => gap >= 1_500),
       `a refused read was asked again ${gaps.join(" ms and ")} ms after the one before`
     ).toBe(true);
-    await expect(section.getByRole("alert")).toHaveText(ANSWER_LINES.steps_unreadable);
-    await expect(section.locator("[data-step-run]")).toHaveCount(0);
+    await expect(history.getByRole("alert")).toHaveText(ANSWER_LINES.steps_unreadable);
+    await expect(history.locator("[data-step-run]")).toHaveCount(0);
 
     refusing = false;
-    await section.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }).click();
-    await expect(section.getByRole("heading", { level: 2 })).toHaveText(
-      `${CONTROL_LABELS.steps} (${seeded.runs.length})`
-    );
-    await expect(section.locator("[data-step-run]")).toHaveCount(seeded.runs.length);
-    await expect(section.getByRole("alert")).toHaveCount(0);
-    expect(reads, "Retry did not read the steps once more").toHaveLength(4);
+    await history.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }).click();
+    for (const run of seeded.runs) {
+      await expect(stepRun(page, run), `Retry did not draw run ${run}`).toHaveCount(1);
+    }
+    expect(await historyRuns(page)).toEqual([...seeded.runs].reverse());
+    await expect(history.getByRole("alert")).toHaveCount(0);
+    await expect(handoffLineOf(page, seeded.handoff)).toBeVisible();
+    expect(reads, "Retry did not read the runs once more").toHaveLength(4);
 
+    // The bodies half, on a load of its own, whose page holds no body read yet.
+    const fields = handoffFieldsOf(page, seeded.handoff);
+    const summary = fields.filter({ hasText: "A test pass no run reports." });
+    await expect(summary).toHaveCount(1);
+    const line = (await handoffLineOf(page, seeded.handoff).textContent()) ?? "";
+    const bodiesReads: number[] = [];
+    let refusingBodies = true;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${seeded.key}/handoffs/bodies`,
+      (route) => {
+        bodiesReads.push(Date.now());
+        if (!refusingBodies) return route.fallback();
+        return route.fulfill({
+          body: JSON.stringify({ code: "INTERNAL", error: "refused" }),
+          contentType: "application/json",
+          status: 500,
+        });
+      }
+    );
+    // A load of the history's own address, which opens Details at the history, with the handoff
+    // brought into the view, where its body is read: the runs now drawn above it take it more
+    // than one screen below the top of Details at the issue's own address.
+    await gotoIssue(page, `/issues/${seeded.key}/activity`);
+    await handoffLineOf(page, seeded.handoff).scrollIntoViewIfNeeded();
+    const entry = history.locator(`[data-history-entry="handoff:${seeded.handoff}"]`);
+    await expect(entry.getByRole("alert")).toHaveText(ANSWER_LINES.handoff_unreadable);
+    await expect(
+      handoffLineOf(page, seeded.handoff),
+      "the handoff's phase, version, author or time went with its failed read"
+    ).toHaveText(line);
+    await expect(handoffLineOf(page, seeded.handoff).locator("time")).toHaveCount(1);
+    await expect(fields).toHaveCount(0);
+    expect(bodiesReads, "the bodies were not read once").toHaveLength(1);
+
+    refusingBodies = false;
+    await entry.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }).click();
+    await expect(summary, "Retry did not draw the handoff's fields").toHaveCount(1);
+    await expect(entry.getByRole("alert")).toHaveCount(0);
+    await expect(handoffLineOf(page, seeded.handoff)).toHaveText(line);
+    expect(bodiesReads, "Retry did not read the bodies once more").toHaveLength(2);
+  });
+});
+
+// An issue no step ran on draws no run entry and says no failure: its history holds its own
+// creation alone.
+// SLOW(>=2s): five step records written, and an issue loaded with Details opened.
+test("an issue with no run draws no run entry", async ({ browser }) => {
+  await phase(browser, seedSteps, async (page, seeded) => {
+    const reads = watchStepsReads(page, seeded.never);
     await gotoIssue(page, `/issues/${seeded.never}`);
     await openDetails(page);
-    await expect(section.getByRole("heading", { level: 2 })).toHaveText(
-      `${CONTROL_LABELS.steps} (0)`
-    );
-    await expect(section.getByText(CONTROL_LABELS.none, { exact: true })).toBeVisible();
-    await expect(section.locator("[data-step-run]")).toHaveCount(0);
+    await expect(historyEntries(page).filter({ hasText: "created the issue" })).toHaveCount(1);
+    await expect.poll(() => reads.answered(0), { message: "the runs were never read" }).toBe(true);
+    await expect(historyPanel(page).locator("[data-step-run]")).toHaveCount(0);
+    await expect(historyPanel(page).getByRole("alert")).toHaveCount(0);
+    await expect(marginShell(page).getByTestId("issue-steps")).toHaveCount(0);
   });
 });
 
@@ -6893,19 +7016,19 @@ const STEPS_QUIET_MS = 3_500;
 
 // A step record leaves Legion's daemon on a lane of its own and sends no event, so the event of
 // the phase it ends can reach the page, and the read that event's refresh starts can answer,
-// before the record reaches the server. Details draws the run all the same, at a later read of
-// the catch-up that refresh started, with no other event and no reload: here the record is
-// written only once that read has answered, and the heading then counts one run more.
+// before the record reaches the server. The history draws the run all the same, at a later read
+// of the catch-up that refresh started, with no other event and no reload: here the record is
+// written only once that read has answered, and its entry is then drawn, above the entries drawn
+// before, as its start is newer than all of them.
 // SLOW(>=2s): five step records written, the opening's catch-up waited out, and an event's.
-test("Steps in Details draws a run whose record reaches the server after its event's refresh has read", async ({
+test("the history draws a run whose record reaches the server after its event's refresh has read", async ({
   browser,
 }) => {
   await phase(browser, seedSteps, async (page, seeded) => {
     const reads = watchStepsReads(page, seeded.key);
     await gotoIssue(page, `/issues/${seeded.key}`);
     await openDetails(page);
-    const heading = stepsSection(page).getByRole("heading", { level: 2 });
-    await expect(heading).toHaveText(`${CONTROL_LABELS.steps} (${seeded.runs.length})`);
+    for (const run of seeded.runs) await expect(stepRun(page, run.id)).toHaveCount(1);
     // The opening's catch-up reads at once and 2 and 5 s on, then at 15 s: the quiet comes after
     // its 5 s read, and so no read of that catch-up's falls between the act below and its event's.
     await expect
@@ -6928,24 +7051,22 @@ test("Steps in Details draws a run whose record reaches the server after its eve
     const late = crypto.randomUUID();
     await putStep(seeded.key, late, {
       agent: `legion-core-${seeded.key.toLowerCase()}-reviewer`,
-      ended_at: stepAt("11:30"),
       generation: 1,
       kind: "step",
       model: "openai/gpt-6.1-sol",
-      result: "passed",
       role: "reviewer",
-      started_at: stepAt("11:05"),
+      started_at: new Date().toISOString(),
       step: 4,
       task: "default",
       type: "review",
     });
     // The catch-up the event started reads again 2 and 5 s after it: 10 s from here covers both
     // reads and the drawing of the second's answer, and ends before that catch-up's 15 s read.
-    await expect(heading, "the run written after its event's read was never drawn").toHaveText(
-      `${CONTROL_LABELS.steps} (${seeded.runs.length + 1})`,
-      { timeout: 10_000 }
-    );
-    await expect(stepRun(page, late)).toHaveCount(1);
+    await expect(
+      stepRun(page, late),
+      "the run written after its event's read was never drawn"
+    ).toHaveCount(1, { timeout: 10_000 });
+    expect(await historyRuns(page)).toHaveLength(seeded.runs.length + 1);
   });
 });
 
@@ -6992,14 +7113,14 @@ async function seedExperiment(): Promise<{ named: string; unnamed: string }> {
   return { named: named.key, unnamed: unnamed.key };
 }
 
-// Where the records of the issue's newest run, its highest generation, name an experiment,
-// Details' steps draw "Experiment <experiment>: variant <variant>" once, directly under their
-// heading and above their first task group, at 1440 px and at 390 px, and not the variant the
-// first generation drew. Where no record of the newest run names one, though the first
-// generation's does, they draw no such line. It carries no `@phone` tag: it reads the same markup
-// in the same order at both widths, which it sets itself, and the phone changes none of it.
+// Where the records of the issue's newest run, its highest generation, name an experiment, the
+// history draws "Experiment <experiment>: variant <variant>" once, directly under its heading and
+// above its entries, at 1440 px and at 390 px, and not the variant the first generation drew.
+// Where no record of the newest run names one, though the first generation's does, it draws no
+// such line. It carries no `@phone` tag: it reads the same markup in the same order at both
+// widths, which it sets itself, and the phone changes none of it.
 // SLOW(>=2s): nine step and experiment records written, and two issues loaded at two widths.
-test("Steps in Details names the experiment and the variant of the newest run once above its tasks, and none where none is named", async ({
+test("the history names the experiment and the variant of the newest run once under its heading, and none where none is named", async ({
   browser,
 }) => {
   await phase(browser, seedExperiment, async (page, seeded) => {
@@ -7007,41 +7128,41 @@ test("Steps in Details names the experiment and the variant of the newest run on
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${seeded.named}`);
       await openDetails(page);
-      const section = stepsSection(page);
+      const history = historyPanel(page);
       await expect(
-        section.getByRole("heading", { level: 2 }),
-        `the steps of ${seeded.named} do not count its three runs at ${width} px`
-      ).toHaveText(`${CONTROL_LABELS.steps} (3)`);
-      const line = section.locator("[data-step-variant]");
+        history.locator("[data-step-run]"),
+        `the history of ${seeded.named} does not draw its three runs at ${width} px`
+      ).toHaveCount(3);
+      const line = history.locator("[data-step-variant]");
       await expect(
         line,
-        `Details draws no experiment line for the newest run of ${seeded.named} at ${width} px`
+        `the history draws no experiment line for the newest run of ${seeded.named} at ${width} px`
       ).toHaveCount(1);
       await expect(line, `the experiment line at ${width} px`).toHaveText(
         "Experiment planning: variant b"
       );
       await expect(
-        section.getByText(/^Experiment /u),
-        `the steps draw more than one experiment line at ${width} px`
+        history.getByText(/^Experiment /u),
+        `the history draws more than one experiment line at ${width} px`
       ).toHaveCount(1);
-      await expect(section.locator("[data-step-task]")).toHaveCount(2);
       await expect(
-        section.locator("h2 + [data-step-variant] ~ [data-step-task]"),
-        `the experiment line is not directly under the heading and above both task groups at ${width} px`
-      ).toHaveCount(2);
+        history.locator("h2 + [data-step-variant]"),
+        `the experiment line is not directly under the heading at ${width} px`
+      ).toHaveCount(1);
+      const lineTop = (await line.boundingBox())?.y ?? Number.POSITIVE_INFINITY;
+      const firstRun = (await history.locator("[data-step-run]").first().boundingBox())?.y ?? 0;
+      expect(lineTop, `the experiment line is not above the runs at ${width} px`).toBeLessThan(
+        firstRun
+      );
 
       await gotoIssue(page, `/issues/${seeded.unnamed}`);
       await openDetails(page);
+      await expect(history.locator("[data-step-run]")).toHaveCount(2);
       await expect(
-        section.getByRole("heading", { level: 2 }),
-        `the steps of ${seeded.unnamed} do not count its two runs at ${width} px`
-      ).toHaveText(`${CONTROL_LABELS.steps} (2)`);
-      await expect(section.locator("[data-step-run]")).toHaveCount(2);
-      await expect(
-        section.getByText(/^Experiment /u),
-        `the steps of ${seeded.unnamed} draw an experiment its newest run does not name at ${width} px`
+        history.getByText(/^Experiment /u),
+        `the history of ${seeded.unnamed} draws an experiment its newest run does not name at ${width} px`
       ).toHaveCount(0);
-      await expect(section.locator("[data-step-variant]")).toHaveCount(0);
+      await expect(history.locator("[data-step-variant]")).toHaveCount(0);
     }
   });
 });
@@ -7101,25 +7222,27 @@ async function seedPlannedAndUnrunSteps(): Promise<{ planned: string; unrun: str
   return { ...seeded, unrun: unrun.key };
 }
 
-// Each task of the plan draws the tasks of the plan it needs on a line of its own, directly under
-// its heading and above its planned steps, in the words of today's Steps tab: "Needs docs,
-// default" for `release`, which needs both, and "Needs not recorded" for `cleanup`, whose plan
-// node was written with no needs. `docs` and `default`, which need none, and `earlier`, a task the
-// plan does not hold, draw no such line.
+// Each task of the plan draws the tasks of the plan it needs on a line of its own, in its group
+// under the History heading, directly under the group's heading and above its planned steps, in
+// the words of today's Steps tab: "Needs docs, default" for `release`, which needs both, and
+// "Needs not recorded" for `cleanup`, whose plan node was written with no needs. `docs` and
+// `default`, which need none, and `earlier`, a task the plan does not hold, draw no such line;
+// `earlier` holds a run and nothing the plan says of a task, so the history draws it as its run's
+// entry alone, with no group.
 // SLOW(>=2s): a plan and four step records written, and the issue loaded and Details opened.
-test("Steps in Details names the tasks of the plan each task needs, and says where its plan recorded none", async ({
+test("the history names the tasks of the plan each task needs, and says where its plan recorded none", async ({
   browser,
 }) => {
   await phase(browser, seedPlannedSteps, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.planned}`);
     await openDetails(page);
     await expect(
-      stepsSection(page).getByRole("heading", { level: 2 }),
-      `the steps of ${seeded.planned} do not count its four runs`
-    ).toHaveText(`${CONTROL_LABELS.steps} (4)`);
+      historyPanel(page).locator("[data-step-run]"),
+      `the history of ${seeded.planned} does not draw its four runs`
+    ).toHaveCount(4);
     await expect(
       stepTask(page, "release").locator("[data-step-needs]"),
-      "Details does not name the two tasks of the plan release needs"
+      "the history does not name the two tasks of the plan release needs"
     ).toHaveText("Needs docs, default");
     await expect(
       stepTask(page, "release").locator("h3 + [data-step-needs] + [data-step-planned]"),
@@ -7127,10 +7250,13 @@ test("Steps in Details names the tasks of the plan each task needs, and says whe
     ).toHaveCount(1);
     await expect(
       stepTask(page, "cleanup").locator("[data-step-needs]"),
-      "Details does not say that cleanup's plan node recorded no needs"
+      "the history does not say that cleanup's plan node recorded no needs"
     ).toHaveText("Needs not recorded");
+    for (const task of ["docs", "default"]) {
+      await expect(stepTask(page, task), `the history draws no group of ${task}`).toHaveCount(1);
+    }
+    await expect(taskRuns(page, "earlier"), "the history draws no run of earlier").toHaveCount(1);
     for (const task of ["docs", "default", "earlier"]) {
-      await expect(stepTask(page, task), `Details draws no group of ${task}`).toHaveCount(1);
       await expect(
         stepTask(page, task).locator("[data-step-needs]"),
         `${task}, which needs no task or which the plan does not hold, draws a line of needs`
@@ -7139,12 +7265,12 @@ test("Steps in Details names the tasks of the plan each task needs, and says whe
   });
 });
 
-// Each task of the plan lists the steps the plan gives it, named as today's Steps tab names the
-// list, above its runs: each step's place, its name and where it stands - its newest run's state,
-// in the words a run's result is drawn in, or not started before any run of it. `earlier`, a task
-// the plan does not hold, lists none.
+// Each task of the plan lists the steps the plan gives it in its group under the History
+// heading, named as today's Steps tab names the list, above its runs' entries: each step's place,
+// its name and where it stands - its newest run's state, in the words a run's result is drawn in,
+// or not started before any run of it. `earlier`, a task the plan does not hold, lists none.
 // SLOW(>=2s): a plan and four step records written, and the issue loaded and Details opened.
-test("Steps in Details lists the steps the plan gives each task, each with its place, name and state, above its runs", async ({
+test("the history lists the steps the plan gives each task, each with its place, name and state, above its runs", async ({
   browser,
 }) => {
   await phase(browser, seedPlannedSteps, async (page, seeded) => {
@@ -7161,17 +7287,21 @@ test("Steps in Details lists the steps the plan gives each task, each with its p
         exact: true,
         name: `Planned steps of task ${task}`,
       });
-      await expect(planned, `Details lists no planned steps of ${task}`).toHaveCount(1);
+      await expect(planned, `the history lists no planned steps of ${task}`).toHaveCount(1);
       await expect(
         planned.getByRole("listitem"),
         `the planned steps of ${task} do not each read their place, their name and their state`
       ).toHaveText([...steps]);
     }
     await expect(
-      stepTask(page, "default").locator("[data-step-planned] ~ ol [data-step-run]"),
+      taskRuns(page, "default").and(
+        historyPanel(page).locator(
+          '[data-step-task="default"]:has(> [data-step-planned]) ~ * [data-step-run]'
+        )
+      ),
       "default's planned steps are not above its two runs"
     ).toHaveCount(2);
-    await expect(stepTask(page, "earlier"), "Details draws no group of earlier").toHaveCount(1);
+    await expect(taskRuns(page, "earlier"), "the history draws no run of earlier").toHaveCount(1);
     await expect(
       stepTask(page, "earlier").locator("[data-step-planned]"),
       "earlier, which the plan does not hold, lists planned steps"
@@ -7179,12 +7309,12 @@ test("Steps in Details lists the steps the plan gives each task, each with its p
   });
 });
 
-// A task of the plan none of whose steps has run says so in place of its runs, in the words of
-// today's Steps tab, directly under its planned steps, and a task with a run says nothing of the
-// kind. An issue whose plan's tasks hold no run at all draws those tasks, each with that line,
-// under a heading that counts no run, and not the None of an issue that holds no task.
+// A task of the plan none of whose steps has run says so in its group under the History heading,
+// in the words of today's Steps tab, directly under its planned steps, and a task with a run says
+// nothing of the kind. An issue whose plan's tasks hold no run at all draws those tasks, each with
+// that line, and no run, and not the None of an issue that holds no task.
 // SLOW(>=2s): two plans and four step records written, and two issues loaded and Details opened.
-test("Steps in Details says a task of the plan has no run yet in place of its runs, and draws a plan none of whose steps ran rather than None", async ({
+test("the history says a task of the plan has no run yet in place of its runs, and draws a plan none of whose steps ran rather than None", async ({
   browser,
 }) => {
   await phase(browser, seedPlannedAndUnrunSteps, async (page, seeded) => {
@@ -7193,16 +7323,19 @@ test("Steps in Details says a task of the plan has no run yet in place of its ru
     for (const task of ["release", "cleanup"]) {
       await expect(
         stepTask(page, task).locator("[data-step-no-run]"),
-        `Details does not say that none of ${task}'s steps has run`
+        `the history does not say that none of ${task}'s steps has run`
       ).toHaveText(`No step of task ${task} has run yet.`);
       await expect(
         stepTask(page, task).locator("[data-step-planned] + [data-step-no-run]"),
         `${task}'s line is not directly under its planned steps`
       ).toHaveCount(1);
-      await expect(stepTask(page, task).locator("[data-step-run]")).toHaveCount(0);
+      await expect(taskRuns(page, task)).toHaveCount(0);
     }
+    for (const task of ["docs", "default"]) {
+      await expect(stepTask(page, task), `the history draws no group of ${task}`).toHaveCount(1);
+    }
+    await expect(taskRuns(page, "earlier"), "the history draws no run of earlier").toHaveCount(1);
     for (const task of ["docs", "default", "earlier"]) {
-      await expect(stepTask(page, task), `Details draws no group of ${task}`).toHaveCount(1);
       await expect(
         stepTask(page, task).locator("[data-step-no-run]"),
         `${task}, which ran, says that none of its steps has run`
@@ -7211,20 +7344,1221 @@ test("Steps in Details says a task of the plan has no run yet in place of its ru
 
     await gotoIssue(page, `/issues/${seeded.unrun}`);
     await openDetails(page);
-    const section = stepsSection(page);
+    const history = historyPanel(page);
     await expect(
-      section.getByRole("heading", { level: 2 }),
-      `the steps of ${seeded.unrun} count a run`
-    ).toHaveText(`${CONTROL_LABELS.steps} (0)`);
-    await expect(
-      section.locator("[data-step-no-run]"),
-      `Details does not draw the tasks of ${seeded.unrun}'s plan, each saying none of its steps has run`
+      history.locator("[data-step-no-run]"),
+      `the history does not draw the tasks of ${seeded.unrun}'s plan, each saying none of its steps has run`
     ).toHaveText(["No step of task default has run yet.", "No step of task docs has run yet."]);
+    // The runs are read once the lines above are drawn, so no run is drawn from that read on.
     await expect(
-      section.getByText(CONTROL_LABELS.none, { exact: true }),
-      `the steps of ${seeded.unrun}, whose plan holds two tasks, read None`
+      history.locator("[data-step-run]"),
+      `the history of ${seeded.unrun} draws a run`
+    ).toHaveCount(0);
+    await expect(
+      history.getByText(CONTROL_LABELS.none, { exact: true }),
+      `the history of ${seeded.unrun}, whose plan holds two tasks, reads None`
     ).toHaveCount(0);
   });
+});
+
+/** The handoffs and the runs of the timeline's seed, by what each is. */
+interface TimelineSeed {
+  /** The run of an earlier day, which reports the plan's handoff. */
+  readonly earlier: SeededRun;
+  /** The handoffs, by their phase: three a run reports, and the tester's, which none reports. */
+  readonly handoffs: {
+    readonly implement: string;
+    readonly plan: string;
+    readonly review: string;
+    readonly unreported: string;
+  };
+  readonly key: string;
+  /** Today's runs, newest first, each with the labelled values the history draws of it. */
+  readonly runs: readonly SeededRun[];
+}
+
+/** A commit's id, a path and an address as real handoffs hold them: each one word with no space,
+ *  40, 140 and 200 characters long, wider than an entry at 390 px. */
+const LONG_SHA = "3f9c2a7e1b4d6f8091a2b3c4d5e6f708192a3b4c";
+const LONG_PATH = `packages/dispatch/${"nested-directory/".repeat(6)}handoff-body-load.ts`;
+const LONG_URL = `https://example.com/${"segment-".repeat(22)}page`;
+
+/**
+ * The issue of the one timeline: 22 threads the project's daemon began three days ago, more than
+ * one page of the history and older than everything else; a run of the planner's on an earlier
+ * day that reports the plan's handoff; today, an implementation that passed and reports its
+ * handoff, whose body holds a list and an object, and a commit's id, a path and an address with
+ * no space in them, at the top, in a list and in an object; a review that failed, sent the task
+ * back to step 2 and reports its handoff, whose findings are a list of objects; and the
+ * implementation's second run, which runs and reports none; and the tester's handoff, which no
+ * run reports.
+ */
+async function seedTimeline(): Promise<TimelineSeed> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "One timeline of runs" });
+  const threeDaysAgo = Date.now() - 3 * 24 * 3_600_000;
+  for (let index = 0; index < 22; index += 1) {
+    const note = await createMessage(
+      issue.key,
+      { body: `An older note of the daemon's, ${index}.` },
+      asDaemon
+    );
+    await setCreatedAt("messages", note.id, new Date(threeDaysAgo + index * 60_000).toISOString());
+  }
+  const write = async (phase: string, body: object) =>
+    (await createHandoff(issue.key, phase, { phase, issue: issue.key, ...body }, implementer)).id;
+  const handoffs = {
+    plan: await write("plan", { summary: "The plan of the timeline." }),
+    implement: await write("implement", {
+      summary:
+        "The first pass of the timeline: the history draws each run as one entry with the handoff it reported.",
+      filesChanged: ["web/src/a.ts", "web/src/b.ts"],
+      implementerProof: { verdict: "verified", how: "Each check passed." },
+      head: LONG_SHA,
+      commits: [LONG_PATH, LONG_SHA],
+      links: { pullRequest: LONG_URL },
+    }),
+    review: await write("review", {
+      decision: "changes_requested",
+      keyFindings: [{ severity: "minor", file: "web/src/a.ts" }],
+    }),
+    unreported: await write("test", { summary: "A test pass no run reports." }),
+  };
+  const agent = (role: string) => `legion-core-${issue.key.toLowerCase()}-${role}`;
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const { none, step_results: results } = CONTROL_LABELS;
+  const run = (input: SeededRun["input"], fields: SeededRun["fields"]): SeededRun => ({
+    ended: input.ended_at ?? null,
+    fields: { ...fields, task: input.task ?? "" },
+    id: crypto.randomUUID(),
+    input,
+    started: input.started_at ?? null,
+  });
+  const earlier = run(
+    {
+      agent: agent("planner"),
+      ended_at: ago(25 * 60),
+      generation: 1,
+      kind: "step",
+      model: "anthropic/claude-opus-5",
+      report: handoffs.plan,
+      result: "passed",
+      role: "planner",
+      started_at: ago(26 * 60),
+      step: 1,
+      task: "default",
+      type: "planning",
+    },
+    { agent: agent("planner"), attempt: "1", result: results.passed, role: "planner", step: "1" }
+  );
+  const runs = [
+    run(
+      {
+        agent: agent("implementer"),
+        generation: 1,
+        kind: "step",
+        role: "implementer",
+        started_at: ago(2),
+        step: 2,
+        task: "default",
+        type: "implementation",
+      },
+      {
+        agent: agent("implementer"),
+        attempt: "2",
+        model: none,
+        result: results.running,
+        role: "implementer",
+        step: "2",
+        type: "implementation",
+      }
+    ),
+    run(
+      {
+        agent: agent("reviewer"),
+        ended_at: ago(2),
+        generation: 1,
+        kind: "step",
+        model: "openai/gpt-6.1-sol",
+        report: handoffs.review,
+        result: "failed",
+        returned_to: 2,
+        role: "reviewer",
+        started_at: ago(3),
+        step: 4,
+        task: "default",
+        type: "review",
+      },
+      {
+        agent: agent("reviewer"),
+        attempt: "1",
+        model: "openai/gpt-6.1-sol",
+        result: results.failed,
+        returned_to: "step 2",
+        role: "reviewer",
+        step: "4",
+        type: "review",
+      }
+    ),
+    run(
+      {
+        agent: agent("implementer"),
+        ended_at: ago(3),
+        generation: 1,
+        kind: "step",
+        model: "anthropic/claude-opus-5",
+        report: handoffs.implement,
+        result: "passed",
+        role: "implementer",
+        started_at: ago(4),
+        step: 2,
+        task: "default",
+        type: "implementation",
+      },
+      {
+        agent: agent("implementer"),
+        attempt: "1",
+        model: "anthropic/claude-opus-5",
+        result: results.passed,
+        role: "implementer",
+        step: "2",
+        type: "implementation",
+      }
+    ),
+  ];
+  for (const seeded of [earlier, ...[...runs].reverse()]) {
+    await putStep(issue.key, seeded.id, seeded.input);
+  }
+  return { earlier, handoffs, key: issue.key, runs };
+}
+
+/** Checks that `run`'s entry draws every labelled value the seed holds of it, its two times
+ *  among them, and no step it went back to where its record names none. */
+async function expectRunDrawn(page: Page, run: SeededRun, what: string): Promise<void> {
+  const drawn = stepRun(page, run.id);
+  await expect(drawn, `${what}: the history draws no entry of run ${run.id}`).toHaveCount(1);
+  for (const [field, value] of Object.entries(run.fields)) {
+    await expect(
+      drawn.locator(`[data-step-field="${field}"] > dd`),
+      `${what}: the ${field} of run ${run.id}`
+    ).toHaveText(value);
+  }
+  await expect(
+    drawn.locator('[data-step-field="returned_to"]'),
+    `${what}: run ${run.id} names a step it went back to that its record does not`
+  ).toHaveCount(run.fields.returned_to === undefined ? 0 : 1);
+  for (const [field, at] of [
+    ["started", run.started],
+    ["ended", run.ended],
+  ] as const) {
+    const value = drawn.locator(`[data-step-field="${field}"] > dd`);
+    await expect(value, `${what}: the ${field} of run ${run.id}`).toHaveText(
+      at === null ? CONTROL_LABELS.none : await drawnInstant(page, at)
+    );
+    // The server writes an instant in its own form (`…55.91Z` for the seed's `…55.910Z`), so the
+    // row compares the instant the element names, not its text.
+    if (at !== null) {
+      await expect
+        .poll(
+          async () => Date.parse((await value.locator("time").getAttribute("datetime")) ?? ""),
+          { message: `${what}: the ${field} of run ${run.id} names another instant` }
+        )
+        .toBe(Date.parse(at));
+    }
+  }
+}
+
+// The history is the issue's one timeline (the check b-c-timeline): each run is one entry,
+// newest first, with its task, step, role, type, agent, model, attempt, start, end and result,
+// and the step it went back to where it sent the work back. The handoff each run reports is drawn
+// open in its entry, a list as numbered entries and an object as keys with values, and folds only
+// at its fold control; the handoff no run reports has an entry of its own, open too; and the run
+// of an earlier day draws its handoff open at `/activity`, with no day folded. A fold the reader
+// made stays through a run written live, Details shut and opened, and the history's next page.
+// No Steps section is drawn, and no other part of the page lists a run or a handoff. On the
+// phone each field fits its entry's box. Then the parts the later tasks of the plan finish: the
+// page read the bodies of the entries in view in one request and sent no read of one handoff
+// (t7), and the folded handoff's page address opens it again (t8).
+// SLOW(>=2s): 22 messages, four handoffs and four runs written, and the history read live.
+test("the history is the one timeline: each run holds the handoff it reported @phone", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const seeded = await seedTimeline();
+  const alice = await reader(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const handoffReads: string[] = [];
+    const bodiesReads: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (/^\/api\/v1\/handoffs\/[0-9a-f-]{36}$/u.test(path)) handoffReads.push(path);
+      if (path === `/api/v1/issues/${seeded.key}/handoffs/bodies`) bodiesReads.push(path);
+    });
+    await gotoIssue(page, `/issues/${seeded.key}/activity`);
+    const history = historyPanel(page);
+    await expect(history).toBeVisible();
+    const { earlier, handoffs, runs } = seeded;
+
+    // The run of an earlier day, at `/activity` and with no press: its entry stands in its own
+    // day, and the handoff it reports is drawn open there, as no day of the history is folded.
+    // A body is read once its entry is within one screen of Details' view (R6), and at 390 px
+    // that run stands further down, so the reader scrolls to it, which presses nothing.
+    const earlierRun = stepRun(page, earlier.id);
+    await expect(earlierRun, "the run of an earlier day is not drawn").toHaveCount(1);
+    await earlierRun.scrollIntoViewIfNeeded();
+    await expect(
+      earlierRun.locator(
+        `[data-handoff-line="${handoffs.plan}"] ~ span [data-handoff-field="summary"]`
+      ),
+      "the handoff of an earlier day is not drawn open"
+    ).toHaveText(/The plan of the timeline\.$/u);
+    const { date } = await historyDayOf(page, earlier.started ?? "");
+    await expect(earlierRun.locator("xpath=ancestor::li[@data-history-day][1]")).toHaveAttribute(
+      "data-history-day",
+      date
+    );
+
+    for (const run of runs) await expectRunDrawn(page, run, "today's runs");
+    await expectRunDrawn(page, earlier, "the run of an earlier day");
+    expect(await historyRuns(page), "the runs are not one entry each, newest first").toEqual([
+      ...runs.map((run) => run.id),
+      earlier.id,
+    ]);
+
+    // Each handoff a run reports is drawn open in that run's entry, and in no other place.
+    const [running, reviewRun, implementRun] = runs;
+    if (running === undefined || reviewRun === undefined || implementRun === undefined) {
+      throw new Error("the seed wrote three runs today");
+    }
+    for (const [run, handoff] of [
+      [implementRun, handoffs.implement],
+      [reviewRun, handoffs.review],
+      [earlier, handoffs.plan],
+    ] as const) {
+      await expect(
+        stepRun(page, run.id).locator(`[data-handoff-line="${handoff}"]`),
+        `run ${run.id} does not hold the handoff it reports`
+      ).toHaveCount(1);
+      await expect(page.locator(`[data-handoff-line="${handoff}"]`)).toHaveCount(1);
+      await expect(handoffFoldControl(page, handoff)).toHaveAttribute("aria-expanded", "true");
+    }
+    await expect(stepRun(page, running.id).locator("[data-handoff-line]")).toHaveCount(0);
+    const implementFields = handoffFieldsOf(page, handoffs.implement);
+    await expect(
+      implementFields.filter({ hasText: "The first pass of the timeline:" }),
+      "the implementation's handoff is not drawn open"
+    ).toHaveCount(1);
+    await expect(
+      history.locator(
+        `[data-handoff-line="${handoffs.implement}"] ~ span [data-handoff-field="filesChanged"] ol > li`
+      ),
+      "a list is not drawn as numbered entries"
+    ).toHaveText(["web/src/a.ts", "web/src/b.ts"]);
+    await expect(
+      history.locator(
+        `[data-handoff-line="${handoffs.implement}"] ~ span [data-handoff-field="implementerProof"] [data-handoff-key="verdict"] > dd`
+      ),
+      "an object is not drawn as its keys with their values"
+    ).toHaveText("verified");
+    await expect(
+      history.locator(
+        `[data-handoff-line="${handoffs.review}"] ~ span [data-handoff-field="keyFindings"] ol > li [data-handoff-key="severity"] > dd`
+      )
+    ).toHaveText(["minor"]);
+
+    // The handoff no run reports: an entry of its own, open too.
+    const unreported = history.locator(`[data-history-entry="handoff:${handoffs.unreported}"]`);
+    await expect(unreported).toHaveCount(1);
+    await expect(unreported.locator("[data-step-run]")).toHaveCount(0);
+    await expect(unreported.locator('[data-handoff-field="summary"]')).toHaveText(
+      /A test pass no run reports\.$/u
+    );
+
+    // No Steps section, and no other part of the page lists a run or a handoff.
+    await expect(page.getByTestId("issue-steps")).toHaveCount(0);
+    await expect(page.locator("[data-step-run]")).toHaveCount(
+      await history.locator("[data-step-run]").count()
+    );
+    await expect(page.locator("[data-handoff-line]")).toHaveCount(
+      await history.locator("[data-handoff-line]").count()
+    );
+
+    if (test.info().project.name === "iphone") {
+      expect(await fieldsPastTheirEntry(page), "a field does not fit its entry's box").toEqual([]);
+    }
+
+    // The fold control folds a handoff and opens it again; folded once more, it stays folded.
+    // The handoff no run reports is the one folded, so that the run written live below takes it
+    // into its own entry: a fold held in the handoff's own drawing would go with that move.
+    const fold = handoffFoldControl(page, handoffs.unreported);
+    const unreportedFields = handoffFieldsOf(page, handoffs.unreported);
+    await fold.click();
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await expect(unreportedFields).toHaveCount(0);
+    await fold.click();
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await expect(unreportedFields.first()).toBeVisible();
+    await fold.click();
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+
+    // A run written while the history is open, which it follows live, and which reports the
+    // folded handoff: the handoff moves into the run's entry and stays folded there.
+    const live = crypto.randomUUID();
+    await putStep(seeded.key, live, {
+      agent: `legion-core-${seeded.key.toLowerCase()}-tester`,
+      generation: 1,
+      kind: "step",
+      report: handoffs.unreported,
+      role: "tester",
+      started_at: new Date().toISOString(),
+      step: 3,
+      task: "default",
+      type: "test",
+    });
+    await expect(
+      stepRun(page, live).locator(`[data-handoff-line="${handoffs.unreported}"]`),
+      "the run written live, with the handoff it reports, is not drawn"
+    ).toHaveCount(1, { timeout: 20_000 });
+    await expect(fold, "a live update opened the folded handoff").toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+
+    // Details shut and opened again, at the issue's own address, where shutting Details takes
+    // the history away with it.
+    await navigateInApp(page, `/issues/${seeded.key}`);
+    await closeDetails(page);
+    await expect(history).toHaveCount(0);
+    await openDetails(page);
+    await expect(stepRun(page, live)).toHaveCount(1);
+    await expect(fold, "Details opened again drew the folded handoff open").toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+
+    // The history's next page, which the seed's older threads fill.
+    const entries = await historyEntries(page).count();
+    await historyShowMore(page).click();
+    await expect.poll(() => historyEntries(page).count()).toBeGreaterThan(entries);
+    await expect(fold, "the next page drew the folded handoff open").toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+
+    // t7: the bodies of the entries in view are read in one request, and no handoff alone.
+    if (test.info().project.name !== "iphone") {
+      expect(
+        handoffReads,
+        "the page read a handoff's body by a read of that handoff alone"
+      ).toEqual([]);
+      expect(bodiesReads.length, "the page read no bodies in one request").toBeGreaterThan(0);
+    }
+
+    // t8: the folded handoff's page address opens it again.
+    await navigateInApp(page, `/issues/${seeded.key}/handoffs/${handoffs.unreported}`);
+    await expect(fold, "the handoff's page address did not open it").toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
+  } finally {
+    await alice.close();
+  }
+});
+
+/** `count` short strings, each 40 characters, the first naming `label`. */
+function shortStrings(label: string, count: number): string[] {
+  return Array.from({ length: count }, (_, index) => `${label}, entry ${index}`.padEnd(40, "."));
+}
+
+/**
+ * The body of a handoff whose stored text the bodies answer sends as exactly `size` bytes, as
+ * Go's `json.Marshal` of that text counts them: one JSON object with one list of short strings
+ * (`shortStrings`), the last padded to the size. The text holds no character JSON escapes but
+ * its quotes, so it is sent as its length, its own two quotes and one byte more for each quote
+ * in it: 45 bytes for each item of 40 characters, with its comma.
+ */
+function handoffSentAs(label: string, size: number): { items: string[] } {
+  const sent = (items: readonly string[]) => JSON.stringify(JSON.stringify({ items })).length;
+  const items = shortStrings(label, Math.floor((size - sent([])) / 45));
+  const last = items.length - 1;
+  items[last] = `${items[last]}${".".repeat(size - sent(items))}`;
+  if (sent(items) !== size) {
+    throw new Error(`the body of ${label} is sent as ${sent(items)} bytes, not ${size}`);
+  }
+  return { items };
+}
+
+/** An issue of the band's seed and its handoffs, newest first, as the history draws them. */
+interface BandIssue {
+  readonly handoffs: readonly string[];
+  readonly key: string;
+}
+
+/**
+ * The two issues of the band (the check b-c-band). `runs`: twenty runs of the implementer, two
+ * minutes apart, each reporting a handoff of about 20,000 bytes, whose summary names its run and
+ * whose notes are a list of 440 short strings, so the entries reach well past one screen at
+ * every width. `large`: six handoffs no run reports, each sent as 250,000 bytes, so the bodies
+ * route answers the first four asked and leaves two.
+ */
+async function seedBand(): Promise<{ readonly large: BandIssue; readonly runs: BandIssue }> {
+  await createProject({ key: "CORE", name: "Core" });
+  const runs = await createIssue({
+    project: "CORE",
+    title: "Twenty runs, each with a large handoff",
+  });
+  const reported: string[] = [];
+  for (let run = 1; run <= 20; run += 1) {
+    const handoff = await createHandoff(
+      runs.key,
+      "implement",
+      {
+        phase: "implement",
+        summary: `The handoff of run ${run}.`,
+        notes: shortStrings(`Run ${run}`, 440),
+      },
+      implementer
+    );
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    await putStep(runs.key, crypto.randomUUID(), {
+      agent: `legion-core-${runs.key.toLowerCase()}-implementer`,
+      ended_at: ago(60 - 2 * run),
+      generation: 1,
+      kind: "step",
+      model: "anthropic/claude-opus-5",
+      report: handoff.id,
+      result: "passed",
+      role: "implementer",
+      started_at: ago(61 - 2 * run),
+      step: 2,
+      task: "default",
+      type: "implementation",
+    });
+    reported.unshift(handoff.id);
+  }
+  const large = await createIssue({ project: "CORE", title: "Six handoffs of 250,000 bytes" });
+  const written: string[] = [];
+  for (let index = 1; index <= 6; index += 1) {
+    const body = handoffSentAs(`Handoff ${index}`, 250_000);
+    written.unshift((await createHandoff(large.key, "review", body, implementer)).id);
+  }
+  return {
+    large: { handoffs: written, key: large.key },
+    runs: { handoffs: reported, key: runs.key },
+  };
+}
+
+/** The entry of the history the point (`x`, `y`) of the page stands in: its id, and its top. */
+function entryAtPoint(page: Page, x: number, y: number): Promise<{ id: string; top: number }> {
+  return page.evaluate(
+    ([atX, atY]) => {
+      const entry = document.elementFromPoint(atX, atY)?.closest("[data-history-entry]");
+      const id = entry?.getAttribute("data-history-entry");
+      if (entry == null || id == null) throw new Error(`no entry of the history at ${atX}, ${atY}`);
+      return { id, top: entry.getBoundingClientRect().top };
+    },
+    [x, y] as const
+  );
+}
+
+/** The top of the history's entry `id` on the screen. */
+async function entryTop(page: Page, id: string): Promise<number> {
+  // The row waited for the entry drawn before it reads this, so one instant's box is its box.
+  const box = await historyPanel(page).locator(`[data-history-entry="${id}"]`).boundingBox();
+  if (box === null) throw new Error(`the history draws no entry ${id}`);
+  return box.y;
+}
+
+/**
+ * The band's first half, over `runs`: the first read of the bodies names only the handoffs
+ * within one screen of Details' view, in the order drawn, and while it is held each of their
+ * entries draws its handoff's phase, version, author and time and the word for a body being
+ * read. Then the reader turns the wheel until the topmost handoff not read yet stands half a
+ * screen above the view: the scroll sends the next read, which asks for it, and as the bodies of
+ * the entries above the reader's arrive, the entry under the reader's pointer keeps its top.
+ */
+async function readTheBand(page: Page, runs: BandIssue): Promise<void> {
+  const held = await holdBodiesReads(page, runs.key);
+  await gotoIssue(page, `/issues/${runs.key}/activity`);
+  await expect(historyPanel(page)).toBeVisible();
+  await expect.poll(() => held.reads.length, { message: "the history read no body" }).toBe(1);
+  const first = held.reads[0];
+  if (first === undefined) throw new Error("the history read no body");
+  // The read is held, so every entry stands where it stood as the page sent it.
+  const places = await bandPlaces(page, runs.handoffs);
+  const near = runs.handoffs.filter((id) => places[id]?.near === true);
+  const edge = runs.handoffs.filter((id) => places[id]?.edge === true);
+  expect(
+    runs.handoffs.length - near.length,
+    "every handoff stands within one screen of the view, so the seed proves nothing"
+  ).toBeGreaterThan(0);
+  expect(first.ids.length).toBeLessThanOrEqual(HANDOFF_BODIES_MAX_IDS);
+  expect(
+    first.ids.filter((id) => !near.includes(id) && !edge.includes(id)),
+    "the first read asks for a handoff beyond one screen of the view"
+  ).toEqual([]);
+  expect(
+    near.filter((id) => !first.ids.includes(id) && !edge.includes(id)),
+    "the first read leaves out a handoff within one screen of the view"
+  ).toEqual([]);
+  expect(first.ids, "the first read does not ask in the order drawn").toEqual(
+    runs.handoffs.filter((id) => first.ids.includes(id))
+  );
+  for (const id of first.ids) {
+    const version = runs.handoffs.length - runs.handoffs.indexOf(id);
+    const line = handoffLineOf(page, id);
+    await expect(
+      line,
+      `the pending handoff ${id} does not name its phase and version`
+    ).toContainText(`recorded the implement handoff, version ${version}`);
+    await expect(line, `the pending handoff ${id} does not name its author`).toContainText(
+      implementer.origin.session_title
+    );
+    await expect(line.locator("time"), `the pending handoff ${id} does not say when`).toHaveCount(
+      1
+    );
+    await expect(
+      historyPanel(page).locator(`[data-handoff-line="${id}"] ~ span [role="status"]`),
+      `the pending handoff ${id} does not say its body is being read`
+    ).toHaveText(ANSWER_LINES.loading_handoff);
+  }
+  await first.release();
+  for (const id of first.ids) {
+    await expect(handoffFieldsOf(page, id).filter({ hasText: "The handoff of run" })).toHaveCount(
+      1
+    );
+  }
+
+  // The reader turns the wheel, the pointer at the middle of Details' view, until the topmost
+  // handoff not read yet stands half a screen above the view.
+  const unread = runs.handoffs.find((id) => !first.ids.includes(id));
+  if (unread === undefined) throw new Error("the first read asked for every handoff");
+  const view = await historyViewport(page);
+  // The history was waited for visible above, so its box is drawn at this instant.
+  const panel = await historyPanel(page).boundingBox();
+  if (panel === null) throw new Error("the history has no box");
+  const x = panel.x + panel.width / 2;
+  const y = (view.top + view.bottom) / 2;
+  // Every handoff's line was drawn before the first read went out, so its place has a box now.
+  const unreadTop = await historyPanel(page)
+    .locator(`[data-handoff-line="${unread}"] ~ span`)
+    .boundingBox();
+  if (unreadTop === null) throw new Error(`the history draws no handoff ${unread}`);
+  await page.mouse.move(x, y);
+  await page.mouse.wheel(0, unreadTop.y - view.top + (view.bottom - view.top) / 2);
+  let last = Number.NaN;
+  await expect
+    .poll(
+      async () => {
+        const now = await historyScrollTop(page);
+        const still = now === last;
+        last = now;
+        return still;
+      },
+      { intervals: [200], message: "the wheel's scroll of Details never came to rest" }
+    )
+    .toBe(true);
+  await page.mouse.move(x, y + 1);
+  await expect.poll(() => held.reads.length, { message: "the scroll read no body" }).toBe(2);
+  const second = held.reads[1];
+  expect(second?.ids, "the scroll's read does not ask for the handoff it brought near").toContain(
+    unread
+  );
+  expect(
+    (await bandPlaces(page, [unread]))[unread]?.above,
+    "the handoff the scroll brought near stands in the view, not above it"
+  ).toBe(true);
+  const reading = await entryAtPoint(page, x, y + 1);
+  held.passAll();
+  for (const id of second?.ids ?? []) {
+    await expect(handoffFieldsOf(page, id).filter({ hasText: "The handoff of run" })).toHaveCount(
+      1
+    );
+  }
+  await expect
+    .poll(async () => Math.abs((await entryTop(page, reading.id)) - reading.top), {
+      message: `the entry under the reader's pointer (${reading.id}) moved as bodies above it arrived`,
+    })
+    .toBeLessThanOrEqual(1);
+}
+
+/**
+ * The band's second half, over `large`: the first read asks for the six handoffs newest first,
+ * and its answer leaves the two oldest. With the reader not scrolling, 2 seconds after that
+ * answer is drawn the page asks for the left ones whose entries stand within one screen of the
+ * view as it asks, and for none beyond it. The row holds that read and measures the band while
+ * it is held, so the measure is taken at the request and nothing the read brings has moved an
+ * entry; where the page sends no such read, the band is measured at the end of the window, and
+ * no left one may stand within one screen then. `every` says that the viewport holds the six in
+ * its view, so both are asked for. Answers the viewport's height that holds the six, as drawn
+ * once their bodies are.
+ */
+async function readTheLeftIds(page: Page, large: BandIssue, every: boolean): Promise<number> {
+  const held = await holdBodiesReads(page, large.key);
+  await gotoIssue(page, `/issues/${large.key}/activity`);
+  await expect.poll(() => held.reads.length, { message: "the history read no body" }).toBe(1);
+  const first = held.reads[0];
+  if (first === undefined) throw new Error("the history read no body");
+  expect(first.ids, "the first read does not ask for the six handoffs, newest first").toEqual(
+    large.handoffs
+  );
+  await first.release();
+  const answered = first.answeredAt() ?? Date.now();
+  const left = large.handoffs.slice(4);
+  expect(first.left(), "the answer does not leave the two oldest handoffs").toEqual(left);
+  for (const id of large.handoffs.slice(0, 4)) {
+    await expect(handoffFieldsOf(page, id)).toHaveCount(1);
+  }
+  // The window the claim is about: 2 s after the answer is drawn the page asks for the left ids
+  // in the band, and 1.5 s more lets that read reach the route. The row waits to its end before
+  // it measures only where the page sends no read in it.
+  const windowEnd = Date.now() + 3_500;
+  const later = await held.sentBy(1, windowEnd);
+  // The read is held, so each left handoff stands where it stood as the page sent it; with no
+  // read, it stands where it stands at the window's end.
+  const places = await bandPlaces(page, left);
+  const near = left.filter((id) => places[id]?.near === true);
+  if (later !== undefined) {
+    expect(
+      later.sentAt - answered,
+      "the left handoffs were asked for sooner than 2 s after the answer"
+    ).toBeGreaterThanOrEqual(1_900);
+  }
+  expect(
+    left.filter((id) => places[id]?.edge === true),
+    "a left handoff stands at an edge of the band, where the row cannot tell which side"
+  ).toEqual([]);
+  expect(near, "the viewport does not hold the six handoffs within one screen").toEqual(
+    every ? left : near
+  );
+  expect(
+    later === undefined ? [] : [later.ids],
+    "the reads after the first do not ask for the left handoffs within one screen alone"
+  ).toEqual([near].filter((ids) => ids.length > 0));
+  held.passAll();
+  for (const id of near) await expect(handoffFieldsOf(page, id)).toHaveCount(1);
+  // The page asks for the left ids once: no other read of bodies comes in the rest of the window.
+  if (later !== undefined) {
+    expect(
+      await held.sentBy(2, windowEnd),
+      "the reads after the first do not ask for the left handoffs within one screen alone"
+    ).toBeUndefined();
+  }
+  // The four bodies were waited for drawn above, so the last entry has its box at this instant.
+  const lastEntry = await historyPanel(page)
+    .locator(`[data-history-entry="handoff:${large.handoffs.at(-1)}"]`)
+    .boundingBox();
+  const view = await historyViewport(page);
+  const size = page.viewportSize();
+  if (lastEntry === null || size === null) throw new Error("the history has no box");
+  return size.height + Math.max(0, Math.ceil(lastEntry.y + lastEntry.height - view.bottom)) + 120;
+}
+
+// The history reads a handoff's body only once the handoff's entry is within one screen of
+// Details' view (the check b-c-band): the first read names those within one screen alone, each
+// pending entry draws its handoff's phase, version, author and time and the word for a body
+// being read, a scroll sends the next read, and the reader's entry keeps its place as the bodies
+// of entries above it arrive. An answer that leaves ids, as the route's 1 MiB leaves two of six
+// bodies of 250,000 bytes, is followed 2 seconds after it is drawn by a read of the left ids
+// within one screen as they stand when the page sends it, which the row measures while it holds
+// that read, and of none beyond; at a viewport tall enough that all six stand within one screen,
+// that read names both. It carries `@phone` for the reader's place at 390 px, where the entries
+// are tallest and the place-keeping control of the check is read.
+// SLOW(>=2s): 26 handoffs and 20 runs written, three loads, and two waits of 2 s to 3.5 s.
+test("the history reads the bodies of the entries near the view and keeps the reader in place @phone", async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  const seeded = await seedBand();
+  const alice = await reader(browser, "alice");
+  try {
+    await readTheBand(await alice.newPage(), seeded.runs);
+    const height = await readTheLeftIds(await alice.newPage(), seeded.large, false);
+    const tall = await alice.newPage();
+    const size = tall.viewportSize();
+    if (size === null) throw new Error("the page has no viewport");
+    await tall.setViewportSize({ height, width: size.width });
+    await readTheLeftIds(tall, seeded.large, true);
+  } finally {
+    await alice.close();
+  }
+});
+
+/** The issues of the handoffs' page addresses (the check b-c-address), with the handoffs and the
+ *  run their addresses name. */
+interface AddressSeed {
+  /** The plan's handoff, written three days ago, which no run reports, at `earlierAt`. */
+  readonly earlier: string;
+  readonly earlierAt: string;
+  readonly key: string;
+  /** The four handoffs written after `today`, each sent as 200,000 bytes, so they stand above it. */
+  readonly large: readonly string[];
+  /** The newest run, half an hour old, under every entry of today written after it. */
+  readonly newestRun: string;
+  /** An issue whose handoff was written before 205 status moves: neither the log's first page of
+   *  200 events nor the history's first 20 entries holds it. */
+  readonly paged: { readonly key: string; readonly older: string };
+  /** The handoff of today, under the four of 200,000 bytes and twelve notes of the daemon's, so
+   *  that it stands below the first screen of today's Conversation tab too. */
+  readonly today: string;
+  /** When yesterday's run started, the day between today and `earlierAt`. */
+  readonly yesterdayAt: string;
+}
+
+/** Dates handoff `id` of issue `key`, and the `handoff.recorded` event of its write, at `at`: the
+ *  server stamps both with the moment of the write. */
+async function dateHandoff(key: string, id: string, at: string): Promise<void> {
+  await sql(
+    `UPDATE handoffs SET created_at = ${sqlLiteral(at)}::timestamptz WHERE id = ${sqlLiteral(id)}::uuid`
+  );
+  const recorded = (await allEvents(key)).find(
+    (event) => event.type === "handoff.recorded" && event.payload.handoff_id === id
+  );
+  if (recorded === undefined) throw new Error(`${key} recorded no event of handoff ${id}`);
+  await setEventCreatedAt(recorded.id, at);
+}
+
+/**
+ * The seed of the handoffs' page addresses. Its first issue holds, oldest first: the plan's
+ * handoff of three days ago, which no run reports; yesterday's run of the planner's; the newest
+ * run, half an hour ago; then, today, 25 status moves, the implementer's handoff, four handoffs of
+ * 200,000 bytes and twelve notes of the daemon's. Its second holds one handoff and then 205 status
+ * moves, more than 20 entries and more than 200 events.
+ */
+async function seedAddresses(): Promise<AddressSeed> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Handoff addresses" });
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const agent = (role: string) => `legion-core-${issue.key.toLowerCase()}-${role}`;
+  const write = async (key: string, phase: string, body: object) =>
+    (await createHandoff(key, phase, { phase, issue: key, ...body }, implementer)).id;
+  const earlierAt = ago(3 * 24 * 60);
+  const earlier = await write(issue.key, "plan", { summary: "The plan of three days ago." });
+  await dateHandoff(issue.key, earlier, earlierAt);
+  const yesterdayAt = ago(26 * 60);
+  await putStep(issue.key, crypto.randomUUID(), {
+    agent: agent("planner"),
+    ended_at: ago(25 * 60),
+    generation: 1,
+    kind: "step",
+    model: "anthropic/claude-opus-5",
+    result: "passed",
+    role: "planner",
+    started_at: yesterdayAt,
+    step: 1,
+    task: "default",
+    type: "planning",
+  });
+  const newestRun = crypto.randomUUID();
+  await putStep(issue.key, newestRun, {
+    agent: agent("implementer"),
+    generation: 1,
+    kind: "step",
+    role: "implementer",
+    started_at: ago(30),
+    step: 2,
+    task: "default",
+    type: "implementation",
+  });
+  await writeStatusMoves(issue.key, 25);
+  const today = await write(issue.key, "implement", {
+    summary: "The implementation the address names.",
+  });
+  const large: string[] = [];
+  for (let index = 1; index <= 4; index += 1) {
+    const body = handoffSentAs(`Review ${index}`, 200_000);
+    large.unshift((await createHandoff(issue.key, "review", body, implementer)).id);
+  }
+  for (let index = 0; index < 12; index += 1) {
+    await createMessage(
+      issue.key,
+      { body: `A note of the daemon's after the handoffs, ${index}.` },
+      asDaemon
+    );
+  }
+  const paged = await createIssue({ project: "CORE", title: "A handoff under 205 status moves" });
+  const older = await write(paged.key, "test", { summary: "The test pass under the first page." });
+  await writeStatusMoves(paged.key, 205);
+  return {
+    earlier,
+    earlierAt,
+    key: issue.key,
+    large,
+    newestRun,
+    paged: { key: paged.key, older },
+    today,
+    yesterdayAt,
+  };
+}
+
+/**
+ * Waits until the history at a handoff's page address has landed on handoff `id`, whose entry is
+ * `entry`: Details open, the entry marked, the handoff drawn open with its fields and its line
+ * wholly in Details' view, and no day of the history folded. `what` names the case.
+ */
+async function expectHandoffLanded(
+  page: Page,
+  entry: string,
+  id: string,
+  what: string
+): Promise<void> {
+  await expect(marginShell(page), `${what}: the address did not open Details`).toBeVisible();
+  await expect(
+    historyPanel(page).locator(`[data-history-entry="${entry}"]`),
+    `${what}: the address did not mark the entry that holds the handoff`
+  ).toHaveAttribute("aria-current", "true");
+  await expect(
+    handoffFoldControl(page, id),
+    `${what}: the address left the handoff folded`
+  ).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    handoffFieldsOf(page, id).first(),
+    `${what}: the handoff's fields are not drawn`
+  ).toBeVisible();
+  await expect
+    .poll(() => whollyInHistoryView(handoffLineOf(page, id)), {
+      message: `${what}: the handoff is not in Details' view`,
+    })
+    .toBe(true);
+  expect(await historyDaysNotOpen(page), `${what}: a day of the history is folded`).toEqual([]);
+}
+
+// A handoff's page address opens the new page with Details open at the history's entry that
+// holds that handoff, marked, the handoff open and in view, no day folded (the check
+// b-c-address): a handoff of today, under four handoffs of 200,000 bytes whose bodies, read once
+// the history has landed, grow above it and leave it in view; a handoff of three days ago, with
+// yesterday drawn open between; and a handoff older than the log's first page of 200 events and
+// the history's first 20 entries, drawn with no older page of the log read. An id that is no
+// handoff of the issue opens Details and says no such handoff exists, and `/steps` opens Details
+// at the newest run. On a phone Details stays open at each. With the new page off, the same
+// address opens today's Conversation tab with the handoff's card open and in view, though it
+// stands below the tab's first screen.
+// SLOW(>=2s): two issues of 236 writes, four handoffs of 200,000 bytes read, and six loads.
+test("a handoff page address opens its entry in the history @phone", async ({ browser }) => {
+  test.setTimeout(240_000);
+  const seeded = await seedAddresses();
+  const alice = await reader(browser, "alice");
+  try {
+    const page = await alice.newPage();
+
+    // Today's handoff, under the four of 200,000 bytes: the address marks it and draws it open,
+    // and the bodies of the four, within one screen of the view, are read once the history has
+    // landed and drawn above it, and it stays in view.
+    await gotoIssue(page, `/issues/${seeded.key}/handoffs/${seeded.today}`);
+    await expect(
+      historyPanel(page).locator(`[data-history-entry="handoff:${seeded.today}"]`),
+      "the address of a handoff of today opened no entry"
+    ).toHaveAttribute("aria-current", "true");
+    for (const id of seeded.large) {
+      await expect(
+        handoffFieldsOf(page, id).first(),
+        `the body of the handoff of 200,000 bytes ${id} above the marked one is not drawn`
+      ).toBeVisible();
+    }
+    await expectHandoffLanded(
+      page,
+      `handoff:${seeded.today}`,
+      seeded.today,
+      "a handoff of today under four handoffs of 200,000 bytes"
+    );
+
+    // A handoff of an earlier day, three days ago: the history is drawn down to it, and every
+    // day it draws is open, yesterday's between them among them.
+    await gotoIssue(page, `/issues/${seeded.key}/handoffs/${seeded.earlier}`);
+    for (const at of [seeded.yesterdayAt, seeded.earlierAt]) {
+      const { date } = await historyDayOf(page, at);
+      await expect(
+        historyPanel(page).locator(`[data-history-day="${date}"]`),
+        `the history at a handoff of an earlier day draws no day ${date}`
+      ).toHaveCount(1);
+    }
+    expect(
+      await historyDaysNotOpen(page),
+      "the history at a handoff of an earlier day folds another day"
+    ).toEqual([]);
+    await expectHandoffLanded(
+      page,
+      `handoff:${seeded.earlier}`,
+      seeded.earlier,
+      "a handoff of an earlier day"
+    );
+
+    // A handoff older than the log's first page of 200 events and the history's first 20
+    // entries: its entry is drawn under them, and no older page of the log is read for it.
+    const olderReads: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (isOlderPageRead(url, seeded.paged.key)) olderReads.push(url.search);
+    });
+    await gotoIssue(page, `/issues/${seeded.paged.key}/handoffs/${seeded.paged.older}`);
+    await expectHandoffLanded(
+      page,
+      `handoff:${seeded.paged.older}`,
+      seeded.paged.older,
+      "a handoff older than the history's first page"
+    );
+    expect(olderReads, "the history read an older page of the log for the handoff").toEqual([]);
+
+    // An id that is no handoff of the issue.
+    await gotoIssue(page, `/issues/${seeded.key}/handoffs/${crypto.randomUUID()}`);
+    await expect(marginShell(page), "an address of no handoff did not open Details").toBeVisible();
+    await expect(
+      historyPanel(page).locator("[data-handoff-missing]"),
+      "an address of no handoff of the issue does not say that no such handoff exists"
+    ).toHaveText(ANSWER_LINES.handoff_missing);
+    await expect(historyPanel(page).locator('[aria-current="true"]')).toHaveCount(0);
+
+    // `/steps`: Details at the history's newest run, which stands under the first 20 entries.
+    await gotoIssue(page, `/issues/${seeded.key}/steps`);
+    await expect(marginShell(page), "/steps did not open Details").toBeVisible();
+    const newestHead = stepRun(page, seeded.newestRun).locator('[data-step-field="task"]');
+    await expect(newestHead, "/steps did not draw the newest run").toHaveCount(1);
+    await expect
+      .poll(() => whollyInHistoryView(newestHead), {
+        message: "/steps did not open Details at the newest run",
+      })
+      .toBe(true);
+    await expect(marginShell(page), "Details shut after /steps landed").toBeVisible();
+  } finally {
+    await alice.close();
+  }
+
+  // With the new page off, today's page: the Conversation tab, the handoff's card open and in
+  // view, though the cards of the twelve notes and the four handoffs written after it take it
+  // below the tab's first screen.
+  const bob = await asUser(browser, "bob");
+  try {
+    const page = await bob.newPage();
+    await page.goto(`/issues/${seeded.key}/handoffs/${seeded.today}`);
+    await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    const card = page.locator(`li[data-turn="${conversationItemId("handoff", seeded.today)}"]`);
+    await expect(card, "the address did not mark the handoff's card").toHaveAttribute(
+      "aria-current",
+      "true"
+    );
+    await expect(
+      card.getByRole("button", { name: "Hide fields" }),
+      "the address left the handoff's card shut"
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(card.locator('[data-handoff-field="summary"]')).toContainText(
+      "The implementation the address names."
+    );
+    expect(
+      await card.evaluate((turn) => {
+        let box: HTMLElement | null = turn.parentElement;
+        while (box !== null && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {
+          box = box.parentElement;
+        }
+        const port = box ?? document.scrollingElement ?? document.documentElement;
+        const top = box === null ? 0 : box.getBoundingClientRect().top;
+        return turn.getBoundingClientRect().top - top + port.scrollTop > port.clientHeight;
+      }),
+      "the handoff's card stands within the tab's first screen, so the row proves nothing"
+    ).toBe(true);
+    await expect(card, "the address did not bring the handoff's card into view").toBeInViewport();
+  } finally {
+    await bob.close();
+  }
+});
+
+// The tester's red row for R3 (the check b-c-address): "An id that is no handoff of the issue
+// opens the panel and says that no such handoff exists." An address whose id is not in the form
+// of a handoff's id, mistyped or cut short to its first part, is such an id, as the addresses of
+// an ask, a comment and a message open the issue's page for any id they name.
+// SLOW(>=2s): an issue and a handoff written, then two loads of the page.
+test("a handoff page address whose id is not a UUID opens Details and says no such handoff exists", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "An address that names no handoff" });
+  await createHandoff(issue.key, "plan", { summary: "The one handoff of the issue." }, implementer);
+  const alice = await reader(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const id of ["not-a-handoff", "0195f3a4"]) {
+      await gotoIssue(page, `/issues/${issue.key}/handoffs/${id}`);
+      await expect(marginShell(page), `the address of ${id} did not open Details`).toBeVisible();
+      await expect(
+        historyPanel(page).locator("[data-handoff-missing]"),
+        `the address of ${id} does not say that no such handoff exists`
+      ).toHaveText(ANSWER_LINES.handoff_missing);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// Any session can record a handoff on any open issue nested as deep as the server's JSON check
+// takes, 10,000 levels counting the body's own object, and none is ever changed or deleted. In
+// Chrome's engine `JSON.stringify` recurses once a level and throws the call stack's size from
+// about 4,500 levels, a body of 9 KB, so one walk of the whole value by it - the conversation's
+// indented text of a field, or the text past the bound - throws in render and takes Details down
+// for every reader of the issue. Only a browser that runs that engine shows it: the unit rows run
+// under JavaScriptCore, which does not throw there. The field draws its first 8 levels as lists
+// (`HANDOFF_DATA_LEVELS`) and the rest as its JSON text in one box, and the page reports no
+// error, from before its load to the end of the row.
+// SLOW(>=2s): an issue and a handoff written, a sign-in and one load of the page.
+test("a handoff nested 10,000 deep, the most the server takes, draws its first 8 levels as lists and the rest as text, and the page throws nothing", async ({
+  browser,
+}) => {
+  const depth = 9_999;
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "A handoff nested to the server's most",
+  });
+  // Written as text: the runner's own `JSON.stringify` (Node's, the same engine) throws on it.
+  const handoff = await createHandoff(
+    issue.key,
+    "implement",
+    `{"f":${"[".repeat(depth)}1${"]".repeat(depth)}}`,
+    implementer
+  );
+  const alice = await reader(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
+    page.on("console", (message) => {
+      if (message.type() === "error") errors.push(message.text());
+    });
+    await gotoIssue(page, `/issues/${issue.key}/handoffs/${handoff.id}`);
+    const fields = handoffFieldsOf(page, handoff.id);
+    // The field, or an error that took Details down before it was drawn.
+    await expect
+      .poll(async () => errors.length > 0 || (await fields.count()) > 0, {
+        message: "the handoff's field is not drawn, and the page reported no error",
+      })
+      .toBe(true);
+    expect(errors, `the page reported an error: ${errors[0]}`).toEqual([]);
+    await expect(
+      historyPanel(page).locator(`[data-history-entry="handoff:${handoff.id}"]`),
+      "the handoff's address opened no entry"
+    ).toHaveAttribute("aria-current", "true");
+    await expect(fields).toHaveCount(1);
+    await expect(fields).toHaveAttribute("data-handoff-field", "f");
+    await expect(fields.locator("[data-handoff-list]")).toHaveCount(8);
+    const texts = fields.locator("pre");
+    await expect(texts, "the levels past 8 are not drawn as one JSON text").toHaveCount(1);
+    const rest = depth - 8;
+    const drawn = (await texts.textContent()) ?? "";
+    expect(drawn.length).toBe(2 * rest + 1);
+    expect(
+      drawn === `${"[".repeat(rest)}1${"]".repeat(rest)}`,
+      "the levels past 8 are not drawn as their JSON text"
+    ).toBe(true);
+    await expect(historyPanel(page).locator("[data-handoff-missing]")).toHaveCount(0);
+    expect(errors, `the page reported an error: ${errors[0]}`).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+/** The index of the read of the runs that came 9 seconds or more after the one before it: the
+ *  catch-up's 15-second read, after its reads at once, at 2 s and at 5 s, of the newest start of
+ *  the history's catch-up; undefined until the page has sent it. */
+function fifteenSecondRead(reads: StepsReads): number | undefined {
+  for (let index = 1; index < reads.sent(); index += 1) {
+    const gap = (reads.sentAt(index) ?? 0) - (reads.sentAt(index - 1) ?? 0);
+    if (gap >= 9_000) return index;
+  }
+  return undefined;
+}
+
+// With the new page and Details open, the Legion block shows a change of the issue's stored state
+// within 5 seconds, and the history shows a new run within 5 seconds of its write, though the
+// write is the run's alone and appends no event: the history reads the runs again as the runs'
+// revision of the issue's live view moves. The run is written 6 seconds after the history's
+// 15-second catch-up read, so the catch-up's own next read, 30 seconds after that one, cannot
+// bring it in time. Then the run's handoff and its end, which reports it, as the daemon writes
+// them, and the handoff is in the run's entry within 5 seconds. The page makes no navigation (the
+// check b-c-live).
+// SLOW(>=2s): the catch-up's first 15 seconds waited out, then three writes each waited for.
+test("the Legion block and the history follow a change with no reload", async ({ browser }) => {
+  test.setTimeout(120_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "The block and the history live" });
+  await seedLegionState(issue.key, { claims: { planner: "working" }, phase: "planning", slot: 0 });
+  const alice = await reader(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const reads = watchStepsReads(page, issue.key);
+    await gotoIssue(page, `/issues/${issue.key}/activity`);
+    const phaseLine = marginShell(page)
+      .getByRole("region", { name: CONTROL_LABELS.legion.heading })
+      .locator('[data-legion-line="phase"]');
+    await expect(phaseLine).toContainText(PHASE_WORDS.steps.planning);
+    // A mark on this document alone: a reload would load a new one, which carries no attribute of
+    // the row's, while a live update leaves the document as it is.
+    await page.evaluate(() => document.documentElement.setAttribute("data-loaded-once", "yes"));
+
+    await seedLegionState(issue.key, {
+      claims: { implementer: "working" },
+      phase: "implementing",
+      slot: 0,
+    });
+    await expect(
+      phaseLine,
+      "the block did not show the stored phase within 5 seconds"
+    ).toContainText(PHASE_WORDS.steps.implementing, { timeout: 5_000 });
+
+    // The catch-up's 15-second read, the first 9 seconds or more after the read before it.
+    await expect
+      .poll(
+        () => {
+          const read = fifteenSecondRead(reads);
+          return read !== undefined && reads.answered(read);
+        },
+        { message: "the history's catch-up never read the runs 15 seconds on", timeout: 30_000 }
+      )
+      .toBe(true);
+    const answeredAt = reads.answeredAt(fifteenSecondRead(reads) ?? 0) ?? Date.now();
+    // The row's claim is a span: the run is written 6 s after the 15 s read, so only its revision can bring it in 5 s.
+    await page.waitForTimeout(Math.max(0, answeredAt + 6_000 - Date.now()));
+    const sentBefore = reads.sent();
+
+    const run = crypto.randomUUID();
+    await putStep(issue.key, run, {
+      agent: `legion-core-${issue.key.toLowerCase()}-implementer`,
+      generation: 1,
+      kind: "step",
+      role: "implementer",
+      started_at: new Date().toISOString(),
+      step: 2,
+      task: "default",
+      type: "implementation",
+    });
+    await expect(
+      stepRun(page, run),
+      "the history did not show the run within 5 seconds"
+    ).toHaveCount(1, { timeout: 5_000 });
+    expect(reads.sent(), "the run reached the history with no read of the runs").toBeGreaterThan(
+      sentBefore
+    );
+
+    const handoff = await createHandoff(
+      issue.key,
+      "implement",
+      { phase: "implement", issue: issue.key, summary: "Written as the run ends." },
+      implementer
+    );
+    await putStep(issue.key, run, {
+      ended_at: new Date().toISOString(),
+      report: handoff.id,
+      result: "passed",
+    });
+    await expect(
+      stepRun(page, run).locator(`[data-handoff-line="${handoff.id}"]`),
+      "the run's handoff was not in its entry within 5 seconds"
+    ).toHaveCount(1, { timeout: 5_000 });
+    await expect(page.locator("html")).toHaveAttribute("data-loaded-once", "yes");
+  } finally {
+    await alice.close();
+  }
 });
 
 // A person's comment cites a block of a document the issue never held, by an address as long as a
@@ -7404,6 +8738,66 @@ test("a reference in an excerpt of Details' Referenced by is drawn in the words'
       await openDetails(page);
       const { panel } = await openReferencedBy(page);
       await expectLinkInWordsInk(excerptLinkTo(panel, seeded.key), "Referenced by");
+    }
+  );
+});
+
+// The issue read's count of the issue's backlinks, `referenced_by_count`, reaches the new page in
+// one place: Details' References row, which uses it only to tell zero from nonzero
+// (`IssueMargin.tsx`). An issue another issue's comment cites draws a Referenced by button, named
+// from the list's own rows once they are read; a count of zero draws no button and the row's
+// text, "Referenced by (0)", in its place. Every issue the API makes holds its spec, which the
+// count holds (the issue's `attached_to` arm), so no issue it makes answers 0: the zero case is the
+// same issue's read answered with a count of 0. It carries `@phone`: at 390 px Details covers the
+// page and draws the row in its own layout, from the same answer.
+// SLOW(>=2s): two issues and a citing comment written, a sign-in, and two loads at each width.
+test("the new page's margin draws Referenced by as a button for a nonzero count and as text for zero @phone", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => ({ key: await seedCitedIssue() }),
+    async (page, seeded) => {
+      const read = (url: URL) => url.pathname === `/api/v1/issues/${seeded.key}`;
+      const desktopProject = test.info().project.name !== "iphone";
+      for (const width of desktopProject ? [1440, 390] : [390]) {
+        await page.setViewportSize(viewportAt(width));
+        const references = marginSection(page, "references");
+        const control = references.getByRole("button", {
+          name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
+        });
+        const zero = references.getByText(referencedByControlName(0), { exact: true });
+
+        await gotoIssue(page, `/issues/${seeded.key}`);
+        await openDetails(page);
+        await expect(
+          control,
+          `at ${width} px a cited issue draws no Referenced by button`
+        ).toBeVisible();
+        await expect(zero, `at ${width} px a cited issue draws the zero count`).toHaveCount(0);
+
+        await page.route(read, async (route) => {
+          const response = await route.fetch();
+          await route.fulfill({
+            json: { ...(await response.json()), referenced_by_count: 0 },
+            response,
+          });
+        });
+        try {
+          await gotoIssue(page, `/issues/${seeded.key}`);
+          await openDetails(page);
+          await expect(
+            zero,
+            `at ${width} px a count of 0 draws no Referenced by (0)`
+          ).toBeVisible();
+          await expect(
+            control,
+            `at ${width} px a count of 0 draws a Referenced by button`
+          ).toHaveCount(0);
+        } finally {
+          await page.unroute(read);
+        }
+      }
     }
   );
 });

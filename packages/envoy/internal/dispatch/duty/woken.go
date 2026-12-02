@@ -84,10 +84,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 	if l.Lease != "" && l.MinGap <= 0 {
 		panic("duty: a leased WokenLoop needs a positive MinGap")
 	}
-	c := l.Clock
-	if c == nil {
-		c = clock.Real()
-	}
+	c := orReal(l.Clock)
 	var (
 		// owed is whether a pass is owed regardless of any due time: the boot pass, a wake, or an
 		// attempt whose pass did not run.

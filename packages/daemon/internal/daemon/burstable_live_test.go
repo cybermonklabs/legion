@@ -32,6 +32,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -141,6 +142,10 @@ type liveRoots struct {
 	defaultBranch string
 	rt            *sandbox.Runtime
 	clients       *kubernetes.Clientset
+	restConfig    *rest.Config
+	listener      *stream.Listener
+	leakCheckAPI  string
+	stopRuntime   context.CancelFunc
 	prompt        string
 	mu            sync.Mutex
 	boots         map[string]claim.Token
@@ -148,7 +153,7 @@ type liveRoots struct {
 
 // startLiveRoots runs the cluster check, creates cfg's providers Secret (putLiveProvidersSecret)
 // and builds the runtime of liveRoots from cfg.
-func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *slog.Logger, repo ghrepo.Repository, defaultBranch string) *liveRoots {
+func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *slog.Logger, repo ghrepo.Repository, defaultBranch string, options ...burstableLiveRuntimeOption) *liveRoots {
 	t.Helper()
 	k := *cfg.Runtime.Kubernetes
 	project, err := claim.ProjectToken(cfg.Project)
@@ -168,7 +173,7 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 		t.Fatal(err)
 	}
 	l := &liveRoots{ctx: ctx, t: t, namespace: k.Namespace, project: project, repo: repo, defaultBranch: defaultBranch,
-		clients: clients, boots: map[string]claim.Token{}}
+		clients: clients, restConfig: rc, boots: map[string]claim.Token{}}
 	resolve := func(presented string) (claim.Token, uint64, bool, bool, error) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
@@ -186,7 +191,8 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 		for range listener.Events() {
 		}
 	}()
-	if l.rt, _, err = burstableLiveRuntime(ctx, cfg, rc, listener, serveLiveLeakCheck(t), log, repo); err != nil {
+	l.listener, l.leakCheckAPI = listener, serveLiveLeakCheck(t)
+	if err := l.startRuntime(cfg, log, options...); err != nil {
 		t.Fatalf("the Sandbox runtime: %v", err)
 	}
 	l.prompt = filepath.Join(t.TempDir(), "role.md")
@@ -194,6 +200,22 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 		t.Fatal(err)
 	}
 	return l
+}
+
+// startRuntime replaces the runtime without closing the worker stream or its boot-token resolver.
+func (l *liveRoots) startRuntime(cfg config.Config, log *slog.Logger, options ...burstableLiveRuntimeOption) error {
+	if l.stopRuntime != nil {
+		l.stopRuntime()
+	}
+	ctx, cancel := context.WithCancel(l.ctx)
+	l.stopRuntime = cancel
+	rt, _, err := burstableLiveRuntime(ctx, cfg, l.restConfig, l.listener, l.leakCheckAPI, log, l.repo, options...)
+	if err != nil {
+		cancel()
+		return err
+	}
+	l.rt = rt
+	return nil
 }
 
 // launch launches the root architect of issue through the runtime's Spawn and returns the issue

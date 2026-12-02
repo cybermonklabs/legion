@@ -739,6 +739,8 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 			// A 304 keeps it, and net/http drops it from an error it answers instead (a file
 			// removed after its stat), so a failure is never kept for an asset's year.
 			w.Header().Set("Cache-Control", assetCacheControl)
+			serveAsset(w, req, candidate)
+			return
 		}
 		serveFile(w, req, candidate)
 		return
@@ -777,15 +779,19 @@ func isRetainedAssetPath(normalized string) bool {
 }
 
 // serveRetainedAsset answers a local asset miss — a file of another build than this process's —
-// from the asset store, through the process's cache of what the store has answered (r.assets). A
-// cached object is served at once, with no reservation below: it is in memory whichever request
-// holds it. On a miss the whole object is read under retainedAssetFetchTimeout before anything is
-// written, so a slow or failed read is an uncached 502 and never a 200 carrying the immutable
-// header; the browser's download of the bytes read is not bounded by that timeout. A read that
-// instead runs out of that shared bound (errors.Is(err, context.DeadlineExceeded), most often
-// because most of it was already spent waiting for memory-cap room) is answered the same way the
-// cap's own refusal is, a 503, not a 502 store failure: the store was never actually unhealthy,
-// only asked too late to answer in time.
+// from the asset store, through the process's cache of what the store has answered (r.assets).
+// It asks the store in one call for each compressed copy of the file the request accepts, best
+// first, then for the file itself (acceptedAssetKeys), so a build published before it wrote copies
+// costs one store call, as one that wrote them does. The cache and the read are keyed by that
+// whole list, so a second request with the same list asks the store nothing. A cached object is
+// served at once, with no reservation below: it is in memory whichever request holds it. On a miss
+// the whole object is read under retainedAssetFetchTimeout before anything is written, so a slow
+// or failed read is an uncached 502 and never a 200 carrying the immutable header; the browser's
+// download of the bytes read is not bounded by that timeout. A read that instead runs out of that
+// shared bound (errors.Is(err, context.DeadlineExceeded), most often because most of it was already
+// spent waiting for memory-cap room) is answered the same way the cap's own refusal is, a 503, not
+// a 502 store failure: the store was never actually unhealthy, only asked too late to answer in
+// time.
 //
 // An object stays in memory until its client has read it, so the bytes misses hold at once are
 // capped at maxRetainedBytesHeld. Before asking the store a miss reserves the most one object can
@@ -801,8 +807,10 @@ func isRetainedAssetPath(normalized string) bool {
 // the request until that read ends: a client that abandons each request the moment it reaches
 // the store cannot hold more store reads at once than the cap has room for.
 func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, key string) {
-	if asset, ok := r.assets.Get(key); ok {
-		writeRetainedAsset(w, req, key, asset)
+	keys := acceptedAssetKeys(key, req.Header.Get("Accept-Encoding"))
+	list := strings.Join(keys, "\x00")
+	if answered, asset, ok := r.assets.lookup(list, keys); ok {
+		writeRetainedAsset(w, req, key, assetEncodingOf(key, answered), asset)
 		return
 	}
 	ctx, cancel := context.WithTimeout(req.Context(), retainedAssetFetchTimeout)
@@ -820,7 +828,7 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 	// once the reservation is handed to a read the request stopped waiting for.
 	defer func() { r.retainedHeld.Release(held) }()
 
-	asset, pending, err := r.readRetainedAsset(ctx, key)
+	answer, pending, err := r.readRetainedAsset(ctx, list, keys)
 	if pending != nil {
 		go func(held int64) {
 			<-pending
@@ -847,49 +855,63 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 		writeCodeError(w, http.StatusBadGateway, "retained asset store unavailable", codeAssetStoreUnavailable)
 		return
 	}
-	r.retainedHeld.Release(held - int64(len(asset)))
-	held = int64(len(asset))
-	writeRetainedAsset(w, req, key, asset)
+	r.retainedHeld.Release(held - int64(len(answer.asset)))
+	held = int64(len(answer.asset))
+	writeRetainedAsset(w, req, key, assetEncodingOf(key, answer.key), answer.asset)
 }
 
-// readRetainedAsset reads key from the asset store into the cache, once however many requests
-// miss it at the same moment: the first starts the read and the rest wait for its answer, each
-// within its own ctx. The read is bounded by retainedAssetFetchTimeout from its start and not by
-// the first request's context, so that request's client going away fails none of the others. A
-// failed read caches nothing, and the next miss asks the store again. When ctx ends before the
-// read answers, it returns ctx's error and the channel the read will still answer on, so the
-// caller can keep the read's reservation until it does; it returns no channel otherwise.
-func (r *router) readRetainedAsset(ctx context.Context, key string) ([]byte, <-chan singleflight.Result, error) {
-	read := r.assets.reads.DoChan(key, func() (any, error) {
+// retainedAnswer is what the store answered a list of keys with: the key it held first, and the
+// whole object stored under it.
+type retainedAnswer struct {
+	key   string
+	asset []byte
+}
+
+// readRetainedAsset reads keys, joined as list, from the asset store into the cache, once however
+// many requests miss that list at the same moment: the first starts the read and the rest wait for
+// its answer, each within its own ctx. The read is bounded by retainedAssetFetchTimeout from its
+// start and not by the first request's context, so that request's client going away fails none of
+// the others. A failed read caches nothing, and the next miss asks the store again. When ctx ends
+// before the read answers, it returns ctx's error and the channel the read will still answer on,
+// so the caller can keep the read's reservation until it does; it returns no channel otherwise.
+func (r *router) readRetainedAsset(ctx context.Context, list string, keys []string) (retainedAnswer, <-chan singleflight.Result, error) {
+	read := r.assets.reads.DoChan(list, func() (any, error) {
 		// A read that finished between this request's cache miss and its flight answers it.
-		if asset, ok := r.assets.Get(key); ok {
-			return asset, nil
+		if answered, asset, ok := r.assets.lookup(list, keys); ok {
+			return retainedAnswer{key: answered, asset: asset}, nil
 		}
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retainedAssetFetchTimeout)
 		defer cancel()
-		asset, err := r.ctx.AssetStore.GetAsset(readCtx, key)
+		answered, asset, err := r.ctx.AssetStore.GetAsset(readCtx, keys)
 		if err != nil {
 			return nil, err
 		}
-		r.assets.Put(key, asset)
-		return asset, nil
+		r.assets.Put(assetCacheKey{keys: list, answered: answered}, asset)
+		return retainedAnswer{key: answered, asset: asset}, nil
 	})
 	select {
 	case result := <-read:
 		if result.Err != nil {
-			return nil, nil, result.Err
+			return retainedAnswer{}, nil, result.Err
 		}
-		return result.Val.([]byte), nil, nil
+		return result.Val.(retainedAnswer), nil, nil
 	case <-ctx.Done():
-		return nil, read, ctx.Err()
+		return retainedAnswer{}, read, ctx.Err()
 	}
 }
 
-// writeRetainedAsset answers a whole object the asset store holds. Its key names content-hashed
-// build output, so the browser may keep it for a year.
-func writeRetainedAsset(w http.ResponseWriter, req *http.Request, key string, asset []byte) {
+// writeRetainedAsset answers a whole object the asset store holds for key, the file the browser
+// asked for, in encoding, or as the file itself when encoding is empty. Its key names
+// content-hashed build output, so the browser may keep it for a year. Its type is always key's:
+// a compressed copy's own name would give application/octet-stream, which nosniff makes a browser
+// refuse to run as a module script.
+func writeRetainedAsset(w http.ResponseWriter, req *http.Request, key, encoding string, asset []byte) {
 	w.Header().Set("Cache-Control", assetCacheControl)
 	w.Header().Set("Content-Type", contentType(key))
+	varyOnAssetEncoding(w.Header(), key)
+	if encoding != "" {
+		w.Header().Set("Content-Encoding", encoding)
+	}
 	http.ServeContent(w, req, key, time.Time{}, bytes.NewReader(asset))
 }
 
@@ -980,6 +1002,107 @@ func DashboardBuild(webDistDir string) string {
 		return ""
 	}
 	return pageTag(page)
+}
+
+// assetEncodings are the compressed copies the dashboard's build writes beside each JavaScript,
+// CSS and SVG asset of at least 1 KiB (packages/dispatch/web/src/precompressed-assets.ts), each
+// under the asset's name and its suffix, in the order Dispatch prefers them: brotli is the smaller.
+var assetEncodings = []struct{ coding, suffix string }{{"br", ".br"}, {"gzip", ".gz"}}
+
+// compressibleAsset reports whether path names a file the build writes compressed copies of:
+// JavaScript, CSS or SVG, text a browser reads whole.
+func compressibleAsset(path string) bool {
+	switch filepath.Ext(path) {
+	case ".js", ".css", ".svg":
+		return true
+	}
+	return false
+}
+
+// CompressedCopyOf reports whether key names a compressed copy the build writes beside an asset
+// (assetEncodings), and returns the key of that asset. A copy is named for its asset, not for its
+// own bytes, and two compressors write different bytes for one asset, so two builds that share an
+// asset can hold different copies of it under one key (dashboard.Publish).
+func CompressedCopyOf(key string) (asset string, ok bool) {
+	for _, encoding := range assetEncodings {
+		if asset, ok := strings.CutSuffix(key, encoding.suffix); ok && compressibleAsset(asset) {
+			return asset, true
+		}
+	}
+	return "", false
+}
+
+// serveAsset serves path, a file of this process's build under /assets/: as the first compressed
+// copy beside it that the request accepts (acceptedAssetKeys), under path's own type, or, where
+// the request accepts none or the build wrote none (a file under 1 KiB, or one that is not
+// JavaScript, CSS or SVG), as serveFile serves path. Either way the answer carries the Vary a
+// cache needs to keep one answer for each encoding (varyOnAssetEncoding). A copy the filesystem
+// fails to open is a 500, as a failed stat of the asset itself is (staticHandler).
+func serveAsset(w http.ResponseWriter, req *http.Request, path string) {
+	varyOnAssetEncoding(w.Header(), path)
+	keys := acceptedAssetKeys(path, req.Header.Get("Accept-Encoding"))
+	// The last key is path itself, which serveFile serves.
+	for _, copied := range keys[:len(keys)-1] {
+		file, err := os.Open(copied)
+		if isMissingFile(err) {
+			continue
+		}
+		var info fs.FileInfo
+		if err == nil {
+			defer file.Close()
+			info, err = file.Stat()
+		}
+		if err != nil {
+			// A failure is never kept for an asset's year.
+			w.Header().Del("Cache-Control")
+			writeCodeError(w, http.StatusInternalServerError, "read failed", codeStaticReadFailed)
+			return
+		}
+		w.Header().Set("Content-Type", contentType(path))
+		w.Header().Set("Content-Encoding", assetEncodingOf(path, copied))
+		http.ServeContent(w, req, path, info.ModTime(), file)
+		return
+	}
+	serveFile(w, req, path)
+}
+
+// varyOnAssetEncoding adds `Vary: Accept-Encoding` to the answer for asset when it is a file the
+// build writes compressed copies of (compressibleAsset), so a cache between the browser and
+// Dispatch keeps one answer for each encoding. The header goes by the kind of file, not by whether
+// a copy exists, so a JavaScript, CSS or SVG file under 1 KiB carries it too. Any other file is
+// the same bytes for every request and varies on nothing.
+func varyOnAssetEncoding(header http.Header, asset string) {
+	if compressibleAsset(asset) {
+		header.Add("Vary", "Accept-Encoding")
+	}
+}
+
+// acceptedAssetKeys lists the names a request for key, an asset, accepts, best first: for a
+// compressible asset, each compressed copy the request's Accept-Encoding takes (assetEncodings),
+// then key itself, always last. The key is a file path of this process's build (serveAsset) or a
+// store key of another build's asset (serveRetainedAsset).
+func acceptedAssetKeys(key, acceptEncoding string) []string {
+	keys := make([]string, 0, len(assetEncodings)+1)
+	if compressibleAsset(key) {
+		for _, encoding := range assetEncodings {
+			if api.AcceptsEncoding(acceptEncoding, encoding.coding) {
+				keys = append(keys, key+encoding.suffix)
+			}
+		}
+	}
+	return append(keys, key)
+}
+
+// assetEncodingOf is the coding of answered, one of the keys acceptedAssetKeys lists for key: the
+// coding whose suffix it adds to key, or none when it is key itself.
+func assetEncodingOf(key, answered string) string {
+	suffix, _ := strings.CutPrefix(answered, key)
+	for _, encoding := range assetEncodings {
+		if suffix == encoding.suffix {
+			return encoding.coding
+		}
+	}
+	return ""
 }
 
 func serveFile(w http.ResponseWriter, req *http.Request, path string) {

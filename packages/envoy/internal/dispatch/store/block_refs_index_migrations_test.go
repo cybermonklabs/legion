@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The two migrations of block_refs' index of targets: blockRefsSourceIndex builds
@@ -29,12 +27,13 @@ const blockRefsReaderHold = 30 * time.Second
 // The drop of block_refs_to waits out a reader of block_refs that outlasts the runner's attempts.
 // drop index takes ACCESS EXCLUSIVE on block_refs, which waits for every reader, and a read the
 // stopped pod left can still run when the boot's drop asks for that lock. Under the runner's own
-// bound, pgmigrate.LockTimeout (5 s) for each of pgmigrate.LockTimeoutAttempts (3) with
-// pgmigrate.LockTimeoutRetryPause (2 s) between, the runner gives up after about 19 s and the boot
-// exits; the migration's own set local lock_timeout of 120 s is what lets it wait the reader out.
+// bound, pgmigrate.LockTimeout (5 s) for each of pgmigrate.LockTimeoutAttempts (3) with doubling
+// pauses from pgmigrate.LockTimeoutRetryPause (2 s then 4 s) between, the runner gives up after
+// about 21 s and the boot exits; the migration's own set local lock_timeout of 120 s is what lets
+// it wait the reader out.
 //
 // The reader holds ACCESS SHARE on block_refs for 30 s, on a connection of its own. That is past
-// the runner's 19 s, so a drop with no bound of its own fails here, where a shorter hold would let
+// the runner's 21 s, so a drop with no bound of its own fails here, where a shorter hold would let
 // it pass: under a hold of 10 s the second attempt, which starts at 7 s, takes the lock at 10 s.
 // Migrate runs on context.Background(), as the boot runs it on a context with no deadline. A
 // deadline in the runner shorter than 30 s would end the wait and fail this test through
@@ -50,13 +49,12 @@ const blockRefsReaderHold = 30 * time.Second
 // does not run.
 func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *testing.T) {
 	t.Parallel()
-	attempts := pgmigrate.LockTimeoutAttempts*pgmigrate.LockTimeout + (pgmigrate.LockTimeoutAttempts-1)*pgmigrate.LockTimeoutRetryPause
-	if blockRefsReaderHold <= attempts {
-		t.Fatalf("the reader's hold of %s does not outlast the runner's %s of attempts and pauses, so a drop with no bound of its own would pass", blockRefsReaderHold, attempts)
+	if blockRefsReaderHold <= runnerGivesUpAfter {
+		t.Fatalf("the reader's hold of %s does not outlast the runner's %s of attempts and pauses, so a drop with no bound of its own would pass", blockRefsReaderHold, runnerGivesUpAfter)
 	}
 	ctx := context.Background()
 	store := openMigratedTestStore(t, blockRefsSourceIndex)
-	reader, err := pgx.Connect(ctx, store.Pool.Config().ConnString())
+	reader, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect the reader: %v", err)
 	}

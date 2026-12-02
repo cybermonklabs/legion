@@ -1,17 +1,27 @@
-/** The visual review's write guard (`e2e/visual-guard.ts`), on a real page of a real stack: the
- *  proof that it can fire. The visual rows run on the full lane, inside the pinned Playwright
- *  image, against a corpus they must not change, and every one of them passes only while the
- *  guard stops nothing; a guard that could no longer stop a write would pass them all the same.
- *  So this row plants the kinds of write the guard exists for on a page it guards - a POST to the
- *  API, a read mark the seed never wrote (the spec's read moved back to version 0) and a Yjs update
- *  typed into the spec - and holds that each is stopped, named, and never reaches the server,
- *  while the Spec tab's read mark exactly as this row wrote it first, as the visual seed writes its
- *  own, passes, and so does the editor's stamp of the heading's id. It runs on the full lane, the lane of the visual rows
- *  it vouches for: in every merge group, and on a pull request under `full-ci`. It carries no
- *  `@pr` tag because the pull-request lane's real-stack rows are at their budget of 150
- *  (e2e/__tests__/pull-request-lane.test.ts), and a guard that guards no row there has nothing
- *  to answer for on that lane. */
-import { createIssue, createProject, getArtifact, putDocumentRead } from "./api";
+/** The visual review's write guard (`e2e/visual-guard.ts`) on pages of a real stack.
+ *  The visual rows draw a shared corpus and pass only when the guard stops no writes.
+ *  Those rows alone would also pass if the guard let every write through.
+ *
+ *  The first row plants an API POST, a read mark the seed never wrote, and a typed Yjs update.
+ *  It checks that the guard stops and records each write and that a second page reads the
+ *  spec unchanged. The server accepts the repeated read mark the row seeded first.
+ *  The guard drops the editor's heading-id stamp and counts it as derived, not as a write.
+ *
+ *  The second row plants an unsupported frame on the live socket and a POST to `/auth/logout`.
+ *  It checks that the guard stops and records both. The server does not answer the planted
+ *  frame or revoke the session.
+ *
+ *  These rows run on the full lane, in every merge group and on pull requests under `full-ci`.
+ *  They carry no `@pr` tag because the pull-request lane's real-stack budget is already full
+ *  (`e2e/__tests__/pull-request-lane.test.ts`). */
+import {
+  baseUrl,
+  createIssue,
+  createProject,
+  getArtifact,
+  putDocumentRead,
+  sessionCookieName,
+} from "./api";
 import { documentEditor, typeAtEnd } from "./editor";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -99,7 +109,7 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
     await alice.close();
   }
 
-  // Neither write reached the server: a page with no guard reads the spec as it was seeded.
+  // Bob opens the spec without the guard to check that the server's document has no typed edit.
   const bob = await asUser(browser, "bob");
   try {
     const page = await bob.newPage();
@@ -108,5 +118,74 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
     await expect(documentEditor(page)).not.toContainText(PLANTED_WORDS);
   } finally {
     await bob.close();
+  }
+});
+
+// SLOW(>=2s): A signed-in page opens a live socket and reads a reply from the real server.
+test("the visual review's guard stops a planted live-socket frame and a planted sign-in write, naming each", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const writes = await guardSharedCorpus(page, { agents: {}, documents: {} });
+    const session = (await alice.cookies()).find((cookie) => cookie.name === sessionCookieName);
+    if (session === undefined) throw new Error(`no ${sessionCookieName} cookie after sign-in`);
+    const whoami = new URL("/auth/whoami", baseUrl);
+    const headers = { Cookie: `${sessionCookieName}=${session.value}` };
+    expect((await fetch(whoami, { headers })).status).toBe(200);
+    await page.goto("/");
+
+    const frame = JSON.stringify({ sub: "planted-visual-frame", type: "planted-write" });
+    const unsubscribeRefusal = "an unsubscribe frame names its sub";
+    // The server refuses an unsubscribe with no sub after it reads all earlier frames on this
+    // socket. That reply lets the row check for a refusal of the planted frame without a timer.
+    const refusals = await page.evaluate(
+      async ({ frame, unsubscribeRefusal }) => {
+        const socket = new WebSocket(new URL("/ws/live", location.href));
+        try {
+          const { promise, resolve, reject } = Promise.withResolvers<string[]>();
+          const refusals: string[] = [];
+          socket.addEventListener("error", () => reject(new Error("the probe socket failed")));
+          socket.addEventListener("close", () =>
+            reject(new Error("the probe socket closed before the unsubscribe reply"))
+          );
+          socket.addEventListener("message", ({ data }) => {
+            const reply = JSON.parse(String(data)) as { type: string; message?: string };
+            if (reply.type !== "error" || reply.message === undefined) return;
+            refusals.push(reply.message);
+            if (reply.message === unsubscribeRefusal) resolve(refusals);
+          });
+          socket.addEventListener("open", () => {
+            socket.send(frame);
+            socket.send(JSON.stringify({ type: "unsubscribe" }));
+          });
+          return await promise;
+        } finally {
+          socket.close();
+        }
+      },
+      { frame, unsubscribeRefusal }
+    );
+    const logout = await page.evaluate(async () => {
+      try {
+        return (await fetch("/auth/logout", { method: "POST" })).status;
+      } catch {
+        return "stopped";
+      }
+    });
+
+    // Replay the original cookie so the check reads the server's session, not the page's jar.
+    expect((await fetch(whoami, { headers })).status).toBe(200);
+    expect(logout).toBe("stopped");
+    expect({ refusals, stopped: writes.stopped }).toEqual({
+      refusals: [unsubscribeRefusal],
+      stopped: [
+        `a live socket frame that is no subscribe or unsubscribe: ${frame}`,
+        "POST /auth/logout",
+      ],
+    });
+  } finally {
+    await alice.close();
   }
 });

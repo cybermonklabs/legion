@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -125,7 +126,7 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 					want = []string{dropped.RoleMessageBody("LEGION-208")}
 				}
 			}
-			if told := childrenRoleMessages(t, pool)[messages:]; !reflect.DeepEqual(told, want) {
+			if told := childrenRoleMessages(t, pool)[messages:]; !slices.Equal(told, want) {
 				t.Errorf("the role messages the stop sent are %q, want %q", told, want)
 			}
 			ended := cwPhaseEnded(t, pool, "LEGION-208")[ends:]

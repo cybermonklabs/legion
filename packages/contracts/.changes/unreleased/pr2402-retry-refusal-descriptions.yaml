@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  The `dispatch_ask`, `dispatch_comment` and `dispatch_doc_edit` descriptions say that
+  `OVERLOADED` (the server had no room for the request) and `EDIT_QUEUE_FULL` (too many writes
+  already waiting for the same document) are refusals sent before anything ran, so the caller
+  waits the `Retry-After` they name and sends the same call again, and that any write to a
+  document can get `EDIT_QUEUE_FULL`, where `dispatch_doc_edit` said only to back off.
+  They also say that a write whose error says it may or may not have taken effect, or that got
+  `DATABASE_BUSY` or `COMMIT_OUTCOME_UNKNOWN`, may have landed: the call has already asked again
+  under its own `Idempotency-Key`, and a new call sends a new key, so the caller reads what it
+  would have written before sending a new call.
+  The `dispatch_api` description no longer says the command sends a request once: it waits the
+  `Retry-After` of a `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, and of a GET's `503 DATABASE_BUSY`
+  or `503 REQUEST_TIMEOUT`, and sends the same request again, at most three sends and no wait past
+  the command's deadline, and once more after a token Dispatch says is not live.
+time: 2026-11-29T13:09:18Z
+custom:
+  Issue: pr6286

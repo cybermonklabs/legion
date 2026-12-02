@@ -19,8 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// closedByClientLine is the one line closedByClient writes for a request its client closed.
-const closedByClientLine = `level=DEBUG msg="dispatch: API request closed by its client"`
+// closedByClientLine is the one line accesslog.ClosedByClient writes for a request its client
+// closed.
+const closedByClientLine = `level=DEBUG msg="dispatch: request closed by its client"`
 
 // captureDebugLog is captureLog with debug lines kept, so a test reads the closed request's line.
 func captureDebugLog(t *testing.T) *logBuffer {
@@ -46,9 +47,19 @@ func handlerErrorLines(logged *logBuffer) (closed, failures []string) {
 	return closed, failures
 }
 
-// errorLines are every level=ERROR line a buffer holds, whoever wrote it, in order.
 func errorLines(logged *logBuffer) []string {
-	return strings.FieldsFunc(logged.Lines("level=ERROR"), func(r rune) bool { return r == '\n' })
+	return errorLinesIn(logged.String())
+}
+
+// errorLinesIn are logged's level=ERROR lines in order, whoever wrote them, without line feeds.
+func errorLinesIn(logged string) []string {
+	var lines []string
+	for line := range strings.Lines(logged) {
+		if strings.Contains(line, "level=ERROR") {
+			lines = append(lines, strings.TrimSuffix(line, "\n"))
+		}
+	}
+	return lines
 }
 
 // routeLines are the request lines a buffer holds for method and route.
