@@ -211,7 +211,9 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // that is no project's, which every dependency write takes last (api's
 // lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), a
 // project's stored eval figures' (the evals package's lockProjectFigures), under which one
-// transaction at a time writes them, and the boot's repository rename pass's
+// transaction at a time writes them, the eval refresher's watch of a person's write (the evals
+// package's watchLockNamespace), under which the line of a rollback a person's write caused waits
+// for the end of the transactions it rolled back, and the boot's repository rename pass's
 // (store.repoRenameLockNamespace), so a copy lock cannot collide with any of those. hashtext is 32
 // bits wide, so two projects can still share the second key.
 // They then take turns on their copy bookkeeping and on nothing else, and

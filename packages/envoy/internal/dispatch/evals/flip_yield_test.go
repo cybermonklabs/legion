@@ -373,6 +373,62 @@ func tablesDiffer(got, want map[string]string) []string {
 	return lines
 }
 
+// flipOutcome is what a flip left that ran with nothing in its way (flipOutcomeOf): the tables its
+// first transaction writes (flippedTables), how many marks apply its staged figures, and the stored
+// figures once every batch of the apply has committed (stagedTables), each but flipDrop's columns.
+type flipOutcome struct {
+	flipped  map[string]string
+	applying int
+	stored   map[string]string
+}
+
+// flipOutcomeOf reads the outcome of r's flip, which has flipped: the tables its first transaction
+// wrote and how many marks apply its staged figures, then, once every batch of the apply has
+// committed (applyAllStaged), the stored figures, which it checks are the fold of the rows that
+// stand (expectTruth), what naming the flip.
+func (r *refresherRig) flipOutcomeOf(t *testing.T, what string) flipOutcome {
+	t.Helper()
+	var outcome flipOutcome
+	var err error
+	if outcome.flipped, err = tablesText(t.Context(), r.database.Pool, flippedTables, flipDrop...); err != nil {
+		t.Fatal(err)
+	}
+	outcome.applying = r.stagedMarksHeld(t)
+	r.applyAllStaged(t, nil)
+	if outcome.stored, err = tablesText(t.Context(), r.database.Pool, stagedTables, flipDrop...); err != nil {
+		t.Fatal(err)
+	}
+	expectTruth(t, "once every batch of "+what+" committed", r.storedFigures(t), r.truthFigures(t))
+	return outcome
+}
+
+// expectFlipOutcome checks that r's flip, which has flipped, what naming it, left want, the outcome
+// of the flip of names (flipOutcomeOf): the same tables its first transaction writes, as many marks
+// applying its staged figures, and, once every batch of the apply has committed (applyAllStaged),
+// the same stored figures, the fold of the rows that stand (expectTruth).
+func (r *refresherRig) expectFlipOutcome(t *testing.T, want flipOutcome, what, of string) {
+	t.Helper()
+	flipped, err := tablesText(t.Context(), r.database.Pool, flippedTables, flipDrop...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range tablesDiffer(flipped, want.flipped) {
+		t.Errorf("%s left otherwise than %s: %s", what, of, line)
+	}
+	if applying := r.stagedMarksHeld(t); applying != want.applying {
+		t.Errorf("%s left %d marks applying its staged figures, and %s %d", what, applying, of, want.applying)
+	}
+	r.applyAllStaged(t, nil)
+	stored, err := tablesText(t.Context(), r.database.Pool, stagedTables, flipDrop...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range tablesDiffer(stored, want.stored) {
+		t.Errorf("once every batch after %s committed, the stored figures differ from %s: %s", what, of, line)
+	}
+	expectTruth(t, "once every batch committed", r.storedFigures(t), r.truthFigures(t))
+}
+
 // cancelAfter marks the context of a statement once whose answer flipCanceller cancels the flip's
 // first transaction (TraceQueryEnd).
 type cancelAfter struct{}
@@ -509,20 +565,10 @@ func TestACancelledFlipsFirstTransactionLosesOnlyItsOwnTransaction(t *testing.T)
 	once.seedFlipHistory(t)
 	once.release(build)
 	once.flipRelease(t, func(int) {})
-	wantFlipped, err := tablesText(t.Context(), once.database.Pool, flippedTables, flipDrop...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantApplying := once.stagedMarksHeld(t)
-	if wantApplying == 0 {
+	want := once.flipOutcomeOf(t, "the flip that ran once")
+	if want.applying == 0 {
 		t.Fatal("the flip that ran once left no mark applying its staged figures, and the check needs some")
 	}
-	once.applyAllStaged(t, nil)
-	wantStored, err := tablesText(t.Context(), once.database.Pool, stagedTables, flipDrop...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	expectTruth(t, "once every batch of the flip that ran once committed", once.storedFigures(t), once.truthFigures(t))
 
 	for _, point := range flipCancelPoints() {
 		t.Run(point.name, func(t *testing.T) {
@@ -576,25 +622,7 @@ func TestACancelledFlipsFirstTransactionLosesOnlyItsOwnTransaction(t *testing.T)
 				t.Fatalf("the pass after the cancel left %d rebuilds flipped, of %d first transactions begun and %d rolled back; want 1, 2 and 1",
 					r.count(t, rebuildsFlipped), flips.began, flips.cancelled)
 			}
-			gotFlipped, err := tablesText(ctx, r.database.Pool, flippedTables, flipDrop...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, line := range tablesDiffer(gotFlipped, wantFlipped) {
-				t.Errorf("the flip after the cancel at %s left otherwise than the flip that ran once: %s", point.name, line)
-			}
-			if applying := r.stagedMarksHeld(t); applying != wantApplying {
-				t.Errorf("the flip after the cancel at %s left %d marks applying its staged figures, and the flip that ran once %d", point.name, applying, wantApplying)
-			}
-			r.applyAllStaged(t, nil)
-			gotStored, err := tablesText(ctx, r.database.Pool, stagedTables, flipDrop...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, line := range tablesDiffer(gotStored, wantStored) {
-				t.Errorf("once every batch after the flip cancelled at %s committed, the stored figures differ from the flip that ran once: %s", point.name, line)
-			}
-			expectTruth(t, "once every batch committed", r.storedFigures(t), r.truthFigures(t))
+			r.expectFlipOutcome(t, want, "the flip after the cancel at "+point.name, "the flip that ran once")
 		})
 	}
 }
@@ -646,31 +674,14 @@ func TestAFlipsFirstTransactionCompletesOnceNoWriteArrivesWhileItRuns(t *testing
 			flips.began, flips.cancelled, flips.held, cancelled+1, cancelled)
 	}
 
-	attrs := func(record slog.Record) map[string]slog.Value {
-		values := map[string]slog.Value{}
-		record.Attrs(func(attr slog.Attr) bool {
-			values[attr.Key] = attr.Value.Resolve()
-			return true
-		})
-		return values
-	}
 	intOf := func(line map[string]slog.Value, key string) int64 {
 		if value, held := line[key]; held && value.Kind() == slog.KindInt64 {
 			return value.Int64()
 		}
 		return -1
 	}
-	var begun, rolledBack, flippedLines []map[string]slog.Value
-	for _, record := range recorder.Records() {
-		switch record.Message {
-		case "dispatch: the eval day-row refresher began a flip's first transaction":
-			begun = append(begun, attrs(record))
-		case "dispatch: the eval day-row refresher rolled back a flip's first transaction for a person's write":
-			rolledBack = append(rolledBack, attrs(record))
-		case "dispatch: the eval day-row refresher flipped a rebuild":
-			flippedLines = append(flippedLines, attrs(record))
-		}
-	}
+	records := recorder.Records()
+	begun, rolledBack, flippedLines := logLines(records, flipBegan), logLines(records, flipRolledBack), logLines(records, flipCommitted)
 	if len(begun) != cancelled+1 || len(rolledBack) != cancelled || len(flippedLines) != 1 {
 		t.Fatalf("the log holds %d lines of first transactions begun, %d of rollbacks and %d of flips; want %d, %d and 1",
 			len(begun), len(rolledBack), len(flippedLines), cancelled+1, cancelled)
@@ -703,8 +714,12 @@ var rebuildTables = []string{
 	"eval_rebuild_walks", "eval_rebuild_firsts", "eval_rebuild_reverify", "eval_rebuild_moved",
 }
 
-// The messages of the lines a check run and a page log when they yield to a person's write.
+// The messages of the lines a flip's first transaction logs as it begins, as a person's write rolls
+// it back and as it flips, and those a check run and a page log when they yield to a person's write.
 const (
+	flipBegan          = "dispatch: the eval day-row refresher began a flip's first transaction"
+	flipRolledBack     = "dispatch: the eval day-row refresher rolled back a flip's first transaction for a person's write"
+	flipCommitted      = "dispatch: the eval day-row refresher flipped a rebuild"
 	checkRunHeld       = "dispatch: the eval day-row refresher held a rebuild's check run back for a person's write"
 	checkRunRolledBack = "dispatch: the eval day-row refresher rolled back a rebuild's check run for a person's write"
 	pageRolledBack     = "dispatch: the eval day-row refresher rolled back a page for a person's write"
@@ -930,17 +945,7 @@ func TestAPersonsWriteCancelsARebuildsCheckRunInFlight(t *testing.T) {
 	once, deliveries := newSettingsRigByIssue(t, 2)
 	once.writeDuringRebuild(t, deliveries)
 	once.flipRelease(t, func(int) {})
-	wantFlipped, err := tablesText(t.Context(), once.database.Pool, flippedTables, flipDrop...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantApplying := once.stagedMarksHeld(t)
-	once.applyAllStaged(t, nil)
-	wantStored, err := tablesText(t.Context(), once.database.Pool, stagedTables, flipDrop...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	expectTruth(t, "once every batch of the rebuild that ran with no write committed", once.storedFigures(t), once.truthFigures(t))
+	want := once.flipOutcomeOf(t, "the rebuild that ran with no write")
 
 	for _, point := range checkRunPoints() {
 		t.Run(point.name, func(t *testing.T) {
@@ -992,25 +997,7 @@ func TestAPersonsWriteCancelsARebuildsCheckRunInFlight(t *testing.T) {
 				}
 				r.pass(t)
 			}
-			gotFlipped, err := tablesText(ctx, r.database.Pool, flippedTables, flipDrop...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, line := range tablesDiffer(gotFlipped, wantFlipped) {
-				t.Errorf("the flip after the cancel at %s left otherwise than the rebuild with no write: %s", point.name, line)
-			}
-			if applying := r.stagedMarksHeld(t); applying != wantApplying {
-				t.Errorf("the flip after the cancel at %s left %d marks applying its staged figures, and the rebuild with no write %d", point.name, applying, wantApplying)
-			}
-			r.applyAllStaged(t, nil)
-			gotStored, err := tablesText(ctx, r.database.Pool, stagedTables, flipDrop...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, line := range tablesDiffer(gotStored, wantStored) {
-				t.Errorf("once every batch after the flip that followed the cancel at %s committed, the stored figures differ from the rebuild with no write: %s", point.name, line)
-			}
-			expectTruth(t, "once every batch committed", r.storedFigures(t), r.truthFigures(t))
+			r.expectFlipOutcome(t, want, "the flip after the cancel at "+point.name, "the rebuild with no write")
 		})
 	}
 }

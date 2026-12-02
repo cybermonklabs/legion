@@ -108,10 +108,10 @@ func (r *refresherRig) stagedMarksHeld(t *testing.T) int {
 // rebuild had flipped before.
 func (r *refresherRig) flipRelease(t *testing.T, before func(passes int)) int64 {
 	t.Helper()
-	if flipped := r.count(t, `select count(*) from eval_rebuilds where state = 'flipped'`); flipped != 0 {
+	if flipped := r.count(t, rebuildsFlipped); flipped != 0 {
 		t.Fatalf("%d rebuilds flipped before the release, and the check needs its own alone", flipped)
 	}
-	for passes := 0; r.count(t, `select count(*) from eval_rebuilds where state = 'flipped'`) == 0; passes++ {
+	for passes := 0; r.count(t, rebuildsFlipped) == 0; passes++ {
 		if passes == 100 {
 			t.Fatal("100 passes of the release left its rebuild unflipped")
 		}
