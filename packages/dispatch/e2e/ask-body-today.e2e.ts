@@ -5,8 +5,8 @@
 // DOM contract (INFRA-5702): data-ask-body and data-decision-card mark the shared roots.
 // AskCard still carries data-ask-card and the ask-<id> test id. The answer field is marked
 // data-ask-answer. Only real options carry data-ask-option. The body's type, author and time
-// stand on a first line of their own above the question, except that the document
-// frame draws the question and type, and the line holds the author and time at its right end.
+// stand on a first line of their own above the question, except that the document frame draws
+// the question and type.
 // The decision card sits in its existing section or margin placement; its time is a <time>.
 
 import { readFile, writeFile } from "node:fs/promises";
@@ -288,21 +288,32 @@ async function readFirstLine(
 }
 
 /** An open ask's first line: the kind, the asker and the time, in that order, on a line of its
- *  own above the words, from the words' left edge, at every width of the body. In a body narrower
- *  than 32rem a part can take a line of its own, in the same order. The asker and the time are one
- *  part. `author` is the asker's name, or the asker's own element where its words are not known
- *  ahead. */
+ *  own above the words, from the words' left edge, at every width of the body, with the asker
+ *  and the time on one line, and the words under it across the row's whole width. `author` is the
+ *  asker's name, or the asker's own element where its words are not known ahead. */
 async function expectRow(body: Locator, question: string, author: string | Locator): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   const kind = body.getByText(KIND).first();
   const asker =
     typeof author === "string" ? body.getByText(author, { exact: true }).first() : author;
   const time = body.locator("time").first();
+  // The words' own column, and the row it shares with the line (`CardAskHeader`).
+  const column = body.locator("[data-ask-card-words]").first();
+  const row = body.locator("[data-ask-card-row]").first();
   for (const part of [words, kind, asker, time]) await expect(part).toBeVisible();
   // One read of one layout: the visibility waits above say each part is drawn, not that the rows
   // above the ask will not move before a later read.
-  const { first, parts: boxes, words: wordsBox } = await readFirstLine(words, [kind, asker, time]);
-  const [kindBox, authorBox, timeBox] = boxes;
+  const {
+    first,
+    parts,
+    words: wordsBox,
+  } = await readFirstLine(words, [kind, asker, time, column, row]);
+  const [kindBox, authorBox, timeBox, columnBox, rowBox] = parts;
+  const boxes = [kindBox, authorBox, timeBox];
+  expect(
+    Math.abs(columnBox.width - rowBox.width),
+    "the words under the first line take the whole row"
+  ).toBeLessThanOrEqual(1);
   // Each part ends at or above the top of the words' first line.
   for (const box of boxes) {
     expect(
@@ -323,20 +334,9 @@ async function expectRow(body: Locator, question: string, author: string | Locat
       : box.y >= previous.y + previous.height - 1;
     expect(inOrder, "the first line runs out of order").toBe(true);
   }
-  // The body's own box decides, as its container rule does (`@container/ask-body`): the content
-  // box of the root, against 32rem of the root's type.
-  const narrowBody = await body.evaluate((node) => {
-    const style = getComputedStyle(node);
-    const content =
-      node.clientWidth -
-      Number.parseFloat(style.paddingLeft) -
-      Number.parseFloat(style.paddingRight);
-    return content < 32 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-  });
-  if (narrowBody) return;
   expect(
     timeBox.y < authorBox.y + authorBox.height && authorBox.y < timeBox.y + timeBox.height,
-    "in a body 32rem wide or wider the time opens a line of its own"
+    "the time opens a line of its own"
   ).toBe(true);
 }
 
@@ -1744,18 +1744,20 @@ test("the first line's shape holds when the Conversation marks the issue read be
   const data = await seed();
   const surface = SURFACES.find((one) => one.name === "Conversation tab");
   if (surface === undefined) throw new Error("SURFACES has no Conversation tab");
-  // The Conversation marks the issue read a dwell after it draws, and its "New" labels go, which
-  // moves every turn below them up the page (CI run 45954137251 at f8ad9368, shard (3): 281 px).
-  // The row-shape check must read the words and the first line's parts from one layout. This row
-  // holds the read mark back, and a trap draws the read mark's result in the middle of the check:
-  // it fires on the page's first `document.createRange()` call after the row arms it, hides what
-  // the read mark unmounts (a label's wrapper where the label is the wrapper's only child, as on
-  // an ask or a thread turn, and else the label alone, as in a message's header line) and records
-  // how many labels it hid and how far the ask body moved. So `readFirstLine` must make its range
-  // before it reads any box: a check that reads a box before it makes its range reads that box
-  // from one layout and the rest from another. The row does not catch a check that makes its
-  // range first and reads a box in a later call, since the trap has fired by then. The held
-  // write goes on after 10 s, so a check that waits for the read mark sees it land.
+  // The Conversation marks the issue read a dwell after it draws, and its "New" labels go. Those
+  // labels move nothing: each hangs over its card's corner or is as tall as the line it sits in.
+  // Any other write that lands between two reads still can move the page, so the row-shape check
+  // must read the words and the first line's parts from one layout. This row holds the read mark
+  // back, and a trap draws a landing in the middle of the check: it fires on the page's first
+  // `document.createRange()` call after the row arms it, hides what the read mark unmounts (a
+  // label's wrapper where the label is the wrapper's only child, as on an ask or a thread turn,
+  // and else the label alone, as in a message's header line), puts a spacer two lines tall above
+  // the list's first turn, so the landing moves the page, and records how many labels it hid and
+  // how far the ask body moved. So `readFirstLine` must make its range before it reads any box: a
+  // check that reads a box before it makes its range reads that box from one layout and the rest
+  // from another. The row does not catch a check that makes its range first and reads a box in a
+  // later call, since the trap has fired by then. The held write goes on after 10 s, so a check
+  // that waits for the read mark sees it land.
   await page.route("**/api/v1/me/issues/*/state", async (route) => {
     const { promise, resolve } = Promise.withResolvers<void>();
     setTimeout(resolve, 10_000);
@@ -1783,8 +1785,15 @@ test("the first line's shape holds when the Conversation marks the issue read be
           target.style.display = "none";
           hidden += 1;
         }
+        // Taller than two of the words' lines, above every turn, so the ask moves whatever the
+        // labels do.
+        const spacer = this.createElement("li");
+        spacer.setAttribute("aria-hidden", "true");
+        spacer.style.height = "3rem";
+        list?.prepend(spacer);
         root.dataset.readMarkHidden = String(hidden);
-        root.dataset.readMarkMoved = String(before - offset());
+        // How far the ask body moved, either way: the spacer moves it down the list.
+        root.dataset.readMarkMoved = String(Math.abs(before - offset()));
       }
       return create.call(this);
     };

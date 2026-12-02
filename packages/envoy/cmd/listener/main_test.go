@@ -367,6 +367,7 @@ func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}
 	t.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(t, delivery)
 	delivery.relay = &recordingRelay{}
 	return delivery
 }
@@ -1407,7 +1408,7 @@ func TestAdminInterestsHandler_ListAll(t *testing.T) {
 		"ses_list_b": {"notifications.test.>"},
 		"ses_list_a": {"notifications.github.>"},
 	}, nil)
-	handler := adminInterestsHandler(registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/interests/", nil)
 	rec := httptest.NewRecorder()
@@ -1433,7 +1434,7 @@ func TestAdminInterestsHandler_GetBySession(t *testing.T) {
 	registry, sessions := setupSessionsTest(t, map[string][]string{
 		"ses_get_test": {"notifications.test.>"},
 	}, nil)
-	handler := adminInterestsHandler(registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/interests/ses_get_test", nil)
 	rec := httptest.NewRecorder()
@@ -1473,7 +1474,7 @@ func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
-	handler := adminInterestsHandler(registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
 	get := func(sessionID string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/interests/"+sessionID, nil))
@@ -1503,7 +1504,7 @@ func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
 	registry, sessions := setupSessionsTest(t, map[string][]string{
 		"ses_delete_target": {"notifications.test.>"},
 	}, nil)
-	handler := adminInterestsHandler(registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
 
 	req := httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_delete_target", nil)
 	rec := httptest.NewRecorder()
@@ -1526,7 +1527,7 @@ func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
 func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := adminInterestsHandler(registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
 
 	req := httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_nonexistent", nil)
 	rec := httptest.NewRecorder()
@@ -1540,7 +1541,7 @@ func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
 func TestAdminInterestsHandler_MethodNotAllowed(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := adminInterestsHandler(registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/interests/", nil)
 	rec := httptest.NewRecorder()
@@ -1661,7 +1662,7 @@ func TestAdminInterestsHandler_RowsCarryALiveSessionsHeartbeat(t *testing.T) {
 	registry, sessions := setupInterestLastSeenTest(t, []string{live, unknown})
 	beat := heartbeat(t, sessions, live)
 
-	list, single := listedInterestRows(t, adminInterestsHandler(registry, sessions, nil, nil, logging.New("test")))
+	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test")))
 	wantLastSeen(t, "GET /v1/interests/", list[live], beat)
 	wantLastSeen(t, "GET /v1/interests/"+live, single[live], beat)
 	for route, row := range map[string]interestRowLastSeen{"GET /v1/interests/": list[unknown], "GET /v1/interests/" + unknown: single[unknown]} {
@@ -1673,9 +1674,9 @@ func TestAdminInterestsHandler_RowsCarryALiveSessionsHeartbeat(t *testing.T) {
 
 // A row for a session that has expired from the session cache still carries its last heartbeat
 // while the cache retains it, as the listener retains it for as long as the interest reaper can
-// still hold the row: the heartbeat, not the row's older updated_at. The read comes more than one
-// TTL after the session left, past the default retention (session.LastSeenMemory, or the TTL where
-// that is longer), so only WithLastSeenRetention keeps it.
+// still hold the row unchanged: the heartbeat, not the row's older updated_at. The read comes more
+// than one TTL after the session left, past the default retention (session.LastSeenMemory, or the
+// TTL where that is longer), so only WithLastSeenRetention keeps it.
 //
 // The session registry runs on a clock of the row's own (session.WithSessionClock): the wall clock
 // plus what the row adds (clocktest.Held), since a row the watcher delivers expires a TTL after the
@@ -1698,7 +1699,7 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 	}
 	registryClock.Advance(stagedAhead + time.Millisecond)
 
-	list, single := listedInterestRows(t, adminInterestsHandler(registry, sessions, nil, nil, logging.New("test")))
+	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test")))
 	wantLastSeen(t, "GET /v1/interests/", list[expired], beat)
 	wantLastSeen(t, "GET /v1/interests/"+expired, single[expired], beat)
 }
@@ -4032,7 +4033,7 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 	})
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:            client,
-		forwardRole:       startRoleForward(client),
+		forwardRole:       startRoleForward(client, clock.Real()),
 		registry:          registry,
 		sessions:          sessions,
 		machineID:         "test-machine",
@@ -4054,12 +4055,14 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 		publishDeadLetter:     client.PublishStoredAs,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
 		keepPublish:           client.PublishStoredAck,
-		// The handler refuses a config without its set of held-back agent messages or its
-		// kept-lane drain guards, as main.go's always has both; the harness's two handlers share
-		// these as main.go's do. The harness sets no agent wait, so its set is built for none. The
-		// clock is main.go's too, which a test that crosses a kept copy's hour replaces on its copy.
+		// The handler refuses a config without its set of held-back agent messages, its kept-lane
+		// drain guards or its followed-topic wake memo, as main.go's always has all three; the
+		// harness's two handlers share these as main.go's do. The harness sets no agent wait, so
+		// its set is built for none. The clock is main.go's too, which a test that crosses a kept
+		// copy's hour replaces on its copy.
 		deferredUnplaceable: newUnplaceableDeferrals(0),
 		roleKeepDrains:      newRoleKeepGuards(),
+		followedWakes:       &followedWakeMemo{},
 		now:                 time.Now,
 		// The takeover copy's seams, which a row forces a fault through (setTakeoverFaults):
 		// this listener's own, shared by every copy of this configuration.
@@ -5529,15 +5532,16 @@ func TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndTwoPassesFitInsideTheGon
 // The listener keeps no last-seen memory of its own: it opens the session registry on
 // session.LastSeenMemory, the package's own value, which must outlast both deadlines the
 // listener reads a departed session's last heartbeat for. The interest reaper can hold a dead
-// session's row until store.InterestReapAllowance after its last write, and /v1/interests/ gives
-// that row's session its real last heartbeat; and a refusal for a session past the gone horizon
-// says when it last registered. A retention shorter than either - the fifteen minutes the
-// listener used to set - leaves a row listed with no heartbeat to give and a gone session's
-// refusal unable to say when it was last seen.
+// session's row unchanged until store.InterestReapAllowance after its last write, and
+// /v1/interests/ gives that row's session its real last heartbeat; and a refusal for a session
+// past the gone horizon says when it last registered. A retention shorter than either leaves
+// an unstopped row listed with no heartbeat to give and a gone session's refusal unable to say
+// when it was last seen. A row the reaper has stopped can outlast this memory and keeps its
+// own last write as updated_at.
 func TestTheRegistrysLastSeenMemoryOutlastsWhatTheListenerReadsItFor(t *testing.T) {
 	t.Parallel()
 	if allowance := store.InterestReapAllowance(store.InterestReapGrace); session.LastSeenMemory <= allowance {
-		t.Fatalf("session.LastSeenMemory is %s and the interest reaper holds a dead session's row for %s, so a row it still lists can have no last heartbeat", session.LastSeenMemory, allowance)
+		t.Fatalf("session.LastSeenMemory is %s and the reaper leaves a gone session's row unchanged for %s, so a row not yet stopped can have no last heartbeat", session.LastSeenMemory, allowance)
 	}
 	if session.LastSeenMemory <= session.GoneHorizon {
 		t.Fatalf("session.LastSeenMemory is %s and the gone horizon is %s, so a refusal for a session that has just gone cannot say when it was last seen", session.LastSeenMemory, session.GoneHorizon)

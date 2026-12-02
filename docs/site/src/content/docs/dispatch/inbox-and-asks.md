@@ -290,7 +290,7 @@ row.
 ![An ask card in the Inbox drawer: the question, its two options and Other, a note field, and Answer.](/legion/media/dispatch/ask-card.png)
 
 1. Read the question. The line above it shows the kind of ask, who asked, and when, and the
-   question uses the full width of the card. The copy button under the card's form copies the
+   question uses the full width of the card. The copy button at the end of that line copies the
    ask's `dispatch://` reference.
 2. Pick an option. When the ask allows more than one, the options are checkboxes. To answer in your
    own words, pick **Other** and type your answer; Other needs text.
