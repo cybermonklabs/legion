@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -263,5 +264,80 @@ func TestAPassThatStopsAStartedParentTakesItsSlotBackForTheChildrenWait(t *testi
 	want := []passRecord{{Slots: 0, Cap: 1, Taken: []record.SlotTaken{{Issue: parent, Reason: record.TakenChildrenWait}}}}
 	if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the record lines of the pass = %+v, want %+v", got, want)
+	}
+}
+
+// A tree whose own root is admitted again while its project is paused gives back every slot of
+// its generation before (releaseTreeSlots), and that release writes the record line of a pass
+// that took slots back: each slot with the re-admission's own reason, the slots left in use after
+// it, and nothing given out, since a paused project promotes nothing. The release still raises no
+// slot-free wake: the project is paused, and its resume tells the controller of the capacity.
+func TestAReadmissionDuringAPauseRecordsTheSlotsItTakesBack(t *testing.T) {
+	pool := migratedPool(t)
+	var logged bytes.Buffer
+	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
+	registerController(t, pool)
+	runningTree(t, pool, false)
+	takeSlot(t, pool, rmImplementing)
+	pause := pauseTestProject(t, pool, fixedNow)
+	apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+	tree := map[string]bool{}
+	for _, slot := range slots(t, pool) {
+		if slot.Issue == rmRoot || slices.Contains(rmMembers, slot.Issue) {
+			tree[slot.Issue] = true
+		}
+	}
+	if len(tree) < 2 {
+		t.Fatalf("the tree holds the slots %#v as its root comes back, want its root's and a member's: the case's premise", slots(t, pool))
+	}
+	logged.Reset()
+
+	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+
+	got, _ := passRecords(t, &logged)
+	if len(got) != 1 {
+		t.Fatalf("the re-admission during the pause wrote %d record lines (%+v), want one for the slots it took back; the log:\n%s", len(got), got, logged.String())
+	}
+	taken := map[string]bool{}
+	for _, slot := range got[0].Taken {
+		if slot.Reason != record.TakenRootReadmitted {
+			t.Fatalf("the record line takes %s back for %q, want %q", slot.Issue, slot.Reason, record.TakenRootReadmitted)
+		}
+		taken[slot.Issue] = true
+	}
+	if !reflect.DeepEqual(taken, tree) || got[0].Given != nil || got[0].Slots != len(slots(t, pool)) || got[0].Cap != 1 {
+		t.Fatalf("the record line = %+v, want the slots of %v taken back, none given out, the %d slots left in use and the cap of 1",
+			got[0], tree, len(slots(t, pool)))
+	}
+	for _, row := range effects(t, pool) {
+		if notice, isNotice := row.payload.(record.ControllerNotice); isNotice && notice.Kind == record.SlotFreeNotice {
+			t.Fatalf("the re-admission during the pause queued a slot-free wake %#v, want none while the project is paused", row)
+		}
+	}
+	endTestPause(t, pool, pause, fixedNow)
+}
+
+// A P0 issue that would start outside the cap, held because the P0 holders have reached the P0
+// bound, is passed over for the bound, not for the cap: the cap counts no P0 holder. Here one P0
+// issue holds a slot under a bound of 2, so the first P0 root that waits starts, and the second is
+// passed over at the bound.
+func TestAP0IssueHeldAtTheBoundIsPassedOverForTheBound(t *testing.T) {
+	pool := migratedPool(t)
+	var logged bytes.Buffer
+	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
+	admission.UseP0Bound(new(2))
+	waiting := p0Line(t, pool, 1, 2)
+
+	tick(t, pool, admission, "tick")
+
+	got, _ := passRecords(t, &logged)
+	if len(got) != 1 || !slices.Contains(got[0].Given, record.SlotGiven{Issue: waiting[0], Kind: record.LineQueuedRoot.String()}) {
+		t.Fatalf("the record lines = %+v, want one that gives %s its slot", got, waiting[0])
+	}
+	at := slices.IndexFunc(got[0].Passed, func(passed record.SlotPassed) bool { return passed.Issue == waiting[1] })
+	if at < 0 || got[0].Passed[at].Reason != record.PassedP0Bound {
+		t.Fatalf("the record line passes over %+v, want %s passed over for %q", got[0].Passed, waiting[1], record.PassedP0Bound)
 	}
 }

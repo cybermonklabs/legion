@@ -51,6 +51,10 @@ const (
 	// TakenTreeLingers is the release of an issue whose tree's root lingers after its close
 	// (NeedsSlot, admit's releaseSlots).
 	TakenTreeLingers SlotTakenReason = "tree_lingers"
+	// TakenRootReadmitted is the release of every slot of a tree whose own root is admitted again
+	// while its project is paused, so that the tree does not come back holding the slots of its
+	// generation before (admit's releaseTreeSlots).
+	TakenRootReadmitted SlotTakenReason = "root_readmitted"
 )
 
 // SlotPassedReason is why the promotion passed over a candidate, the word SlotPassed carries.
@@ -76,4 +80,7 @@ const (
 	// PassedTick is a candidate below P0 that a tick's pass leaves for an event's or a signal's
 	// deadline: admission by signals starts nothing below P0 at the tick (SlotRule.SignalsLet).
 	PassedTick SlotPassedReason = "tick"
+	// PassedP0Bound is a P0 candidate that starts outside the cap and that the P0 bound holds,
+	// because the P0 holders have reached it (admit's capHold, P0BoundRefusalLine).
+	PassedP0Bound SlotPassedReason = "p0_bound"
 )
