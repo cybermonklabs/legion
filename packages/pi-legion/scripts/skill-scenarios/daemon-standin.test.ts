@@ -28,6 +28,7 @@ import {
   REPOSITORY,
   refused,
   register,
+  registerController,
   SESSION,
   type Standin,
   withStandin,
@@ -40,6 +41,69 @@ const GO_BOUND = 600_000;
 const skipGo = skipWithout("go");
 
 const freshDir = temporaryDirectories("daemon-standin");
+
+const CONTROLLER_PROJECT = "W123456789";
+const CONTROLLER_ARGS = [CONTROLLER_PROJECT, "controller"] as const;
+
+test("a controller registers with the project's controller token and reports ready", async () => {
+  const dir = freshDir();
+  const { label } = plantLabel(dir, OWN_CONTRACT + 1);
+  await withStandin(dir, [...CONTROLLER_ARGS, "--label", label], async (standin) => {
+    const registration = await registerController(standin);
+    expect(registration).toMatchObject({
+      claimToken: "legion-w123456789-controller",
+      role: "controller",
+      generation: 1,
+    });
+    const ready = await post(standin, "/legion/v1/claims/ready", {
+      sessionId: SESSION,
+      secret: registration.secret,
+      claimToken: registration.claimToken,
+    });
+    expect(ready.status).toBe(204);
+    const health = await fetch(`${standin.url}/healthz`);
+    expect(health.status).toBe(200);
+    expect(health.headers.get("Legion-Daemon-Contract")).toBe(String(OWN_CONTRACT + 1));
+    expect(lineOf(standin, "/legion/v1/claims/register")).toMatchObject({ status: 200 });
+    expect(lineOf(standin, "/legion/v1/claims/ready")).toMatchObject({ status: 204 });
+  });
+});
+
+test("a controller grant takes its session and secret, and read_state has the Dispatch key and no issues", async () => {
+  await withStandin(freshDir(), CONTROLLER_ARGS, async (standin) => {
+    const claim = await registerController(standin);
+    const request = { sessionId: SESSION, secret: claim.secret };
+    const grantId = await grant(standin, claim);
+    expect(lineOf(standin, "/legion/v1/grants")).toMatchObject({
+      status: 200,
+      sessionId: SESSION,
+      mintedGrantId: grantId,
+    });
+    const treeGrant = await post(standin, "/legion/v1/grants", { ...request, tree: "DEMO-1" });
+    expect(treeGrant.status).toBe(400);
+    const wrongSecret = await post(standin, "/legion/v1/grants", {
+      ...request,
+      secret: fixtureSecret("wrong"),
+    });
+    expect(wrongSecret.status).toBe(403);
+
+    const response = await fetch(`${standin.url}/legion/v1/state`);
+    expect(response.status).toBe(200);
+    const state = LegionStateResponse.parse(await response.json());
+    expect(state.daemon?.project).toBe(CONTROLLER_PROJECT);
+    expect(state.issues).toEqual({});
+    expect(state.admission).toMatchObject({ active: [], waiting: [], trees: [], blocked: [] });
+  });
+});
+
+test("a controller route the stand-in does not serve answers 404 and is logged", async () => {
+  await withStandin(freshDir(), CONTROLLER_ARGS, async (standin) => {
+    const route = "/legion/v1/claims/activity";
+    const response = await post(standin, route, {});
+    expect(response.status).toBe(404);
+    expect(lineOf(standin, route)).toMatchObject({ status: 404 });
+  });
+});
 
 // Catches: a sign-off or a move back answered 404, logged without the body the scorer reads
 // (score.ts's acceptance clause names W from it), or a body that does not parse answered 200 or

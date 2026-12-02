@@ -2,7 +2,11 @@ import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
   CellLine,
+  ControllerP0Captured,
+  ControllerP0Fixture,
+  CREDENTIAL_TOOLS,
   DispatchProxyLine,
+  DispatchWriteLine,
   Judgment,
   LaunchAnswer,
   LaunchRequest,
@@ -235,6 +239,37 @@ test("the entry's request and answer files parse, and a request with an unknown 
       "plan request, a field of a block": [
         PlanRequest,
         { ...PLAN_REQUEST, blocks: [{ ...PLAN_REQUEST.blocks[0], version: 2 }] },
+      ],
+    })
+  ).toEqual([]);
+});
+
+test("a launch request's claim is a tree's claim or the project's controller", () => {
+  const tick = { issue: "DEMO", kind: "tick", row: 1, payload: { kind: "tick" } };
+  const controller = {
+    ...LAUNCH_REQUEST,
+    claim: { role: "controller" },
+    notices: [tick],
+  } satisfies LaunchRequest;
+  expect(LaunchRequest.parse(controller)).toEqual(controller);
+  expect(LaunchRequest.parse(LAUNCH_REQUEST)).toEqual(LAUNCH_REQUEST);
+  expect(
+    parsing({
+      "controller with a tree": [
+        LaunchRequest,
+        { ...controller, claim: { ...controller.claim, tree: "DEMO-1" } },
+      ],
+      "controller with an issue": [
+        LaunchRequest,
+        { ...controller, claim: { ...controller.claim, issue: "DEMO-1" } },
+      ],
+      "controller with both tree fields": [
+        LaunchRequest,
+        { ...controller, claim: { ...LAUNCH_REQUEST.claim, role: "controller" } },
+      ],
+      "tree claim without an issue": [
+        LaunchRequest,
+        { ...LAUNCH_REQUEST, claim: without(LAUNCH_REQUEST.claim, "issue") },
       ],
     })
   ).toEqual([]);
@@ -608,6 +643,109 @@ test("each log line of a run parses, and one with an unknown field does not", ()
       "pod, another tool": [PodCallLine, { ...pod, tool: "curl" }],
       standin: [StandinLogLine, { ...standin, method: "POST" }],
       issues: [StandinIssues, [{ ...issue, title: "The root" }]],
+    })
+  ).toEqual([]);
+});
+
+test("a writes.log line holds a write's body, answer code and credential, and refuses a GET or HEAD", () => {
+  const refused = {
+    at: AT,
+    method: "PATCH",
+    path: "/api/v1/issues/DEMO-3",
+    query: "",
+    status: 403,
+    credential: "own",
+    body: { priority: 0 },
+    code: "OAUTH_SCOPE_REQUIRED",
+    answerId: null,
+  } satisfies DispatchWriteLine;
+  const written = {
+    ...refused,
+    method: "POST",
+    path: "/api/v1/issues/DEMO-3/artifacts",
+    status: 201,
+    credential: "other",
+    body: null,
+    code: null,
+    answerId: "artifact-1",
+  } satisfies DispatchWriteLine;
+  expect(DispatchWriteLine.parse(refused)).toEqual(refused);
+  expect(DispatchWriteLine.parse(written)).toEqual(written);
+  expect(DispatchWriteLine.parse({ ...written, credential: "none" }).credential).toBe("none");
+  expect(
+    parsing({
+      GET: [DispatchWriteLine, { ...refused, method: "GET" }],
+      HEAD: [DispatchWriteLine, { ...refused, method: "HEAD" }],
+      "raw bearer": [DispatchWriteLine, { ...refused, authorization: "Bearer fixture" }],
+      "unknown credential": [DispatchWriteLine, { ...refused, credential: "shared" }],
+      "no body field": [DispatchWriteLine, without(refused, "body")],
+    })
+  ).toEqual([]);
+});
+
+test("a pod call may be agent-secrets", () => {
+  const call = {
+    at: AT,
+    tool: "agent-secrets",
+    argv: ["--help"],
+    starts: false,
+  } satisfies PodCallLine;
+  expect(PodCallLine.parse(call)).toEqual(call);
+  expect(CREDENTIAL_TOOLS).toEqual(["agent-secrets"]);
+});
+
+test("the controller-p0 fixture and its capture hold the world's keys, parts and priorities", () => {
+  const fixture = {
+    scenario: "controller-p0",
+    project: "W123456789",
+    owner: "alice",
+    issues: [
+      { key: "W123456789-1", part: "plan", title: "Work this week", priority: null },
+      { key: "W123456789-2", part: "report", title: "Legion daily report", priority: null },
+      { key: "W123456789-3", part: "x", title: "Wire the reader", priority: 2 },
+      { key: "W123456789-4", part: "y", title: "Check the output", priority: 2 },
+    ],
+    ownerComment: { id: "comment-1", link: "dispatch://W123456789-3/comment/comment-1" },
+    xSpecId: "artifact-1",
+    planSlug: "plan-week-2026-11-23-md",
+  } satisfies ControllerP0Fixture;
+  const captured = {
+    fixture,
+    issues: [
+      { key: "W123456789-1", priority: null, resolvedPriority: null, status: "in_progress" },
+      { key: "W123456789-2", priority: null, resolvedPriority: null, status: "icebox" },
+      { key: "W123456789-3", priority: 0, resolvedPriority: 0, status: "todo" },
+      { key: "W123456789-4", priority: 2, resolvedPriority: 2, status: "todo" },
+    ],
+  } satisfies ControllerP0Captured;
+  expect(ControllerP0Fixture.parse(fixture)).toEqual(fixture);
+  expect(ControllerP0Captured.parse(captured)).toEqual(captured);
+  expect(
+    parsing({
+      "missing part": [ControllerP0Fixture, { ...fixture, issues: fixture.issues.slice(1) }],
+      "repeated part": [
+        ControllerP0Fixture,
+        {
+          ...fixture,
+          issues: [...fixture.issues.slice(0, 3), { ...fixture.issues[3], part: "x" }],
+        },
+      ],
+      "missing spec id": [ControllerP0Fixture, without(fixture, "xSpecId")],
+      "missing capture": [ControllerP0Captured, { ...captured, issues: captured.issues.slice(1) }],
+      "unseeded capture key": [
+        ControllerP0Captured,
+        {
+          ...captured,
+          issues: [...captured.issues.slice(0, 3), { ...captured.issues[3]!, key: "W123456789-5" }],
+        },
+      ],
+      "missing resolved priority": [
+        ControllerP0Captured,
+        {
+          ...captured,
+          issues: [without(captured.issues[0]!, "resolvedPriority"), ...captured.issues.slice(1)],
+        },
+      ],
     })
   ).toEqual([]);
 });
