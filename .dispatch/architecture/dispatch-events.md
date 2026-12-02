@@ -5,9 +5,15 @@ depends_on: [contracts, dispatch-model, dispatch-store]
 paths: [packages/envoy/internal/dispatch/events, packages/envoy/internal/dispatch/envoy]
 ---
 The append-only event log nearly every Dispatch write lands in (a settings write such as `putDeliverySettings` is a bare pool write with no event).
-An append (`Broker.QueueAppend`) puts its statements on the write phase's batch (`store.WriteBatch`):
-the event owner's advisory lock (`store.QueueLockOwner`, which returns at once when the transaction took it in its read phase), then the owner's row `for no key update`, which takes the transaction id (`pg_current_xact_id`) in the same statement, so the transaction holds an id before the insert draws an event id whether or not an earlier write gave it one, then one insert that takes the next sequence from the owner row and, in the same statement, advances the row's `last_seq` (and an issue's `updated_at`) to the row it inserted.
-It takes no other lock (an ownerless, session-addressed event takes neither, only its transaction id, in a statement of its own queued before the insert), so one owner's events commit in id order while two owners' writes never wait for each other and can commit out of id order.
+An append to an existing owner (`Broker.QueueAppend`) puts its statements on the write phase's batch (`store.WriteBatch`).
+It takes the owner's advisory lock (`store.QueueLockOwner`), which returns at once if the transaction took it in the read phase.
+Then it locks the owner's row `for no key update` and takes the transaction id (`pg_current_xact_id`) in that statement, before the insert draws an event id.
+The insert takes the next sequence from the owner row and advances its `last_seq` and, for an issue, `updated_at` in the same statement.
+An ownerless, session-addressed event queues only the transaction-id statement before its insert.
+A create appends events to its own new issue through `Broker.QueueAppendForNewIssue`.
+It passes the known project and queues the transaction-id statement without either owner lock, since no other transaction can write the new issue before commit.
+The append still advances the new issue's row.
+One owner's events commit in id order, but different owners' events can commit out of id order.
 An `ask.opened` payload records its own event id through the events id sequence's `currval` (`store.LatestEventID`), the same expression a stamp of the source's references uses right after its event.
 So nothing is read back in Go between the statements, and the whole append goes to Postgres with the rest of the write phase in one round trip;
 the appended event (id, sequence, time, project) reaches the caller through a callback once the batch has run.
@@ -40,11 +46,14 @@ otherwise a reader whose read leaves only its own observation unproven (`GapUnpr
 a gap an older event writer holds (`GapHeld`) the relay reads again on the next commit notification (without that window on the first read after the gap is found held or the horizon moved, through it after that), or after a fallback of 10 ms doubling to 250 ms for a holder that ends without notifying, and `Horizon.Await` after that backoff alone, each only while such a gap is open, so an idle process observes nothing.
 A Dispatch write transaction is to hold its id only in its write phase, the statements from its first write to its commit, so its document work and write advice never delay a live event.
 The writers that join a document ledger (`Docs.Join`) send the writes and events they queue on it as one pipelined batch (`Ledger.Commit`), after the row writes the issue create and the issue patch make inline, and the claim and message create put their writes and their event on one batch they send themselves (`store.RunWrite`);
-most other writers send that phase a statement at a time, each row write on its own and each append a batch of its own, and a writer's append call shows which it does: `queueEvent`, `queueStampedEvent`, `queueLoggedEvent` or `Broker.QueueAppend` puts the event on a batch, while `appendEvent` and `Broker.Append` send it at once.
+most other writers send that phase a statement at a time, each row write on its own and each append a batch of its own, and a writer's append call shows which it does: `queueEvent`, `queueStampedEvent`, `queueLoggedEvent`, `Broker.QueueAppend` or `Broker.QueueAppendForNewIssue` puts the event on a batch, while `appendEvent` and `Broker.Append` send it at once.
 Some writers do not yet hold the rule: they make a write or take a row lock before they wait on the owner lock of the event they append, so they hold an id while another writer's document work holds that lock.
 dispatch://INFRA-3397 converts them and keeps the list of them;
 at commit `9e578bcc` of sjawhar/legion#2468 it was `keepDecision`, `putArchitectureSource`, `deleteArchitectureSource`, `putAskSnooze`, `deleteAskSnooze`, `markInboxReadThreads`, `dismissInboxThreads`, the architecture importer's `Importer.project` and `Importer.recordFailure`, and delivery's `UpsertPullRequestHead`, which locks and upserts the pull request's head row before it locks the issues the head moved between.
-Main's `patchPriority` is one more, of another lock: a priority has no owner, but a rename with a move writes the priority's row (`prioritystore.SetAttributes`) before the move takes the order's allocation lock and reads the order (`prioritystore.Move`, `RankAt`), so it holds an id while it waits for that lock. The issue create is another, of the rank-allocation lock: its first write, the project's `next_number`, comes before `lockProjectRankAllocation`, which a patch that moves a rank holds through its read phase.
+A priority PATCH that names a rank (`patchPriorityFrom`) takes the priority list's rank lock before `prioritystore.ReadForWrite` can lock the row and before `prioritystore.SetAttributes` can write it.
+`prioritystore.Move` allocates under that lock without taking it again.
+An issue create (`createIssueFrom`) still waits for its board's rank lock after updating the project's `next_number`, its first write and the start of its transaction-id window.
+A board PATCH (`writeIssue`) takes the rank lock just before it allocates the rank and begins its write phase, not for the preceding reads.
 A pending observation older than five seconds logs the oldest event writer (`events.StallHolderSQL`).
 A live event stream, resumed or cold, sends its `events_start` once its relay subscription is in place, which waits on the horizon only when that subscription starts the relay's generation (`firstRelayCursor`); its socket heartbeats meanwhile, and shutdown ends a stream still waiting.
 A cold stream starts at the relay's published cursor.
@@ -81,5 +90,5 @@ A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EX
 Each partial index that serves a shadow uses the shadow's list of types in its predicate.
 The ten indexes are `events_issue_state` (`20261120004315`, the newest state of each issue), `events_ask_state` (`20261120004316`, the newest state of each ask), `events_created_at` (`20261120004317`, the newest id at the cut), `events_issue_claim` (`20261120140001`, an issue's claim), `events_issue_activity` (`20261120140002`, an issue's `updated_at` and `last_seq`), `events_comment_state` (`20261120140003`, a comment's events), `events_message_state` (`20261120140004`, a message's events), `events_ask_follower` (`20261120140006`, an ask's follows), `events_artifact_renamed` (`20261120140007`, a document's name) and `events_project_setting` (`20261120140008`, a project's settings).
 `events_repo_project` (`20261120140005`) serves no read in this release.
-The index stays because this release adds no migration.
+The owner-lock gate retirement leaves that index in place.
 `internal/dispatch/store/README.md` gives each index's key and the read that it serves.

@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Dispatch prepares a new issue's spec before opening its transaction. It holds the project's
+  owner lock through commit for the issue number, work that needs the issue's key, and the
+  inserts. The spec's parsing, rendering, first update encoding, task counting and mention
+  scan no longer hold that lock.
+
+  Issue boards and the priority list share one rank allocator. The rank lock is the last new
+  advisory lock in each rank write. A create takes its board's rank lock after updating the
+  issue number and before locking or inserting issue rows. A board PATCH takes the issue owner
+  locks before the rank lock, leaving any named neighbour or proposed parent with no row out
+  of those locks. A priority PATCH that names a rank takes the rank lock before locking or
+  updating the priority row. The access log records `rank_write` as `board` or `priority`
+  when a PATCH body names a non-null rank that Dispatch reads.
+time: 2026-12-02T11:19:17Z
+custom:
+    Issue: issue-create-rank-order

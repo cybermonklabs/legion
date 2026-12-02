@@ -1,0 +1,21 @@
+kind: Removed
+body: |-
+  Dispatch no longer takes the owner-lock gate or locks the owner's row in the read phase.
+  Before deploying migration `20261202073945_owner_lock_gate_retired`, make sure no process
+  at owner-lock protocol 0 is still running. The pre-deploy census counts protocol-0 process
+  rows with a heartbeat in the last 70 minutes and protocol-0 build rows with a `last_live_at`
+  in the last hour. The migration refuses if either count is nonzero. Its error starts
+  `cannot retire the owner lock gate: builds at owner-lock protocol 0 can still return.`
+  It lists the blocking rows and when their windows end. Stop the named processes and boot
+  again after the latest window end. A late deregistration or prune starts the build's hour
+  at the time it deletes the process row.
+
+  After the migration, a protocol-0 build cannot publish its dashboard or register its process,
+  even if the row already exists. The database returns SQLSTATE `23514` with
+  `<table> refuses owner-lock protocol 0; use legion-envoy-v32.1.0 or later`.
+  Do not deploy or roll back to a build older than `91be99d7ce57`, the rollback floor.
+  Use a build at or above that floor for operator subcommands too, and fix forward rather
+  than rolling back farther.
+time: 2026-12-02T11:19:17Z
+custom:
+    Issue: owner-lock-gate-retired
