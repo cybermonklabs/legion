@@ -163,8 +163,9 @@ type testHooks struct {
 	// catch-up they asked for carries the change to the next room.
 	forLoads map[string]keptForLoad
 	// holds is, per document, the time until which its rooms' appends of browser updates wait.
-	holds  map[string]time.Time
-	pauses map[livePauseKey]*livePause
+	holds         map[string]time.Time
+	pauses        map[livePauseKey]*livePause
+	recoveryHolds map[string]time.Duration
 }
 
 // keptForLoad is what a catch-up that found no room while ygo loaded one kept for that load
@@ -194,6 +195,35 @@ func newTestHooks() *testHooks {
 		forLoads:      make(map[string]keptForLoad),
 		holds:         make(map[string]time.Time),
 		pauses:        make(map[livePauseKey]*livePause),
+	}
+}
+
+// HoldFailedEviction delays the next failed eviction of artifactID on this process.
+// A zero delay clears a hold that has not been used.
+func (s *Service) HoldFailedEviction(artifactID string, delay time.Duration) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.hooks.mu.Lock()
+	defer s.hooks.mu.Unlock()
+	if delay == 0 {
+		delete(s.hooks.recoveryHolds, artifactID)
+		return nil
+	}
+	if s.hooks.recoveryHolds == nil {
+		s.hooks.recoveryHolds = make(map[string]time.Duration)
+	}
+	s.hooks.recoveryHolds[artifactID] = delay
+	return nil
+}
+
+func (s *Service) waitForFailedEvictionHold(room string) {
+	s.hooks.mu.Lock()
+	delay := s.hooks.recoveryHolds[room]
+	delete(s.hooks.recoveryHolds, room)
+	s.hooks.mu.Unlock()
+	if delay > 0 {
+		time.Sleep(delay)
 	}
 }
 

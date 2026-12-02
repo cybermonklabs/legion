@@ -344,6 +344,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       }
     },
@@ -591,6 +594,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       }
     },
@@ -660,6 +666,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-test-hook": true,
         "x-write-scope": "session"
       }
@@ -701,6 +710,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-test-hook": true,
         "x-write-scope": "deployment"
       }
@@ -838,6 +850,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       },
       "patch": {
@@ -897,6 +912,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -996,6 +1014,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-test-hook": true,
         "x-write-scope": "project"
       }
@@ -1107,6 +1128,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-test-hook": true,
         "x-write-scope": "project"
       },
@@ -1162,6 +1186,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-test-hook": true,
         "x-write-scope": "project"
       }
@@ -1204,6 +1231,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-test-hook": true,
         "x-write-scope": "project"
       }
@@ -1246,6 +1276,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-test-hook": true,
         "x-write-scope": "project"
       }
@@ -1379,6 +1412,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -1511,6 +1547,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -1686,6 +1725,9 @@
           "person",
           "approve"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -1872,6 +1914,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -1965,6 +2010,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -2122,6 +2170,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -2183,6 +2234,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -2357,6 +2411,9 @@
           "person",
           "approve"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -2516,6 +2573,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -2635,6 +2695,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -2800,6 +2863,9 @@
           "person",
           "approve"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -2977,6 +3043,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -3055,6 +3124,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -3116,6 +3188,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -3177,6 +3252,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -3282,6 +3360,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       },
       "delete": {
@@ -3338,6 +3419,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -3396,6 +3480,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -3545,6 +3632,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -3746,6 +3836,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       },
       "patch": {
@@ -3802,6 +3895,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -3862,6 +3958,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -3967,6 +4066,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -4025,6 +4127,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       },
       "delete": {
@@ -4081,6 +4186,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -4202,6 +4310,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -4253,6 +4364,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -4328,6 +4442,9 @@
           }
         },
         "x-auth": "bearer",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -4385,6 +4502,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -4486,6 +4606,9 @@
           "person",
           "approve"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -4596,6 +4719,9 @@
           "person",
           "approve"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -4657,6 +4783,9 @@
           "person",
           "approve"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -4718,6 +4847,9 @@
           "person",
           "approve"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -4769,6 +4901,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -5133,6 +5268,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -5183,6 +5321,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       },
       "patch": {
@@ -5239,6 +5380,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -5483,6 +5627,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -5729,6 +5876,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project-in-body"
       }
     },
@@ -6155,6 +6305,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project-in-body"
       }
     },
@@ -6350,6 +6503,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -6506,6 +6662,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -6734,6 +6893,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -6862,6 +7024,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -7121,6 +7286,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -7196,6 +7364,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       },
       "delete": {
@@ -7269,6 +7440,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -7496,6 +7670,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -7648,6 +7825,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -7917,6 +8097,9 @@
           }
         },
         "x-auth": "bearer",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -8193,6 +8376,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -8321,6 +8507,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -8495,6 +8684,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -8553,6 +8745,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -8656,6 +8851,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -8751,6 +8949,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -8864,6 +9065,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -9013,6 +9217,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -9079,6 +9286,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -9184,6 +9394,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -9310,6 +9523,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-test-hook": true,
         "x-write-scope": "deployment"
       }
@@ -9351,6 +9567,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-test-hook": true,
         "x-write-scope": "deployment"
       }
@@ -9446,6 +9665,9 @@
           "person",
           "approve"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -9496,6 +9718,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "no-write"
       }
     },
@@ -9546,6 +9771,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "no-write"
       }
     },
@@ -9643,6 +9871,9 @@
           "person",
           "approve"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       }
     },
@@ -9688,6 +9919,9 @@
           "person",
           "approve"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       },
       "patch": {
@@ -9748,6 +9982,9 @@
           "person",
           "approve"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       }
     },
@@ -9851,6 +10088,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       }
     },
@@ -9968,6 +10208,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       },
       "delete": {
@@ -10010,6 +10253,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       }
     },
@@ -10119,6 +10365,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       }
     },
@@ -10172,6 +10421,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       }
     },
@@ -10225,6 +10477,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       }
     },
@@ -10303,6 +10558,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       }
     },
@@ -10495,6 +10753,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       }
     },
@@ -10644,6 +10905,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       },
       "patch": {
@@ -10700,6 +10964,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -10805,6 +11072,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -10871,6 +11141,9 @@
           }
         },
         "x-auth": "bearer",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       }
     },
@@ -11014,6 +11287,9 @@
           }
         },
         "x-auth": "bearer",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       }
     },
@@ -11303,6 +11579,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -11353,6 +11632,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       },
       "patch": {
@@ -11409,6 +11691,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -11549,6 +11834,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -11698,6 +11986,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -11799,6 +12090,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -11873,6 +12167,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       },
       "delete": {
@@ -11937,6 +12234,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -12001,6 +12301,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -12164,6 +12467,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -12392,6 +12698,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -12575,6 +12884,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -12852,6 +13164,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -12910,6 +13225,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -12968,6 +13286,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -13125,6 +13446,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       },
       "delete": {
@@ -13164,6 +13488,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -13296,6 +13623,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       },
       "delete": {
@@ -13345,6 +13675,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -13486,6 +13819,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -13603,6 +13939,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -13727,6 +14066,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       },
       "delete": {
@@ -13785,6 +14127,9 @@
         "x-oauth-scopes": [
           "person"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -14088,6 +14433,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -14749,6 +15097,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -14838,6 +15189,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-test-hook": true,
         "x-write-scope": "deployment"
       }
@@ -14978,6 +15332,9 @@
           "person",
           "approve"
         ],
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "deployment"
       }
     },
@@ -15116,6 +15473,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-test-hook": true,
         "x-write-scope": "deployment"
       }

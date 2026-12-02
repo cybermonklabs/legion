@@ -17,9 +17,11 @@ import (
 // browserWrites is every route the server mounts beside the API's table that serves a write, and
 // why it takes no Idempotency-Key: each is the browser's, and no agent client calls it.
 var browserWrites = map[string]string{
-	"POST /auth/logout": "the sign-out resolves its caller and refuses one it cannot, and a second run revokes nothing more",
-	githubapi.Prefix:    "the GitHub proxy answers every method but GET 405 and writes nothing",
-	"/":                 "the dashboard's files are read and never written",
+	"POST /auth/logout":               "the sign-out resolves its caller and refuses one it cannot, and a second run revokes nothing more",
+	"POST /_test/write-conflicts":     "this private test hook edits only its process's fault cases",
+	"POST /_test/room-recovery-holds": "this private test hook delays only its process's room recovery",
+	githubapi.Prefix:                  "the GitHub proxy answers every method but GET 405 and writes nothing",
+	"/":                               "the dashboard's files are read and never written",
 }
 
 // recordingMux is the ServeMux the census hands the real mounting code (mount), keeping the

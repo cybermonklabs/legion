@@ -1159,6 +1159,7 @@ func New(deps Deps) *Service {
 	}
 	if deps.TestHooks {
 		service.hooks = newTestHooks()
+		service.beforeFailedEviction = service.waitForFailedEvictionHold
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	// The store tells the queue of every append it commits and every load it reads; a store that
@@ -3608,9 +3609,19 @@ func (s *Service) forgetEvicted(room string, state *roomState, err error) error 
 }
 
 func (s *Service) failRoom(room string, cause error) {
+	s.failRoomForAttempt(room, cause, nil)
+}
+
+func (s *Service) failRoomForAttempt(room string, cause error, attempt *store.Attempt) {
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
 	s.failRoomLocked(room, state, cause)
+	if attempt != nil {
+		failure := state.recovery
+		attempt.AddRoomWait(failure.room, func(ctx context.Context) (time.Time, error) {
+			return s.waitForFailedRoom(ctx, failure)
+		})
+	}
 }
 
 // failRoomLocked fails room: it drops the room's settlement and starts the room's eviction
@@ -3627,6 +3638,10 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	state.failedDone = make(chan struct{})
 	done := state.failedDone
 	state.roomGeneration = s.nextRoomGeneration()
+	failure := &failedRoomRecovery{done: done, room: store.RoomRecovery{
+		ArtifactID: room, FailedAt: time.Now(), Generation: state.roomGeneration,
+	}}
+	state.recovery = failure
 	s.stopSettleTimer(state.settle)
 	s.purgeSuppressedPersistence(room)
 	// The failed room's updates are dropped, or stored as their observer recorded them once
@@ -3651,9 +3666,43 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		}
 		if err := s.evictFailed(room, state); err != nil {
 			s.log().Warn("dispatch: a failed document room's eviction failed", "room", room, "error", err)
+		} else {
+			failure.recovered = time.Now()
 		}
 		close(done)
 	}()
+}
+
+// failedRoomRecovery keeps the failure's own generation even if the room's state is replaced.
+// The eviction writes recovered before closing done; the wait reads it only after that close.
+type failedRoomRecovery struct {
+	room      store.RoomRecovery
+	done      <-chan struct{}
+	recovered time.Time
+}
+
+func (s *Service) waitForFailedRoom(ctx context.Context, failure *failedRoomRecovery) (time.Time, error) {
+	if ledgerFrom(ctx).inTransaction() {
+		return time.Time{}, fmt.Errorf("%w: cannot wait for room recovery inside a joined transaction", ErrServiceUnavailable)
+	}
+	select {
+	case <-ctx.Done():
+		return time.Time{}, ctx.Err()
+	case <-failure.done:
+	}
+	room := failure.room.ArtifactID
+	if state := s.lockExistingState(room); state != nil {
+		err := state.failed
+		s.unlockState(room, state)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		}
+	}
+	if failure.recovered.IsZero() {
+		// Another close can recover the room after this failure's eviction failed.
+		return time.Now(), nil
+	}
+	return failure.recovered, nil
 }
 
 // awaitRoomRecovery waits for a failed room's forced eviction. Its next caller

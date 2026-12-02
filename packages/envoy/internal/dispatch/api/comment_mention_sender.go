@@ -323,6 +323,9 @@ func (m *mentionSender) stoppedLocked() bool {
 func (m *mentionSender) enqueue(ctx context.Context, item mentionSend) {
 	m.mu.Lock()
 	queued, full := m.queueLocked(item)
+	if queued {
+		store.AttemptFrom(ctx).RecordLaunch("mention enqueue")
+	}
 	m.mu.Unlock()
 	if full {
 		slog.Warn("dispatch: comment mention queue full; the delivery sweep sends the pending attempt",

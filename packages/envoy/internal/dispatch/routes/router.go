@@ -419,11 +419,13 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	// dashboard's own files, served by staticHandler, write none.
 	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
 	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
-	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
 	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
-	// The proxy's calls to GitHub are the API's, as every row's of the table are.
-	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))
+	const logout = "/auth/logout"
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
+	mux.HandleFunc("POST "+logout, accesslog.HandlerFunc(logout, background.WrapWriteMount(http.MethodPost, logout, r.authLogout)))
+	// The proxy's calls to GitHub are the API's, as every row's of the table are.
+	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix,
+		background.WrapWriteMount("", githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest))))
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead

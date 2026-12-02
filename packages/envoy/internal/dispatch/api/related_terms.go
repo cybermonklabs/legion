@@ -425,7 +425,8 @@ func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval t
 // meanwhile; many checks of that project then cost one refresh, not one each. The refresh runs on
 // the server's lifetime, bounded by one interval, by which the leased pass would have refreshed
 // the project anyway.
-func (s *server) ensureSearchTermStats(project string) <-chan singleflight.Result {
+func (s *server) ensureSearchTermStats(ctx context.Context, project string) <-chan singleflight.Result {
+	store.AttemptFrom(ctx).RecordLaunch("related term refresh")
 	return s.termStats.DoChan(project, func() (any, error) {
 		ctx, cancel := context.WithTimeout(s.lifetime, SearchTermStatsInterval)
 		defer cancel()
@@ -718,7 +719,7 @@ func (s *server) pickRelatedTerms(
 		// drops a word it cannot price; the near-copy gate prices one instead and reads whatever
 		// is there. Starting it from the gate as well would run a second refresh of the same
 		// project per create, each holding a pool connection for as long as the read takes.
-		s.ensureSearchTermStats(project)
+		s.ensureSearchTermStats(ctx, project)
 	}
 
 	candidates = slices.DeleteFunc(candidates, func(candidate relatedCandidate) bool {

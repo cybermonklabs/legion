@@ -182,6 +182,9 @@ type Deps struct {
 	// row either way (files.BackfillRows moves them).
 	Files            files.Store
 	TestHooksEnabled bool
+	// BeforeWriteAttemptForTest may refuse an attempt before its route handler runs. It is
+	// called only with TestHooksEnabled, and has no HTTP entry point.
+	BeforeWriteAttemptForTest func(*http.Request, int) error
 	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
 	// pings its page and sends it a heartbeat frame.
@@ -829,7 +832,11 @@ type server struct {
 	// run of, by the same "METHOD path" slowWrites uses. A disarm takes the route out of
 	// slowWrites and leaves its record here, so a test can disarm a route and still read what the
 	// hook did before and since.
-	slowWriteRuns sync.Map
+	slowWriteRuns        sync.Map
+	conflictHook         *writeConflictHook
+	writeAttemptsRetried *metrics.Counter
+	writeConflicts       *metrics.Counter
+	writeAttemptDelay    func() time.Duration
 	// newIssueOverride is what the new-issue test hook last set
 	// (POST /api/v1/settings/new-issue/_test and POST /api/v2/_test/settings/new-issue), which GET
 	// /api/v1/settings/new-issue and GET /api/v2/settings/new-issue answer in place of the two
@@ -952,12 +959,15 @@ type RouteMux interface {
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
 	return Background{Wait: s.waitBackground, ResumeDeliveries: s.resumeOwedDeliveries, EventHead: s.eventFeedHead, EventHorizon: s.horizon,
-		PostSystemMessage: s.postSystemMessage}
+		PostSystemMessage: s.postSystemMessage, WrapWriteMount: s.wrapWriteMount}
 }
 
 // Background is the work a registered server does beside answering its requests, for the process
 // that serves it to drive.
 type Background struct {
+	// WrapWriteMount runs writes mounted outside the API table with the same attempt rules.
+	// An empty method names a prefix that accepts more than one method.
+	WrapWriteMount func(method, pattern string, handler http.HandlerFunc) http.HandlerFunc
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
 	// ResumeDeliveries is one pass of the delivery sweep (resumeOwedDeliveries): every delivery a
@@ -1042,7 +1052,12 @@ func detachedFrom(ctx context.Context) context.Context {
 }
 
 // goDetached runs work on a goroutine of its own, counted until it returns.
-func (b *backgroundWork) goDetached(work func()) {
+func (b *backgroundWork) goDetached(ctx context.Context, work func()) {
+	store.AttemptFrom(ctx).RecordLaunch("goDetached")
+	b.goCounted(work)
+}
+
+func (b *backgroundWork) goCounted(work func()) {
 	b.start()
 	go func() {
 		defer b.done()
@@ -1052,9 +1067,10 @@ func (b *backgroundWork) goDetached(work func()) {
 
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
 // and starts the same goroutine without a counter.
-func (s *server) goReadWorker(work func()) {
+func (s *server) goReadWorker(ctx context.Context, work func()) {
+	store.AttemptFrom(ctx).RecordLaunch("goReadWorker")
 	if workers := s.readWorkers; workers != nil {
-		workers.goDetached(work)
+		workers.goCounted(work)
 		return
 	}
 	go work()
@@ -1188,6 +1204,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
+	if deps.Metrics != nil {
+		s.writeAttemptsRetried = deps.Metrics.NewCounter("envoy_dispatch_write_attempts_retried_total", "Write attempts run again after a database conflict.")
+		s.writeConflicts = deps.Metrics.NewCounter("envoy_dispatch_write_conflicts_total", "Write requests answered with WRITE_CONFLICT.")
+	}
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
@@ -1257,6 +1277,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
 	}
 	mux.Handle("GET "+liveSocketPattern, s.liveSocketHandler(s.serveLiveSocket))
+	if deps.TestHooksEnabled {
+		s.mountWriteConflictHooks(mux)
+	}
 	return s
 }
 
@@ -1285,6 +1308,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// spools every upload's: the handler reads the upload's declared fields and its file
 		// through the decoder (v2Body, v2Upload), and never r.FormValue.
 		handler = s.readV2Upload(decoder, handler)
+	}
+	if writeMethod(route.Method) {
+		handler = s.writeAttempts(route.Method, route.Pattern, route.bodyLimit(), decoder, handler)
 	}
 	if keyedMethod(route) {
 		handler = s.keyedWrites(route, handler)
@@ -2698,17 +2724,24 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 	r.Body = http.MaxBytesReader(maxBytesDiscarder{}, r.Body, limit)
 	var read bytes.Buffer
 	decoder := json.NewDecoder(io.TeeReader(r.Body, &read))
+	if err := decodeOneJSON(decoder, value, tooLarge); err != nil {
+		return nil, err
+	}
+	return read.Bytes(), nil
+}
+
+func decodeOneJSON(decoder *json.Decoder, value any, tooLarge *apiError) error {
 	if err := decoder.Decode(value); err != nil {
 		var maxBytes *http.MaxBytesError
 		if errors.As(err, &maxBytes) {
-			return nil, tooLarge
+			return tooLarge
 		}
-		return nil, errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
+		return errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
 	}
 	if decoder.More() {
-		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
+		return errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
-	return read.Bytes(), nil
+	return nil
 }
 
 // WriteJSON writes body as the JSON response with the given status.

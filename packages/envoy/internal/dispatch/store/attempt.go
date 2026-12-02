@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -15,12 +16,14 @@ import (
 // Attempt records effects and database refusals of one run of a write handler.
 // Its methods may be called by concurrent work that shares the attempt.
 type Attempt struct {
-	mu       sync.Mutex
-	durable  []string
-	refusals []Refusal
-	writes   int
-	waits    []func(context.Context) error
-	fault    atomic.Pointer[ConflictFault]
+	mu             sync.Mutex
+	durable        []string
+	refusals       []Refusal
+	writes         int
+	waits          []func(context.Context) error
+	roomRecoveries []RoomRecovery
+	fault          atomic.Pointer[ConflictFault]
+	faultFired     atomic.Bool
 }
 
 type attemptKey struct{}
@@ -35,6 +38,13 @@ func WithAttempt(ctx context.Context) (context.Context, *Attempt) {
 func AttemptFrom(ctx context.Context) *Attempt {
 	a, _ := ctx.Value(attemptKey{}).(*Attempt)
 	return a
+}
+
+// MadeDurable reports whether retrying could repeat work, without copying the reasons.
+func (a *Attempt) MadeDurable() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.durable) != 0
 }
 
 // Durable reports whether any work prevents the attempt from running again, and why.
@@ -71,6 +81,43 @@ func (a *Attempt) Waits() []func(context.Context) error {
 	return slices.Clone(a.waits)
 }
 
+// RoomRecovery describes one failed room generation the runner must wait for.
+type RoomRecovery struct {
+	ArtifactID  string     `json:"artifact_id"`
+	Generation  uint64     `json:"generation"`
+	FailedAt    time.Time  `json:"failed_at"`
+	RecoveredAt *time.Time `json:"recovered_at,omitempty"`
+}
+
+// AddRoomWait registers the recovery of a failed room once per generation.
+func (a *Attempt) AddRoomWait(room RoomRecovery, wait func(context.Context) (time.Time, error)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, previous := range a.roomRecoveries {
+		if previous.ArtifactID == room.ArtifactID && previous.Generation == room.Generation {
+			return
+		}
+	}
+	i := len(a.roomRecoveries)
+	a.roomRecoveries = append(a.roomRecoveries, room)
+	a.waits = append(a.waits, func(ctx context.Context) error {
+		recovered, err := wait(ctx)
+		if err == nil {
+			a.mu.Lock()
+			a.roomRecoveries[i].RecoveredAt = &recovered
+			a.mu.Unlock()
+		}
+		return err
+	})
+}
+
+// RoomRecoveries returns the failed rooms and the recovery times observed so far.
+func (a *Attempt) RoomRecoveries() []RoomRecovery {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.roomRecoveries)
+}
+
 // WritingTransactions counts transactions that reached their first Write or Copy, even if they rolled back.
 func (a *Attempt) WritingTransactions() int {
 	a.mu.Lock()
@@ -100,8 +147,8 @@ const (
 
 // Refusal is a serialization failure or deadlock returned by PostgreSQL.
 type Refusal struct {
-	SQLState string
-	Place    RefusalPlace
+	SQLState string       `json:"sqlstate"`
+	Place    RefusalPlace `json:"place"`
 	cause    *pgconn.PgError
 }
 
@@ -139,7 +186,7 @@ const (
 
 // ConflictFault asks PostgreSQL to refuse the first matching operation in an attempt.
 // Transaction is one-based among writing transactions; zero means the first.
-// Statement is required only for BeforeStatement, which matches the caller's original SQL.
+// BeforeStatement matches the caller's original SQL, including reads before the first write.
 type ConflictFault struct {
 	SQLState    string
 	Place       ConflictPlace
@@ -167,6 +214,9 @@ func (a *Attempt) SetConflictFault(f ConflictFault) error {
 	return nil
 }
 
+// ConflictFaultFired reports whether the store used the attempt's armed fault.
+func (a *Attempt) ConflictFaultFired() bool { return a.faultFired.Load() }
+
 func (a *Attempt) hasFault() bool { return a != nil && a.fault.Load() != nil }
 
 func (a *Attempt) takeFault(place ConflictPlace, ordinal int, sql string) string {
@@ -181,10 +231,19 @@ func (a *Attempt) takeFault(place ConflictPlace, ordinal int, sql string) string
 		if !strings.Contains(sql, fault.Statement) {
 			return ""
 		}
-	} else if ordinal != fault.Transaction {
+		switch {
+		case ordinal < 0:
+			ordinal = a.WritingTransactions() + 1
+		case ordinal == 0 && a.WritingTransactions() == 0:
+			// A bare read before any writing transaction can meet a first-statement fault.
+			ordinal = 1
+		}
+	}
+	if ordinal != fault.Transaction {
 		return ""
 	}
 	if a.fault.CompareAndSwap(fault, nil) {
+		a.faultFired.Store(true)
 		return fault.SQLState
 	}
 	return ""

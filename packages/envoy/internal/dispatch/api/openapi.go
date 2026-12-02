@@ -237,8 +237,8 @@ func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, erro
 				"guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID), the test hooks " +
 				"(SLOW_WRITE_CUT_OFF) and a server built with no store (DATABASE_UNAVAILABLE). " +
 				"The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their " +
-				"/api/v1 shape, so their operations list no x-refusal-codes, a query key they do not " +
-				"declare is not refused, and their PUT and DELETE take no Idempotency-Key. " +
+				"/api/v1 shape, so their write operations list only WRITE_CONFLICT and reads list no " +
+				"x-refusal-codes. An undeclared query key is not refused, and their PUT and DELETE take no Idempotency-Key. " +
 				"components.x-refusal-codes lists every code /api/v2 can answer, once; every object a " +
 				"Go struct answers declares each member it can hold and, unless its type writes its own " +
 				"JSON (such as AskApproval), no other.")
@@ -968,6 +968,8 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	}
 	if route.v2Bound() {
 		maps.Copy(extensions, openAPIV2Members(route))
+	} else if writeMethod(route.Method) {
+		extensions["x-refusal-codes"] = openAPIOperationCodes(route)
 	}
 	operation.WithMapOfAnything(extensions)
 
@@ -1095,7 +1097,16 @@ var callerCodes = []apicode.Code{
 // slow-write test hook's SLOW_WRITE_CUT_OFF, and DATABASE_UNAVAILABLE, which only a server built
 // with no store answers.
 func openAPIOperationCodes(route apiRoute) map[string]any {
+	if !route.v2Bound() {
+		if writeMethod(route.Method) {
+			return map[string]any{apicode.WriteConflict.Name(): openAPICodeStatus(apicode.WriteConflict)}
+		}
+		return nil
+	}
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
+	if writeMethod(route.Method) {
+		codes = append(codes, apicode.WriteConflict, apicode.RequestBodyUnreadable)
+	}
 	for _, refusal := range route.Refusals {
 		codes = append(codes, refusal.Code)
 	}

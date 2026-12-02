@@ -413,6 +413,8 @@ func MarkClosedByClient(w http.ResponseWriter) bool {
 			}
 			layer.closedByClient = true
 			return true
+		case interface{ MarkClosedByClient() bool }:
+			return layer.MarkClosedByClient()
 		case interface{ Unwrap() http.ResponseWriter }:
 			w = layer.Unwrap()
 		default:

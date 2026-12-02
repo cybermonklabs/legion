@@ -25,7 +25,7 @@ func TestTheBackgroundWaitHoldsForWorkARequestLeftRunning(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
 		served := register(http.NewServeMux(), t.Context(), Deps{})
 		started, release := make(chan struct{}), make(chan struct{})
-		served.detached.goDetached(func() {
+		served.detached.goDetached(t.Context(), func() {
 			close(started)
 			<-release
 		})

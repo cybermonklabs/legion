@@ -5331,6 +5331,14 @@ The delete of a comment or an issue message whose text a run gave its model ends
 
 ## Keyed writes
 
+A write handler that answers a serialization failure or a deadlock runs again only if it made nothing durable, launched no detached work, and has not sent any of its answer.
+An attempt holds up to 1 MiB of its answer before it starts sending it.
+This limit is separate from how much of the final answer the idempotency key stores.
+The server waits for any document rooms failed by the handler to recover before it runs the handler again.
+After three attempts, or if that wait cannot finish within the request's time limit, the server gives `503 WRITE_CONFLICT` with `Retry-After: 1` and `Cache-Control: no-store`.
+A keyed request keeps one claim across these attempts and retains only a prior holder's recovery point or commit mark if it answers `WRITE_CONFLICT`.
+The server counts retries and `WRITE_CONFLICT` answers by method and route pattern in `envoy_dispatch_write_attempts_retried_total` and `envoy_dispatch_write_conflicts_total`.
+
 Every `POST` and `PATCH` route, and on `/api/v2` `PUT` and `DELETE` routes too, takes an optional `Idempotency-Key` request header naming the intent behind the write, the same on every retry of it and new for every new one (the IETF `Idempotency-Key` draft; Google AIP-155).
 The dashboard mints one per press and the `dispatch` CLI one per command's write, and both retry under it by one rule (`retriesUnderKey` in `@legion/contracts`):
 a failed fetch, an attempt silent too long, a 5xx, a 408, a 429 and a `409 KEY_IN_FLIGHT`.
@@ -6246,6 +6254,17 @@ Each item below names a path with its method and identity, then its purpose.
   every keyed run of it waits `delay_ms` on its handler's context once its key is claimed, and a context that ends during the wait answers `503 SLOW_WRITE_CUT_OFF` with the handler never run; a bad body is `400`.
   It arms the process the call reached, not every process.
   Not mounted otherwise.
+
+- Private write-attempt hooks (`DISPATCH_TEST_HOOKS=1`; cookie, trusted header, or bearer; not in either API index or OpenAPI document):
+
+  `POST /_test/write-conflicts` takes `{method, path, sqlstate, attempts, transaction, place, statement}` and answers `201 {"id": "..."}`.
+  `path` must match exactly, `sqlstate` is `40001` or `40P01`, and `attempts` is a number from 1 through 3 or `"every"`.
+  The transaction number defaults to 1.
+  For `before_statement`, give the SQL fragment `statement`.
+  `DELETE /_test/write-conflicts/{id}` clears an armed case without removing its trace and answers `204`.
+  `GET /_test/write-attempts?method=&path=` answers `{"attempts": [...]}` with each finished handler run on this process and its PostgreSQL refusals, launches and room recovery times.
+  `POST /_test/room-recovery-holds` takes `{artifact_id, delay_ms}` and delays the next failed eviction of that room on this process; zero clears an unused hold.
+  It answers `204` once the hold is set or cleared.
 
 - `/api/v1/settings/new-issue/_test` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 

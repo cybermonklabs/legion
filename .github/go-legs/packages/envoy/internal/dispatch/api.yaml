@@ -8,6 +8,9 @@
 # Times: throwaway run 45782644966 on ubuntu-24.04-arm at main 3ebc542c (after #5634), the lane's go test -json -race: jobs 139781577470 and 139781577002, each test's longer of the two.
 # Modelled leg time, serial tests' sum plus parallel tests' sum over 8: group 1 357 s, group 2 357 s, group 3 357 s.
 1:
+  - TestAConflictRunsAgainOnlyWhileNothingIsDurable
+  - TestAFailedAttemptsLedgerAndSlotAreReleasedBeforeTheNextJoins
+  - TestTheCauseOfAnAttemptsAnswerDecidesARetry
   - TestABearerMayReadTheSocket  # 0.3 s
   - TestABearersRequestIsNamedByItsSessionAndCarriesNoToken  # 0.2 s
   - TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository  # 0.9 s
@@ -947,6 +950,9 @@
   - TestWriteAdviceReportsTypedBlockOpeningsStoredAsText  # 0.8 s
   - TestWriteRouteIndexCarriesEveryRouteTheTableHas  # 0.1 s
 2:
+  - TestAConditionalEditAdmittedByAFailedAttemptIsAdmittedAgain
+  - TestAConflictThatRunsOutOfAttemptsAnswersWriteConflict
+  - TestTheConflictHookFailsTheTransactionItNames
   - TestABinaryVersionLeavesTheDocumentsRowAsItWas  # 1.5 s
   - TestABlockPointerAttributeLinksEachDistinctTargetOnce  # 0.3 s
   - TestABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType  # 0.7 s
@@ -1885,6 +1891,9 @@
   - TestWritesMomentsApartAreJudgedTogetherAsActedOn  # 1.7 s
   - TestWrittenTextReachesTheDocumentWithLineFeeds  # 11.1 s
 3:
+  - TestAttemptsShareOneClaimOfTheKey
+  - TestOnlyTheLastAttemptsAnswerAndValuesReachTheClientAndTheKey
+  - TestAReadWorkerStillRunningStopsASecondAttempt
   - TestABeforeMergeResultAtALinkedCommitIsDecidedByThatRepository  # 0.8 s
   - TestABlockIDHoldingANulIsMintedAgain  # 2.2 s
   - TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames  # 0.7 s

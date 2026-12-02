@@ -156,6 +156,7 @@ type roomState struct {
 	admitting  int
 	failed     error
 	failedDone chan struct{}
+	recovery   *failedRoomRecovery
 	// reloading marks a state whose room a close is about to retire because the room stands behind
 	// the durable head (reserveRoomCloseLocked): no transaction takes its writer slot from then on
 	// (openLiveWrite), until the close has returned, whether or not it closed the room it checked

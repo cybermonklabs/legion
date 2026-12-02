@@ -336,7 +336,12 @@ func (t *classedTx) fault(sql string, class Class) string {
 			return fault
 		}
 	}
-	return s.attempt.takeFault(BeforeStatement, 0, sql)
+	ordinal := s.ordinal
+	if ordinal == 0 {
+		// A read can run before its transaction reaches a write and receives its ordinal.
+		ordinal = -1
+	}
+	return s.attempt.takeFault(BeforeStatement, ordinal, sql)
 }
 
 func (t *classedTx) statement(sql string, args []any) (string, []any, RanStatement, error) {

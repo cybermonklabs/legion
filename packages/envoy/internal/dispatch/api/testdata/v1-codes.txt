@@ -341,6 +341,7 @@ STEP_WRITER 403 # #4400, record each phase of an issue as a step
 VERSION_NOT_FOUND 404 # #4179, refuse an approval request that breaks the form of The Spec
 WORKFLOW_NOT_SHOWN 409 # #4184, a CI run's token writes its project's results and nothing else
 WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
+WRITE_CONFLICT 503
 
 # Answered at c8a44f97 and no longer, since a merge on main dropped the refusal.
 # INVALID_REPO_PROJECT 400 # #4457, Dispatch writes no repository mapping, and the App's installation read answers INVALID_REPOSITORY

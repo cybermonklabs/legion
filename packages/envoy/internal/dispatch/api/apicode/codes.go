@@ -409,6 +409,7 @@ var (
 	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)
 	ShuttingDown    = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
 	SlowWriteCutOff = both("SLOW_WRITE_CUT_OFF", http.StatusServiceUnavailable)
+	WriteConflict   = both("WRITE_CONFLICT", http.StatusServiceUnavailable)
 	SnoozeInput     = both("SNOOZE_INPUT", http.StatusBadRequest)
 	SourceAccess    = both("SOURCE_ACCESS", http.StatusConflict)
 	SourceInput     = both("SOURCE_INPUT", http.StatusBadRequest)

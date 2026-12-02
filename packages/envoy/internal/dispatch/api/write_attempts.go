@@ -1,0 +1,264 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const (
+	maxWriteAttempts       = 3
+	maxWriteAttemptWait    = 10 * time.Millisecond
+	writeAttemptAnswerHeld = 1 << 20
+)
+
+func writeMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+// wrapWriteMount also serves prefixes, for which the router does not name a method in its mount.
+func (s *server) wrapWriteMount(method, pattern string, handler http.HandlerFunc) http.HandlerFunc {
+	if method != "" {
+		return s.writeAttempts(method, pattern, routeRow{Method: method, Pattern: pattern}.bodyLimit(), nil, handler)
+	}
+	writes := make(map[string]http.HandlerFunc, 4)
+	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete} {
+		writes[method] = s.wrapWriteMount(method, pattern, handler)
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if write := writes[r.Method]; write != nil {
+			write(w, r)
+			return
+		}
+		handler(w, r)
+	}
+}
+
+type keyedAttemptsKey struct{}
+
+// keyedAttempts borrows the spool and the run deadline from the holder of the key. Only waits
+// follow the client's cancellation; a handler already running keeps its detached context.
+type keyedAttempts struct {
+	body      *keyedBody
+	client    context.Context
+	refuse    func(http.ResponseWriter, *http.Request, error)
+	abandoned bool
+}
+
+type answeredWriteErrorKey struct{}
+
+type answeredWriteError struct {
+	err    error
+	status int
+}
+
+func (e answeredWriteError) conflict(status int) bool {
+	var pg *pgconn.PgError
+	return status >= 500 && status < 600 && status == e.status && errors.As(e.err, &pg) &&
+		(pg.Code == "40001" || pg.Code == "40P01")
+}
+
+// errorStatusWriter records the status the error writer actually produced, including a rich
+// refusal rendered into a temporary answer before its handler copies it to the final writer.
+type errorStatusWriter struct {
+	http.ResponseWriter
+	answer *answeredWriteError
+	err    error
+}
+
+func (w errorStatusWriter) WriteHeader(status int) {
+	*w.answer = answeredWriteError{err: w.err, status: status}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w errorStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
+	label := [2]string{"route", method + " " + pattern}
+	s.writeAttemptsRetried.Declare(label)
+	s.writeConflicts.Declare(label)
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		keyed, _ := ctx.Value(keyedAttemptsKey{}).(*keyedAttempts)
+		var started time.Time
+		client := ctx
+		var body *keyedBody
+		if keyed != nil {
+			body = keyed.body
+			client = keyed.client
+		} else {
+			started = s.clock().Now()
+			if r.ContentLength > limit.Bytes {
+				s.writeHandlerError(w, r, limit.TooLarge)
+				return
+			}
+			if decoded, ok := decodedV2(r); ok && decoded.bodyRead && len(decoded.raw) <= keyedBodyInMemory {
+				// The v2 decoder already holds these bytes within the route's limit.
+				body = &keyedBody{head: decoded.raw}
+			} else if r.Body != nil && r.Body != http.NoBody {
+				var err error
+				body, err = readKeyedBody(r.Body, nil, "", limit.Bytes)
+				defer body.close()
+				var spill *keyedSpillError
+				switch {
+				case errors.As(err, &spill):
+					s.writeHandlerError(w, r, err)
+					return
+				case err != nil:
+					s.writeHandlerError(w, r, errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err))
+					return
+				case body.size > limit.Bytes:
+					s.writeHandlerError(w, r, limit.TooLarge)
+					return
+				}
+			}
+		}
+		var requestID string
+		if s.conflictHook != nil {
+			requestID = uuid.NewString()
+		}
+		for number := 1; ; number++ {
+			attemptCtx, attempt := store.WithAttempt(ctx)
+			answered := new(answeredWriteError)
+			attemptCtx = context.WithValue(attemptCtx, answeredWriteErrorKey{}, answered)
+			answer := &keyedAnswer{w: w, holdLimit: writeAttemptAnswerHeld, followsClient: keyed == nil}
+			if outer, ok := ctx.Value(successorValuesKey{}).(*successorValues); ok {
+				inner := new(successorValues)
+				attemptCtx = context.WithValue(attemptCtx, successorValuesKey{}, inner)
+				answer.beforeHeader = func() { *outer = *inner }
+			}
+			run := r.Clone(attemptCtx)
+			run.Form, run.PostForm, run.MultipartForm = nil, nil, nil
+			var trace writeAttemptTrace
+			if s.conflictHook != nil {
+				trace = s.conflictHook.start(r, requestID, number, s.clock().Now(), attempt)
+			}
+			if number > 1 {
+				s.writeAttemptsRetried.Inc(label)
+			}
+			s.runWriteAttempt(answer, run, body, decoder, handler, number)
+			status := answer.finalStatus()
+			var updateRooms func()
+			if s.conflictHook != nil {
+				trace.EndedAt = s.clock().Now()
+				updateRooms = s.conflictHook.record(r, trace, status, attempt)
+			}
+			if !answered.conflict(status) || answer.passed || attempt.MadeDurable() {
+				answer.deliver()
+				return
+			}
+			retry := number < maxWriteAttempts && s.waitToRetryWrite(ctx, client, started, attempt)
+			if updateRooms != nil {
+				updateRooms()
+			}
+			if client.Err() != nil {
+				if keyed != nil {
+					keyed.abandoned = true
+				}
+				return
+			}
+			if !retry {
+				s.writeConflicts.Inc(label)
+				w.Header().Set("Retry-After", "1")
+				w.Header().Set("Cache-Control", "no-store")
+				err := errorf(apicode.WriteConflict, "the write conflicted with another transaction; try again")
+				if keyed != nil {
+					keyed.refuse(w, r, err)
+				} else {
+					s.writeHandlerError(w, r, err)
+				}
+				return
+			}
+		}
+	}
+}
+
+func (s *server) waitToRetryWrite(ctx, client context.Context, started time.Time, attempt *store.Attempt) bool {
+	if ctx.Err() != nil || client.Err() != nil {
+		return false
+	}
+	clk := s.clock()
+	if !started.IsZero() {
+		left := s.keyedRunLimit() - clk.Now().Sub(started)
+		if left <= 0 {
+			return false
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = clk.WithTimeout(ctx, left)
+		defer cancel()
+	} else if client.Done() != nil {
+		// Keep the keyed handler detached, but do not wait or start again after its client leaves.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		stop := context.AfterFunc(client, cancel)
+		defer stop()
+		defer cancel()
+	}
+	for _, wait := range attempt.Waits() {
+		if err := wait(ctx); err != nil {
+			return false
+		}
+	}
+	delay := s.writeAttemptWait()
+	return (delay == 0 || clk.Sleep(ctx, delay) == nil) && ctx.Err() == nil
+}
+
+func (s *server) runWriteAttempt(w http.ResponseWriter, r *http.Request, body *keyedBody, decoder *v2Decoder, handler http.HandlerFunc, number int) {
+	// A form parsed on a clone is not cleaned up by net/http on the original request.
+	defer func() {
+		if r.MultipartForm != nil {
+			if err := r.MultipartForm.RemoveAll(); err != nil {
+				slog.Warn("dispatch: remove a write attempt's multipart files", "error", err)
+			}
+		}
+	}()
+	if body != nil {
+		r.Body = io.NopCloser(body.reader())
+	}
+	if decoder != nil {
+		// Keep parsing and validation in the decoder. The already-bounded JSON bytes do not need
+		// to be read back out of the spool; the handler's reader still starts at byte zero.
+		previous, _ := decodedV2(r)
+		decoded, err := decoder.readQuery(r)
+		if err == nil && previous != nil && previous.bodyRead {
+			fresh, _ := decodedV2(decoded)
+			err = decoder.decodeJSONBytes(decoded, fresh, previous.raw)
+			fresh.bodyRead = err == nil
+		}
+		if err != nil {
+			s.writeV2DecodeError(w, r, err)
+			return
+		}
+		// Keep the same Request so form cleanup sees the fields the handler populated.
+		*r = *decoded
+	}
+	if s.deps.TestHooksEnabled && s.deps.BeforeWriteAttemptForTest != nil {
+		if err := s.deps.BeforeWriteAttemptForTest(r, number); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	handler(w, r)
+}
+
+func (s *server) writeAttemptWait() time.Duration {
+	if s.writeAttemptDelay != nil {
+		return min(max(s.writeAttemptDelay(), 0), maxWriteAttemptWait)
+	}
+	return rand.N(maxWriteAttemptWait + 1)
+}
