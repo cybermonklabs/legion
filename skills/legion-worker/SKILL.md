@@ -88,7 +88,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 - End every pull-request comment you post with `<!-- legion: {"session":"<session-id>","phase":"<phase>"} -->`, and no Dispatch comment or message:
   Dispatch records the session that wrote it.
 
-- A comment on a pull request in a repository the implement App is installed on and your App is not takes the broker's implement App token, narrowed to that repository (`skill://legion-architect/references/operations.md#the-token-the-secrets-broker-lends`).
+- A comment on a pull request in a repository the implement App is installed on and your App is not takes the broker's implement App writes, `GITHUB_WRITE`, narrowed to that repository (`skill://legion-architect/references/operations.md#the-writes-the-secrets-broker-lends`).
   It is the one write the token is lent to you for.
   A branch that your App cannot create is the implementer's work: send it to the architect as a cross-phase decision.
   Any other write your `gh` cannot make is a finding.
