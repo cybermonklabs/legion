@@ -714,3 +714,42 @@ test.each([
     line,
   ]);
 });
+
+// An agent session that asks with `force` past the repeat check has `forced` on its `ask.opened`:
+// what the ask went past, in one of three states. The issue log's line of an opening is its
+// question alone, so the record changes no part of it.
+test("an ask.opened carrying forced reads as an ordinary one", () => {
+  const { previous: _previous, edited_by: _editedBy, ...ask } = editedAskEvent().payload;
+  const opened: Extract<DispatchEvent, { type: "ask.opened" }> = {
+    ...editedAskEvent(),
+    payload: { ...ask, edited_at: null },
+    type: "ask.opened",
+  };
+  const states: NonNullable<(typeof opened)["payload"]["forced"]>[] = [
+    {
+      past: [
+        { kind: "ask", ref: "dispatch://CORE-1/ask/ask-0" },
+        {
+          heading: "Publish on Fridays",
+          kind: "decision",
+          occurrence: 1,
+          ref: "dispatch://CORE-1/artifact/decisions-md@v3",
+        },
+      ],
+    },
+    { past: [] },
+    { not_made: true, past: [] },
+  ];
+
+  const line = eventDescription(opened);
+  expect(line).toEqual([
+    "Ask opened: ",
+    { prose: "Publish?", source: ASK_SOURCE, tree: undefined },
+  ]);
+  for (const forced of states) {
+    expect(
+      eventDescription({ ...opened, payload: { ...opened.payload, forced } }),
+      JSON.stringify(forced)
+    ).toEqual(line);
+  }
+});

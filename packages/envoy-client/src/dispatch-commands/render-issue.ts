@@ -587,10 +587,52 @@ function postEventHead(payload: CommentEventPayload | MessageEventPayload): stri
   return withEditedMark(textHead(payload.body), payload.edited_at);
 }
 
+/**
+ * The earlier answers a forced ask went past, as its `ask.opened` line and its own read name
+ * them: an answered ask by its reference, and a section of a recorded `decisions.md` by the
+ * reference of the version the repeat check scored with the section's heading after it, and
+ * `#<occurrence>` where it is not the first section of that heading in the version.
+ */
+export function forcedMatchesText(
+  past: readonly {
+    readonly ref: string;
+    readonly heading?: string | undefined;
+    readonly occurrence?: number | undefined;
+  }[]
+): string {
+  return past
+    .map(({ ref, heading, occurrence }) => {
+      const section = [
+        ...(heading === undefined || heading === "" ? [] : [heading]),
+        ...(occurrence === undefined || occurrence <= 0 ? [] : [`#${occurrence}`]),
+      ].join(" ");
+      return section === "" ? ref : `${ref} (${section})`;
+    })
+    .join(", ");
+}
+
 /** The head of the text an event carries, so a log reads without opening each item. */
 function eventHead(event: DispatchEvent): string | undefined {
   switch (event.type) {
-    case "ask.opened":
+    case "ask.opened": {
+      // What an ask went past with --force. Every reader of the issue reads this event, so it
+      // names only the matches every reader of the ask's project may read, and the three states
+      // read apart: `forced past` with those matches; `forced` alone for an ask forced past
+      // matches the event names to nobody (another project's, or ones reserved to some
+      // readers), which the ask's own read shows a reader who may read them; and an ask whose
+      // repeat check never answered. No `forced` is an ask nobody forced, or one whose check
+      // found nothing.
+      const head = textHead(event.payload.question);
+      const forced = event.payload.forced;
+      if (forced === undefined) return head;
+      const words =
+        forced.not_made === true
+          ? "forced, the repeat check did not answer"
+          : forced.past.length === 0
+            ? "forced"
+            : `forced past ${forcedMatchesText(forced.past)}`;
+      return head === "" ? words : `${head} · ${words}`;
+    }
     case "ask.anchor_refreshed":
     case "ask.edited":
     case "ask.handed_back":

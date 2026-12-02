@@ -316,3 +316,72 @@ test("a thread follower change says who followed or left the thread", () => {
     " from a thread's followers",
   ]);
 });
+
+// An agent session that asks with `force` past the repeat check has `forced` on its `ask.opened`:
+// what the ask went past, in one of three states. The Activity line of an opening is its question
+// and nothing else, so the record changes no part of the line, and the list holds the line it
+// held.
+test("an ask.opened carrying forced reads as an ordinary one", () => {
+  const opened: Extract<DispatchEvent, { type: "ask.opened" }> = {
+    actor: { id: "session-1", kind: "session" },
+    created_at: "2026-12-02T09:00:00Z",
+    id: 3,
+    issue_key: "CORE-1",
+    notify: true,
+    payload: {
+      anchor: null,
+      artifact_id: null,
+      asked_of: null,
+      asked_of_at: null,
+      asked_of_by: null,
+      block_id: null,
+      answer: null,
+      author: { id: "session-1", kind: "session" },
+      created_at: "2026-12-02T09:00:00Z",
+      edited_at: null,
+      id: "ask-3",
+      issue_key: "CORE-1",
+      kind: "question",
+      multiple: false,
+      opened_event_id: 3,
+      options: [{ label: "Publish" }, { label: "Hold" }],
+      question: "Publish?",
+      state: "open",
+      urgency: "med",
+    },
+    seq: 3,
+    type: "ask.opened",
+  };
+  const states: NonNullable<(typeof opened)["payload"]["forced"]>[] = [
+    {
+      past: [
+        { kind: "ask", ref: "dispatch://CORE-1/ask/ask-1" },
+        {
+          heading: "Publish on Fridays",
+          kind: "decision",
+          occurrence: 1,
+          ref: "dispatch://CORE-1/artifact/decisions-md@v3",
+        },
+      ],
+    },
+    { past: [] },
+    { not_made: true, past: [] },
+  ];
+  /** The list's items for one event, each line without the event it was read from. */
+  const listed = (event: DispatchEvent) =>
+    buildActivityItems({ events: [event], lastReadSeq: 0, today: "2026-12-02" }).map((item) =>
+      item.kind === "event" ? { ...item, event: undefined } : item
+    );
+
+  const line = activityDescription(opened);
+  expect(line).toEqual([
+    "asked “",
+    { prose: "Publish?", source: { id: "ask-3", issue: "CORE-1", kind: "ask" }, tree: undefined },
+    "”",
+  ]);
+  for (const forced of states) {
+    const event = { ...opened, payload: { ...opened.payload, forced } };
+    expect(activityDescription(event), JSON.stringify(forced)).toEqual(line);
+    expect(listed(event), JSON.stringify(forced)).toEqual(listed(opened));
+  }
+});

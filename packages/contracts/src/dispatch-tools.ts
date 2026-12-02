@@ -1582,7 +1582,11 @@ export const dispatchToolSpecs = [
       "Anchor a to-do about a document passage, thread reply_to/reply_to_ask, or cite a dispatch:// " +
       `reference — it must be answerable from its own text and anchor alone, never "see above". ` +
       `A quote anchor is pinned to its block. ${ASK_BOUND_RULE} The lines images appends count ` +
-      `toward that bound, and an ask has at most 8 options. ${RELATED_CHECK_RESULT} ` +
+      "toward that bound, and an ask has at most 8 options. Before it writes, Dispatch refuses a " +
+      "question that likely repeats an answered ask or a recorded decision with 409 " +
+      "POSSIBLE_REPEAT until --force is set, and the refusal names each one; read each, use the " +
+      "one that settles your question, and set --force only when none does. " +
+      `${RELATED_CHECK_RESULT} With --force, the result also names each earlier answer you asked past. ` +
       `An ask among the related items says whether it is answered, by whom and with which options. ` +
       `${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
     arguments: (z) => ({
@@ -1608,6 +1612,12 @@ export const dispatchToolSpecs = [
         .describe(`${ASK_OPTIONS_CONTRACT} Up to 8 objects { label, description? }.`),
       multiple: z.boolean().describe("Whether multiple choices may be selected.").optional(),
       urgency: z.enum(ASK_URGENCIES).describe("Optional decision urgency.").optional(),
+      force: z
+        .boolean()
+        .describe(
+          "Create even though POSSIBLE_REPEAT named earlier answers or decisions; pass it only after reading them."
+        )
+        .optional(),
       anchor: z
         .object({
           artifact: z.string().describe("Artifact slug or id containing the quoted text."),

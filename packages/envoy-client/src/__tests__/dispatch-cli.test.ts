@@ -4141,6 +4141,64 @@ describe("the dispatch CLI's subscription note", () => {
     expect(made.stdout).toContain("Created DSP-10");
   });
 
+  // An ask the repeat check stops asked nobody, so the status must not read as a question put to
+  // a person: exit 1, as for a create the near-copy gate stops. The same ask with `--force`, and
+  // one the check lets through, exit 0.
+  test("an ask the repeat check refuses exits 1, and one it lets through exits 0", async () => {
+    const earlier = "dispatch://DSP-1/ask/0a000000-0000-4000-8000-000000000001";
+    const candidates = [
+      {
+        kind: "ask",
+        ref: earlier,
+        href: "/issues/DSP-1/asks/0a000000-0000-4000-8000-000000000001",
+        question: "Which way?",
+        answer: "Take A.",
+        answered_at: "2026-12-01T10:00:00Z",
+        answered_by: "alice",
+      },
+    ];
+    const error = [
+      "question likely repeats an earlier answer or decision:",
+      `- ${earlier} (answered 2026-12-01T10:00:00Z by alice): Take A.`,
+      "Read each; if none settles your question, ask again with dispatch ask --force.",
+    ].join("\n");
+    const sent: unknown[] = [];
+    // Behind Dispatch's keyed layer. `repeats` is whether an earlier answer matches the question:
+    // the check then refuses an ask that names no force, and creates one that does.
+    const asking = (repeats: boolean) =>
+      keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const { pathname } = new URL(String(input));
+        if (pathname === "/api/v1/issues/DSP-1/asks" && init?.method === "POST") {
+          const { force } = JSON.parse(String(init.body)) as { force?: unknown };
+          sent.push(force);
+          if (repeats && force !== true) {
+            return Response.json({ candidates, code: "POSSIBLE_REPEAT", error }, { status: 409 });
+          }
+        }
+        return fetch(input, init);
+      }) as typeof fetch;
+    const ask = ["ask", "--issue", "DSP-1", "--question", "Which way?", "--option", "A"];
+
+    const refused = await run(ask, omp, "", { fetchImpl: asking(true) });
+    expect(refused.code).toBe(1);
+    expect(refused.stdout.trim().split("\n")).toEqual([
+      "Not asked: the question likely repeats an earlier answer.",
+      `- ${earlier} · answered 2026-12-01T10:00:00Z by alice · answer: Take A. · question: Which way?`,
+      "Read each. If one settles your question, use it and do not ask. If none does, ask again with dispatch ask --force.",
+    ]);
+    expect(refused.stdout).not.toContain("Following ask");
+
+    const forced = await run([...ask, "--force"], omp, "", { fetchImpl: asking(true) });
+    expect(forced.code).toBe(0);
+    expect(forced.stdout).toContain("Asked ask-a on DSP-1");
+
+    nextProcess("ses-1");
+    const passed = await run(ask, omp, "", { fetchImpl: asking(false) });
+    expect(passed.code).toBe(0);
+    expect(passed.stdout).toContain("Asked ask-a on DSP-1");
+    expect(sent).toEqual([undefined, true, undefined]);
+  });
+
   test("a read asks no listener", async () => {
     interests = listed([]);
     const { code } = await run(["projects"], withListener);

@@ -23,7 +23,7 @@ import type { ResolvedArtifact } from "./context";
 import { dispatchAnswered } from "./failures";
 import { linkFor } from "./links";
 import { edgeLine, graphSectionLines } from "./render-graph";
-import { priorityText } from "./render-issue";
+import { forcedMatchesText, priorityText } from "./render-issue";
 
 /**
  * An ask's read. Each option and the answer is a part of the ask in the reference graph, so each
@@ -34,9 +34,14 @@ import { priorityText } from "./render-issue";
  * whose revision is 0 — reads as it did before the parts: its options bare, every edge under the
  * ask. At a cut (`asOf`) a reply's body or an ask's wording the records at the cut cannot give is
  * left out.
+ *
+ * An ask its writer forced says so under its id, with what it went past as this reader may read
+ * it: the matches its `ask.opened` names and, beside them, those of another project or reserved
+ * to some readers that Dispatch shows this reader. `Forced` alone is an ask forced past matches
+ * this reader sees none of, and an ask whose repeat check never answered says that instead.
  */
 export function askSummary(
-  { ask, replies, answers }: AskRead,
+  { ask, replies, answers, forced }: AskRead,
   askRef: string,
   pictures: readonly string[],
   incoming: GraphReferences | string,
@@ -74,6 +79,15 @@ export function askSummary(
     `State: ${ask.state}`,
     // A read can name the ask by its block's id; the writes to it take this one.
     `Ask id: ${ask.id}`,
+    ...(forced === undefined
+      ? []
+      : [
+          forced.not_made === true
+            ? "Forced, the repeat check did not answer"
+            : (forced.past ?? []).length === 0
+              ? "Forced"
+              : `Forced past: ${forcedMatchesText(forced.past ?? [])}`,
+        ]),
     "Answer:",
     ...(answer === null
       ? ["- none"]

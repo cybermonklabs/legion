@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { AskAnsweredEventPayloadSchema } from "./dispatch-api";
+import {
+  AskAnsweredEventPayloadSchema,
+  type AskEventPayload,
+  AskEventPayloadSchema,
+  WrittenAskEventPayloadSchema,
+} from "./dispatch-api";
 
 /**
  * Every event payload is written once. Before this, each lived twice in `dispatch-api.ts` - a
@@ -354,5 +359,83 @@ describe("a client already deployed reads an answered event that names its parti
     });
     expect(read.data).not.toHaveProperty("named_targets");
     expect(read.data).toEqual(DeployedAskEventPayloadSchema.parse(unnamed));
+  });
+});
+
+describe("the forced record of an ask's opening", () => {
+  // An `ask.opened` payload as Dispatch writes it: the ask row, flat. An agent session that asks
+  // with `force` past the repeat check has `forced` beside it, in one of three states, and every
+  // other opening carries none (`model.ForcedAsk`, `model.ForcedMatch`). The Go wire leaves out a
+  // decision's `occurrence` where it is 0 and writes `not_made` only as `true`.
+  const opening = {
+    id: "ask-1",
+    issue_key: "DSP-1",
+    artifact_id: null,
+    block_id: null,
+    author: { kind: "session", id: "session-asker" },
+    kind: "question",
+    question: "Should we ship?",
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    multiple: false,
+    urgency: "med",
+    anchor: null,
+    state: "open",
+    answer: null,
+    opened_event_id: 12,
+    created_at: "2026-12-02T09:00:00Z",
+    asked_of: null,
+    asked_of_by: null,
+    asked_of_at: null,
+    edited_at: null,
+    thread_logins: [],
+  };
+  const version = "dispatch://DSP-1/artifact/decisions-md@v3";
+  const states: NonNullable<AskEventPayload["forced"]>[] = [
+    {
+      past: [
+        { kind: "ask", ref: "dispatch://DSP-1/ask/ask-0" },
+        { kind: "decision", ref: version, heading: "Retain backups" },
+        { kind: "decision", ref: version, heading: "Retain backups", occurrence: 1 },
+      ],
+    },
+    { past: [] },
+    { past: [], not_made: true },
+  ];
+
+  test("an ask.opened payload with forced parses, and one without it", () => {
+    const unforced = AskEventPayloadSchema.parse(opening);
+    expect(WrittenAskEventPayloadSchema.parse(opening)).not.toHaveProperty("forced");
+    expect(unforced).not.toHaveProperty("forced");
+
+    for (const forced of states) {
+      const payload = { ...opening, forced };
+      // The payload exactly as Dispatch writes it.
+      expect(WrittenAskEventPayloadSchema.parse(payload).forced).toEqual(forced);
+      // The bus reading keeps the record whole and reads the rest of the opening as it read it
+      // before.
+      const { forced: read, ...rest } = AskEventPayloadSchema.parse(payload);
+      expect(read).toEqual(forced);
+      expect(rest).toEqual(unforced);
+      // A client built before the field strips it, and draws the opening of an ordinary ask.
+      expect(DeployedAskEventPayloadSchema.parse(payload)).toEqual(
+        DeployedAskEventPayloadSchema.parse(opening)
+      );
+    }
+
+    // The exact reading refuses what Dispatch never writes: a member it does not name, a match
+    // of no kind it knows, an ask match that carries a section's fields, and `not_made: false`.
+    for (const forced of [
+      { past: [], reason: "timeout" },
+      { past: [{ kind: "issue", ref: "dispatch://DSP-7" }] },
+      { past: [{ kind: "ask", ref: "dispatch://DSP-1/ask/ask-0", heading: "Retain backups" }] },
+      { past: [{ kind: "decision", heading: "Retain backups" }] },
+      { past: [], not_made: false },
+      { not_made: true },
+    ]) {
+      expect(
+        WrittenAskEventPayloadSchema.safeParse({ ...opening, forced }).success,
+        JSON.stringify(forced)
+      ).toBe(false);
+    }
   });
 });

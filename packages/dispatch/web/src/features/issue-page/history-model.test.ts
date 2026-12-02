@@ -217,6 +217,61 @@ test("the history keeps the events of an approval request, which the outline dra
   expect(kept).toEqual([4, 3]);
 });
 
+// An agent session that asks with `force` past the repeat check has `forced` on its `ask.opened`:
+// what the ask went past, in one of three states. The history reads an ask event's kind and
+// nothing else of its payload, so a forced question's opening stays the outline's row, as every
+// question's is, and the history holds the lines it held.
+test("an ask.opened carrying forced reads as an ordinary one", () => {
+  const history = (forced?: object): HistoryEntry[] => {
+    seq = 0;
+    const events = [
+      event("ask.opened", "2026-11-15T09:00:00Z", {
+        id: "q1",
+        kind: "question",
+        question: "Publish?",
+        ...(forced === undefined ? {} : { forced }),
+      }),
+      event("ask.opened", "2026-11-15T09:02:00Z", { id: "a1", kind: "approval" }),
+    ];
+    return flat(
+      buildHistory({
+        artifacts: [],
+        asks: [],
+        blocks: new Map(),
+        comments: [],
+        events,
+        ...NO_RUNS_READ,
+        lastReadSeq: 0,
+        messages: [],
+        today: "2026-11-15",
+      })
+    );
+  };
+
+  const ordinary = history();
+  // The request's opening is a line; the question's is not.
+  expect(ordinary.flatMap((entry) => (entry.kind === "event" ? [entry.event.seq] : []))).toEqual([
+    2,
+  ]);
+  for (const forced of [
+    {
+      past: [
+        { kind: "ask", ref: "dispatch://CORE-1/ask/q0" },
+        {
+          heading: "Publish on Fridays",
+          kind: "decision",
+          occurrence: 1,
+          ref: "dispatch://CORE-1/artifact/decisions-md@v3",
+        },
+      ],
+    },
+    { past: [] },
+    { not_made: true, past: [] },
+  ]) {
+    expect(history(forced), JSON.stringify(forced)).toEqual(ordinary);
+  }
+});
+
 // A follower's event names its ask and not the ask's kind, so the history reads that kind from
 // the issue's asks: an approval request's followers added and removed are its lines, as its other
 // events are, and those of a question, or of an ask the issue's asks do not hold, are not.

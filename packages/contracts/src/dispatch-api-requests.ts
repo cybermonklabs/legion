@@ -1,6 +1,7 @@
 import type {
   Actor,
   ArtifactVersionText,
+  AskRepeatCandidate,
   DocumentWriteAdvice,
   DuplicateCandidate,
   EditPreconditionCurrent,
@@ -118,7 +119,14 @@ export interface IDCandidate {
 export interface DispatchServiceErrorShape {
   readonly error?: string;
   readonly code?: string;
-  readonly candidates?: TargetCandidate[] | DuplicateCandidate[] | IDCandidate[];
+  /** The list a refusal names, each refusal its own under this one name. On a
+   *  `409 POSSIBLE_REPEAT` it is the earlier answered asks and recorded decisions the question
+   *  likely repeats (`AskRepeatCandidate`), at most five, best match first. */
+  readonly candidates?:
+    | TargetCandidate[]
+    | DuplicateCandidate[]
+    | IDCandidate[]
+    | AskRepeatCandidate[];
   readonly current?: EditPreconditionCurrent;
   readonly mismatches?: EditPreconditionMismatch[];
   /** Where to look next, which Dispatch adds to one refusal only: its answer to a path no route

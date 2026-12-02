@@ -1,4 +1,5 @@
 import {
+  type AskRepeatCandidate,
   relatedCheckFormOf,
   relatedCheckSearchWords,
   type SearchAsk,
@@ -27,8 +28,10 @@ export interface RelatedCheckContext {
  * The related-item check's lines. They hold exactly one of three forms, so a check
  * that never ran cannot read as one that found nothing: the items it found and how it searched,
  * that it searched and found nothing, or that no check was made, why, and the `dispatch search` to
- * run instead. The likely duplicate an unforced create was nudged about, and the near copies a
- * forced create went past, follow the form.
+ * run instead. The likely duplicate an unforced create was nudged about, the near copies a
+ * forced create went past, and the earlier answers a forced ask went past, follow the form. The
+ * note of a check before the write that was not made (`near_copy_check`) reads the same under an
+ * issue and under an ask: the server's words say which check it was.
  *
  * A check whose write is a question also carries `other_projects`: answered question asks of
  * projects other than the one that asks. They print under a heading of their own, after every
@@ -86,7 +89,64 @@ export function relatedCheckLines(
   } catch (error) {
     lines.push(`The check's near copies could not be shown: ${messageFor(error)}`);
   }
+  try {
+    for (const line of askRepeatLines(suggestions.asked_past ?? [])) {
+      lines.push(`Earlier answer you asked past: ${line}`);
+    }
+  } catch (error) {
+    lines.push(`The earlier answers you asked past could not be shown: ${messageFor(error)}`);
+  }
   return lines;
+}
+
+/**
+ * One line for each earlier answer the ask repeat check names, in the order Dispatch sent them
+ * (best match first): the candidates of a `409 POSSIBLE_REPEAT`, and a forced ask's `asked_past`.
+ * An answered ask reads as its reference, when it was answered and by whom, the first line of its
+ * answer and the first line of its question. A recorded decision reads as the reference of the
+ * version the check scored, when its section was written, and the section's heading.
+ *
+ * A heading names no one section where the version holds it more than once, so the line then
+ * says which: `occurrence <k>`, counted from 0, wherever `k` is above 0 or another candidate of
+ * the list is a section of that version under that heading.
+ *
+ * Each first line prints whole, as Dispatch sent it: the words that settle a question can stand
+ * anywhere in the line, so none is cut.
+ */
+export function askRepeatLines(candidates: readonly AskRepeatCandidate[]): string[] {
+  // What names one section: the version's reference and the heading. Undefined for an ask.
+  const sections = candidates.map((candidate) =>
+    candidate.kind === "decision"
+      ? JSON.stringify([candidate.ref, candidate.heading ?? ""])
+      : undefined
+  );
+  const listed = new Map<string, number>();
+  for (const section of sections) {
+    if (section !== undefined) listed.set(section, (listed.get(section) ?? 0) + 1);
+  }
+  return candidates.map((candidate, index) => {
+    if (candidate.kind === "decision") {
+      const occurrence = candidate.occurrence ?? 0;
+      const named = occurrence > 0 || (listed.get(sections[index] ?? "") ?? 0) > 1;
+      // Dispatch leaves an empty heading out, and `answer` repeats the heading.
+      const heading = candidate.heading ?? candidate.answer;
+      const section = [
+        ...(heading === "" ? [] : [heading]),
+        ...(named ? [`occurrence ${occurrence}`] : []),
+      ].join(", ");
+      return [
+        candidate.ref,
+        ...(candidate.answered_at === "" ? [] : [`decided ${candidate.answered_at}`]),
+        ...(section === "" ? [] : [`decision: ${section}`]),
+      ].join(" · ");
+    }
+    return [
+      candidate.ref,
+      `answered ${candidate.answered_at}${candidate.answered_by === "" ? "" : ` by ${candidate.answered_by}`}`,
+      ...(candidate.answer === "" ? [] : [`answer: ${candidate.answer}`]),
+      ...(candidate.question === "" ? [] : [`question: ${candidate.question}`]),
+    ].join(" · ");
+  });
 }
 
 /**

@@ -243,3 +243,48 @@ describe("each event type the events answers hold, and those the seed writes non
     expect(recordMark(record(id), reads({ ...fresh, events: page([event]) }))).toBe(mark);
   });
 });
+
+// An agent session that asks with `force` past the repeat check has `forced` on its `ask.opened`:
+// what the ask went past, in one of three states. The count reads the entry an opening names and
+// who wrote it, so a forced opening is one write of its ask, as any opening is.
+test("an ask.opened carrying forced reads as an ordinary one", () => {
+  const opened = EVENTS.find((one) => one.type === "ask.opened" && one.seq === 110);
+  if (opened === undefined || opened.type !== "ask.opened") {
+    throw new Error("The events hold no ask.opened at seq 110.");
+  }
+  const states: NonNullable<(typeof opened)["payload"]["forced"]>[] = [
+    {
+      past: [
+        { kind: "ask", ref: `dispatch://${KEY}/ask/ask-0` },
+        {
+          heading: "Publish on Fridays",
+          kind: "decision",
+          occurrence: 1,
+          ref: `dispatch://${KEY}/artifact/decisions-md@v3`,
+        },
+      ],
+    },
+    { past: [] },
+    { not_made: true, past: [] },
+  ];
+  // The fresh person, who wrote in no thread and holds no state for the issue, reads the opening
+  // alone.
+  const mark = (event: DispatchEvent) =>
+    recordMark(
+      record("267776fd"),
+      reads({
+        events: page([event]),
+        reader: "carol",
+        replies: { ...REPLIES, rows: [], total: 0 },
+        state: FRESH_STATE,
+      })
+    );
+
+  expect(mark(opened)).toBe("1");
+  for (const forced of states) {
+    expect(
+      mark({ ...opened, payload: { ...opened.payload, forced } }),
+      JSON.stringify(forced)
+    ).toBe("1");
+  }
+});

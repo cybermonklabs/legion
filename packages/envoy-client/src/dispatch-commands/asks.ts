@@ -1,5 +1,7 @@
 import type {
+  Advised,
   AskRead,
+  AskRepeatCandidate,
   AskUrgency,
   AskWithTrees,
   CreateAskInput,
@@ -10,7 +12,7 @@ import { ASK_URGENCIES, isIdPrefix } from "@legion/contracts";
 import { textHead } from "../ask-answer";
 import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
-import { declinedAskLines, relatedCheckLines } from "../related-check";
+import { askRepeatLines, declinedAskLines, relatedCheckLines } from "../related-check";
 import { ToolInputError } from "../tool-input-errors";
 import {
   handBackApprovalCommand,
@@ -314,7 +316,36 @@ export async function openAsksCommand(
   };
 }
 
-/** `dispatch ask`: open an ask on the issue, or on a passage of a document. */
+/** Whether `value` is one candidate of a `409 POSSIBLE_REPEAT` as Dispatch writes it
+ *  (`AskRepeatCandidate`): an earlier answered ask or a recorded decision section. */
+function isAskRepeatCandidate(value: unknown): value is AskRepeatCandidate {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as { readonly [Field in keyof AskRepeatCandidate]?: unknown };
+  return (
+    (candidate.kind === "ask" || candidate.kind === "decision") &&
+    typeof candidate.ref === "string" &&
+    (candidate.heading === undefined || typeof candidate.heading === "string") &&
+    (candidate.occurrence === undefined || typeof candidate.occurrence === "number") &&
+    typeof candidate.href === "string" &&
+    typeof candidate.question === "string" &&
+    typeof candidate.answer === "string" &&
+    typeof candidate.answered_at === "string" &&
+    typeof candidate.answered_by === "string"
+  );
+}
+
+/** The earlier answers a `409 POSSIBLE_REPEAT` names. A refusal whose candidates this client
+ *  cannot read is thrown as it came, so its error text, which names each match and the --force
+ *  step, is what prints. */
+function askRepeatCandidates(error: DispatchServiceError): readonly AskRepeatCandidate[] {
+  const candidates: readonly unknown[] | undefined = error.candidates;
+  if (candidates === undefined || !candidates.every(isAskRepeatCandidate)) throw error;
+  return candidates;
+}
+
+/** `dispatch ask`: open an ask on the issue, or on a passage of a document. Dispatch refuses a
+ *  question that likely repeats an earlier answer or decision (`409 POSSIBLE_REPEAT`) until the
+ *  call carries `force`; the refusal prints each earlier answer and wrote nothing. */
 export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {
   const {
     args,
@@ -341,6 +372,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const options = args.options;
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
+  const force = optionalBoolean(args, "force");
   const anchored = anchorArgs && resolved ? anchor(resolved.artifact, anchorArgs) : undefined;
   const question = await writePictures(resolved, askQuestionWithRef(args));
   const askInput = {
@@ -351,12 +383,28 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     ...(multiple === undefined ? {} : { multiple }),
     ...(urgency === undefined ? {} : { urgency }),
     ...(anchored === undefined ? {} : { anchor: anchored }),
+    ...(force === undefined ? {} : { force }),
     actor,
   };
-  const ask =
-    resolved?.owner.kind === "project"
-      ? await client.artifactAsk(resolved.artifact.id, askInput)
-      : await client.ask(issue(), askInput);
+  let ask: Advised<AskWithTrees>;
+  try {
+    ask =
+      resolved?.owner.kind === "project"
+        ? await client.artifactAsk(resolved.artifact.id, askInput)
+        : await client.ask(issue(), askInput);
+  } catch (error) {
+    if (!(error instanceof DispatchServiceError) || error.code !== "POSSIBLE_REPEAT") throw error;
+    const candidates = askRepeatCandidates(error);
+    return {
+      text: [
+        "Not asked: the question likely repeats an earlier answer.",
+        ...askRepeatLines(candidates).map((line) => `- ${line}`),
+        "Read each. If one settles your question, use it and do not ask. If none does, ask again with dispatch ask --force.",
+      ].join("\n"),
+      details: { repeats: candidates },
+      refused: true,
+    };
+  }
   const askOwner =
     ask.issue_key !== null
       ? issueTopic(ask.issue_key)

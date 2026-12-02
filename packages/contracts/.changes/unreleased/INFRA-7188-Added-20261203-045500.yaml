@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  `dispatch_ask` takes `force`, a boolean that the generated Go tool table carries too. Dispatch
+  refuses an agent session's question that likely repeats an answered ask or a recorded decision
+  with `409 POSSIBLE_REPEAT` before it writes anything, and `force` creates the ask once its writer
+  has read the earlier answers. The refusal's `candidates` are `AskRepeatCandidate`, at most five,
+  best match first, which `DispatchServiceErrorShape.candidates` now names beside the other
+  refusals' lists: `kind` (`ask` or `decision`), `ref`, `href`, `question`, `answer`,
+  `answered_at` and `answered_by`, and for a decision the section's `heading` and its
+  `occurrence`, which Dispatch leaves out at 0. An `ask.opened` payload may carry `forced`,
+  `{past, not_made?}`, in `WrittenAskEventPayloadSchema` and in the bus reading
+  `AskEventPayloadSchema`. `past` lists the matches a forced ask went past that every reader of
+  its project may read, each `{kind: "ask", ref}` or
+  `{kind: "decision", ref, heading?, occurrence?}`; it is `[]` for an ask forced past other
+  matches alone, `[]` with `not_made: true` for one whose check did not answer, and `forced` is
+  absent from every other opening. A reader built before the field drops it and reads the opening
+  as before. The Dispatch API documents describe the same shapes: `CreateAskInput.force`,
+  `AskRepeatError`, `AskRead.forced` (`ForcedAsk`, `ForcedMatch`), `Suggestions.asked_past`, and
+  on `NearCopyCheck` the `kind`, `ask`, `artifact` and `restricted_candidates` of an ask check's
+  row.
+time: 2026-12-03T04:55:00Z
+custom:
+    Issue: INFRA-7188

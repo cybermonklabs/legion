@@ -1106,6 +1106,7 @@ describe("executeDispatchTool", () => {
       "options",
       "multiple",
       "urgency",
+      "force",
       "anchor",
       "images",
     ] as const;
@@ -1160,6 +1161,10 @@ describe("executeDispatchTool", () => {
       urgency: {
         args: { issue: "DSP-41", question: "Choose", urgency: "high" },
         assert: ({ body }) => expect(body.urgency).toBe("high"),
+      },
+      force: {
+        args: { issue: "DSP-41", question: "Choose", force: true },
+        assert: ({ body }) => expect(body.force).toBe(true),
       },
       anchor: {
         args: {
@@ -4450,6 +4455,245 @@ describe("executeDispatchTool", () => {
     expect(result.details).toEqual({ issue: "LEGION-13" });
     expect(followedAsk(result.details)).toBeNull();
     expect(requests).toEqual([{ body: expect.objectContaining({ force: true }) }]);
+  });
+
+  // Dispatch refuses an agent session's question that likely repeats an answered ask or a
+  // recorded decision (409 POSSIBLE_REPEAT), before it writes anything, until the call carries
+  // `force`. The command prints each earlier answer the refusal names, so the agent reads them
+  // before it asks a person again, and a forced ask says what it went past.
+  describe("the ask repeat check", () => {
+    const question = "Release 4.2 is ready. Ship Friday unreviewed, or hold to Monday?";
+    // A first line whose decisive words stand past the 160th character: it prints whole.
+    const longAnswer = `Hold to Monday. ${"The column drop is unreviewed. ".repeat(6)}Ship once the reviewer signs it off.`;
+    /** The candidates as Dispatch writes them (`model.AskRepeatCandidate`): an answered ask
+     *  with its answer's first line, one answered by chosen options alone, and a recorded
+     *  decision, whose `question` and `answered_by` are empty and whose `answer` repeats its
+     *  heading. */
+    const answered = {
+      kind: "ask",
+      ref: "dispatch://DSP-41/ask/0a000000-0000-4000-8000-000000000001",
+      href: "/issues/DSP-41/asks/0a000000-0000-4000-8000-000000000001",
+      question: "Release 4.1 was ready. Ship Friday unreviewed, or hold to Monday?",
+      answer: longAnswer,
+      answered_at: "2026-12-01T10:00:00Z",
+      answered_by: "alice",
+    };
+    const chosen = {
+      kind: "ask",
+      ref: "dispatch://DSP-7/ask/0b000000-0000-4000-8000-000000000002",
+      href: "/issues/DSP-7/asks/0b000000-0000-4000-8000-000000000002",
+      question: "Which day ships an unreviewed release?",
+      answer: "Monday, After review",
+      answered_at: "2026-11-28T16:30:00Z",
+      answered_by: "bob",
+    };
+    const version = "dispatch://DSP-3/artifact/decisions-md@v4";
+    const decided = {
+      kind: "decision",
+      ref: version,
+      heading: "Releases ship after review",
+      href: "/issues/DSP-3/decisions",
+      question: "",
+      answer: "Releases ship after review",
+      answered_at: "2026-11-20T09:00:00Z",
+      answered_by: "",
+    };
+    /** The refusal's own text, as the server writes it for a command built before this change. */
+    const refusalText = [
+      "question likely repeats an earlier answer or decision:",
+      `- ${answered.ref} (answered ${answered.answered_at} by alice): ${longAnswer}`,
+      `- ${chosen.ref} (answered ${chosen.answered_at} by bob): Monday, After review`,
+      `- ${version} (Releases ship after review, decided ${decided.answered_at})`,
+      "Read each; if none settles your question, ask again with dispatch ask --force.",
+    ].join("\n");
+    /** A Dispatch that refuses every ask with `candidates`, counting the requests it took. */
+    const refusing = (candidates: readonly object[]) => {
+      const paths: string[] = [];
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        paths.push(new URL(String(url)).pathname);
+        return response({ candidates, code: "POSSIBLE_REPEAT", error: refusalText }, 409);
+      };
+      return { paths, fetchImpl: fetchImpl as typeof fetch };
+    };
+    /** A Dispatch that creates the ask on DSP-41 and answers `suggestions` as its check. */
+    const asking = (suggestions: Record<string, unknown>) =>
+      (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        expect(new URL(String(url)).pathname).toBe("/api/v1/issues/DSP-41/asks");
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return response(
+          routeAnswer("POST /api/v1/issues/{key}/asks", {
+            id: "ask-2",
+            issue_key: "DSP-41",
+            question: body.question,
+            urgency: "med",
+            advice: { suggestions },
+          })
+        );
+      }) as typeof fetch;
+
+    // The check runs on both ask routes, an issue's and a project document's, so `force` goes
+    // to each; an ask that names none sends none, and the check may refuse it.
+    test("dispatch_ask forwards force", async () => {
+      const requests: Array<{ readonly path: string; readonly body: Record<string, unknown> }> = [];
+      const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const target = new URL(String(url));
+        if (target.pathname === "/api/v1/projects/CORE/artifacts/runbook") {
+          return response({ id: "artifact-runbook", project: "CORE", slug: "runbook" });
+        }
+        if (target.pathname === "/api/v1/projects/CORE/artifacts") return response([]);
+        if (!target.pathname.endsWith("/asks")) {
+          throw new Error(`unexpected request: ${target.pathname}`);
+        }
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        requests.push({ path: target.pathname, body });
+        const [route, owner] = target.pathname.startsWith("/api/v1/artifacts/")
+          ? ([
+              "POST /api/v1/artifacts/{id}/asks",
+              { artifact_id: "artifact-runbook", issue_key: null },
+            ] as const)
+          : ([
+              "POST /api/v1/issues/{key}/asks",
+              { artifact_id: null, issue_key: "DSP-41" },
+            ] as const);
+        return response(
+          routeAnswer(route, { ...owner, id: "ask-1", question: body.question, urgency: "med" })
+        );
+      }) as typeof fetch;
+
+      await executeAsk({ issue: "DSP-41", question, force: true }, fetchImpl);
+      await executeAsk(
+        { project: "CORE", artifact: "runbook", question: runbookQuestion, force: true },
+        fetchImpl
+      );
+      await executeAsk({ issue: "DSP-41", question }, fetchImpl);
+
+      expect(requests.map((request) => request.path)).toEqual([
+        "/api/v1/issues/DSP-41/asks",
+        "/api/v1/artifacts/artifact-runbook/asks",
+        "/api/v1/issues/DSP-41/asks",
+      ]);
+      expect(requests[0]?.body).toMatchObject({ question, force: true });
+      expect(requests[1]?.body).toMatchObject({ question: runbookQuestion, force: true });
+      expect(requests[2]?.body).not.toHaveProperty("force");
+    });
+
+    test("dispatch_ask prints each earlier answer a POSSIBLE_REPEAT names and is refused", async () => {
+      const candidates = [answered, chosen, decided];
+      const dispatch = refusing(candidates);
+
+      const result = await executeAsk({ issue: "DSP-41", question }, dispatch.fetchImpl);
+
+      expect(result).toEqual({
+        text: [
+          "Not asked: the question likely repeats an earlier answer.",
+          `- ${answered.ref} · answered 2026-12-01T10:00:00Z by alice · answer: ${longAnswer} · question: Release 4.1 was ready. Ship Friday unreviewed, or hold to Monday?`,
+          `- ${chosen.ref} · answered 2026-11-28T16:30:00Z by bob · answer: Monday, After review · question: Which day ships an unreviewed release?`,
+          `- ${version} · decided 2026-11-20T09:00:00Z · decision: Releases ship after review`,
+          "Read each. If one settles your question, use it and do not ask. If none does, ask again with dispatch ask --force.",
+        ].join("\n"),
+        details: { repeats: candidates },
+        refused: true,
+      });
+      // The words a reader of the output, the two-build proof among them, looks for.
+      expect(result.text).toContain("dispatch ask --force");
+      // The refusal is final: the ask's route was asked once, and nothing else was.
+      expect(dispatch.paths).toEqual(["/api/v1/issues/DSP-41/asks"]);
+      expect(followedAsk(result.details)).toBeNull();
+
+      // Candidates this client cannot read cost no line: the refusal is thrown as it came, and
+      // its own text names each match and the --force step.
+      for (const unread of [[{ ...answered, answered_at: 1764583200 }], [{ key: "DSP-9" }]]) {
+        await expect(
+          executeAsk({ issue: "DSP-41", question }, refusing(unread).fetchImpl)
+        ).rejects.toMatchObject({
+          name: "DispatchServiceError",
+          code: "POSSIBLE_REPEAT",
+          status: 409,
+          message: refusalText,
+        });
+      }
+    });
+
+    // One version of a decisions.md can hold one heading twice. Dispatch names each such section
+    // by its occurrence, counted from 0 and left out of the body at 0, and the command prints it
+    // wherever the heading alone would name two sections alike.
+    test("dispatch_ask prints two sections of one heading apart", async () => {
+      const first = { ...decided, heading: "Retain backups", answer: "Retain backups" };
+      const second = { ...first, occurrence: 1, answered_at: "2026-11-25T11:00:00Z" };
+      const lines = async (candidates: readonly object[]): Promise<string[]> =>
+        (await executeAsk({ issue: "DSP-41", question }, refusing(candidates).fetchImpl)).text
+          .split("\n")
+          .slice(1, -1);
+
+      const both = await lines([first, second]);
+      expect(both).toEqual([
+        `- ${version} · decided 2026-11-20T09:00:00Z · decision: Retain backups, occurrence 0`,
+        `- ${version} · decided 2026-11-25T11:00:00Z · decision: Retain backups, occurrence 1`,
+      ]);
+      expect(both[0]).not.toBe(both[1]);
+      // A later section listed alone still says which it is.
+      expect(await lines([second])).toEqual([
+        `- ${version} · decided 2026-11-25T11:00:00Z · decision: Retain backups, occurrence 1`,
+      ]);
+      // A first section listed beside another heading, or beside the same heading of another
+      // version, is named by its heading alone.
+      expect(
+        await lines([
+          first,
+          decided,
+          { ...first, ref: "dispatch://DSP-3/artifact/decisions-md@v3" },
+        ])
+      ).toEqual([
+        `- ${version} · decided 2026-11-20T09:00:00Z · decision: Retain backups`,
+        `- ${version} · decided 2026-11-20T09:00:00Z · decision: Releases ship after review`,
+        "- dispatch://DSP-3/artifact/decisions-md@v3 · decided 2026-11-20T09:00:00Z · decision: Retain backups",
+      ]);
+    });
+
+    test("dispatch_ask with force names the earlier answers it asked past", async () => {
+      const forced = await executeAsk(
+        { issue: "DSP-41", question, force: true },
+        asking({
+          outcome: "none",
+          search: "meaning_and_keywords",
+          related: [],
+          asked_past: [answered, decided],
+        })
+      );
+
+      expect(forced.refused).toBeUndefined();
+      expect(forced.text.split("\n")).toEqual([
+        `Asked ask-2 on DSP-41 (urgency med): ${question}`,
+        "Related-item check searched (meaning and keywords) and found nothing.",
+        `Earlier answer you asked past: ${answered.ref} · answered 2026-12-01T10:00:00Z by alice · answer: ${longAnswer} · question: Release 4.1 was ready. Ship Friday unreviewed, or hold to Monday?`,
+        `Earlier answer you asked past: ${version} · decided 2026-11-20T09:00:00Z · decision: Releases ship after review`,
+        "You follow this ask: its answer and replies reach you directly.",
+      ]);
+
+      // An ask the check let through names none, and one whose check did not answer says so in
+      // the server's words, on the line an issue's unchecked create prints.
+      const passed = await executeAsk(
+        { issue: "DSP-41", question },
+        asking({ outcome: "none", search: "meaning_and_keywords", related: [] })
+      );
+      expect(passed.text).not.toContain("Earlier answer you asked past");
+      const unchecked = await executeAsk(
+        { issue: "DSP-41", question, force: true },
+        asking({
+          outcome: "none",
+          search: "meaning_and_keywords",
+          related: [],
+          near_copy_check:
+            "the repeat check before this ask did not answer in 2s, so it was not checked against earlier answers and decisions",
+        })
+      );
+      expect(unchecked.text.split("\n")).toEqual([
+        `Asked ask-2 on DSP-41 (urgency med): ${question}`,
+        "Related-item check searched (meaning and keywords) and found nothing.",
+        "No near-copy check was made: the repeat check before this ask did not answer in 2s, so it was not checked against earlier answers and decisions.",
+        "You follow this ask: its answer and replies reach you directly.",
+      ]);
+    });
   });
 
   // A pod reaches Dispatch at its in-cluster address, which nobody outside the cluster can open:
@@ -16101,6 +16345,80 @@ describe("executeDispatchTool", () => {
     });
   });
 
+  // What a forced ask went past is read back from the ask (`GET /api/v1/asks/{id}` answers
+  // `forced` beside the ask): the matches its `ask.opened` names, joined with those of another
+  // project, or reserved to some readers, that Dispatch shows this reader and no event names.
+  test("the ask read prints what the ask was forced past", async () => {
+    const ask = "aaaaaaaa-0000-4000-8000-000000000042";
+    const askRef = `dispatch://DSP-42/ask/${ask}`;
+    /** The lines the read prints between the ask's id and its answer: the forced record, or
+     *  none. */
+    const forcedLines = async (forced: object | undefined): Promise<string[]> => {
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        if (target.pathname === `/api/v1/asks/${ask}`) {
+          return response({
+            ask: {
+              id: ask,
+              issue_key: "DSP-42",
+              author: { kind: "session", id: "author-1" },
+              question: "Release 4.2 is ready. Ship Friday unreviewed, or hold to Monday?",
+              options: [],
+              multiple: false,
+              urgency: "med",
+              anchor: null,
+              state: "open",
+              answer: null,
+              created_at: "2026-12-02T00:01:00Z",
+            },
+            replies: [],
+            answers: [],
+            ...(forced === undefined ? {} : { forced }),
+          });
+        }
+        if (target.pathname === "/api/v1/references") {
+          return response({ node: { kind: "ask", id: ask }, edges: [] });
+        }
+        throw new Error(`unexpected request: ${target.pathname}`);
+      };
+      const result = await executeDispatchTool({
+        tool: "dispatch_read",
+        args: { ref: askRef },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      const lines = result.text.split("\n");
+      return lines.slice(lines.indexOf(`Ask id: ${ask}`) + 1, lines.indexOf("Answer:"));
+    };
+    const version = "dispatch://DSP-3/artifact/decisions-md@v4";
+
+    expect(
+      await forcedLines({
+        past: [
+          { kind: "ask", ref: "dispatch://DSP-42/ask/ask-1" },
+          { kind: "decision", ref: version, heading: "Retain backups" },
+          { kind: "decision", ref: version, heading: "Retain backups", occurrence: 1 },
+          // A match on the parent in another project, which the ask's read alone names.
+          { kind: "ask", ref: "dispatch://OPS-9/ask/ask-7" },
+        ],
+      })
+    ).toEqual([
+      `Forced past: dispatch://DSP-42/ask/ask-1, ${version} (Retain backups), ${version} (Retain backups #1), dispatch://OPS-9/ask/ask-7`,
+    ]);
+    // Forced past matches this reader sees none of.
+    expect(await forcedLines({ past: [] })).toEqual(["Forced"]);
+    expect(await forcedLines({ past: null })).toEqual(["Forced"]);
+    expect(await forcedLines({ past: [], not_made: true })).toEqual([
+      "Forced, the repeat check did not answer",
+    ]);
+    // An ask nobody forced, or one whose check found nothing, says nothing.
+    expect(await forcedLines(undefined)).toEqual([]);
+  });
+
   test("posts a comment reply to an ask using reply_to_ask", async () => {
     const requests: Array<{ pathname: string; body: unknown }> = [];
     const askID = "01234567-0000-4000-8000-000000000042";
@@ -19769,6 +20087,98 @@ describe("executeDispatchTool", () => {
       `${created} · forced, the near-copy check did not answer`
     );
     expect(await createdLine(undefined)).toBe(created);
+  });
+
+  // An ask forced past the repeat check records what its own check found on its `ask.opened`
+  // event as `forced` (R2 of dispatch://INFRA-7188), and `dispatch read` is where a reader of the
+  // issue meets it, as an issue's forced create reads on its `issue.created` line. The event
+  // names only the matches every reader of the ask's project may read, so its three states read
+  // apart, and an opening nobody forced reads as it always did.
+  describe("a forced ask's ask.opened line", () => {
+    const question = "Release 4.2 is ready. Ship Friday unreviewed, or hold to Monday?";
+    const opened = `- #2 ask.opened dispatch://DSP-42/ask/ask-2 · session s1 (Legion implementer · INFRA-7188) · 2026-12-02T00:01:00Z · ${question}`;
+    const version = "dispatch://DSP-3/artifact/decisions-md@v4";
+    /** The `ask.opened` line of a log read whose opening carries `forced`. */
+    const openedLine = async (forced: object | undefined): Promise<string> => {
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        if (target.pathname === "/api/v1/issues/DSP-42") {
+          return response({
+            key: "DSP-42",
+            title: "Dispatch issue",
+            status: "open",
+            route: null,
+            open_asks: [],
+            children: [],
+            last_seq: 2,
+          });
+        }
+        if (target.pathname === "/api/v1/issues/DSP-42/events") {
+          return response([
+            {
+              seq: 2,
+              type: "ask.opened",
+              issue_key: "DSP-42",
+              actor: {
+                kind: "session",
+                id: "s1",
+                origin: { session_title: "Legion implementer · INFRA-7188" },
+              },
+              created_at: "2026-12-02T00:01:00Z",
+              payload: {
+                id: "ask-2",
+                issue_key: "DSP-42",
+                kind: "question",
+                question,
+                state: "open",
+                answer: null,
+                ...(forced === undefined ? {} : { forced }),
+              },
+            },
+          ]);
+        }
+        throw new Error(`unexpected request: ${target.pathname}`);
+      };
+
+      const result = await executeDispatchTool({
+        tool: "dispatch_read",
+        args: { ref: "dispatch://DSP-42/log" },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      return result.text.split("\n").at(-1) ?? "";
+    };
+
+    test("dispatch read names what a forced ask went past on its ask.opened line", async () => {
+      expect(
+        await openedLine({
+          past: [
+            { kind: "ask", ref: "dispatch://DSP-42/ask/ask-1" },
+            { kind: "decision", ref: version, heading: "Retain backups" },
+            { kind: "decision", ref: version, heading: "Retain backups", occurrence: 1 },
+          ],
+        })
+      ).toBe(
+        `${opened} · forced past dispatch://DSP-42/ask/ask-1, ${version} (Retain backups), ${version} (Retain backups #1)`
+      );
+      expect(await openedLine(undefined)).toBe(opened);
+    });
+
+    // `past: []` with no `not_made` is an ask forced past matches the event names to nobody: a
+    // match on a parent in another project, or one reserved to some readers.
+    test("dispatch read prints forced alone for an ask forced past a match of another project only", async () => {
+      expect(await openedLine({ past: [] })).toBe(`${opened} · forced`);
+    });
+
+    test("dispatch read says the repeat check did not answer for a forced ask whose check was not made", async () => {
+      expect(await openedLine({ past: [], not_made: true })).toBe(
+        `${opened} · forced, the repeat check did not answer`
+      );
+    });
   });
 
   test("reads recent events from a Dispatch log reference, each with the head of its text", async () => {

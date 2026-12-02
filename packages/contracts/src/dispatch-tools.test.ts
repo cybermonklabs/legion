@@ -964,6 +964,34 @@ describe("dispatchToolSpecs", () => {
     expect(result.data).toMatchObject({ force: true });
   });
 
+  // `dispatch ask --force` is how an agent asks past a 409 POSSIBLE_REPEAT once it has read each
+  // earlier answer the refusal named. The flag is a boolean and nothing else, and it is optional:
+  // an ask that names no force is the ordinary one, which the repeat check may refuse.
+  test("dispatch_ask preserves force", () => {
+    const schema = schemaFor("dispatch_ask");
+    const result = schema.safeParse({
+      issue: "DSP-1",
+      question: "Which option?",
+      force: true,
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data).toMatchObject({ force: true });
+
+    const unforced = schema.safeParse({ issue: "DSP-1", question: "Which option?" });
+    expect(unforced.success).toBe(true);
+    if (!unforced.success) return;
+    expect(unforced.data).not.toHaveProperty("force");
+    expect(
+      schema.safeParse({ issue: "DSP-1", question: "Which option?", force: "yes" }).success
+    ).toBe(false);
+
+    const spec = specFor("dispatch_ask");
+    expect(spec.description).toContain("409 POSSIBLE_REPEAT");
+    expect(spec.description).toContain("--force");
+  });
+
   test("dispatch_issue preserves optional initial labels", () => {
     const result = schemaFor("dispatch_issue").safeParse({
       project: "DSP",
