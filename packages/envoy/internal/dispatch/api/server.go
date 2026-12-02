@@ -649,6 +649,16 @@ type server struct {
 	// held, while it sends a second write, to read whether the second waits for the first
 	// (TestTwoPriorityWritesOnOneTreeEndWithRightEvents).
 	afterIssueLoad func(ctx context.Context, key string)
+	// afterUploadPut runs on the request of an upload of a file or an image to a file store, once
+	// the store has taken the upload's object (putUploadedFile, the upload's first step) and
+	// before the upload's transaction opens (storeArtifact, whose queueFileVersion is its second),
+	// with the hash the object is stored under; nil, which every server the deployment builds
+	// leaves it, runs nothing. Only a test sets it: it is how a case holds an upload between its
+	// two steps while a removal pass (files.RemovalPass) takes its own, to read that each order of
+	// the two leaves the committed upload's object in the store (TestFileDeleteOrders), and how
+	// one makes the store refuse the second step's Put alone
+	// (TestFileDeleteUploadTheStoreRefuses).
+	afterUploadPut func(ctx context.Context, sha string)
 	// crossProjectWait overrides how long the related-item check waits for its cross-project leg
 	// once its meaning stage has answered (awaitCrossProject); zero, which every server the
 	// deployment builds leaves it, means crossProjectGrace. Only a test sets it, so a grace that

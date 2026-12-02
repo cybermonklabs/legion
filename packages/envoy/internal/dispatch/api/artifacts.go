@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -713,10 +712,22 @@ func (s *server) writeUploadNoTokenError(w http.ResponseWriter, r *http.Request,
 // as the insert will leave it: numbered and dated by the ledger (docs.Ledger.NextVersion), with
 // its uploader as its one author. The bytes are written to the row only where no file store holds
 // them (putUploadedFile), or while a live server process has no bucket and so serves a file only
-// from its row (fleetServesFilesFromRows, read here in the read phase through db).
+// from its row (fleetServesFilesFromRows, read here in the read phase through tx).
+//
+// Where a file store holds the bytes, it first makes the object putUploadedFile wrote stand at
+// this version's commit (files.KeepForUpload), the second of the upload's two steps on its hash.
+// In tx, which holds the owner's lock, and before every other read here, it takes the hash's
+// lock in a statement of its own, reads in the next whether a removal of the hash stands, owed or
+// removed, and where one does puts the bytes again and queues the delete of that removal's row
+// ahead of the version's insert. A removal pass deletes an object only under the same lock, and
+// only where it reads no version holding the hash (files.RemovalPass). So a pass either ended
+// before this transaction took the lock, which then finds the row it removed and writes the
+// object back, or waits for this commit and reads this version. A store that fails that Put
+// answers an error files.ErrStoreFailed matches, with nothing written, which storeArtifact
+// refuses as putUploadedFile refuses the first Put's failure (writeUploadStoreFailure).
 func (s *server) queueFileVersion(
 	ctx context.Context,
-	db processes.Querier,
+	tx pgx.Tx,
 	ledger *docs.Ledger,
 	artifactID string,
 	input artifactUploadInput,
@@ -727,6 +738,13 @@ func (s *server) queueFileVersion(
 	authors, err := encodeJSON([]model.Actor{actor})
 	if err != nil {
 		return model.Version{}, err
+	}
+	if s.deps.Files != nil {
+		if err := files.KeepForUpload(ctx, tx, s.deps.Files, sha, input.contentType, input.content, func(sql string, args ...any) error {
+			return queueExec(ledger, sql, args...)
+		}); err != nil {
+			return model.Version{}, err
+		}
 	}
 	number, createdAt, err := ledger.NextVersion(ctx, artifactID)
 	if err != nil {
@@ -743,7 +761,7 @@ func (s *server) queueFileVersion(
 	}
 	content := input.content
 	if s.deps.Files != nil {
-		keep, err := fleetServesFilesFromRows(ctx, db)
+		keep, err := fleetServesFilesFromRows(ctx, tx)
 		if err != nil {
 			return model.Version{}, err
 		}
@@ -1037,10 +1055,20 @@ func (s *server) storeArtifact(
 			return
 		}
 		version, err = s.queueFileVersion(r.Context(), tx, ledger, artifact.ID, input, sha, documentSummary, actor)
+		if errors.Is(err, files.ErrStoreFailed) {
+			s.writeUploadStoreFailure(w, r, sha, len(input.content), err)
+			return
+		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		// A file is deleted only while its newest version is (docs.ArtifactColumnsOf), and the
+		// version this upload queued is live. So the row in hand, read under the owner's lock
+		// before that version, no longer carries the mark of the delete that took its versions:
+		// an upload under a deleted file's name answers the file live, as every read after its
+		// commit does.
+		artifact.DeletedAt, artifact.DeletedBy = nil, nil
 	}
 	var diff *string
 	if !created && kind == "doc" {

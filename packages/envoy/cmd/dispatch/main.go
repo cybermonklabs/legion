@@ -803,23 +803,31 @@ func main() {
 	// whose loops would each run everywhere, so it ends here.
 	//
 	// The loops come in these shapes, so that a database nobody writes costs them nothing except
-	// where GitHub gives them nothing to wake on, and the seven timers of the last shape:
+	// where GitHub gives them nothing to wake on, the removal pass's one pass every 5 minutes in
+	// a process with a file store, and the seven timers of the last shape:
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
 	//     shared listener below says their work may have changed, or when a due time their last
 	//     pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the reference
 	//     excerpts (docs.ExcerptsOwedChannel), the edit notices (docs.EditNoticesChannel), the
 	//     suggestion outcomes (api.EventsChannel), the delivery settings both delivery intakes
-	//     route by (delivery.SettingsChannel) and the Legion settings, on whose every write the
-	//     Legion state intake checks each project's starting point (legion.SettingsChannel). The
-	//     two leased ones, reference-excerpts and edit-notices, take their lease with no period
-	//     (duty.RunWoken): a process that finds it held retries until a pass of its own runs,
-	//     since the other process's pass may have read before the change that woke this one. The
-	//     suggestion-outcome loop takes none: each of its pages runs in a transaction holding the
-	//     suggestion_outcome_cursor row for update, which serialises two processes woken by one
-	//     commit, the first pass on a database included (api/suggestion_outcomes.go). The keyed
-	//     writes' own sweep - the Idempotency-Keys past their window, and the deliveries a process
-	//     that died left owed - keeps a timer of its own below, because no wake announces either:
-	//     a death commits nothing.
+	//     route by (delivery.SettingsChannel), the Legion settings, on whose every write the
+	//     Legion state intake checks each project's starting point (legion.SettingsChannel), and,
+	//     in a process with a file store, the removal pass of deleted files' objects
+	//     (files.RemovalsOwedChannel). The two leased ones, reference-excerpts and edit-notices,
+	//     take their lease with no period (duty.RunWoken): a process that finds it held retries
+	//     until a pass of its own runs, since the other process's pass may have read before the
+	//     change that woke this one. The suggestion-outcome loop takes none: each of its pages
+	//     runs in a transaction holding the suggestion_outcome_cursor row for update, which
+	//     serialises two processes woken by one commit, the first pass on a database included
+	//     (api/suggestion_outcomes.go). The removal pass takes none either: it settles each owed
+	//     hash in a transaction of its own, under the hash's advisory lock and its owed row for
+	//     update (files.RemovalPass), so two processes woken by one delete take a hash one after
+	//     the other, and the second finds its removal made. Each of its passes asks for the next
+	//     5 minutes on (files.RemovalPeriod), the one timer it keeps, because a removal that a
+	//     failed try or the fleet gate left owed announces nothing. The keyed writes' own sweep -
+	//     the Idempotency-Keys past their window, and the deliveries a process that died left
+	//     owed - keeps a timer of its own below, because no wake announces either: a death
+	//     commits nothing.
 	//   - boot passes, which run once at start: the embedding coverage pass (embedqueue.Run starts
 	//     it, and repeats its identity steps and its record of issues' inputs every 10 minutes for
 	//     as long as the process runs) and the task progress reconciliation (retrying, briefly,
@@ -877,8 +885,12 @@ func main() {
 	//     embedding queue (embedqueue, `for update skip locked`), the task progress
 	//     reconciliation (`for no key update ... skip locked`), the delivery intakes (each
 	//     delivers from its durable only while it holds that durable's duty.Hold, which
-	//     delivery.StartIntakes takes) and the Legion state intake (likewise under its own
-	//     durable's hold, legion.StartIntake).
+	//     delivery.StartIntakes takes), the Legion state intake (likewise under its own
+	//     durable's hold, legion.StartIntake) and the removal pass of deleted files' objects
+	//     (files.RemovalPass: each owed hash under the hash's transaction advisory lock and its
+	//     owed row `for update`, so a second process's pass finds the hash's removal made; a
+	//     lease would cost it a connection of the lease pool, which is sized for the callers
+	//     that reserve below).
 	//   - per-process by design, because each serves this process's own connections or memory:
 	//     the delivery live hub and its listener (migration 0107_events_notify.up.sql states that
 	//     purpose), the event stream relay, the document rooms' timers, the document compaction
@@ -1141,6 +1153,10 @@ func main() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	// The removal pass's loop and its wake (fileRemovalLoop): the delete of a file owes the
+	// removal of each object its versions held, and the owed row's notification wakes the pass at
+	// that delete's commit. A process with no file store runs no pass and registers no wake.
+	removalLoop, removesFiles := fileRemovalLoop(listenerHub, database.Pool, fileStore)
 
 	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
 	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place
@@ -1250,6 +1266,15 @@ func main() {
 	// is woken by the trigger that announces each notice given a due time, and waits for the
 	// earliest one.
 	go documentService.RunEditNotices(ctx, editNoticesLeases, editNoticesWake)
+	// The bytes of deleted files leave the bucket here, in a process with a file store alone. It
+	// is a woken loop that takes no lease (the classes above): its pass deletes the object of each
+	// hash a delete owes, once no version holds the hash and no process of an earlier build,
+	// whose upload takes no hash lock, is in the fleet. It runs at start, after the commit of
+	// each delete that owes a removal, and 5 minutes after its last pass, when a removal that a
+	// failed try or the fleet gate left owed is tried again.
+	if removesFiles {
+		go duty.RunWoken(ctx, removalLoop)
+	}
 	// The block index: each document version no block-aware write indexed - every document at
 	// migration 0121, each version a build without the block index writes during a roll, and each
 	// rebuild-refs marks - and each comment, ask and issue message citing a block (`#b-`) that such
@@ -2714,6 +2739,34 @@ func openFileStore(ctx context.Context, boot bootConfig) (files.Store, error) {
 		return nil, nil
 	}
 	return files.Open(ctx, boot.FileStoreBucket)
+}
+
+// fileRemovalLoop is the loop of the removal pass of deleted files' objects (files.RemovalPass)
+// for a process whose file store is fileStore, and false for a process with none, which runs no
+// pass and registers nothing on hub: the pass deletes objects, and a process with no bucket has
+// none to delete from. The removals a delete owes meanwhile wait for a process that has one.
+//
+// For a process with a store it registers the pass's wake on hub, which must not have started
+// (pglisten.Hub.Wake), on the channel each owed removal announces itself on at its commit
+// (files.RemovalsOwedChannel), and answers the loop main runs with duty.RunWoken: woken by that
+// wake; with no lease, since the pass settles each hash in a transaction that holds the hash's
+// lock, which keeps two processes' passes apart on it; and with no least gap between two passes,
+// so a pass follows the commit of each delete. The pass itself asks for the next one
+// files.RemovalPeriod on. Its fleet gate is processes.EarlierFileRemoval, read in each hash's own
+// transaction: while a process of a build before the removal is in the fleet, whose upload takes
+// no hash lock, the pass deletes nothing.
+func fileRemovalLoop(hub *pglisten.Hub, database files.RemovalDB, fileStore files.Store) (duty.WokenLoop, bool) {
+	if fileStore == nil {
+		return duty.WokenLoop{}, false
+	}
+	pass := &files.RemovalPass{
+		DB:    database,
+		Store: fileStore,
+		EarlierBuild: func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return processes.EarlierFileRemoval(ctx, tx)
+		},
+	}
+	return duty.WokenLoop{Wake: hub.Wake(files.RemovalsOwedChannel), Pass: pass.Pass}, true
 }
 
 // serverBus is the options every NATS connection of the server is made with: it connects in the

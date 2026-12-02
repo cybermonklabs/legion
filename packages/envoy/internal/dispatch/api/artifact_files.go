@@ -20,9 +20,12 @@ import (
 )
 
 // The file store's touchpoints on the artifact routes: an upload's object write before the
-// transaction (putUploadedFile), whether its row keeps the bytes too (fleetServesFilesFromRows),
+// transaction (putUploadedFile), the answer of an upload whose object the store did not take
+// (writeUploadStoreFailure), whether its row keeps the bytes too (fleetServesFilesFromRows),
 // and a version's download (serveFileVersion). storeArtifact and getArtifactVersion
-// (artifacts.go) call them; the rows they read and write are theirs.
+// (artifacts.go) call them; the rows they read and write are theirs. The upload's transaction
+// itself writes to the store on one path alone, the second Put of an object whose removal a
+// delete owes (queueFileVersion, artifacts.go), which putUploadedFile's comment states.
 
 // putUploadedFile writes an upload's bytes to the file store under sha before storeArtifact opens
 // its transaction, and answers the request itself when the upload is refused or the store refuses
@@ -34,15 +37,31 @@ import (
 // made first, from the pool and locking nothing (refuseUploadBeforeItsObject, the writer's check of
 // who writes an issue's Verification document among them, and refuseFileBase for a token the upload
 // names, against the version newestFileVersion reads; an issue that is closed or missing is refused
-// before the body is spooled or parsed, refuseUploadToAClosedIssue): nothing deletes an object,
-// and one a refused upload left would be named by no row. Deleting it on refusal instead is not
-// safe, since the store is keyed by the bytes' hash and another version, or another upload in
-// flight, can name the same object. The transaction's own checks still decide: an upload this
-// check passes that a concurrent write then makes refusable (another upload taking its name with
-// another kind, the issue closing, a role-holder publication), or whose insert fails, leaves an
-// object no row names, which a later upload of the same bytes reuses. The row records the hash the
-// object is keyed by, and the bytes too only while a live server process has no bucket
-// (fleetServesFilesFromRows).
+// before the body is spooled or parsed, refuseUploadToAClosedIssue): an object a refused upload
+// left would be named by no row, and by no owed removal either, so no removal pass would delete it
+// (files.RemovalPass deletes the object of a hash a file's delete owes, and no other). Deleting
+// it on refusal instead is not safe, since the store is keyed by the bytes' hash and another
+// version, or another upload in flight, can name the same object. The transaction's own checks
+// still decide: an upload this check passes that a concurrent write then makes refusable (another
+// upload taking its name with another kind, the issue closing, a role-holder publication), or whose
+// insert fails, leaves an object no row names, which a later upload of the same bytes reuses. The
+// row records the hash the object is keyed by, and the bytes too only while a live server process
+// has no bucket (fleetServesFilesFromRows).
+//
+// The transaction writes to the store on one path alone. The delete of a file owes the removal of
+// each hash its versions held, and a removal pass can delete this upload's object between this Put
+// (U1) and the commit of the version that names it (U2): until that commit the pass reads no live
+// version of the hash. So the transaction takes the hash's lock in its read phase, after its
+// owner's lock, and reads under it whether a removal of the hash stands, owed or removed; where
+// one stands it puts the bytes again and queues the delete of that removal's row, all before its
+// commit (queueFileVersion, files.KeepForUpload, whose comment gives the order of an upload and a
+// pass on one hash). Only an upload of bytes whose removal stands takes that path: one a delete
+// owes, or one a pass made within the last 24 hours. On it the transaction holds the owner's
+// lock across one store write, bounded by files.WriteTimeout. An upload of any other bytes takes
+// the hash's lock, which it waits for only while a pass, the backfill's move or another upload
+// holds it for the same bytes, and writes nothing to the store inside its transaction. A store
+// that fails the second Put refuses the upload as one that fails this Put does
+// (writeUploadStoreFailure), so no committed row names an object the store lacks.
 func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, writer specWriter, kind, sha string, input artifactUploadInput, target artifactTarget) bool {
 	if kind == "doc" || s.deps.Files == nil {
 		return true
@@ -63,15 +82,29 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, writer 
 		}
 	}
 	if err := s.deps.Files.Put(r.Context(), sha, input.contentType, input.content); err != nil {
-		// A request its client closed while the store wrote is no fault of the store's: its line
-		// says 499 and logs no ERROR line (accesslog.ClosedByClient), and it is answered as any other.
-		if !accesslog.ClosedByClient(w, err) {
-			slog.Error("dispatch: store an uploaded file", "sha256", sha, "size", len(input.content), "error", err)
-		}
-		writeError(w, r, apicode.FileStoreUnavailable, "the file store did not accept the upload")
+		s.writeUploadStoreFailure(w, r, sha, len(input.content), err)
 		return false
 	}
+	// The test seam between the upload's two steps (server afterUploadPut): the object is in the
+	// store and the transaction has not opened. Nothing but a test sets it.
+	if s.afterUploadPut != nil {
+		s.afterUploadPut(r.Context(), sha)
+	}
 	return true
+}
+
+// writeUploadStoreFailure answers an upload of size bytes whose object, stored under sha, the
+// file store did not take, with the store's error err: 502 FILE_STORE_UNAVAILABLE, and one error
+// line naming the hash, the size and the error. It is the answer of both of an upload's Puts: the
+// one before its transaction (putUploadedFile) and the one its transaction makes again over a
+// removal of the hash (queueFileVersion, whose error files.ErrStoreFailed matches). A request its
+// client closed while the store wrote is no fault of the store's: its line says 499 and logs no
+// ERROR line (accesslog.ClosedByClient), and it is answered as any other.
+func (s *server) writeUploadStoreFailure(w http.ResponseWriter, r *http.Request, sha string, size int, err error) {
+	if !accesslog.ClosedByClient(w, err) {
+		slog.Error("dispatch: store an uploaded file", "sha256", sha, "size", size, "error", err)
+	}
+	writeError(w, r, apicode.FileStoreUnavailable, "the file store did not accept the upload")
 }
 
 // refuseUploadBeforeItsObject answers, from the pool and locking nothing, the refusal
