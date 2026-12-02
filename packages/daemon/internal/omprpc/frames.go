@@ -7,7 +7,7 @@ import (
 )
 
 // The frames are the pinned Oh My Pi's RPC wire as packages/coding-agent/src/modes/rpc/rpc-types.ts
-// and wire/rpc-wire.schema.json define it at v18.18.6-sami.20261127-055727: each type below holds
+// and wire/rpc-wire.schema.json define it at v18.18.6-sami.20261201-121057: each type below holds
 // the members of its frame the engine and its tests read, and encoding/json drops every other
 // member, so a frame that grows a member still decodes.
 
@@ -322,6 +322,8 @@ const (
 	TypeAbortAnswered = "omprpc.abort_answered"
 	typeResponse      = "response"
 	typeReady         = "ready"
+	// typeChunk is one line of a frame Oh My Pi writes in parts under protocol 2 (reassemble).
+	typeChunk = "rpc_chunk"
 )
 
 // known are the types of every frame the pin writes to its stdout: the session events (RpcAgentEvent

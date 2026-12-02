@@ -229,10 +229,15 @@ func (r *run) converse(ctx, parent context.Context) ending {
 	return r.read(ctx, parent)
 }
 
-// offer sets the event filter and the host tools, and reads the state the process answers with.
+// offer negotiates RPC protocol 2, so a session holding a message past Oh My Pi's 1 MiB line bound
+// is read whole (omprpc.Client.NegotiateProtocol), sets the event filter and the host tools, and
+// reads the state the process answers with.
 func (r *run) offer(ctx, parent context.Context) (omprpc.State, ending) {
 	callCtx, cancel := context.WithTimeout(ctx, commandWait)
 	defer cancel()
+	if err := r.client.NegotiateProtocol(callCtx); err != nil {
+		return omprpc.State{}, r.broke(ctx, parent, "negotiate_protocol", err)
+	}
 	if err := r.client.SetEventFilter(callCtx, eventsRead); err != nil {
 		return omprpc.State{}, r.broke(ctx, parent, "set_event_filter", err)
 	}

@@ -74,17 +74,31 @@ func (c *Client) Abort(ctx context.Context) error {
 	return nil
 }
 
+// NegotiateProtocol asks Oh My Pi for RPC protocol 2 (negotiate_protocol, rpc-mode.ts at the pin),
+// under which it writes a frame longer than one 1 MiB line as rpc_chunk lines, which the client
+// reassembles (reassemble), up to 64 MiB, where under protocol 1 it answers a command whose answer
+// is longer with an error in its place ("RPC response exceeded the transport limit", rpc-frame.ts).
+// Oh My Pi writes every frame after its answer to this one under protocol 2.
+func (c *Client) NegotiateProtocol(ctx context.Context) error {
+	_, err := c.Call(ctx, "negotiate_protocol", struct {
+		ProtocolVersion int `json:"protocolVersion"`
+	}{2})
+	return err
+}
+
 // messagesPage is how many messages each get_messages_page asks for: the most a page holds
 // (MAX_RPC_MESSAGE_PAGE_LIMIT, modes/rpc/rpc-messages.ts at the pin), which Oh My Pi cuts short
-// where the page would pass 768 KiB, under the 1 MiB frame bound.
+// where the page would pass 768 KiB; a page holds its first message whatever that message's size.
 const messagesPage = 256
 
 // EachMessage hands each message of the session's current branch to each, in order, read a page
 // at a time with get_messages_page, and stops at the first error each answers. get_messages
-// answers in one frame, which a session past the 1 MiB frame bound overflows (Oh My Pi then
-// answers it with an error), so a session of any length is read by pages. Oh My Pi refuses a page
-// while the session streams or compacts (session_busy), and a page of a session that changed
-// since the first (stale_cursor): each is the call's error here.
+// answers in one frame, so a session is read by pages, which Oh My Pi keeps near 768 KiB; a page
+// holds its first message whatever its size, so a session with a message past the 1 MiB line
+// bound is read only under protocol 2 (NegotiateProtocol), and one past the 64 MiB a reassembled
+// frame may hold not at all. Oh My Pi refuses a page while the session streams or compacts
+// (session_busy), and a page of a session that changed since the first (stale_cursor): each is the
+// call's error here.
 func (c *Client) EachMessage(ctx context.Context, each func(Message) error) error {
 	cursor, read := "", 0
 	for {

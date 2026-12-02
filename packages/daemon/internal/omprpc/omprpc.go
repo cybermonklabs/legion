@@ -1,18 +1,20 @@
 // Package omprpc is a client of the pinned Oh My Pi's RPC mode, `omp --mode rpc`, over the child's
 // stdin and stdout: it starts and owns one Oh My Pi process (Start, with the argv, environment and
 // working directory its caller gives), writes commands to its stdin, one JSON object a line, reads
-// the frames it writes to its stdout, one JSON object a line (protocol 1: no line longer than
-// 1 MiB, modes/rpc/rpc-frame.ts at v18.18.6-sami.20261127-055727), hands each command's response
-// to the call that sent it by the command's id (Call), delivers every other frame Oh My Pi writes
-// as an event, in the order it wrote them (Events), and ends the process (Close). A frame of a type
-// the pin does not write is logged and dropped, and so is a line that is no JSON object: neither
-// ends the client.
+// the frames it writes to its stdout, one JSON object a line of at most 1 MiB (MAX_RPC_FRAME_BYTES,
+// modes/rpc/rpc-frame.ts at v18.18.6-sami.20261201-121057), and, once the caller has negotiated
+// protocol 2 (NegotiateProtocol), reassembles a frame Oh My Pi writes as rpc_chunk lines, up to
+// 64 MiB (MAX_RPC_REASSEMBLED_BYTES); it hands each command's response to the call that sent it by
+// the command's id (Call), delivers every other frame Oh My Pi writes as an event, in the order it
+// wrote them (Events), and ends the process (Close). A frame of a type the pin does not write is
+// logged and dropped, and so is a line that is no JSON object: neither ends the client.
 package omprpc
 
 import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,9 +41,17 @@ const DefaultGrace = 5 * time.Second
 const abortWait = 2 * time.Second
 
 // maxLine is the longest line the client reads as a frame. Oh My Pi writes no line longer than
-// 1 MiB under protocol 1 (MAX_RPC_FRAME_BYTES); a longer line is no frame of the pin's, and is
-// dropped whole.
+// 1 MiB (MAX_RPC_FRAME_BYTES), an rpc_chunk line under protocol 2 included; a longer line is no
+// frame of the pin's, and is dropped whole.
 const maxLine = 4 << 20
+
+// maxReassembled is the most a frame reassembled from rpc_chunk lines may hold, and chunkPayload
+// the most one rpc_chunk line's data may hold, decoded (MAX_RPC_REASSEMBLED_BYTES and
+// RPC_CHUNK_PAYLOAD_BYTES, rpc-frame.ts at the pin).
+const (
+	maxReassembled = 64 << 20
+	chunkPayload   = 256 << 10
+)
 
 // stderrKept is how much of the end of Oh My Pi's stderr the client keeps (Stderr).
 const stderrKept = 16 << 10
@@ -98,6 +108,19 @@ type Client struct {
 	closeOnce sync.Once
 	// aborted is whether an abort succeeded (Abort), after which Close sends none of its own.
 	aborted atomic.Bool
+	// chunks is the frame being reassembled from rpc_chunk lines (reassemble); only the goroutine
+	// reading stdout (read) touches it.
+	chunks *chunkedFrame
+}
+
+// chunkedFrame is one frame Oh My Pi writes as rpc_chunk lines under protocol 2: its chunk id, how
+// many lines and bytes it has, how many of its lines have been read, and their bytes.
+type chunkedFrame struct {
+	id         string
+	count      int
+	byteLength int
+	read       int
+	data       []byte
 }
 
 // Start starts the process spec names, in a process group of its own, and the client's reading of
@@ -285,7 +308,7 @@ func (c *Client) Stderr() string { return c.stderr.String() }
 // session: one that holds the session's lease when this one opens it (it waits for that holder
 // first, SESSION_OPEN_CLAIM_WAIT_MS), or one that changed or replaced its file. The process then
 // writes nothing more of the session and exits 1 (SessionManager's #stopExclusive,
-// session/session-manager.ts at v18.18.6-sami.20261127-055727).
+// session/session-manager.ts at v18.18.6-sami.20261201-121057).
 const exclusiveStop = "OMP_SESSION_EXCLUSIVE=1 keeps it from moving to another id"
 
 // SessionHeld says whether the process has exited because another process writes the session it
@@ -308,10 +331,11 @@ func (c *Client) Pid() int { return c.cmd.Process.Pid }
 // drains the work it accepted and exits; once the grace has passed with the process still there,
 // it sends SIGTERM to the process group, and SIGKILL after procgroup.StopGraceNow; and it waits
 // until the process has been reaped. A process that has not written its ready frame yet reads no
-// command and holds no turn to drain, so it gets SIGTERM at once instead, which Oh My Pi handles
-// at any point of its start by disposing of what it opened (postmortem, rpc-mode.ts). Every signal
-// goes to the group whose id is the started process's own. Close is safe to call more than once;
-// each call returns once the process is reaped.
+// command and holds no turn to drain, so it gets SIGTERM at once instead; before its RPC mode has
+// registered its own teardown, the store that holds the session's lease gives the lease back as the
+// process ends (rpc-mode.ts at the pin). Every signal goes to the group whose id is the started
+// process's own. Close is safe to call more than once; each call returns once the process is
+// reaped.
 func (c *Client) Close() {
 	c.closeOnce.Do(func() {
 		c.end()
@@ -458,7 +482,8 @@ func readLine(reader *bufio.Reader, limit int) (line []byte, tooLong bool, err e
 }
 
 // dispatch hands one line to whoever waits for it: a response to its call, the ready frame to
-// Ready, a frame of a type the pin writes to Events. Anything else is logged and dropped.
+// Ready, a frame of a type the pin writes to Events, and an rpc_chunk line to the frame it is part
+// of (reassemble), which is dispatched once whole. Anything else is logged and dropped.
 func (c *Client) dispatch(line []byte) {
 	var head struct {
 		Type string `json:"type"`
@@ -469,6 +494,14 @@ func (c *Client) dispatch(line []byte) {
 	if err := json.Unmarshal(line, &head); err != nil || head.Type == "" {
 		c.log.Warn("omprpc: Oh My Pi wrote a line that is no frame", "line", clip(line))
 		return
+	}
+	if head.Type == typeChunk {
+		c.reassemble(line)
+		return
+	}
+	if c.chunks != nil {
+		c.log.Warn("omprpc: Oh My Pi wrote a frame inside a chunked one; the chunked frame is dropped", "chunk", c.chunks.id, "type", head.Type)
+		c.chunks = nil
 	}
 	switch head.Type {
 	case typeResponse:
@@ -512,6 +545,64 @@ func (c *Client) dispatch(line []byte) {
 		c.mu.Unlock()
 		c.wake()
 	}
+}
+
+// reassemble takes one rpc_chunk line (RpcChunkFrame, rpc-types.ts at the pin): the chunk id of
+// the frame it is part of, its index among the frame's count of lines, the frame's byteLength, and
+// its part of the frame's bytes in base64. Lines come in order, from index 0, with nothing between
+// them (encodeChunkedRpcFrames, rpc-frame.ts at the pin); once the last has come, the bytes are the
+// frame, which is dispatched as a line of its own. A line that breaks that order or the bounds
+// (maxReassembled, chunkPayload) drops the frame being reassembled, logged, as Oh My Pi's own
+// reader refuses such a sequence.
+func (c *Client) reassemble(line []byte) {
+	var chunk struct {
+		ChunkID    string `json:"chunkId"`
+		Index      int    `json:"index"`
+		Count      int    `json:"count"`
+		ByteLength int    `json:"byteLength"`
+		Data       string `json:"data"`
+	}
+	drop := func(why string) {
+		c.log.Warn("omprpc: Oh My Pi wrote an rpc_chunk line that breaks its frame; the chunked frame is dropped", "why", why, "chunk", chunk.ChunkID, "index", chunk.Index)
+		c.chunks = nil
+	}
+	if err := json.Unmarshal(line, &chunk); err != nil {
+		drop(err.Error())
+		return
+	}
+	if chunk.ChunkID == "" || len(chunk.ChunkID) > 128 || chunk.Count < 1 || chunk.Index < 0 || chunk.Index >= chunk.Count ||
+		chunk.ByteLength < 1 || chunk.ByteLength > maxReassembled || chunk.Count > (maxReassembled+chunkPayload-1)/chunkPayload {
+		drop("its metadata is out of bounds")
+		return
+	}
+	data, err := base64.StdEncoding.DecodeString(chunk.Data)
+	if err != nil || len(data) > chunkPayload {
+		drop("its data is no base64 of at most 256 KiB")
+		return
+	}
+	switch {
+	case chunk.Index == 0:
+		c.chunks = &chunkedFrame{id: chunk.ChunkID, count: chunk.Count, byteLength: chunk.ByteLength, data: make([]byte, 0, chunk.ByteLength)}
+	case c.chunks == nil || c.chunks.id != chunk.ChunkID || c.chunks.count != chunk.Count || c.chunks.byteLength != chunk.ByteLength || c.chunks.read != chunk.Index:
+		drop("it is not the next line of the frame being reassembled")
+		return
+	}
+	frame := c.chunks
+	frame.data = append(frame.data, data...)
+	frame.read++
+	if len(frame.data) > frame.byteLength {
+		drop("its frame runs past its byteLength")
+		return
+	}
+	if frame.read < frame.count {
+		return
+	}
+	c.chunks = nil
+	if len(frame.data) != frame.byteLength {
+		drop("its frame is shorter than its byteLength")
+		return
+	}
+	c.dispatch(frame.data)
 }
 
 // wake tells pump the queue changed.

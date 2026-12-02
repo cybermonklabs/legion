@@ -594,6 +594,22 @@ func TestAnswerAgainGivesTheRecordedCallsWhereTheSessionLacksThePrompt(t *testin
 	}
 }
 
+// TestAnswerAgainReadsASessionWithAMessagePastTheLineBound answers again a question on a session
+// one message of which, the agent's own reply, is longer than Oh My Pi's 1 MiB line bound: a page
+// of the restart read holds that message whatever its size, so Oh My Pi writes the page in parts,
+// under the protocol 2 the engine negotiates, and the client puts it back together. The answer
+// reads the session and replies, where under protocol 1 Oh My Pi would answer that page with an
+// error in its place, and every question to the session would end omp_failed.
+func TestAnswerAgainReadsASessionWithAMessagePastTheLineBound(t *testing.T) {
+	r := newRig(t, anthropicMessages, withAgentNote(strings.Repeat("Noted: the code word is plum. ", 50_000)))
+	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	again := r.request()
+	again.Again = true
+	if reply := r.answer(again); reply.Fault != "" || !strings.HasPrefix(reply.Text, "FIRST:") {
+		t.Fatalf("reply = %+v; want the stand-in's first reply", reply)
+	}
+}
+
 // TestAnswerRefusesEarlierCallsOfAQuestionNotAnsweredAgain refuses a request that carries an
 // earlier run's tool calls and is not answered again: no run is made of it.
 func TestAnswerRefusesEarlierCallsOfAQuestionNotAnsweredAgain(t *testing.T) {

@@ -481,9 +481,12 @@ type rig struct {
 	// sessionFile is the agent's session file as the agent's Oh My Pi reports it in its state
 	// (omprpc.State.SessionFile): on a database store, the session table's key of the session's row.
 	sessionFile string
-	engine      *Engine
-	answers     config.Answers
-	gh          *fakeGH
+	// agentNote is what the stand-in answers the agent's own prompt with as the agent's session is
+	// made (agentSession, withAgentNote); "" is a short note.
+	agentNote string
+	engine    *Engine
+	answers   config.Answers
+	gh        *fakeGH
 }
 
 // rigOption changes the engine's settings (rig.answers), a file they name, or the store the agent
@@ -494,6 +497,9 @@ type rigOption func(*rig)
 func withBounds(change func(*config.AnswerBounds)) rigOption {
 	return func(r *rig) { change(&r.answers.Bounds) }
 }
+
+// withAgentNote makes note the stand-in's answer to the agent's own prompt as its session is made.
+func withAgentNote(note string) rigOption { return func(r *rig) { r.agentNote = note } }
 
 // withCredential gives the rig's provider credential in place of the key file newRig writes.
 func withCredential(credential config.AnswerCredential) rigOption {
@@ -604,7 +610,11 @@ func (r *rig) agentSession() (string, string) {
 		args = []string{"--mode", "rpc"}
 		env = append(env, ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+r.dsnFile)
 	}
-	r.stand.then(step{body: r.stand.api.text("Noted: the code word is plum.", standInUsage)})
+	note := r.agentNote
+	if note == "" {
+		note = "Noted: the code word is plum."
+	}
+	r.stand.then(step{body: r.stand.api.text(note, standInUsage)})
 	client, err := omprpc.Start(omprpc.Spec{
 		Path: r.omp, Args: append(args, offFlags...), Env: env, Dir: work, Start: procgroup.NoReaper,
 	})
