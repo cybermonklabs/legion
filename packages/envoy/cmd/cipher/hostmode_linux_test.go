@@ -80,7 +80,7 @@ func fakeHelperWithPids(t *testing.T, canned helper.Response) (string, <-chan pe
 func TestRegisterExecStillPinsTheReplacedProcess(t *testing.T) {
 	t.Parallel()
 	sock, requests := fakeHelperWithPids(t, helper.Response{OK: true, State: "enrolling", RuntimeID: "session-exec"})
-	cmd := exec.Command("go", "run", ".", "register", "--session-id", "exec", "--exec", "--", "sh", "-c", "echo $$")
+	cmd := exec.Command(buildAgentSecrets(t), "register", "--session-id", "exec", "--exec", "--", "sh", "-c", "echo $$")
 	cmd.Env = append(os.Environ(), "AGENT_SECRETS_HELPER_SOCK="+sock)
 	out, err := cmd.Output()
 	if err != nil {

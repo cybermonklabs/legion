@@ -238,7 +238,7 @@ func TestTheExecFormSaysWhenTheJudgeHandsARequestOver(t *testing.T) {
 	keyDir := newKeyDir(t)
 	broker, _ := fakeBroker(t)
 	_, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, nil,
-		"PENDING_HANDOVER", "--wait", "3s", "--", "sh", "-c", "echo the-child-ran")
+		"PENDING_HANDOVER", "--wait", "200ms", "--", "sh", "-c", "echo the-child-ran")
 	judging := "the model judge is deciding it; nobody is asked to approve it unless the judge cannot decide it"
 	handed := "the model judge could not decide it; waiting for ada@example.com to approve it on the secrets broker: " + broker.URL + "/approve/rec-pending-handover"
 	if exit != exitPending || !strings.Contains(stderr, judging) || !strings.Contains(stderr, handed) || strings.Index(stderr, judging) > strings.Index(stderr, handed) {
@@ -461,6 +461,12 @@ var fakeSettings = Settings{
 	Store:         gcp.Name,
 	SecretsPrefix: "projects/000000000000/secrets/agent-secrets-",
 	Fields:        map[string]string{"kms_key_name": "projects/000000000000/locations/global/keyRings/example/cryptoKeys/agent-secrets", "gcp_project": "000000000000"},
+}
+
+// fakeSettingsKinds is the declared kind list served by tests that need a broker with kinds.
+var fakeSettingsKinds = []SettingsKind{
+	{Name: "github", Variables: []string{"GH_TOKEN", "GITHUB_TOKEN"}},
+	{Name: "example", Variables: []string{}},
 }
 
 // fakeSourceText is the source the CLI names for a line about a secret from this fake broker: its
@@ -1110,10 +1116,10 @@ var testAirlockFiles = airlockFiles{bundle: "/run/user/1000/agent-secrets/airloc
 //
 // The second row is the same grant with one name behind the airlock, and pins the whole of that
 // child's environment too: the name holds its placeholder, the proxy, its NO_PROXY and Node's
-// switch are set, every bundle variable and WGETRC name the files, and the three session
-// identity variables are kept exactly as in the first row. An inherited copy of anything this
-// CLI sets — the stale proxy, the inherited trust file — is gone, as an inherited copy of a
-// released name is.
+// switch are set, git's pair for the bound host takes that proxy (gitProxyPairs), every bundle
+// variable and WGETRC name the files, and the three session identity variables are kept exactly
+// as in the first row. An inherited copy of anything this CLI sets — the stale proxy, the
+// inherited trust file — is gone, as an inherited copy of a released name is.
 func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 	t.Parallel()
 	identity := []string{
@@ -1163,6 +1169,9 @@ func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 				"AWS_CA_BUNDLE="+testAirlockFiles.bundle,
 				"CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE="+testAirlockFiles.bundle,
 				"CURL_CA_BUNDLE="+testAirlockFiles.bundle,
+				"GIT_CONFIG_COUNT=1",
+				"GIT_CONFIG_KEY_0=http.https://api.example.com/.proxy",
+				"GIT_CONFIG_VALUE_0="+userinfoURL("http", "agent-secrets", placeholder, "proxy.broker.example:3128"),
 				"GIT_SSL_CAINFO="+testAirlockFiles.bundle,
 				"GRANT_ME=released",
 				"GRPC_DEFAULT_SSL_ROOTS_FILE_PATH="+testAirlockFiles.bundle,
@@ -1179,7 +1188,8 @@ func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			got, err := buildChildEnv(row.environ, map[string]string{"GRANT_ME": "released"}, row.release, testAirlockFiles)
+			values := map[string]string{"GRANT_ME": "released"}
+			got, err := buildChildEnv(row.environ, releasedOf(t, row.environ, values, row.release), row.release, testAirlockFiles)
 			if err != nil {
 				t.Fatalf("buildChildEnv: %v", err)
 			}
@@ -1205,7 +1215,7 @@ func TestReleasedValuesReachTheChildAsTheBrokerSentThem(t *testing.T) {
 		"a lone carriage return": "sk-live-abc\r",
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := buildChildEnv(nil, map[string]string{"GRANT_ME": value}, nil, airlockFiles{})
+			got, err := buildChildEnv(nil, releasedOf(t, nil, map[string]string{"GRANT_ME": value}, nil), nil, airlockFiles{})
 			if err != nil {
 				t.Fatalf("buildChildEnv: %v", err)
 			}
@@ -1452,18 +1462,20 @@ func TestEnrollWaitRidesOutTheLaunchersSetup(t *testing.T) {
 // which is present: the call stops there rather than go on to a later source of the chain. The
 // call says that it waits before it reads its deadline (awaitEnrollment), so the row requires that
 // line however late a loaded machine runs the call. The refusal says how long the call waited,
-// from the moment it set its deadline, and its bound: "(waited 1.004s, its bound 1s, while ...)".
+// from the moment it set its deadline, and its bound: "(waited 502ms, its bound 500ms, while ...)".
 // The row requires two spans each to be at least the bound, and neither can fail a correct call,
 // since load only lengthens them. The call's own time holds only its wait, so a call whose
 // deadline came early fails it however late it started. The row's own span, from before it starts
 // the call to the call's end, holds the call's start too, so it passes such a call that started
 // late; it is there for a call that cuts its wait short and reports its bound as the time it
-// waited, which the call's own time cannot see. The row reads no upper limit, which load could
-// pass; the call's end (call.end) stands against a call whose bound never ends its wait. The two
-// things that end a wait earlier are checked absent: the marker is still fresh, and key.pem never
-// came.
+// waited, which the call's own time cannot see. The bound is 500 ms, not less, so that a call's
+// start on a loaded machine still takes well under it, which that span needs. The row reads no
+// upper limit, which load could pass; the call's end (call.end) stands against a call whose bound
+// never ends its wait. The two things that end a wait earlier are checked absent: the marker is
+// still fresh, and key.pem never came.
 func TestEnrollWaitGivesUpAtItsBound(t *testing.T) {
 	t.Parallel()
+	const bound = 500 * time.Millisecond
 	binary := buildAgentSecrets(t)
 	broker, _ := fakeBroker(t)
 	defer broker.Close()
@@ -1471,23 +1483,23 @@ func TestEnrollWaitGivesUpAtItsBound(t *testing.T) {
 	marker := writePendingMarker(t, keyDir, 0)
 
 	start := time.Now()
-	exit, stderr := runExecForm(t, binary, broker.URL, keyDir, "AGENT_SECRETS_ENROLL_WAIT=1s")
+	exit, stderr := runExecForm(t, binary, broker.URL, keyDir, "AGENT_SECRETS_ENROLL_WAIT="+bound.String())
 	spanned := time.Since(start)
-	if exit != 1 || !strings.Contains(stderr, launcherWaitLine("AGENT_SECRETS_KEY_DIR", "1s")) || !strings.Contains(stderr, "AGENT_SECRETS_KEY_DIR holds enrollment.pending and no key.pem yet") ||
+	if exit != 1 || !strings.Contains(stderr, launcherWaitLine("AGENT_SECRETS_KEY_DIR", bound.String())) || !strings.Contains(stderr, "AGENT_SECRETS_KEY_DIR holds enrollment.pending and no key.pem yet") ||
 		strings.Contains(stderr, keyDir) || strings.Contains(stderr, "no broker identity for this process") {
 		t.Fatalf("exit = %d, stderr = %q, want exit 1 saying it waits, naming the launcher's marker and the wait, and no later source", exit, stderr)
 	}
 	_, said, found := strings.Cut(stderr, "(waited ")
-	said, _, bounded := strings.Cut(said, ", its bound 1s, while AGENT_SECRETS_KEY_DIR held enrollment.pending)")
+	said, _, bounded := strings.Cut(said, ", its bound "+bound.String()+", while AGENT_SECRETS_KEY_DIR held enrollment.pending)")
 	waited, err := time.ParseDuration(said)
 	if !found || !bounded || err != nil {
-		t.Fatalf("stderr = %q, want the refusal to say how long the call waited, \"(waited <time>, its bound 1s, while AGENT_SECRETS_KEY_DIR held enrollment.pending)\"", stderr)
+		t.Fatalf("stderr = %q, want the refusal to say how long the call waited, \"(waited <time>, its bound %s, while AGENT_SECRETS_KEY_DIR held enrollment.pending)\"", stderr, bound)
 	}
-	if waited < 1*time.Second {
-		t.Fatalf("the call says it waited %s, under its 1s bound: stderr = %q", waited, stderr)
+	if waited < bound {
+		t.Fatalf("the call says it waited %s, under its %s bound: stderr = %q", waited, bound, stderr)
 	}
-	if spanned < 1*time.Second {
-		t.Fatalf("the call ended %s after the row started it, under its 1s bound, though it says it waited %s: stderr = %q", spanned, waited, stderr)
+	if spanned < bound {
+		t.Fatalf("the call ended %s after the row started it, under its %s bound, though it says it waited %s: stderr = %q", spanned, bound, waited, stderr)
 	}
 	if !freshMarker(clock.Real(), keyDir) {
 		t.Fatalf("%s is no longer fresh, so the wait may have ended on the marker's age rather than its bound", marker)
@@ -2204,7 +2216,7 @@ func TestRequestAndExecFormSendSessionIDWithFallbackOrder(t *testing.T) {
 // TestRequestSessionIDCodex pins where CODEX_THREAD_ID stands: in Claude Code's place,
 // and, when both are set, the nearer of the two harness processes decides.
 func TestRequestSessionIDCodex(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:2225); it sets a package variable the package's other tests read (nearestHarness set at main_test.go:2230).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestHarness).
 	cases := []struct {
 		name          string
 		claude, codex string
@@ -2236,7 +2248,7 @@ func TestRequestSessionIDCodex(t *testing.T) {
 }
 
 func TestRequestSessionIDFallbackOrder(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:2254).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	cases := []struct {
 		name               string
 		omp, envoy, claude string

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -29,6 +30,7 @@ func (e *Error) Error() string { return e.message }
 type Manifest struct {
 	document object
 	models   []any
+	root     string
 }
 
 func (m Manifest) Len() int { return len(m.models) }
@@ -89,7 +91,7 @@ func decode(d *json.Decoder) (any, error) {
 }
 
 func read(root string) (Manifest, error) {
-	data, err := readSource(filepath.Join(root, Path))
+	data, err := ReadSource(filepath.Join(root, Path))
 	if err != nil {
 		return Manifest{}, &Error{"manifest: " + err.Error()}
 	}
@@ -116,10 +118,10 @@ func read(root string) (Manifest, error) {
 	if !ok {
 		return Manifest{}, v.error("models", "expected an array")
 	}
-	return Manifest{document, models}, nil
+	return Manifest{document: document, models: models, root: root}, nil
 }
 
-var rootMarkers = [...]string{"tools/go.mod", ".github/ci-tools.yaml"}
+var rootMarkers = [...]string{"tools/go.mod", ToolRows, "go.work", "go.work.sum"}
 
 // Root walks up from the working directory. A checkout made with git archive need not hold .git.
 func Root(start string) (string, error) {
@@ -156,10 +158,11 @@ func load(ctx context.Context, root string, record func(string)) (Manifest, erro
 		return Manifest{}, err
 	}
 	ids := make(set)
+	uses := sync.OnceValues(func() ([]string, error) { return workUses(ctx, resolved) })
 	for i, item := range m.models {
 		model, ok := item.(object)
 		v := modelValidator(i, model)
-		v.root, v.git, v.record = resolved, git, record
+		v.root, v.git, v.record, v.workUses = resolved, git, record, uses
 		if !ok {
 			return Manifest{}, v.error("model", "expected an object")
 		}
@@ -225,21 +228,37 @@ func effectiveDepths(depths object) object {
 	result := clone(depths)
 	for _, name := range depths.keys {
 		depth := depths.obj(name)
-		if !depth.has("exhaustive") {
+		if !depth.has("exhaustive") && !depth.has("faults") {
 			continue
 		}
 		depth = clone(depth)
-		bounds := clone(depth.obj("exhaustive"))
-		overrides := newObject()
-		for _, kind := range tlcKinds {
-			overrides.put(kind, tlcTimeout(bounds, kind))
+		if depth.has("exhaustive") {
+			bounds := clone(depth.obj("exhaustive"))
+			overrides := newObject()
+			for _, kind := range tlcKinds {
+				overrides.put(kind, tlcTimeout(bounds, kind))
+			}
+			bounds.put("timeout", tlcDefault(bounds))
+			bounds.put("timeouts", overrides)
+			depth.put("exhaustive", bounds)
 		}
-		bounds.put("timeout", tlcDefault(bounds))
-		bounds.put("timeouts", overrides)
-		depth.put("exhaustive", bounds)
+		if depth.has("faults") {
+			depth.put("faults", effectiveFaults(depth))
+		}
 		result.put(name, depth)
 	}
 	return result
+}
+
+// effectiveFaults fills a fault module's omitted samples and steps from its depth's simulate bounds.
+func effectiveFaults(depth object) object {
+	module := clone(depth.obj("faults"))
+	for _, key := range []string{"samples", "steps"} {
+		if !module.has(key) {
+			module.put(key, depth.obj("simulate").get(key))
+		}
+	}
+	return module
 }
 
 // writeJSON preserves key order and the listing's separators, using Go's JSON
@@ -297,9 +316,19 @@ func (p pattern) matches(value any) bool {
 	return ok && p.regexp.MatchString(s)
 }
 
-func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+// OneLine collapses whitespace in a diagnostic.
+func OneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// RegularFile reports whether path resolves to a regular file.
+func RegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
 
 func fileKind(path, kind string) bool {
+	if kind == "file" {
+		return RegularFile(path)
+	}
 	info, err := os.Stat(path)
-	return err == nil && (kind == "path" || kind == "file" && info.Mode().IsRegular() || kind == "directory" && info.IsDir())
+	return err == nil && (kind == "path" || kind == "directory" && info.IsDir())
 }
