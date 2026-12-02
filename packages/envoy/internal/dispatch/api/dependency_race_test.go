@@ -31,14 +31,20 @@ type dependencyRaceRig struct {
 // issue.updated. The status-change POST arms the child, not the issue in the URL: its unlink
 // step calls writeIssue with parent:null on that child before changing the named issue's status.
 // Every create, including a GitHub import, arms the key from projects.next_number:
-// createIssueFrom checks the parent and depth, writes the issue and its blockers (with the
-// cycle walk), and queues issue.created on the new key after seeding its spec. Docs.Join queues
-// the appends on the same transaction; Ledger.Commit runs them before committing it.
+// createIssueFrom checks the parent and depth and walks the dependency graph when it
+// names a parent and blockers. It writes the issue and queues issue.created after seeding its spec.
+// Docs.Join queues the appends on the same transaction; Ledger.Commit runs them before committing it.
 func newDependencyRaceRig(t *testing.T) *dependencyRaceRig {
+	t.Helper()
+	return newDependencyRaceRigOn(t, testServerOptions{})
+}
+
+func newDependencyRaceRigOn(t *testing.T, options testServerOptions) *dependencyRaceRig {
 	t.Helper()
 	// Keep background document settlement out of the event log. The parent-status rule is off
 	// (the zero value of testServerOptions.parentStatusRule), as in production.
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	options.settle = time.Hour
+	handler, database, _ := newTestServer(t, options)
 	if _, err := database.Pool.Exec(t.Context(), fmt.Sprintf(`
 		create table dependency_test_arms (
 			issue_key text primary key,
@@ -148,8 +154,7 @@ type dependencyLockWait struct {
 
 type dependencyHeldLock struct{ name, mode string }
 
-// dependencyLockNames maps the lock ids that exist at the base. Unknown namespaces still
-// give the exact classid and objid, so a later lock protocol needs no change to the barrier.
+// Unknown namespaces still give the exact classid and objid in the barrier's output.
 func dependencyLockNames(t *testing.T, rig *dependencyRaceRig) map[dependencyLockID]string {
 	t.Helper()
 	rows, err := rig.database.Pool.Query(t.Context(), `
@@ -158,7 +163,10 @@ func dependencyLockNames(t *testing.T, rig *dependencyRaceRig) map[dependencyLoc
 		union all select $1::int, hashtext($2 || key), 2, 'owner (' || $2 || key || ')' from projects
 		union all select $1::int, hashtext($3 || key), 2, 'owner (' || $3 || key || ')' from issues
 		union all select (hashtext('issue-rank:' || key)::bigint >> 32)::int, hashtext('issue-rank:' || key), 1, 'issue-rank (' || key || ')' from projects
-	`, store.OwnerLockNamespace, store.ProjectOwner("").LockKey(), store.IssueOwner("").LockKey())
+		union all select $4::int, hashtext(key), 2, 'tree (' || key || ')' from issues
+		union all select $5::int, $6::int, 2, 'dependency gate'
+	`, store.OwnerLockNamespace, store.ProjectOwner("").LockKey(), store.IssueOwner("").LockKey(),
+		store.DependencyTreeLockNamespace, store.DependencyLockGateNamespace, store.DependencyLockGateKey)
 	if err != nil {
 		t.Fatalf("read the dependency race's lock names: %v", err)
 	}

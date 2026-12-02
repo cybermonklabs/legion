@@ -163,11 +163,8 @@ func normalizeIssueBlockers(targets []string) ([]string, error) {
 	return slices.Compact(targets), nil
 }
 
-// lockProjectIssueDependencies serializes blocker and parent changes before any owner, row or rank
-// lock. The two-key namespace is separate from Dispatch's one-key rank, document and event locks.
-// It is the one statement of a project's dependency lock: lockIssueDependencyWrite takes each
-// project's lock through it, and its id is hashtext of the project key, so a caller holding
-// several takes them in docs.ProjectsInLockOrder's order.
+// lockProjectIssueDependencies takes one project lock of the earlier protocol. Its second
+// key is hashtext of the project key, so callers take projects in docs.ProjectsInLockOrder's order.
 func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
 	if _, err := tx.Exec(ctx, `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
@@ -177,33 +174,15 @@ func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string
 	return nil
 }
 
-// lockDeploymentIssueDependencies is the one dependency lock that is not a project's, and the
-// last dependency lock every dependency write takes. Every writer of this build takes it
-// exclusively, so no two dependency walks of this build ever run at once and no ring can be
-// closed by two writes of this build that each walk a graph the other is changing — whatever
-// projects their components touch, and with nothing read before a lock deciding it. What it
-// costs is that dependency writes — a blocked_by write and a reparent — serialize across the
-// deployment rather than per project; every other write takes neither this lock nor a project's.
+// lockDeploymentIssueDependencies takes the earlier protocol's last lock. It takes
+// the lock exclusively beside a live or arriving earlier build, before reading roots
+// or taking tree locks. That build takes no tree locks, so the deployment lock keeps
+// it from moving a root or changing an edge between this write's reads and commit.
+// Taking both protocols' locks lets writes keep working during a rolling update or
+// rollback, rather than refusing them until the fleet clears.
 //
-// It serializes every dependency write only while one build serves: a server of the build
-// before this one takes only its own project's dependency lock and never this one. The
-// deployment this repository describes holds that, because gcp:Dispatch rolls the app
-// Deployment with the Recreate strategy at one replica (infra/gcp/dispatch.go,
-// dispatchStrategyFor, minDispatchReplicas), so the old pod stops before the new one starts. A
-// deployment that serves two builds at once — a rolling update above one replica — must not
-// serve a build before this one beside it, since such a writer shares no lock with a writer of
-// this build across three projects.
-//
-// The project locks are kept for two reasons. Beside the exclusive deployment lock they decide
-// nothing among writers of this build; what they still do is fence a writer of an earlier
-// build, which holds only its project's lock, on every project this write names (its own and
-// each target's), so even with two builds serving only a ring through a project this write does
-// not name could close. And the test gates use them: a caller that holds a project's dependency
-// lock fences that project's dependency writes
-// (TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks, issue_dependencies_test.go).
-//
-// The key is its own name rather than lockProjectIssueDependencies' namespace with a literal
-// second key, so a project whose key happens to hash to that literal cannot collide with it.
+// The first key hashes a name of its own, not the name of the project-lock namespace.
+// A project key whose hash is 0 therefore cannot collide with the deployment lock.
 func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
@@ -213,49 +192,16 @@ func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// lockIssueDependencyWrite takes the dependency locks a blocker or parent write needs, in the one
-// order every such write takes them: the project lock of the issue's own project and of each
-// project a target or the parent of this write belongs to, each through lockProjectIssueDependencies in
-// docs.ProjectsInLockOrder's order (ascending lock id, then key), and then the deployment-wide
-// dependency lock (lockDeploymentIssueDependencies). Every other lock of the write follows: its
-// owner locks and its rank-allocation lock, and its row locks in its write phase. Its reads are
-// plain and its locks are advisory transaction locks, so none of it assigns the transaction an id
-// (INFRA-636): it is the first step of the write's read phase. project is the issue's own project,
-// targets are its blocked_by targets, parent is the parent it names ("" for none), and caller is
-// the one project the request's credential names, empty for a credential that names none.
+// lockEarlierProtocolDependencies locks the issue's own project and each foreign
+// project it names in docs.ProjectsInLockOrder's order, then takes the deployment
+// lock. The deployment lock is last in the earlier protocol and comes before every
+// tree, rank or owner lock.
 //
-// The project locks are taken in lock id order, not key order, because the lock id is what
-// Postgres waits on: two key sets whose keys collide in hashtext would, in key order, take the
-// same two ids in opposite orders. Two keys that collide take the same id twice in a row, which
-// is harmless because an advisory lock is re-entrant within one session. That order never
-// inverts, because every dependency write takes its project locks first, in id order, and the
-// deployment lock last, so no two writes can hold what the other waits for.
-//
-// The reads it makes run with no lock held, and nothing they say decides which locks are taken:
-// the projects they name are locked on top of the issue's own, and the deployment lock is taken
-// exclusively whatever they said. Reading a target's or the parent's project unlocked is sound
-// because no route moves an issue between projects (project_scope.go's file doc), and a key
-// created between that read and the lock is still refused by the write's own read inside the
-// transaction (writeBlockedBy's, validateIssueParent's and the create's read of its parent).
-//
-// A caller whose credential names one project links a target, and puts its issue under a parent,
-// of every project that access.CredentialCovers covers. The one exception is a private project
-// it does not name. This step asks about the parent and each target before any lock is taken
-// (foreignDependencyTargets). The pre-handler check reads the project of the object the path
-// names and no key of the body (project_scope.go), so this is the first point at which a target's
-// or the parent's project is known, and a caller that may not write the link would otherwise take
-// the deployment-wide lock first. A create asks the same earlier still, before its near-copy gate
-// writes anything (createIssueFrom), and a PATCH before a close settles the issue's documents
-// (writeIssue). For such a caller each step refuses a key that no issue holds and a key of a
-// private project that the credential does not name with one answer, the answer of a key that
-// does not exist (parentNotFound, blockedByNotFound). The write reads each key again under the
-// locks, which is the final check: writeBlockedBy for a target, and validateIssueParent or the
-// create's own read for the parent.
-func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, targets []string, parent string) error {
-	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, targets, parent)
-	if err != nil {
-		return err
-	}
+// The projects are ordered by lock id rather than key. Project keys can collide in
+// hashtext, so key order could make two writers wait for the same ids in opposite
+// orders. Colliding keys sort together by id. Taking their lock twice is safe because
+// the advisory lock is re-entrant in the same session.
+func lockEarlierProtocolDependencies(ctx context.Context, tx pgx.Tx, project string, foreign []dependencyKey) error {
 	projects := make([]string, 0, len(foreign)+1)
 	projects = append(projects, project)
 	for _, target := range foreign {
@@ -273,19 +219,20 @@ func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 	return lockDeploymentIssueDependencies(ctx, tx)
 }
 
-// foreignDependencyTargets is the parent ("" for none) and every blocked_by target of targets
-// that belongs to a project other than project, the issue's own, read with no lock held, in one
-// statement (readDependencyKeys). caller is the one project the request's credential names, empty
-// for a credential that names none. Such a caller names a parent, and links a target, of every
-// project access.CredentialCovers covers, before anything else is read. It is refused the first
-// key that no issue holds or that is of a private project the credential does not name, with the
-// answer of a key that does not exist, in the order that the reads under the locks ask: the
-// parent first (parentNotFound), then the targets in key order (blockedByNotFound). So such a
-// caller gets one answer, at one step, for a key that no issue holds and for a private key. A
-// caller that names no project is refused nothing here: the write's own read refuses a key that
-// no issue holds, inside the transaction. The lock step, a create's check before its near-copy
-// gate and a PATCH's check before a close's settlement all run it, so each refuses the same key
-// in the same words.
+// foreignDependencyTargets returns the proposed parent and blocker targets that
+// belong to a project other than the written issue's project. It reads all the named
+// keys in one statement before taking any lock. An issue's project cannot change.
+//
+// A caller that names one project may link issues in each project its credential
+// covers. A key that is missing or belongs to a private project the caller cannot
+// access gets the same refusal: the parent first (parentNotFound), then blockers
+// in key order (blockedByNotFound), as in the final checks under the write's locks.
+// A caller that names no project gets no missing-key refusal here; the final check
+// refuses a missing key inside the transaction.
+//
+// The create runs this check before its near-copy gate, a closing PATCH before its
+// document settlement, and both before their dependency locks. All three sites
+// refuse the same key in the same words so no early check reveals a private key.
 func foreignDependencyTargets(ctx context.Context, q queryer, project, caller string, targets []string, parent string) ([]dependencyKey, error) {
 	keys := targets
 	if parent != "" {
@@ -442,13 +389,15 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, named 
 		"%s's parent changed at each of %d attempts while this request waited to lock it, so nothing was applied: read the issue and retry", key, parentLockAttempts)
 }
 
-// validateIssueParent reads the ancestor chain while the dependency locks are held, and refuses a
-// parent that would make key its own ancestor or put key's subtree past parentDepthCap. The
-// parent may be an issue of any project, and the chain it reads runs through every project it
-// crosses. caller is the one project the request's credential names, empty for a credential that
-// names none: a parent of a private project that the credential does not name answers as a parent
-// that does not exist (parentNotFound). This read under the locks is the final check of a parent
-// that lockIssueDependencyWrite asked about before its locks.
+// validateIssueParent reads the proposed parent's ancestors and the subject's
+// descendants under their tree locks. A parent can belong to any project, and the
+// walks include every parent link, including links between projects. It refuses a
+// parent that makes key its own ancestor or puts its subtree past parentDepthCap.
+//
+// caller is the one project the credential names, or empty for a credential that
+// names none. This is the final parent check, after foreignDependencyTargets checked
+// caller's access before locking. It answers parentNotFound both for a missing key
+// and for a private parent the caller cannot access.
 func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent string) error {
 	if parent == key {
 		return errorf(apicode.ParentInput, "an issue cannot be its own parent")
@@ -477,15 +426,16 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 	return refuseParentTooDeep(ctx, tx, key, parent)
 }
 
-// refuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
-// it, more than parentDepthCap links below its root: 409 PARENT_INPUT under /api/v1, and
-// PARENT_TOO_DEEP under /api/v2, which tells it from a parent loop (apicode.ParentTooDeep). child
-// is the issue being moved, or "" for one being created, which has nothing under it. The chain may
-// cross projects, and the cap counts every link of it. The caller holds the dependency locks
-// (lockIssueDependencyWrite), which every create with a parent and every reparent takes, and the
-// deployment-wide one among them orders every such write whatever projects it names, so two
-// writes cannot each pass alone and together pass the cap. Both walks stop one link past the
-// cap, so a chain that loops or is already too deep ends them.
+// refuseParentTooDeep refuses a link that would put the issue or its deepest
+// descendant more than parentDepthCap links below its root. It answers 409
+// PARENT_INPUT on /api/v1 and PARENT_TOO_DEEP on /api/v2, which distinguishes depth
+// from a parent loop (apicode.ParentTooDeep). child is the issue being moved, or
+// empty for a create with no descendants.
+//
+// Both the walk up from the proposed parent and the walk down from the child count
+// links across projects. The caller holds the tree locks of both walks, so two writes
+// cannot each pass alone and together exceed the cap. Each walk stops one link past
+// the cap, so it also ends on a chain that loops or is already too deep.
 func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) error {
 	var above, below int
 	if err := tx.QueryRow(ctx, `
@@ -569,18 +519,17 @@ func (e openForeignChildrenError) body(code string) foreignChildOpenError {
 	return foreignChildOpenError{Code: code, Error: e.Error(), Issues: e.children}
 }
 
-// refuseOpenForeignChildren refuses an acceptance write - a status of retro or done that carries
-// refuse_open_foreign_children, which the Legion daemon's sign_off and close_root send - while key
-// has an open child of another project than project, key's own. Open is what the daemon's
-// record.ChildOpen says of a child its records do not hold, which a child of another project
-// always is: any status but done and icebox. A child of key's own project is its own daemon's to
-// judge, from the children it records, so it is not read here. caller is the one project the
-// request's credential names, empty for one that names none: the refusal names only the children
-// that caller sees (seenForeignChildren), and it refuses the write while any child is open.
+// refuseOpenForeignChildren refuses a status of retro or done that asks for
+// refuse_open_foreign_children while key has an open child outside its own project.
+// A plain status write does not ask for this check. Open is any status but done and
+// icebox, as record.ChildOpen treats children the daemon does not record; the daemon
+// judges its own project's children from its records. caller is the one project
+// the credential names, or empty if it names none. The refusal names only the
+// children the caller can see, but any open foreign child blocks the acceptance.
 //
-// The caller holds the deployment dependency lock (lockIssueDependencyWrite), which every create
-// with a parent and every reparent takes, so no child is filed under key, or moved under it,
-// between this read and the status the write sets.
+// The caller holds key's tree exclusively, so no create or reparent can add a child
+// between this read and the status change. A status change of an existing child also
+// takes key's owner lock, which the acceptance holds while it reads the children.
 func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller string) error {
 	rows, err := tx.Query(ctx, `
 		select i.key, i.project_key, i.status, p.visibility = 'private'
@@ -627,31 +576,34 @@ type waitNode struct {
 	done bool
 }
 
-// assertParentLeavesNoDependencyCycle checks a parent link already written in tx. The link adds
-// two waits: the parent's done waits on the child's done, and the child's start waits on the
-// parent's start.
-func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, parent string) error {
-	if err := assertNoWaitPath(ctx, tx, []waitNode{{key: child, done: true}}, waitNode{key: parent, done: true}); err != nil {
+// refuseBlockedBy returns a missing-target or cycle refusal from the round at the
+// point where the inline walk used to run. It checks the targets before returning
+// the verdict so a bad target still takes precedence over a cycle. If the round
+// found neither, writeBlockedBy performs the final target checks before writing.
+func (verdicts dependencyVerdicts) refuseBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, targets []string) error {
+	verdict := verdicts.blockedBy.err(issue)
+	if verdict == nil && len(verdicts.absent) == 0 {
+		return nil
+	}
+	if err := validateBlockedBy(ctx, tx, issue, project, caller, targets, verdicts.absent); err != nil {
 		return err
 	}
-	return assertNoWaitPath(ctx, tx, []waitNode{{key: parent}}, waitNode{key: child})
+	return verdict
 }
 
-// writeBlockedBy validates and replaces the normalized target list. A target may be an issue of
-// another project: an issue that waits on work tracked elsewhere has to be able to record that
-// wait, and the walk below is what refuses a ring, between projects as inside one.
-//
-// caller is the one project the request's credential names, empty for a credential that names
-// none (callerProject). A credential that names one project links a target of every project
-// that access.CredentialCovers covers. The one exception is a private project it does not name:
-// such a target answers as a target that does not exist (blockedByNotFound). writeBlockedBy asks
-// about each target of another project here, under the locks, and this is the final check.
-// lockIssueDependencyWrite asks the same before any lock is taken, and refuses in the same words.
-func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, targets []string) error {
+// validateBlockedBy checks the normalized target list before any blockers are
+// replaced. It rejects self-dependency first. In key order it then checks that each
+// target exists and that the caller can link it, even in another project. A private
+// target outside a scoped caller's access answers as missing. A target the round
+// found absent still answers as missing, since the round did not lock its tree.
+func validateBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, targets []string, absent map[string]bool) error {
 	if slices.Contains(targets, issue) {
 		return errorf(apicode.BlockedByInput, "%s cannot be blocked by itself", issue)
 	}
 	for _, target := range targets {
+		if absent[target] {
+			return blockedByNotFound(target)
+		}
 		targetProject, targetPrivate, err := issueProject(ctx, tx, target)
 		if err != nil {
 			return err
@@ -664,11 +616,13 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 			return blockedByNotFound(target)
 		}
 	}
-	from := make([]waitNode, len(targets))
-	for index, target := range targets {
-		from[index] = waitNode{key: target, done: true}
-	}
-	if err := assertNoWaitPath(ctx, tx, from, waitNode{key: issue}); err != nil {
+	return nil
+}
+
+// writeBlockedBy validates and replaces the target list after the cycle round. Targets
+// may belong to another project, but a private target the caller cannot see answers as missing.
+func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, targets []string) error {
+	if err := validateBlockedBy(ctx, tx, issue, project, caller, targets, nil); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue); err != nil {
@@ -682,57 +636,6 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
 	`, issue, targets)
 	return err
-}
-
-// assertNoWaitPath refuses a wait whose head reaches its tail, stopping at parentDepthCap.
-// The caller serializes blocker and parent changes, so traversal needs only plain reads.
-func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal waitNode) error {
-	seen := map[waitNode]bool{}
-	frontier := from
-	for depth := 0; len(frontier) > 0; depth++ {
-		if depth > parentDepthCap {
-			return errorf(apicode.DependencyCycle, "the dependency graph is deeper than %d links", parentDepthCap)
-		}
-		var starts, dones []string
-		for _, node := range frontier {
-			halves := []waitNode{node, {key: node.key}}
-			if !node.done {
-				halves = halves[:1]
-			}
-			for _, half := range halves {
-				if half == goal {
-					return errorf(apicode.DependencyCycle, "%s would wait on itself through blocked_by and parent links", goal.key)
-				}
-				if seen[half] {
-					continue
-				}
-				seen[half] = true
-				if half.done {
-					dones = append(dones, half.key)
-				} else {
-					starts = append(starts, half.key)
-				}
-			}
-		}
-		rows, err := tx.Query(ctx, `
-			select parent_key, false from issues where key = any($1) and parent_key is not null
-			union
-			select target_key, true from issue_links where issue_key = any($1) and kind = 'blocked_by'
-			union
-			select key, true from issues where parent_key = any($2)
-		`, starts, dones)
-		if err != nil {
-			return err
-		}
-		frontier, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (waitNode, error) {
-			var node waitNode
-			return node, row.Scan(&node.key, &node.done)
-		})
-		if err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func stringPointersEqual(left, right *string) bool {

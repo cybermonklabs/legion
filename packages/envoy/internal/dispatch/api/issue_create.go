@@ -141,9 +141,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// here, so it is never answered with that project's issue, which
 	// respondWithExistingExternalIssue would also record a related-check outcome on. A key that is
 	// empty or not a project key is left to its 400 below. callerProject is empty for a credential
-	// that names none, which is answered as before. The dependency lock step, the parent's read
-	// and writeBlockedBy below read it again, because neither a blocked_by target's project nor
-	// the parent's is part of this address.
+	// that names none, which is answered as before. The check before the tree rounds,
+	// the parent's read and writeBlockedBy below check project access again because
+	// neither the parent's nor a blocked_by target's project is part of this address.
 	callerProject := caller.callerProject
 	if callerProject != "" && projectKeyPattern.MatchString(input.Project) {
 		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
@@ -339,13 +339,15 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	defer tx.Rollback(r.Context())
-	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
-	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
-	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
-	// takes none. The blockers and the parent may each be an issue of another project, whose
-	// dependency lock the write takes too.
-	if createDependencyKinds(blockers, parentKey) != 0 {
-		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, blockers, parentKey); err != nil {
+	// A create under a parent locks that tree before the parent checks, project owner
+	// lock, number and rank. Blockers can close a cycle only when the parent can wait
+	// on the new issue, so a blocker-only create needs the fleet check but no tree lock.
+	var verdicts dependencyVerdicts
+	if kinds := createDependencyKinds(blockers, parentKey); kinds != 0 {
+		verdicts, err = s.lockDependencyWrite(r.Context(), tx, input.Project, callerProject, dependencyChange{
+			kinds: kinds, newParent: parentKey, blockers: blockers,
+		})
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -354,6 +356,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	var parentAssignee *string
 	boardParent := ""
 	if parentKey != "" {
+		if verdicts.parentAbsent {
+			s.writeHandlerError(w, r, parentNotFound(parentKey))
+			return
+		}
 		parentProject, parentAssignee, err = readCreateParent(r.Context(), tx, callerProject, parentKey)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -376,9 +382,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	if parentKey != "" {
-		// The p0 check of a new issue with no priority under a P0 parent again, under the
-		// dependency lock that every write of a priority or a parent takes, so the chain above
-		// the parent is the one this create commits under: this is the check that decides. Like
+		// The parent's tree lock keeps its inherited priority fixed until commit. This
+		// p0 check decides whether a new issue with no priority may inherit P0. Like
 		// the first check, on the pool, it comes before the check of who writes an issue Legion
 		// runs (refuseSpecWriter), so a session that is no architect of the parent meets the p0
 		// refusal.
@@ -575,6 +580,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := verdicts.refuseBlockedBy(r.Context(), tx, key, input.Project, callerProject, blockers); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := writeBlockedBy(r.Context(), tx, key, input.Project, callerProject, blockers); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -714,13 +723,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	WriteJSON(w, http.StatusCreated, withSuggestions(issue, advice, suggestions))
 }
 
-// readCreateParent reads, under a create's locks, the parent that the create names: the project
-// of that issue and its assignee. A parent may be an issue of any project. caller is the one
-// project the request's credential names, empty for a credential that names none. A parent that
-// no issue holds answers parentNotFound. A credential that names one project is asked about the
-// parent again here, under the locks, as the lock step asked before them
-// (lockIssueDependencyWrite), and this read is the final check. A parent of a private project
-// that the credential does not name answers parentNotFound too, as a parent that does not exist.
+// readCreateParent returns the proposed parent's project and assignee under its
+// tree lock. The parent can belong to any project. caller is the one project the
+// credential names, or empty if it names none. This is the final access check after
+// foreignDependencyTargets checked the proposed parent before locking. It answers
+// parentNotFound for both a missing parent and a private parent the caller cannot access.
 func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (string, *string, error) {
 	var project string
 	var assignee *string

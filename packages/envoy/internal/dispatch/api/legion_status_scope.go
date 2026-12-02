@@ -59,11 +59,11 @@ package api
 //
 //   - The PATCH's write core, writeIssue, holds the owner lock of the issue, and for a status or
 //     parent write the owner locks of its current and new parent (lockPatchOwners,
-//     lockPatchOwnersAndParent). For every parent write, it holds the deployment-wide dependency
-//     lock too (lockIssueDependencyWrite).
+//     lockPatchOwnersAndParent). A parent write first locks the subject's tree and the
+//     new parent's tree if it has one (lockDependencyWrite).
 //   - The planning check of the status-change route (planStatusChangeUnderLocks) and that of
 //     R25's fix (planParentStatusFixUnderLocks) hold the owner lock of each step's issue and of
-//     its current and new parent (lockIssueWriteOwners), and no dependency lock. Then each step
+//     its current and new parent (lockIssueWriteOwners), and no tree lock. Then each step
 //     writes through writeIssue, which takes the locks of the item above and runs R26 again
 //     before it writes, with the call's options (issueWriteCallStep.options).
 //
@@ -101,10 +101,9 @@ package api
 // writeIssue.
 //
 // A loop made of moves (X under C while C goes under X, or a longer ring) cannot commit. Every
-// parent write takes the deployment-wide dependency lock, and validateIssueParent refuses the
-// cycle under that lock (TestConcurrentThreeWayDependenciesDoNotCommitCycle,
-// issue_dependencies_test.go). The PATCH answers PARENT_INPUT before this refusal, so this
-// refusal never judges a chain that the call would close into a loop.
+// parent write holds the subject's and new parent's trees exclusively. validateIssueParent
+// checks the new parent's ancestry under those locks and refuses a parent loop before
+// the write returns the verdict of its wait-graph walks.
 
 import (
 	"context"

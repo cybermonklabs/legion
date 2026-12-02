@@ -405,27 +405,21 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 
-	// A write that asks for the open-child check of an acceptance is a dependency write too: the
-	// check and the status it guards run under the deployment dependency lock that every create
-	// with a parent and every reparent takes, so no child is filed between the two. So is a write
-	// of the issue's own priority, a clear included: the priority an issue resolves to is read from
-	// the priorities and the parents above it (refs.IssuePriorityTerms), so the p0 check of a move
-	// or a clear below, and what each issue under the written one resolves to after the write, hold
-	// only while no other write of a priority or a parent runs beside this one. Every such write
-	// takes this one lock first, before any owner lock, so two of them run one after the other: a
-	// create under a parent (createIssue), and each step of a status change or of R25's fix that
-	// unlinks a child, which comes through here with a parent of null.
-	dependencyWrite := patchDependencyKinds(input, parentProvided, priorityProvided) != 0
-	// The lock step below reads each target's and the parent's project again, and asks
-	// access.CredentialCovers about each of another project before any lock is taken
-	// (lockIssueDependencyWrite).
-	if dependencyWrite || input.Rank != nil {
+	// Acceptance locks the tree it checks against creates and moves into it. Priority writes
+	// lock the tree whose resolved priorities they can change. Each unlink step of a status
+	// change or R25's fix is a reparent. All use the same rounds before rank or owner locks.
+	kinds := patchDependencyKinds(input, parentProvided, priorityProvided)
+	var verdicts dependencyVerdicts
+	if kinds != 0 || input.Rank != nil {
 		var project string
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
 		}
-		if dependencyWrite {
-			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, blockers, parentKey); err != nil {
+		if kinds != 0 {
+			verdicts, err = s.lockDependencyWrite(ctx, tx, project, callerProject, dependencyChange{
+				kinds: kinds, issue: key, newParent: parentKey, blockers: blockers,
+			})
+			if err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -440,9 +434,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// a write of its own priority or of its parent that moves what it passes down to them moves the
 	// priority each of them resolves to, or the issue it comes from, and appends an issue.updated
 	// on each of them (queueInheritedPriorityEvents). What the write does to what the issue passes
-	// down (move) is read once, here, under the dependency lock taken above and before any owner
-	// lock: every move, every create under a parent and every priority write takes that lock first,
-	// so what the issue passes down and the set the write reads stand until it commits. That one
+	// down (move) is read once, before any owner lock, under the tree locks taken above.
+	// A move, create or priority change in either tree cannot change the inherited priority
+	// or the set of inheriting issues before this write commits. That one
 	// read decides which issues under it the write reads and locks, the changed of the
 	// issue.updated it appends on each of them, and the p0 check of its move or clear below
 	// (readPriorityMove). The owner lock of each of them joins the one lock call below, so the
@@ -452,6 +446,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	var move priorityMove
 	var inheriting []refs.IssueDescendant
 	if priorityProvided || parentProvided {
+		if verdicts.parentAbsent {
+			// A key absent in the round has no tree lock. Do not read inheritance through
+			// it if a concurrent create files it before the later parent check refuses it.
+			p0.parent = nil
+		}
 		if move, err = readPriorityMove(ctx, tx, key, p0); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -466,8 +465,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// of them: the issue, its current parent when a status change or a reparent appends to it, the
 	// proposed parent, the rank neighbours and the issues under it that take their priority from
 	// it (lockPatchOwners, lockPatchOwnersAndParent). It never holds one of those locks while
-	// waiting for another that a second write holds. Validation, the dependency walk and the rank
-	// reads below are plain reads of issues whose locks it holds.
+	// waiting for another out of order. The rank and validation reads below run with their
+	// locks held; the cycle verdicts were already computed under the tree locks.
 	named := make([]string, 0, 3+len(inheriting))
 	if parent != nil {
 		named = append(named, *parent)
@@ -513,7 +512,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		s.afterIssueLoad(ctx, key)
 	}
 	// Check explicit P0 first against the issue's own priority, then moves and clears
-	// against the effective priority held still by the dependency lock. These are the
+	// against the effective priority held still by the tree locks. These are the
 	// first refusals that read the issue. Recheck a controller grant in the write phase.
 	p0Decision, err := decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
 	if err != nil {
@@ -560,6 +559,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		moved = &move
 	}
 	if parentProvided && parent != nil {
+		if verdicts.parentAbsent {
+			return issueWriteResult{}, parentNotFound(*parent)
+		}
 		if err := validateIssueParent(ctx, tx, key, callerProject, *parent); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -821,6 +823,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	if input.BlockedBy != nil {
+		if err := verdicts.refuseBlockedBy(ctx, tx, key, before.Project, callerProject, blockers); err != nil {
+			return issueWriteResult{}, err
+		}
 		if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, blockers); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -830,10 +835,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 	}
-	if parentProvided && parent != nil {
-		if err := assertParentLeavesNoDependencyCycle(ctx, tx, key, *parent); err != nil {
-			return issueWriteResult{}, err
-		}
+	if verdicts.parent != nil {
+		return issueWriteResult{}, verdicts.parent
 	}
 
 	if input.ExternalLinks != nil {
@@ -1044,7 +1047,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// Where the write moved what the issue passes down to the issues under it that take their
 	// priority from it, each of them now resolves to another priority or takes it from another
 	// issue: one issue.updated on each, after the write's own events, naming the fields the move
-	// read under the dependency lock moved. inheriting holds issues only where that move moved one.
+	// read under the tree locks moved. inheriting holds issues only where that move moved one.
 	// A step of a status change that unlinks a child appends its own, in its own transaction.
 	if len(inheriting) > 0 {
 		inherited, err := s.queueInheritedPriorityEvents(ctx, tx, ledger, actor, key, payload.Ancestors, inheriting, move.changed)
@@ -1247,7 +1250,7 @@ func appendedIssueLastSeq(key string, appended []*model.Event) int {
 
 // queueInheritedPriorityEvents queues on ledger one issue.updated on each issue of inheriting, the
 // issues under written that take their priority from it as the write read them under the
-// dependency lock, for a write of written that moved what it passes down: changed names the fields
+// tree locks, for a write of written that moved what it passes down: changed names the fields
 // it moved (priorityMove.changed), the actor is the write's, and the payload is the issue as the
 // write leaves it, whole, as an issue.updated carries it (newIssueEventPayload's type). The
 // payloads are read in one statement (loadIssues) rather than one loadIssue per issue, and each

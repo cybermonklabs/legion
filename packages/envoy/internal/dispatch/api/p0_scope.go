@@ -212,10 +212,9 @@ func (move priorityMove) makesP0() bool {
 // the write's own read of its parent refuses it (validateIssueParent). A key that no issue holds
 // answers the zero priorityMove and reads no parent.
 //
-// It takes no lock. writeIssue reads it once, under the dependency lock that every write of a
-// priority or a parent takes and before any owner lock, so the priorities and the parents it reads
-// stand until the write commits, and a write that moves nothing under key locks no issue there;
-// refuseP0BeforeSettlement reads it on the pool, before a close settles the issue's documents.
+// It takes no lock. writeIssue reads it after locking the subject's tree and, for
+// a reparent, the proposed parent's tree. Their priorities and parent links stand
+// through commit. refuseP0BeforeSettlement reads it unlocked, before settling documents.
 func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write) (priorityMove, error) {
 	standing, found, err := readIssuePriorityStanding(ctx, q, key)
 	if err != nil || !found {
@@ -279,9 +278,8 @@ var issuePriorityStandingQuery = `
 	where i.key = $1`
 
 // readIssuePriorityStanding reads the issue key's issuePriorityStanding through q, and false for a
-// key that no issue holds. It takes no lock: a check under a write's locks reads what those locks
-// hold still, and a check before them (refuseP0BeforeSettlement, the create's first check) only
-// spares work that the check under the locks would refuse.
+// key that no issue holds. It takes no lock. The deciding checks hold the tree
+// whose parent links and priorities it reads; the earlier pool checks only spare work.
 func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issuePriorityStanding, bool, error) {
 	var standing issuePriorityStanding
 	err := q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
@@ -415,8 +413,8 @@ func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWrite
 // (access.CredentialCovers), whose refusal the create's own read of its parent answers
 // (readCreateParent), so a 403 naming p0 never tells such a caller that a private parent exists.
 // The coverage test is of parent alone, never of the issue its priority comes from: the walk reads
-// the chain whole. The create's second check runs in its transaction, after the dependency
-// lock and the read of the parent. The project owner lock holds the controller binding until
+// the chain whole. The create's second check holds the parent's tree lock and
+// reads the parent again. The project owner lock holds the controller binding until
 // commit. This check decides the write.
 func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, project, parent string) (string, error) {
 	if writer.credential.Holds(model.ScopeP0) {

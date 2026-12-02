@@ -599,6 +599,14 @@ type server struct {
 	// which counts nothing, where Deps.Metrics is nil.
 	resultRolesNamed *metrics.Counter
 	adviceQueryHook  func(context.Context, pgx.Tx, string) error
+	// dependencyFault plants a fault in the tree lock table for the invariant rig.
+	// Zero uses the normal lock modes, as every production server does; only the test
+	// server built with testServerOptions sets a fault.
+	dependencyFault           dependencyFault
+	// recordDependencyStatement records root reads, lock waits and tries, and
+	// savepoint rollbacks for the round tests. Nil records nothing, as in production.
+	// Only the test server built with testServerOptions sets it.
+	recordDependencyStatement func(dependencyRoundStatement)
 	// suggestionTimeout overrides the allowance the related-item check runs under; zero, which
 	// every server the deployment builds leaves it, means relatedCheckAllowance. Only tests set it
 	// (newFailingAdviceHandler, and the check's bound tests), so a case's outcome is its own choice

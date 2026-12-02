@@ -8,12 +8,17 @@ func TestEveryDependencyWriteKindHasARowOfEachRaceTest(t *testing.T) {
 	for _, row := range unrelatedDependencyKinds() {
 		unrelatedRows[row.name] = true
 	}
+	heldRows := make(map[string]bool)
+	for _, row := range dependencyHeldTreeRows() {
+		heldRows[row.name] = true
+	}
 	for _, race := range []struct {
 		name        string
 		rows        map[string]bool
 		rowsForKind func(dependencyKind) []string
 	}{
 		{"unrelated trees", unrelatedRows, unrelatedRaceRows},
+		{"held tree locks", heldRows, nil},
 	} {
 		t.Run(race.name, func(t *testing.T) {
 			for _, kind := range allDependencyKinds {

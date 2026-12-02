@@ -296,7 +296,14 @@ type testServerOptions struct {
 	// afterIssueLoad is the hold writeIssue runs once it has read the issue it writes under that
 	// issue's owner lock (server.afterIssueLoad); nil holds nothing, as every server the
 	// deployment builds does.
-	afterIssueLoad func(ctx context.Context, key string)
+	afterIssueLoad            func(ctx context.Context, key string)
+	// dependencyFault plants the fault the invariant rig asks for. Zero uses
+	// production's tree lock table; faultParentTreeShared lets a reparent take
+	// the new parent's tree lock shared where production takes it exclusively.
+	dependencyFault           dependencyFault
+	// recordDependencyStatement observes the round's root reads, waits, tries
+	// and rollbacks. Nil records nothing, as on a production server.
+	recordDependencyStatement func(dependencyRoundStatement)
 	// relatedBound is the related-item check's meaning allowance and its wait for the
 	// cross-project leg, with the check's own allowance past them (server.withRelatedBound);
 	// zero keeps production's. A case whose verdict is what the check's meaning stage found
@@ -536,6 +543,8 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
+	served.dependencyFault = options.dependencyFault
+	served.recordDependencyStatement = options.recordDependencyStatement
 	served.withRelatedBound(options.relatedBound)
 	// waitBackground, as production's shutdown calls it: every keyed handler and every delivery a
 	// handler detached from its request, then the sockets, the hub, the relay and the test hooks'
