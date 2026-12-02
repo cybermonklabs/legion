@@ -462,3 +462,23 @@ func TestAStepKeepsItsBoundBranchUntilItsEntryEnds(t *testing.T) {
 		}
 	})
 }
+
+// Until D1 EndStepStart keeps #6589's four-argument form on both record.Store and *Postgres so
+// callers above S2 compile and end a run with no end commit, as main does.
+func TestEndStepStartWithNoEndCommit(t *testing.T) {
+	st := migratedStore(t)
+	var store Store = NewStore()
+	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		raise(t, tx, "LEGION-1", testing3, "legion-legion-legion-1-tester", at)
+		ended, closed, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3)
+		want := StepStart{Starts: 1, Agent: "legion-legion-legion-1-tester", StartedAt: at, Run: RunEnded}
+		if err != nil || !closed || ended != want {
+			t.Fatalf("EndStepStart with no end commit = %+v, %t, %v; want %+v, true, nil", ended, closed, err, want)
+		}
+		if _, again, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3); err != nil || again {
+			t.Fatalf("second EndStepStart with no end commit = %t, %v; want false, nil", again, err)
+		}
+	})
+}
