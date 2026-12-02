@@ -265,6 +265,22 @@ func keyedRunnerStopped(intake *Intake) bool {
 	return delivering.keys.stopped
 }
 
+// keyedRunnerIdle reports whether no handler of the delivery intake is subscribed with is running
+// or waiting, and false before intake's first subscribe. The keyed runner removes a key once its
+// handler and the items queued behind it have returned (keyedRunner.drain), and a handler returns
+// only once its answer to NATS has: the tests' tuning has callNATS wait for each call with no bound
+// (tuningFor). So an empty queue is a delivery whose every handling has ended, its acknowledgement,
+// or the hand-back a refused acknowledgement makes (intakeDelivery.acknowledge), answered.
+func keyedRunnerIdle(intake *Intake) bool {
+	delivering := subscribedDelivery(intake)
+	if delivering == nil {
+		return false
+	}
+	delivering.keys.mu.Lock()
+	defer delivering.keys.mu.Unlock()
+	return len(delivering.keys.queued) == 0
+}
+
 // heldListReleased reports whether this process's intake has released the held list of the
 // delivery it is subscribed with.
 func (p *intakeProcess) heldListReleased() bool { return heldListReleased(p.intake) }

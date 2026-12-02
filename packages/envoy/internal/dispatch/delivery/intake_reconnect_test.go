@@ -337,12 +337,26 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 
 	// The outage takes the link and the lease pool the hold is renewed on together, as a network
 	// that drops the process out of the cluster does; the handler is released at once, so it
-	// finishes inside the outage and its own acknowledgement is refused.
+	// finishes inside the outage and its own acknowledgement is refused. The row waits for the
+	// handler's whole handling to end, and not for its row alone: the refused acknowledgement makes a
+	// hand-back (intakeDelivery.acknowledge, handBack), which waits for nats.go while a reconnect
+	// attempt holds its lock, and the handler ends only once that hand-back is answered, refused on
+	// the cut link. A hand-back still waiting when the link comes back is written on the reconnected
+	// connection, and its reply subject names the durable by its name and the message by stream and
+	// consumer sequence 1, as the keeper's durable of the same name delivered it: the server
+	// redelivers the message to the keeper, which handles it twice. In production the holder's loss
+	// watcher severs a hand-back still unconfirmed within intakeFlushWait on the hold clock, inside
+	// the hold's margin and so before another process may take the hold (heldDurable.lostWith); the
+	// row's fake hold clock never moves that far, and the row lapses the hold's row at once, so the
+	// row never lets that watcher sever first.
 	proxy.Cut()
 	holderLeases.cut.Store(true)
 	releaseHolder()
-	waitFor(t, func() bool { return storedPullRequests(t, ctx, pool, handlerFinishedNumber) == 1 }, func() string {
-		return "the holder's handler never finished writing the pull request's row during the outage"
+	waitFor(t, func() bool {
+		return storedPullRequests(t, ctx, pool, handlerFinishedNumber) == 1 && keyedRunnerIdle(holder)
+	}, func() string {
+		return fmt.Sprintf("the holder's handler never ended during the outage: acme/widgets#%d has %d row(s), want 1, and every handling of the holder's has ended, its acknowledgement or the hand-back a refused one makes answered = %t, want true",
+			handlerFinishedNumber, storedPullRequests(t, ctx, pool, handlerFinishedNumber), keyedRunnerIdle(holder))
 	})
 
 	// The holder's client reads the cut before its hold is lost, so the checks of the durable its
