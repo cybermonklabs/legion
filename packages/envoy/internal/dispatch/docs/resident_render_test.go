@@ -77,11 +77,15 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 	for _, row := range []struct {
 		name, replacement string
 		change            func(t *testing.T, peer *roomPeer, replacement string) (afterReads func())
+		// loads says the change is the room's new load, whose own render is counted apart, as
+		// the first load of any room's is: the load holds that rendering weakly
+		// (renderedReplica.loaded), and the reads after it build and render at most once each.
+		loads bool
 	}{
 		{"browser edit", "The browser changed the target.", func(t *testing.T, peer *roomPeer, replacement string) func() {
 			peer.editTree(replaceRun(target, replacement))
 			return nil
-		}},
+		}, false},
 		{"delete-only browser edit", "this prefix from the target.", func(t *testing.T, peer *roomPeer, _ string) func() {
 			before := peer.room().StateVector()
 			text := peer.text(target)
@@ -90,21 +94,21 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 				t.Fatal("the delete-only browser edit advanced the room's state vector")
 			}
 			return nil
-		}},
+		}, false},
 		{"agent edit", "The agent changed the target.", func(t *testing.T, peer *roomPeer, replacement string) func() {
 			if err := joinedWrite(peer.service, applyOps(peer.service, peer.artifactID, reuseAgent,
 				model.EditOp{Op: "replace", Find: target, With: replacement})); err != nil {
 				t.Fatal(err)
 			}
 			return nil
-		}},
+		}, false},
 		{"browser edit before the observer drains", "The observer has not drained this edit.", func(t *testing.T, peer *roomPeer, replacement string) func() {
 			return holdPeerEdit(t, peer.service, peer.artifactID, &peer.service.beforeObserveUpdate, replaceRun(target, replacement))
-		}},
+		}, false},
 		{"rolled-back joined agent edit", target, func(t *testing.T, peer *roomPeer, _ string) func() {
 			rollbackResidentEdit(t, peer, target)
 			return nil
-		}},
+		}, false},
 		{"reload after failure", "The reloaded room holds the stored edit.", func(t *testing.T, peer *roomPeer, replacement string) func() {
 			service, id, oldRoom := peer.service, peer.artifactID, peer.room()
 			_, update := peerEdit(t, oldRoom, replaceRun(target, replacement))
@@ -121,7 +125,7 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 				t.Fatal("reload reused the failed room")
 			}
 			return nil
-		}},
+		}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			service, id := newResidentReadService(t, prose)
@@ -141,7 +145,11 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 				t.Fatalf("read the version before the change: %v", err)
 			}
 			beforeBuild, beforeRender := builds(), len(renders())
-			if afterReads := row.change(t, peer, row.replacement); afterReads != nil {
+			afterReads := row.change(t, peer, row.replacement)
+			if row.loads {
+				beforeBuild, beforeRender = builds(), len(renders())
+			}
+			if afterReads != nil {
 				// Release even if a read fails, but only after trying all four reads.
 				func() {
 					defer afterReads()

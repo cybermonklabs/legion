@@ -40,8 +40,8 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 		t.Skip(storetest.DatabaseURLEnv + " is not set")
 	}
 
-	// As in pmdoc/heavy_bodies_test.go: build once, run only the named helper in a child,
-	// and subtract the coverage profile of a child that stops immediately before the call.
+	// Build once and subtract a child that stops just before the call. The counted child
+	// makes the weak load rendering and settlement deterministic before the two paths split.
 	dir, err := os.MkdirTemp("", "docs-block-path-counted-")
 	if err != nil {
 		t.Fatal(err)
@@ -95,6 +95,7 @@ type blockPathCallCount struct {
 	allocated      uint64
 }
 
+// measureBlockPathCall subtracts the tree visits shared by setup and teardown in two children.
 func measureBlockPathCall(t *testing.T, dir, binary string, sites blockPathVisitSites, shape string, moved bool) (int64, blockPathCallCount) {
 	t.Helper()
 	before, baseline := runCountedBlockPathChild(t, dir, binary, sites, shape, moved, false)
@@ -108,6 +109,7 @@ func measureBlockPathCall(t *testing.T, dir, binary string, sites blockPathVisit
 	return after - before, called
 }
 
+// runCountedBlockPathChild records coverage for one side of measureBlockPathCall.
 func runCountedBlockPathChild(t *testing.T, dir, binary string, sites blockPathVisitSites, shape string, moved, call bool) (int64, blockPathCallCount) {
 	t.Helper()
 	profile, err := os.CreateTemp(dir, "profile-*.out")
@@ -138,6 +140,7 @@ func runCountedBlockPathChild(t *testing.T, dir, binary string, sites blockPathV
 	return sites.profileVisits(t, profile.Name()), count
 }
 
+// TestBlockPathCountedChild prepares the same fixture with and without the measured call.
 func TestBlockPathCountedChild(t *testing.T) {
 	// Not parallel: measures process-wide allocations with runtime.ReadMemStats.
 	arg := os.Getenv(blockPathProbeEnv)
@@ -171,6 +174,12 @@ func TestBlockPathCountedChild(t *testing.T) {
 	service, id := newResidentReadService(t, markdown)
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	room := peer.room()
+	// Collect the room's weak load rendering now, not at an arbitrary point during setup:
+	// otherwise one child can reuse it and the other can render the whole document.
+	runtime.GC()
+	// Pay the seed's settlement here in both children, not in a shutdown worker.
+	settleCurrentGeneration(t, service, id)
+	peer.sync()
 	tree, err := treeOf(peer.doc)
 	if err != nil {
 		t.Fatal(err)
@@ -215,7 +224,8 @@ func TestBlockPathCountedChild(t *testing.T) {
 			block.SetAttribute(tx, pmdoc.BlockIDAttr, "block-path-inserted")
 			peer.fragment.InsertElement(tx, 0, block)
 		})
-		waitForLandedAppends(t, service, id)
+		settleCurrentGeneration(t, service, id)
+		peer.sync()
 		tree, err = treeOf(peer.doc)
 		if err != nil {
 			t.Fatal(err)
@@ -234,6 +244,9 @@ func TestBlockPathCountedChild(t *testing.T) {
 	if service.srv.GetDoc(id) != room {
 		t.Fatal("the peer's room is no longer resident")
 	}
+	if pending, err := settlementPending(ctx, service.store.Pool, id); err != nil || pending {
+		t.Fatalf("the measured room still owes a settlement: %t (%v)", pending, err)
+	}
 	var allocated uint64
 	if call {
 		var before, after runtime.MemStats
@@ -249,7 +262,7 @@ func TestBlockPathCountedChild(t *testing.T) {
 	t.Logf("%s%d %d %d", blockPathProbeRan, len(want.Path), blockPathTreeNodes(tree), allocated)
 }
 
-// The control has no service or database work: its sole extra call is the full tree scan.
+// countBlockPathFullScan is the unchanged control: a whole tree scan without a service.
 func countBlockPathFullScan(t *testing.T, markdown string, call bool) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
@@ -421,6 +434,7 @@ func nodeSlice(typ ast.Expr) bool {
 	return ok && slice.Len == nil && treeNodeType(slice.Elt)
 }
 
+// profileVisits sums the coverage counters at the detected tree visit sites.
 func (sites blockPathVisitSites) profileVisits(t *testing.T, profile string) int64 {
 	t.Helper()
 	file, err := os.Open(profile)

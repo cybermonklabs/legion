@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/reearth/ygo/crdt"
@@ -41,6 +42,17 @@ func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
 // the document's values, so the caller renders the tree and drops it before the check returns.
 func ReadInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
 	return readDocument(frag, viewTextReader(view), false)
+}
+
+// ReadValidInView reads the same validated fragment as ReadInView, but owns the tree's values.
+// A resident room reader can release the document's lock before rendering or keeping the tree:
+// no later Yjs write can change the snapshot it builds from.
+func ReadValidInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (ValidDocument, error) {
+	doc, err := readDocument(frag, viewTextReader(view), true)
+	if err != nil {
+		return ValidDocument{}, err
+	}
+	return ValidDocument{doc: doc}, nil
 }
 
 // viewTextReader reads a text through view's delta of it (crdt.ApplyView.TextDelta), which is the
@@ -343,6 +355,8 @@ func ownedValue(value any) any {
 			owned[index] = ownedValue(item)
 		}
 		return owned
+	case []byte:
+		return slices.Clone(value)
 	default:
 		return value
 	}

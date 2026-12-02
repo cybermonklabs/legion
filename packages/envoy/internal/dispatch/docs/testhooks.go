@@ -302,6 +302,12 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 	return read.weight, nil
 }
 
+// ResidentReadBuildsForTest counts the room-generation builds started by resident reads,
+// including builds that reuse a rendering or refuse the tree.
+func (s *Service) ResidentReadBuildsForTest() int64 {
+	return s.renderPaths.residentReadBuilds.Load()
+}
+
 // documentRenders is the record a test installs over every rendering of a document tree this
 // package makes, in place of a hook field on Service: the renders are made by the package's
 // render helpers (countDocumentRender), which hold no service. A render loads it and, outside a
