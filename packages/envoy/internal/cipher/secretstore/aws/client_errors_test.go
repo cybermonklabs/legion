@@ -34,9 +34,6 @@ func (f failingCalls) GetSecretValue(context.Context, *secretsmanager.GetSecretV
 	return nil, f.err
 }
 
-// TestClientWordsAnswerTheClientsFailure: a store with the CLI's words (secretstore.ClientWords)
-// answers each failure of its client as the client worded it, with no prefix of its own, and a
-// not-found one still matches ErrNotFound; the broker's store keeps its own words (the control).
 func TestClientWordsAnswerTheClientsFailure(t *testing.T) {
 	ctx := context.Background()
 	const id = "example/agent-secrets/deel-api-key"
@@ -74,9 +71,6 @@ func TestClientWordsAnswerTheClientsFailure(t *testing.T) {
 	}
 }
 
-// TestClientWordsWordAValueThatIsNotText: with the CLI's words, a current value that is no text
-// reads as ErrValueNotText in the CLI's words alone; with the broker's, the store names the secret
-// (the control).
 func TestClientWordsWordAValueThatIsNotText(t *testing.T) {
 	const source = "arn:aws:secretsmanager:us-east-1:1:secret:binary"
 	binary := binaryValue{awstest.NewLocal()}
@@ -90,7 +84,6 @@ func TestClientWordsWordAValueThatIsNotText(t *testing.T) {
 	}
 }
 
-// binaryValue is a awstest.Local whose every GetSecretValue answers a value held as SecretBinary.
 type binaryValue struct{ *awstest.Local }
 
 func (b binaryValue) GetSecretValue(context.Context, *secretsmanager.GetSecretValueInput, ...func(*secretsmanager.Options)) (*secretsmanager.GetSecretValueOutput, error) {
