@@ -3367,12 +3367,12 @@ test("board: writing - a place made once the question closed tells the move's ca
 });
 
 // A move's late place waits its turn in the board's scope, here behind another card's PATCH
-// that has not answered. The card is drawn where the move put it, so a drag of it made while
-// that place waits holds its own place to the card as Dispatch holds it - at the rank the late
-// place has not written. That drag is a newer move of the card: a place that wrote its rank
-// behind it would leave the reader's own drag reading a card changed since its press, and
-// refused as changed. The waiting place asks at its turn whether its move is still the card's
-// newest and writes nothing, so the newer drag's place goes whole.
+// that has not answered. Nothing of that place is drawn or sent before its turn - the list draws
+// only the status the chosen change landed - so a drag of the card made while that place waits
+// holds its own place to the card as Dispatch holds it. That drag is a newer move of the card: a
+// place that wrote its rank behind it would leave the reader's own drag reading a card changed
+// since its press, and refused as changed. At its turn the waiting place finds its move is no
+// longer the card's newest and does nothing, so the newer drag's place goes whole.
 test("board: writing - a drag of the card pressed while its late place waits in the board's scope is placed, and that late place writes nothing", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["issues", "project", "CORE"], parentIssues);
@@ -3439,9 +3439,79 @@ test("board: writing - a drag of the card pressed while its late place waits in 
   }
 });
 
+// The same on a board with lanes, where the late place's draw would put the dropped lane's
+// priority on the card: a drag made while the place waits would hold its place to that priority,
+// which Dispatch does not hold until the place is written, and a drag within that lane would send
+// no priority at all. The card stays drawn as Dispatch holds it - at the status the change
+// landed, in its own lane - until the place's turn, so the drag reads it so, moves it into the
+// P0 lane with that lane's priority, and goes whole; the waiting place writes nothing.
+test("board: writing - on a board with lanes, a drag of the card pressed while its late place waits in the board's scope is placed with its lane's priority, and that late place writes nothing", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["issues", "project", "CORE"] as const;
+  queryClient.setQueryData(queryKey, laneDropIssues);
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const held = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(async (key) =>
+    key === "CORE-2" ? held.promise : patched
+  );
+  cardStandsAt();
+  const hook = renderMoves(queryClient);
+  try {
+    await chooseAndClose(hook, () =>
+      hook.result.current.moveCardToLane("CORE-1", "in_progress", 0, 1)
+    );
+    // Another card's PATCH holds the board's scope while it is out.
+    let other: Promise<void> = Promise.resolve();
+    await act(async () => {
+      other = hook.result.current.moveCard("CORE-2", "done", 0);
+      await settle();
+    });
+    await act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+    const card = queryClient
+      .getQueryData<IssueSummary[]>(queryKey)
+      ?.find((entry) => entry.key === "CORE-1");
+    expect(
+      [card?.status, card?.priority],
+      "the late place drew the lane's priority on the card before its turn"
+    ).toEqual(["in_progress", null]);
+
+    // The reader drags the card again, into the P0 lane, while that place waits; the rule asks
+    // nothing of this move.
+    statusChanges.mockResolvedValue(fixtureAnswer("dry-run"));
+    let again: Promise<void> = Promise.resolve();
+    await act(async () => {
+      again = hook.result.current.moveCardToLane("CORE-1", "testing", 0, 0);
+      await settle();
+    });
+
+    await act(async () => {
+      held.resolve(patched);
+      await other;
+      await again;
+    });
+    await waitFor(() => expect(boardMovesPending(queryClient)).toBe(0));
+    await act(() => settle());
+    const written = bodies(patchIssue);
+    expect(written, "the waiting place wrote a place of its own beside the drag's").toHaveLength(2);
+    expect(written[1], "the drag the reader made while the place waited was not placed").toEqual(
+      expect.objectContaining({ priority: 0, status: "testing" })
+    );
+    expect(hook.result.current.error).toBeUndefined();
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
 // The late place reads the card before any PATCH of it goes, and writes nothing where that read
 // failed or was refused: the card could not be read, so its place is not kept, the board says
-// which card and why, and the card goes back to where the page last read it.
+// which card and why, and the card stands as Dispatch holds it - at the status the chosen change
+// landed, with the priority and the rank it had, none of the place's drawn.
 test("board: writing - a late place whose read of the card does not answer writes nothing, and the board says the card could not be read", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
@@ -3462,7 +3532,7 @@ test("board: writing - a late place whose read of the card does not answer write
       queryClient
         .getQueryData<IssueSummary[]>(drop.queryKey)
         ?.find((entry) => entry.key === "CORE-1")
-    ).toMatchObject({ priority: null, status: "todo" });
+    ).toMatchObject({ priority: null, status: "in_progress" });
   } finally {
     drop.leave();
     patchIssue.mockRestore();

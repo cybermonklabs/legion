@@ -362,6 +362,15 @@ function signInCheck(
   return promise;
 }
 
+/** One attempt of a keyed write as the retry loop makes it (`writeUnderKey`): the transport's
+ *  bounds (`WriteBounds`), and what has gone out under the write's key before this attempt -
+ *  `carried`, the method of that request, `null` where nothing has. The transport reads none of
+ *  it; an attempt that must know whether Dispatch may hold its write already does (the board's
+ *  place, which reads the card before the first PATCH of it and not after, `board-place.ts`). */
+export interface AttemptBounds extends WriteBounds {
+  readonly carried: WriteMethod | null;
+}
+
 /** How one keyed write is tried: `login` is the person who pressed it, sent on every attempt so
  *  Dispatch refuses it under anyone else's session; `carried` is the method of the request that
  *  has already gone out under this write's key, which whoever holds the page's writes knows and
@@ -429,7 +438,7 @@ export class OneRequestPerWriteError extends Error {
  * went under, since those send no key at all.
  */
 export async function writeUnderKey<T>(
-  attempt: (bounds: WriteBounds) => Promise<T>,
+  attempt: (bounds: AttemptBounds) => Promise<T>,
   key: string,
   { carried, failed, login, planned, sent, signal, unauthorized, uploading }: KeyedWriteOptions
 ): Promise<T | null> {
@@ -440,7 +449,7 @@ export async function writeUnderKey<T>(
   // have reached Dispatch - the connection can fail after it leaves - which is the point: from
   // then on the key may name something there, its age decides the write, and an attempt that
   // must know whether Dispatch may hold this write already reads it on its bounds
-  // (`WriteBounds.carried`).
+  // (`AttemptBounds.carried`).
   let underKey: WriteMethod | null = carried;
   // Whether an attempt went out that the page has no answer to, or one that can come after
   // Dispatch acted on it (a 5xx or a 408, `mayHaveReachedServer`): a resent `DELETE` then finds the

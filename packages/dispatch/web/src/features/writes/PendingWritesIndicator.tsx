@@ -24,7 +24,7 @@ import { conflictWords } from "./conflicts";
 import { retryNote, SendInterruptedError, SendStoppedError, WriteRefusedHere } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
-import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+import { useWriteSelection, useWrites, type Write, writeDraft, writeRetries } from "./write-store";
 
 /** Why `refusal` left a write unsaved, in the reader's words. One the page refused itself carries
  *  those words (`WriteRefusedHere`). One that ended without Dispatch's verdict - stopped, its key
@@ -302,7 +302,7 @@ export function PendingWritesIndicator(): ReactNode {
                         : null}
                     </span>
                     {draft === undefined ? null : <DraftToCopy text={draft} />}
-                    {conflict === undefined ? (
+                    {conflict === undefined && writeRetries(row) ? (
                       <button
                         className={secondaryButtonCompact}
                         onClick={() => writes.retry(row.id)}

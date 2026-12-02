@@ -1952,7 +1952,7 @@ test("a route that keeps failing at the connection backs off to its cap while ot
       await settle();
       const made = times.length;
       void api
-        .send(patch, { carried: null, deadlineMs: KEYED_SEND_ATTEMPT_MS, key: "another press" })
+        .send(patch, { deadlineMs: KEYED_SEND_ATTEMPT_MS, key: "another press" })
         .catch(() => {});
       await tick(2_200);
       expect(times.length).toBe(made + 2);

@@ -10,15 +10,11 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import {
-  apiErrorMessage,
-  type WriteBounds,
-  type WriteMethod,
-  type WriteRequest,
-} from "../../api/client";
+import { apiErrorMessage, type WriteMethod, type WriteRequest } from "../../api/client";
 import { type EndReadHold, holdBackReads, type ReadHold } from "../../api/query-client";
 import { newSendKey } from "../../lib/send-key";
 import {
+  type AttemptBounds,
   refusedByDispatch,
   retriesUnderItsKey,
   SendStoppedError,
@@ -80,7 +76,7 @@ export type KeyedWriteKind<TVariables, D, K> =
  *  until its turn comes (`WriteSpec.request`). */
 export type KeyedWriteMade<TData, TVariables> =
   | {
-      readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
+      readonly write: (variables: TVariables, bounds: AttemptBounds) => Promise<TData>;
       /** The method of the request `write` makes, or, where a press's variables decide it, the
        *  method of that press's. */
       readonly method: WriteMethod | ((variables: TVariables) => WriteMethod);

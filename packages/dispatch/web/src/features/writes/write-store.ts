@@ -2,20 +2,14 @@ import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useRef, useSyncExternalStore } from "react";
 
-import {
-  ApiError,
-  api,
-  goesUnderKey,
-  type WriteBounds,
-  type WriteMethod,
-  type WriteRequest,
-} from "../../api/client";
+import { ApiError, api, goesUnderKey, type WriteMethod, type WriteRequest } from "../../api/client";
 import { askSignInAgain } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
+  type AttemptBounds,
   endedWithoutVerdict,
   KEYED_SEND_ATTEMPT_MS,
   retriesUnderItsKey,
@@ -137,9 +131,9 @@ function baseOf<D>(write: Write<D>): WriteBase<D> {
   };
 }
 
-/** One attempt of a write, under the bounds the store gives it: its key, its login and its
- *  deadline. */
-export type Attempt<T> = (bounds: WriteBounds) => Promise<T>;
+/** One attempt of a write, under the bounds the store gives it: its key, its login, its
+ *  deadline and what its key has carried (`AttemptBounds`). */
+export type Attempt<T> = (bounds: AttemptBounds) => Promise<T>;
 
 /**
  * A kind of write: what its record is (`D`) and how it is kept (`K`), checked as a reload reads it
@@ -193,6 +187,11 @@ export interface WriteKind<D, K = D> {
    *  still undoes it, and its outcome is still told. A reload's kept one is asked again: no
    *  claim outlives the page. Left out, none is. */
   readonly claims?: (client: QueryClient, write: Write<D>, refusal: ApiError) => boolean;
+  /** Whether a Retry of the refused `write` can do anything: one its kind's record dooms - the
+   *  same attempt, made again, is refused the same way before anything goes out - is left to
+   *  Discard, and no Retry of it is offered or made (`writeRetries`). Left out, every refused
+   *  write but a conflict can be retried. */
+  readonly retries?: (write: Write<D>) => boolean;
   /** The reader's own text the write carried, which the shell's line offers to copy while its
    *  refusal is a conflict; left out, or `undefined`, it carried none. */
   readonly draft?: (write: Write<D>) => string | undefined;
@@ -255,6 +254,12 @@ export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | un
 /** The reader's own text `write` carried, as its kind reads it (`WriteKind.draft`). */
 export function writeDraft(write: Write): string | undefined {
   return kinds.get(write.kind)?.draft?.(write);
+}
+
+/** Whether a Retry of the refused `write` can do anything, as its kind reads it
+ *  (`WriteKind.retries`). */
+export function writeRetries(write: Write): boolean {
+  return kinds.get(write.kind)?.retries?.(write) !== false;
 }
 
 /** The kind of every write that has no record of its own: a status, a priority, an answer, a read
@@ -678,13 +683,13 @@ export class Writes {
    *  key before the file is under it. Until then the write stands refused under its old key
    *  with its old file, and a reload brings it back for the reader to retry again; a second
    *  press inside that window does nothing, since the first one is still moving the file. A
-   *  conflict (`isConflict`) is not made again: Dispatch would refuse its body the same way. One a
-   *  newer write that landed made needless (`Entry.outdated`) is let go instead, and nothing is
-   *  sent. */
+   *  conflict (`isConflict`) is not made again: Dispatch would refuse its body the same way, and
+   *  neither is one its kind says no Retry can change (`writeRetries`). One a newer write that
+   *  landed made needless (`Entry.outdated`) is let go instead, and nothing is sent. */
   retry(id: number): void {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
-    if (isConflict(entry.write.refusal)) return;
+    if (isConflict(entry.write.refusal) || !writeRetries(entry.write)) return;
     if (entry.outdated) {
       this.#remove(entry);
       return;
