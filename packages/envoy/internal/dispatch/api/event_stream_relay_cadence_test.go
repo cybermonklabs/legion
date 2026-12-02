@@ -312,7 +312,9 @@ func settleCadenceRelay(t *testing.T, relay *eventStreamRelay, fake *relayClock,
 // long it is left. The relay's listener waits on the same clock (pglisten.Listener.Clock), and its
 // contexts, its statements and its wait for a notification, are not the relay's reads: they are
 // set apart (relayOwnArmed), and every other deadline armed is held to the fallback, the relay's
-// coalescing window, its retry and its fallback, and the listener's redial backoff among them.
+// coalescing window, its retry and its fallback, the listener's redial backoff and any context the
+// relay itself arms among them. relayClock counts a context as the listener's only when
+// internal/pglisten arms it (relayClock.WithTimeout), so no wait of the relay's passes for one.
 func requireCadenceRelayAtRest(t *testing.T, relay *eventStreamRelay, fake *relayClock, reads <-chan relayRead, last relayRead, what string) {
 	t.Helper()
 	if last.gap == events.GapUnproven {
@@ -332,12 +334,13 @@ func requireCadenceRelayAtRest(t *testing.T, relay *eventStreamRelay, fake *rela
 }
 
 // relayOwnArmed answers every deadline armed on fake that none of the relay's listener's contexts
-// holds: the relay's own sleeps (its coalescing window and its read's retry) and what NewTimer
-// armed (the gap's fallback re-read, or the listener's redial backoff). It reads as awaitOneTimer
-// does, once no statement of the listener is in flight and with the clock's generation unmoved
-// between the count of statements and the copy of the counted waits, and reads again otherwise,
-// so a statement that starts and ends between its reads is never taken for a timer of the relay's.
-// what names the relay in the wait. Its one bound is the test binary's deadline (testwait.Until).
+// holds: the relay's own sleeps (its coalescing window and its read's retry), any context that
+// code outside internal/pglisten arms (relayClock.WithTimeout), and what NewTimer armed (the gap's
+// fallback re-read, or the listener's redial backoff). It reads as awaitOneTimer does, once no
+// statement of the listener is in flight and with the clock's generation unmoved between the
+// count of statements and the copy of the counted waits, and reads again otherwise, so a statement
+// that starts and ends between its reads is never taken for a timer of the relay's. what names the
+// relay in the wait. Its one bound is the test binary's deadline (testwait.Until).
 func relayOwnArmed(t *testing.T, fake *relayClock, what string) []time.Time {
 	t.Helper()
 	return testwait.Until(t, what+": the deadlines armed beside its listener's contexts, none of the listener's statements in flight (the deadlines armed)", func() ([]time.Time, bool) {
