@@ -3768,7 +3768,7 @@ type CommentDelivery struct {
 	Duplicate bool `json:"duplicate"`
 	// State is "pending" before the send, then "sent" for a mention the listener handed to a
 	// running session, "queued" for one it stored for a session it knows that is not running
-	// and hands over when that session runs again, or kept for a role's first holder - a Legion
+	// and hands over when that session runs again, or kept for a role's next holder - a Legion
 	// role no live session holds that the agent registry names no answering session for, or a
 	// project controller's role (api/envoy_resolve.go unheldRoleTarget, api/comment_delivery.go
 	// publishForRole) - or "failed". A queued attempt kept for a role names no session; its reply
@@ -4203,7 +4203,7 @@ type MessageDelivery struct {
 	Duplicate bool `json:"duplicate"`
 	// State is "pending" before the send, then "sent" for a message the listener handed to a
 	// running session, "queued" for one it stored for a session it knows that is not running
-	// and hands over when that session runs again, or kept for a role's first holder - a Legion
+	// and hands over when that session runs again, or kept for a role's next holder - a Legion
 	// role no live session holds that the agent registry names no answering session for, or a
 	// project controller's role (api/envoy_resolve.go unheldRoleTarget, api/comment_delivery.go
 	// publishForRole) - or "failed". A queued attempt kept for a role names no session; its reply

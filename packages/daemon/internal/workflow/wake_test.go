@@ -1125,8 +1125,8 @@ func exitWakeStart(t *testing.T, pool *pgxpool.Pool, kind string) record.Supervi
 // daemon's and an unknown suspension hold, and a source with no row fails the test. An exit
 // suspension of an issue that left the workflow, or of a lingering tree, wakes nothing, a start
 // already queued for the architect takes the wake, and a wake while a pause holds the project
-// carries the pause on its start. At this change's base listenerWake marks the exit-suspended claim
-// and queues no start.
+// carries the pause on its start. With listenerWakeExited taken away, listenerWake marks the
+// exit-suspended claim and queues no start.
 func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 	t.Parallel()
 	architect := func(t *testing.T) string { return string(wakeToken(t, claim.RoleArchitect)) }

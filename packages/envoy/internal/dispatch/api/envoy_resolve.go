@@ -283,7 +283,7 @@ func (s *server) unheldRoleTarget(ctx context.Context, route model.Route, answer
 	if legionagents.ValidateRoleToken(route.ID) != nil {
 		return answer
 	}
-	if role, read := s.roleAgents(ctx, route.ID); read && len(role.Entries) > 0 && answersForAgent(role.Entries[0]) {
+	if role := s.roleAgents(ctx, route.ID); len(role.Entries) > 0 && answersForAgent(role.Entries[0]) {
 		newest := role.Entries[0]
 		return deliveryTarget{sessionID: newest.SessionID, title: newest.Title, redirect: &registryRedirect[deliveryTarget]{listenerAnswer: answer}}
 	}
@@ -309,57 +309,25 @@ func (s *server) keptForRole(ctx context.Context, roleToken string, answer deliv
 
 // roleClaimHold is who holds the suspension of the claim a Legion workflow role token names, as
 // the Legion intake recorded it from the state of the daemon the issue's project names
-// (readClaimHold): legion.HoldOperator, legion.HoldController, or "" for none. A token that names
-// no claim of an issue (legionclaim.CutClaimToken) - a project controller's among them - is read
-// for no hold. A read that fails is logged and reads as no hold, so the send is kept: its worst
-// case is the keep's own end, the failure the listener's notice settles when no session took the
-// copy within its hour.
+// (legion.ReadClaimHold): legion.HoldOperator, legion.HoldController, or "" for none. A token that
+// names no claim of an issue (legionclaim.CutClaimToken) - a project controller's among them - is
+// read for no hold. A read that fails is logged and reads as no hold, so the send is kept: its
+// worst case is the keep's own end, the failure the listener's notice settles when no session took
+// the copy within its hour.
 //
-// It is part of the resolve half and runs after the listener calls, with nothing held: the read's
-// own read-only transaction opens and ends here.
+// It is part of the resolve half and runs after the listener calls, with nothing held: the read is
+// one statement on the pool, in no transaction of the caller's.
 func (s *server) roleClaimHold(ctx context.Context, roleToken string) string {
 	_, issue, role, ok := legionclaim.CutClaimToken(roleToken)
 	if !ok {
 		return ""
 	}
-	hold, err := s.readClaimHold(ctx, issue, role)
+	hold, err := legion.ReadClaimHold(ctx, s.deps.Store.Pool, issue, role)
 	if err != nil {
 		slog.Warn("dispatch: read the hold of a role with no live holder", "role", roleToken, "error", err)
 		return ""
 	}
 	return hold
-}
-
-// readClaimHold reads, in one read-only, repeatable-read transaction, the Dispatch project of issue
-// (issues.project_key) and, only where that project names a Legion daemon (legion.GetSettings),
-// the hold the intake recorded for role's claim on issue (legion.ReadClaimHold). An issue Dispatch
-// holds no row of, and a project that names no daemon, read as no hold: the rows an earlier daemon
-// left in legion_current are no daemon's state now, as one issue's own Legion read takes them
-// (readLegionIssue).
-func (s *server) readClaimHold(ctx context.Context, issue, role string) (string, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback(ctx)
-	var project string
-	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
-		}
-		return "", fmt.Errorf("read the project of %s: %w", issue, err)
-	}
-	if _, err := legion.GetSettings(ctx, tx, project); err != nil {
-		if errors.Is(err, legion.ErrNoSettings) {
-			return "", nil
-		}
-		return "", fmt.Errorf("read the Legion setting of %s: %w", project, err)
-	}
-	hold, err := legion.ReadClaimHold(ctx, tx, project, issue, role)
-	if err != nil {
-		return "", err
-	}
-	return hold, tx.Commit(ctx)
 }
 
 // registeredAgent is the Legion agent registry's entry for a session the listener holds no live
@@ -388,18 +356,17 @@ func (s *server) registeredAgent(ctx context.Context, sessionID string) (listene
 
 // roleAgents is what the Legion agent registry holds for a Legion workflow role token
 // (legionagents.ValidateRoleToken, which its caller checks): its entries, newest first
-// (dispatchenvoy.Client.RoleAgents), an empty list for a role no session of has run. read is
-// false, and the read logged, for a read that did not answer, which its caller tells apart from an
-// empty list: either keeps the send for the role, and the listener decides the hand-off at the
-// publish.
-func (s *server) roleAgents(ctx context.Context, roleToken string) (role listenerwire.LegionRoleAgentList, read bool) {
+// (dispatchenvoy.Client.RoleAgents), an empty list for a role no session of has run. A read that
+// did not answer is logged and reads as no entry, so the send is kept for the role, and the
+// listener decides the hand-off at the publish.
+func (s *server) roleAgents(ctx context.Context, roleToken string) listenerwire.LegionRoleAgentList {
 	role, err := s.deps.Envoy.RoleAgents(ctx, roleToken)
 	if err != nil {
 		slog.Warn("dispatch: read the Legion agent registry for a role with no live holder",
 			"role", roleToken, "error", err)
-		return listenerwire.LegionRoleAgentList{}, false
+		return listenerwire.LegionRoleAgentList{}
 	}
-	return role, true
+	return role
 }
 
 // answersForAgent reports whether the listener hands a message for agent's stopped session to the

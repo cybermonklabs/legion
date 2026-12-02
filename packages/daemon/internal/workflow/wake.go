@@ -498,7 +498,7 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	switch {
 	case named.Released():
 		return intake.Result{}, e.listenerWakeReleased(ctx, tx, named, kind, detail)
-	case named.State == supervise.StateSuspended && named.SuspendedBy == supervise.SuspendedByExit:
+	case named.ExitSuspended():
 		return intake.Result{}, e.listenerWakeExited(ctx, tx, named, kind, detail, fact.Kind)
 	case fact.Kind == intake.ListenerWakeRole:
 		return intake.Result{}, e.retroWake(ctx, tx, named)
@@ -551,17 +551,20 @@ func (e *Engine) listenerWakeReleased(ctx context.Context, tx pgx.Tx, released s
 // The daemon's own suspension of the issue or the tree does not replace an exit's (supervise's
 // suspendedAgain keeps a source of the same rank), so this read of the tree is what keeps the
 // daemon's suspension in force.
-func (e *Engine) listenerWakeExited(ctx context.Context, tx pgx.Tx, exited supervise.Claim, kind, detail, report string) error {
+func (e *Engine) listenerWakeExited(ctx context.Context, tx pgx.Tx, exited supervise.Claim, kind, detail, reportKind string) error {
 	issue, err := e.store.Issue(ctx, tx, exited.Issue)
 	if err != nil || issue == nil {
 		return err
 	}
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
-	if err != nil || root == nil {
-		return err
+	root := issue
+	if issue.Tree != issue.Key {
+		root, err = e.store.Issue(ctx, tx, issue.Tree)
+		if err != nil || root == nil {
+			return err
+		}
 	}
 	if !pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
-		if report == intake.ListenerWakeRole {
+		if reportKind == intake.ListenerWakeRole {
 			return e.retroWake(ctx, tx, exited)
 		}
 		return nil
@@ -570,12 +573,7 @@ func (e *Engine) listenerWakeExited(ctx context.Context, tx pgx.Tx, exited super
 	if err != nil {
 		return err
 	}
-	queued, err := e.cfg.Pods.StartQueued(ctx, tx, issue.Key, exited.Role, issue.Generation)
-	if err != nil || queued {
-		if queued {
-			e.logOnCommit(ctx, "wake: the role is coming back on a start already queued; this wake takes nothing",
-				"issue", issue.Key, "role", exited.Role, "kind", kind, "detail", detail)
-		}
+	if queued, err := e.startAlreadyQueued(ctx, tx, issue, exited.Role, kind, detail); err != nil || queued {
 		return err
 	}
 	e.logOnCommit(ctx, "wake: a role its own exit stopped is starting again", "issue", issue.Key, "role", exited.Role,
@@ -1018,14 +1016,8 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	if err != nil {
 		return false, err
 	}
-	queued, err := e.cfg.Pods.StartQueued(ctx, tx, issue.Key, released.Role, issue.Generation)
-	if err != nil {
+	if queued, err := e.startAlreadyQueued(ctx, tx, issue, released.Role, kind, detail); err != nil || queued {
 		return false, err
-	}
-	if queued {
-		e.logOnCommit(ctx, "wake: the role is coming back on a start already queued; this wake takes nothing",
-			"issue", issue.Key, "role", released.Role, "kind", kind, "detail", detail)
-		return false, nil
 	}
 	newest, closed, err := e.cfg.Pods.ClosePodGoneResume(ctx, tx, issue.Key, released.Role)
 	if err != nil {
@@ -1048,6 +1040,20 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	row := wakeRow(*issue, released.Role, kind, detail, pause, WakeTask(kind, detail, stop))
 	row.RetroRun, row.RetroWake = retroRun, retroWake
 	return true, e.enqueue(ctx, tx, issue.Key, row)
+}
+
+// startAlreadyQueued is whether the outbox already holds a start of role for issue's generation
+// (Pods.StartQueued), which brings the role back and takes the wake that would queue another: it
+// says so once the fact commits. A wake of a released claim (wakeReleased) and one of a claim its
+// own exit suspended (listenerWakeExited) each read it before they queue their start.
+func (e *Engine) startAlreadyQueued(ctx context.Context, tx pgx.Tx, issue *record.Issue, role claim.Role, kind, detail string) (bool, error) {
+	queued, err := e.cfg.Pods.StartQueued(ctx, tx, issue.Key, role, issue.Generation)
+	if err != nil || !queued {
+		return false, err
+	}
+	e.logOnCommit(ctx, "wake: the role is coming back on a start already queued; this wake takes nothing",
+		"issue", issue.Key, "role", role, "kind", kind, "detail", detail)
+	return true, nil
 }
 
 // RetroWakeOf is the retro after a close that a wake of issue's claim token is for, at now: run is

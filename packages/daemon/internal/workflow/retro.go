@@ -817,8 +817,7 @@ func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue)
 // kind, no phase and no run, marked as a retro's wake (record.SuperviseRequest.RetroWake), which
 // the outbox lets past the guard that drops a wake of a claim the daemon suspended.
 func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim) error {
-	suspended := held.State == supervise.StateSuspended &&
-		(held.SuspendedBy == supervise.SuspendedByDaemon || held.SuspendedBy == supervise.SuspendedByExit)
+	suspended := held.State == supervise.StateSuspended && held.SuspendedBy.ByRule()
 	if held.Role != claim.RoleArchitect || !suspended && held.State != supervise.StateRetired {
 		return nil
 	}

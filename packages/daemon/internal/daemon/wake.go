@@ -440,7 +440,7 @@ func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake,
 		return claimWake{}, nil
 	}
 	wake := claimWake{machine: machine, view: machine.View()}
-	exited := wake.view.State == supervise.StateSuspended && wake.view.SuspendedBy == supervise.SuspendedByExit
+	exited := wake.view.ExitSuspended()
 	if !wake.view.Released() && !exited {
 		wake.turn, wake.parked = parkedLaunch(wake.view)
 		return wake, nil
@@ -558,10 +558,8 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 // stands (Deps.Paused), nothing is resumed and the delivery holds as a notice to a suspended root
 // architect holds: the pause's resume is what starts roles again.
 func (r *outbox) exitWake(ctx context.Context, token claim.Token, wake claimWake, detail string) (waits bool, turn time.Time, err error) {
-	if paused := r.supervisor.deps.Paused; paused != nil {
-		if pause, open := paused(); open && pause > 0 {
-			return false, time.Time{}, nil
-		}
+	if _, held := supervise.PauseHolding(r.supervisor.deps.Paused, false); held {
+		return false, time.Time{}, nil
 	}
 	reason := "a wake for " + detail + ", of a role its own exit stopped"
 	if err := wake.machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason}); err != nil {

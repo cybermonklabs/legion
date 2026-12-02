@@ -1465,6 +1465,16 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 		// reached, and the next walk forwards it again under the same id and stores the notice
 		// again under the same id, or ends it as one the holder took and stores the notice then.
 		if err := tellDispatchForwarded(ctx, cfg, role, holder, stored, item, now()); err != nil {
+			// The forward reached the holder all the same: the stream acknowledged it, which is the
+			// whole of its outcome (startRoleForward). So the delivery is counted and logged once,
+			// here, where the confirm below would have reported it, and recorded in the dedupe
+			// cache beside the attempt this walk recorded; the next walk of this listener reads the
+			// copy as one the holder took (seen) and ends it so, telling Dispatch then.
+			finishRoleForward(cfg, handed, nil,
+				slog.String("role", role),
+				slog.String("source_session", item.SourceSession),
+				slog.String("dedupe_key", forward.DedupeKey),
+				slog.Int64("kept_at", keptAt))
 			lane.release(ctx, kept, stored.Sequence)
 			result.end = roleKeepDrainFailed
 			return result, err

@@ -108,7 +108,8 @@ func sessionNodes(t *testing.T, database *store.Store, session string) int {
 // nothing. A notice stored for another role, whose post holds no delivery to that role, is passed
 // over: the cursor moves, and nothing is recorded or settled. A notice whose copy no attempt
 // records yet is recorded, for the API's settle to read (keptDeliveryEnded), and settles nothing.
-// At this change's base the outbox reads no forward notice, and the attempt stays queued.
+// With readKeptForwards taken away, the outbox reads no forward notice, and the attempt stays
+// queued.
 func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		t.Run(kind.post, func(t *testing.T) {

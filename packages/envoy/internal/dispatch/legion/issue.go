@@ -268,23 +268,31 @@ func ReadIssue(ctx context.Context, db Queryer, project, key string) (IssueCurre
 	return current, nil
 }
 
-// ReadClaimHold reads who holds the suspension of role's claim on issue key of project, as the
-// intake recorded it from the daemon's state (HoldFieldPrefix): HoldOperator, HoldController, or
-// "" where no holder holds it - its newest row is `null`, or not a string, or the intake recorded
-// none. It is one statement over the one legion_current row of that field. It reads no setting: a
-// caller that wants the hold of a project that names a daemon now reads the setting (GetSettings)
-// in the same transaction, so the two answer one moment, as one issue's own read does
-// (api/legion_issue.go's readLegionIssue).
-func ReadClaimHold(ctx context.Context, db RowQueryer, project, key, role string) (string, error) {
+// ReadClaimHold reads who holds the suspension of role's claim on issue key, as the intake
+// recorded it from the daemon's state (HoldFieldPrefix): HoldOperator, HoldController, or "" where
+// no holder holds it - its newest row is `null`, or not a string, or the intake recorded none. It
+// reads the hold only where the issue's Dispatch project (issues.project_key) names a Legion daemon
+// (legion_settings): an issue Dispatch holds no row of, and a project that names no daemon, read
+// as no hold, since the rows an earlier daemon left in legion_current are no daemon's state now, as
+// one issue's own Legion read takes them (api/legion_issue.go's readLegionIssue). It is one
+// statement over the issue's row, its project's setting and the one legion_current row of that
+// field, so the three answer one moment with no transaction of its own.
+func ReadClaimHold(ctx context.Context, db RowQueryer, key, role string) (string, error) {
 	var value []byte
 	err := db.QueryRow(ctx, `
-		select value from legion_current where project = $1 and issue_key = $2 and field = $3
-	`, project, key, HoldFieldPrefix+role).Scan(&value)
+		select c.value from issues i
+		join legion_settings s on s.project = i.project_key
+		left join legion_current c on c.project = i.project_key and c.issue_key = i.key and c.field = $2
+		where i.key = $1
+	`, key, HoldFieldPrefix+role).Scan(&value)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("read the hold of the %s claim of %s: %w", role, key, err)
+	}
+	if value == nil {
+		return "", nil
 	}
 	return JSONString(value), nil
 }

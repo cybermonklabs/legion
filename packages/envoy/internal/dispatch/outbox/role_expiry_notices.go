@@ -41,33 +41,61 @@ const keptExpiryNotices = bus.KeptExpiredSubjectPrefix + ">"
 // (errNotTheHolder), and a pass past the hold's deadline reads nothing. So a process the hold has
 // left cannot record an expiry the holder's own pass is about to keep again.
 func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
+	return o.readKeptNotices(ctx, hold, keptNoticeRead{
+		cursorTable:  keptExpiryCursor,
+		subjects:     keptExpiryNotices,
+		record:       recordKeptExpiry,
+		readFailed:   "dispatch outbox: read the expiry notices",
+		notTheHolder: "dispatch outbox: the publisher hold is no longer this process's, so the expiry notices are left to the hold's next pass",
+		recordFailed: "dispatch outbox: record an expiry notice",
+	})
+}
+
+// keptNoticeRead is one of the two notice reads readKeptNotices makes, the expiry notices'
+// (readKeptExpiries) and the forward notices' (readKeptForwards): the table of its cursor
+// (keptExpiryCursor, keptForwardCursor), the filter its notices match, the record of one notice
+// with the cursor's move past it, and its three log lines: a read of the stream that failed, a
+// record refused because the publisher hold is no longer this process's (errNotTheHolder), and a
+// record that failed otherwise.
+type keptNoticeRead struct {
+	cursorTable, subjects                  string
+	record                                 func(ctx context.Context, deps Deps, instance uuid.UUID, stored bus.StoredMessage, streamID string) error
+	readFailed, notTheHolder, recordFailed string
+}
+
+// readKeptNotices reads the notices of read the stream holds past its cursor (keptNoticeStart),
+// batchSize of them at most, in stream order, and records each (keptNoticeRead.record). It reports
+// full when it read a whole batch and failed when a read or a record failed, and reads nothing for
+// an outbox that reads no kept lanes, a context already ended or a pass past the hold's deadline.
+// It is the one loop of readKeptExpiries and readKeptForwards, under the same publisher hold and
+// the same stream identity (Outbox.keptStream).
+func (o *Outbox) readKeptNotices(ctx context.Context, hold fence, read keptNoticeRead) (full, failed bool) {
 	deps, instance, stream := o.deps, o.instance, &o.keptStream
 	if deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false, false
 	}
-	after, proceed, failed := keptNoticeStart(ctx, deps, instance, stream, keptExpiryCursor)
+	after, proceed, failed := keptNoticeStart(ctx, deps, instance, stream, read.cursorTable)
 	if !proceed {
 		return false, failed
 	}
 	for range batchSize {
-		stored, err := deps.KeptLanes.NextStoredMessage(ctx, keptExpiryNotices, after+1)
+		stored, err := deps.KeptLanes.NextStoredMessage(ctx, read.subjects, after+1)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return false, false
 		}
 		if err != nil {
 			if !lostToContextEnd(ctx, err) {
-				slog.Error("dispatch outbox: read the expiry notices", "after", after, "error", err)
+				slog.Error(read.readFailed, "after", after, "error", err)
 			}
 			return false, true
 		}
-		if err := recordKeptExpiry(ctx, deps, instance, stored, stream.id); err != nil {
+		if err := read.record(ctx, deps, instance, stored, stream.id); err != nil {
 			if errors.Is(err, errNotTheHolder) {
-				slog.Warn("dispatch outbox: the publisher hold is no longer this process's, so the expiry notices are left to the hold's next pass",
-					"sequence", stored.Sequence)
+				slog.Warn(read.notTheHolder, "sequence", stored.Sequence)
 				return false, false
 			}
 			if !lostToContextEnd(ctx, err) {
-				slog.Error("dispatch outbox: record an expiry notice", "sequence", stored.Sequence, "error", err)
+				slog.Error(read.recordFailed, "sequence", stored.Sequence, "error", err)
 			}
 			return false, true
 		}
@@ -309,7 +337,8 @@ type keptDeliveryAttempts struct {
 }
 
 // settledAttempt is one attempt keptDeliveryAttempts.fail or .deliver settled: its number, when
-// the attempt was made, and the receipt payload that reports it.
+// the attempt was made, which only deliver reads (settleKeptForward states the node of the session
+// it reached at that time), and the receipt payload that reports it.
 type settledAttempt struct {
 	attempt   int
 	createdAt time.Time
@@ -351,7 +380,7 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 			rows, err := tx.Query(ctx, `
 				update comment_deliveries set state = 'failed', error = $4, envelope_id = null
 				where comment_id = $1 and target = $2 and envelope_id = $3 and state = 'queued' and session_id is null and reply_id is null
-				returning attempt, created_at, delivery, duplicate
+				returning attempt, delivery, duplicate
 			`, post.ID, target, envelopeID, failure)
 			if err != nil {
 				return nil, err
@@ -360,10 +389,8 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 				payload := model.CommentDeliveryEventPayload{
 					CommentID: post.ID, AskID: askID, Target: target, State: model.DeliveryStateFailed, Error: failure,
 				}
-				var settled settledAttempt
-				err := row.Scan(&payload.Attempt, &settled.createdAt, &payload.Delivery, &payload.Duplicate)
-				settled.attempt, settled.payload = payload.Attempt, payload
-				return settled, err
+				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
+				return settledAttempt{attempt: payload.Attempt, payload: payload}, err
 			})
 		},
 		deliver: func(ctx context.Context, tx pgx.Tx, envelopeID, session string) ([]settledAttempt, error) {
@@ -413,7 +440,7 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 			rows, err := tx.Query(ctx, `
 				update message_deliveries set state = 'failed', error = $3, envelope_id = null
 				where message_id = $1 and envelope_id = $2 and state = 'queued' and session_id = '' and reply_id is null
-				returning attempt, created_at, delivery, duplicate
+				returning attempt, delivery, duplicate
 			`, post.ID, envelopeID, failure)
 			if err != nil {
 				return nil, err
@@ -422,10 +449,8 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 				payload := model.MessageDeliveryEventPayload{
 					MessageID: post.ID, Target: target, State: model.DeliveryStateFailed, Error: failure,
 				}
-				var settled settledAttempt
-				err := row.Scan(&payload.Attempt, &settled.createdAt, &payload.Delivery, &payload.Duplicate)
-				settled.attempt, settled.payload = payload.Attempt, payload
-				return settled, err
+				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
+				return settledAttempt{attempt: payload.Attempt, payload: payload}, err
 			})
 		},
 		deliver: func(ctx context.Context, tx pgx.Tx, envelopeID, session string) ([]settledAttempt, error) {

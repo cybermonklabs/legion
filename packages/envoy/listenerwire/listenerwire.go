@@ -905,10 +905,10 @@ type LegionAgentList struct {
 // role token's entries, newest first, the first being its current holder, and Answering, the flag
 // the role token's own project last stated in its answering record, false while the project has
 // stated none. It is written out whether the read holds entries or not, so a reader learns whether
-// a daemon answers for a role the registry holds no entry for: Dispatch keeps a message for such a
-// role for its first holder only while one does (unheldRoleTarget). An edge listener answers it
-// only for a role of one of its token's projects, and false for any other. A listener that
-// predates the field leaves it out, which decodes as false.
+// a daemon answers for a role the registry holds no entry for; Dispatch keeps a send for such a
+// role for its next holder whether or not its project answers (unheldRoleTarget). An edge listener
+// answers it only for a role of one of its token's projects, and false for any other. A listener
+// that predates the field leaves it out, which decodes as false.
 type LegionRoleAgentList struct {
 	LegionAgentList
 	Answering bool `json:"answering"`

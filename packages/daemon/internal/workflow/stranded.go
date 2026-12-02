@@ -219,7 +219,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		var current phase.Phase
 		switch {
 		case claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
-			if c.State == supervise.StateSuspended && c.SuspendedBy == supervise.SuspendedByExit {
+			if c.ExitSuspended() {
 				continue
 			}
 		case c.Role != claim.RoleArchitect && phase.RoleFor(issue.WorkingPhase()) == c.Role:

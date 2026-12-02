@@ -805,7 +805,7 @@ func (r *hourRig) rewindKeptCursor(role string, seq uint64) {
 // listener kept for a sender session, and a copy Dispatch's outbox kept, are forwarded and store no
 // forward notice. A second walk over the same copy, whether it forwards the copy again or ends it as
 // one the holder took already, tells Dispatch again under the same message id, and the stream holds
-// the one notice. At this change's base the walk stores no notice of a forward.
+// the one notice. With tellDispatchForwarded taken away, the walk stores no notice of a forward.
 func TestADispatchDeliverysKeptCopyForwardedToAHolderSendsANoticeToDispatch(t *testing.T) {
 	t.Parallel()
 	holderEntry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}}

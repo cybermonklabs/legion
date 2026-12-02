@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -36,39 +35,14 @@ const keptForwardNotices = bus.KeptForwardedSubjectPrefix + ">"
 // the expiry notices' read (readKeptExpiries) over the forward subject, under the same publisher
 // hold and the same stream identity (Outbox.keptStream).
 func (o *Outbox) readKeptForwards(ctx context.Context, hold fence) (full, failed bool) {
-	deps, instance, stream := o.deps, o.instance, &o.keptStream
-	if deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
-		return false, false
-	}
-	after, proceed, failed := keptNoticeStart(ctx, deps, instance, stream, keptForwardCursor)
-	if !proceed {
-		return false, failed
-	}
-	for range batchSize {
-		stored, err := deps.KeptLanes.NextStoredMessage(ctx, keptForwardNotices, after+1)
-		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			return false, false
-		}
-		if err != nil {
-			if !lostToContextEnd(ctx, err) {
-				slog.Error("dispatch outbox: read the forward notices", "after", after, "error", err)
-			}
-			return false, true
-		}
-		if err := recordKeptForward(ctx, deps, instance, stored, stream.id); err != nil {
-			if errors.Is(err, errNotTheHolder) {
-				slog.Warn("dispatch outbox: the publisher hold is no longer this process's, so the forward notices are left to the hold's next pass",
-					"sequence", stored.Sequence)
-				return false, false
-			}
-			if !lostToContextEnd(ctx, err) {
-				slog.Error("dispatch outbox: record a forward notice", "sequence", stored.Sequence, "error", err)
-			}
-			return false, true
-		}
-		after = stored.Sequence
-	}
-	return true, false
+	return o.readKeptNotices(ctx, hold, keptNoticeRead{
+		cursorTable:  keptForwardCursor,
+		subjects:     keptForwardNotices,
+		record:       recordKeptForward,
+		readFailed:   "dispatch outbox: read the forward notices",
+		notTheHolder: "dispatch outbox: the publisher hold is no longer this process's, so the forward notices are left to the hold's next pass",
+		recordFailed: "dispatch outbox: record a forward notice",
+	})
 }
 
 // recordKeptForward records the forward notice stored, and moves the cursor past it in the stream
@@ -157,9 +131,11 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 // Each settled attempt gets the comment.delivery or message.delivery receipt the API writes for a
 // sent attempt, appended in tx and published by the caller once it has committed, by the outbox's
 // own system actor (graphWriter), as settleKeptDelivery's receipts are, and the node of the session
-// it reached, in the same transaction and under that receipt, as the API's settle states a sent
-// attempt's (graphstore.QueueReached): a sent attempt names a session, which the graph census holds
-// to a node.
+// it reached, right after that receipt and under it (graphstore.QueueReached over
+// graphstore.LatestEvent), as the API's settle states a sent attempt's (settleDeliveryAttempt in
+// internal/dispatch/api): a sent attempt names a session, which the graph census holds to a node.
+// Every receipt and its node are one statement batch (store.RunWrite), in the order the attempts
+// were settled.
 //
 // The forward is recorded whether or not an attempt is queued under the envelope yet
 // (store.RecordKeptDeliveryForward): the API records an attempt queued when its send reports, in a
@@ -184,19 +160,23 @@ func settleKeptForward(ctx context.Context, deps Deps, tx pgx.Tx, post listenerw
 		return nil, false, err
 	}
 	var receipts []model.Event
-	for _, one := range settled {
-		receipt := attempts.owner
-		receipt.Type, receipt.Actor, receipt.Payload = attempts.receiptType, graphWriter, one.payload
-		appended, err := deps.Broker.Append(ctx, tx, receipt)
-		if err != nil {
-			return nil, false, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", attempts.receiptType, post.Kind, post.ID, one.attempt, err)
-		}
+	if len(settled) > 0 {
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			return graphstore.QueueReached(b, model.DeliveryStateSent, notice.Session, graphWriter, one.createdAt, appended.ID)
+			for _, one := range settled {
+				receipt := attempts.owner
+				receipt.Type, receipt.Actor, receipt.Payload = attempts.receiptType, graphWriter, one.payload
+				if err := deps.Broker.QueueAppend(b, receipt, func(written model.Event) { receipts = append(receipts, written) }); err != nil {
+					return err
+				}
+				if err := graphstore.QueueReached(b, model.DeliveryStateSent, notice.Session, graphWriter, one.createdAt, graphstore.LatestEvent); err != nil {
+					return err
+				}
+			}
+			return nil
 		}); err != nil {
-			return nil, false, fmt.Errorf("record the session %s %s %s's attempt %d reached: %w", notice.Session, post.Kind, post.ID, one.attempt, err)
+			return nil, false, fmt.Errorf("append the %s receipts of %s %s's attempts and record the session %s they reached: %w",
+				attempts.receiptType, post.Kind, post.ID, notice.Session, err)
 		}
-		receipts = append(receipts, appended)
 	}
 	slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role reached the role's session; its unanswered attempts are settled delivered",
 		"kind", post.Kind, "post", post.ID, "role", notice.Role, "session", notice.Session, "envelope_id", notice.EventID,

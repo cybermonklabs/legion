@@ -244,7 +244,7 @@ func turnPastBound(m *Machine, ctx context.Context, ev Event) error {
 // turn under it does not, and the claim's times show the turn open (Claim.OpenTurn), which every
 // turn that runs does. No wake can be waiting to replace the process first: the controller's
 // launch is never parked, since the wake gate, the project pause and the pod-start gate each pass
-// it (gatePaces, pauseHolding, gated).
+// it (gatePaces, PauseHolding, gated).
 //
 // Otherwise it ends the launch as the stall backstop ends a stalled turn, whether or not steps still
 // arrive in the turn (replaceProcess): the task the turn served goes back to waiting and is sent to

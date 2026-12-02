@@ -143,11 +143,20 @@ func noticeTree(t *testing.T, pool *store.Pool, records record.Store, lingers bo
 
 func architectClaim(t *testing.T, sup *supervisor, issue string, state supervise.ClaimState) claim.Token {
 	t.Helper()
+	return createArchitectClaim(t, sup, issue, state, "")
+}
+
+// createArchitectClaim creates issue's architect claim in tree LEGION-1, in state and suspended by
+// source ("" for a claim no suspension names), the one builder of architectClaim and
+// architectClaimSuspendedBy.
+func createArchitectClaim(t *testing.T, sup *supervisor, issue string, state supervise.ClaimState, source supervise.SuspendSource) claim.Token {
+	t.Helper()
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
 	if _, _, err := sup.Create(context.Background(), supervise.Claim{
-		Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect, State: state,
+		Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect,
+		State: state, SuspendedBy: source,
 	}, ""); err != nil {
-		t.Fatalf("create the architect claim of %s: %v", issue, err)
+		t.Fatalf("create the architect claim of %s in %s, suspended by %q: %v", issue, state, source, err)
 	}
 	return token
 }
@@ -665,23 +674,15 @@ func TestANoticeForAnOperatorSuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *test
 // architectClaimSuspendedBy creates issue's architect claim suspended by source.
 func architectClaimSuspendedBy(t *testing.T, sup *supervisor, issue string, source supervise.SuspendSource) claim.Token {
 	t.Helper()
-	token := mustClaimToken(t, issue, claim.RoleArchitect)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{
-		Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect,
-		State: supervise.StateSuspended, SuspendedBy: source,
-	}, ""); err != nil {
-		t.Fatalf("create the architect claim of %s suspended by %s: %v", issue, source, err)
-	}
-	return token
+	return createArchitectClaim(t, sup, issue, supervise.StateSuspended, source)
 }
 
 // R2 of dispatch://INFRA-6630: a notice for a tree root's architect its own exit suspended resumes
 // it, as a notice for a released one wakes it: the row's attempt resumes the claim by rule, waits
 // on its backoff, and is delivered once the woken session holds its role. A root the operator or
-// the controller suspended stays suspended, and its notice is held for it as before. While a
-// project's pause stands, the exit-suspended root is not resumed either, and its notice is held.
-// At this change's base the notice of an exit-suspended root is held and the claim stays
-// suspended.
+// the controller suspended stays suspended, and its notice is held for it. While a project's pause
+// stands, the exit-suspended root is not resumed either, and its notice is held. With exitWake
+// taken away, the notice of an exit-suspended root is held and the claim stays suspended.
 func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

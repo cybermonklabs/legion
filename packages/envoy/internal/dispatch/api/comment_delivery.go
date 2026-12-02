@@ -34,7 +34,7 @@ import (
 // redirect is set only on a registry's session or on a Legion role no live session holds that is
 // kept for its next holder (registryRedirect, unheldRoleTarget): it carries the resolution the
 // listener's own answer gave, which the attempt records when the listener refuses the send, and
-// for such a role the role token the delivery is published on and kept for its first holder,
+// for such a role the role token the delivery is published on and kept for its next holder,
 // which pins no session.
 // unanswered says the lookup was cut short by its bound while the request was still live
 // (resolveMentionTarget), so the listener has not said who holds the target.
