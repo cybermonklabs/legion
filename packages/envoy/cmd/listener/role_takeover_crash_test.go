@@ -115,6 +115,7 @@ func crashRecordWhoseClaimNeverLanded(t *testing.T) {
 }
 
 func TestRecoveryDoesNotDeliverFromAnUncommittedClaim(t *testing.T) {
+	// Not parallel: it sets ENVOY_TAKEOVER_RECOVERY for the whole process with t.Setenv.
 	t.Setenv("ENVOY_TAKEOVER_RECOVERY", "on")
 	for _, tc := range []struct {
 		name               string
@@ -176,6 +177,7 @@ func TestRecoveryDoesNotDeliverFromAnUncommittedClaim(t *testing.T) {
 // record. A listener that turns recovery on while the record is still live copies its unread
 // frames as an ordinary takeover instead of treating the missing mark as proof the claim failed.
 func TestRecoveryCopiesACommittedRecordWrittenWithoutBinding(t *testing.T) {
+	// Not parallel: it sets the takeover-recovery setting for the whole process with t.Setenv.
 	t.Setenv(takeoverRecoverySetting, "")
 	rig := newCrashRig(t)
 	const previous, nextHolder, role = "ses_recovery_unbound_previous", "ses_recovery_unbound_next", "recovery-unbound"
@@ -215,6 +217,7 @@ func TestRecoveryCopiesACommittedRecordWrittenWithoutBinding(t *testing.T) {
 // A relay that sees a frame from P1 after B and then C took its role must bind that copy to P1's
 // committed takeover record. The live claim names B, so it cannot supply P1's deadline.
 func TestRecoveryRelayCopyUsesTheInitialTakeoverDeadlineAcrossAChain(t *testing.T) {
+	// Not parallel: it sets the takeover-recovery setting for the whole process with t.Setenv.
 	t.Setenv(takeoverRecoverySetting, "on")
 	rig := newCrashRig(t)
 	const previous, middle, current, role = "ses_recovery_chain_p1", "ses_recovery_chain_b", "ses_recovery_chain_c", "recovery-chain"
@@ -256,6 +259,7 @@ func TestRecoveryRelayCopyUsesTheInitialTakeoverDeadlineAcrossAChain(t *testing.
 // delivers nothing does so because of the winner's deadline: the next holder's own claim is
 // minutes old in every row.
 func TestRecoveryDeadlineStaysWithTheCommittedClaimWhoseReplyWasLost(t *testing.T) {
+	// Not parallel: its rows set ENVOY_TAKEOVER_RECOVERY for the whole process with t.Setenv.
 	for _, row := range []struct {
 		name         string
 		reaped       bool
