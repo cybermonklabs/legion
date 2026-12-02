@@ -26,6 +26,7 @@ const COMMENT_COLUMNS = [
   "route_used",
   "claim_used",
   "route_source",
+  "mention_attempt_session_id",
 ] as const;
 /** receipts.tsv's columns, in order: the output contract of `tq receipts`. */
 const RECEIPT_COLUMNS = [
@@ -354,7 +355,9 @@ export interface Pair {
   /** Why it was owed the comment, in OWED_REASONS order; empty when only addressed. */
   readonly reasons: readonly OwedReason[];
   readonly addressed: boolean;
-  readonly mentionSessionId: string;
+  /** The session the newest attempt names; empty for none, as an attempt Dispatch published for
+   *  a role's first holder names none. */
+  readonly mentionAttemptSessionId: string;
   /** One element per attempt, by attempt; an element is empty for an attempt with none. */
   readonly mentionEnvelopeIds: readonly string[];
   readonly mentionBtwReplyId: string;
@@ -481,7 +484,7 @@ export function commentsFrom(rows: readonly CommentRow[], problems: string[]): C
             target: row.target,
             reasons: OWED_REASONS.filter((reason) => owed.includes(reason)),
             addressed: row.addressed === "true",
-            mentionSessionId: row.mention_session_id,
+            mentionAttemptSessionId: row.mention_attempt_session_id,
             mentionEnvelopeIds: envelopes,
             mentionBtwReplyId: row.mention_btw_reply_id,
             mentionModes: modes,

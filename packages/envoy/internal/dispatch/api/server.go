@@ -255,11 +255,12 @@ type Deps struct {
 	ListenerRosterUncached bool
 	// OutboxPublishes is that an outbox publishes this deployment's events: cmd/dispatch sets it
 	// unless NATS is disabled (DISPATCH_NATS_DISABLED=1). A mention's send then goes only once no
-	// earlier event of its comment's owner still owes a send its session may take
+	// earlier event of its comment's owner still owes a send its recipient may take
 	// (model.MentionCopyHolderSQL, deliverResolvedCommentMention), the order the outbox keeps for its
-	// own sends. With no outbox no event is ever sent, so there is no order to keep with them and
-	// the wait would never end: the send goes at once, as it does in every test of this package
-	// that runs no outbox.
+	// own sends; the recipient is the session the send goes to, or the role whose first holder it is
+	// kept for (mentionCopyRecipientOf). With no outbox no event is ever sent, so there is no order
+	// to keep with them and the wait would never end: the send goes at once, as it does in every
+	// test of this package that runs no outbox.
 	OutboxPublishes bool
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
@@ -350,13 +351,20 @@ type DepsInput struct {
 	// EnvoyAccountTokenFile is the file holding Dispatch's own projected service-account token for
 	// the listener's audience (cmd/dispatch: ENVOY_ACCOUNT_TOKEN_FILE), which every listener call
 	// reads and presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
-	// EnvoyToken. It is the one credential the listener takes a send's role mark from.
+	// EnvoyToken. It is the one credential the listener takes a send's role mark, and the post a
+	// publish for a role's first holder delivers, from.
 	EnvoyAccountTokenFile string
 	// EnvoyGoogleAudience is the audience of the identity token the metadata server mints for
 	// Dispatch's Google Cloud machine (cmd/dispatch: ENVOY_ACCOUNT_GOOGLE_AUDIENCE), which every
 	// listener call presents in EnvoyToken's place (envoy.WithGoogleIdentity); empty presents none.
 	// With neither it nor EnvoyAccountTokenFile, Dispatch presents no identity and refuses every
-	// send for a role (envoy.ErrNoListenerIdentity).
+	// send marked with a role, and every publish for a role's first holder
+	// (envoy.ErrNoListenerIdentity): a send for a role route to a session it resolved for the role,
+	// the role's holder or the session the attempt recorded, and a publish for a role the Legion
+	// agent registry holds no entry for while its project answers, which names the post it delivers
+	// so the listener keeps it and tells Dispatch the end of its copy's hour (publishForRole). A send
+	// to a role's stopped newest agent the registry named carries no mark and needs no identity
+	// (sendResolvedDelivery).
 	EnvoyGoogleAudience string
 	// EnvoyTimeout replaces the listener client's window. Zero keeps the client's own default;
 	// a test exercising a receipt timeout sets a short one rather than waiting that out.

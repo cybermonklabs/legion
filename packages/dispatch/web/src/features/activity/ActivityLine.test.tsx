@@ -205,6 +205,45 @@ test("a comment activity keeps its view link", () => {
   }
 });
 
+// A comment's line and its view link are two words: an issue comment's line ends in "commented",
+// a word, so with nothing between them a person reads "commentedview", and the same for a
+// quoted line ("“Step one.”view").
+test("a comment activity's view link reads as a word of its own after the line", () => {
+  for (const [description, line] of [
+    ["commented", "commented view"],
+    ["commented on spec.md: “Step one.”", "commented on spec.md: “Step one.” view"],
+  ] as const) {
+    const event = {
+      ...base,
+      id: 8,
+      payload: {
+        anchor: null,
+        artifact_name: "",
+        ask_id: null,
+        author: { id: "alice", kind: "user" },
+        body: "On the issue itself.",
+        created_at: "2026-09-15T00:00:00Z",
+        edited_at: null,
+        id: "comment-2",
+        issue_key: "OPS-52",
+        reply_to: null,
+        resolved: false,
+        resolved_at: null,
+        resolved_by: null,
+        suggestion: null,
+      },
+      seq: 8,
+      type: "comment.created",
+    } as DispatchEvent;
+    const { cleanup, view } = renderLine(event, [description]);
+    try {
+      expect(view.container.textContent).toBe(line);
+    } finally {
+      cleanup();
+    }
+  }
+});
+
 // An agent the line names stays an agent until it is drawn: the claim it took names the
 // earlier holder through `AgentName`, a link to that session's live conversation.
 test("an agent the line names links to its live conversation", () => {

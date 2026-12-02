@@ -3262,6 +3262,20 @@ It names no other table, so a plain `create table` and `create index` in the run
 That release reads no notice either: the notices the listeners store meanwhile wait in the stream, and the first process of this release reads them from the stream's first one on, so a notice stored while the earlier release served is acted on as long as the stream still holds it.
 Before rolling back past `20261124134448`, run `select (select count(*) from outbox_role_copy_expiries where settled_at is null) + (select count(*) from outbox_role_undelivered_notes where posted_at is null)` and roll back only when it answers `0`, or let this build drain the rows first: the release before has no expiry pass, so a row left unsettled is an event that is neither kept again nor recorded undelivered, and a note left unposted is a message nobody posts.
 
+Migration `20261127073000_kept_delivery_expiries` creates `kept_delivery_expiries`, one row for each copy of Dispatch's delivery of a post that the listener kept for a role's first holder and whose expiry notice the outbox has read (`settleKeptDelivery` in `internal/dispatch/outbox/role_expiry_notices.go`), keyed by the copy's envelope id, the role, and the post's kind and id, with whether the listener began to forward the copy and never confirmed that forward (`forward_unconfirmed`).
+The outbox settles the attempts that are `queued` under the copy's envelope when it reads the notice, and records the row whether or not any is, because the API records an attempt `queued` in a transaction of its own and a notice can be read while the attempt is still `pending`.
+The API's settle reads the row under the same owner lock (`settleDeliveryAttempt` in `internal/dispatch/api`) and records the attempt `failed` in place of `queued`, so the attempt ends settled in either order, with the error that says whether the holder may already have the message.
+A row is kept for 73 hours after the outbox recorded it.
+That is the copy's hour on the role's kept lane (`roleKeepWindow` in `cmd/listener`), plus a margin of 72 hours for a Dispatch outage.
+The margin is set equal to `contracts.DeliveryDuplicateWindow`.
+The row has one reader: Dispatch's write of `queued` after the listener's `202 kept` answer.
+Dispatch can be down between the listener's notice and that write.
+The long bound keeps the row through such an outage.
+The rows are small.
+The outbox's expiry pass deletes a row past the bound (`pruneKeptDeliveryExpiries` in `internal/dispatch/outbox/role_expiry.go`, `store.KeptDeliveryExpiryRetention`), on its first pass and at most every 30 seconds after, on the publisher hold's holder.
+The migration names no existing table, so a plain `create table` in the runner's transaction locks nothing a request takes, and the release before it neither reads nor writes the table, so that release runs over the new schema unchanged and the census answers `0`.
+That release passes a delivery's notice over with one Error line, since its source event id is no number, so it writes no row while it serves, and nothing needs draining before a rollback past `20261127073000`: a row is only the record of a notice, and the release before has no settle that would read it.
+
 Migration `20261101144855_block_pointer_links` gives `block_refs` a nullable `to_types text[]`, the types a typed block's `block[]` pointer may point at (null:
 any), creates the function `block_ref_listed(to_types, to_id)`, true when `to_types` is null or no current `document_blocks` row of the target has a type outside it, and re-states `graph_edges` with `0142`'s arms, its `block_refs` arm listing a row only while `block_ref_listed` holds ("Reference graph" below states the typed block rules).
 The column is added with no default, so no row is rewritten, and the previous release, which neither reads nor writes it, keeps writing rows that hold null and so are listed as before.
@@ -4135,8 +4149,9 @@ DATABASE_URL=postgres://... envoy-dispatch census
 The census is one `repeatable read, read only` transaction over the migrations this binary carries that the database has not applied:
 every migration whose version `schema_migrations` does not record, the rule the runner applies them by (a database without that table records none, so everything is pending).
 For each it prints the tables the migration locks above ACCESS SHARE (`pgmigrate.CensusTables`), with each table's total size, its row count and the sessions holding locks on it;
-the transactions open longer than a minute anywhere in the database, and those whose age it cannot see (another role's without `pg_read_all_stats`, any with `track_activities` off, or a WAL sender's), which it tells from a session in no transaction by the virtual transaction id every transaction locks;
+the transactions open longer than a minute anywhere in the database, and those whose age it cannot see (another role's without `pg_read_all_stats`, any with `track_activities` off, or a WAL sender's), which it tells from a session in no transaction by the virtual transaction id every transaction locks, leaving out every session in state `idle`;
 and the count the migration's own census answers.
+An `idle` session holds no client transaction, yet it can show an `xact_start`: an idle-time interrupt (a shared-invalidation catchup, or a `NOTIFY` it handles while it waits for its client) runs a transaction of its own, which Postgres stamps with the start of the session's last client statement, however long ago that was.
 Postgres reads `pg_stat_activity` once per transaction and serves that copy until the transaction ends, while `pg_locks` is read anew each time, so before each read of lock holders and of long transactions the census discards that copy (`pg_stat_clear_snapshot()`), and it measures a transaction's age at that read (`clock_timestamp()`), not at its own start.
 The transaction gives `session_authorization`, `role` and `search_path` the values that `reset` gives them, as the runner does for each migration ("Database migrations" above), so a name resolves for the census as it resolves for the runner.
 Those tables are:
@@ -4428,7 +4443,7 @@ It refuses:
     An enabled event trigger does not take the admission away either, since an `insert` and an `update` fire none.
     A migration that writes rows of such a table any other way is refused with what is not bounded (`…, and lock table is not one`, `…, and an insert of 1,001 rows, above the 1,000 a bounded write may hold, is not one`), and one that writes none of its rows and is not exempt above is refused on the size alone;
 
-- a session holding a lock on a touched table whose transaction has been open at least a minute (`pgmigrate.CensusLongTransaction`):
+- a session holding a lock on a touched table whose transaction has been open at least a minute (`pgmigrate.CensusLongTransaction`), in any state but `idle`:
   the migration would give up on that lock during the rollout;
 
 - a session holding a lock on a touched table whose transaction's age the census cannot see.
@@ -4437,8 +4452,8 @@ It refuses:
   A session with `track_activities` off shows its state as `disabled` and no `xact_start` to every role, so it refuses too, and the refusal says so.
   Postgres never shows a WAL sender's `xact_start`, to any role, and a `replication=database` connection runs SQL, so it can hold a lock in a transaction of any age:
   a holder that shows no `xact_start` and a state other than `idle` refuses, of the census's own role too, and the refusal names its state.
-  Only an `idle` holder with no `xact_start` passes:
-  `pg_stat_activity` read it between transactions, in the query that read its lock, so the transaction holding that lock began or ended within that query.
+  Every `idle` holder passes, with an `xact_start` or without:
+  `pg_stat_activity` read it between transactions, in the query that read its lock, so the transaction holding that lock began or ended within that query, and an `xact_start` it shows is an idle-time interrupt's stamp (above), not the age of a transaction.
   A session caught at a statement's start or end reads `active` with no `xact_start` and refuses too, spuriously and only at that instant, so the census taken again passes it;
 
 - an autovacuum worker holding a lock on a touched table, only when Postgres will not cancel it for the migration.

@@ -68,7 +68,7 @@ func TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow(t *testing.T) {
 			`, issue.Key, earlierID, row.owed); err != nil {
 				t.Fatalf("set the earlier event owing %v: %v", row.owed, err)
 			}
-			by, err := served.mentionCopyHolderFor(ctx, model.Event{ID: laterID}, "s1")
+			by, err := served.mentionCopyHolderFor(ctx, model.Event{ID: laterID}, mentionCopyRecipient{session: "s1"})
 			if err != nil {
 				t.Fatalf("read the rule: %v", err)
 			}

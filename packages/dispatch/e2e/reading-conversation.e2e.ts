@@ -63,7 +63,7 @@ test("activity-event-body: a pinned Activity event draws every form of a stored 
   const row = page
     .getByRole("list", { name: "Issue activity" })
     .getByRole("listitem")
-    .filter({ hasText: "commented on" });
+    .filter({ hasText: "commented" });
   await expect(row).toHaveCount(1);
   await row.getByRole("button", { name: "Pin" }).click();
   await expect(row.getByRole("button", { name: "Unpin" })).toHaveAttribute("aria-pressed", "true");

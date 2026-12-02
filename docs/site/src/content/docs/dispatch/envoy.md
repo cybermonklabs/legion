@@ -290,7 +290,8 @@ dead letter of an expired copy goes to that session and there is none: its `erro
 and says that nothing was kept and why. Whether a live session holds the role is then read from
 the role bucket's and the session bucket's stream leaders, so a copy of either bucket that is
 behind refuses no message a live holder can take. The one publish that names no `source_session`
-and is kept is a role publish that names the Dispatch post it delivers (`dispatch_post`). The
+and is kept is a role publish that names the Dispatch post it delivers (`dispatch_post`),
+Dispatch's delivery of a comment's mention or a targeted message to a role's first holder. The
 listener takes that field from Dispatch's own verified principal alone (`ENVOY_DISPATCH_PRINCIPAL`)
 and refuses it `403` from every other caller. That copy gets no dead letter, since the listener
 stores an expiry notice for Dispatch instead (below). The one failed keep that is not a `404` is a
@@ -362,6 +363,28 @@ A role send the API refuses `404` also raises one exception on
 holder is no longer live and nothing was kept. A publish the listener hands off is not refused, so
 it raises none. That exception is only a bus signal: nothing re-sends a refused publish except the
 Legion daemon's own outbox notice, whose row retries by itself.
+
+When the listener holds no record of the session a comment's mention or a targeted message
+goes to, or calls that session gone, or names no holder of its role or a gone one, Dispatch reads
+the same registry before it records the listener's answer; for a role it reads the role token's
+newest entry. A session the registry names while the answering record of its project last said it
+answers, one whose idle issue pod its daemon released among them, is the attempt's session,
+whatever the delivery mode: Dispatch sends to it through the listener, which hands the message
+off, the attempt reads `sent`, and the reply the daemon posts as that session answers the
+attempt. A role the registry holds no entry for while its project answers is kept for its first
+holder: Dispatch publishes the message on the role's topic, on its own identity and naming the
+post it delivers (`dispatch_post`), and the attempt reads `queued` while the listener keeps the
+copy. When the listener's expiry notice of that copy reaches Dispatch, Dispatch records each
+attempt the copy carried that no session answered as `failed`, with no envelope, so a person can
+retry it. When the notice says `forward_unconfirmed`, the attempt's error says the holder may
+already have the message, and the targeted message's card warns beside its Retry that sending it
+in a different mode delivers it again. A notice that reaches Dispatch before it has recorded the
+attempt settles it all the same: Dispatch records the end of the copy
+(`kept_delivery_expiries`), and records the attempt `failed` when its send reports. Any other
+target, and a send the listener then refuses or only stores for the stopped session, keeps the
+answer the listener gave, as it did before Dispatch read the registry. No Legion daemon writes an
+answering record yet, so until one does Dispatch names no stopped session and keeps nothing for a
+role's first holder.
 
 An event Dispatch routes to a role that no live session holds is kept on the role for one hour,
 as a role message is. When that hour ends with no session taking it, Dispatch keeps the event
