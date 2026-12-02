@@ -76,19 +76,19 @@ write may have reached Dispatch, a connection to Dispatch that broke after the w
 GRANT_NOT_LIVE`), carries `Cipher-Proxy-Forwarded: unknown` and its `Cipher-Proxy-Code`: the
 write may be stored, so it is asked again under its key within the bound, and ends
 `{"write_outcome_unknown":"<code>"}` when no answer settles it. A call that Dispatch's check of
-the run's token
-(`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`, `tokenNotChecked`) turns away before
-anything is stored is asked again after the answer's `Retry-After`, or a second. Every CI write
-reaches Dispatch from a broker pod's address, so the jobs that write at one time share that
-check's bucket of the address. The whole call has one bound, 60 s from its start
-(`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`): one timeout, made where the call starts, is
-the signal every await of it runs under (`ResultBound`). The write
-client's deadline is that signal, its asks again under the key and the command's rounds start no
-later than 7 s before its end, a reserve greater than the 5 s Dispatch's check of a token waits on
-the broker, and a call turned away until then prints which turned it away with the last answer,
-its code named, and exits 1, with no `write_outcome_unknown`: only an attempt that may have
-reached a handler prints that line. An attempt the deadline ends before it is sent reached
-nothing.
+the run's token (`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`,
+`503 PROOF_STORE_UNAVAILABLE`, `tokenNotChecked`) turns away before anything is stored is asked
+again after the answer's `Retry-After`, or a second. Every CI write reaches Dispatch from a broker
+pod's address, so the jobs that write at one time share that check's bucket of the address. The
+whole call has one bound, 60 s from its start (`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`):
+one timeout, made where the call starts, is the signal every await of it runs under
+(`ResultBound`). The write client's deadline is that signal, its asks again under the key and the
+command's rounds start no later than 9 s before its end, a reserve greater than the 5 s Dispatch's
+check of a token waits on the broker plus the 2 s its proof spend waits on its proof store
+(`DISPATCH_TOKEN_CHECK_WAIT_MS` + `DISPATCH_PROOF_SPEND_WAIT_MS` + 2 s margin), and a call turned
+away until then prints which turned it away with the last answer, its code named, and exits 1, with
+no `write_outcome_unknown`: only an attempt that may have reached a handler prints that line. An
+attempt the deadline ends before it is sent reached nothing.
 
 `dispatch results --project` prints its lines and `--json` by the same rule of a runner's
 log as the command's own output. The

@@ -46,10 +46,11 @@ type IAPIdentity struct {
 // that, at WARN, as a fresh one would be.
 //
 // An expired assertion is logged at DEBUG, not WARN: IAP signs a fresh one for every request it
-// passes, so the one request that carries an old assertion is a websocket's heartbeat, which
-// re-checks the upgrade's assertion every few seconds and finds it expired once its ten minutes
-// are up (api.whileCallerResolves), at every socket of every person. Its error is logged whole,
-// since it is built only from a verified assertion and names only the exp IAP signed.
+// passes, so the one request that carries an old assertion is a websocket's credential check,
+// which re-checks the upgrade's assertion every api.Deps.CredentialCheck (1 second) and finds it
+// expired once its ten minutes are up (api.whileCallerResolves), at every socket of every person.
+// Its error is logged whole, since it is built only from a verified assertion and names only the
+// exp IAP signed.
 //
 // A refused assertion is logged by its class alone (oidc.Reason), never its error: for an
 // assertion whose signature failed, the error quotes the token's own unverified iss or aud

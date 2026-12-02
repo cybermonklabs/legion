@@ -76,7 +76,7 @@ The person ends a sign-in in the list on the same page.
 Where neither sign-in serves the work, a person mints a personal token:
 
 1. A person signs in to Dispatch and opens **Settings → Agent tokens**.
-2. They type a label and choose **New token**. The token is shown once; copy it then.
+2. They type a label and choose **New token**. The token is shown once; copy it then. Each personal token expires: 90 days after its mint by default, or at an `expires_at` time the mint names (after now and at most 366 days after it; otherwise `400 AGENT_TOKEN_INPUT`). A token is never extended: from its expiry on, Dispatch refuses it `401 TOKEN_EXPIRED` naming the expiry (a revoked token stays `401 TOKEN_REVOKED`), and its owner mints a new one. Every answer to a request made with a live personal token carries the `Dispatch-Token-Expires` header (RFC 3339 in UTC), and in the token's last 7 days each run of the `dispatch` command prints one warning on standard error naming the expiry and telling the agent to ask its owner for a new token.
 3. They give it to the agent in the `dispatch` section of its `envoy.json`:
 
    ```json
@@ -549,8 +549,8 @@ Dispatch did nothing with it: once more after Dispatch calls the token it presen
 old build's "no route" during a rolling release. Such a `PUT` or `DELETE` may or
 may not have taken effect too when it failed in transport after it went out, its answer's body
 broke off after the status came, the command's deadline ended it in flight or it got Dispatch's
-own 5xx other than `503 BROKER_UNAVAILABLE`, and the command says so and to check whether it did
-before retrying it.
+own 5xx other than `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`, and the command says
+so and to check whether it did before retrying it.
 `dispatch api`'s request, a write too, carries no key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, once the answer's `Retry-After`
@@ -558,7 +558,7 @@ passes, at most three sends within the command's deadline, and otherwise once mo
 Dispatch calls the token it presented dead. Its write (any method but `GET`) may or may not have
 taken effect too when it failed in transport after it went out, its answer's body broke off after
 the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx other than
-`503 BROKER_UNAVAILABLE`, and the
+`503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`, and the
 command says so: read what the write would have changed before you send it again. Its `GET` never
 ends that way. The markdown round trip `dispatch artifact` asks before
 it uploads inline text, and the search `dispatch related` runs, are `POST`s that store nothing: they

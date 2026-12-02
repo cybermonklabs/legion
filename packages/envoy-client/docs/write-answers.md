@@ -132,7 +132,7 @@ A transport failure after an attempt that may have reached Dispatch is wrapped i
 A connection that never opened reached nothing: the host refused it, its name did not resolve, or no route reached the host.
 So did a tunnel that a proxy refused to open, which Bun reports as `ERR_PROXY_TUNNEL`.
 A request that Dispatch's check of its broker token turned away before any handler ran reached nothing too.
-Those answers are `429 BROKER_TOKEN_RATE_LIMITED` and `503 BROKER_UNAVAILABLE` (`tokenNotChecked`).
+Those answers are `429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE` and `503 PROOF_STORE_UNAVAILABLE` (`tokenNotChecked`).
 A refusal carries its `Retry-After` as `retryAfterMs`.
 
 ## A write that landed with its answer gone

@@ -1,0 +1,29 @@
+kind: Changed
+body: |-
+  Personal agent tokens now expire (`expires_at` on `agent_tokens` and `agent_read_tokens`,
+  migration `20261202060032_agent_token_expiry`, which sets existing rows to 90 days after the
+  migration without rewriting them). A mint may name an `expires_at` after the database's `now()`
+  and at most 366 days after it (otherwise `400 AGENT_TOKEN_INPUT`), defaulting to 90 days after
+  the mint; token lists carry `expires_at`, scope changes keep it, and from `expires_at` on a
+  token is refused `401 TOKEN_EXPIRED` naming the expiry (revocation is checked first, keeping
+  `401 TOKEN_REVOKED`). Every answer to a live personal token carries the `Dispatch-Token-Expires`
+  header (RFC 3339 in UTC), including the `101` of `/ws/live`.
+
+  Each Dispatch server process now keeps resolved credential identities in an in-memory LRU cache
+  (`identity.Cache`, at most 65,536 entries, 5 s TTL cut to a membership confirmation's remaining
+  age or a personal token's expiry, never keeping unknown tokens) and drops its own entries at once
+  on sign-out, membership end, sign-in under another account, token revoke or token scope change.
+  Open `/ws/live` and `/ws/doc/{room}` sockets now re-resolve their caller every 1 s
+  (`api.Deps.CredentialCheck`, overridable under `DISPATCH_TEST_HOOKS=1` via
+  `DISPATCH_TEST_CREDENTIAL_CHECK`), apart from the live socket's 15 s ping and heartbeat frame
+  (`StreamHeartbeat`), using `ciphertoken.Verifier.LiveUntil` for broker tokens without spending
+  the source address's rate bucket and writing no frame after the cancel.
+
+  `store.DPoPProofs.CheckAndSetDPoPProofUsed` now bounds its spend statement at 2 s
+  (`proofSpendTimeout`), and a proof-store failure answers `503 PROOF_STORE_UNAVAILABLE` with
+  `Retry-After: 1` (logging the failure class alone) instead of `503 BROKER_UNAVAILABLE`.
+  `/metrics` now serves the histogram `envoy_dispatch_auth_duration_seconds{credential}` timing
+  each request's and socket upgrade's credential resolution and access gates by credential kind.
+time: 2026-12-02T14:01:38Z
+custom:
+  Issue: INFRA-7327

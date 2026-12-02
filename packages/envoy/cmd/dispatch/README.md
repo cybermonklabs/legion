@@ -85,6 +85,7 @@ Each item below names a variable, then its purpose.
   and `POST /api/v1/writes/_test/slow` `{method, path, delay_ms}` makes every keyed run of that method and exact path wait `delay_ms` once its key is claimed.
   The first four act on every process serving the database, whichever one the call reached (Running more than one process, below), and the flag costs each process one more Postgres connection outside the shared pool, the one those hooks listen on.
   A hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment (`POST /api/v2/_test/live/disconnect`, `POST /api/v2/_test/artifacts/{id}/outside-schema`), mounted only with this flag, and the `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
+  Under this flag alone, `DISPATCH_TEST_CREDENTIAL_CHECK` (a positive Go duration, default `1s`) replaces how often open document and live sockets resolve their caller again (`api.Deps.CredentialCheck`), for a test that shows what a longer check leaves open; boot refuses it without `DISPATCH_TEST_HOOKS=1`.
   Leave unset in every real deployment.
 
 - `DISPATCH_DEV_SIGNIN`
@@ -329,9 +330,9 @@ Each refusal is its own code and none repeats the token:
 — a proof is single use by its `jti` and target URI), `401 BROKER_TOKEN_KEY_MISMATCH` (a sound proof signed by a key that is not the token's), `401 BROKER_TOKEN_NOT_A_SESSION` (the token is live but is no session's credential:
 it names no session, it names neither a person nor a service, it was issued to a client other than the exchange a session's token comes from, which a machine login's own access token is, or its project scope and its OAuth scope are a shape no broker mints (the scope `read` or a cut beside the project scope `named` or `person`, the project scope `public` beside a person, without a service or beside any OAuth scope or a cut, the project scope `named` beside no person and any OAuth scope, the project scope `none` or a narrowed one in any shape but a read-only token's, or the scope `approve` in any shape but an approve-only token's; `ciphertoken.ErrNotASession` holds the whole list)
 — Dispatch records a write under the session its credential proved, so it acts on none of these rather than letting a body name a session for a credential that names none), `429 BROKER_TOKEN_RATE_LIMITED` (the introspection bucket of this caller address, `auth.ForwardedAddress` under `DISPATCH_TRUSTED_PROXY_RANGES` (above), is empty;
-nothing was asked of the broker) and `503 BROKER_UNAVAILABLE` (the broker answered nothing, so the token was never judged
-— a 503 for the reason `OIDC_ISSUER_UNAVAILABLE` is one).
-The live socket (`GET /ws/live`) re-resolves its caller every heartbeat from the request that opened it, and for this credential that re-resolution is the broker's introspection answer alone:
+nothing was asked of the broker), `503 BROKER_UNAVAILABLE` (the broker answered nothing, so the token was never judged
+— a 503 for the reason `OIDC_ISSUER_UNAVAILABLE` is one), and `503 PROOF_STORE_UNAVAILABLE` with `Retry-After: 1` (Dispatch's own DPoP proof store, `store.DPoPProofs`, failed to record the proof or did not answer within its 2-second bound `proofSpendTimeout`; the broker had answered and nothing ran, and the log line `dispatch: the DPoP proof store could not record a proof` names only the failure class, never the caller's `jti` or `htu`).
+The live socket (`GET /ws/live`) re-resolves its caller every second (`api.Deps.CredentialCheck`, apart from the 15-second `StreamHeartbeat` ping and heartbeat frame) from the request that opened it, and for this credential that re-resolution asks `ciphertoken.Verifier.LiveUntil` — the verifier's kept introspection answer, or a fresh introspection once it ends, spending nothing of the source address's rate bucket:
 the upgrade's proof authenticated it and cannot be presented a second time.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
@@ -393,7 +394,7 @@ While it holds, a writer's read-through finds the repository unreadable, an answ
 No cap bounds a read-only caller's reads.
 The undo is to end the poll, or to end the read-only token, by its kind:
 
-- A personal token: `DELETE /api/v1/me/agent-tokens/{id}`, which answers `401 TOKEN_REVOKED` from the next request.
+- A personal token: `DELETE /api/v1/me/agent-tokens/{id}`, which drops the token from the writing process's identity cache at once (so that process answers `401 TOKEN_REVOKED` from the next request) and closes sockets and refuses requests on every other process once that process's 5-second cache entry ends.
 
 - One the broker narrowed from a person's sign-in: the sign-in's revoke (`POST /api/v1/signins/{id}/revoke`).
 
@@ -412,11 +413,13 @@ The undo is to end the poll, or to end the read-only token, by its kind:
 
 A rate limit GitHub already answered still ends at its own time, whichever undo is taken.
 
-Dispatch stops serving a read-only broker token at most ten seconds after the broker ends it: Dispatch reuses a live answer for `ciphertoken.AffirmativeCacheTTL`, five seconds, from the introspection that gave it, and an introspection already in flight when the token ends may take `introspectTimeout`, five seconds, to finish.
+Each Dispatch server process keeps the identity a credential resolved to in its in-memory identity cache (`identity.Cache`, at most 65,536 entries, LRU) for at most 5 seconds (`identity.IdentityCacheTTL`), never outliving a membership confirmation's remaining age or a personal token's `expires_at`, and drops its own entry at once when it writes a sign-out, a membership end, a sign-in under another Google account, a token revoke or a token scope change.
+Within 10 seconds of a sign-out, a sign-in `Membership` ends, or a personal token's revoke or expiry, every Dispatch server process refuses the credential on each request, closes each live socket and each document socket that it opened (re-checking every second, `api.Deps.CredentialCheck`), and writes that socket no frame after its close (`liveSocket.write` checks the cancelled context before every frame).
+For a broker token that the secrets broker no longer holds live, Dispatch reuses a live answer for `ciphertoken.AffirmativeCacheTTL`, five seconds, from the introspection that gave it (an introspection already in flight when the token ends may take `introspectTimeout`, five seconds, to finish), and a socket check adds at most one second to that time.
 
 The other mounts outside the table read no broker token: `/ws/doc/{room}` answers a read-only broker token `401`, and `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics` take no broker token at all.
 `/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of the five makes a write for it.
-The document socket's heartbeat re-checks the browser credential it was admitted with, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried (Identity, above), and nothing the request carries beside it (`api.signInStillResolves`), so a read-only token sent beside a cookie cannot keep that socket open once the cookie ends.
+The document socket's 1-second credential check re-checks the browser credential it was admitted with, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried (Identity, above), and nothing the request carries beside it (`api.signInStillResolves`), so a read-only token sent beside a cookie cannot keep that socket open once the cookie ends.
 A service whose verifier does not set the switch, the Envoy listener among them, answers a read-only broker token `401`, and the NATS auth service, which reads the broker's answer through `ciphertoken.SessionCaller` with the switch off, refuses a connection that presents one as `not_a_session`.
 
 A results token is the token the broker mints from a result entry's grant (`BROKER_EXCHANGE_RESULT_WORKFLOWS`) for one GitHub Actions run.
@@ -1107,11 +1110,11 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   An unsafe request that carries an assertion is held to the origin of the address its `Host` names as one with a session cookie is (`enforceCookieOrigin`, `403 ORIGIN_REFUSED`), since a browser sends IAP's cookie with another site's request and IAP adds an assertion to it.
   Dispatch runs no sign-in of its own, so `/auth/start` answers `503 SIGNIN_UNCONFIGURED`, and `POST /auth/logout` signs nobody out of IAP: the next request carries IAP's next assertion.
 
-- Under `iap`, a websocket is the one request whose assertion ages: the live socket and the document socket re-check the assertion their upgrade carried on every heartbeat (15 seconds, `api.whileCallerResolves`), and Google gives an assertion at most ten minutes and the skew.
-  Once that assertion has expired, and IAP's keys still verify it and its person is still admitted, the heartbeat rotates the socket rather than cutting it (`identity.ErrCredentialExpired`):
+- Under `iap`, a websocket is the one request whose assertion ages: the live socket and the document socket re-check the assertion their upgrade carried every second (`api.Deps.CredentialCheck`, `api.whileCallerResolves`, apart from the live socket's 15-second `StreamHeartbeat` ping), and Google gives an assertion at most ten minutes and the skew.
+  Once that assertion has expired, and IAP's keys still verify it and its person is still admitted, the check rotates the socket rather than cutting it (`identity.ErrCredentialExpired`):
   the live socket closes with `4001` (reason `credential expired`), on which the page reopens it at once and shows nothing, and the document socket with `4412` (`DOC_ADMISSION_REVOKED`), on which the provider reconnects.
   The reopened socket's upgrade carries a fresh assertion, judged again as any upgrade is, so no socket is served past its assertion, and an IAP user's sockets each reopen about every ten minutes.
-  Any other refusal on a heartbeat closes the socket as before, an expired assertion that IAP's keys no longer verify (a key IAP withdrew) or whose person the rule no longer admits included: `1008` on the live socket, and no close frame (`1006`) on the document socket.
+  Any other refusal at a check closes the socket as before, an expired assertion that IAP's keys no longer verify (a key IAP withdrew) or whose person the rule no longer admits included: `1008` on the live socket, and no close frame (`1006`) on the document socket.
 
 - `header:X-Dispatch-User` is for tests and local harnesses only, never for a production Dispatch deployment.
   It accepts the `X-Dispatch-User` header's value, lowercases it and records the person.
@@ -5425,7 +5428,7 @@ Each item below names a field of the line, then what it holds.
   The milliseconds the request spent in database statements made on its own context: each statement from its send to its end, as the store's pgx tracer sees it (`store.requestTimer`).
   A query ends when its rows close, so the time the handler spends reading and scanning its rows is inside its time; a batch runs from its send to the close of its results.
   Statements the request runs side by side each add their own time, so `db_ms` can pass `elapsed_ms`.
-  Work Dispatch runs on a context of its own adds nothing: the listener fetch behind `roster_wait_ms` and its write of the stored copy, the work a request hands to the background (a broadcast's delivery, a question's answering run and the store of display trees, each on a context that masks the request's line, `api.detachedFrom`), and a websocket's heartbeat checks of its caller.
+  Work Dispatch runs on a context of its own adds nothing: the listener fetch behind `roster_wait_ms` and its write of the stored copy, the work a request hands to the background (a broadcast's delivery, a question's answering run and the store of display trees, each on a context that masks the request's line, `api.detachedFrom`), and a websocket's 1-second credential checks of its caller.
 
 - `db_calls`
 
@@ -5485,7 +5488,7 @@ The four fields after `bytes` are on every line, `0` when the request spent noth
 The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, and a live socket's line carries `web_build` from the one query parameter that names it.
 The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
 
-A websocket resolves its caller again on every heartbeat, and that resolution does not change the line: it names the caller the connection was admitted as.
+A websocket resolves its caller again every second (`api.Deps.CredentialCheck`), and that resolution does not change the line: it names the caller the connection was admitted as.
 
 Every route the server answers writes one:
 every `/api/v1` route, the document websocket and the live socket (`/ws/live`), `/auth/*`, the GitHub proxy `/api/github/rest/`, and the 404 an `unmatched` path gets (a known path called with a method its route does not serve is one too).
