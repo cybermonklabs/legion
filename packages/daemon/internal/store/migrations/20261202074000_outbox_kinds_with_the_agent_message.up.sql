@@ -7,12 +7,12 @@
 -- pause holds it, and it holds the issue's pod (the store's idleWaitingKinds).
 --
 -- The outbox's kind check is one list, so it is rewritten whole naming every kind: the list of
--- 20261201223438_merged_new_work, its forty kinds in order, with agent_message added. The
--- forty-one kinds cover every outbox lane (record.LaneKinds) and the close wait's close_read,
+-- 20261202072600_task_copies, its forty-one kinds in order, with agent_message added. The
+-- forty-two kinds cover every outbox lane (record.LaneKinds) and the close wait's close_read,
 -- close_wait_publish and merge_read. Migrate applies every unrecorded migration in version
--- order. This version stands above 20261201223438 and every earlier kind list, none of which
--- names agent_message. It must still name every kind of 20261201223438's list, including
--- project_controller_publish, retro_bound and the three state kinds (state_change,
+-- order. This version stands above 20261202072600 and every earlier kind list, none of which
+-- names agent_message. It must still name every kind of 20261202072600's list, including
+-- task_branch, project_controller_publish, retro_bound and the three state kinds (state_change,
 -- state_admission, state_boot). A database main's release migrated can hold a queued row of each
 -- kind. If this list omits one, ADD CONSTRAINT fails on that row (SQLSTATE 23514) and Migrate
 -- fails with it (store's TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations).
@@ -23,13 +23,14 @@
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
 -- ON_ERROR_STOP=1 (docs/kubernetes.md, "Reaching the daemon's database by hand"). The check the
--- release before stands on is 20261201223438's: it writes and runs no agent_message row, since it
+-- release before stands on is 20261202072600's: it writes and runs no agent_message row, since it
 -- puts the kind in no lane and its outbox runs a row only on the lane of its kind (record's
 -- UnfinishedLanes leaves out a kind no lane holds). The way back deletes each queued
--- agent_message row, restores the forty-kind check from 20261201223438 (keeping queued
--- project_controller_publish rows), and deletes this version's row.
+-- agent_message row, restores the forty-one-kind check from 20261202072600 (keeping queued
+-- task_branch and project_controller_publish rows), and deletes this version's row.
+-- To roll back past 20261202072600_task_copies, run its way back next, from its header.
 -- To roll back past 20261201223438_merged_new_work or 20261201223437_done_by_checks, run their
--- own ways back next, in descending version order, as their headers and docs/kubernetes.md say.
+-- own ways back in descending version order, as their headers and docs/kubernetes.md say.
 -- To roll back past 20261129041016_drop_merge_holds or 20261126164240_run_retros, then follow
 -- "Rolling back or recovering controller publication" in docs/kubernetes.md: with publishers
 -- stopped, delete every queued project_controller_publish row, drop the partial unique index
@@ -52,7 +53,7 @@
 --   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
 --   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
 --   'state_change', 'state_admission', 'state_boot', 'retro_bound', 'project_controller_publish',
---   'close_read', 'close_wait_publish', 'merge_read'));
+--   'close_read', 'close_wait_publish', 'merge_read', 'task_branch'));
 -- delete from schema_version where version = 20261202074000;
 -- commit;
 alter table outbox drop constraint if exists outbox_kind_check;
@@ -64,4 +65,4 @@ alter table outbox add constraint outbox_kind_check check (kind in (
   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
   'state_change', 'state_admission', 'state_boot', 'retro_bound', 'project_controller_publish',
-  'close_read', 'close_wait_publish', 'merge_read', 'agent_message'));
+  'close_read', 'close_wait_publish', 'merge_read', 'task_branch', 'agent_message'));

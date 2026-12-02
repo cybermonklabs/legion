@@ -13,7 +13,10 @@ import (
 // the release before the one that adds versions, with each migration that sorts above them and
 // landed beside it. A caller names each version it leaves out, and with each every version that
 // depends on it: the merged-new-work migration alters the done-by-checks one's table of defects, so
-// leaving out 20261201223437 leaves out 20261201223438 too.
+// leaving out 20261201223437 leaves out 20261201223438 too, and the task copies' migration
+// (migrations.TaskCopies) writes outbox_kind_check above both, so leaving out either leaves it
+// out too, along with the answer loop's agentMessageKindVersion. Otherwise an older rewrite
+// would become the last writer when the omitted migrations run on upgrade.
 func migrateAllBut(t *testing.T, store *Store, versions ...int) {
 	t.Helper()
 	ctx := context.Background()
@@ -37,12 +40,13 @@ func migrateAllBut(t *testing.T, store *Store, versions ...int) {
 // reads its kinds from the lanes, leaves them out.
 var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish", "merge_read"}
 
-// At the merged-new-work release, the outbox check admits every lane kind except agent_message,
-// which a later migration adds. It also admits the three close-wait kinds and refuses
-// merge_holds_changed. Exercise the same migration orders as
-// TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan and one more: a database
-// with every migration of this release but done-by-checks and merged-new-work. The upgrade
-// applies their lists after the controller publication's, as it does on a fresh database.
+// At the task copies' release, the outbox check admits every lane kind, project_controller_publish
+// and task_branch among them, except agent_message, which a later migration adds. It also admits
+// the three close-wait kinds and refuses merge_holds_changed. Exercise the same migration orders
+// as TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan and one more: a database
+// with every migration through the task copies except done-by-checks, merged-new-work and task
+// copies. The upgrade applies those three lists after controller publication's, as it does on a
+// fresh database.
 func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()
@@ -50,7 +54,7 @@ func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t 
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	// Test the historical check, before the answer loop's migration rewrites it.
-	all = slices.DeleteFunc(all, func(m migrations.Migration) bool { return m.Version > mergedNewWorkVersion })
+	all = slices.DeleteFunc(all, func(m migrations.Migration) bool { return m.Version > migrations.TaskCopies })
 	var kinds []record.OutboxKind
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
@@ -72,8 +76,8 @@ func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t 
 		{"a database at the idle release", func(m migrations.Migration) bool {
 			return !thisRelease[m.Version] && m.Version <= idleRelease
 		}},
-		{"a database with every migration but done_by_checks and merged_new_work", func(m migrations.Migration) bool {
-			return m.Version != doneByChecksVersion && m.Version != mergedNewWorkVersion
+		{"a database with every migration but done_by_checks, merged_new_work and task_copies", func(m migrations.Migration) bool {
+			return m.Version != doneByChecksVersion && m.Version != mergedNewWorkVersion && m.Version != migrations.TaskCopies
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
