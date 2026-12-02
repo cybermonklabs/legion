@@ -1367,25 +1367,108 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	resolved := ResolvedMention{Target: target, Delivery: input.Delivery}
-	// The send outlives the request's connection, as createStoredMessage's does: the attempt is
-	// committed before the listener call, a cut connection must not strand it, and one a process
-	// death strands the delivery sweep resumes.
-	attempt, held, err := s.deliverResolvedCommentMention(
-		context.WithoutCancel(r.Context()), comment, created, resolved, actor, attemptClaim{}, s.newTakeoverRetry(),
-	)
+	attempt, err := s.openOrResumeCommentRetry(r.Context(), comment, created, target, input.Delivery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if held != nil {
-		// The session must take an earlier event of the comment's owner first, or may: the
-		// attempt is pending, and the mention sender's lane for that session sends it once the
-		// outbox has sent that event. The answer is the pending attempt, as a send still on its
-		// way is.
-		s.mentions.enqueue(context.WithoutCancel(r.Context()), held.send(created, actor, s.newTakeoverRetry()))
-	}
 	WriteJSON(w, http.StatusCreated, attempt)
+}
+
+// openOrResumeCommentRetry runs the claim transaction of a mention Retry (retryCommentMention):
+// it locks the comment and its mention, resumes the lowest pending attempt nobody holds or opens
+// a fresh claimed attempt, and commits that attempt's delivery intent under the comment's
+// comment.created event in the same transaction (unless the attempt already holds one). Neither
+// the listener nor the in-process mention sender is called.
+func (s *server) openOrResumeCommentRetry(
+	ctx context.Context, comment model.Comment, created model.Event, target, delivery string,
+) (model.CommentDelivery, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return model.CommentDelivery{}, err
+	}
+	defer tx.Rollback(ctx)
+	stored, err := s.lockedCommentAllowingClosed(ctx, tx, comment.ID)
+	if err != nil {
+		return model.CommentDelivery{}, err
+	}
+	if stored.DeletedAt != nil {
+		return model.CommentDelivery{}, deletedPostError(refs.ItemComment)
+	}
+	var mentionMode string
+	if err := tx.QueryRow(ctx, `
+		select delivery from comment_mentions where comment_id = $1 and target = $2 for update
+	`, stored.ID, target).Scan(&mentionMode); err != nil {
+		return model.CommentDelivery{}, err
+	}
+	var takeable bool
+	pending, err := scanCommentDelivery(tx.QueryRow(ctx, `
+		select `+commentDeliveryColumns+`, `+model.DeliveryClaimFreeSQL+`
+		from comment_deliveries
+		where comment_id = $1 and target = $2 and state = 'pending'
+		order by attempt
+		limit 1
+		for update
+	`, stored.ID, target), &takeable)
+	var attempt model.CommentDelivery
+	var claimedAt time.Time
+	switch {
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		return model.CommentDelivery{}, err
+	case err == nil && takeable:
+		attempt, err = scanCommentDelivery(tx.QueryRow(ctx, `
+			update comment_deliveries set claimed_at = now()
+			where comment_id = $1 and target = $2 and attempt = $3
+			returning `+commentDeliveryColumns+`, claimed_at
+		`, stored.ID, target, pending.Attempt), &claimedAt)
+		if err != nil {
+			return model.CommentDelivery{}, err
+		}
+	default:
+		attempt, err = scanCommentDelivery(tx.QueryRow(ctx, `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at)
+			values (
+				$1, $2,
+				(select coalesce(max(attempt), 0) + 1 from comment_deliveries where comment_id = $1 and target = $2),
+				$3, 'pending', now()
+			)
+			returning `+commentDeliveryColumns+`, claimed_at
+		`, stored.ID, target, delivery), &claimedAt)
+		if err != nil {
+			return model.CommentDelivery{}, err
+		}
+	}
+	var intentIDs []string
+	intentID, inserted, err := insertDeliveryIntentTx(ctx, tx, deliveryIntentInsert{
+		postKind:   model.IntentPostComment,
+		postID:     stored.ID,
+		target:     target,
+		attempt:    attempt.Attempt,
+		eventOwner: commentEventOwnerKey(stored),
+		addressee:  intentAddressee(target),
+		reason:     model.IntentReasonMention,
+		delivery:   attempt.Delivery,
+		dedupeID:   model.CommentMentionIdempotencyKey(stored.ID, target, mentionMode),
+	}, &created.ID, int64(created.Seq), claimedAt)
+	if err != nil {
+		return model.CommentDelivery{}, err
+	}
+	if inserted {
+		intentIDs = append(intentIDs, intentID)
+	}
+	if s.beforeDeliveryCommit != nil {
+		if err := s.beforeDeliveryCommit(ctx, tx, deliveryWrite{
+			PostKind:  model.IntentPostComment,
+			PostID:    stored.ID,
+			IntentIDs: intentIDs,
+		}); err != nil {
+			return model.CommentDelivery{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return model.CommentDelivery{}, err
+	}
+	return attempt, nil
 }
 
 // commentReplyInput is the body of POST /api/v1/comments/{id}/reply and of POST

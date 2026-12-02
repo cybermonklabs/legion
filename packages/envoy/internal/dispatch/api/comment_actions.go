@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // lockedComment is the prologue of every change to an existing comment that a closed owner
@@ -279,6 +281,12 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	bodyParties := text.ExtractAt(input.Body, s.deps.Origins)
+	parties, err := commentPartiesOf(commentInput{}, bodyParties)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var carried *refs.CarriedEdit
 	if input.Blocks != nil {
 		if input.BaseRevision == nil {
@@ -314,6 +322,31 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	existingMentionsMap, err := s.loadCommentMentions(r.Context(), tx, []string{comment.ID})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	existingMentions := existingMentionsMap[comment.ID]
+	existingTargets := make(map[string]struct{}, len(existingMentions))
+	for _, m := range existingMentions {
+		existingTargets[m.Target] = struct{}{}
+	}
+	var addedMentions []model.Mention
+	for _, target := range parties.targets {
+		if _, had := existingTargets[target]; had {
+			continue
+		}
+		addedMentions = append(addedMentions, mentionForTarget(target, "steer"))
+	}
+	if len(existingMentions)+len(addedMentions) > 10 {
+		writeError(w, r, apicode.MentionInput, "mentions allow at most 10 targets")
+		return
+	}
+	allMentions := append(slices.Clone(existingMentions), addedMentions...)
+	slices.SortFunc(allMentions, func(a, b model.Mention) int {
+		return strings.Compare(a.Target, b.Target)
+	})
 	// Everything up to Commit is the read phase (Docs.Join): this route and ProjectMark queue their
 	// writes on the ledger, in the order made, and Commit sends them as one batch. edited_at is the
 	// transaction's now(), which the queued update writes, read here so the projection and the
@@ -334,6 +367,33 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	previousBody := comment.Body
 	comment.Body = input.Body
 	comment.EditedAt = timestampPtr(&editedAt)
+	comment.Mentions = allMentions
+	addedAttempts := make([]model.CommentDelivery, len(addedMentions))
+	for index, mention := range addedMentions {
+		if err := queueExec(ledger, `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id, added_at)
+			values ($1, $2, $3, $4, $5)
+		`, comment.ID, mention.Target, mention.Delivery, mention.SessionID, editedAt); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			b.Queue("", `
+				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at)
+				values ($1, $2, 1, $3, null, null, 'pending', now())
+				returning `+commentDeliveryColumns,
+				comment.ID, mention.Target, mention.Delivery,
+			).QueryRow(func(row pgx.Row) error {
+				attempt, err := scanCommentDelivery(row)
+				addedAttempts[index] = attempt
+				return err
+			})
+			return nil
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if err := queuePostBodyHistory(ledger, refs.ItemComment, comment.ID, previousBody, actor); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -365,6 +425,41 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var intentIDs []string
+	if len(addedMentions) > 0 {
+		ownerKey := commentEventOwnerKey(comment)
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			for _, mention := range addedMentions {
+				queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
+					postKind:   model.IntentPostComment,
+					postID:     comment.ID,
+					target:     mention.Target,
+					attempt:    1,
+					eventOwner: ownerKey,
+					addressee:  intentAddressee(mention.Target),
+					reason:     model.IntentReasonMention,
+					delivery:   mention.Delivery,
+					dedupeID:   model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery),
+				}, &intentIDs)
+			}
+			return nil
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if s.beforeDeliveryCommit != nil {
+			if err := ledger.AfterWrites(func(*store.WriteBatch) error {
+				return s.beforeDeliveryCommit(r.Context(), tx, deliveryWrite{
+					PostKind:  model.IntentPostComment,
+					PostID:    comment.ID,
+					IntentIDs: intentIDs,
+				})
+			}); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+	}
 	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -373,6 +468,16 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if len(addedMentions) > 0 {
+		comment.Mentions = allMentions
+		comment.Deliveries = append(comment.Deliveries, addedAttempts...)
+		slices.SortFunc(comment.Deliveries, func(a, b model.CommentDelivery) int {
+			if cmp := strings.Compare(a.Target, b.Target); cmp != 0 {
+				return cmp
+			}
+			return a.Attempt - b.Attempt
+		})
 	}
 	s.publish(r.Context(), *event)
 	s.storeDisplayTrees(r.Context(), comment.ID, input.Body)

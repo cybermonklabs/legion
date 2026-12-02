@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -46,21 +45,8 @@ import (
 // Broadcasting needs the person scope (its route's OAuthScopes, at /api/v1 its declaration's and
 // at /api/v2 the row's), like the one-session route it is built from.
 
-// broadcastDeliveryWorkers is how many recipients are delivered to at once, once the create
-// request has already answered. Each worker takes a tracking context of its own
-// (store.ForConcurrentRead): the pool's one-connection guard is per context, so workers sharing
-// one would both trip it and race on its flag. Four keeps a large send's wall time down without
-// holding more than four of the shared pool's connections for one broadcast.
+// broadcastDeliveryWorkers bounds the concurrency of delivery workers (used by delivery_sweep.go).
 const broadcastDeliveryWorkers = 4
-
-// broadcastSend is one recipient's message and the attempt the sender owes it: the attempt the
-// write opened for a new send, and the attempt a repeat found owed (owedMessageAttempts).
-// Every send is bound to an attempt, so two senders that both find a recipient owed deliver one
-// frame between them rather than one each.
-type broadcastSend struct {
-	message model.Message
-	attempt int
-}
 
 // broadcastResolveConcurrency is how many per-session listener reads a send has in flight
 // while it resolves its recipients, and broadcastResolveTimeout is how long the whole
@@ -246,20 +232,6 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	// one of its recipients. Every recipient's attempt, receipt and reply reaches an open
 	// broadcast view over the live event feed, so nothing is lost by answering first.
 	//
-	// The delivery runs on a context detached from the request, and the server's background
-	// wait holds shutdown for it (waitBackground): SIGTERM cancels the server's lifetime before
-	// http.Server.Shutdown drains, so a delivery bound to the lifetime was cut off by a deploy
-	// with recipients it had not reached. A deploy that kills the process before they all settle
-	// leaves owed recipients the delivery sweep resumes (resumeOwedDeliveries), and a repeat under
-	// the key resumes them too (replayBroadcast).
-	sends := make([]broadcastSend, 0, len(created.Recipients))
-	for _, recipient := range created.Recipients {
-		// The write opened each recipient's first attempt, unclaimed, so every worker is bound
-		// to that attempt rather than opening one of its own.
-		sends = append(sends, broadcastSend{message: recipient.Message.Message, attempt: 1})
-	}
-	sending := detachedFrom(r.Context())
-	s.detached.goDetached(func() { s.deliverBroadcast(sending, sends, delivery, actor) })
 	// The send's own answer carries the body it has just stored the tree of, so it is read where
 	// it stands rather than from the table.
 	shapeBuilt(wantsDisplayTrees(r), created.attachTrees)
@@ -494,6 +466,7 @@ func (s *server) writeBroadcast(
 	}
 	events := make([]model.Event, 0, len(recipients))
 	sent.Recipients = make([]broadcastRecipient, 0, len(recipients))
+	var intentIDs []string
 	for position, recipient := range recipients {
 		target := "session:" + recipient.sessionID
 		// Each copy's node goes in before its row, between the sender and the recipient, the
@@ -538,33 +511,58 @@ func (s *server) writeBroadcast(
 		if err != nil {
 			return broadcastRead{}, nil, err
 		}
-		// The event and what the copy's node write stated under it, in one batch
-		// (appendCausingEvent).
-		event, err := s.appendCausingEvent(ctx, tx, messageEvent(message, "message.created", actor, payload), messageNode)
-		if err != nil {
+		// The event, what the copy's node write stated under it, its claimed attempt 1 and its
+		// delivery intent, in one batch: the outbox relays each copy after the commit, keeping the
+		// claim so older builds' senders do not send it again.
+		var event model.Event
+		var attempt model.MessageDelivery
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			if err := s.deps.Events.QueueAppend(b, messageEvent(message, "message.created", actor, payload), func(written model.Event) {
+				event = written
+			}); err != nil {
+				return err
+			}
+			graphstore.QueueCaused(b, messageNode, graphstore.LatestEvent)
+			b.Queue("", `
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
+				values ($1, 1, $2, $3, 'pending', now(), $4)
+				returning `+messageDeliveryColumns,
+				message.ID, delivery, recipient.sessionID, author,
+			).QueryRow(func(row pgx.Row) error {
+				var err error
+				attempt, err = scanMessageDelivery(row)
+				return err
+			})
+			queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
+				postKind:      model.IntentPostBroadcast,
+				postID:        message.ID,
+				target:        target,
+				attempt:       1,
+				eventOwner:    "agent:" + recipient.sessionID,
+				addressee:     recipient.sessionID,
+				reason:        model.IntentReasonBroadcast,
+				delivery:      delivery,
+				connectedOnly: false,
+				dedupeID:      message.ID + ":" + delivery,
+			}, &intentIDs)
+			return nil
+		}); err != nil {
 			return broadcastRead{}, nil, err
 		}
 		events = append(events, event)
-		// The recipient's first delivery attempt is opened here, unclaimed, rather than by the
-		// worker that will send it. A recipient then always has an attempt to show - "Sending"
-		// while a worker holds it, and, if the process dies before the send, a lapsed pending
-		// row the delivery sweep (delivery_sweep.go) and the ordinary same-mode retry both resume
-		// under its own idempotency key. Opening it later left a stranded recipient with no
-		// attempt at all, which only a delivery in a DIFFERENT mode could move, and that is a
-		// genuine second frame where the first landed. claimed_at stays null, so
-		// recordPendingMessageDelivery reads the row as free and resumes it instead of opening a
-		// second attempt beside it. The author asked for it, and the resume keeps that.
-		attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-			values ($1, 1, $2, $3, 'pending', $4)
-			returning `+messageDeliveryColumns, message.ID, delivery, recipient.sessionID, author))
-		if err != nil {
-			return broadcastRead{}, nil, err
-		}
 		message.Deliveries = []model.MessageDelivery{attempt}
 		sent.Recipients = append(sent.Recipients, broadcastRecipient{
 			SessionID: recipient.sessionID, Message: newShapedMessage(message, false), Replies: []shapedMessage{},
 		})
+	}
+	if s.beforeDeliveryCommit != nil {
+		if err := s.beforeDeliveryCommit(ctx, tx, deliveryWrite{
+			PostKind:  model.IntentPostBroadcast,
+			PostID:    sent.ID,
+			IntentIDs: intentIDs,
+		}); err != nil {
+			return broadcastRead{}, nil, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return broadcastRead{}, nil, err
@@ -575,96 +573,10 @@ func (s *server) writeBroadcast(
 	return sent, events, nil
 }
 
-// deliverBroadcast sends each recipient's owed attempt, broadcastDeliveryWorkers at a time, and
-// returns once every one of them has settled. It runs on ctx, which its callers detach from the
-// request (detachedFrom): a browser that goes away, and a deploy's signal, must not cut
-// a recipient off mid-flight. One recipient's failure never stops another's: a send the listener
-// refused settles that recipient's attempt as failed, a recipient whose attempt was taken over
-// from the agent card is skipped, and a delivery this cannot record at all - a shutdown, a killed
-// process, a database that refuses the write - leaves the attempt pending and unclaimed, which
-// the broadcast view shows as sending and which the delivery sweep (delivery_sweep.go,
-// resumeOwedDeliveries), or a repeat under the send's key (sendOwedBroadcastRecipients), resumes
-// once the claim lease has passed.
-func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, delivery string, actor model.Actor) {
-	// A hold mark of this delivery's own (store.ForConcurrentWorker), as hardening: nothing sets
-	// the request's mark during a delivery today. ctx is the request's, detached from its
-	// cancellation but not from its mark, and the request goroutine lives on past the hand-off -
-	// it writes its JSON, records the answer and releases the key (settleRequestKey,
-	// releaseRequestKey) - but those run through store.Pool.Exec, which only checks the mark and
-	// never sets it; only Pool.Query, whose cursor holds its connection, and Pool.Begin do. Were
-	// that bookkeeping to move into a transaction, or a handler to read through Pool.Query after
-	// the hand-off, the shared mark would refuse a worker's ForConcurrentRead below
-	// (store.ErrNestedAcquire) and leave that recipient's send to the delivery sweep. Both callers
-	// hand the delivery over with no connection of their own held - the create's transaction
-	// committed before it detached, and a repeat's reads are closed before it resumes anyone -
-	// which is what a mark of its own needs.
-	ctx = store.ForConcurrentWorker(ctx)
-	workers := min(broadcastDeliveryWorkers, len(sends))
-	pending := make(chan broadcastSend)
-	var wait sync.WaitGroup
-	for range workers {
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
-			for send := range pending {
-				// A mark of this worker's own: workers sharing one would refuse each other a
-				// connection (store.ErrNestedAcquire), and nothing but this delivery's own
-				// workers holds the mark it runs on.
-				sending, err := store.ForConcurrentRead(ctx)
-				if err != nil {
-					slog.Error("dispatch: broadcast delivery",
-						"message", send.message.ID, "target", messageTarget(send.message.Target), "error", err)
-					continue
-				}
-				// Bound to the attempt this send owes. A human who changes the mode from the
-				// agent card while this worker is queued settles that attempt and sends their
-				// own; the worker must then send nothing, because an attempt of its own would
-				// put a second frame on the session's subject. Of two senders that both found
-				// the attempt owed, the one that claims it sends and the other stops here.
-				_, err = s.deliverMessageResuming(sending, send.message, delivery, actor, nil, send.attempt)
-				if errors.Is(err, errAttemptNotPending) {
-					continue
-				}
-				if err != nil {
-					slog.Error("dispatch: broadcast delivery",
-						"message", send.message.ID, "target", messageTarget(send.message.Target), "error", err)
-				}
-			}
-		}()
-	}
-	for _, send := range sends {
-		pending <- send
-	}
-	close(pending)
-	wait.Wait()
-}
-
-// sendOwedBroadcastRecipients puts every recipient the broadcast still owes on its way
-// (owedMessageAttempts), as the original send did, behind the repeat's answer: the repeat is
-// answered as soon as it has read the broadcast, as the original was answered as soon as it
-// committed. The process that answered the original send may have been stopped, or have died,
-// with recipients it had not reached; the delivery sweep resumes those too (resumeOwedDeliveries),
-// and a repeat only puts them on their way sooner. Only the read of what is owed can fail here:
-// a listener the delivery cannot reach is recorded on the attempt.
-func (s *server) sendOwedBroadcastRecipients(ctx context.Context, read broadcastRead) error {
-	messageIDs := make([]string, 0, len(read.Recipients))
-	for _, recipient := range read.Recipients {
-		messageIDs = append(messageIDs, recipient.Message.ID)
-	}
-	owed, err := s.owedMessageAttempts(ctx, messageIDs)
-	if err != nil || len(owed) == 0 {
-		return err
-	}
-	sends := make([]broadcastSend, 0, len(owed))
-	for _, recipient := range read.Recipients {
-		if attempt, ok := owed[recipient.Message.ID]; ok {
-			sends = append(sends, broadcastSend{message: recipient.Message.Message, attempt: attempt})
-		}
-	}
-	// Detached from the request and counted in the server's background wait, as the original
-	// send's delivery is; the listener client's receipt timeout bounds each recipient's send.
-	sending := detachedFrom(ctx)
-	s.detached.goDetached(func() { s.deliverBroadcast(sending, sends, read.Delivery, read.Author) })
+// sendOwedBroadcastRecipients is a no-op now that every broadcast copy commits its delivery
+// intent in its own transaction and the outbox relays it: a keyed repeat answers the stored
+// broadcast as it stands, sending nothing.
+func (s *server) sendOwedBroadcastRecipients(context.Context, broadcastRead) error {
 	return nil
 }
 

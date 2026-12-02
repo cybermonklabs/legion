@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -68,17 +69,169 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		s.writeHandlerError(w, r, deletedPostError(refs.ItemMessage))
 		return
 	}
-	// The send outlives the request's connection, keeping its values and dropping its
-	// cancellation, as createStoredMessage's does: the attempt is committed before the listener
-	// call, a cut connection must not strand it, and one a process death strands the delivery
-	// sweep resumes. It carries the urgency of the attempt it resumes, and none on an attempt it
-	// opens: a Retry asks for none.
-	attempt, err := s.deliverMessage(context.WithoutCancel(r.Context()), message, delivery, actor, nil)
+	attempt, err := s.openOrResumeMessageRetry(r.Context(), message, delivery, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusCreated, attempt)
+}
+
+// openOrResumeMessageRetry runs the claim transaction of a message Retry (retryMessageDelivery):
+// it locks the issue (when any) and message, resumes the lowest pending attempt nobody holds or
+// opens a fresh claimed attempt (settling a stranded different-mode attempt and its intent when
+// needed), and commits the attempt's delivery intent under the message's first event in the same
+// transaction (unless the attempt already holds one). The listener is not called.
+func (s *server) openOrResumeMessageRetry(
+	ctx context.Context, message model.Message, delivery string, actor model.Actor,
+) (model.MessageDelivery, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return model.MessageDelivery{}, err
+	}
+	defer tx.Rollback(ctx)
+	if message.IssueKey != nil {
+		if _, err := s.lockIssue(ctx, tx, *message.IssueKey); err != nil {
+			return model.MessageDelivery{}, err
+		}
+	}
+	var target string
+	var deleted bool
+	if message.IssueKey != nil {
+		if err := tx.QueryRow(ctx, `
+			select target, body, edited_at, deleted_at is not null from messages where id = $1 for no key update
+		`, message.ID).Scan(&target, &message.Body, &message.EditedAt, &deleted); err != nil {
+			return model.MessageDelivery{}, err
+		}
+	} else if err := tx.QueryRow(ctx, `select target from messages where id = $1 for no key update`, message.ID).Scan(&target); err != nil {
+		return model.MessageDelivery{}, err
+	}
+	if deleted {
+		return model.MessageDelivery{}, deletedPostError(refs.ItemMessage)
+	}
+	postKind, reason := model.IntentPostMessage, model.IntentReasonDirect
+	if message.BroadcastID != nil {
+		postKind, reason = model.IntentPostBroadcast, model.IntentReasonBroadcast
+	}
+	var stranded model.MessageDelivery
+	var connectedOnly bool
+	var lapsed bool
+	err = tx.QueryRow(ctx, `
+		select attempt, delivery, session_id, `+model.ConnectedOnlySQL+`, `+s.messageClaimFreeSQL()+`
+		from message_deliveries
+		where message_id = $1 and state = 'pending'
+		order by attempt
+		limit 1
+		for update
+	`, message.ID).Scan(&stranded.Attempt, &stranded.Delivery, &stranded.SessionID, &connectedOnly, &lapsed)
+	var superseded *model.Event
+	var attempt model.MessageDelivery
+	var claimedAt time.Time
+	insertFresh := func() error {
+		requester, err := json.Marshal(actor)
+		if err != nil {
+			return err
+		}
+		attempt, err = scanMessageDelivery(tx.QueryRow(ctx, `
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at,
+			                                requested_by, connected_only)
+			values (
+				$1,
+				(select coalesce(max(attempt), 0) + 1 from message_deliveries where message_id = $1),
+				$2, '', 'pending', now(), $3,
+				(select connected_only from message_deliveries where message_id = $1 order by attempt limit 1)
+			)
+			returning `+messageDeliveryColumns+`, claimed_at, `+model.ConnectedOnlySQL,
+			message.ID, delivery, requester,
+		), &claimedAt, &connectedOnly)
+		return err
+	}
+	switch {
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		return model.MessageDelivery{}, err
+	case err == nil && lapsed:
+		if stranded.SessionID != "" && stranded.Delivery != delivery {
+			stranded.MessageID, stranded.State = message.ID, "failed"
+			failure := supersededByModeChangeText
+			stranded.Error = &failure
+			if err := tx.QueryRow(ctx, `
+				update message_deliveries set state = 'failed', error = $3, claimed_at = now()
+				where message_id = $1 and attempt = $2 and state = 'pending'
+				returning attempt
+			`, message.ID, stranded.Attempt, failure).Scan(&stranded.Attempt); err != nil {
+				return model.MessageDelivery{}, err
+			}
+			if _, err := tx.Exec(ctx, `
+				update delivery_intents
+				set state = 'failed', last_error = $4, settled_at = now(), next_attempt_at = null
+				where post_kind = $1 and post_id = $2 and attempt = $3 and state = 'pending'
+			`, postKind, message.ID, stranded.Attempt, failure); err != nil {
+				return model.MessageDelivery{}, err
+			}
+			receipt, err := s.appendEvent(ctx, tx, messageDeliveryReceipt(message, actor, stranded, ""))
+			if err != nil {
+				return model.MessageDelivery{}, err
+			}
+			superseded = &receipt
+			if err := insertFresh(); err != nil {
+				return model.MessageDelivery{}, err
+			}
+			break
+		}
+		attempt, err = scanMessageDelivery(tx.QueryRow(ctx, `
+			update message_deliveries
+			set delivery = $3, claimed_at = now()
+			where message_id = $1 and attempt = $2
+			returning `+messageDeliveryColumns+`, claimed_at, `+model.ConnectedOnlySQL,
+			message.ID, stranded.Attempt, delivery,
+		), &claimedAt, &connectedOnly)
+		if err != nil {
+			return model.MessageDelivery{}, err
+		}
+	default:
+		if err := insertFresh(); err != nil {
+			return model.MessageDelivery{}, err
+		}
+	}
+	eventID, eventSeq, err := loadMessageFirstEvent(ctx, tx, message.ID)
+	if err != nil {
+		return model.MessageDelivery{}, err
+	}
+	var intentIDs []string
+	intentID, inserted, err := insertDeliveryIntentTx(ctx, tx, deliveryIntentInsert{
+		postKind:      postKind,
+		postID:        message.ID,
+		target:        target,
+		attempt:       attempt.Attempt,
+		eventOwner:    messageEventOwnerKey(message, target),
+		addressee:     intentAddressee(target),
+		reason:        reason,
+		delivery:      attempt.Delivery,
+		connectedOnly: connectedOnly,
+		dedupeID:      message.ID + ":" + attempt.Delivery,
+	}, eventID, eventSeq, claimedAt)
+	if err != nil {
+		return model.MessageDelivery{}, err
+	}
+	if inserted {
+		intentIDs = append(intentIDs, intentID)
+	}
+	if s.beforeDeliveryCommit != nil {
+		if err := s.beforeDeliveryCommit(ctx, tx, deliveryWrite{
+			PostKind:  postKind,
+			PostID:    message.ID,
+			IntentIDs: intentIDs,
+		}); err != nil {
+			return model.MessageDelivery{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return model.MessageDelivery{}, err
+	}
+	if superseded != nil {
+		s.publish(ctx, *superseded)
+	}
+	return attempt, nil
 }
 
 // acceptedAsUserTurn is what an accepted attempt records it became: the session's own user turn.

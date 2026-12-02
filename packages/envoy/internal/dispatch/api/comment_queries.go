@@ -608,12 +608,24 @@ func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs 
 	if len(commentIDs) == 0 {
 		return mentions, nil
 	}
-	rows, err := q.Query(ctx, `
+	query := `
 		select comment_id::text, target, delivery, resolved_session_id
 		from comment_mentions
 		where comment_id = any($1::uuid[])
 		order by comment_id, target
-	`, commentIDs)
+	`
+	args := []any{commentIDs}
+	if cut, atCut := asof.CutFrom(ctx); atCut {
+		query = `
+			select comment_id::text, target, delivery, resolved_session_id
+			from comment_mentions
+			where comment_id = any($1::uuid[])
+			  and (added_at is null or added_at <= $2)
+			order by comment_id, target
+		`
+		args = append(args, cut.Time())
+	}
+	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

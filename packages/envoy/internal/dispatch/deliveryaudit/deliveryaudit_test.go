@@ -728,6 +728,49 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 	})
 }
 
+// TestCommentsSQLRoleMentionSessionFallsBackToLatestAttempt verifies that comments.sql reads
+// mention_session_id from the latest comment_deliveries attempt when comment_mentions.resolved_session_id
+// is null (a role mention written without a pre-commit listener lookup, dispatch://INFRA-7343 W3).
+func TestCommentsSQLRoleMentionSessionFallsBackToLatestAttempt(t *testing.T) {
+	r := newRig(t)
+	from := time.Now().Add(-time.Minute)
+	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ROLE", "name": "Role"}, http.StatusCreated)
+	issue, _ := createIssue(t, r, "ROLE", "Role fallback", "A role mention.\n")
+	commentID := r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{
+		"body":     "Lead, take a look.",
+		"mentions": []map[string]any{{"target": "role:lead"}},
+	})
+	// Settle attempt 1 as the relay settles a role mention: resolved_session_id on comment_mentions
+	// stays null, and the attempt row records the holder that received it.
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		update comment_deliveries
+		set session_id = 's-heard', envelope_id = $2, state = 'sent', claimed_at = null
+		where comment_id = $1 and target = 'role:lead' and attempt = 1
+	`, commentID, heardEnvelope); err != nil {
+		t.Fatalf("settle role mention attempt 1: %v", err)
+	}
+	rows := r.audit(t, from, time.Now().Add(time.Minute))
+	row := targetRow(t, rows, commentID, "role:lead")
+	expect(t, row, map[string]string{
+		"owed_reasons": "mention", "mention_session_id": "s-heard", "mention_state": "sent",
+		"mention_envelope_ids": heardEnvelope, "mention_modes": "steer",
+	})
+	// A later attempt reaching another holder wins over attempt 1; a pending attempt naming no
+	// session does not erase the last settled attempt's session.
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		values ($1, 'role:lead', 2, 'steer', 's-next', 'sent'),
+		       ($1, 'role:lead', 3, 'steer', null, 'pending')
+	`, commentID); err != nil {
+		t.Fatalf("seed later role mention attempts: %v", err)
+	}
+	rows = r.audit(t, from, time.Now().Add(time.Minute))
+	row = targetRow(t, rows, commentID, "role:lead")
+	expect(t, row, map[string]string{
+		"mention_session_id": "s-next", "mention_state": "pending",
+	})
+}
+
 // psqlVariable matches psql's quoted interpolation of a variable, :'name'.
 var psqlVariable = regexp.MustCompile(`:'([A-Za-z_][A-Za-z0-9_]*)'`)
 

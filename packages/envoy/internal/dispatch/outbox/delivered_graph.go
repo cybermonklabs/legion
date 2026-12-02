@@ -239,8 +239,8 @@ func resolvedHolder(forward *roleForward) (string, bool) {
 
 // addressedRoles are the roles an event addresses by its payload, whether or not the batch routes
 // it to them: the route an issue event records the issue under (model.IssueEventPayload), the
-// target of a message event (model.MessageEventPayload), the target of each mention a new
-// comment names (model.CommentEventPayload), and each role an answer's text names
+// target of a message event (model.MessageEventPayload), the target of each mention a comment's
+// create or edit names (model.CommentEventPayload), and each role an answer's text names
 // (model.AskAnsweredEventPayload.NamedTargets). graphcensus's addressedRoles reads the same fields
 // of the same events as a role's row side, so the census holds a role to a node exactly where
 // this writes one.
@@ -256,7 +256,7 @@ func addressedRoles(event model.Event) []string {
 		add(payloadString(event.Payload, "route"))
 	case "message.created", "message.answered":
 		add(payloadString(event.Payload, "target"))
-	case "comment.created":
+	case "comment.created", "comment.edited":
 		values, _ := event.Payload.(map[string]any)
 		mentions, _ := values["mentions"].([]any)
 		for _, mention := range mentions {

@@ -263,10 +263,9 @@ func storeKinds() []StoreKind {
 		count: `((select count(*) from sized_comments where replies) + (select count(*) from sized_messages where replies))`,
 	}, {
 		Name: "mention", MovedBy: movedWithInbox, Tuples: 1,
-		Driver: "comment_mentions of the comments written in the window: a mentions tuple for each target, and a" +
-			" second for each role target that resolved to a session",
-		count: `(select count(*) + count(m.resolved_session_id)
-			from comment_mentions m join sized_comments c on c.id = m.comment_id)`,
+		Driver: "comment_mentions written in the window (with their comment, or added by an edit): a mentions tuple for each target",
+		count: `(select count(*) from comment_mentions m join comments c on c.id = m.comment_id
+			where coalesce(m.added_at, c.created_at) > ` + sizingWindow + `)`,
 	}, {
 		Name: "participation", MovedBy: movedWithInbox, Tuples: 1,
 		Driver: "user_threads rows whose thread's root ask, comment or message was written in the window: a" +

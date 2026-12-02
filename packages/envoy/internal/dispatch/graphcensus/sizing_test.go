@@ -501,8 +501,8 @@ func seedSizedRelations(t *testing.T, database *store.Store, document, comment, 
 		args      []any
 	}{
 		{"write the mention", `
-			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-			values ($1::uuid, 'role:sizer', 'btw', 'ses_sized')`, []any{comment}},
+			insert into comment_mentions (comment_id, target, delivery)
+			values ($1::uuid, 'role:sizer', 'btw')`, []any{comment}},
 		{"write the mention's attempt", `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 			values ($1::uuid, 'role:sizer', 1, 'btw', 'ses_sized', 'sent')`, []any{comment}},
@@ -1142,8 +1142,8 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		"dismissal": {tuples: 1, writes: 1}, "snooze": {tuples: 1, writes: 1},
 		"message": {tuples: 3, writes: 2}, "message_relation": {tuples: 2, writes: 2}, "message_pointer": {tuples: 1, writes: 1},
 		"reply": {tuples: 2, writes: 1},
-		// The mention is one tuple to its role and one to the session the role resolved to.
-		"mention": {tuples: 1, writes: 2}, "participation": {tuples: 1, writes: 2}, "person_delivery": {tuples: 1, writes: 2},
+		// The mention is one tuple to its target.
+		"mention": {tuples: 1, writes: 1}, "participation": {tuples: 1, writes: 2}, "person_delivery": {tuples: 1, writes: 2},
 		"ask_asked_of": {tuples: 4, writes: 1}, "body_block": {tuples: 3, writes: 2}, "body_block_gone": {tuples: 1, writes: 1},
 		// The attempts are the mention's and the message's.
 		"body_block_ref": {tuples: 2, writes: 1}, "delivery_attempt": {tuples: 14, writes: 2},

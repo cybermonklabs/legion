@@ -173,7 +173,7 @@ select s.id::text as comment_id,
            when t.target like 'role:%' and 'notifications.role.' || substr(t.target, 6) = any(s.destinations) then 'true'
            else 'false'
        end as addressed,
-       coalesce(m.resolved_session_id, '') as mention_session_id,
+       coalesce(m.resolved_session_id, attempts.session_id, '') as mention_session_id,
        coalesce(attempts.envelope_ids, '') as mention_envelope_ids,
        coalesce(attempts.btw_reply_id, '') as mention_btw_reply_id,
        coalesce(attempts.modes, '') as mention_modes,
@@ -202,7 +202,9 @@ left join lateral (
            (array_agg(cd.reply_id::text order by cd.attempt desc)
                filter (where cd.delivery = 'btw' and cd.reply_id is not null))[1] as btw_reply_id,
            (array_agg(cd.state order by cd.attempt desc))[1] as state,
-           (array_agg(coalesce(cd.error, cd.resolve_error) order by cd.attempt desc))[1] as error
+           (array_agg(coalesce(cd.error, cd.resolve_error) order by cd.attempt desc))[1] as error,
+           (array_agg(cd.session_id order by cd.attempt desc)
+               filter (where cd.session_id is not null and cd.session_id <> ''))[1] as session_id
     from comment_deliveries cd
     where cd.comment_id = s.id and cd.target = m.target
 ) attempts on true

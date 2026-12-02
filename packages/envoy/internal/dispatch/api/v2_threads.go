@@ -66,7 +66,6 @@ var (
 	messageInputRefusal       = apicode.Refusal{Condition: apicode.MessageInputRefused, Code: apicode.MessageInput}
 	mentionInvalidRefusal     = apicode.Refusal{Condition: apicode.MentionInvalid, Code: apicode.MentionInput}
 	deleteRacedSendRefusal    = apicode.Refusal{Condition: apicode.DeleteRacedSend, Code: apicode.DeleteContended}
-	messageTargetMovedRefusal = apicode.Refusal{Condition: apicode.MessageTargetMoved, Code: apicode.MessageTargetChanged}
 	replyNotRecipientRefusal  = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
 	correctionOfDirectRefusal = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
 )
@@ -98,13 +97,12 @@ func commentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 // messageWriteRefusals are the refusals of the message an issue's or a session's message list
 // takes (createStoredMessage), with more, the route's own, after them: its body, its target,
-// delivery and in_reply_to, a reply to a deleted message, a target that moved under its first
-// attempt, and a quote its in_reply_to_block does not hold or holds more than once
-// (replyQuoteRefusal, namedBlock.setQuote).
+// delivery and in_reply_to, a reply to a deleted message, and a quote its in_reply_to_block does
+// not hold or holds more than once (replyQuoteRefusal, namedBlock.setQuote).
 func messageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		undeclaredKeyRefusal, messageInvalidRefusal, messageInputRefusal, valuePastBoundRefusal,
-		bodyDecisionBlockRefusal, postDeletedRefusal, messageTargetMovedRefusal, targetMissingRefusal, quoteAmbiguousRefusal,
+		bodyDecisionBlockRefusal, postDeletedRefusal, targetMissingRefusal, quoteAmbiguousRefusal,
 	}, more...)
 }
 

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -326,18 +325,8 @@ type commentRecovery struct {
 
 // replayComment answers a repeat of a keyed comment that committed: the comment with its mentions
 // and deliveries as they stand, in the first answer's shape - its advice and ask_waiting_on kept -
-// under the comment's own 201, with every mention it still owes put back on the mention sender's
-// lanes behind the answer, as the first request's were. A mention owes its delivery when its
-// process died after the comment committed and before the mention's one attempt was sent: that
-// attempt is still pending, and its claim, if any, has lapsed. This process claims it before it
-// queues it (claimQueuedMention), as a comment of its own commits its attempt claimed, so the
-// delivery sweep leaves it to this process's lane; one another sender claimed first is left to
-// that sender and not queued here at all. It is queued under its own number, so the listener drops
-// a frame that did land, and the send binds to that number and to this process's claim, as the
-// comment's own first send does (sendCommentMention, attempt 1), so no second attempt is opened.
-// A mention someone retried from its card has more than one attempt, and owes nothing here. An
-// attempt no lane takes - this process is stopping, or its queue is full - has its claim given
-// back and is the delivery sweep's, as the first request's would have been.
+// under the comment's own 201. It enqueues nothing: the intents the first run committed in its
+// transaction are the outbox relay's.
 func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point commentRecovery, stored []byte) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -349,69 +338,12 @@ func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point com
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	owed, err := s.owedCommentMentions(ctx, comment.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if len(owed) > 0 {
-		created, err := s.loadCommentCreatedEvent(ctx, pool, comment)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		sending := context.WithoutCancel(ctx)
-		for _, mention := range owed {
-			item := mentionSend{
-				comment: comment, created: created, mention: mention, actor: comment.Author, attempt: 1,
-				takeover: s.newTakeoverRetry(),
-			}
-			claimed, mine, err := s.claimQueuedMention(sending, item.key())
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if !mine {
-				continue
-			}
-			item.claimed = claimed
-			s.mentions.enqueue(sending, item)
-		}
-	}
 	hydrated, err := s.hydrateCommentSideTables(ctx, pool, who, []model.Comment{comment})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.writeRefreshed(w, r, http.StatusCreated, stored, hydrated[0])
-}
-
-// owedCommentMentions is each mention of the comment whose one attempt is pending with no live
-// claim (model.DeliveryClaimFreeSQL), in the mode it was opened with.
-func (s *server) owedCommentMentions(ctx context.Context, commentID string) ([]ResolvedMention, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select target, min(delivery), count(*), coalesce(bool_and(state = 'pending' and `+model.DeliveryClaimFreeSQL+`), false)
-		from comment_deliveries where comment_id = $1
-		group by target
-		order by target
-	`, commentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var owed []ResolvedMention
-	for rows.Next() {
-		var target, delivery string
-		var attempts int
-		var stranded bool
-		if err := rows.Scan(&target, &delivery, &attempts, &stranded); err != nil {
-			return nil, err
-		}
-		if attempts == 1 && stranded {
-			owed = append(owed, ResolvedMention{Target: target, Delivery: delivery})
-		}
-	}
-	return owed, rows.Err()
 }
 
 func (s *server) normalizeCommentThreadTarget(
@@ -609,62 +541,44 @@ func askSessions(ctx context.Context, tx pgx.Tx, askID string, author *string, r
 	return sessions, nil
 }
 
-// commentRoute is the owner's delivery route as the Envoy listener resolved it before the
-// comment's transaction opened: the route string the pre-transaction read saw, and the session
-// it names - the one its lookup pinned, or, when the route's own lookup went unanswered, the <id>
-// of a session:<id> route (mentionedSession). checked is false where the write consults no route
-// at all - a project document, a comment with no mentions, an owner that does not exist - and the
-// locked row is then not compared against it. unanswered says the route string is one the comment
-// mentions and the listener did not answer that mention's lookup in time; sessionID is then nil.
+// commentRoute is the owner's delivery route read from the database before the comment's
+// transaction opened: the route string the pre-transaction read saw. checked is false where the
+// write consults no route at all - a project document, a comment with no mentions, an owner that
+// does not exist - and the locked row is then not compared against it.
 type commentRoute struct {
-	checked    bool
-	route      string
-	sessionID  *string
-	unanswered bool
+	checked bool
+	route   string
 }
 
-// commentResolution is what the Envoy listener said about a comment before its transaction
-// opened: the session each mention names, and the owner's route with the session it names.
-// takeovers is each mention's take-over pacing (resolveThroughTakeover), which its sender carries
-// on in after the commit, unless the send waits on a held lane first, which starts a window of its
-// own at its delivery (mentionSend.takeover). decidesRoutes is set when the comment reaches
-// sessions beyond its mentions, so the mentions were resolved through a take-over and the
-// comment's other routes are decided on them; the comment.created event records it
-// (mentions_decide_routes).
+// commentResolution is what the comment write reads from the database before its transaction
+// opens: the comment's mentions in their create shape (a session: target names its session; a
+// role: target names none until the relay resolves its holder at delivery), and the owner's
+// delivery route. decidesRoutes is set when the comment reaches sessions beyond its mentions, so
+// the comment's other routes are decided on its mentions' addressees; the comment.created event
+// records it (mentions_decide_routes).
 type commentResolution struct {
 	mentions      []ResolvedMention
-	takeovers     []takeoverRetry
 	route         commentRoute
 	decidesRoutes bool
 }
 
 // routeSuppression is what a comment's event says about the copy its owner's route sends
-// (suppress_route, suppressed_route and suppressed_route_session_id): the copy is suppressed when a
-// mention delivers the comment to the session the route reaches. Either the route names a session
-// (its lookup pinned it, or its own lookup went unanswered and it is session:<id>) that a mention
-// delivers the comment to, as far as creation knows (mentionedSession: each pinned session, and
-// the <id> of an unanswered session:<id> mention), or the route string is the target of a mention
-// whose lookup went unanswered - one string names one session - and is then suppressed by that
-// string alone, so a route later moved to that session's direct form is not. The route copy still
-// duplicates the mention for an unanswered role:X mention whose holder the route names under
-// another string, and for a role:X route whose own lookup went unanswered while a mention of
-// another string reaches its holder: neither names a session to compare.
-//
-// The suppression names a candidate only, and the outbox's other session routes (an author, the
-// thread's sessions, the primary document's, the claimant, a follower) take the comment's mentions
-// as their candidates the same way. The outbox decides each copy when it publishes
-// (destinations.leftTo); publishFallbackCopies in internal/dispatch/outbox is the one description.
+// (suppress_route, suppressed_route and suppressed_route_session_id): a mention of the route's own
+// string (session:<id> or role:<name>) suppresses the route's copy, and suppressed_route_session_id
+// names the session a session:<id> route names. Other copies to a role's holder are decided in the
+// outbox behind the intent (D4).
 func (resolved commentResolution) routeSuppression() (suppressed bool, suppressedRoute string, suppressedSessionID *string) {
-	route := resolved.route
-	switch {
-	case route.sessionID != nil:
-		for _, mention := range resolved.mentions {
-			if sessionID, named := mention.mentionedSession(); named && sessionID == *route.sessionID {
-				return true, route.route, route.sessionID
+	route := resolved.route.route
+	if route == "" {
+		return false, "", nil
+	}
+	for _, mention := range resolved.mentions {
+		if mention.Target == route {
+			if sessionID, ok := strings.CutPrefix(route, "session:"); ok && sessionID != "" {
+				return true, route, &sessionID
 			}
+			return true, route, nil
 		}
-	case route.unanswered:
-		return true, route.route, nil
 	}
 	return false, "", nil
 }
@@ -677,30 +591,10 @@ type commentWrite struct {
 	commentResolution
 }
 
-// resolveCommentDeliveries makes every Envoy listener lookup a comment needs, with no transaction
-// open, so no listener call costs a pooled connection: each mention, and the owner's delivery route
-// when the comment mentions anyone. A route the comment already mentions is resolved by that
-// mention, so the ordinary mention comment makes no second listener call for it.
-//
-// The transaction decides from these which sessions the comment's other routes skip: the issue's
-// route when a mention resolved to its session (suppress_route), and every session route the
-// outbox publishes - the issue's claimant, the thread's sessions, the ask's followers, the
-// document's authors - for each session a mention resolved to (the payload's mentions). A comment
-// that has such a route - the issue's route is set, it replies to a thread, it is on a document,
-// or readCommentRoutes found a session route on its issue or ask - resolves each mention and the
-// route through a listener take-over (resolveThroughTakeover), because a mention that did not
-// resolve here leaves those routes on, and the same mention resolved by its sender after the
-// commit would reach a session those routes reach too: the session would hear the comment twice.
-// So the comment.created event records that its routes were decided on these resolutions
-// (mentions_decide_routes), and each mention's attempt 1 keeps its resolution for whichever sender
-// finishes it, the delivery sweep and a Retry included (deliverResolvedCommentMention). A comment
-// with no such route commits at once, and its mentions' senders wait out the take-over under the
-// attempts the commit made durable, resolving the mention again. Every lookup runs at once, so a
-// comment waits about one take-over window however many mentions it carries
-// (validateCommentMentions allows ten).
-// The lookups share the request's tracking mark because they call only the listener and never
-// take a pooled connection; one that read the database would need a mark of its own, as each
-// send on the mention sender's lanes takes (store.WithTransactionTracking in sendCommentMention).
+// resolveCommentDeliveries reads the owner's delivery route and session-route presence from the
+// database before the transaction opens, without calling the Envoy listener, and shapes each
+// mention on its addressee alone: a session:<id> target names that session in mentions[] and
+// comment_mentions, and a role:<name> target names none.
 func (s *server) resolveCommentDeliveries(
 	ctx context.Context, owner owner, input commentInput, targets []string, delivery string,
 ) (commentResolution, error) {
@@ -714,32 +608,15 @@ func (s *server) resolveCommentDeliveries(
 	wait := route.route != "" || sessionRoutes || input.ReplyTo != nil || input.Anchor != nil || owner.ArtifactID != nil
 	resolved := commentResolution{
 		mentions:      make([]ResolvedMention, len(targets)),
-		takeovers:     make([]takeoverRetry, len(targets)),
 		route:         route,
 		decidesRoutes: wait,
 	}
-	mentioned := slices.Index(targets, route.route)
-	var routeResolution ResolvedMention
-	var lookups sync.WaitGroup
 	for index, target := range targets {
-		lookups.Go(func() {
-			resolved.mentions[index], resolved.takeovers[index] = s.resolveThroughTakeover(ctx, target, delivery, wait)
-		})
-	}
-	if route.route != "" && mentioned < 0 {
-		lookups.Go(func() { routeResolution, _ = s.resolveThroughTakeover(ctx, route.route, "steer", wait) })
-	}
-	lookups.Wait()
-	switch {
-	case route.route == "":
-	case mentioned >= 0:
-		resolved.route.sessionID = resolved.mentions[mentioned].SessionID
-		resolved.route.unanswered = resolved.mentions[mentioned].unanswered
-	default:
-		// A route whose own lookup went unanswered still names its session when it is
-		// session:<id> (mentionedSession); one that named no session pins none.
-		if sessionID, named := routeResolution.mentionedSession(); named {
-			resolved.route.sessionID = &sessionID
+		m := mentionForTarget(target, delivery)
+		resolved.mentions[index] = ResolvedMention{
+			Target:    m.Target,
+			Delivery:  m.Delivery,
+			SessionID: m.SessionID,
 		}
 	}
 	return resolved, nil
@@ -1111,7 +988,6 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		}
 	}
 	attempts := make([]model.CommentDelivery, len(resolvedMentions))
-	claims := make([]time.Time, len(resolvedMentions))
 	for index, mention := range resolvedMentions {
 		if err := queueExec(ledger, `
 			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
@@ -1120,30 +996,17 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		resolveError := (*string)(nil)
-		if mention.ResolveError != "" {
-			resolveError = &mention.ResolveError
-		}
-		// The attempt commits with its comment, pending and claimed by this process: the mention
-		// sender holds that claim while the send waits on its recipient's lane and writes it again
-		// while it waits (refreshHeldClaims), so the delivery sweep never takes a queued send's
-		// attempt and sends it past the comments before it. An attempt no sender reaches - one
-		// refused once the sender stopped, past the queue's bound, or still queued when the drain
-		// ends - has its claim given back and is pending and unclaimed (mentionSender.enqueue,
-		// mentionSender.wait); one a kill leaves queued keeps a claim nothing writes again, which
-		// lapses a lease later. Either way the delivery sweep has it then (resumeOwedDeliveries).
-		//
-		// The insert is queued with the transaction's other writes, so the row it returns - the
-		// attempt the answer carries and the claim the sender holds - is read by the statement's
-		// own callback as the batch runs, into this mention's slot.
+		// Attempt 1 commits with its comment, pending and claimed, with session_id and
+		// resolve_error null: the outbox's relay names the session when it sends, and keeps the
+		// claim while the intent is pending so older builds' senders do not send it again.
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			b.Queue("", `
 				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at)
-				values ($1, $2, 1, $3, $4, $5, 'pending', now())
-				returning `+commentDeliveryColumns+`, claimed_at`,
-				comment.ID, mention.Target, mention.Delivery, mention.SessionID, resolveError,
+				values ($1, $2, 1, $3, null, null, 'pending', now())
+				returning `+commentDeliveryColumns,
+				comment.ID, mention.Target, mention.Delivery,
 			).QueryRow(func(row pgx.Row) error {
-				attempt, err := scanCommentDelivery(row, &claims[index])
+				attempt, err := scanCommentDelivery(row)
 				attempts[index] = attempt
 				return err
 			})
@@ -1192,14 +1055,41 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	events = append(events, event)
+	var intentIDs []string
+	if len(resolvedMentions) > 0 {
+		ownerKey := commentEventOwnerKey(comment)
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			for _, mention := range resolvedMentions {
+				queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
+					postKind:   model.IntentPostComment,
+					postID:     comment.ID,
+					target:     mention.Target,
+					attempt:    1,
+					eventOwner: ownerKey,
+					addressee:  intentAddressee(mention.Target),
+					reason:     model.IntentReasonMention,
+					delivery:   mention.Delivery,
+					dedupeID:   model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery),
+				}, &intentIDs)
+			}
+			return nil
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	// The test seam (server.beforeDeliveryCommit): a case reads the write's transaction here,
-	// with every event it appended and nothing committed, holds it, or ends it in a rollback. It
-	// is a step registered to follow the write phase's batch, so it runs once every statement of
-	// the write has run and before the commit, on a transaction it may query. Nothing but a test
-	// sets it.
+	// with every event and delivery intent it wrote and nothing committed, holds it, or ends it in
+	// a rollback. It is a step registered to follow the write phase's batch, so it runs once every
+	// statement of the write has run and before the commit, on a transaction it may query. Nothing
+	// but a test sets it.
 	if s.beforeDeliveryCommit != nil {
 		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
-			return s.beforeDeliveryCommit(r.Context(), tx, deliveryWrite{PostKind: model.IntentPostComment, PostID: comment.ID})
+			return s.beforeDeliveryCommit(r.Context(), tx, deliveryWrite{
+				PostKind:  model.IntentPostComment,
+				PostID:    comment.ID,
+				IntentIDs: intentIDs,
+			})
 		}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1211,22 +1101,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	s.publish(r.Context(), appendedEvents(events...)...)
 	s.storeDisplayTrees(r.Context(), comment.ID, input.Body)
-	// On a context the client's going away does not cancel: a send this sender refuses gives its
-	// attempt's claim back, which must not be left undone because the caller hung up.
-	//
-	// Each send carries the take-over pacing its mention's resolution started
-	// (resolveCommentDeliveries), so a comment waits about one listener take-over window in all,
-	// here as it did when the request itself sent: a resolution that already waited that window
-	// out settles with its outcome on the lane's first try. A send that waits on a held lane
-	// first starts a window of its own at its delivery (mentionSend.takeover).
-	sending := context.WithoutCancel(r.Context())
-	for i, mention := range resolvedMentions {
-		s.mentions.enqueue(sending, mentionSend{
-			comment: comment, created: *event, mention: mention, actor: actor, attempt: 1,
-			claimed: claims[i], takeover: start.takeovers[i],
-		})
-	}
-	// The answer carries each attempt as it committed, pending: the mention sender settles it
+	// The answer carries each attempt as it committed, pending: the outbox's relay settles it
 	// after this response, and its comment.delivery receipt says how it ended.
 	comment.Deliveries = attempts
 	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn}, advice))
