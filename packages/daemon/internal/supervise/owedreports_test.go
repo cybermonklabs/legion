@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"sync"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -378,6 +380,15 @@ type toldTurnEdge struct {
 	at    time.Time
 }
 
+// String is the edge as a failure names it: which edge, and its moment to the nanosecond.
+func (e toldTurnEdge) String() string {
+	edge := "end"
+	if e.start {
+		edge = "start"
+	}
+	return edge + " at " + e.at.Format(time.RFC3339Nano)
+}
+
 func watchTurnEdges(h *harness) func() []toldTurnEdge {
 	var mu sync.Mutex
 	var seen []toldTurnEdge
@@ -485,5 +496,106 @@ func TestTurnEdgesAreToldOnlyOnceTheirClaimWriteLands(t *testing.T) {
 		if got := edges(); !sameEdges(got, want) {
 			t.Fatalf("edges told after later landing start = %+v, want %+v", got, want)
 		}
+	})
+}
+
+// microStore is a refusingStore that keeps a turn's times to the microsecond, as the store's
+// timestamptz columns keep claims.last_turn_start and last_turn_end: the claim PutClaim stores and
+// the row ReadClaim answers carry them truncated (toMicroseconds).
+type microStore struct{ *refusingStore }
+
+func toMicroseconds(c Claim) Claim {
+	c.LastTurnStart, c.LastTurnEnd = c.LastTurnStart.Truncate(time.Microsecond), c.LastTurnEnd.Truncate(time.Microsecond)
+	return c
+}
+
+func (s microStore) PutClaim(ctx context.Context, c Claim) error {
+	return s.refusingStore.PutClaim(ctx, toMicroseconds(c))
+}
+
+func (s microStore) ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error) {
+	c, found, err := s.refusingStore.ReadClaim(ctx, token)
+	return toMicroseconds(c), found, err
+}
+
+// A turn's edges are kept and told at the store's precision, the microsecond (claimLanded,
+// Machine.OnTurnEdge), while the clock stamps them with nanoseconds, and a refused claim write
+// takes back no edge a write of its decision landed (rebuild). The start a repair lands, in a
+// decision whose own write the store then refuses, is told once, as the store holds it, at that
+// decision's end; and an edge told once is not told again when a later rebuild reads its row back.
+func TestATurnEdgeIsToldOnceAtTheStoresPrecisionAcrossARefusedWrite(t *testing.T) {
+	t.Parallel()
+	// nanos moves the clock to a moment whose nanoseconds the store does not keep.
+	const nanos = time.Second + 123*time.Nanosecond
+	microHarness := func(t *testing.T) (*harness, *refusingStore) {
+		t.Helper()
+		return refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.Store = microStore{h.deps.Store.(*refusingStore)} })
+	}
+	wantEdges := func(t *testing.T, when string, got, want []toldTurnEdge) {
+		t.Helper()
+		if !slices.EqualFunc(got, want, func(a, b toldTurnEdge) bool { return a.start == b.start && a.at.Equal(b.at) }) {
+			t.Errorf("%s the edges told are %v, want %v", when, got, want)
+		}
+	}
+	// rowStart is the turn start the store holds, which must be the clock's moment to the
+	// microsecond and not the clock's moment itself.
+	rowStart := func(t *testing.T, h *harness, started time.Time) time.Time {
+		t.Helper()
+		row := h.store.load(h.token)
+		if row.State != StateWorking || !row.LastTurnStart.Equal(started.Truncate(time.Microsecond)) || row.LastTurnStart.Equal(started) {
+			t.Fatalf("the store holds the claim %s with its turn started %s, want working from %s, the start %s to the microsecond",
+				row.State, row.LastTurnStart, started.Truncate(time.Microsecond), started)
+		}
+		return row.LastTurnStart
+	}
+
+	t.Run("a start a repair lands is told although the decision's own write is then refused", func(t *testing.T) {
+		t.Parallel()
+		h, s := microHarness(t)
+		h.reach(StateReady)
+		edges := watchTurnEdges(h)
+		h.store.fail("PutClaim", brokenConnection())
+		h.advance(nanos)
+		started := h.clock.Now()
+		if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {
+			t.Fatal("the turn start whose write failed answered nil")
+		}
+		wantEdges(t, "after the start whose write failed,", edges(), nil)
+
+		// The turn end's decision repairs first, which lands the owed start, and then its own write,
+		// the idle claim, is refused: the decision ends by building the machine over the row.
+		h.store.fail("PutClaim", nil)
+		s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateIdle })
+		if err := h.handle(StreamTurnEnd{Claim: testToken}); !errors.Is(err, s.err) {
+			t.Fatalf("the turn end answered %v, want the store's refusal of its write", err)
+		}
+		want := []toldTurnEdge{{start: true, at: rowStart(t, h, started)}}
+		wantEdges(t, "after the repair landed the start and the end's write was refused,", edges(), want)
+
+		// Past the window the refusal opened, an end that lands is told alone.
+		s.refuseWhere(nil)
+		h.advance(testProbe + nanos)
+		ended := h.clock.Now()
+		h.must(StreamTurnEnd{Claim: testToken})
+		want = append(want, toldTurnEdge{start: false, at: ended.Truncate(time.Microsecond)})
+		wantEdges(t, "after the end landed,", edges(), want)
+	})
+
+	t.Run("an edge told once is not told again when a rebuild reads its row back", func(t *testing.T) {
+		t.Parallel()
+		h, s := microHarness(t)
+		h.reach(StateReady)
+		edges := watchTurnEdges(h)
+		h.advance(nanos)
+		started := h.clock.Now()
+		h.must(StreamTurnStart{Claim: testToken})
+		want := []toldTurnEdge{{start: true, at: rowStart(t, h, started)}}
+		wantEdges(t, "after the start landed,", edges(), want)
+
+		s.refuseCalls("PutClaim")
+		if err := h.handle(StreamTurnEnd{Claim: testToken}); !errors.Is(err, s.err) {
+			t.Fatalf("the turn end answered %v, want the store's refusal of its write", err)
+		}
+		wantEdges(t, "after the end's write was refused and the machine rebuilt over the row,", edges(), want)
 	})
 }

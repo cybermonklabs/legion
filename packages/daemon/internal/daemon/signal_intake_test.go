@@ -224,8 +224,8 @@ func (r *signalRig) claimed(issue string, state supervise.ClaimState, start, end
 }
 
 // turn writes issue's implementer's claim (claimed) and tells the runtime the edge the write made,
-// a start where edgeStart says so and an end otherwise, as the supervisor tells it once the
-// claim's machine wrote it (supervisor.OnTurnEdge, workflowRuntime.turnEdge).
+// a start where edgeStart says so and an end otherwise, as a claim's machine tells it once the
+// write landed (supervise.Machine.OnTurnEdge, workflowRuntime.turnEdge).
 func (r *signalRig) turn(issue string, state supervise.ClaimState, start, end time.Time, edgeStart bool) {
 	r.t.Helper()
 	c := r.claimed(issue, state, start, end)

@@ -269,6 +269,9 @@ func (m *Machine) giveBackHeld() {
 //     unlock against the rebuilt claim (giveBackHeld).
 //   - askDelivered: a publish of an update round's ask that happened and whose mark the store
 //     refused (PublishUpdateAsk), which the row read again does not hold.
+//   - toldStart, toldEnd: the turn edges last taken to tell (untoldTurnEdges), so the decision's
+//     end tells an edge the row holds that no decision told, the one a write of this decision
+//     landed before the refused one among them, and tells none again (OnTurnEdge).
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and
@@ -319,16 +322,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
-	untoldStart := !m.storedStart.IsZero() && !m.storedStart.Equal(m.toldStart) && row.LastTurnStart.Equal(m.storedStart)
-	untoldEnd := !m.storedEnd.IsZero() && !m.storedEnd.Equal(m.toldEnd) && row.LastTurnEnd.Equal(m.storedEnd)
-	prevToldStart, prevToldEnd := m.toldStart, m.toldEnd
 	m.build(row)
-	if untoldStart {
-		m.toldStart = prevToldStart
-	}
-	if untoldEnd {
-		m.toldEnd = prevToldEnd
-	}
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {
 		m.previous = process
 		if err := m.stopPrevious(ctx); err != nil {

@@ -49,10 +49,8 @@ type supervisor struct {
 	// beforeDecision is overrides.beforeDecision, run on a claim's feed before its machine decides
 	// each event (add); nil runs nothing. It is set before the first machine is added.
 	beforeDecision func(claim.Token, supervise.Event)
-	// turnEdge is the one callback every machine of this supervisor tells each start and each end
-	// of a turn whose claim write landed in the store, once the decision that landed it has ended
-	// (supervise.Machine.OnTurnEdge): the claim, whether the edge is a start, and its moment as the
-	// landed write carried it. Nil tells nobody.
+	// turnEdge is the one callback every machine of this supervisor tells the edges of its turns
+	// to (supervise.Machine.OnTurnEdge says which edges, and when). Nil tells nobody.
 	turnEdge func(supervise.Claim, bool, time.Time)
 
 	mu      sync.RWMutex
@@ -245,13 +243,8 @@ func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.Cla
 	}
 }
 
-// OnTurnEdge applies one turn-edge callback to every current and future machine. It is told each
-// start and each end of a turn whose claim write landed in the store, once: the decision of an
-// event of the claim's feed (add), and as well that of a request handed to Machine.Handle directly
-// — the outbox's delivery, which can start a turn (supervise's sendPending), a route's, a timer's,
-// a send's outcome, or the repair of an owed or withheld write — each machine telling it after the
-// decision that landed the write carrying it has ended (supervise.Machine.OnTurnEdge), so the claim
-// the store holds carries the edge when callback runs. It runs on the goroutine of that decision.
+// OnTurnEdge applies one turn-edge callback to every current and future machine
+// (supervise.Machine.OnTurnEdge says which edges each machine tells it, and when).
 func (s *supervisor) OnTurnEdge(callback func(supervise.Claim, bool, time.Time)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

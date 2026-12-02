@@ -785,12 +785,13 @@ type turnEdgeTold struct {
 }
 
 // A turn's start that a decision outside the claim's feed writes is told to the turn-edge callback
-// once (supervisor.OnTurnEdge), and the next event of the feed tells no second one. The outbox's
-// delivery hands the machine its task through Machine.Handle directly (outbox.supervise), and the
-// agent, in a turn of its own, answers the prompt busy, so the send's outcome records the claim
-// working for that turn (supervise's sendPending, recordBusyTurn), on the send's own goroutine.
-// A supervisor that told only the edges of its feed's own decisions, comparing the claim before
-// and after each, read that start in the claim before the next event and told no edge at all.
+// once (supervise.Machine.OnTurnEdge), and the next event of the feed tells no second one. The
+// outbox's delivery hands the machine its task through Machine.Handle directly (outbox.supervise),
+// and the agent, in a turn of its own, answers the prompt busy, so the send's outcome records the
+// claim working for that turn (supervise's sendPending, recordBusyTurn), on the send's own
+// goroutine. A supervisor that told only the edges of its feed's own decisions, comparing the
+// claim before and after each, read that start in the claim before the next event and told no edge
+// at all.
 func TestATurnStartADecisionOutsideTheFeedWritesIsToldOnce(t *testing.T) {
 	t.Parallel()
 	rig := newIssueRig(t)
@@ -823,7 +824,8 @@ func TestATurnStartADecisionOutsideTheFeedWritesIsToldOnce(t *testing.T) {
 	if held.State != supervise.StateWorking || held.LastTurnStart.IsZero() {
 		t.Fatalf("the implementer is %s with its last turn start %v after its busy answer, want it recorded working from a start", held.State, held.LastTurnStart)
 	}
-	want := []turnEdgeTold{{claim: implementer, start: true, at: held.LastTurnStart}}
+	// The edge is told to the microsecond, as the store keeps it (supervise.Machine.OnTurnEdge).
+	want := []turnEdgeTold{{claim: implementer, start: true, at: held.LastTurnStart.Truncate(time.Microsecond)}}
 	sameEdges := func(got []turnEdgeTold) bool {
 		return slices.EqualFunc(got, want, func(a, b turnEdgeTold) bool {
 			return a.claim == b.claim && a.start == b.start && a.at.Equal(b.at)

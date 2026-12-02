@@ -3592,13 +3592,11 @@ func turnEdgeEventID(token claim.Token, start bool, at time.Time) string {
 	return fmt.Sprintf("turn-%s:%s:%d", edge, token, at.UnixNano())
 }
 
-// turnEdge applies the start or end of a turn of c at at as an intake.TurnEdge, once a claim write
-// carrying it landed in the store (supervisor.OnTurnEdge), for the idle signal of admission by
-// signals: a claim on no issue, the controller's, holds no slot, so it applies none. It runs on
-// the goroutine of the decision that landed the write, once that decision has ended, under a hold
-// mark of its own, as terminal does; a failed apply is logged, and the next edge, pass or deadline
-// reads the claim again. Each edge is told once (supervise.Machine.OnTurnEdge), and one told again
-// would keep nothing twice.
+// turnEdge applies the start or end of a turn of c at at as an intake.TurnEdge, for the idle
+// signal of admission by signals (supervise.Machine.OnTurnEdge says which edges are told, and
+// when): a claim on no issue, the controller's, holds no slot, so it applies none. It applies
+// under a hold mark of its own, as terminal does; a failed apply is logged, and the next edge,
+// pass or deadline reads the claim again. An edge told again would keep nothing twice.
 func (w *workflowRuntime) turnEdge(c supervise.Claim, start bool, at time.Time) {
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return
