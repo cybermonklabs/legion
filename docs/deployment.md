@@ -7,7 +7,7 @@ Kubernetes deployments (`docs/kubernetes.md`) get a pod boundary instead.
 
 The daemon gets GitHub App installation tokens from the secrets broker; the App private keys
 stay in the broker.
-Raw key secrets are not used.
+This runbook's daemon holds no App private key.
 Configure each App with `app_id` and `token_command`, as [the App section](#the-legion-implementer-and-legion-reviewer-apps) shows.
 
 `secrets` and `agent-secrets` are two CLIs over two stores, and a name can exist in both.
@@ -172,7 +172,7 @@ The controller's default owner is refused at once instead, because `ControllerCr
 The account's name is among the owners that each later launch of that App's roles is told in its `Legion addressing` line.
 What an install changes for a running pod is in `docs/kubernetes.md`.
 
-Each App needs its own `app_id` and `token_command`, with no second credential source.
+Each App needs its own `app_id` and exactly one credential source, and this runbook's is `token_command`.
 See [Rotating broker-held App keys](#rotating-broker-held-app-keys) for the rotation procedure.
 
 ## What a pane's `gh`, `git` and `jj` are
@@ -690,6 +690,8 @@ So before you start the older daemon, remove `<state_dir>/bin/jj`. Before you ru
 `legion controller start`, remove the `bin/jj` of its state directory too.
 
 No leak guard runs in a pane's `git` or `jj`.
+In a pod, the worker image's pre-push hook clears with no check a push that can only write to a
+local path, and runs the leak guard over every other push.
 Legion's leak-guard wrappers and its pre-push hook are the worker image's, root-owned under
 `/opt/legion` in a filesystem no role can write ([Worker image](kubernetes.md#worker-image)), and
 a shared box has no such boundary: the daemon, its panes and the operator are one Unix user, so a
@@ -855,6 +857,26 @@ service under the project scope `person`, of a machine nobody has signed in on a
 lists, still reads and is refused every write `403 SIGN_IN_REQUIRED` (`docs/kubernetes.md`, "The
 Dispatch identity the broker can issue").
 
+## Roles the deployment defines
+
+`roles` defines roles of the deployment's own, and `role_types` the types such a role may have beside Legion's five.
+The loader and `legion config check` judge both keys, and the state's `settings` show both keys.
+`worker_backends` and `worker_stall_backstop_hours` take such a role, but nothing runs a role of the deployment yet.
+Each key of `roles` is the role's name: a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, and none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`).
+Each value holds the role's `type` and `prompt_file`, and may hold its `model` and `github_app`.
+The `type` is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
+The `prompt_file` is the deployment's own words for the role, resolved against the directory of the file that names it.
+The `model` is a non-empty string.
+The loader refuses one that begins with `-` or holds white space, a control character or a format character (such as U+202E), naming its key alone, since a model is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written.
+The `github_app` is `implement` or `review`, `review` by default, and the loader refuses `implement` for a role of the type `review`.
+`role_types` lists the types a deployment adds to Legion's five, each named once.
+Boot, `legion config check` and `legion probe-boot` read each role's `prompt_file` as they read a hook's, and refuse one that is missing, unreadable or empty.
+Where the file writes the path in a path's shape (`a-z`, `0-9`, `.`, `_`, `-` and `/`, with no token's run), the refusal names it: `roles.<name>.prompt_file <path> could not be read: <error>` or `roles.<name>.prompt_file <path> is empty`.
+Otherwise it names the key alone: `roles.<name>.prompt_file names a file that could not be read: <why>` or `roles.<name>.prompt_file names a file that is empty`.
+`legion config check` prints one line for each role, `roles.<name>: type <type>, model <model>, App <app>, prompt <path>`.
+Where the model holds a token's run, that line and the state's `settings` show the key `roles.<name>.model` in its place, never the model.
+A dated model id, such as `claude-sonnet-4-5-20250929`, holds such a run (its eight digits), so it is shown by its key too.
+
 ## Phase workers on Claude Code
 
 `worker_backends` in `legion.yaml` runs a role on another agent harness than Oh My Pi:
@@ -864,7 +886,7 @@ worker_backends:
   implementer: claude
 ```
 
-Each key is an issue role (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`)
+Each key is an issue role (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`) or a role of `roles`
 and each value `omp` or `claude`; a role left out runs on Oh My Pi. What each harness may run is
 one table, `runtime.Backends` (`packages/daemon/internal/runtime/backend.go`): Claude Code runs the
 phase workers alone, since the architect's loop and the controller's are proven only on Oh My Pi,
@@ -1114,9 +1136,11 @@ provider_keys:
   weights.
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the
   same arm, or `issue`, which draws for each issue on its own.
-  `roles` lists the issue roles whose launches load the experiment's arms, each once, and every
-  issue role where the block names none; a pane of a role the list leaves out loads none of this
-  experiment's overlays or instructions while its unit keeps the arm it drew.
+  `roles` lists the issue roles whose launches load the experiment's arms, each once, and it may
+  name only Legion's six.
+  Where the block names none, every issue role loads them.
+  A pane of a role the list leaves out loads none of this experiment's overlays or instructions
+  while its unit keeps the arm it drew.
   `variants` are the arms it compares, and a mode other than `off` needs at least two of them,
   since a draw among one arm measures nothing.
   Each arm takes a `name` (the same characters, named once in its experiment), a `weight` (a whole
@@ -1192,6 +1216,7 @@ provider_keys:
   tmux](#moving-a-project-onto-tmux)). `kubernetes` is the only accepted value. Without the key, a
   claim whose recorded process is a pod is refused, naming the claim and the key, and the boot does
   not start: two daemons must never drive one store's claims at once.
+  With or without the key, the store's hold makes a second daemon of the project on the same database wait at least 90 seconds for the first to stop, and then stop ([One daemon of a project on a database](kubernetes.md#one-daemon-of-a-project-on-a-database)).
 - **`provider_keys`** values of the form `file:/abs/path` are read once at boot, as the daemon,
   into the same daemon-held 0600 files a secretsd key lands in. The file is read by the rules every
   other secret file the daemon reads follows: one that cannot be read, is not a regular file, holds
@@ -1283,19 +1308,54 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
+The reviewer works in no issue workspace. At every reviewer launch the daemon makes, or brings to
+the head, a clone of the issue's repository that is the reviewer's own, at
+`<state_dir>/reviews/<owner>/<repo>/<issue, lowercased>`, and the reviewer's pane starts there
+(`workspace.ProvisionReviewClone`, `workspace.ReviewLocation`). It is a partial clone of the
+issue's shared clone over that clone's `file://` URL:
+`git clone --no-checkout --filter=blob:none --upload-pack='git -c uploadpack.allowFilter=true upload-pack'`,
+with that upload-pack recorded as the clone's own `remote.origin.uploadpack`. Over `file://` git
+copies each object it reads through `upload-pack` and checks it against its name, so the review
+clone shares no object file with the shared clone, which every other role writes; a clone from a
+plain path would hard-link the object files and ignore `--filter`. The review clone holds the
+shared clone's commits and trees, and only the blobs the review reads, which git fetches from the
+shared clone at the first read. The head is the head of the issue's pull request that the daemon
+records; a head the shared clone lacks is fetched from GitHub straight into a clone made for it,
+with the implement App's read token, and never through the shared clone's configuration. Where the
+daemon records no pull request, the head is the issue's branch as the shared clone last fetched it,
+or else the default branch. The launch is refused, naming both commits, where `git rev-parse HEAD`
+in the clone is not that head. Every git command the reviewer runs reads no global or system
+configuration, runs with `core.fsmonitor` off and `core.hooksPath=/dev/null`, and a diff, log,
+show, format-patch, whatchanged, blame, annotate or `reflog show` runs with `--no-ext-diff
+--no-textconv`; a command that names `--ext-diff` or `--textconv`, a `range-diff` and a
+`format-patch --range-diff` are refused (`workspace/reviewgit.go`, the shim at
+`<state_dir>/review-git/bin/git`). The clone goes with the issue's workspace when that is removed.
+
+A reviewer's pane outlives its round, and nothing moves its clone while the pane runs. So before
+the daemon sends a reviewer a task, or publishes it a merge forward's hold or landed message, it
+reads the pull request's head again. Where that head is not the one the pane's launch was given,
+the pane is started again on its session first (`supervise.ReviewHeadMoved`), and that launch
+brings the clone to the head as above. The claim's row keeps the head each launch was given
+(`claims.review_launch_head`), so a daemon that restarts goes on sending a live reviewer its tasks
+in the pane it found while the head has not moved; only a pane an earlier release launched, whose
+row records no head, is started again at its next task. The task or message goes to the new pane
+once it is ready, and the old pane is sent nothing. A relaunch whose launch still gives the
+reviewer another head is not raised a second time for that head: the task waits, with one error
+line, until the record holds another head.
+
 When Dispatch moves an admitted issue onto another repository, the daemon corrects its record
 ([An issue's repository](kubernetes.md#operator-configuration)) and replaces nothing here, because
 a pane runs in no pod: each pane goes on in the workspace of the repository the issue left until
-its next launch, which provisions the new repository's workspace, as above. Whatever that pane
-never pushed stays in the old workspace directory.
+its next launch, which provisions the new repository's workspace, as above, and the reviewer's
+own clone of it. Whatever that pane never pushed stays in the old workspace directory.
 
 ## Moving a project onto tmux
 
 A tmux daemon can take over the store of a daemon that ran the project under `runtime: kubernetes`,
-when its `legion.yaml` sets `runtime.tmux.take_over: kubernetes`. Without that key it refuses every
-claim whose recorded process is a pod, and does not start. Nothing else stops two daemons from
-driving one store at once — the instance lock is a file on each machine, and claim records are
-written by whichever daemon wrote last — so the order matters:
+when its `legion.yaml` sets `runtime.tmux.take_over: kubernetes`.
+Without that key it refuses every claim whose recorded process is a pod, and does not start.
+The store's hold refuses a second live daemon of the project on the same database, whatever its runtime: its boot waits at least 90 seconds for the first daemon to let the project go, and then stops ([One daemon of a project on a database](kubernetes.md#one-daemon-of-a-project-on-a-database)).
+The instance lock of `legion start` is still a file on each machine, claim records are written by whichever daemon wrote last, and an issue pod, which outlives its daemon, is outside the hold and still the operator's to stop (step 1), so the order matters:
 
 1. Stop the Kubernetes daemon. Its issue pods outlive it: push every issue's unpushed work, then
    delete the project's Sandboxes (`kubectl -n <namespace> delete sandbox -l
@@ -1329,7 +1389,7 @@ written by whichever daemon wrote last — so the order matters:
    production check's checking role — the one the project's `production_check` names — waiting
    for the look its own `wake_at` asked for among them) is left to wake. From then on a resume
    over a locator of the other runtime is refused, and a tmux daemon pointed at a store a
-   Kubernetes daemon still drives refuses to start rather than take its claims.
+   Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
 
 ## Rotating broker-held App keys
 

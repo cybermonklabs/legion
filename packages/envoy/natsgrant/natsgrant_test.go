@@ -150,20 +150,20 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 	}
 }
 
-// Measure is the measurement user's grant as the deployment renders it once its stream calls and
-// envoy-measure.> are removed and its cutover inbox is added, which is not yet deployed: eight
-// JetStream reads and its own cutover inbox, under the job's inbox before the move. To it this test
-// adds the transitional entries of the job's inbox under the reply root, the subscribe and the
-// cutover inbox there, which the deployment repository's copy adds in its own change while the
-// job's inbox moves (TestMeasureSubscribesItsInboxUnderBothRoots). The copy there goes when the job
-// moves to the auth service, and this test with it.
+// Measure() is the grant of the static user envoy-measure (the fixture, as the deployment
+// repository's clustered hub renders it at the commit its source names) with one publish entry
+// more: _INBOX_envoy._measure.cutover.>, the cutover inbox under the reply root, on which the job's
+// probe publishes once its inbox moves there (TestMeasureSubscribesItsInboxUnderBothRoots). The
+// static user lacks that entry because its probe publishes under the legacy inbox alone (the hub's
+// hubMeasureProbeSubject). The static user goes when the job moves to the auth service, and this
+// test with it.
 func TestMeasureMatchesTheDeployedList(t *testing.T) {
+	const movedCutover = "_INBOX_envoy._measure.cutover.>"
 	var deployed set
 	readJSON(t, "testdata/deployment-measure-grant.json", &deployed)
-	require.Equal(t, []string{"_INBOX_envoy_measure.>"}, deployed.Subscribe,
-		"the fixture is the list before the move, to which this test adds the moved inbox")
-	deployed.Subscribe = append(deployed.Subscribe, "_INBOX_envoy._measure.>")
-	deployed.Publish = append(deployed.Publish, "_INBOX_envoy._measure.cutover.>")
+	require.NotContains(t, deployed.Publish, movedCutover,
+		"the deployed list publishes %s now: drop the difference this test adds", movedCutover)
+	deployed.Publish = append(deployed.Publish, movedCutover)
 	requireSet(t, deployed, natsgrant.Measure(), "Measure()")
 }
 
@@ -198,8 +198,8 @@ func admits(entries []string, subject string) bool {
 // nuid and *, whose answers come on the prefix, the nuid and a token (protocol.js, the mux's
 // SubscriptionImpl; muxsubscription.js, init). The grant admits no other client's replies:
 // nats.go's _INBOX., another prefix under the root, or another token directly under it. The
-// control is the grant before this change, which refuses the moved inbox, and a deny entry over the
-// moved inbox, which the helper must read as a refusal.
+// controls are a grant of the legacy inbox alone, _INBOX_envoy_measure.>, which refuses the moved
+// inbox, and a deny entry over the moved inbox, which the helper must read as a refusal.
 func TestMeasureSubscribesItsInboxUnderBothRoots(t *testing.T) {
 	rows := []struct {
 		name, subscription string
@@ -217,10 +217,10 @@ func TestMeasureSubscribesItsInboxUnderBothRoots(t *testing.T) {
 				"Measure() admits a subscription to %q", row.subscription)
 		})
 	}
-	t.Run("control: the grant before this change refuses the moved inbox", func(t *testing.T) {
-		before := natsgrant.Permissions{Subscribe: []string{"_INBOX_envoy_measure.>"}}
-		require.True(t, subscribes(t, before, "_INBOX_envoy_measure.Fq3kZ.*"))
-		require.False(t, subscribes(t, before, "_INBOX_envoy._measure.Fq3kZ.*"))
+	t.Run("control: a grant of the legacy inbox alone refuses the moved inbox", func(t *testing.T) {
+		legacyOnly := natsgrant.Permissions{Subscribe: []string{"_INBOX_envoy_measure.>"}}
+		require.True(t, subscribes(t, legacyOnly, "_INBOX_envoy_measure.Fq3kZ.*"))
+		require.False(t, subscribes(t, legacyOnly, "_INBOX_envoy._measure.Fq3kZ.*"))
 	})
 	t.Run("control: a deny entry over the moved inbox refuses it", func(t *testing.T) {
 		denied := natsgrant.Measure()
@@ -271,6 +271,37 @@ func TestJSReadSubscribesOnlyItsOwnInbox(t *testing.T) {
 	})
 }
 
+// collisions is each publish entry of grant that collides with a subject of forbidden, by
+// nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
+// with it.
+func collisions(grant natsgrant.Permissions, forbidden []string) []string {
+	var found []string
+	for _, entry := range grant.Publish {
+		for _, subject := range forbidden {
+			if natsserver.SubjectsCollide(entry, subject) {
+				found = append(found, entry+" collides with "+subject)
+			}
+		}
+	}
+	return found
+}
+
+// requireTheWholeJetStreamAPICollides is the control of a test that holds a grant's publish clear
+// of forbidden (collisions): a grant of the whole JetStream API collides with each subject of
+// forbidden that is a JetStream call, and with no other.
+func requireTheWholeJetStreamAPICollides(t *testing.T, forbidden []string) {
+	t.Helper()
+	t.Run("control: a grant of the whole JetStream API", func(t *testing.T) {
+		var want []string
+		for _, subject := range forbidden {
+			if strings.HasPrefix(subject, "$JS.API.") {
+				want = append(want, "$JS.API.> collides with "+subject)
+			}
+		}
+		require.Equal(t, want, collisions(natsgrant.Permissions{Publish: []string{"$JS.API.>"}}, forbidden))
+	})
+}
+
 // The JetStream reader's grant reads JetStream's state and nothing past it: no publish entry of it
 // collides, by nats-server's own rule for two subjects one literal subject could both match
 // (SubjectsCollide), with a read of a stored message (a direct get, a stream message get), a
@@ -289,29 +320,82 @@ func TestJSReadPublishesOnlyJetStreamReads(t *testing.T) {
 		"$JS.API.STREAM.PURGE.*",
 		"notifications.>",
 	}
-	// collisions is each publish entry of grant that collides with a forbidden subject, with it.
-	collisions := func(grant natsgrant.Permissions) []string {
-		var found []string
-		for _, entry := range grant.Publish {
-			for _, subject := range forbidden {
-				if natsserver.SubjectsCollide(entry, subject) {
-					found = append(found, entry+" collides with "+subject)
-				}
-			}
-		}
-		return found
-	}
 	require.NotEmpty(t, natsgrant.JSRead().Publish, "JSRead() publishes nothing, so no entry can collide")
-	require.Empty(t, collisions(natsgrant.JSRead()), "JSRead() publishes a subject that reads a message or changes JetStream")
-	t.Run("control: a grant of the whole JetStream API", func(t *testing.T) {
-		var want []string
-		for _, subject := range forbidden {
-			if strings.HasPrefix(subject, "$JS.API.") {
-				want = append(want, "$JS.API.> collides with "+subject)
-			}
-		}
-		require.Equal(t, want, collisions(natsgrant.Permissions{Publish: []string{"$JS.API.>"}}))
+	require.Empty(t, collisions(natsgrant.JSRead(), forbidden), "JSRead() publishes a subject that reads a message or changes JetStream")
+	requireTheWholeJetStreamAPICollides(t, forbidden)
+}
+
+// StepDown is the leader step-down service's grant as the deployment repository renders its static
+// user envoy-stepdown today (envoy-cluster/hub.go, hubStepDownPublish and hubStepDownSubscribe),
+// copied into the fixture entry for entry, in order, at the commit its source names. So a service
+// the auth service admits holds exactly the lists that static user holds, and a subject added to
+// either list, or dropped from it, fails here naming it.
+func TestStepDownMatchesTheDeployedList(t *testing.T) {
+	var deployed set
+	readJSON(t, "testdata/deployment-stepdown-grant.json", &deployed)
+	require.NotEmpty(t, deployed.Subscribe, "the fixture holds no subscribe list for StepDown()")
+	requireSet(t, deployed, natsgrant.StepDown(), "StepDown()")
+}
+
+// The leader step-down service sets its inbox prefix to StepDownInbox (nats.CustomInboxPrefix),
+// and its grant admits replies under that prefix alone. Each row is a subscription a client makes:
+// the service's request mux, the prefix, a nuid and * (nats.go's createNewRequestAndSend), is
+// admitted; nats.go's default inbox, where other clients' replies arrive, a token under the reply
+// root, the JetStream reader's inbox and a session's delivery channel are refused. The control is
+// Daemon(), which subscribes nats.go's default inbox, so the helper admits that row for it.
+func TestStepDownSubscribesOnlyItsOwnInbox(t *testing.T) {
+	require.Equal(t, "_INBOX_envoy_stepdown", natsgrant.StepDownInbox)
+	rows := []struct {
+		name, subscription string
+		admitted           bool
+	}{
+		{"the service's own inbox", "_INBOX_envoy_stepdown.Fq3kZ.*", true},
+		{"nats.go's inbox, where other clients' replies arrive", "_INBOX.Fq3kZ.*", false},
+		{"a token under the reply root", "_INBOX_envoy.x.*", false},
+		{"the JetStream reader's inbox", "_INBOX_legion_jsread.x.*", false},
+		{"a session's delivery channel", "notifications.envoy.deliver.ses_a", false},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			require.Equal(t, row.admitted, subscribes(t, natsgrant.StepDown(), row.subscription),
+				"StepDown() admits a subscription to %q", row.subscription)
+		})
+	}
+	t.Run("control: a grant of nats.go's inbox admits its row", func(t *testing.T) {
+		require.True(t, subscribes(t, natsgrant.Daemon(), "_INBOX.Fq3kZ.*"))
 	})
+}
+
+// The leader step-down service's grant moves the leadership of the notification stream and of its
+// consumers and nothing past it: no publish entry of it collides, by nats-server's own rule for two
+// subjects one literal subject could both match (SubjectsCollide), with a stream's info, which the
+// grant refuses on purpose, the stream names or list, a consumer's info, a read of a stored message
+// (a direct get, a stream message get), a consumer's create, durable or not, a stream's create,
+// update, delete or purge, the leader step-down of another stream or of its consumers, the meta
+// leader's step-down, or any notification subject. The control is a grant of the whole JetStream
+// API, which collides with each of those JetStream calls.
+func TestStepDownPublishesOnlyTheNotificationLeaderStepDowns(t *testing.T) {
+	forbidden := []string{
+		"$JS.API.STREAM.INFO.*",
+		"$JS.API.STREAM.NAMES",
+		"$JS.API.STREAM.LIST",
+		"$JS.API.CONSUMER.INFO.>",
+		"$JS.API.DIRECT.GET.>",
+		"$JS.API.STREAM.MSG.GET.*",
+		"$JS.API.CONSUMER.CREATE.>",
+		"$JS.API.CONSUMER.DURABLE.CREATE.>",
+		"$JS.API.STREAM.CREATE.*",
+		"$JS.API.STREAM.UPDATE.*",
+		"$JS.API.STREAM.DELETE.*",
+		"$JS.API.STREAM.PURGE.*",
+		"$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_sessions",
+		"$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_sessions.>",
+		"$JS.API.META.LEADER.STEPDOWN",
+		"notifications.>",
+	}
+	require.NotEmpty(t, natsgrant.StepDown().Publish, "StepDown() publishes nothing, so no entry can collide")
+	require.Empty(t, collisions(natsgrant.StepDown(), forbidden), "StepDown() publishes a subject past the notification stream's leader step-downs")
+	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 
 // Every reply inbox a grant of this package subscribes sits under one token, ReplyRoot, which a
@@ -322,13 +406,13 @@ func TestJSReadPublishesOnlyJetStreamReads(t *testing.T) {
 // (outsideTheRoot). Each row is one kind's grant, its inbox prefix under the root once its client
 // moved, and the inboxes it still subscribes outside the root while its client moves
 // (transitional), each named: nats.go's _INBOX.> for the listener's kinds, Dispatch and the daemon,
-// the edge listener's own machine's prefix (#4807), the measurement job's prefix before its move,
-// and the JetStream reader's prefix (JSReadInbox). For each row, every reply inbox of the grant is
-// under the root or one the row names; each one the row names is one the grant subscribes and one
-// the root's export does not reach; and a prefix under the root is reached by the root's export and
-// admitted by the grant. So a kind that subscribes any other inbox outside the root fails, naming
-// it. The control is the edge row's grant checked without its listing, which names the edge's
-// prefix.
+// the edge listener's own machine's prefix, the measurement job's prefix before its move,
+// the JetStream reader's prefix (JSReadInbox) and the leader step-down service's prefix
+// (StepDownInbox). For each row, every reply inbox of the grant is under the root or one the row
+// names; each one the row names is one the grant subscribes and one the root's export does not
+// reach; and a prefix under the root is reached by the root's export and admitted by the grant. So
+// a kind that subscribes any other inbox outside the root fails, naming it. The control is the edge
+// row's grant checked without its listing, which names the edge's prefix.
 func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy", natsgrant.ReplyRoot)
 	export := natsgrant.ReplyRoot + ".>"
@@ -356,6 +440,11 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		// root. The reader only sends requests, and a request's reply comes back through the
 		// service import's response mapping, which needs no export (ReplyRoot).
 		{"jsread", natsgrant.JSRead(), "", []string{"_INBOX_legion_jsread.>"}},
+		// The leader step-down service's prefix is the one the deployment's static user names; it
+		// shares the root's characters but not its token, so the root's export does not reach it.
+		// The service only sends requests, and a request's reply comes back through the service
+		// import's response mapping, which needs no export (ReplyRoot).
+		{"stepdown", natsgrant.StepDown(), "", []string{"_INBOX_envoy_stepdown.>"}},
 		// The edge listener's own machine's prefix shares the root's characters but not its token,
 		// so a render with JetStream in an account of its own exports it once per edge machine
 		// until the edge listener moves under the root.
@@ -762,6 +851,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Daemon()":           natsgrant.Daemon(),
 		"Measure()":          natsgrant.Measure(),
 		"JSRead()":           natsgrant.JSRead(),
+		"StepDown()":         natsgrant.StepDown(),
 		"HoldProbe()":        natsgrant.HoldProbe(),
 		"Operator(released)": natsgrant.Operator(natsgrant.OperatorPhaseReleased),
 		"Operator(prepare)":  natsgrant.Operator(natsgrant.OperatorPhasePrepare),

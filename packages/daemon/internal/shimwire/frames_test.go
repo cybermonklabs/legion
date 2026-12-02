@@ -157,6 +157,21 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			AdoptWorkingCopyResult{ID: "r4", OK: false, Error: "no workspace"},
 		},
 		{
+			"start-at-branch",
+			`{"type":"start-at-branch","id":"s1","bookmark":"legion/ACME-1","base":"main","mergedHead":"` + strings.Repeat("c", 40) + `","timeoutMs":120000}`,
+			StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40), TimeoutMs: 120_000},
+		},
+		{
+			"start-at-branch-result",
+			`{"type":"start-at-branch-result","id":"s1","ok":true,"moved":true,"from":"` + strings.Repeat("a", 40) + `","at":"` + strings.Repeat("b", 40) + `","behindBase":true}`,
+			StartAtBranchResult{ID: "s1", OK: true, Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40), BehindBase: true},
+		},
+		{
+			"failed start-at-branch-result",
+			`{"type":"start-at-branch-result","id":"s1","ok":false,"error":"Bookmark legion/ACME-1 is conflicted.","moved":false,"behindBase":false}`,
+			StartAtBranchResult{ID: "s1", Error: "Bookmark legion/ACME-1 is conflicted."},
+		},
+		{
 			"rpc_chunk",
 			`{"type":"rpc_chunk","chunkId":"agent-end-1","index":0,"count":2,"byteLength":1048577,"data":"eA=="}`,
 			RPCChunk{ChunkID: "agent-end-1", Index: 0, Count: 2, ByteLength: 1_048_577, Data: "eA=="},
@@ -583,6 +598,56 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 	}
 }
 
+// The daemon is the one sender of a start at the branch, and the shim the one writer of its answer,
+// so a malformed one is a bug to name. The answer's two commits come from the role's jj, and the
+// daemon reads each as a commit id and nothing else (runtime.StartedAt).
+func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
+	commit := strings.Repeat("c", 40)
+	for _, good := range []StartAtBranch{
+		{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1},
+	} {
+		if err := good.Validate(); err != nil {
+			t.Fatalf("StartAtBranch.Validate %+v: %v", good, err)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		frame StartAtBranch
+	}{
+		{"no id", StartAtBranch{Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1}},
+		{"no bookmark", StartAtBranch{ID: "s1", Base: "main", MergedHead: commit, TimeoutMs: 1}},
+		{"no base", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", MergedHead: commit, TimeoutMs: 1}},
+		{"a merged head that is no commit id", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /", TimeoutMs: 1}},
+		{"no merged head", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", TimeoutMs: 1}},
+		{"no timeout", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit}},
+	} {
+		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
+		}
+	}
+	for _, good := range []StartAtBranchResult{
+		{ID: "s1", OK: true, Moved: true, From: commit, At: commit},
+		{ID: "s1", Error: "Bookmark legion/ACME-1 is conflicted."},
+	} {
+		if err := good.Validate(); err != nil {
+			t.Fatalf("StartAtBranchResult %+v: Validate = %v", good, err)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		frame StartAtBranchResult
+	}{
+		{"no id", StartAtBranchResult{OK: true, From: commit, At: commit}},
+		{"a refusal with no reason", StartAtBranchResult{ID: "s1"}},
+		{"no commit before", StartAtBranchResult{ID: "s1", OK: true, At: commit}},
+		{"a commit after that is no commit id", StartAtBranchResult{ID: "s1", OK: true, From: commit, At: "main; rm -rf /"}},
+	} {
+		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
+		}
+	}
+}
+
 // A volume report may hold each of its four lists up to the list's cap and not one entry past
 // it. The caps are the ones the launcher's trimmer cuts its reports at (internal/launcher's
 // bound), and this is the daemon's side of them: a report over a cap is refused rather than
@@ -656,6 +721,53 @@ func TestALauncherStartNamingASessionMustNameOneResumeOfIt(t *testing.T) {
 				t.Fatalf("a start naming session %s with %s validated as %v, want ErrMalformedFrame naming resumeSession", session, name, err)
 			}
 		})
+	}
+}
+
+// A start that names the credential its role's gh files must hold names how long the launcher may
+// wait for them (waitMs): the daemon gives up on the start at a deadline of its own, and a wait
+// with no bound would hold the role's launcher past it for good. A credential with no bound, or a
+// bound of no time, is refused; the same credential with a bound validates, as a start naming no
+// credential does.
+func TestALauncherStartNamingACredentialMustBoundItsWait(t *testing.T) {
+	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}}
+	if err := start.Validate(); err != nil {
+		t.Fatalf("a start naming no credential was refused: %v", err)
+	}
+	bounded := LauncherGitHubCredential{HostsFile: "acme/hosts.yml", TokenDigest: strings.Repeat("ab", 32), WaitMs: 110_000}
+	start.GitHubCredential = &bounded
+	if err := start.Validate(); err != nil {
+		t.Fatalf("a start naming a credential with a bound of %d ms was refused: %v", bounded.WaitMs, err)
+	}
+	for _, wait := range []int{0, -1} {
+		unbounded := bounded
+		unbounded.WaitMs = wait
+		start.GitHubCredential = &unbounded
+		if err := start.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "waitMs") {
+			t.Errorf("a start naming a credential with waitMs %d validated as %v, want ErrMalformedFrame naming waitMs", wait, err)
+		}
+	}
+}
+
+// A start that names the credential its role's gh files must hold names the default owner's
+// hosts.yml under the role's gh directory (hostsFile), which Validate refuses before the launcher
+// makes anything of the start: a path that is empty, absolute, climbs out of that directory or is
+// not in its clean form, and one whose last element is another file than hosts.yml, which the
+// launcher's read would not read. The owner's hosts.yml validates.
+func TestALauncherStartNamingACredentialNamesAHostsFileUnderTheRolesGhDirectory(t *testing.T) {
+	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}}
+	named := LauncherGitHubCredential{HostsFile: "acme/hosts.yml", TokenDigest: strings.Repeat("ab", 32), WaitMs: 110_000}
+	start.GitHubCredential = &named
+	if err := start.Validate(); err != nil {
+		t.Fatalf("a start naming the owner's hosts.yml %q was refused: %v", named.HostsFile, err)
+	}
+	for _, hostsFile := range []string{"", "/etc/gh/acme/hosts.yml", "../hosts.yml", "acme/../../hosts.yml", "acme/config.yml", "acme/hosts.yml/", "./acme/hosts.yml", "acme//hosts.yml"} {
+		misplaced := named
+		misplaced.HostsFile = hostsFile
+		start.GitHubCredential = &misplaced
+		if err := start.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "hostsFile") {
+			t.Errorf("a start naming the hostsFile %q validated as %v, want ErrMalformedFrame naming hostsFile", hostsFile, err)
+		}
 	}
 }
 

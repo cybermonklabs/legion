@@ -143,6 +143,29 @@ the repository root show how CI runs each.
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they
 skip, except where `CI` is set, where they fail.
 
+`modelreplay` tests need the pinned Quint and its Rust evaluator from `.github/ci-tools.yaml`; the package is outside `internal/` so that another module's model replays, the daemon's among them, can import it.
+The installer requires Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
+From the repository root, run `bash .github/actions/install-model-tools/install.sh <tools dir>`.
+Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
+The tests fail if Quint or its evaluator is missing.
+
+Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test run to share
+Quint traces across replay packages and fault trees. An entry is keyed by the pinned Quint and
+evaluator versions, the contents of both executables, every run option, every `QUINT_` variable
+the Quint child inherits, and the repository-relative names and contents of every source the
+pinned parser resolves for the main model. A cached call reads both executables the first time it
+needs their digests, once in a test binary for a file whose size and modification time stay the
+same, so a tool rewritten with both kept is not seen; a run without the cache reads neither. The list of sources
+the parser resolves is remembered in the cache directory, with the digest of each file in it,
+so a call runs the parser again only once one of those files has changed.
+Identical inputs reuse traces even in different checkout roots; a change to any of them
+generates new traces. Concurrent producers share a per-key file lock. A caller stops waiting
+for that lock when its test's context ends, and 30 seconds before the test binary's deadline
+at the latest, where it fails naming the lock it waited for rather than reaching go test's
+timeout panic. A run publishes its traces only once it has decoded every one of them, so a
+command that fails, that writes output which does not decode, or that is cancelled leaves no
+entry. With the variable unset, each call generates its own.
+
 ## Merge window conflict worker
 
 `cmd/merge-window` (`internal/dispatch/mergewindow/conflicts`) answers the merge window's
