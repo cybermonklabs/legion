@@ -22,6 +22,7 @@ import { installResizeObserver } from "../../../__tests__/scroll-box";
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
+  issueAsksQuery,
   issueCoverageQuery,
   issueResultsQuery,
   whoAmIQuery,
@@ -77,12 +78,7 @@ import { ViewStage } from "../slots/stage";
 import { drawStage } from "../slots/stage-fixtures";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { decisionBehind } from "../tree-keys";
-import {
-  issueAsksQuery,
-  issueCommentsQuery,
-  issueMessagesQuery,
-  treeDocumentIds,
-} from "../useIssueTree";
+import { issueCommentsQuery, issueMessagesQuery, treeDocumentIds } from "../useIssueTree";
 import type { OnEditing } from "../useNodeEditing";
 import { check, checkNode, result } from "../verification-filter/verification-fixtures";
 import { SpecFilterBody } from "./SpecFilterBody";

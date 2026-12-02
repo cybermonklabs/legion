@@ -97,8 +97,9 @@ func (r *RuleSet) SHA256() string {
 //
 // It asks for no rule of any id: the file is the deployment's, and what it holds is the whole of
 // what the guard detects. Each call compiles content, and nothing is kept between calls: a role's
-// process makes one write, which reads its rule file once (Guard.rules), and the daemon compiles
-// its file once, at boot, so no process compiles one content twice.
+// process makes one write, which reads its rule file at most once (Guard.rules), and none for a
+// push the hook clears as local, and the daemon compiles its file once, at boot, so no process
+// compiles one content twice.
 func LoadRules(content []byte) (*RuleSet, error) {
 	if len(content) > MaxRulesFile {
 		return nil, fmt.Errorf("the rules are longer than %d bytes", MaxRulesFile)
@@ -244,11 +245,12 @@ func (r *RuleSet) Check(ctx context.Context, what string, records ...Record) err
 	return pass.end(what)
 }
 
-// pass is one rule pass of a set over records that arrive one at a time, as a push's diff is read:
-// it scans each record as it arrives and keeps nothing of it but its report, so its memory is the
-// record in hand, the detector's own cost of scanning it, and the report (shownReport): at most
-// maxLinesShown lines and a count of the rest. Whatever reads the records holds one line of its
-// own beside that. None of it grows with the size of the push's files.
+// pass is one rule pass of a set over records that arrive one at a time, as a push's records are
+// read: it scans each record as it arrives and keeps nothing of it but its report, so its memory is
+// the record in hand, the detector's own cost of scanning it, and the report (shownReport): at most
+// maxLinesShown lines and a count of the rest. Whatever reads the records holds its own share
+// beside that, a line of a merge's diff or one file of a commit's (Guard.fileLines). None of the
+// pass's own memory grows with the size of the push's files.
 type pass struct {
 	ctx    context.Context
 	rules  *RuleSet

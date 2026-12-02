@@ -15,9 +15,11 @@ import (
 //
 // The two are read together, in one statement and one transaction with the write that follows
 // them, because they bound different things and a reader that took them apart could act on a
-// count and an hour from either side of another daemon's write. Notices counts the line the
-// three-notice bound holds; LastAt is the pod's own newest notice, which is what the hour holds,
-// and the zero time is a pod nothing has been written for.
+// count and an hour from either side of another writer's write: a daemon of an earlier release
+// during an upgrade, which takes no project hold, or an earlier boot of the project's daemon in
+// the seconds before its check found its hold lost. Notices counts the line the three-notice bound
+// holds; LastAt is the pod's own newest notice, which is what the hour holds, and the zero time is
+// a pod nothing has been written for.
 type VolumeNoticeCounts struct {
 	Notices int
 	LastAt  time.Time

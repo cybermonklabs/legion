@@ -658,15 +658,14 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // request's head says (settledChecks), and moves nothing: the daemon passes the CI result on, and
 // the worker that holds the phase decides whether to re-run, wait or fix
 // (dispatch://INFRA-714/spec R1). One message goes to each role told - the worker of each running
-// step where the issue stands (record.Issue.RunningAt of record.StandsAt), the implementer, whose
-// code the checks ran on, and the architect that owns the issue
+// step where the issue stands and, for an issue held for its stopped task, the worker of the step
+// the stop ended, which is no running step (record.WorkingRoles of record.StandsAt), the
+// implementer, whose code the checks ran on, and the architect that owns the issue
 // (owningArchitect) - each on its own role topic (record.RoleMessage), the way the daemon reaches
 // a role holder with a message. In merging the implementer is not told: the merge and what breaks
-// it are the merger's to decide, and the merger asks the implementer when it needs it
-// (cybermonklabs/legion#4979). A held issue keeps the worker of the step its hold keeps at
-// Hold.From (record.StandsAt, whose running steps there are held).
-// A role named twice, the implementer holding the step, is told once, and an issue with no running
-// step where it stands names no worker of a step (addressRoles). told is what the settlement
+// it are the merger's to decide, and the merger asks the implementer when it needs it.
+// A role named twice, the implementer holding the step, is told once, and an issue where no step
+// works names no worker of a step (addressRoles). told is what the settlement
 // standing for the head said before this
 // one (settledView), so a second settlement of the same head that leaves the same conclusions
 // tells nobody again, and so does a settlement that stands for no head. Linger holds a member of a
@@ -742,9 +741,6 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 	}
 	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
-	// The roles that work the issue where it stands (record.WorkingRoles): each running step's, and
-	// for an issue held for its stopped task the role of the step the stop ended, which runs no
-	// longer and is told all the same.
 	roles, err := record.WorkingRoles(ctx, e.store, tx, *issue, record.StandsAt(*issue))
 	if err != nil {
 		return err
@@ -1724,7 +1720,7 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	if err != nil || pr == nil {
 		return err
 	}
-	owed, err := e.mergeStateOwed(ctx, tx, pr, moved)
+	owed, _, err := e.mergeStateOwed(ctx, tx, pr, moved)
 	if err != nil || !owed {
 		return err
 	}
@@ -1733,23 +1729,23 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	return nil
 }
 
-// mergeStateOwed asks for a read when the head or base of an active issue's pull request moves.
-// When a technical review is recorded on the conflicting head but a merge is not yet owed,
-// a new fact such as CI settling can change whether a merge is needed. An approved review
-// can also need an updated merge state to advance.
-func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, moved bool) (bool, error) {
+// mergeStateOwed reports whether the pull request needs a read, and returns the issue it read,
+// if any. A read is owed only when the issue exists and is in the workflow. It is owed when
+// the head or base moves, when a new fact can change whether a reviewed conflict needs a merge,
+// or when a review needs an updated merge state to advance.
+func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, moved bool) (bool, *record.Issue, error) {
 	if pr.State != record.PullRequestOpen {
-		return false, nil
+		return false, nil, nil
 	}
 	issue, err := e.store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
-		return false, err
+		return false, issue, err
 	}
 	if !record.InWorkflow(*issue) {
-		return false, nil
+		return false, issue, nil
 	}
 	if moved {
-		return true, nil
+		return true, issue, nil
 	}
 	// The round's own answer matters only where the fact and the phase owe no read: every phase
 	// a round can wait on GitHub in already owes one on a head move or a base push. A round the
@@ -1759,13 +1755,13 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	// checks concluded, is the fact that ends it (mergeability, then settleRound).
 	reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
 	if err != nil {
-		return false, err
+		return false, issue, err
 	}
 	if e.technicalReviewReadOwed(*issue, reviewer, pr) {
-		return true, nil
+		return true, issue, nil
 	}
 	r := e.reviewRound(*issue, reviewer, pr)
-	return r.waitsOnMergeState || r.outcome == roundApproved, nil
+	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 
 // recordPass counts task one more pass through its steps from the one a move back goes to, which
