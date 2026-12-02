@@ -592,6 +592,103 @@ test("with --writes, logs write evidence without either bearer and forwards mult
   }
 });
 
+test("with --writes, only successful document edits log the redacted reply evidence", async () => {
+  const dir = freshDir();
+  const writes = path.join(dir, "dispatch-writes.jsonl");
+  const tokenFile = path.join(dir, "token");
+  const own = fixtureSecret("dsp");
+  const other = fixtureSecret("dsp");
+  const replyToken = fixtureSecret("reply");
+  writeFileSync(tokenFile, `${own}\n`);
+  const answer = {
+    written: `A new ask from ${own}.\n`,
+    token: replyToken,
+    advice: {
+      decision_blocks_added: 1,
+      decision_block_checks: [
+        { question: `Can you help ${other}?`, suggestions: "do not log the suggestions" },
+      ],
+      extra: "do not log the full advice",
+    },
+  };
+  const gzip = Bun.gzipSync(JSON.stringify(answer));
+  const upstream = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch(request) {
+      if (request.url.endsWith("/edits?noop"))
+        return Response.json({ written: "", advice: { decision_blocks_added: 0 } });
+      return new Response(gzip, {
+        status: request.url.endsWith("/edits?refused") ? 403 : 200,
+        headers: {
+          "Content-Encoding": "gzip",
+          "Content-Type": "application/json",
+          "X-Ignore": "do not log the response headers",
+        },
+      });
+    },
+  });
+  const paths = [
+    "/api/v1/artifacts/doc/edits",
+    "/api/v1/issues/W012345678-3/artifacts/doc/edits",
+    "/api/v1/projects/W012345678/artifacts/doc/edits",
+    "/api/v2/artifacts/doc/edits",
+    "/api/v2/artifacts/doc/edits?noop",
+    "/api/v2/artifacts/doc/edits?refused",
+    "/api/v2/artifacts/doc/comments",
+  ];
+  const request = { method: "POST", headers: { Authorization: `Bearer ${other}` } };
+  try {
+    await withProxy(dir, upstream.url.origin, ["--writes", tokenFile, writes], async (url, log) => {
+      for (const route of paths) {
+        const response = await fetch(`${url}${route}`, { ...request, decompress: false });
+        if (!route.endsWith("?noop")) {
+          expect(response.headers.get("X-Ignore")).toBe("do not log the response headers");
+          expect(new Uint8Array(await response.arrayBuffer())).toEqual(gzip);
+        } else {
+          expect(await response.json()).toEqual({
+            written: "",
+            advice: { decision_blocks_added: 0 },
+          });
+        }
+      }
+      const raw = readFileSync(writes, "utf8");
+      expect(raw).not.toContain("do not log");
+      expect(raw).not.toContain(own);
+      expect(raw).not.toContain(other);
+      expect(raw).not.toContain(replyToken);
+      const lines = raw
+        .trimEnd()
+        .split("\n")
+        .map((line) => DispatchWriteLine.parse(JSON.parse(line)));
+      const edit = {
+        written: "A new ask from [redacted].\n",
+        decisionBlocksAdded: 1,
+        addedQuestions: ["Can you help [redacted]?"],
+      };
+      expect(lines.map((line) => line.edit)).toEqual([
+        edit,
+        edit,
+        edit,
+        edit,
+        { written: "", decisionBlocksAdded: 0, addedQuestions: [] },
+        undefined,
+        undefined,
+      ]);
+      expect(logged(log)).toEqual(
+        paths.map((route) => ({
+          method: "POST",
+          path: route.split("?")[0],
+          query: route.split("?")[1] ?? "",
+          status: route.endsWith("?refused") ? 403 : 200,
+        }))
+      );
+    });
+  } finally {
+    upstream.stop(true);
+  }
+});
+
 /** The proxy's own refusal of a request it could not hand on. */
 const ProxyRefusal = z.object({ error: z.string() });
 

@@ -13,7 +13,8 @@
  * `?`, and `""` for none.
  * With `--writes`, a second log starts empty and records requests other than GET and HEAD
  * (`DispatchWriteLine`). It keeps the JSON body, the refusal code or success id, and whether the
- * bearer matches the token file. Neither that token nor the request's bearer is kept in this log.
+ * bearer matches the token file. A successful document edit also records its returned markdown
+ * and the questions Dispatch says it added. Neither token nor response headers are kept.
  * Reading a gzipped answer for evidence does not change the bytes returned to the client.
  *
  * The recording's source is `plans-answer.source` beside `<answer>` (`PlansAnswerSource`): the
@@ -31,6 +32,7 @@
  * pick).
  */
 import { appendFile, readFile, writeFile } from "node:fs/promises";
+import { isDispatchDocumentEdit } from "./controller-p0";
 import {
   type DispatchProxyLine,
   type DispatchWriteLine,
@@ -189,6 +191,29 @@ function jsonField(value: Json, key: string): Json {
     : null;
 }
 
+function editEvidence(answer: Json, redact: (text: string) => string): DispatchWriteLine["edit"] {
+  const written = jsonField(answer, "written");
+  const advice = jsonField(answer, "advice");
+  const decisionBlocksAdded = jsonField(advice, "decision_blocks_added");
+  if (
+    typeof written !== "string" ||
+    typeof decisionBlocksAdded !== "number" ||
+    !Number.isSafeInteger(decisionBlocksAdded) ||
+    decisionBlocksAdded < 0
+  )
+    return undefined;
+  const checks = jsonField(advice, "decision_block_checks");
+  const addedQuestions: string[] = [];
+  if (Array.isArray(checks)) {
+    for (const check of checks) {
+      const question = jsonField(check, "question");
+      if (typeof question === "string" && question.trim() !== "")
+        addedQuestions.push(redact(question));
+    }
+  }
+  return { written: redact(written), decisionBlocksAdded, addedQuestions };
+}
+
 async function recordWrite(
   log: NonNullable<typeof writes>,
   request: Request,
@@ -217,6 +242,10 @@ async function recordWrite(
     body: redactJson(parseJson(body), redact),
     code: typeof code === "string" && code !== "" ? redact(code) : null,
     answerId: typeof answerId === "string" && answerId !== "" ? redact(answerId) : null,
+    edit:
+      response.ok && isDispatchDocumentEdit(line.method, line.path)
+        ? editEvidence(answer, redact)
+        : undefined,
   };
   await appendFile(log.file, `${JSON.stringify(evidence)}\n`);
 }

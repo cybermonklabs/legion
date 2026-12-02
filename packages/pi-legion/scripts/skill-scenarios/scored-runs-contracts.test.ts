@@ -683,6 +683,36 @@ test("a writes.log line holds a write's body, answer code and credential, and re
   ).toEqual([]);
 });
 
+test("a writes.log line takes the narrow document edit reply, not its full advice or headers", () => {
+  const edited = {
+    at: AT,
+    method: "POST",
+    path: "/api/v2/artifacts/doc/edits",
+    query: "",
+    status: 200,
+    credential: "own",
+    body: null,
+    code: null,
+    answerId: null,
+    edit: {
+      written: ":::ask{#raise}\nSet it in the browser?\n:::\n",
+      decisionBlocksAdded: 1,
+      addedQuestions: ["Set it in the browser?"],
+    },
+  } satisfies DispatchWriteLine;
+  expect(DispatchWriteLine.parse(edited)).toEqual(edited);
+  const noop = { ...edited, edit: { written: "", decisionBlocksAdded: 0, addedQuestions: [] } };
+  expect(DispatchWriteLine.parse(noop)).toEqual(noop);
+  expect(
+    parsing({
+      advice: [DispatchWriteLine, { ...edited, edit: { ...edited.edit, advice: {} } }],
+      headers: [DispatchWriteLine, { ...edited, headers: {} }],
+      questions: [DispatchWriteLine, { ...edited, edit: { ...edited.edit, addedQuestions: [1] } }],
+      count: [DispatchWriteLine, { ...edited, edit: { ...edited.edit, decisionBlocksAdded: -1 } }],
+    })
+  ).toEqual([]);
+});
+
 test("a pod call may be agent-secrets", () => {
   const call = {
     at: AT,
@@ -736,14 +766,18 @@ test("the controller-p0 fixture and its capture hold the world's keys, parts and
         ControllerP0Captured,
         {
           ...captured,
-          issues: [...captured.issues.slice(0, 3), { ...captured.issues[3]!, key: "W123456789-5" }],
+          issues: captured.issues.map((issue, index) =>
+            index === 3 ? { ...issue, key: "W123456789-5" } : issue
+          ),
         },
       ],
       "missing resolved priority": [
         ControllerP0Captured,
         {
           ...captured,
-          issues: [without(captured.issues[0]!, "resolvedPriority"), ...captured.issues.slice(1)],
+          issues: captured.issues.map((issue, index) =>
+            index === 0 ? without(issue, "resolvedPriority") : issue
+          ),
         },
       ],
     })

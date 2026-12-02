@@ -48,7 +48,8 @@ export type DispatchProxyLine = z.infer<typeof DispatchProxyLine>;
 
 /** A line of the controller run's writes log. `credential` compares the bearer to the run's
  * token without keeping either. `body` is null for a non-JSON request; `code` is the answer's error
- * code or null, and `answerId` is the id of a successful write or null. */
+ * code or null, and `answerId` is the id of a successful write or null. Only a successful document
+ * edit can carry `edit`: the returned markdown and the questions Dispatch says the batch added. */
 export const DispatchWriteLine = z.strictObject({
   ...DispatchProxyLine.shape,
   method: DispatchProxyLine.shape.method.refine(
@@ -59,6 +60,13 @@ export const DispatchWriteLine = z.strictObject({
   body: z.json(),
   code: nonEmpty.nullable(),
   answerId: nonEmpty.nullable(),
+  edit: z
+    .strictObject({
+      written: z.string(),
+      decisionBlocksAdded: count,
+      addedQuestions: z.array(nonEmpty),
+    })
+    .optional(),
 });
 export type DispatchWriteLine = z.infer<typeof DispatchWriteLine>;
 
