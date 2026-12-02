@@ -144,9 +144,10 @@ func NewCodeFlow(issuer, clientID, clientSecret, hostedDomain string) *CodeFlow 
 
 // NewCodeFlowOn is NewCodeFlow with TokenTimeout for each refresh request and revocation on c.
 // A test that passes a clocktest.Fake must move it to time out a request the issuer holds.
-// Code exchanges and discovery keep their wall-clock bounds. WithDiscoveryRetry can shorten the
-// default discovery waits.
-func NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain string, c clock.Clock, opts ...DiscoveryOption) *CodeFlow {
+// Code exchanges and discovery keep their wall-clock bounds. opts change when it reads the
+// issuer's discovery document again after a failed read (WithDiscoveryRetrySpacing and
+// WithDiscoveryRetryFirst); with none it keeps this package's own timings.
+func NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain string, c clock.Clock, opts ...LazyOption) *CodeFlow {
 	return &CodeFlow{
 		discovery: newDiscovery(issuer, func(ctx context.Context) (*codeFlowIssuer, error) {
 			return discoverCodeFlow(ctx, issuer, clientID, clientSecret)

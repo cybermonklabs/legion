@@ -1,7 +1,6 @@
 package oidc
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,43 +30,27 @@ const (
 	discoveryAttemptTimeout = 10 * time.Second
 	// discoveryRetrySpacing is the least time between two failed discovery attempts: a request
 	// that finds the issuer undiscovered within it fails at once with the last attempt's error,
-	// so a burst of requests during an outage sends the issuer one read, not one each.
+	// so a burst of requests during an outage sends the issuer one read, not one each. A
+	// discovery keeps it unless WithDiscoveryRetrySpacing gave it another.
 	discoveryRetrySpacing = 5 * time.Second
 	// discoveryRetryFirst and discoveryRetryMax are the background loop's wait after its first
-	// failed attempt, which doubles after each one up to the most.
+	// failed attempt, which doubles after each one up to the most. A discovery keeps the first
+	// unless WithDiscoveryRetryFirst gave it another.
 	discoveryRetryFirst = time.Second
 	discoveryRetryMax   = 30 * time.Second
-	// MaxDiscoveryRetryOverride is the largest common override that does not lengthen either
-	// the first background retry wait or the spacing between failed discovery attempts.
-	MaxDiscoveryRetryOverride = discoveryRetryFirst
 	// discoveryLogInterval is the least time between two lines logging a failed discovery.
 	discoveryLogInterval = time.Minute
 )
-
-// DiscoveryOption changes how a verifier or code flow discovers its issuer. Its zero value
-// leaves discovery unchanged.
-type DiscoveryOption struct {
-	// retry overrides both retry durations when positive.
-	retry time.Duration
-}
-
-// WithDiscoveryRetry sets the first background retry wait and the spacing between failed
-// attempts to d, capped at MaxDiscoveryRetryOverride. A non-positive d leaves discovery unchanged.
-// Later background waits still double up to discoveryRetryMax.
-func WithDiscoveryRetry(d time.Duration) DiscoveryOption {
-	return DiscoveryOption{retry: min(d, MaxDiscoveryRetryOverride)}
-}
 
 // discovery reads one issuer's discovery document when it is first needed rather than at
 // construction, so a process starts and serves whatever does not need the issuer while the issuer
 // is down. Once read, the result is kept for the process's life. Concurrent attempts share one
 // read (single flight), each read is bounded by discoveryAttemptTimeout, and after a failed read
-// no other is made until the retry spacing passes.
+// no other is made for spacing.
 type discovery[T any] struct {
 	issuer string
 	read   func(ctx context.Context) (T, error)
-	// retry overrides both retry waits. Zero keeps discoveryRetryFirst and discoveryRetrySpacing.
-	retry time.Duration
+	discoveryTimings
 	// now is the clock the spacing between failed attempts and the log's rate are measured by.
 	now    func() time.Time
 	flight singleflight.Group
@@ -80,13 +63,21 @@ type discovery[T any] struct {
 	loggedAt   time.Time
 }
 
-// newDiscovery prepares a lazy discovery and applies its options before any caller can use it.
-func newDiscovery[T any](issuer string, read func(ctx context.Context) (T, error), opts ...DiscoveryOption) *discovery[T] {
-	d := &discovery[T]{issuer: issuer, read: read, now: time.Now}
-	for _, opt := range opts {
-		if opt.retry > 0 {
-			d.retry = opt.retry
-		}
+// discoveryTimings is when a discovery reads its issuer's document again after a failed read:
+// spacing is the least time between two failed attempts (discoveryRetrySpacing), and retryFirst
+// the background loop's first wait after a failed one (discoveryRetryFirst). A LazyOption changes
+// them, whichever kind of discovery it is given to.
+type discoveryTimings struct {
+	spacing    time.Duration
+	retryFirst time.Duration
+}
+
+// newDiscovery is a discovery of issuer through read with this package's own timings, which
+// options change before any caller can use it.
+func newDiscovery[T any](issuer string, read func(ctx context.Context) (T, error), options ...LazyOption) *discovery[T] {
+	d := &discovery[T]{issuer: issuer, read: read, discoveryTimings: discoveryTimings{spacing: discoveryRetrySpacing, retryFirst: discoveryRetryFirst}, now: time.Now}
+	for _, option := range options {
+		option(&d.discoveryTimings)
 	}
 	return d
 }
@@ -99,9 +90,10 @@ func (d *discovery[T]) done() bool {
 }
 
 // discover reads the discovery document unless it has been read, joining an attempt already in
-// flight, or fails at once with the last attempt's error while the retry spacing has not passed.
-// The attempt runs on a context detached from ctx's cancellation because its result belongs to
-// every caller. When ctx ends, only this caller's wait ends. Every error matches ErrIssuerUnavailable.
+// flight, or fails at once with the last attempt's error when that attempt failed less than
+// spacing ago. The attempt runs on a context of its own, detached from ctx's cancellation, since
+// its result belongs to every caller; ctx ending stops only this caller's wait. Every error
+// matches ErrIssuerUnavailable.
 func (d *discovery[T]) discover(ctx context.Context) (T, error) {
 	var zero T
 	if value, err, settled := d.settled(); settled {
@@ -136,27 +128,27 @@ func (d *discovery[T]) discover(ctx context.Context) (T, error) {
 	}
 }
 
-// settled returns the discovered value or the last attempt's error during the retry spacing.
-// It reports false when a new attempt is due.
+// settled is the discovered value, or the last attempt's error while it is younger than spacing;
+// settled is false when a new attempt is due.
 func (d *discovery[T]) settled() (value T, err error, settled bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.discovered {
 		return d.value, nil, true
 	}
-	if d.failure != nil && d.now().Sub(d.failedAt) < cmp.Or(d.retry, discoveryRetrySpacing) {
+	if d.failure != nil && d.now().Sub(d.failedAt) < d.spacing {
 		return value, d.failure, true
 	}
 	return value, nil, false
 }
 
 // run discovers the issuer from the process's start, so the first request that needs it does not
-// wait for the read. It attempts at once, then waits discoveryRetryFirst unless retry overrides it.
-// The wait doubles after each failure up to discoveryRetryMax. It logs a failure at ERROR at most
-// once per discoveryLogInterval, and the success once. It returns once the issuer is discovered
-// or ctx ends.
+// wait for the read: it attempts at once and, while attempts fail, again after a wait of
+// retryFirst that doubles after each failure up to discoveryRetryMax. It logs a failure at ERROR
+// at most once per discoveryLogInterval, and the success once, and returns once the issuer is
+// discovered or ctx ends.
 func (d *discovery[T]) run(ctx context.Context) {
-	wait := cmp.Or(d.retry, discoveryRetryFirst)
+	wait := d.retryFirst
 	for {
 		if _, err := d.discover(ctx); err == nil {
 			slog.Info("oidc: discovered the issuer", "issuer", redact.URL(d.issuer))
@@ -194,12 +186,45 @@ type LazyVerifier struct {
 }
 
 // NewLazyVerifier returns a verifier for tokens issuer issues to audience, and reads nothing: the
-// discovery document is read by Discover, by Run, or by the first Verify.
-// WithDiscoveryRetry can shorten the default discovery waits.
-func NewLazyVerifier(issuer, audience string, opts ...DiscoveryOption) *LazyVerifier {
+// discovery document is read by Discover, by Run, or by the first Verify. options change when it
+// reads the document again after a failed read; with none it keeps this package's own timings.
+func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifier {
 	return &LazyVerifier{discovery: newDiscovery(issuer, func(ctx context.Context) (*Verifier, error) {
 		return New(ctx, issuer, audience)
-	}, opts...)}
+	}, options...)}
+}
+
+// LazyOption is one change to when a discovery reads its issuer's discovery document again after
+// a failed read: a LazyVerifier's (NewLazyVerifier) or a code flow's (NewCodeFlowOn).
+type LazyOption func(*discoveryTimings)
+
+// WithDiscoveryRetrySpacing makes spacing the least time between two failed discovery attempts, in
+// place of discoveryRetrySpacing (5 s). With spacing of zero or less, the option changes nothing
+// and the discovery keeps discoveryRetrySpacing. It exists for a process a test starts (the
+// listener's main.discoveryRetrySpacingBuild, and Dispatch's DISPATCH_TEST_OIDC_DISCOVERY_RETRY),
+// whose test waits for the next attempt once its stand-in issuer answers again rather than for
+// 5 s; every other caller keeps the 5 s that spares an issuer in an outage one read per request.
+func WithDiscoveryRetrySpacing(spacing time.Duration) LazyOption {
+	return func(d *discoveryTimings) {
+		if spacing > 0 {
+			d.spacing = spacing
+		}
+	}
+}
+
+// WithDiscoveryRetryFirst makes first the wait of the background loop (Run) after its first failed
+// attempt, in place of discoveryRetryFirst (1 s); it doubles after each failure up to
+// discoveryRetryMax as before. With first of zero or less, the option changes nothing and the
+// discovery keeps discoveryRetryFirst. It exists for a process a test starts (the listener's
+// main.discoveryRetryFirstBuild, and Dispatch's DISPATCH_TEST_OIDC_DISCOVERY_RETRY), whose test
+// waits for the loop's next failed rounds rather than for a second and more; every other caller
+// keeps the second.
+func WithDiscoveryRetryFirst(first time.Duration) LazyOption {
+	return func(d *discoveryTimings) {
+		if first > 0 {
+			d.retryFirst = first
+		}
+	}
 }
 
 // Verify is Verifier.Verify once the issuer is discovered, discovering it first when it is not

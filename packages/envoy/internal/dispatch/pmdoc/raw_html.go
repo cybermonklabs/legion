@@ -24,8 +24,6 @@ func opensDeclaration[T string | []byte](line T) bool {
 	return len(line) > 2 && line[0] == '<' && line[1] == '!' && isASCIILetter(line[2])
 }
 
-// The kinds of inline raw HTML rawHTMLCloser tells apart, each ending at the first of its own
-// closer, and how many of them there are (unclosedRawHTML.from, rawHTMLScan.ends).
 const (
 	htmlComment = iota
 	htmlInstruction
@@ -34,15 +32,8 @@ const (
 	htmlCloserKinds
 )
 
-// htmlNoCloser is rawHTMLCloser's answer for a tag or anything else: one the parser reading it
-// ends, not a closer of its own.
 const htmlNoCloser = -1
 
-// rawHTMLCloser is which kind of construct ending at the first of its closer a line opens: a
-// comment, a processing instruction, a declaration (opensDeclaration, the rule the reader opens
-// one by: `<!` and an ASCII letter, as CommonMark and the engine read one), a CDATA section, or
-// htmlNoCloser for a tag or nothing. The inline reader asks it of each `<` it is given, and the
-// writer's scan of each it writes.
 func rawHTMLCloser(line []byte) int {
 	switch {
 	case bytes.HasPrefix(line, []byte("<!--")):
@@ -143,8 +134,6 @@ func parseDeclaration(block text.Reader) ast.Node {
 	return nil
 }
 
-// unclosedRawHTMLKey holds, while a block's inline markdown is read, that block's record of where
-// it holds no closer of each kind (unclosedRawHTML).
 var unclosedRawHTMLKey = parser.NewContextKey()
 
 // htmlUnclosedUnwalked is what a kind's entry in unclosedRawHTML.from holds before any walk of
