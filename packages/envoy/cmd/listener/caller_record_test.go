@@ -63,12 +63,7 @@ func TestMessageCallerRecordsEveryAdmittedCredential(t *testing.T) {
 				if row.dpop {
 					req = brokerTokenRequest(t, caller, http.MethodPost, route.path, brokerSample, callerTestBody)
 				} else {
-					path := route.path
-					if row.credential == "shared_token" {
-						// This is still the same mux segment and must use the canonical route.
-						path = strings.Replace(path, "/messages/", "/%6dessages/", 1)
-					}
-					req = postMessageCallerJSON(path, callerTestBody)
+					req = postMessageCallerJSON(route.path, callerTestBody)
 					if row.bearer != "" {
 						req.Header.Set("Authorization", "Bearer "+row.bearer)
 					}
@@ -185,20 +180,52 @@ func TestMessageCallerRecordsBeforeBodyDecode(t *testing.T) {
 			}
 			assertMessageCallerRecord(t, request(), route.line, limited, false, seen, wantBeforeDecode(http.StatusTooManyRequests, "auth_rate_limited", ""))
 		})
-		t.Run(route.line+"/escaped slash reaches v1 catch-all", func(t *testing.T) {
-			path := strings.Replace(route.path, "/messages/", "/messages%2F", 1)
-			req := postMessageCallerJSON(path, callerTestBody)
+	}
+}
+
+func TestMessageCallerRecordRouteSelection(t *testing.T) {
+	t.Parallel()
+	const shared = "route-selection-fixture"
+	auth := listenerAPIAuth{token: shared}
+	for _, row := range []struct {
+		name, path, route, line string
+		status                  int
+		authorized              bool
+	}{
+		{"send/escaped segment", "/v1/%6dessages/send", "/v1/messages/send", "listener send", http.StatusBadRequest, true},
+		{"send/escaped segment refused before handler", "/v1/%6dessages/send", "/v1/messages/send", "listener send", http.StatusUnauthorized, false},
+		{"send/escaped slash", "/v1/messages%2Fsend", "/v1/", "", http.StatusNotFound, true},
+		{"publish/escaped segment", "/v1/%6dessages/publish", "/v1/messages/publish", "listener publish", http.StatusBadRequest, true},
+		{"publish/escaped segment refused before handler", "/v1/%6dessages/publish", "/v1/messages/publish", "listener publish", http.StatusUnauthorized, false},
+		{"publish/escaped slash", "/v1/messages%2Fpublish", "/v1/", "", http.StatusNotFound, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			req := postMessageCallerJSON(row.path, "{")
 			req.RemoteAddr = callerTestPeer
-			req.Header.Set("Authorization", "Bearer "+shared)
+			credential := ""
+			if row.authorized {
+				req.Header.Set("Authorization", "Bearer "+shared)
+				credential = "shared_token"
+			}
 			response, logs, met := serveMessageCallerRequest(req, auth, false)
-			if response.Code != http.StatusNotFound || strings.TrimSpace(response.Body.String()) != `{"error":"not found"}` {
-				t.Fatalf("%s answered %d %s, want v1's 404", path, response.Code, response.Body)
+			if response.Code != row.status {
+				t.Fatalf("%s answered %d, want %d: %s", row.path, response.Code, row.status, response.Body)
 			}
-			if series := requestSeries(t, met); len(series) != 1 || series[[2]string{"shared_token", "/v1/"}] != 1 {
-				t.Errorf("request was not counted under the v1 catch-all: %v", series)
+			series := requestSeries(t, met)
+			if row.authorized {
+				if len(series) != 1 || series[[2]string{credential, row.route}] != 1 {
+					t.Errorf("request metrics = %v, want one %s request on %s", series, credential, row.route)
+				}
+			} else if len(series) != 0 {
+				t.Errorf("a request refused before admission was counted: %v", series)
 			}
-			if lines := messageCallerLines(logs); strings.TrimSpace(lines) != "" {
-				t.Error("the v1 catch-all emitted a message caller record")
+			lines := messageCallerLines(logs)
+			if row.line != "" {
+				assertRecordFields(t, soleRecord(t, lines), map[string]any{
+					"msg": row.line, "route": row.route, "status": float64(row.status), "credential": credential,
+				})
+			} else if strings.TrimSpace(lines) != "" {
+				t.Errorf("the v1 catch-all emitted a message caller record:\n%s", lines)
 			}
 		})
 	}

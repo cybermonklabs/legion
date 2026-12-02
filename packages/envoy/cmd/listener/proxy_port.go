@@ -92,7 +92,9 @@ type proxyHTTPConn struct {
 }
 
 // net/http calls RemoteAddr in the connection goroutine, not in the Accept loop. Parse there so
-// a slow header cannot delay another connection. The parser caches its verdict for Read/Write.
+// a slow header cannot delay another connection. Read and Write return the parser's cached
+// rejection instead of passing data between the socket and HTTP. Closing the socket ends the
+// connection immediately.
 func (c *proxyHTTPConn) RemoteAddr() net.Addr {
 	if header := c.ProxyHeader(); header != nil {
 		return header.SourceAddr
@@ -105,7 +107,7 @@ func (c *proxyHTTPConn) RemoteAddr() net.Addr {
 			slog.String("reason", "invalid_or_missing_header"))
 		_ = raw.Close()
 	})
-	return peer // The closed connection cannot reach HTTP.
+	return peer
 }
 
 func (c *proxyHTTPConn) LocalAddr() net.Addr { return c.Raw().LocalAddr() }

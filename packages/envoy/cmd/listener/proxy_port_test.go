@@ -14,7 +14,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/pires/go-proxyproto"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -258,6 +260,44 @@ func TestListenerProxyPortPreservesCloseWrite(t *testing.T) {
 	}
 	if _, err := io.ReadFull(accepted, b[:]); err != nil || b[0] != 'x' {
 		t.Fatalf("server read after CloseWrite = %q, %v, want x", b, err)
+	}
+}
+
+func TestListenerProxyPortRejectsMissingHeaderBeforeHTTP(t *testing.T) {
+	t.Parallel()
+	primary, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = primary.Close() })
+	listener, err := listenProxyHTTP(primary.(*net.TCPListener), "0", logging.NewWithWriter("test", io.Discard))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	deadline := time.Now().Add(listenerWaitBound(t))
+	if err := listener.(*proxyHTTPListener).SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+
+	client := dialProxyTest(t, listener.Addr().String())
+	if _, err := io.WriteString(client, "\x00listener-test-marker"); err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer accepted.Close()
+	if err := accepted.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+
+	// Follow net/http's call order without starting an HTTP server.
+	accepted.RemoteAddr()
+	var b [1]byte
+	if n, err := accepted.Read(b[:]); n != 0 || !errors.Is(err, proxyproto.ErrNoProxyProtocol) {
+		t.Fatalf("server read without a PROXY header = %d bytes, %v, want 0 bytes and %v", n, err, proxyproto.ErrNoProxyProtocol)
 	}
 }
 

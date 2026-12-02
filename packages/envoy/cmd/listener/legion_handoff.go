@@ -45,9 +45,8 @@ func isLegionHandoffSubject(subject string) bool {
 // is a send, whose envelope gets its sender stamp (senderStamp) only when it is handed off, as it
 // would have before its delivery; a role publish stamps the sender before it resolves the holder
 // (sendToRole) and a bus message already carries the stamp its publishing listener gave it.
-// optedOut prevents hand-off. A request can set "handoff": false, and a send can require a
-// connected session. A keepable role publish with no source session and no Dispatch post also
-// opts out when compatibility is on and the request does not set handoff (roleSend.noHolder).
+// optedOut skips hand-off. The route sets it (sendHandler, handOffOrKeepRoleSend,
+// roleSend.noHolder).
 // confirmMiss is a role caller's last check before answeringAgent scans the
 // registry for the role's newest session. The check runs only if the role's project answers. A
 // false result stops the hand-off. The publish route uses it to confirm from the buckets' stream

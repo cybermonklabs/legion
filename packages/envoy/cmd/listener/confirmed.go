@@ -418,11 +418,8 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // below from result, as such a miss was answered before the hand-off existed: kept, while this
 // send's keep flag asks for it, by the keep that hands the lane to whoever holds the role now
 // after a leader resolution of its own (handOverKeptRole), so a session that took the role
-// receives it at once. The confirmation is asked only of a message the hand-off can take at all
-// (legionHandoff.mayHandOff): the listener has a hand-off, the target did not opt out, the
-// source is not envoy, and the role belongs to a Legion workflow. The project must also answer.
-// Then answeringAgent asks confirmMiss before it scans the registry for the role's newest
-// session. A publish that cannot be handed off pays no read for confirmation.
+// receives it at once. The shared hand-off path asks for confirmation only after
+// legionHandoff.mayHandOff holds and the role's project answers (answeringAgent).
 //
 // A role the registry holds no entry for, and one whose project does not answer, hand off
 // nothing, so the message is kept below as it was before the hand-off existed (INFRA-514).
@@ -811,11 +808,7 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // resolution reads the holder within sendRequestBudget of arrived (resolve). A publish that asks
 // to be kept but names no source session and delivers no Dispatch post reads from the buckets'
 // leaders. Other publishes read as GET /v1/roles/<role> does. A failed resolution gets that
-// lookup's 503 or 500 (unresolved). If there is no live holder, noHolder tries a hand-off unless
-// the request opts out or the compatibility setting keeps a publish that would tell nobody and
-// the request did not ask for a hand-off. If nothing is handed off, the listener answers 202
-// when it keeps the message. When nothing is kept it normally answers 404 with unclaimed or
-// holder_lapsed, except for a keep the bus refused before sending it (keepNotSent).
+// lookup's 503 or 500 (unresolved). noHolder handles a resolution with no live holder.
 // The first delivery attempt forwards to the holder without reading the claim again. A later
 // attempt resolves the holder again, so a holder that relaunched under a new session gets the
 // next attempt. An unclaimed role is answered as the first resolution answers it. A holder that
