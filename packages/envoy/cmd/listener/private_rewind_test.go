@@ -92,7 +92,7 @@ func TestARefilterThatGivesAProjectsPrivateFiltersRestartsTheConsumerAtTheKeyTim
 	// that write's budget (sessionConsumerCallTimeout).
 	unlockFollower := rig.deps.consumers.locks.lock(rewindFollower)
 	unlockUnseeing := rig.deps.consumers.locks.lock(rewindUnseeing)
-	rig.awaitApplied(t, rig.putValue(t, privatebucket.NewProject(rewindProject, nil, []string{rewindMember})))
+	rig.awaitApplied(t, rig.putValue(t, rig.projectValue(rewindProject, nil, []string{rewindMember})))
 	var events []string
 	var lastEvent uint64
 	for n := range 3 {
@@ -195,9 +195,9 @@ func TestARegistrationThatGivesAProjectsPrivateFiltersRestartsTheConsumerAtTheKe
 
 	unlockDecoy := sync.OnceFunc(rig.deps.consumers.locks.lock(rewindDecoy))
 	t.Cleanup(unlockDecoy)
-	rig.awaitApplied(t, rig.putValue(t, privatebucket.NewProject(rewindDecoyProject, nil, []string{"rewind-nobody@example.com"})))
+	rig.awaitApplied(t, rig.putValue(t, rig.projectValue(rewindDecoyProject, nil, []string{"rewind-nobody@example.com"})))
 	testwait.Eventually(t, "the refilter to wait for the lock of "+rewindDecoy, func() bool { return lockAwaited(rig, rewindDecoy) })
-	rig.awaitApplied(t, rig.putValue(t, privatebucket.NewProject(rewindProject, nil, []string{rewindMember})))
+	rig.awaitApplied(t, rig.putValue(t, rig.projectValue(rewindProject, nil, []string{rewindMember})))
 	var events []string
 	var lastEvent uint64
 	for n := range 3 {
@@ -255,7 +255,7 @@ func TestARegistrationThatGivesAProjectsPrivateFiltersRestartsTheConsumerAtTheKe
 func TestAProjectGainedWhileTheViewCannotTellItRestartsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
-	revision := rig.putValue(t, privatebucket.NewProject(rewindProject, nil, []string{rewindMember}))
+	revision := rig.putValue(t, rig.projectValue(rewindProject, nil, []string{rewindMember}))
 	rig.startView(t)
 	rig.awaitApplied(t, revision)
 	token := rig.token(rewindUnseeing, rewindOutsider, rewindProject, rewindDecoyProject)
@@ -317,7 +317,7 @@ func TestAProjectGainedWhileTheViewCannotTellItRestartsASessionItsValueNames(t *
 	lister.awaitFrame(t, first.EventID)
 
 	beforeKey := rig.lastSeq(t)
-	rig.awaitApplied(t, rig.putValue(t, privatebucket.NewProject(rewindProject, nil, []string{rewindMember})))
+	rig.awaitApplied(t, rig.putValue(t, rig.projectValue(rewindProject, nil, []string{rewindMember})))
 	var events []string
 	var lastEvent uint64
 	for n := range 3 {
@@ -389,22 +389,23 @@ func TestAWildcardGainRewindsToTheKeysOfTheProjectsTheConsumerDidNotFilterOn(t *
 		t.Fatalf("register %s: %v", rewindUnadmitted, err)
 	}
 	view := newPrivateProjects(logging.NewWithWriter("private-projects", io.Discard))
-	now := time.Now()
+	now := time.Now().Truncate(time.Microsecond)
 	seenAt := now.Add(-30 * time.Minute)
 	for n, put := range []struct {
-		value privatebucket.Value
-		at    time.Time
+		key    string
+		people []string
+		at     time.Time
 	}{
-		{privatebucket.NewProject(rewindProject, nil, []string{rewindMember}), now.Add(-time.Hour)},
-		{privatebucket.NewProject(rewindDecoyProject, nil, []string{"rewind-nobody@example.com"}), now.Add(-2 * time.Hour)},
-		{privatebucket.NewProject(rewindOtherProject, nil, []string{rewindMember}), now.Add(-3 * time.Hour)},
-		{privatebucket.NewProject(rewindSeenProject, nil, []string{rewindMember}), seenAt},
+		{rewindProject, []string{rewindMember}, now.Add(-time.Hour)},
+		{rewindDecoyProject, []string{"rewind-nobody@example.com"}, now.Add(-2 * time.Hour)},
+		{rewindOtherProject, []string{rewindMember}, now.Add(-3 * time.Hour)},
+		{rewindSeenProject, []string{rewindMember}, seenAt},
 	} {
-		data, err := privatebucket.Encode(put.value, 1<<20)
+		data, err := privatebucket.Encode(privatebucket.NewProject(put.key, nil, put.people, put.at), 1<<20)
 		if err != nil {
-			t.Fatalf("encode the value of %s: %v", put.value.Key(), err)
+			t.Fatalf("encode the value of %s: %v", put.key, err)
 		}
-		privateProjectsCopy{v: view}.Apply(kvwatch.Entry{Key: put.value.Key(), Revision: uint64(n + 1), Value: data, Op: kvwatch.OpPut, Created: put.at}, kvwatch.Read{})
+		privateProjectsCopy{v: view}.Apply(kvwatch.Entry{Key: put.key, Revision: uint64(n + 1), Value: data, Op: kvwatch.OpPut, Created: put.at}, kvwatch.Read{})
 	}
 	view.mu.Lock()
 	view.state, view.confirmedAt = privateProjectsWatched, view.now()
@@ -441,7 +442,7 @@ func TestAKeyPutWhileTheCopyDoesNotFollowReachesASessionThatRegisteredMeanwhile(
 	watcher := rig.view.watcher
 	rig.view.mu.Unlock()
 	applying := holdApplying(t, watcher)
-	revision := rig.putValue(t, privatebucket.NewProject(rewindProject, nil, []string{rewindMember}))
+	revision := rig.putValue(t, rig.projectValue(rewindProject, nil, []string{rewindMember}))
 	var events []string
 	var lastEvent uint64
 	for n := range 3 {
@@ -507,7 +508,7 @@ func TestAWildcardWriteWaitsForTheKeyTimeOfAProjectTheRecordLists(t *testing.T) 
 	watcher := rig.view.watcher
 	rig.view.mu.Unlock()
 	applying := holdApplying(t, watcher)
-	revision := rig.putValue(t, privatebucket.NewProject(rewindProject, nil, []string{rewindMember}))
+	revision := rig.putValue(t, rig.projectValue(rewindProject, nil, []string{rewindMember}))
 	var events []string
 	var lastEvent uint64
 	for n := range 3 {
@@ -569,13 +570,15 @@ func TestAKeyPutAgainKeepsTheTimeOfItsFirstPut(t *testing.T) {
 	view.mu.Lock()
 	view.state, view.confirmedAt = privateProjectsWatched, view.now()
 	view.mu.Unlock()
-	data, err := privatebucket.Encode(privatebucket.NewProject(rewindProject, nil, []string{rewindMember}), 1<<20)
-	if err != nil {
-		t.Fatalf("encode the value of %s: %v", rewindProject, err)
-	}
-	apply := func(revision uint64, op kvwatch.Op, at time.Time) {
+	// apply applies an entry of op at at, a put's value private since since: the time of the key's
+	// first put, which Dispatch writes unchanged at each later put of the key.
+	apply := func(revision uint64, op kvwatch.Op, at, since time.Time) {
 		entry := kvwatch.Entry{Key: rewindProject, Revision: revision, Op: op, Created: at}
 		if op == kvwatch.OpPut {
+			data, err := privatebucket.Encode(privatebucket.NewProject(rewindProject, nil, []string{rewindMember}, since), 1<<20)
+			if err != nil {
+				t.Fatalf("encode the value of %s: %v", rewindProject, err)
+			}
 			entry.Value = data
 		}
 		privateProjectsCopy{v: view}.Apply(entry, kvwatch.Read{})
@@ -584,17 +587,17 @@ func TestAKeyPutAgainKeepsTheTimeOfItsFirstPut(t *testing.T) {
 		return view.privateFilter(rewindProject, []string{rewindProject}, rewindMember).restartAt
 	}
 	firstPut := time.Now().Add(-time.Hour)
-	apply(1, kvwatch.OpPut, firstPut)
-	apply(2, kvwatch.OpPut, firstPut.Add(30*time.Minute))
+	apply(1, kvwatch.OpPut, firstPut, firstPut)
+	apply(2, kvwatch.OpPut, firstPut.Add(30*time.Minute), firstPut)
 	if got := keyTime(); !got.Equal(firstPut) {
 		t.Fatalf("the key time of %s put again = %s, want its first put's, %s", rewindProject, got, firstPut)
 	}
-	apply(3, kvwatch.OpDelete, firstPut.Add(40*time.Minute))
+	apply(3, kvwatch.OpDelete, firstPut.Add(40*time.Minute), time.Time{})
 	if got := keyTime(); !got.IsZero() {
 		t.Fatalf("the key time of %s once its key is deleted = %s, want none", rewindProject, got)
 	}
 	putAgain := firstPut.Add(50 * time.Minute)
-	apply(4, kvwatch.OpPut, putAgain)
+	apply(4, kvwatch.OpPut, putAgain, putAgain)
 	if got := keyTime(); !got.Equal(putAgain) {
 		t.Fatalf("the key time of %s put after its delete = %s, want that put's, %s", rewindProject, got, putAgain)
 	}

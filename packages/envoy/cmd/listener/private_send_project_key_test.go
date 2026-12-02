@@ -3,8 +3,6 @@ package main
 import (
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/privatebucket"
 )
 
 // A send names the project it is a message of (the send route's project). A name that is no
@@ -21,7 +19,7 @@ func TestASendNamingNoProjectKeyIsRefused(t *testing.T) {
 		target   = "ses_send_key_target"
 	)
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
-	revision := rig.putValue(t, privatebucket.NewProject(gatePrivate, nil, []string{member}))
+	revision := rig.putValue(t, rig.projectValue(gatePrivate, nil, []string{member}))
 	rig.startView(t)
 	rig.awaitApplied(t, revision)
 	senderToken := rig.token(sender, member, gatePrivate)

@@ -22,6 +22,7 @@ With no subjects configured, neither route serves any caller.
 It is also the one writer of the KV bucket `envoy_private_projects` (`private_bucket.go`, `internal/privatebucket`), which every Envoy listener reads to hold a closing or private project's messages to the people who see it.
 A project is closing or private where `ClosedToDeveloperBoxesSQL` holds (`visibility = 'private'` or `closing_since` set), the one rule the membership answer, the outbox and the bucket read.
 The bucket holds one key for each such project, whose value names its Slack channels and its people, and the key `limited-members`, which names each limited member with every project, public or private, the person sees.
+A project's value also carries `private_since`, the time of its key's first put, which Dispatch keeps in `projects.private_since` and writes unchanged at each later put of the key, a put into a recreated bucket among them.
 A project's people are its owner, the people its access list names and the members of the groups its list names, each kept only where `store.PersonSeesProjectSQL` admits them.
 
 Each access write that changes what the bucket holds writes it before its transaction commits, and fails when that write fails.

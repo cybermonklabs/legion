@@ -98,30 +98,36 @@ type Value interface {
 }
 
 // Project is the value of a closing or private project's key: the project's key, its Slack
-// channel ids (projects.slack_channels) and the people who see it, each person in the form
-// ciphertoken.Caller.Person takes (fold.Login, which model.CanonicalLogin reads). Each list is
-// sorted in byte order and holds each entry once. As JSON:
+// channel ids (projects.slack_channels), the people who see it, each person in the form
+// ciphertoken.Caller.Person takes (fold.Login, which model.CanonicalLogin reads), and the time
+// from which the project's messages are stored in the private form (private_since, which Dispatch
+// keeps in projects.private_since). Each list is sorted in byte order and holds each entry once,
+// and the time is in UTC at microsecond precision. As JSON:
 //
-//	{"key":"PRIV","slack_channels":["C0123ABC"],"people":["a@example.com","b@example.com"]}
+//	{"key":"PRIV","slack_channels":["C0123ABC"],"people":["a@example.com","b@example.com"],"private_since":"2026-11-29T14:49:17.123456Z"}
 //
 // A Project comes from NewProject or Decode.
 type Project struct {
 	key           string
 	slackChannels []string
 	people        []string
+	privateSince  time.Time
 }
 
-// NewProject is the Project of key with slackChannels and people in any order: it copies both
-// lists, puts each person in the form ciphertoken.Caller.Person takes (fold.Login), sorts both
-// lists and keeps each entry once. It checks nothing else, so Encode refuses a key that is no
-// project key and an empty entry.
-func NewProject(key string, slackChannels, people []string) Project {
+// NewProject is the Project of key with slackChannels and people in any order, private since
+// privateSince: it copies both lists, puts each person in the form ciphertoken.Caller.Person takes
+// (fold.Login), sorts both lists and keeps each entry once, and holds privateSince in UTC with
+// every digit below the microsecond, which Postgres does not store, cut off, so the value Dispatch
+// writes from its tables is the one Decode encodes again. It checks nothing else, so Encode
+// refuses a key that is no project key, an empty entry and the zero time.
+func NewProject(key string, slackChannels, people []string, privateSince time.Time) Project {
 	canonical := append([]string{}, people...)
 	for i, person := range canonical {
 		canonical[i] = fold.Login(person)
 	}
 	slackChannels = sortedSet(append([]string{}, slackChannels...))
-	return Project{key: key, slackChannels: slackChannels, people: sortedSet(canonical)}
+	return Project{key: key, slackChannels: slackChannels, people: sortedSet(canonical),
+		privateSince: privateSince.UTC().Truncate(time.Microsecond)}
 }
 
 // Key is the project's key, the bucket key its value is stored at.
@@ -133,6 +139,12 @@ func (p Project) Key() string {
 // reads it and never changes it.
 func (p Project) SlackChannels() []string {
 	return p.slackChannels
+}
+
+// PrivateSince is the time from which the project's messages are stored in the private form: the
+// time of the key's first put, which Dispatch writes unchanged at each later put of the key.
+func (p Project) PrivateSince() time.Time {
+	return p.privateSince
 }
 
 // Sees reports whether person, in the form ciphertoken.Caller.Person takes, sees the project. No
@@ -150,18 +162,30 @@ func (p Project) check() error {
 	if err := checkSet("slack_channels", p.slackChannels, isChannel, "a channel id"); err != nil {
 		return err
 	}
-	return checkSet("people", p.people, isPerson, personForm)
+	if err := checkSet("people", p.people, isPerson, personForm); err != nil {
+		return err
+	}
+	switch {
+	case p.privateSince.IsZero():
+		return errors.New("private_since is the zero time")
+	case p.privateSince.Location() != time.UTC:
+		return errors.New("private_since is not in UTC")
+	case p.privateSince.Nanosecond()%int(time.Microsecond) != 0:
+		return errors.New("private_since is finer than a microsecond")
+	}
+	return nil
 }
 
 func (p Project) record() any {
-	return projectRecord{Key: p.key, SlackChannels: p.slackChannels, People: p.people}
+	return projectRecord{Key: p.key, SlackChannels: p.slackChannels, People: p.people, PrivateSince: &p.privateSince}
 }
 
 // projectRecord is a Project as the bucket stores it.
 type projectRecord struct {
-	Key           string   `json:"key"`
-	SlackChannels []string `json:"slack_channels"`
-	People        []string `json:"people"`
+	Key           string     `json:"key"`
+	SlackChannels []string   `json:"slack_channels"`
+	People        []string   `json:"people"`
+	PrivateSince  *time.Time `json:"private_since"`
 }
 
 // LimitedMembers is the value of LimitedMembersKey: each limited member, in the form
@@ -283,8 +307,9 @@ func checkSet(name string, list []string, valid func(string) bool, rule string) 
 // Encode is value as the bucket stores it, the one encoder of a value: Dispatch writes each value
 // through it, and so does each test that puts one. It changes nothing in value: it refuses a value
 // Decode would refuse at value.Key() (a key that is no project key, a list not sorted with each
-// entry once, an empty entry, a person not in the form ciphertoken.Caller.Person takes), and it
-// refuses a value larger than maxPayload, the max payload of the connection that writes it
+// entry once, an empty entry, a person not in the form ciphertoken.Caller.Person takes, a
+// private_since that is the zero time, not in UTC or finer than a microsecond), and it refuses a
+// value larger than maxPayload, the max payload of the connection that writes it
 // (nats.Conn.MaxPayload), with ErrValueTooLarge. NewProject and NewLimitedMembers build a value
 // Encode takes from lists in any order.
 func Encode(value Value, maxPayload int64) ([]byte, error) {
@@ -305,13 +330,15 @@ func Encode(value Value, maxPayload int64) ([]byte, error) {
 
 // Decode reads data, the value stored at key of the bucket, and answers it only when it is an
 // exact record of key: one JSON object with nothing after it, holding every field of key's value
-// and no other, no list null, the key it names equal to key, each list sorted in byte order with
-// each entry once and no entry empty, each person in the form ciphertoken.Caller.Person takes and
-// each project key a project key (contracts.ProjectKeyPattern), and data byte for byte the one
-// encoding Encode writes for that value, so a field name in another letter case, a repeated field
-// or added whitespace, which encoding/json reads past, is no record either. LimitedMembersKey
-// decodes only as LimitedMembers, and any other key only as the Project of a project key. Anything
-// else is an error that wraps ErrNotARecord, for the reason its doc gives.
+// and no other, no list and no time null, the key it names equal to key, each list sorted in byte
+// order with each entry once and no entry empty, each person in the form
+// ciphertoken.Caller.Person takes, each project key a project key (contracts.ProjectKeyPattern), a
+// project's private_since a time in UTC at microsecond precision that is not the zero time, and
+// data byte for byte the one encoding Encode writes for that value, so a field name in another
+// letter case, a repeated field or added whitespace, which encoding/json reads past, is no record
+// either. LimitedMembersKey decodes only as LimitedMembers, and any other key only as the Project
+// of a project key. Anything else is an error that wraps ErrNotARecord, for the reason its doc
+// gives.
 func Decode(key string, data []byte) (Value, error) {
 	value, err := decode(key, data)
 	if err == nil {
@@ -362,8 +389,11 @@ func decode(key string, data []byte) (Value, error) {
 			return nil, errors.New("slack_channels is absent or null")
 		case record.People == nil:
 			return nil, errors.New("people is absent or null")
+		case record.PrivateSince == nil:
+			return nil, errors.New("private_since is absent or null")
 		}
-		return Project{key: record.Key, slackChannels: record.SlackChannels, people: record.People}, nil
+		return Project{key: record.Key, slackChannels: record.SlackChannels, people: record.People,
+			privateSince: *record.PrivateSince}, nil
 	default:
 		return nil, errors.New("the key is neither " + LimitedMembersKey + " nor a project key")
 	}

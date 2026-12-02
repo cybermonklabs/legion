@@ -422,6 +422,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"owner_lock_legacy_registration":            invoker,
 	"projects_owner_from_default":               invoker,
 	"projects_owner_kept":                       invoker,
+	"projects_private_since":                    invoker,
 	"refs_excerpts_owed_notify":                 invoker,
 	"refs_forms_owe":                            invoker,
 	"refs_forms_owe_deleted":                    invoker,

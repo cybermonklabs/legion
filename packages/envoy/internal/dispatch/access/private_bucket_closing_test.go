@@ -21,8 +21,8 @@ import (
 
 // closingSeed adds, to the bucket's seed, CLOSE, a public project olga owns that names C0CLOSE001
 // and lists carol, which the rows begin closing; SHUT, a project closing since the seed, naming
-// C0SHUT0001; and CLASH and CLASH2, public projects naming a channel PRIV (private) and SHUT
-// (closing) name.
+// C0SHUT0001, private since seededPrivateSince; and CLASH and CLASH2, public projects naming a
+// channel PRIV (private) and SHUT (closing) name.
 func (r *bucketRig) closingSeed() {
 	r.t.Helper()
 	r.exec(`insert into projects (key, name, default_assignee) values
@@ -34,6 +34,18 @@ func (r *bucketRig) closingSeed() {
 		update projects set slack_channels = '{C0SHUT0001}' where key = 'CLASH2';
 		insert into project_access (project_key, principal_kind, principal, added_by) values
 			('CLOSE', 'person', 'carol@example.com', '{"kind":"user","id":"olga@example.com"}');`)
+	pinPrivateSince(r.t, r.database.Pool)
+}
+
+// closingValue is CLOSE's value once its closing state has begun, private since the private_since
+// q reads.
+func (r *bucketRig) closingValue(q Querier) []byte {
+	r.t.Helper()
+	since := r.privateSince(q, "CLOSE")
+	if since == nil {
+		r.t.Fatal("CLOSE has no private_since once its closing state has begun")
+	}
+	return wantProjectSince(r.t, "CLOSE", *since, []string{"C0CLOSE001"}, carol, olga)
 }
 
 // closingState is project key's visibility and closing_since, read on the rig's database.
@@ -181,15 +193,16 @@ func TestASeedClientAsksTheHubForNoBucket(t *testing.T) {
 // names refuses the start.
 func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 	hub := startBucketHub(t)
-	closing := wantProject(t, "CLOSE", []string{"C0CLOSE001"}, carol, olga)
 
 	t.Run("key_before_commit", func(t *testing.T) {
 		r := hub.rig(t)
 		r.closingSeed()
+		var closing []byte
 		if err := r.write(r.bucket, func(tx pgx.Tx, w *BucketWrite) error {
 			if err := r.startClosing("CLOSE")(tx, w); err != nil {
 				return err
 			}
+			closing = r.closingValue(tx)
 			r.requireValue("while the start's transaction is open", "CLOSE", closing)
 			return nil
 		}); err != nil {
@@ -211,7 +224,7 @@ func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("start CLOSE's closing state: %v", err)
 		}
-		if !observed.sent || string(observed.atWrite) != string(closing) {
+		if closing := r.closingValue(r.database.Pool); !observed.sent || string(observed.atWrite) != string(closing) {
 			t.Fatalf("as the statement that sets closing_since was sent (%t), the bucket held %s at CLOSE, want %s", observed.sent, observed.atWrite, closing)
 		}
 		kv, ok := r.hub.kv(t)
@@ -250,7 +263,7 @@ func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 			if err := r.startClosing("CLOSE")(tx, w); err != nil {
 				return err
 			}
-			r.requireValue("while the start's transaction is open", "CLOSE", closing)
+			r.requireValue("while the start's transaction is open", "CLOSE", r.closingValue(tx))
 			return errRolledBack
 		}); !errors.Is(err, errRolledBack) {
 			t.Fatalf("the rolled-back start = %v, want the test's rollback", err)
@@ -267,6 +280,7 @@ func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 		if err := r.write(r.bucket, r.startClosing("CLOSE")); err != nil {
 			t.Fatalf("start CLOSE's closing state: %v", err)
 		}
+		closing := r.closingValue(r.database.Pool)
 		if err := r.write(r.bucket, func(tx pgx.Tx, w *BucketWrite) error {
 			if _, _, err := SetVisibility(r.ctx, tx, w, r.broker, "CLOSE", model.ProjectPublic, r.by); err != nil {
 				return err
@@ -288,6 +302,7 @@ func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 		if err := r.write(r.bucket, r.startClosing("CLOSE")); err != nil {
 			t.Fatalf("start CLOSE's closing state: %v", err)
 		}
+		closing := r.closingValue(r.database.Pool)
 		if err := r.write(r.bucket, func(tx pgx.Tx, w *BucketWrite) error {
 			_, _, err := SetVisibility(r.ctx, tx, w, r.broker, "CLOSE", model.ProjectPrivate, r.by)
 			return err

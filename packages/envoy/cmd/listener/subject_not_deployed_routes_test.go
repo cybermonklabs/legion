@@ -503,7 +503,7 @@ func TestTheKeptLaneQuestionIsAskedOfTheFormTheKeepStoresIn(t *testing.T) {
 	}
 	cfg := *rig.deps.delivery
 	cfg.privateProjects = newPrivateProjects(cfg.logger)
-	data, err := privatebucket.Encode(privatebucket.NewProject(project, nil, nil), 1<<20)
+	data, err := privatebucket.Encode(privatebucket.NewProject(project, nil, nil, time.Now()), 1<<20)
 	if err != nil {
 		t.Fatalf("encode %s's value: %v", project, err)
 	}

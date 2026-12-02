@@ -158,6 +158,10 @@ type privateRig struct {
 	viewStarted bool
 	// cluster is the issuer of the platform identity tokens /v1 takes on a rig built with bearers.
 	cluster clusterIssuer
+	// firstPuts is the time of the first put of each project key the rig's test has put and not
+	// deleted since (projectValue), under firstPutsMu.
+	firstPutsMu sync.Mutex
+	firstPuts   map[string]time.Time
 }
 
 // newPrivateRig starts a hub whose listener user holds options.grant and whose own user, admin,
@@ -426,6 +430,24 @@ func (r *privateRig) bucket(t *testing.T) natsgo.KeyValue {
 	return kv
 }
 
+// projectValue is project key's value, naming channels and people, as Dispatch puts it: private
+// since the key's first put, the time of the rig's first projectValue of key since the test last
+// deleted the key (deleteKey), which every later put of the key carries unchanged, into a bucket
+// the hub lost and the test created again among them.
+func (r *privateRig) projectValue(key string, channels, people []string) privatebucket.Project {
+	r.firstPutsMu.Lock()
+	defer r.firstPutsMu.Unlock()
+	since, ok := r.firstPuts[key]
+	if !ok {
+		since = time.Now()
+		if r.firstPuts == nil {
+			r.firstPuts = map[string]time.Time{}
+		}
+		r.firstPuts[key] = since
+	}
+	return privatebucket.NewProject(key, channels, people, since)
+}
+
 // putValue writes value at its key through privatebucket.Encode and returns the write's revision.
 func (r *privateRig) putValue(t *testing.T, value privatebucket.Value) uint64 {
 	t.Helper()
@@ -452,6 +474,9 @@ func (r *privateRig) deleteKey(t *testing.T, key string) uint64 {
 	if err := r.bucket(t).Delete(key); err != nil {
 		t.Fatalf("delete key %s of the bucket: %v", key, err)
 	}
+	r.firstPutsMu.Lock()
+	delete(r.firstPuts, key)
+	r.firstPutsMu.Unlock()
 	info, err := r.adminJS.StreamInfo("KV_" + privatebucket.Bucket)
 	if err != nil {
 		t.Fatalf("read the bucket's stream after deleting %s: %v", key, err)

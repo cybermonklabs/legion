@@ -572,7 +572,9 @@ func OwnerNotAllowed(login string) error {
 }
 
 // SetVisibility makes project key public or private. It appends project.access_changed in tx.
-// Either visibility clears the closing state: private completes it and public abandons it.
+// Either visibility clears the closing state: private completes it and public abandons it. Private
+// keeps the project's private_since, the time from which its messages are stored in the private
+// form (StartClosing), and takes the statement's time where it has none; public clears it.
 // Whether the deployment lets a project be private at all is the caller's to decide first. A
 // switch from public to private records the project as one each session whose stored listener
 // list names it reached, at the transaction's commit, through the projects table's trigger
@@ -595,7 +597,10 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *even
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("read whether project %s is closing or private: %w", key, err)
 	}
-	if err := updateProject(ctx, tx, key, `update projects set visibility = $2, closing_since = null where key = $1`, visibility); err != nil {
+	if err := updateProject(ctx, tx, key, `
+		update projects set visibility = $2, closing_since = null,
+			private_since = case when $2 = 'private' then coalesce(private_since, statement_timestamp()) end
+		where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	access, event, err := appendProjectChange(ctx, tx, ev, key, model.AccessVisibilityChanged, "", by)

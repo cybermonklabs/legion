@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -30,7 +31,7 @@ const (
 func TestASlackEventOfAPrivateProjectsChannelReachesOnlyItsSessions(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
-	rig.putValue(t, privatebucket.NewProject(slackPrivateProject, []string{slackPrivateChannel}, []string{slackMemberPerson, slackLimitedPerson}))
+	rig.putValue(t, rig.projectValue(slackPrivateProject, []string{slackPrivateChannel}, []string{slackMemberPerson, slackLimitedPerson}))
 	rig.putValue(t, privatebucket.NewLimitedMembers(map[string][]string{
 		slackLimitedPerson: {slackPrivateProject, slackPublicProject},
 	}))
@@ -220,8 +221,9 @@ func TestSlackChannelInTwoProjectsTakesFirstByKeyAndLogsError(t *testing.T) {
 		}
 		privateProjectsCopy{v: view}.Apply(kvwatch.Entry{Key: val.Key(), Revision: rev, Value: data, Op: kvwatch.OpPut}, kvwatch.Read{})
 	}
-	put(1, privatebucket.NewProject("ZETA", []string{"C0SHARED"}, nil))
-	put(2, privatebucket.NewProject("ALPHA", []string{"C0SHARED"}, nil))
+	firstPut := time.Now()
+	put(1, privatebucket.NewProject("ZETA", []string{"C0SHARED"}, nil, firstPut))
+	put(2, privatebucket.NewProject("ALPHA", []string{"C0SHARED"}, nil, firstPut))
 
 	// The view watches the copy the puts filled, confirmed now, so it answers each project.
 	view.mu.Lock()

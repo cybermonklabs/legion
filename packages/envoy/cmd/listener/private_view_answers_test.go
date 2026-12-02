@@ -41,9 +41,11 @@ const (
 	viewLateRole = "legion-pub-pub-64-reviewer"
 )
 
-// viewPrivValue is PRIV's value in every row that puts it: a private project that names viewMember
-// and a Slack channel of its own.
-var viewPrivValue = privatebucket.NewProject(viewPriv, []string{viewPrivChannel}, []string{viewMember})
+// viewPrivValue is PRIV's value in every row that puts it on rig: a private project that names
+// viewMember and a Slack channel of its own.
+func viewPrivValue(rig *privateRig) privatebucket.Project {
+	return rig.projectValue(viewPriv, []string{viewPrivChannel}, []string{viewMember})
+}
 
 // viewRow is one sequence of the table: its rig, the events that bring the view to the state the
 // row asserts (reach), the view's answers then, and what follows them (after).
@@ -111,18 +113,18 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 	rows := []viewRow{
 		{
 			name: "start_no_answer_yet", options: withKey, gated: true, copies: true,
-			reach: func(t *testing.T, rig *privateRig) { rig.putValue(t, viewPrivValue) },
+			reach: func(t *testing.T, rig *privateRig) { rig.putValue(t, viewPrivValue(rig)) },
 			priv:  projectUnknown, pub: projectUnknown, limit: limitUnknown,
 		},
 		{
 			name: "key_put", options: withKey, copies: true,
-			reach: func(t *testing.T, rig *privateRig) { viewStart(t, rig, viewPrivValue) },
+			reach: func(t *testing.T, rig *privateRig) { viewStart(t, rig, viewPrivValue(rig)) },
 			priv:  projectPrivate, pub: projectPublic, limit: limitNone,
 		},
 		{
 			name: "key_delete", options: withKey,
 			reach: func(t *testing.T, rig *privateRig) {
-				viewStart(t, rig, viewPrivValue)
+				viewStart(t, rig, viewPrivValue(rig))
 				rig.awaitApplied(t, rig.deleteKey(t, viewPriv))
 			},
 			priv: projectPublic, pub: projectPublic, limit: limitNone,
@@ -135,7 +137,7 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 		{
 			name: "refused_after_a_key_settles_lost", options: withKey,
 			reach: func(t *testing.T, rig *privateRig) {
-				viewStart(t, rig, viewPrivValue)
+				viewStart(t, rig, viewPrivValue(rig))
 				rig.restartHub(t, listenerStaticGrant)
 				testwait.Eventually(t, "the view to meet the refusal of the bucket under the new grant", func() bool {
 					return rig.viewState() != privateProjectsWatched
@@ -166,7 +168,7 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 		{
 			name: "recreated_empty_carries_the_key", options: withKey, copies: true,
 			reach: func(t *testing.T, rig *privateRig) {
-				viewStart(t, rig, viewPrivValue)
+				viewStart(t, rig, viewPrivValue(rig))
 				viewRecreate(t, rig)
 				testwait.Eventually(t, "the view to read the recreated, empty bucket", func() bool {
 					return rig.viewState() == privateProjectsWatched && rig.viewCurrent() && rig.view.project(viewPriv).state != projectPrivate
@@ -189,10 +191,10 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 		{
 			name: "recreated_with_the_key", options: withKey, copies: true,
 			reach: func(t *testing.T, rig *privateRig) {
-				viewStart(t, rig, viewPrivValue)
+				viewStart(t, rig, viewPrivValue(rig))
 				watcher, epoch := viewWatcher(t, rig)
 				viewRecreate(t, rig)
-				rig.putValue(t, viewPrivValue)
+				rig.putValue(t, viewPrivValue(rig))
 				testwait.Eventually(t, "the view to read the recreated bucket holding PRIV's key", func() bool {
 					rig.view.mu.Lock()
 					now := rig.view.watcher
@@ -206,7 +208,7 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 		{
 			name: "forged_after_a_valid_value", options: withKey, copies: true,
 			reach: func(t *testing.T, rig *privateRig) {
-				viewStart(t, rig, viewPrivValue, privatebucket.NewLimitedMembers(map[string][]string{viewLimited: {viewPub}}))
+				viewStart(t, rig, viewPrivValue(rig), privatebucket.NewLimitedMembers(map[string][]string{viewLimited: {viewPub}}))
 				rig.forgeValue(t, viewPriv, []byte(forgedValue))
 				rig.awaitApplied(t, rig.forgeValue(t, privatebucket.LimitedMembersKey, []byte(forgedValue)))
 				if limit := rig.view.limitation(viewLimited, []string{viewPub}); limit.state != limitLimited {
@@ -227,7 +229,7 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 		{
 			name: "silent_watch", options: withKey, copies: true,
 			reach: func(t *testing.T, rig *privateRig) {
-				viewStart(t, rig, viewPrivValue)
+				viewStart(t, rig, viewPrivValue(rig))
 				rig.failClosed(t)
 			},
 			priv: projectUnknown, pub: projectUnknown, limit: limitNone,
@@ -235,7 +237,7 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 		{
 			name: "reconnect_keeps_the_key", options: withKey, copies: true,
 			reach: func(t *testing.T, rig *privateRig) {
-				viewStart(t, rig, viewPrivValue)
+				viewStart(t, rig, viewPrivValue(rig))
 				reconnects := rig.harness.client.Conn.Stats().Reconnects
 				rig.restartHub(t, listenerPrivateGrant)
 				testwait.Eventually(t, "the view to read the bucket again after the reconnect", func() bool {

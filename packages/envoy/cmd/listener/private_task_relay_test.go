@@ -6,7 +6,6 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/legiontasks"
 )
 
@@ -37,7 +36,7 @@ func TestATaskValueOfAPrivateProjectReachesOnlyAHolderThatSeesIt(t *testing.T) {
 		claim   = "legion-priv-priv-7-implementer"
 	)
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
-	applied := rig.putValue(t, privatebucket.NewProject(project, nil, []string{person, heir}))
+	applied := rig.putValue(t, rig.projectValue(project, nil, []string{person, heir}))
 	rig.startView(t)
 	rig.awaitApplied(t, applied)
 	js, err := jetstream.New(rig.admin)
@@ -61,7 +60,7 @@ func TestATaskValueOfAPrivateProjectReachesOnlyAHolderThatSeesIt(t *testing.T) {
 	release()
 	session.next(t, 10*time.Second).require(t, claim, legiontasks.OpPut, epoch, held, encodedTask(t, 4))
 
-	applied = rig.putValue(t, privatebucket.NewProject(project, nil, []string{heir}))
+	applied = rig.putValue(t, rig.projectValue(project, nil, []string{heir}))
 	rig.awaitApplied(t, applied)
 	withheld := putTask(t, kv, claim, 5)
 	withheldLines := func() int {

@@ -347,14 +347,15 @@ func projectPeopleSQL(p string) string {
 }
 
 // readProjects is the value of each project of keys as q reads it, whatever its state, in key
-// order; a key no project holds has none. q must read every project and person: the caller runs
-// it as the owner (store.AsOwner).
+// order; a key no project holds has none. Each value carries the project's stored private_since,
+// so every put of a key writes the time of its first put. q must read every project and person:
+// the caller runs it as the owner (store.AsOwner).
 func readProjects(ctx context.Context, q Querier, keys []string) ([]privatebucket.Project, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `
-		select p.key, p.slack_channels, `+projectPeopleSQL("p")+`
+		select p.key, p.slack_channels, `+projectPeopleSQL("p")+`, p.private_since
 		from projects p where p.key = any($1) order by p.key collate "C"
 	`, keys)
 	if err != nil {
@@ -363,8 +364,9 @@ func readProjects(ctx context.Context, q Querier, keys []string) ([]privatebucke
 	projects, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (privatebucket.Project, error) {
 		var key string
 		var channels, people []string
-		err := row.Scan(&key, &channels, &people)
-		return privatebucket.NewProject(key, channels, people), err
+		var privateSince time.Time
+		err := row.Scan(&key, &channels, &people, &privateSince)
+		return privatebucket.NewProject(key, channels, people, privateSince), err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the bucket's values of projects %v: %w", keys, err)

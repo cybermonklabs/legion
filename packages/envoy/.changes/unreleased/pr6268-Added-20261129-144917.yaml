@@ -45,6 +45,10 @@ body: |-
   one of that principal's, so the daemon's clean stop of a role's session reaches its own closing
   or private projects; on every other route it is any caller with no broker token. An entry whose
   principal no identity pair admits, or whose project is no project key, refuses the start.
+  Each closing or private project's value in the bucket names `private_since`, the time of its
+  key's first put, from which the project's messages are stored in the private form; Dispatch keeps
+  it in the new column `projects.private_since`, filled by migration `20261202191856` for each
+  project closing or private when it runs, and writes it unchanged at each later put of the key.
 time: 2026-11-29T14:49:17Z
 custom:
     Issue: pr6268

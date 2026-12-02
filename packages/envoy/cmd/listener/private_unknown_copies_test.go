@@ -31,9 +31,11 @@ const (
 	unsureQuiet = time.Second
 )
 
-// unsureValue is UNSURE's value in the rows that put its key: a private project that names
+// unsureValue is UNSURE's value in the rows that put its key on rig: a private project that names
 // unsureMember.
-var unsureValue = privatebucket.NewProject(unsureProject, nil, []string{unsureMember})
+func unsureValue(rig *privateRig) privatebucket.Project {
+	return rig.projectValue(unsureProject, nil, []string{unsureMember})
+}
 
 // newUnsureRig is a listener (privateRig) whose hub grants it the bucket and the private form, its
 // view started and answering UNSURE public, or private when private is set (unsureValue).
@@ -44,7 +46,7 @@ func newUnsureRig(t *testing.T, options privateRigOptions, private bool) *privat
 	want := projectPublic
 	if private {
 		want = projectPrivate
-		revision := rig.putValue(t, unsureValue)
+		revision := rig.putValue(t, unsureValue(rig))
 		rig.startView(t)
 		rig.awaitApplied(t, revision)
 	} else {
@@ -189,7 +191,7 @@ func TestARoleMessageOfAProjectTheViewCannotTellIsKeptUntilItCan(t *testing.T) {
 
 			want, answers := contracts.LegacyAgentSubject(holderID), projectPublic
 			if row.keyArrives {
-				rig.awaitApplied(t, rig.putValue(t, unsureValue))
+				rig.awaitApplied(t, rig.putValue(t, unsureValue(rig)))
 				want, answers = agentIn(unsureProject, holderID), projectPrivate
 			}
 			answerAgain(t, rig, release, answers)

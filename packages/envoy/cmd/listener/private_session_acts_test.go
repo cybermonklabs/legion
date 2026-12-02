@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -63,7 +62,7 @@ func TestACallerWithNoBrokerTokenCannotActAsAPrivateProjectsSession(t *testing.T
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true, knownSessions: true, bearers: true})
 	rig.deps.dispatchPrincipal = listenerListedSubject
-	revision := rig.putValue(t, privatebucket.NewProject(actsPriv, nil, []string{actsPerson}))
+	revision := rig.putValue(t, rig.projectValue(actsPriv, nil, []string{actsPerson}))
 	rig.startView(t)
 	rig.awaitApplied(t, revision)
 	// as is a request of method to path with body, under token, or under the shared token where
@@ -237,7 +236,7 @@ func TestACallerWithNoBrokerTokenCannotActAsAPrivateProjectsSession(t *testing.T
 func TestARepeatedPublishShowsAPrivateCopyOnlyToATokenThatSeesItsProject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true, knownSessions: true, bearers: true})
-	revision := rig.putValue(t, privatebucket.NewProject(actsPriv, nil, []string{actsPerson}))
+	revision := rig.putValue(t, rig.projectValue(actsPriv, nil, []string{actsPerson}))
 	rig.startView(t)
 	rig.awaitApplied(t, revision)
 

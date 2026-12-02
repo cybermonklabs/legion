@@ -63,10 +63,13 @@ func ReadClosing(ctx context.Context, tx pgx.Tx, key string) (Closing, error) {
 // A closing project counts as private in the bucket envoy_private_projects: under the project's
 // owner lock and then the Slack channel lock, it refuses a Slack channel another closing or private
 // project names (ErrSlackChannelShared, naming that project only to the request's viewer who sees
-// it), and then writes the project's key to bucket before the statement that sets closing_since, so
-// the API's developerBoxSettle (api/project_closing.go), the least time a project's closing must
-// last, counts from after the key's write and every listener has the key, or has failed closed,
-// before the switch can complete.
+// it), sets private_since, the time from which the project's messages are stored in the private
+// form, where the project is neither closing nor private, so the key's first put carries it and a
+// start of a project already closing or private keeps the one it has, and then writes the
+// project's key to bucket before the statement that sets closing_since, so the API's
+// developerBoxSettle (api/project_closing.go), the least time a project's closing must last,
+// counts from after the key's write and every listener has the key, or has failed closed, before
+// the switch can complete.
 func StartClosing(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
@@ -87,6 +90,14 @@ func StartClosing(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *event
 		viewer = &resolved
 	}
 	if err := refuseSharedSlackChannel(ctx, tx, key, channels, viewer); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	if err := updateProject(ctx, tx, key, `
+		update projects set private_since = case
+				when closing_since is null and visibility <> 'private' then statement_timestamp()
+				else private_since
+			end
+		where key = $1`); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if err := bucket.rewrite(ctx, tx, bucketChange{closing: key}); err != nil {

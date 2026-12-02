@@ -26,7 +26,7 @@ func TestABucketRecreatedUnderTheWatchKeepsTheKeysItHeld(t *testing.T) {
 	t.Parallel()
 	const notice = "notifications.legion.priv.PRIV-40"
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
-	revision := rig.putValue(t, privatebucket.NewProject(gatePrivate, nil, []string{gateMember}))
+	revision := rig.putValue(t, rig.projectValue(gatePrivate, nil, []string{gateMember}))
 	rig.startView(t)
 	rig.awaitApplied(t, revision)
 	rig.view.mu.Lock()
@@ -85,7 +85,7 @@ func TestACarryBegunBeforeTheLoopDropsAnEndedOneTakesItsKeysOver(t *testing.T) {
 	view.state = privateProjectsWatched
 	view.mu.Unlock()
 	cache := privateProjectsCopy{v: view}
-	data, err := privatebucket.Encode(privatebucket.NewProject(gatePrivate, nil, []string{gateMember}), 1<<20)
+	data, err := privatebucket.Encode(privatebucket.NewProject(gatePrivate, nil, []string{gateMember}, clock.now()), 1<<20)
 	if err != nil {
 		t.Fatalf("encode the value of %s: %v", gatePrivate, err)
 	}
@@ -140,7 +140,7 @@ func TestACallbackOfAWatcherTheViewRetiredChangesNothing(t *testing.T) {
 		t.Fatalf("the view that read an empty bucket and met its stream gone is %s, current %t; want %s and current", state, current, privateProjectsMissing)
 	}
 
-	data, err := privatebucket.Encode(privatebucket.NewProject(gatePrivate, nil, []string{gateMember}), 1<<20)
+	data, err := privatebucket.Encode(privatebucket.NewProject(gatePrivate, nil, []string{gateMember}, clock.now()), 1<<20)
 	if err != nil {
 		t.Fatalf("encode the value of %s: %v", gatePrivate, err)
 	}

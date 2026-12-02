@@ -313,6 +313,7 @@ refuses the nkey (`nats: nkeys not supported by the server`) instead of connecti
 No setting turns any of this on, and none turns it off.
 Every listener reads which Dispatch projects are closing or private, who sees each, and who is a limited member from the NATS key-value bucket `envoy_private_projects`, which Dispatch writes (`packages/envoy/cmd/dispatch/README.md`, "The bucket of closing and private projects"); a listener never writes or creates it.
 A closing or private project's messages are stored only as `private.<project>.<subject>`, and the listener relays them only to sessions whose broker token lists the project and, where the token acts for a person, whose person the project's value names.
+A project's value also names `private_since`, the time of the first put of its key, from which Dispatch stores the project's messages in the private form, and Dispatch writes the same time at each later put of the key.
 
 The listener answers each project public, private or unknown from its view of the bucket, and each person limited, not limited or unknown, and every route and the relay act on those answers alone.
 The listener's NATS user needs a read of the bucket for that.

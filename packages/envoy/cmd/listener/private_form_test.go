@@ -132,7 +132,7 @@ const (
 func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true, roleLane: true, knownSessions: true})
-	privateValue := privatebucket.NewProject(privateFormPrivate, nil, []string{privateFormPerson, privateFormHeir})
+	privateValue := rig.projectValue(privateFormPrivate, nil, []string{privateFormPerson, privateFormHeir})
 	revision := rig.putValue(t, privateValue)
 	rig.startView(t)
 	rig.awaitApplied(t, revision)
@@ -554,7 +554,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		before := rig.lastSeq(t)
 		event := publish(t, notice, "a publish of NEW before its key", nil)
 		requireTopicStoredOnce(t, rig, before, "a publish of NEW with no key", event, notice, notice)
-		rig.awaitApplied(t, rig.putValue(t, privatebucket.NewProject(privateFormNew, nil, nil)))
+		rig.awaitApplied(t, rig.putValue(t, rig.projectValue(privateFormNew, nil, nil)))
 		event = publish(t, notice, "a publish of NEW once its key is put", nil)
 		requireTopicStoredOnce(t, rig, before, "a publish of NEW once its key is put", event, contracts.PrivateSubject(privateFormNew, notice), notice)
 	})
@@ -619,7 +619,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		meter := testwait.StartStallMeter(t)
 		created := time.Now()
 		fresh.createBucket(t)
-		revision := fresh.putValue(t, privatebucket.NewProject(privateFormNew, nil, nil))
+		revision := fresh.putValue(t, fresh.projectValue(privateFormNew, nil, nil))
 		fresh.awaitApplied(t, revision)
 		// The view asks a missing bucket again every privatebucket.ProbeEvery, so it opens the new
 		// bucket within that, and its read of the bucket, from a hub in this process, takes far less

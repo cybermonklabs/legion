@@ -44,7 +44,7 @@ const (
 func TestLimitedMemberListenerIsolation(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true, roleLane: true})
-	rig.putValue(t, privatebucket.NewProject(limitedPriv, []string{limitedChannelPriv}, []string{limitedPerson, limitedWitness, limitedPubOnly}))
+	rig.putValue(t, rig.projectValue(limitedPriv, []string{limitedChannelPriv}, []string{limitedPerson, limitedWitness, limitedPubOnly}))
 	rig.putValue(t, privatebucket.NewLimitedMembers(map[string][]string{
 		limitedPerson:  {limitedPriv, limitedPub},
 		limitedPubOnly: {limitedPub},
@@ -363,7 +363,7 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 			hushTopic   = "notifications.dispatch.issue.HUSH.HUSH-50.>"
 		)
 		fresh := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
-		fresh.putValue(t, privatebucket.NewProject(hush, nil, []string{limitedWitness}))
+		fresh.putValue(t, fresh.projectValue(hush, nil, []string{limitedWitness}))
 		fresh.putValue(t, privatebucket.NewLimitedMembers(map[string][]string{limitedPerson: {hush, limitedPub}}))
 		fresh.startView(t)
 		fresh.awaitCurrent(t)

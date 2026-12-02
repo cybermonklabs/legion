@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,7 +30,7 @@ import (
 func TestAFollowerOfAPrivateProjectWhoseRegistrationIsGoneIsWoken(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
-	revision := rig.putValue(t, privatebucket.NewProject(followedWakePriv, nil, []string{followedWakePerson}))
+	revision := rig.putValue(t, rig.projectValue(followedWakePriv, nil, []string{followedWakePerson}))
 	rig.startView(t)
 	rig.awaitApplied(t, revision)
 

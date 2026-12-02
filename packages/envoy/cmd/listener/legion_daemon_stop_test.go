@@ -17,7 +17,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -92,8 +91,8 @@ func TestALegionDaemonsPrincipalStopsOnlyTheSessionsOfItsOwnProjects(t *testing.
 		t.Fatalf("read ENVOY_LEGION_DAEMON_PRINCIPALS: %v", err)
 	}
 	rig.deps.legionDaemons = daemons
-	rig.putValue(t, privatebucket.NewProject(actsPriv, nil, []string{actsPerson}))
-	revision := rig.putValue(t, privatebucket.NewProject(daemonStopOther, nil, []string{actsPerson}))
+	rig.putValue(t, rig.projectValue(actsPriv, nil, []string{actsPerson}))
+	revision := rig.putValue(t, rig.projectValue(daemonStopOther, nil, []string{actsPerson}))
 	rig.startView(t)
 	rig.awaitApplied(t, revision)
 	daemon := rig.cluster.token(t, daemonStopPrincipal)

@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 )
 
 // A project turns closing just after a session that sees it registered to follow one of its
@@ -27,7 +26,7 @@ func TestAPrivateEventStoredAsTheKeyArrivesReachesTheSessionThatSeesIt(t *testin
 		issue := fmt.Sprintf("notifications.dispatch.issue.%s-1.>", project)
 		event := fmt.Sprintf("notifications.dispatch.issue.%s.%s-1.comment.created", project, project)
 		follower := rig.startSession(t, rig.token(session, member, project), session, issue)
-		rig.putValue(t, privatebucket.NewProject(project, nil, []string{member}))
+		rig.putValue(t, rig.projectValue(project, nil, []string{member}))
 		var events []string
 		for n := range 5 {
 			item := newEnvelope("agent", event, fmt.Sprintf("event %d of %s, stored right after its key", n, project))

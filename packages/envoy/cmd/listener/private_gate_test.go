@@ -170,7 +170,7 @@ func gateEvent(n int) string {
 func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true, roleLane: true, knownSessions: true})
-	revision := rig.putValue(t, privatebucket.NewProject(gatePrivate, nil, []string{gateMember, gateLeaver}))
+	revision := rig.putValue(t, rig.projectValue(gatePrivate, nil, []string{gateMember, gateLeaver}))
 	rig.startView(t)
 	rig.awaitApplied(t, revision)
 
@@ -260,7 +260,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		// on PRIV's form when the event is stored: the relay's own check of the view stops the
 		// frame. Once the lock is let go, the refilter takes PRIV's form away.
 		release := rig.holdPrivateFilter(t, gateLeaverSession, gatePrivate, gateTopic(5))
-		rig.awaitApplied(t, rig.putValue(t, privatebucket.NewProject(gatePrivate, nil, []string{gateMember})))
+		rig.awaitApplied(t, rig.putValue(t, rig.projectValue(gatePrivate, nil, []string{gateMember})))
 		requireDropped(t, leaver, 5, "an event of PRIV once PRIV's value no longer names the session's person")
 		release()
 		testwait.Eventually(t, "the leaver's consumer filters to lose PRIV", func() bool { return !hasPrivateFilter(rig.filters(t, gateLeaverSession)) })
@@ -620,7 +620,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		}
 
 		rig.createBucket(t)
-		rig.putValue(t, privatebucket.NewProject(gatePrivate, nil, []string{gateMember, gateOutsider}))
+		rig.putValue(t, rig.projectValue(gatePrivate, nil, []string{gateMember, gateOutsider}))
 		testwait.Eventually(t, "the view to be current with the recreated bucket's value of PRIV", func() bool {
 			return rig.view.project(gatePrivate).seenBy([]string{gatePrivate}, gateOutsider)
 		})
@@ -670,7 +670,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 	t.Run("recreated_empty_keeps_the_lost_keys", func(t *testing.T) {
 		const notice = "notifications.legion.priv.PRIV-31"
 		rig.openOrCreateBucket(t)
-		rig.putValue(t, privatebucket.NewProject(gatePrivate, nil, []string{gateMember}))
+		rig.putValue(t, rig.projectValue(gatePrivate, nil, []string{gateMember}))
 		testwait.Eventually(t, "the view to watch the bucket, current, with PRIV's key", func() bool {
 			return rig.viewState() == privateProjectsWatched && rig.view.project(gatePrivate).state == projectPrivate
 		})

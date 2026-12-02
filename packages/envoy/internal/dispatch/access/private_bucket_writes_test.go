@@ -228,7 +228,7 @@ func (h *bucketHub) rig(t *testing.T) *bucketRig {
 
 // seedBucket is the bucket's seed: PUB public; PRIV private, naming C0PRIV0001, listing carol and
 // the group crew, whose member is dave; OTHER private, listing bob; olga owns each; bob and lena
-// are limited members, and the rest full.
+// are limited members, and the rest full. PRIV and OTHER are private since seededPrivateSince.
 func seedBucket(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -250,7 +250,32 @@ func seedBucket(t *testing.T) *store.Store {
 	`); err != nil {
 		t.Fatalf("seed the bucket's tables: %v", err)
 	}
+	pinPrivateSince(t, database.Pool)
 	return database
+}
+
+// seededPrivateSince is the private_since of each project a seed or a row's setup makes closing or
+// private (pinPrivateSince), so a row's want is one value whatever database the row runs on.
+var seededPrivateSince = time.Date(2026, 11, 29, 14, 49, 17, 123456000, time.UTC)
+
+// pinPrivateSince sets the private_since of each closing or private project pool holds, which the
+// projects table's trigger gave the statement's time, to seededPrivateSince. A write of
+// private_since alone fires no trigger.
+func pinPrivateSince(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `update projects set private_since = $1 where private_since is not null`, seededPrivateSince); err != nil {
+		t.Fatalf("pin the seed's private_since: %v", err)
+	}
+}
+
+// privateSince is project key's private_since as q reads it, nil where it has none.
+func (r *bucketRig) privateSince(q Querier, key string) *time.Time {
+	r.t.Helper()
+	var since *time.Time
+	if err := q.QueryRow(r.ctx, `select private_since from projects where key = $1`, key).Scan(&since); err != nil {
+		r.t.Fatalf("read %s's private_since: %v", key, err)
+	}
+	return since
 }
 
 func (r *bucketRig) exec(sql string) {
@@ -280,7 +305,7 @@ func (r *bucketRig) tables() string {
 	r.t.Helper()
 	var state string
 	if err := r.database.Pool.QueryRow(r.ctx, `select concat_ws(' | ',
-		(select string_agg(key || ':' || coalesce(owner, '') || ':' || visibility || ':' || (closing_since is not null)::text || ':' || array_to_string(slack_channels, ','), ' ' order by key) from projects),
+		(select string_agg(key || ':' || coalesce(owner, '') || ':' || visibility || ':' || (closing_since is not null)::text || ':' || coalesce(private_since::text, '') || ':' || array_to_string(slack_channels, ','), ' ' order by key) from projects),
 		(select string_agg(project_key || ':' || principal_kind || ':' || principal, ' ' order by project_key, principal_kind, principal) from project_access),
 		(select string_agg(name || ':' || owner, ' ' order by name) from access_groups),
 		(select string_agg(group_name || ':' || person, ' ' order by group_name, person) from access_group_members),
@@ -290,11 +315,17 @@ func (r *bucketRig) tables() string {
 	return state
 }
 
-// wantProject is the value of project key, naming channels and people, as Dispatch's one encoder
-// writes it.
+// wantProject is the value of project key, naming channels and people, private since
+// seededPrivateSince, as Dispatch's one encoder writes it.
 func wantProject(t *testing.T, key string, channels []string, people ...string) []byte {
 	t.Helper()
-	return wantValue(t, privatebucket.NewProject(key, channels, people))
+	return wantProjectSince(t, key, seededPrivateSince, channels, people...)
+}
+
+// wantProjectSince is the value of project key, naming channels and people, private since since.
+func wantProjectSince(t *testing.T, key string, since time.Time, channels []string, people ...string) []byte {
+	t.Helper()
+	return wantValue(t, privatebucket.NewProject(key, channels, people, since))
 }
 
 // wantLimited is the value of limited-members naming members.
@@ -344,6 +375,7 @@ func (r *bucketRig) rewrites(row rewriteRow) {
 	t := r.t
 	if row.setup != "" {
 		r.exec(row.setup)
+		pinPrivateSince(t, r.database.Pool)
 	}
 	r.reconcile()
 	r.requireValue("after the start's reconcile", row.key, row.committed)

@@ -249,7 +249,7 @@ func TestAMessageOfAProjectThatDoesNotAnswerPublicRaisesNoPublicFollowedWake(t *
 	unknown.privateProjects = newPrivateProjects(logging.NewWithWriter("private-projects", io.Discard))
 	answered := harness.config
 	answered.privateProjects = newPrivateProjects(logging.NewWithWriter("private-projects", io.Discard))
-	data, err := privatebucket.Encode(privatebucket.NewProject(project, nil, nil), 1<<20)
+	data, err := privatebucket.Encode(privatebucket.NewProject(project, nil, nil, time.Now()), 1<<20)
 	if err != nil {
 		t.Fatalf("encode %s's value: %v", project, err)
 	}
