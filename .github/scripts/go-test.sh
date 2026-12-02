@@ -125,7 +125,8 @@ events=${GO_TEST_EVENTS_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/go-test-events}
 as_go="" tracer="" trace_parent="" tracer_scratch="" trace_stderr="" trace_fail=""
 
 # stop_tracer: ends the run's bpftrace, reads its stderr for a lost-event count (which fails the run
-# closed), kills and removes the run's cgroups and the tracer's scratch. Idempotent.
+# closed), prints how many lines the stream held and how many events the kernel filter dropped
+# outside the checkout root, kills and removes the run's cgroups and the tracer's scratch. Idempotent.
 stop_tracer() {
   if [ -n "$tracer" ]; then
     if kill -0 "$tracer" 2>/dev/null; then
@@ -137,6 +138,11 @@ stop_tracer() {
       trace_fail=1
     fi
     tracer=""
+  fi
+  if [ -n "${trace_stream:-}" ] && [ -f "$trace_stream" ]; then
+    held=$(wc -l <"$trace_stream" 2>/dev/null || echo 0)
+    dropped=$(sed -n 's/^@dropped: \([0-9]*\).*/\1/p' "$trace_stream" | tail -n1)
+    echo "go-test.sh: the tracer's stream held $held line(s); the kernel filter dropped ${dropped:-0} event(s) outside the checkout root (go-test-trace.bt)" >&2
   fi
   if [ -n "$trace_parent" ] && [ -d "$trace_parent" ]; then
     for leaf in "$trace_parent"/*/; do
@@ -173,7 +179,20 @@ start_tracer() {
     trace_parent=""
     return 1
   }
-  sudo "$(type -P bpftrace)" -B line "$here/go-test-trace.bt" "$trace_marker" "$trace_endmarker" >"$trace_stream" 2>"$trace_stderr" &
+  # The checkout root, which the tracer drops opens and stats outside of in the kernel, and its
+  # inode and device, at which the tracer's dentry walk stops (both are compared, so a directory of
+  # another filesystem that reuses the inode number is not taken for the root). A trailing slash
+  # keeps a sibling directory whose name begins with the root's off the kept set. The device is
+  # encoded as the kernel does s_dev, (major << 20) | minor, from stat's major and minor.
+  local root rootino rootmajor rootminor rootdev
+  root=$(cd "$here/../.." && pwd -P)
+  rootino=$(stat -c %i "$root" 2>/dev/null) &&
+    read -r rootmajor rootminor < <(stat -c '%Hd %Ld' "$root" 2>/dev/null) || {
+    echo "::error::go-test.sh: cannot read the inode and device of the checkout root $root for the tracer's walk" >&2
+    return 1
+  }
+  rootdev=$(( (rootmajor << 20) | rootminor ))
+  sudo "$(type -P bpftrace)" -B line "$here/go-test-trace.bt" "$trace_marker" "$trace_endmarker" "$root/" "$rootino" "$rootdev" >"$trace_stream" 2>"$trace_stderr" &
   tracer=$!
   local i=0
   until grep -q 'go-test-trace.bt: ready' "$trace_stream" 2>/dev/null; do

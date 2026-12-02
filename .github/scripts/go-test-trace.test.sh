@@ -191,21 +191,21 @@ check_reads() {
 }
 
 echo "case: the binary's reads, its subprocess's, the written set and a line no path is read from"
-# The binary (pid 100, named by the fallback program) opens declared.txt; a child it forks (cat,
+# The binary (pid 100, comm a.test) opens declared.txt; a child it forks (cat,
 # pid 101) opens undeclared.txt and relative.txt; the binary opens an untracked file, an ignored
 # one and one under .git, none a read; and it writes written.txt (an open whose flags write) before
 # it reads it, so that read is of its own output. Two lines name no path.
 stream reads <<'STREAM'
-O 100 0 ROOT/data/declared.txt
+O 100 a.test 0 ROOT/data/declared.txt
 F 100 101
 X 101 /usr/bin/cat
-O 101 0 ROOT/data/undeclared.txt
-O 101 0 ROOT/data/relative.txt
-O 100 0 ROOT/data/untracked.txt
-O 100 0 ROOT/node_modules/x/index.js
-O 100 0 ROOT/.git/HEAD
-O 100 1 ROOT/data/written.txt
-O 100 0 ROOT/data/written.txt
+O 101 cat 0 ROOT/data/undeclared.txt
+O 101 cat 0 ROOT/data/relative.txt
+O 100 a.test 0 ROOT/data/untracked.txt
+O 100 a.test 0 ROOT/node_modules/x/index.js
+O 100 a.test 0 ROOT/.git/HEAD
+O 100 a.test 1 ROOT/data/written.txt
+O 100 a.test 0 ROOT/data/written.txt
 S 102 relative-pathname-not-absolute
 thislineisnoeventthetracerprints
 STREAM
@@ -251,17 +251,18 @@ check_reads reads own-but
 check "a line's ! glob leaves its path out of what it declares" \
   "$(contains "$out" 'its tests read data/undeclared.txt (through cat)')"
 
-# walk <tid> <kind> <ok> <abspath>: the lines the tracer prints for one dentry walk, with the cgroup
+# walk <tid> <kind> <s> <abspath>: the lines the tracer prints for one dentry walk, with the cgroup
 # stripped as the wrapper hands them to the reader: a `C` component line per path element, leaf first,
 # then the terminator <kind> for the call (A access, L readlink, U unlink, R rename, H link/symlink),
-# with the pid the tid and ok 1 where the walk reached the root, 0 where the path was deeper.
+# with the tid, the pid (the tid here), comm a.test, and the outcome s (1 the walk met the checkout
+# root, 2 it met the filesystem root first, 0 it passed the depth bound).
 walk() {
-  local tid=$1 kind=$2 ok=$3 p=$4
+  local tid=$1 kind=$2 s=$3 p=$4
   while [ -n "$p" ] && [ "$p" != "/" ]; do
     printf 'C\t%s\t%s\n' "$tid" "${p##*/}"
     p=${p%/*}
   done
-  printf '%s\t%s\t%s\t%s\n' "$kind" "$tid" "$tid" "$ok"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$kind" "$tid" "$tid" a.test "$s"
 }
 
 echo "case: a read by access and one by readlink are seen, named by the program, and checked"
@@ -286,7 +287,7 @@ echo "case: a rename onto a tracked file and an unlink and a link mark the files
 # name at data/undeclared.txt, then opens data/declared.txt: the open is of its own output, so no read.
 { walk 100 R 1 "$root/data/aftergit.txt"; walk 100 R 1 "$root/data/declared.txt"; \
   walk 100 U 1 "$root/data/gitonly.txt"; walk 100 H 1 "$root/data/undeclared.txt"; \
-  printf 'O\t100\t0\t%s\n' "$root/data/declared.txt"; } >"$work/stream-walkwrites"
+  printf 'O\t100\ta.test\t0\t%s\n' "$root/data/declared.txt"; } >"$work/stream-walkwrites"
 pstream walkwrites "exited 0"
 check "reads-parse exits 0" "$(is "$status" 0)"
 check "the renamed-onto file is written" "$(is "$(record walkwrites '.written | index("data/declared.txt") != null')" true)"
@@ -300,7 +301,7 @@ map walk-writes '[]'
 check_reads walkwrites walk-writes
 check "so the check passes with no //ci:reads line for it" "$(is "$status" 0)"
 # Control: without the rename, the same open is a read the map does not attribute, so the check fails.
-printf 'O\t100\t0\t%s\n' "$root/data/declared.txt" >"$work/stream-walkwrites-ctl"
+printf 'O\t100\ta.test\t0\t%s\n' "$root/data/declared.txt" >"$work/stream-walkwrites-ctl"
 pstream walkwrites-ctl "exited 0"
 check "control: without the rename, the open of it is the binary's read" \
   "$(is "$(record walkwrites-ctl '.reads["data/declared.txt"]')" a.test)"
@@ -308,18 +309,29 @@ events walkwrites-ctl example.com/fixture/pkg/a
 check_reads walkwrites-ctl walk-writes
 check "  which the map does not attribute, so the check fails" "$(is "$status" 1)"
 
-echo "case: a path deeper than the depth bound fails the record closed, naming its first components"
-{ walk 100 A 0 "$root/data/declared.txt"; } >"$work/stream-walkdeep"
+echo "case: a walk past the bound or outside the checkout emits nothing, counted, and the record stays complete"
+# One access walk passes the depth bound (s 0), another meets the filesystem root first (s 2); each
+# emits no read and is counted, and the record stays complete.
+{ walk 100 A 0 "$root/data/declared.txt"; walk 100 A 2 "$root/data/relative.txt"; } >"$work/stream-walkdeep"
 pstream walkdeep "exited 0"
 check "reads-parse exits 0" "$(is "$status" 0)"
-check "the record is not complete" "$(is "$(record walkdeep .complete)" false)"
-check "and names the deep path, marked truncated at the top" \
-  "$(contains "$(record walkdeep '.deep | join("|")')" '.../')"
-check "  naming its first components" "$(contains "$(record walkdeep '.deep | join("|")')" 'data/declared.txt')"
+check "the record is complete" "$(is "$(record walkdeep .complete)" true)"
+check "the walk past the bound emitted nothing and is counted" "$(is "$(record walkdeep .walk_deep)" 1)"
+check "the walk outside the checkout emitted nothing and is counted" "$(is "$(record walkdeep .walk_outside)" 1)"
+check "neither path is a read" "$(is "$(record walkdeep '.reads | length')" 0)"
+events walkdeep example.com/fixture/pkg/a
 map walk-deep '[]'
 check_reads walkdeep walk-deep
-check "reads-check fails the record closed" "$(is "$status" 1)"
-check "  as a path deeper than the trace's depth bound" "$(contains "$out" 'deeper than the trace')"
+check "reads-check passes: a tree deeper than the bound fails no record" "$(is "$status" 0)"
+check "  and the summary counts the walks that emitted nothing" \
+  "$(contains "$out" '1 dentry walk(s) ended outside the checkout and 1 passed the depth bound')"
+# Control: the same access as a walk that met the root is the binary's read, which the map leaves out.
+{ walk 100 A 1 "$root/data/declared.txt"; } >"$work/stream-walkdeep-ctl"
+pstream walkdeep-ctl "exited 0"
+check "control: a walk that met the root records the read" "$(is "$(record walkdeep-ctl '.reads["data/declared.txt"]')" a.test)"
+events walkdeep-ctl example.com/fixture/pkg/a
+check_reads walkdeep-ctl walk-deep
+check "  which the map does not attribute, so the check fails" "$(is "$status" 1)"
 
 echo "case: --preflight names each of sudo, cgroup v2, the pinned bpftrace and BTF where it is missing"
 # No bpftrace on PATH: preflight names it (and names sudo and BTF where this pod lacks them too). The
@@ -370,10 +382,10 @@ echo "case: a read by git is not the test's, and the test's own read of a file g
 stream git <<'STREAM'
 F 100 102
 X 102 /usr/bin/git
-S 102 ROOT/data/gitonly.txt
-S 102 ROOT/data/closure.txt
-S 102 ROOT/data/aftergit.txt
-O 100 0 ROOT/data/aftergit.txt
+S 102 git ROOT/data/gitonly.txt
+S 102 git ROOT/data/closure.txt
+S 102 git ROOT/data/aftergit.txt
+O 100 status.test 0 ROOT/data/aftergit.txt
 STREAM
 pstream git "exited 0" status.test
 check "reads-parse exits 0" "$(is "$status" 0)"
@@ -398,11 +410,11 @@ echo "case: a _test.go file or another module's go.mod read by go is not the tes
 stream go <<'STREAM'
 F 100 200
 X 200 /usr/local/go/bin/go
-O 200 0 ROOT/pkg/b/b_test.go
-O 200 0 ROOT/pkg/b/b.go
-O 200 0 ROOT/pkg/a/a_test.go
-O 200 0 ROOT/pkg/a/sub/go.mod
-O 200 0 ROOT/go.mod
+O 200 go 0 ROOT/pkg/b/b_test.go
+O 200 go 0 ROOT/pkg/b/b.go
+O 200 go 0 ROOT/pkg/a/a_test.go
+O 200 go 0 ROOT/pkg/a/sub/go.mod
+O 200 go 0 ROOT/go.mod
 STREAM
 pstream go "exited 0"
 check "reads-parse exits 0" "$(is "$status" 0)"
@@ -427,6 +439,22 @@ check "a copy that counts them keeps pkg/b/b_test.go, named go" "$(is "$(record 
 check "the binary's own package's test file, named go" "$(is "$(record go-counted '.reads["pkg/a/a_test.go"]')" go)"
 check "and the nested module's go.mod, named go" "$(is "$(record go-counted '.reads["pkg/a/sub/go.mod"]')" go)"
 
+echo "case: a child's read that reaches the stream before its own exec event is named by its comm"
+# pid 300 is a go the binary (pid 100) starts; its read of pkg/b's test file reaches the stream
+# before its own exec event (events of different CPUs arrive out of order). comm on the read names
+# it go, so the go_build_files rule leaves it out, where naming it by the parent (a.test) would keep
+# it as the test's.
+stream order <<'STREAM'
+F 100 300
+O 300 go 0 ROOT/pkg/b/b_test.go
+X 300 /usr/local/go/bin/go
+STREAM
+pstream order "exited 0"
+check "reads-parse exits 0" "$(is "$status" 0)"
+check "the out-of-order read is named go and left out, not kept as the binary's" \
+  "$(is "$(record order '.reads | has("pkg/b/b_test.go")')" false)"
+check "and counted as the go command's build read" "$(is "$(record order .left_out.go_build_files)" 1)"
+
 echo "case: an -exec program's own file is not the test's, and a file it reads besides is"
 # The wrapper starts the binary through an -exec program of the repository (tools/exec.sh), as
 # go-test.sh has it start each binary through GOFLAGS' go-cpu-exec.py: the program's file, which its
@@ -436,9 +464,9 @@ echo "case: an -exec program's own file is not the test's, and a file it reads b
 stream exec-program <<'STREAM'
 X 200 ROOT/tools/exec.sh
 X 200 /usr/bin/bash
-O 200 0 ROOT/data/exec-config.txt
+O 200 bash 0 ROOT/data/exec-config.txt
 X 200 WORK/a.test
-O 200 0 ROOT/data/declared.txt
+O 200 a.test 0 ROOT/data/declared.txt
 STREAM
 sed -i "s|WORK|$work|g" "$work/stream-exec-program"
 pstream exec-program "exited 0" "$repo/tools/exec.sh" ../../data/exec-config.txt a.test -test.v=test2json
@@ -516,7 +544,10 @@ endmarker="$tracer_scratch/endmarker"; : >"$endmarker"
 tstream="$tracer_scratch/stream"; : >"$tstream"
 trace_parent="/sys/fs/cgroup/gotest-test-$$"
 sudo mkdir "$trace_parent"
-sudo "$(type -P bpftrace)" -B line "$scripts/go-test-trace.bt" "$marker" "$endmarker" >"$tstream" 2>"$tracer_scratch/stderr" &
+rootino=$(stat -c %i "$root")
+read -r rootmajor rootminor < <(stat -c '%Hd %Ld' "$root")
+rootdev=$(( (rootmajor << 20) | rootminor ))
+sudo "$(type -P bpftrace)" -B line "$scripts/go-test-trace.bt" "$marker" "$endmarker" "$root/" "$rootino" "$rootdev" >"$tstream" 2>"$tracer_scratch/stderr" &
 tracer=$!
 i=0
 until grep -q 'go-test-trace.bt: ready' "$tstream" 2>/dev/null; do
@@ -597,6 +628,31 @@ check "the rename's new side is written" "$(is "$(record walkcalls '.written | i
 check "the rename's old side is written" "$(is "$(record walkcalls '.written | index("data/aftergit.txt") != null')" true)"
 check "the unlinked file is written" "$(is "$(record walkcalls '.written | index("data/gitonly.txt") != null')" true)"
 git_ checkout -q -- data/aftergit.txt data/closure.txt data/gitonly.txt
+
+echo "case: a tracked file at the measured depth is recorded, and a tree deeper than the bound under a temporary directory emits nothing"
+# A tracked file 11 names below the root, the measured depth, is read and recorded; a temporary tree
+# deeper than the bound is read and emits nothing, so the record stays complete.
+deepdir="pkg/a/w1/w2/w3/w4/w5/w6/w7/w8"
+mkdir -p "$repo/$deepdir"
+echo measured >"$repo/$deepdir/deep.txt"   # pkg/a/w1..w8/deep.txt: 11 names below the root
+git_ add "$deepdir/deep.txt"
+tmptree="$work/tmptree"; t="$tmptree"; for n in $(seq 1 45); do t="$t/x$n"; done; mkdir -p "$t"; echo x >"$t/leaf"
+{
+  echo "#!$(type -P bash)"
+  printf 'test -r ../../%s/deep.txt\n' "$deepdir"
+  printf "test -r '%s/leaf'\\n" "$t"
+  printf 'eval "${BINARY_END:-exit 0}"\n'
+} >"$work/depth.test"
+chmod +x "$work/depth.test"
+wrap depth 'exit 0' "$work/depth.test" -test.v=test2json
+check "the wrapper exits 0" "$(is "$status" 0)"
+check "the record is complete" "$(is "$(record depth .complete)" true)"
+check "the tracked file at the measured depth is recorded, named by the binary" \
+  "$(is "$(record depth ".reads[\"$deepdir/deep.txt\"]")" depth.test)"
+check "control: the temp tree deeper than the bound is no read" \
+  "$(is "$(record depth '[.reads | keys[] | select(contains("tmptree"))] | length')" 0)"
+check "and a walk past the bound emitted nothing, counted" "$(is "$(record depth '.walk_deep >= 1')" true)"
+git_ rm -q -f "$deepdir/deep.txt"; rm -rf "$repo/pkg/a/w1" "$tmptree"
 else
   echo "skip: the wrapper's run cases need the real tracer (sudo, cgroup v2, the pinned bpftrace and BTF); this machine has none, so CI runs them"
 fi

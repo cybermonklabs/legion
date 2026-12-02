@@ -27,8 +27,19 @@ runs:
             exit 1
             ;;
         esac
+        # The release's static binary is an AppImage: run as root it mounts itself at a FUSE path
+        # under /tmp that other users cannot stat, which breaks tests that hold /tmp aside. Extract
+        # it once instead, as root, so no mount is ever made. ci_tools_fetch checked the sha256 of
+        # the downloaded AppImage against the row, and --appimage-extract unpacks that very verified
+        # file, so the extracted tree is the content of the digest-covered release binary.
         mkdir -p "$RUNNER_TEMP/bpftrace"
-        ci_tools_fetch "$row" "$RUNNER_TEMP/bpftrace/bpftrace"
-        chmod +x "$RUNNER_TEMP/bpftrace/bpftrace"
+        ci_tools_fetch "$row" "$RUNNER_TEMP/bpftrace/bpftrace.appimage"
+        chmod +x "$RUNNER_TEMP/bpftrace/bpftrace.appimage"
+        rm -rf "$RUNNER_TEMP/bpftrace/squashfs-root"
+        ( cd "$RUNNER_TEMP/bpftrace" && sudo ./bpftrace.appimage --appimage-extract >/dev/null )
+        # bpftrace on PATH runs the extracted binary through its AppRun, which sets the library path;
+        # no FUSE mount is made. The install fails closed: set -e stops the step on a failed fetch or
+        # extraction, so no job runs untraced on a half-installed tracer.
+        ln -sf squashfs-root/AppRun "$RUNNER_TEMP/bpftrace/bpftrace"
         echo "$RUNNER_TEMP/bpftrace" >> "$GITHUB_PATH"
         sudo "$RUNNER_TEMP/bpftrace/bpftrace" --version

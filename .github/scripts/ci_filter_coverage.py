@@ -5578,26 +5578,33 @@ def package_attribution(session: Session, data, files: list, expander: Expander,
 # THE EVENT STREAM. go-test-trace.bt prints one line per event the kernel's hooks see for a
 # process of the binary's cgroup, tab-separated, each line a kind letter and its fields.
 # go-test-trace.sh hands this reader its binary's slice, the lines of its own cgroup between the
-# canary mark and the end mark, with the cgroup field stripped. The open, stat, truncate and exec
-# hooks bear a struct path, so the kernel resolves it and the line holds the absolute path:
-#   O <pid> <w> <path>   an open; w is 1 where its flags write (O_WRONLY, O_RDWR, O_CREAT, O_TRUNC).
-#   S <pid> <path>       a stat (security_inode_getattr, which every stat flavour reaches).
+# canary mark and the end mark, with the cgroup field stripped. A read event carries comm, the
+# process's program name when it made the read, which names the read whatever order the events of
+# different CPUs reached the stream in (a child's read can arrive before its own exec event); comm
+# is cut to 15 bytes, so a read whose comm is a prefix of a program a process execed (an X line) is
+# named by that full program. The open, stat, truncate and exec hooks bear a struct path, so the
+# kernel resolves it and the line holds the absolute path:
+#   O <pid> <comm> <w> <path>  an open; w is 1 where its flags write (O_WRONLY, O_RDWR, O_CREAT,
+#                        O_TRUNC).
+#   S <pid> <comm> <path>  a stat (security_inode_getattr, which every stat flavour reaches).
 #   T <pid> <path>       a truncate: a write of the path.
-#   X <pid> <path>       an exec: the program a process runs, and the program a record names for
-#                        each read the process makes after it (the basename of its last exec).
-#   F <ppid> <cpid>      a fork: a child that runs none of its own execs is named by its parent's.
+#   X <pid> <path>       an exec: the program a process runs, whose base name spells the full name
+#                        of a comm cut to 15 bytes.
+#   F <ppid> <cpid>      a fork: the process tree (kept for the stream's shape; comm names reads).
 # access, readlink, unlink, rename, link and symlink reach hooks that bear a dentry but no struct
-# path the kernel's path() allowlist covers, so the tracer walks the dentry's d_parent chain and
-# prints its components (leaf first), keyed by the thread id, then a terminator line. This reader
-# groups a thread's components, reverses them and joins them into the absolute path:
+# path the kernel's path() allowlist covers, so the tracer walks the dentry's d_parent chain toward
+# the checkout root and prints its components (leaf first), keyed by the thread id, then a
+# terminator line. This reader groups a thread's components, reverses them and joins them into the
+# absolute path for a walk that met the root:
 #   C <tid> <name>       one path component, from the leaf up; a thread's run of them ends at a
 #                        terminator below, which names the call that walked the chain.
-#   A <tid> <pid> <ok>   access: a read of the walked path. ok is 1 where the walk reached the root
-#                        within the depth bound, 0 where the path is deeper (the record fails closed).
-#   L <tid> <pid> <ok>   readlink: a read of the symbolic link.
-#   U <tid> <pid> <ok>   unlink: a write of the path removed.
-#   R <tid> <pid> <ok>   rename: a write of the path; the two sides are two R terminators.
-#   H <tid> <pid> <ok>   link or symlink: a write of the new path.
+#   A <tid> <pid> <comm> <s>  access: a read of the walked path. s is 1 where the walk met the
+#                        checkout root, 2 where it met the filesystem root first (a path outside the
+#                        checkout), 0 where it passed the depth bound; 2 and 0 emit nothing, counted.
+#   L <tid> <pid> <comm> <s>  readlink: a read of the symbolic link.
+#   U <tid> <pid> <comm> <s>  unlink: a write of the path removed.
+#   R <tid> <pid> <comm> <s>  rename: a write of the path; the two sides are two R terminators.
+#   H <tid> <pid> <comm> <s>  link or symlink: a write of the new path.
 # A line of any other shape is counted and kept (up to TRACE_SAMPLES of them), never dropped.
 TRACE_EVENT = re.compile(r"^([A-Z])\t(.*)$", re.S)
 # How many unresolved lines a record names, and how many misses per package the check names.
@@ -5605,6 +5612,13 @@ TRACE_SAMPLES = 20
 # The kinds of read a trace sees that are not the test's, which a record leaves out and counts by
 # kind (trace_left_out says which a read is, and why each is not the test's).
 TRACE_LEFT_OUT = ("git", "go_build_files", "exec_programs")
+# The dentry walk's depth bound (go-test-trace.bt's DEPTH) and the margin kept below it. The walk
+# counts the names of a path below the checkout root and emits nothing past the bound, so a tracked
+# file that deep would go unrecorded. check_trace_depth fails the filters' generation closed if the
+# deepest tracked file ever comes within TRACE_DEPTH_MARGIN of the bound; the bound sits that margin
+# above the measured depth today, which .github/ci-notes/ci.md states beside it.
+TRACE_DEPTH_BOUND = 40
+TRACE_DEPTH_MARGIN = 11
 
 
 def trace_left_out(package: str, path: str, program: str, through: frozenset) -> str | None:
@@ -5651,15 +5665,16 @@ class Trace:
     A read is a path inside `root` that `tracked` holds (git ls-files), outside `.git/`, that a
     process of the binary's cgroup opened, stat-ed, checked with access or read the link of or
     executed, and that no process of the cgroup wrote: an open whose flags write, a truncate,
-    either side of a rename, the new name of a link or a symbolic link, an unlink. The open, stat,
     truncate and exec lines carry the absolute path the kernel resolved; access, readlink, unlink,
     rename, link and symlink carry no struct path, so the tracer walks the dentry's d_parent chain
-    and prints its components (C lines) which this reader reverses and joins into the absolute path,
-    the terminator saying whether the walk reached the root within the depth bound (a deeper path
-    sets `deep` and fails the record closed). No name is read against a working directory. The
-    program a read is named by is the last exec of its process before it, else its parent's at the
-    fork, else `program`. A line that names no path this reads is counted and kept (up to
-    TRACE_SAMPLES of them), never dropped.
+    toward the checkout root and prints its components (C lines) which this reader reverses and
+    joins into the absolute path for a walk that met the root; a walk that met the filesystem root
+    first (a path outside the checkout) or passed the depth bound emits nothing and is counted
+    (walk_outside, walk_deep). No name is read against a working directory. A read event carries
+    comm, the program a process ran when it made the read, which names it; comm is cut to 15 bytes,
+    so a read whose comm is a prefix of a program the process execed (an X line) is named by that
+    full program, else by comm, else by `program`. A line that names no path this reads is counted
+    and kept (up to TRACE_SAMPLES of them), never dropped.
 
     Every process's read of a path is kept until the end, each by the program it ran then, so a
     path is the test's where any of its reads is (trace_left_out): one git stat-ed before the
@@ -5674,15 +5689,14 @@ class Trace:
         self.package = package
         self.lines = self.resolved = self.unresolved = 0
         self.samples: list = []
-        self.parent: dict = {}  # pid -> (the pid that forked it, the line of that fork)
-        self.execs = defaultdict(list)  # pid -> [(line, program)] of each exec it made
-        # repository path -> {(pid, how many execs that pid had made): the line of its first read
-        # then}, one entry for each program that read the path
+        self.execs = defaultdict(list)  # pid -> [the base name of each program it execed]
+        # repository path -> {(pid, comm): the line of its first read by that program}, one entry
+        # for each program that read the path
         self.reads: dict = {}
         self.written: set = set()
         self.executed: set = set()  # the tracked files a process of the trace executed
         self.walks: dict = {}  # tid -> [the d_parent-chain components, leaf first] of its open walk
-        self.deep: list = []  # a path a walk left incomplete, deeper than the depth bound
+        self.walk_outside = self.walk_deep = 0  # walks that emitted nothing, by why
         self.candidates = self.named(command)
 
     def relative(self, path: str) -> str | None:
@@ -5741,60 +5755,60 @@ class Trace:
             return False
         kind, parts = match.group(1), match.group(2).split("\t")
         if kind == "F":
-            if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
-                return False
-            self.parent[int(parts[1])] = (int(parts[0]), self.lines)
-            return True
+            return len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit()
         if kind == "C":
             if len(parts) != 2 or not parts[0].isdigit() or not parts[1]:
                 return False
             self.walks.setdefault(int(parts[0]), []).append(parts[1])
             return True
         if kind in ("A", "L", "U", "R", "H"):
-            if len(parts) != 3 or not (parts[0].isdigit() and parts[1].isdigit()) or parts[2] not in ("0", "1"):
+            if len(parts) != 4 or not (parts[0].isdigit() and parts[1].isdigit()) or parts[3] not in ("0", "1", "2"):
                 return False
-            self.walked(int(parts[0]), int(parts[1]), parts[2] == "1", kind in ("U", "R", "H"))
+            self.walked(int(parts[0]), int(parts[1]), parts[2], int(parts[3]), kind in ("U", "R", "H"))
             return True
         if not parts[0].isdigit():
             return False
         pid = int(parts[0])
         if kind == "O":
-            if len(parts) != 3 or parts[1] not in ("0", "1") or not parts[2].startswith("/"):
+            if len(parts) != 4 or parts[2] not in ("0", "1") or not parts[3].startswith("/"):
                 return False
-            self.note(pid, parts[2], parts[1] == "1")
+            self.note(pid, parts[1], parts[3], parts[2] == "1")
+            return True
+        if kind == "S":
+            if len(parts) != 3 or not parts[2].startswith("/"):
+                return False
+            self.note(pid, parts[1], parts[2], False)
             return True
         if len(parts) != 2 or not parts[1].startswith("/"):
             return False
         path = parts[1]
         if kind == "X":
-            self.execs[pid].append((self.lines, posixpath.basename(path)))
+            self.execs[pid].append(posixpath.basename(path))
             executed = self.tracked_at(path)
             if executed is not None:
                 self.executed.add(executed)
-            self.note(pid, path, False)
-            return True
-        if kind == "S":
-            self.note(pid, path, False)
+            self.note(pid, posixpath.basename(path), path, False)
             return True
         if kind == "T":
-            self.note(pid, path, True)
+            self.note(pid, "", path, True)
             return True
         return False
 
-    def walked(self, tid: int, pid: int, reached_root: bool, write: bool) -> None:
-        """A dentry walk's terminator: its process's C lines joined into the absolute path, noted as
-        a read or a write of `pid`. A walk that did not reach the root within the depth bound is
-        deeper than the bound and fails the record closed (`deep`), naming the leaf-ward components
-        it did reach."""
+    def walked(self, tid: int, pid: int, comm: str, outcome: int, write: bool) -> None:
+        """A dentry walk's terminator: for a walk that met the checkout root (outcome 1), its C
+        lines joined into the absolute path, noted as a read or a write of `pid` by `comm`. A walk
+        that met the filesystem root first (outcome 2, a path outside the checkout) or passed the
+        depth bound (outcome 0) emits nothing and is counted."""
         names = self.walks.pop(tid, [])
-        if not names:
-            return
-        if not reached_root:
-            self.deep.append(".../" + "/".join(reversed(names)))
-            return
-        self.note(pid, "/" + "/".join(reversed(names)), write)
+        if outcome == 1:
+            if names:
+                self.note(pid, comm, "/" + "/".join(reversed(names)), write)
+        elif outcome == 2:
+            self.walk_outside += 1
+        else:
+            self.walk_deep += 1
 
-    def note(self, pid: int, path: str, write: bool) -> None:
+    def note(self, pid: int, comm: str, path: str, write: bool) -> None:
         path = posixpath.normpath(path)
         relative = self.relative(path)
         if relative is None or relative == ".git" or relative.startswith(".git/"):
@@ -5805,25 +5819,28 @@ class Trace:
             readers = self.reads.get(relative)
             if readers is None:
                 readers = self.reads[relative] = {}
-            readers.setdefault((pid, len(self.execs.get(pid, ()))), self.lines)
+            readers.setdefault((pid, comm), self.lines)
 
-    def program_at(self, pid: int, line: int, depth: int = 0) -> str:
-        """The program a process ran when it made the event on `line`."""
-        for at, program in reversed(self.execs.get(pid, ())):
-            if at <= line:
-                return program
-        if pid in self.parent and depth < 256:
-            parent, at = self.parent[pid]
-            return self.program_at(parent, at, depth + 1)
-        return self.program
+    def full_name(self, pid: int, comm: str) -> str:
+        """The program that read a file, named by comm: the full base name of a program the process
+        execed where comm is its 15-byte cut (TASK_COMM_LEN), else comm, else the fallback
+        `program` for an empty comm."""
+        if not comm:
+            return self.program
+        if len(comm) >= 15:
+            for name in self.execs.get(pid, ()):
+                if len(name) > len(comm) and name.startswith(comm):
+                    return name
+        return comm
 
     def result(self) -> dict:
         """The record: the counts of lines, the unresolved ones (a line no path could be read
         from), each path a read of the test's read, with the program of the first such read
         (trace_left_out says which reads are not the test's), the count of the other paths read, by
         the kind of their first read (left_out), the -exec programs' files (through: those
-        Trace.named names that a process executed), the tracked paths written, and the paths a walk
-        left deeper than the depth bound (`deep`, which fails the record closed)."""
+        Trace.named names that a process executed), the tracked paths written, and the counts of
+        dentry walks that emitted nothing because the path was outside the checkout (walk_outside)
+        or deeper than the bound (walk_deep)."""
         through = self.candidates & self.executed
         reads: dict = {}
         left_out = dict.fromkeys(TRACE_LEFT_OUT, 0)
@@ -5831,8 +5848,8 @@ class Trace:
             if path in self.written:
                 continue
             kinds = []
-            for (pid, _), line in sorted(readers.items(), key=lambda reader: reader[1]):
-                program = self.program_at(pid, line)
+            for (pid, comm), line in sorted(readers.items(), key=lambda reader: reader[1]):
+                program = self.full_name(pid, comm)
                 kind = trace_left_out(self.package, path, program, through)
                 if kind is None:
                     reads[path] = program
@@ -5843,7 +5860,7 @@ class Trace:
         return {"lines": self.lines, "resolved": self.resolved, "unresolved": self.unresolved,
                 "unresolved_lines": self.samples, "reads": reads, "left_out": left_out,
                 "through": sorted(through), "written": sorted(p for p in self.written if p in self.tracked),
-                "deep": sorted(set(self.deep))}
+                "walk_outside": self.walk_outside, "walk_deep": self.walk_deep}
 
 
 def trace_tracked(root: str) -> set:
@@ -5862,8 +5879,9 @@ def reads_parse(argv: list) -> int:
     run's record as JSON: the package, the attempt, the command (its first word's base name and the
     rest), whether the record is complete, the binary's end as the wrapper read it (STRING, `exited
     N` or `killed SIGNAME`, else empty for none), the counts of lines, the unresolved lines, each
-    read of the test's with the program that made it, the reads left out as no test's, counted by
-    kind (trace_left_out), and the tracked paths written. COMMAND is the wrapper's own, run from the
+    read of the test's with the program that made it, the reads left out as no test's counted by
+    kind (trace_left_out), the tracked paths written, and the counts of dentry walks that emitted
+    nothing. COMMAND is the wrapper's own, run from the
     package's directory, as this reader is: Trace.named reads the -exec programs in it."""
     options: dict = {}
     rest = list(argv)
@@ -5885,7 +5903,7 @@ def reads_parse(argv: list) -> int:
     shown = [posixpath.basename(command[0]), *command[1:]] if command else []
     result = trace.result()
     print(json.dumps({"package": options["package"], "attempt": int(options["attempt"]), "command": shown,
-                      "complete": not result["deep"], "end": end, **result}, indent=1, sort_keys=True))
+                      "complete": True, "end": end, **result}, indent=1, sort_keys=True))
     return 0
 
 
@@ -6002,14 +6020,8 @@ def reads_check(argv: list) -> int:
         except ValueError:
             content = {}
         if not isinstance(content, dict) or not content.get("complete"):
-            deep = content.get("deep") if isinstance(content, dict) else None
-            if deep:
-                errors.append(f"{path.relative_to(events)}: a path its trace walked is deeper than the trace's depth "
-                              f"bound, so the record fails closed; the path's first components: "
-                              f"{'; '.join(deep[:TRACE_SAMPLES])}")
-            else:
-                errors.append(f"{path.relative_to(events)}: the trace of that run never ended: its wrapper or its "
-                              f"reader was stopped before the record was written, so that run's reads are unknown")
+            errors.append(f"{path.relative_to(events)}: the trace of that run never ended: its wrapper or its "
+                          f"reader was stopped before the record was written, so that run's reads are unknown")
             continue
         records[content.get("package") or str(path.parent)].append(content)
     ran = tests_run(events)
@@ -6017,11 +6029,13 @@ def reads_check(argv: list) -> int:
     for name in sorted(set(ran) - traced):
         errors.append(f"{name} ran tests in this job and no record of its test binary's trace is under {events}: "
                       f"go-test.sh traces every go test on a runner, so this one ran untraced or lost its record")
-    lines = resolved = unresolved = reads = misses = 0
+    lines = resolved = unresolved = reads = misses = walk_outside = walk_deep = 0
     left_out = dict.fromkeys(TRACE_LEFT_OUT, 0)
     for content in (r for attempts in records.values() for r in attempts):
         for kind, count in (content.get("left_out") or {}).items():
             left_out[kind] = left_out.get(kind, 0) + count
+        walk_outside += content.get("walk_outside", 0)
+        walk_deep += content.get("walk_deep", 0)
     for package in sorted(records):
         attempts = records[package]
         lines += sum(r.get("lines", 0) for r in attempts)
@@ -6060,13 +6074,36 @@ def reads_check(argv: list) -> int:
           f"{resolved} resolved and {unresolved} unresolved; {len(ran)} package(s) ran tests by the jsonfiles; "
           f"left out of the records as no test's: {left_out['git']} path(s) read by git alone, "
           f"{left_out['go_build_files']} _test.go file(s) and other modules' go.mod read by the go "
-          f"command alone and {left_out['exec_programs']} -exec program file(s) read by that program alone")
+          f"command alone and {left_out['exec_programs']} -exec program file(s) read by that program alone; "
+          f"{walk_outside} dentry walk(s) ended outside the checkout and {walk_deep} passed the depth bound, "
+          f"each emitting nothing")
     for message in errors:
         print(annotation_line(error(None, message)))
     if errors:
         print(f"reads-check: {len(errors)} problem(s)")
         return 1
     return 0
+
+
+def check_trace_depth(files: list, problems: list) -> None:
+    """A tracked file whose path has as many names below the checkout root as comes within
+    TRACE_DEPTH_MARGIN of the trace's depth bound (go-test-trace.bt's DEPTH, TRACE_DEPTH_BOUND): the
+    tracer's dentry walk counts the names below the root and emits nothing past the bound, so a file
+    that deep would have its access, readlink, rename, link, symlink or unlink go unrecorded. This
+    fails the filters' generation closed before any file reaches the bound, naming the deepest, so
+    the margin stated in .github/ci-notes/ci.md is kept. The bound sits a wide margin above the
+    deepest tracked file today."""
+    limit = TRACE_DEPTH_BOUND - TRACE_DEPTH_MARGIN
+    deep = sorted((path for path in files if path.count("/") + 1 >= limit),
+                  key=lambda path: path.count("/"), reverse=True)
+    for path in deep[:TRACE_SAMPLES]:
+        depth = path.count("/") + 1
+        problems.append(error(path, f"{path} is {depth} names below the checkout root, within {TRACE_DEPTH_MARGIN} of "
+                                    f"the trace's depth bound {TRACE_DEPTH_BOUND}: the tracer's dentry walk "
+                                    f"(.github/scripts/go-test-trace.bt) emits nothing past the bound, so this file's "
+                                    f"reads through access, readlink, rename, link, symlink or unlink would go "
+                                    f"unrecorded. Raise DEPTH in go-test-trace.bt, TRACE_DEPTH_BOUND here, and the "
+                                    f"measured depth and margin in .github/ci-notes/ci.md#the-trace-of-each-go-test-binary"))
 
 
 def quote(pattern: str) -> str:
@@ -6472,6 +6509,11 @@ def check() -> int:
             _PARSE.drain()
         except ParseError as exc:
             problems.append(error(None, str(exc)))
+    # The trace's depth bound holds at the filters' generation: the tracer's dentry walk emits
+    # nothing past it, so a tracked file within the margin of the bound would go unrecorded. It
+    # runs in the generate mode too, since a file added anywhere in the tree can pass the bound,
+    # and no filter selects every added file.
+    check_trace_depth(files, problems)
     if mode == "generate":
         out = os.environ.get("CI_FILTERS_OUT", "")
         started = time.monotonic()

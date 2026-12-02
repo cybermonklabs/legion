@@ -273,7 +273,7 @@ The step fails naming each read the map does not attribute to the package,
 with the program that read it and the //ci:reads line to add.
 It fails by name, never passing, where the filters fell open, the artifact or the map is missing,
 a record is unfinished, or a package ran tests with no record.
-It prints how many packages, reads and trace lines it read, and how many lines named no path it could read.
+It prints how many packages, reads and trace lines it read, how many lines named no path it could read, and how many dentry walks ended outside the checkout or passed the depth bound.
 
 What the trace does not see:
 a read by a process outside the binary's tree, such as a database or broker container the test reaches over a socket,
@@ -324,15 +324,21 @@ after gotestsum it stops the tracer and fails the step where the tracer died or 
 The cost is near zero per binary, since bpftrace stops no process:
 a traced test keeps the timing, the signals and the setuid sudo it has untraced.
 One bpftrace runs for the whole run rather than one per binary, so its start cost is paid once.
+A read is named by the process's comm, its program name when it made the read,
+so a child's read that reaches the stream before its own exec event is named right whatever order the CPUs wrote in;
+comm is cut to 15 bytes, and the reader spells the full name from the exec events where comm is a prefix of one.
 For opens, stats, truncates and execs the kernel's hooks give absolute paths (path() on a struct path), so the reader resolves no name against a working directory.
 access, readlink, unlink, rename, link and symlink reach hooks that bear a dentry but no struct path the kernel's path() allowlist covers,
-so the tracer walks the dentry's d_parent chain to the root, up to a depth bound, and prints each component for the reader to join (go-test-trace.bt's header).
-The deepest path the walk renders is the deepest checkout file joined to the runner's checkout /home/runner/work/legion/legion, 16 path components;
-the temporary directories the tests use are shallower, and both are on the runner's root mount, so the walk crosses no mount and each chain reaches the real root.
-The depth bound is 40, a wide margin over that; a path deeper than it fails the record closed, naming the path's first components.
+so the tracer walks the dentry's d_parent chain toward the checkout root, which it stops at by the root's inode and device together (so a directory of another filesystem that reuses the inode number is not taken for the root), and prints each component below it for the reader to join (go-test-trace.bt's header).
+The bound counts the names below the checkout root; a walk that meets the filesystem root first (a path outside the checkout) or passes the bound emits nothing, and the record counts each kind, which the check prints.
+The deepest tracked file is 11 names below the root, `packages/envoy/internal/dispatch/specgraph/testdata/gotest/cached/cases/mainline/mainline_test.go`;
+the depth bound is 40, a margin of 11 above it, and a check at the filters' generation (`.github/scripts/ci_filter_coverage.py#check_trace_depth`, in the ci-filters job ci-ok needs) fails closed if a tracked file ever comes within that margin of the bound, naming the file.
 The walk is a bounded in-kernel pointer chase per call and starts no process, so the trace's cost stays near zero (what it adds per Go job is measured in the CI proofs).
-git's opens and stats are dropped in the kernel, the first of the left-out rules,
-so git's flood of a tree-wide stat keeps no other event off the ring buffer;
+An open or a stat whose path does not begin with the checkout root is no read of the repository (the Go toolchain, the module cache, the temporary directories), and a whole Go job makes millions of them:
+they are dropped in the kernel, before the ring buffer, which the config block sizes to its maximum so the rest fit without loss.
+git's opens and stats are dropped in the kernel too, the first of the left-out rules,
+so git's flood of a tree-wide stat keeps no other event off the ring buffer.
+At the tracer's stop go-test.sh prints how many lines the stream held and how many events the kernel dropped outside the checkout root;
 a lost-event count from bpftrace fails the run closed.
 The tracer's events are read into the record and nothing else is kept.
 go test caches no result of a run with `-exec`, so every package's tests run.
