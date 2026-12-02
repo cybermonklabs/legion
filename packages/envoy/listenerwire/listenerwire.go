@@ -203,8 +203,9 @@ type MessageBody struct {
 	ExpiresAt    *int64          `json:"expires_at,omitempty"`
 	// Handoff false keeps the message from being handed to a stopped Legion agent's daemon (the
 	// listener's handOffToLegion): the daemon's own notices carry it, so a notice to a stopped
-	// agent is refused or kept as it would be with no hand-off. Absent and true are alike, so it is
-	// written only by a client that sets it.
+	// agent is refused or kept as it would be with no hand-off. Absent normally has the same
+	// behavior as true. A listener in old-daemon compatibility mode does not hand off an
+	// otherwise keepable role publish without a source session unless it explicitly sets true.
 	Handoff *bool `json:"handoff,omitempty"`
 }
 

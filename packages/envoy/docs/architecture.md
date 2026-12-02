@@ -366,28 +366,33 @@ subject has no duplicate window, and the client retries every 5xx
 (`packages/envoy-client/src/transport.ts`), so a message emitted behind a failure answer would
 reach its subscriber twice.
 
-Each inbound send and publish is recorded in one line, INFO when accepted and WARN when refused:
-`listener send` (`target_session`) and `listener publish` (`topic`), both carrying `event_id`,
-`source`, `source_session`, `payload_summary`, `outcome` and `status`, and `holder` as well when a
-role topic resolved one. The `event_id` of an accepted repeat is the stored copy's, whatever its
-answer carries. `outcome` is one of `accepted`, `invalid_request`, `too_large`,
+Each answered send or publish has one caller record, at INFO when accepted and WARN when refused.
+The `listener send` record names its `target_session`.
+The `listener publish` record names its `topic`.
+Both record a request ID, the route, the credential class, the verified principal, the peer address, the source and source session, and the answer's outcome and status.
+A send that names a role also records that role.
+The principal is the broker session, Kubernetes service-account subject, or Google service-account address that authentication verified.
+There is no verified principal for a shared token or an unauthenticated request.
+The peer is the socket peer, except on `ENVOY_PROXY_PORT`, where the required PROXY header supplies the peer.
+The record contains no credential or message content.
+The `event_id` of an accepted repeat is the stored copy's, whatever its answer carries.
+The `holder` field names a holder where the role topic resolved one.
+The `outcome` for a handler response is one of `accepted`, `invalid_request`, `too_large`,
 `bus_unavailable`, `stream_full`, `stored_copy_unreadable`, `earlier_attempt_in_process`,
 `subject_not_deployed` and `sender_rate_limited`, plus `no_live_session` for send,
 `session_stopped` for a
 `connected_only` send whose target is stopped, `capability_refused` for send and a role send,
 `publish_denied` for send and publish alike, since a publish on either transport can be denied,
 and `role_unclaimed`, `role_lapsed`, `role_claim_unreadable`, `forward_unsettled`,
-`forward_key_conflict` and `delivery_failed` for publish. `role_no_source_session` applies to
-publish and to a send Dispatch marks with its role. An unconfirmed forward whose window ends
-while it is still in process is `earlier_attempt_in_process`. A role
-send whose message the listener kept is `accepted`, because its 202 is an answer and not a
-refusal, so `role_unclaimed` and `role_lapsed` name a send that kept nothing, and
-`role_no_source_session` a send that named no source session and so was kept for nobody. Two
-refusals carry no such line, because neither reaches a handler: the 401 the API auth wrapper
-writes, and a request the starting gate turns away while the routes are still opening, which logs
-`request refused while starting` itself. The line of a message the sender limit refused, and of
-each message that cost its sender one, also carries `sender`, the session the limit counted. No
-other line of the listener carries that field.
+`forward_key_conflict` and `delivery_failed` for publish.
+An unconfirmed forward whose window ends while it is still in process is `earlier_attempt_in_process`.
+A kept role message records `accepted` because the listener answers 202.
+`role_unclaimed` and `role_lapsed` name sends that the listener could not keep or deliver.
+`role_no_source_session` names a publish or role-marked send that named no source session and was not kept.
+The caller record includes refusals before the message handler, such as an authentication failure or a closed starting gate.
+These requests name no admitting credential or verified principal.
+The line of a message the sender limit refused, and of each message that cost its sender one, also carries `sender`, the session the limit counted.
+No other line of the listener carries that field.
 
 `envoy_messages_delivered_total` counts one delivery attempt per recipient, labelled
 `delivery_status`:

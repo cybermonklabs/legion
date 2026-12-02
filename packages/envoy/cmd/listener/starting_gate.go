@@ -67,6 +67,10 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 		writeListRefilling(w)
 		return
 	}
+	if record := requestRecordOf(r); record != nil {
+		record.refuse(w, http.StatusServiceUnavailable, outcomeStarting, "service starting")
+		return
+	}
 	writeJSONError(w, http.StatusServiceUnavailable, "service starting")
 }
 
@@ -94,10 +98,9 @@ func isListRead(r *http.Request) bool {
 	return r.Method == http.MethodGet && (r.URL.Path == "/v1/sessions" || r.URL.Path == "/v1/interests/")
 }
 
-// v1API is /v1 as main mounts it: the closed gate's answer first (startingGate.ahead), then apiAuth
-// in front of the gate's routes.
+// v1API records send and publish answers even while the startup gate is closed or auth refuses.
 func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
-	return gate.ahead(apiAuth(auth, gate))
+	return recordMessageRequests(auth.logger, gate.ahead(apiAuth(auth, gate)))
 }
 
 // readyzHandler is the listener's /readyz. `GET /readyz` answers whether /v1 can serve, and a load

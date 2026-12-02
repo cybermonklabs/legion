@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/pires/go-proxyproto"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -964,6 +965,76 @@ func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server
 	}
 }
 
+// listenProxyHTTP binds the optional PROXY port to the primary socket's effective host.
+func listenProxyHTTP(primary *net.TCPAddr, port string, logger *logging.Logger) (net.Listener, error) {
+	value, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return nil, errors.New("ENVOY_PROXY_PORT must be an integer from 0 to 65535")
+	}
+	addr := *primary
+	addr.Port = int(value)
+	network := "tcp"
+	if addr.IP.To4() != nil {
+		network = "tcp4"
+	}
+	ln, err := net.ListenTCP(network, &addr)
+	if err != nil {
+		return nil, fmt.Errorf("bind ENVOY_PROXY_PORT: %w", err)
+	}
+	return &proxyHTTPListener{Listener: ln, logger: logger}, nil
+}
+
+// Only the trusted proxy may reach this listener. Accept wraps the socket without reading it.
+type proxyHTTPListener struct {
+	net.Listener
+	logger *logging.Logger
+}
+
+func (l *proxyHTTPListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &proxyHTTPConn{
+		Conn: proxyproto.NewConn(conn, proxyproto.WithPolicy(proxyproto.REQUIRE),
+			proxyproto.ValidateHeader(requireProxyTCPPeer), proxyproto.SetReadHeaderTimeout(10*time.Second)),
+		logger: l.logger,
+	}, nil
+}
+
+func requireProxyTCPPeer(header *proxyproto.Header) error {
+	peer, _, tcp := header.TCPAddrs()
+	if header.Command != proxyproto.PROXY || !tcp || peer == nil || peer.IP.IsUnspecified() {
+		return errors.New("PROXY header has no TCP source address")
+	}
+	return nil
+}
+
+type proxyHTTPConn struct {
+	*proxyproto.Conn
+	logger *logging.Logger
+	reject sync.Once
+}
+
+// net/http calls RemoteAddr in the connection goroutine, not in the Accept loop. Parse there so
+// a slow header cannot delay another connection. The parser caches its verdict for Read/Write.
+func (c *proxyHTTPConn) RemoteAddr() net.Addr {
+	if header := c.ProxyHeader(); header != nil {
+		return header.SourceAddr
+	}
+	raw := c.Raw()
+	peer := raw.RemoteAddr()
+	c.reject.Do(func() {
+		c.logger.Warn("listener PROXY connection rejected",
+			slog.String("peer", peer.String()),
+			slog.String("reason", "invalid_or_missing_header"))
+		_ = raw.Close()
+	})
+	return peer // The closed connection cannot reach HTTP.
+}
+
+func (c *proxyHTTPConn) LocalAddr() net.Addr { return c.Raw().LocalAddr() }
+
 // openWebhooks builds the webhook routes over the publisher they publish through and the CI store
 // (nil without the GitHub route) and opens the webhook gate onto them. A webhook waits on nothing
 // else, not even the interest and session caches /v1 waits on, and GitHub does not redeliver a
@@ -1305,6 +1376,13 @@ func runListener(credentialWait time.Duration) {
 	if err != nil {
 		log.Fatal(err)
 	}
+	var proxyListener net.Listener
+	if port, set := os.LookupEnv("ENVOY_PROXY_PORT"); set {
+		proxyListener, err = listenProxyHTTP(ln.Addr().(*net.TCPAddr), port, logger)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 
 	// Shared state: deps stays nil until the durable consumer binds (/healthz reads it), v1Deps
 	// until /v1 opens (the list gauges read it).
@@ -1404,18 +1482,23 @@ func runListener(credentialWait time.Duration) {
 	// that read it.
 	mux.HandleFunc("/readyz", readyzHandler(v1Gate, &v1Deps))
 
-	// Phase 4: Start HTTP server on the listener Phase 2 holds.
+	// Phase 4: Both ports share the same server, routes, auth and shutdown.
 	server := newHTTPServer(mux, 10*time.Second)
-	fatal := make(chan error, 1)
-	go func() {
-		if err := server.Serve(ln); err != http.ErrServerClosed {
+	fatal := make(chan error, 2)
+	serve := func(listener net.Listener) {
+		if err := server.Serve(listener); err != http.ErrServerClosed {
 			fatal <- err
 		}
-	}()
+	}
+	go serve(ln)
 	listeningAt := time.Now()
 	// The address ln is bound to, whether inherited or bound here, so the line names the port a
 	// kernel chose (PORT=0 or a socket a harness opened on port 0).
 	logger.Info("envoy-listener listening", slog.String("addr", ln.Addr().String()))
+	if proxyListener != nil {
+		go serve(proxyListener)
+		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
+	}
 
 	// Phase 5: Connect to NATS (main goroutine — log.Fatal is safe here). The listener and
 	// Dispatch's server both own ENVOY_NOTIFICATIONS: this client ensures the stream on this

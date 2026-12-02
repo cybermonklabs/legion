@@ -285,15 +285,19 @@ While a kept message has at least 20 minutes of its hour left and no live sessio
 role, the listener raises the role's wake report again every five minutes, so a released Legion
 role comes back to take it. A sender that keeps a queue of its own sends `keep: false`, and the
 publish is then refused `404` with the reason `unclaimed` or `holder_lapsed`, as it is when the
-keep itself fails. A publish that names no `source_session` is refused the same way, since the
-dead letter of an expired copy goes to that session and there is none: its `error` names the role
-and says that nothing was kept and why. Whether a live session holds the role is then read from
-the role bucket's and the session bucket's stream leaders, so a copy of either bucket that is
-behind refuses no message a live holder can take. The one publish that names no `source_session`
-and is kept is a role publish that names the Dispatch post it delivers (`dispatch_post`). The
-listener takes that field from Dispatch's own verified principal alone (`ENVOY_DISPATCH_PRINCIPAL`)
-and refuses it `403` from every other caller. That copy gets no dead letter, since the listener
-stores an expiry notice for Dispatch instead (below). The one failed keep that is not a `404` is a
+keep itself fails.
+By default, the listener also refuses a publish that names no `source_session`: no session can take its dead letter.
+The error names the role and says why the listener kept nothing.
+For these publishes the listener reads the holder from the leaders of the role and session buckets.
+A lagging copy of either bucket cannot cause a refusal of a message that a live holder can take.
+`ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1` lets the listener keep an otherwise eligible publish from an older daemon.
+For such a publish, an omitted `handoff` field does not request a handoff.
+If the kept copy expires, no sender receives a dead letter.
+The setting does not change Dispatch's `dispatch_post` delivery, which can be kept without a source session.
+Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that field.
+Other callers receive `403`.
+If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
+The one failed keep that is not a `404` is a
 keep while the stream, as the listener last read its subjects, does not capture the role's kept
 lane `notifications.envoy.kept.role.<role>`, as during a hub move's quiesce: the listener sends
 nothing and answers the `503` with `Retry-After: 1` that says the message was not sent and may be
@@ -728,6 +732,8 @@ verify it as [Running Dispatch](/legion/dispatch/running-dispatch/) shows.
 | `ENVOY_ALLOW_REMOTE_NATS` | Set to `1` when NATS runs on another machine; otherwise the listener refuses it. |
 | `ENVOY_NATS_SOCKS5_PROXY` | A SOCKS5 proxy, as `host:port` (for example `127.0.0.1:1055`), that every NATS connection goes through, each server's host name handed to the proxy unresolved. Needs `ENVOY_ALLOW_REMOTE_NATS=1`, since the proxy decides which server a connection reaches. |
 | `ENVOY_LISTEN_HOST`, `PORT` | Where to listen. Defaults: `127.0.0.1` and `9020`. |
+| `ENVOY_PROXY_PORT` | An optional second port for a trusted TCP proxy. This port requires a PROXY protocol v1 or v2 TCP header and uses the peer address from that header. Only trusted proxies may reach it. The main port does not read PROXY headers. Both ports use the same authentication. |
+| `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` | Set to `1` for old daemons that do not include `source_session` in role publishes. If the role has no live holder, the listener can keep the publish for one hour. For these publishes, the listener hands the message to a stopped role's daemon only if the publish explicitly requests a handoff. The default behavior stays unchanged. |
 | `ENVOY_API_TOKEN` | The bearer token `/v1` callers must send. |
 | `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE` | Also accept Kubernetes service-account tokens from that issuer for that audience. Set both or neither. The listener reads the issuer's discovery document in the background and when such a token needs it, never before it starts: while the issuer cannot be read, the listener serves everything else and answers such a token `503` with `Retry-After`, so its caller tries again. A listener started then still becomes ready, so watch `/healthz`'s `oidc` field or the `envoy_listener_oidc_issuer_discovered{issuer="cluster"}` gauge, which read `false` and `0` until the issuer is read. |
 | `ENVOY_OIDC_ACCOUNTS` | The service accounts whose tokens the OIDC pair admits, as `system:serviceaccount:<namespace>:<name>` subjects separated by commas or spaces. Unset or empty, every account the issuer signs for is admitted; a value that names no account, only spaces or commas, refuses startup, and so does a stray comma that leaves an entry empty. Any pod of a cluster can get a token for any audience, so set it on a listener that takes no shared token. |
