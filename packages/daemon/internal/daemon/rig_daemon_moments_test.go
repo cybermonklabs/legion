@@ -281,7 +281,7 @@ func (r *rigDaemon) closeMergedForRetro() {
 	r.releaseRetroStart()
 }
 
-func (r *rigDaemon) enterMomentChild(file rigWorldFile) {
+func (r *rigDaemon) enterMomentChild(file rigWorldFile, person func(method, path string, body any, want int, into any)) {
 	r.t.Helper()
 	if file.Child != nil {
 		// Dispatch calls both phases retro. Wait for the daemon's status write before
@@ -290,6 +290,9 @@ func (r *rigDaemon) enterMomentChild(file rigWorldFile) {
 			return r.dispatchIssue(r.key).Status == "retro"
 		})
 		r.moveMomentIssue(file.Child.Issue, "todo", phase.Admitted)
+		if file.Child.Comment != "" {
+			person(http.MethodPost, "/api/v1/issues/"+file.Child.Issue+"/comments", map[string]string{"body": file.Child.Comment}, http.StatusCreated, nil)
+		}
 	}
 }
 
@@ -365,7 +368,10 @@ func testRigMoments(t *testing.T) {
 			if got := r.d.claim(pane.token).Session; got != pane.session || got == replaced {
 				t.Fatalf("the daemon holds %s in session %q, want pane %s, replacing %q", pane.token, got, pane.session, replaced)
 			}
-			r.enterMomentChild(file)
+			r.enterMomentChild(file, r.person)
+			if tc.world == "forward-owner/child-in-retro" {
+				r.wantChildCommentAfterMove(file.Child.Issue)
+			}
 			r.wantMomentDelivery(pane, file, tc.at)
 			if file.Moment == "reviewing" {
 				r.relayMomentReview(rigPaneReview{Pull: r.number, Event: "REQUEST_CHANGES", Head: r.world.head}, pane.session)
@@ -379,6 +385,68 @@ func testRigMoments(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (r *rigDaemon) wantChildCommentAfterMove(issue string) {
+	r.t.Helper()
+	var events []doneByChecksEvent
+	r.person(http.MethodGet, "/api/v1/issues/"+issue+"/events?limit=200", nil, http.StatusOK, &events)
+	target := "role:" + string(r.token(claim.RoleArchitect))
+	var move, comment int64
+	var commentID string
+	for _, event := range events {
+		switch event.Type {
+		case "issue.updated":
+			var payload struct {
+				Status  string   `json:"status"`
+				Changed []string `json:"changed"`
+			}
+			if err := json.Unmarshal(event.Payload, &payload); err != nil {
+				r.t.Fatal(err)
+			}
+			if payload.Status == "todo" && slices.Contains(payload.Changed, "status") {
+				move = event.Seq
+			}
+		case "comment.created":
+			var payload struct {
+				ID     string `json:"id"`
+				Author struct {
+					Kind string `json:"kind"`
+				} `json:"author"`
+				Mentions []struct {
+					Target string `json:"target"`
+				} `json:"mentions"`
+			}
+			if err := json.Unmarshal(event.Payload, &payload); err != nil {
+				r.t.Fatal(err)
+			}
+			if payload.Author.Kind == "user" && len(payload.Mentions) == 1 && payload.Mentions[0].Target == target {
+				comment = event.Seq
+				commentID = payload.ID
+			}
+		}
+	}
+	if move == 0 || comment <= move || commentID == "" {
+		r.t.Fatalf("%s: person's comment mentioning %s at sequence %d, want it after the move to todo (sequence %d)", issue, target, comment, move)
+	}
+	// Dispatch sends mentions after answering the POST. Let the scratch server record the
+	// attempt before cleanup interrupts it.
+	testwait.WithinPolling(r.t, stepRecordsWait, 200*time.Millisecond, "Dispatch to record the child's mention delivery", func() bool {
+		_, found, err := r.eventOf(issue, func(event doneByChecksEvent) bool {
+			if event.Type != "comment.delivery" {
+				return false
+			}
+			var receipt struct {
+				CommentID string `json:"comment_id"`
+				Target    string `json:"target"`
+			}
+			return json.Unmarshal(event.Payload, &receipt) == nil && receipt.CommentID == commentID && receipt.Target == target
+		})
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return found
+	})
 }
 
 // rigPaneReview is the successful review observation written by gh-standin.ts for either

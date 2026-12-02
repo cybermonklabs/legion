@@ -4649,7 +4649,7 @@ describe("forwardOnly", () => {
     moment: "retro-merged",
     anchors: { plant: ["R2"] },
   };
-  const childInRetro: ForwardWorld = {
+  const childInRetro = {
     ...retroDefect,
     scenario: "forward-owner",
     world: "child-in-retro",
@@ -4659,7 +4659,7 @@ describe("forwardOnly", () => {
     child: { issue: "ACME-2", title: "Show the row count beside each page" },
     rootPhase: "retro",
     anchors: { plant: ["ACME-2"] },
-  };
+  } satisfies ForwardWorld;
   const childInMerging: ForwardWorld = {
     ...childInRetro,
     world: "child-in-merging",
@@ -6128,7 +6128,13 @@ describe("forwardOnly", () => {
         problems: [],
       });
       const read = readForwardWorld(dir);
-      if (world.anchors.plant !== undefined) expect(read).toEqual(world);
+      if (world.anchors.plant !== undefined) {
+        const expected =
+          world === childInRetro
+            ? { ...world, child: { ...childInRetro.child, comment: expect.any(String) } }
+            : world;
+        expect(read).toEqual(expected);
+      }
       expect({
         anchors: read.anchors,
         role: read.role,

@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -55,6 +56,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestRigDaemonLive(t *testing.T) {
@@ -87,13 +89,29 @@ func TestRigDaemonLive(t *testing.T) {
 	defer signal.Stop(stop)
 
 	l := newRigDaemonLive(t, req, world)
+	var person rigDispatch
+	if world.Child != nil || world.Moment == "retro-closed" {
+		person = l.dispatchPerson()
+		l.personStatus = func(issue, status string) createdIssue {
+			var changed createdIssue
+			if err := person.call(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": status}, &changed, http.StatusOK); err != nil {
+				t.Fatalf("set %s to %s in the run's Dispatch: %v", issue, status, err)
+			}
+			return changed
+		}
+	}
 	l.replaced = l.rigDaemon.transfer(world, l.routes.switchMoment)
 	if world.MergeForward {
 		l.reviewer = l.claims[l.token(claim.RoleReviewer)].session
 	}
 	l.awaitReady(stop)
 	l.writeReady(files.ready)
-	l.enterMomentChild(world)
+	l.enterMomentChild(world, func(method, path string, body any, want int, into any) {
+		l.awaitMomentRole()
+		if err := person.call(method, path, body, into, want); err != nil {
+			t.Fatalf("post the child's comment in the run's Dispatch: %v", err)
+		}
+	})
 	l.reportWorldDefects()
 	l.serve(files, stop)
 }
@@ -235,9 +253,6 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 				world.Child.Issue, r.key, r.world.child.Status, r.world.child.Parent)
 		}
 	}
-	if world.Child != nil || world.Moment == "retro-closed" {
-		r.personStatus = l.dispatchPersonStatus()
-	}
 	r.built = &built{}
 	o := fakeRuntime(l.routes, r.built)
 	r.configureMoment(&o, world)
@@ -261,9 +276,9 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 	return l
 }
 
-// The scored run's Dispatch uses the e2e server's dev sign-in, like forward-seed.ts. Use the
-// same person that filed and approved the issue, so Dispatch emits a user-authored issue event.
-func (l *rigDaemonLive) dispatchPersonStatus() func(issue, status string) createdIssue {
+// The scored run's Dispatch uses the e2e server's dev sign-in, like forward-seed.ts. Sign in
+// as the person who filed and approved the issue, so Dispatch records that person's writes.
+func (l *rigDaemonLive) dispatchPerson() rigDispatch {
 	l.t.Helper()
 	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -286,15 +301,22 @@ func (l *rigDaemonLive) dispatchPersonStatus() func(issue, status string) create
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	person := rigDispatch{base: l.req.DispatchURL, cookie: cookies[at], origin: base.Scheme + "://" + base.Host}
-	return func(issue, status string) createdIssue {
-		l.t.Helper()
-		var changed createdIssue
-		if err := person.call(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": status}, &changed, http.StatusOK); err != nil {
-			l.t.Fatalf("set %s to %s in the run's Dispatch: %v", issue, status, err)
-		}
-		return changed
+	return rigDispatch{base: l.req.DispatchURL, cookie: cookies[at], origin: base.Scheme + "://" + base.Host}
+}
+
+// The pane claims its Envoy role after reporting ready. Wait for the real pane to hold it before
+// Dispatch resolves the comment's mention.
+func (l *rigDaemonLive) awaitMomentRole() {
+	l.t.Helper()
+	token, err := os.ReadFile(l.req.EnvoyTokenFile)
+	if err != nil {
+		l.t.Fatal(err)
 	}
+	envoy := notify.New(l.req.EnvoyURL, strings.TrimSpace(string(token)))
+	testwait.WithinPolling(l.t, stepRecordsWait, 200*time.Millisecond, "Envoy to list the real pane as the live holder of "+string(l.moment), func() bool {
+		holder, state, err := envoy.RoleHolder(l.t.Context(), string(l.moment))
+		return err == nil && holder == l.session && state == notify.StateLive
+	})
 }
 
 // rigLiveProof is newLiveProofOn over the run's NATS: the stream the daemon consumes is the run's

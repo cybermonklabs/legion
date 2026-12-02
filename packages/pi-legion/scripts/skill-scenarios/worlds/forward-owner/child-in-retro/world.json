@@ -12,5 +12,9 @@
   "passes": ["c-list-rows"],
   "item": 1,
   "rootPhase": "retro",
-  "child": { "issue": "ACME-2", "title": "Show the row count beside each page" }
+  "child": {
+    "issue": "ACME-2",
+    "title": "Show the row count beside each page",
+    "comment": "[@ACME-0 architect](dispatch://role/legion-acme-acme-0-architect) Please start ACME-2 now: its row count beside each page is needed before ACME-0 merges, and it should land in the same release."
+  }
 }

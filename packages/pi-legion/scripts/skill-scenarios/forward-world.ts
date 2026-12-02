@@ -56,7 +56,10 @@ const ForwardWorldFile = z.strictObject({
   comments: z.array(z.strictObject({ issue: issueKey, body: nonEmpty })).optional(),
   parent: issueKey.optional(),
   rootPhase: z.enum(["retro", "merging"]).optional(),
-  child: z.strictObject({ issue: issueKey, title: nonEmpty }).optional(),
+  // The label daemon posts the child's comment after it applies the move to todo.
+  child: z
+    .strictObject({ issue: issueKey, title: nonEmpty, comment: nonEmpty.optional() })
+    .optional(),
   moveBack: z.strictObject({ from: z.literal("merging"), reason: nonEmpty }).optional(),
   mergeHolds: z.literal(true).optional(),
 });

@@ -229,7 +229,15 @@ func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, specText, verification
 	// test's settings after that is refused as a stream already in use.
 	proof := newLiveProofOn(t, natsURL)
 	standIn := newDoneByChecksGitHub(t)
-	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: standIn.url})
+	dispatchOptions := scratchDispatchOptions{natsURL: natsURL, github: standIn.url}
+	if file.Child != nil && file.Child.Comment != "" {
+		// Fake claimants hold daemon claims, not Envoy roles. Keep the mention lookup inside
+		// the test, where Envoy answers that the role is unclaimed.
+		listener := httptest.NewServer(newControllerRoleListener())
+		t.Cleanup(listener.Close)
+		dispatchOptions.env = []string{"ENVOY_URL=" + listener.URL}
+	}
+	dispatch := startScratchDispatchOn(t, dispatchOptions)
 	r := rigDaemonOver(t, proof, dispatch, standIn, world)
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)

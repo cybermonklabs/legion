@@ -348,8 +348,9 @@ type rigWorldFile struct {
 }
 
 type rigWorldChild struct {
-	Issue string `json:"issue"`
-	Title string `json:"title"`
+	Issue   string `json:"issue"`
+	Title   string `json:"title"`
+	Comment string `json:"comment"`
 }
 
 type rigMoveBack struct {
