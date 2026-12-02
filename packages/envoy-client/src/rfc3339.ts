@@ -3,7 +3,7 @@
 const RFC3339 = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/;
 
 /** The instant `text` names, in epoch milliseconds, or undefined where it is no RFC 3339 time:
- *  a relay frame's stored time (`consumer-delivery.ts`) and a personal token's expiry as
+ *  a relay frame's stored time (`relay-frame.ts`) and a personal token's expiry as
  *  Dispatch names it (`dispatch-http.ts`'s `tokenExpiryOf`). */
 export function rfc3339Millis(text: string): number | undefined {
   const match = RFC3339.exec(text);

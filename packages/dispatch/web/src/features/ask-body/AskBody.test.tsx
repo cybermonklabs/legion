@@ -232,10 +232,25 @@ test("Ask back stands beside Answer, and a question-shaped answer offers Ask bac
   const view = draw(<Body ask={openAsk()} />);
   try {
     const body = within(bodyOf(view.container));
-    expect(await body.findByRole("button", { name: "Ask back" })).toBeDisabled();
+    // With nothing to send, Ask back and Answer each refuse with their reason and are not
+    // disabled: a press keeps the focus and sends nothing.
+    const askBack = await body.findByRole("button", { name: "Ask back" });
+    const answer = body.getByRole("button", { name: "Answer" });
+    for (const [send, reason] of [
+      [askBack, "Write something first."],
+      [answer, "Pick an option or write an answer."],
+    ] as const) {
+      expect(send).toBeEnabled();
+      expect(send).toHaveAttribute("aria-disabled", "true");
+      expect(send).toHaveAccessibleDescription(reason);
+      await user.click(send);
+      expect(send).toHaveFocus();
+    }
+    expect(body.queryByText(/^(Sending…|Answering…|Could not send)/)).toBe(null);
     await user.click(body.getByRole("textbox", { name: "Your answer" }));
     await user.paste("Can we wait for the freeze?");
     expect(body.getByRole("button", { name: "Ask back" })).toBeEnabled();
+    expect(body.getByRole("button", { name: "Ask back" })).not.toHaveAttribute("aria-disabled");
     await user.click(body.getByRole("button", { name: "Answer" }));
     const choice = await body.findByRole("group", { name: "Your answer reads as a question" });
     expect(within(choice).getByRole("button", { name: "Ask back instead" })).toBeTruthy();
@@ -366,18 +381,22 @@ test("a settled ask draws its record, with its badge, inside the element its tes
   }
 });
 
-test("the first line draws question, the author and the time at its right end", async () => {
+test("the first line draws the kind, the author and the time on a line of its own above the question", async () => {
   const card = draw(<Body ask={approvalAsk()} />);
   try {
     const body = bodyOf(card.container);
     const words = await within(body).findByText("Approve spec.md (version 12)?");
     const kind = within(body).getByText("question", { exact: true });
-    const end = kind.parentElement;
+    // The line's end holds what leads it and who asked in a part of their own, beside the label
+    // and the copy control (`CardAskHeader`), so it is found by its own mark.
+    const end = kind.closest<HTMLElement>("[data-ask-card-end]");
     if (end === null) throw new Error("the kind stands in no line");
-    // The words and the line's end share one row, the words first.
+    // The line's end and the words share one row, the end first, and the end holds none of the
+    // words: they have a line of their own under it.
     expect(end.parentElement?.contains(words)).toBe(true);
-    expect(precedes(words, end)).toBe(true);
-    // At the end: the approval's mark beside the kind, then who asked, then when.
+    expect(end.contains(words)).toBe(false);
+    expect(precedes(end, words)).toBe(true);
+    // On the line: the approval's mark beside the kind, then who asked, then when.
     const mark = within(end).getByText("Approval requested");
     const author = within(end).getByText("carol");
     const time = end.querySelector("time");

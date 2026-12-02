@@ -1228,7 +1228,7 @@ const heldRetryCap = 5 * time.Minute
 // credential the attempt it refused signed with: a person's address for a sign-in's
 // credential and for the approver of this machine's login alike, and none for the credential
 // this machine's identity traded for, which the broker keys on its fleet account
-// (enroll.carryPrincipal). Broker.enrollUnder wraps the refusal as it answers it, because the
+// (enroll.Service.carryPrincipal). Broker.enrollUnder wraps the refusal as it answers it, because the
 // refusal is of the principal THAT attempt enrolled under: choosing the principal again
 // afterwards reads SignIns, which can trade with the broker, so a sign-in landing between the
 // POST and that read would name a principal the broker never refused.
@@ -1832,8 +1832,17 @@ func (s *Server) revokeOnce(ctx context.Context, id string) error {
 	return err
 }
 
+// watchExit waits for the session's process to exit, and retires the session when it does. It is
+// the one goroutine that waits on the session's peer (adopt starts it once), so it owns the peer:
+// it closes it once WaitExit has returned, as Peer.Close requires. retire closes nothing:
+// Registry.Retire closes sess.stop, which ends this wait, and the pidfd must stay open until the
+// poll on it has returned.
 func (s *Server) watchExit(ctx context.Context, sess *Session) {
-	if sess.peer == nil || !sess.peer.WaitExit(sess.stop) {
+	if sess.peer == nil {
+		return
+	}
+	defer sess.peer.Close()
+	if !sess.peer.WaitExit(sess.stop) {
 		return
 	}
 	s.retire(ctx, sess, "process exited")
@@ -1850,7 +1859,7 @@ func (s *Server) watchExit(ctx context.Context, sess *Session) {
 // (enroll.Revoke): a named enrolment still holding a grant or a pending request is not
 // cancelled but marked dormant, and the session enrolling again under the same name and the
 // same principal within BROKER_SESSION_CARRY_SECONDS adopts them into a NEW row
-// (enroll.adopt). So the grace is not what stands between a person's grant and its loss — the
+// (enroll.Service.adopt). So the grace is not what stands between a person's grant and its loss — the
 // broker's carry is, and enroll.Service.EndCarried is what finally ends them — and what the
 // grace saves is the second row, the moved grants and depending on that window at all. An
 // enrolment holding nothing is ended outright, and a session with no omp session id is revoked
@@ -1923,9 +1932,6 @@ func (s *Server) retire(ctx context.Context, sess *Session, why string) {
 	})
 	if !retired {
 		return
-	}
-	if sess.peer != nil {
-		sess.peer.Close()
 	}
 	s.save()
 	if cur.SessionID != "" {

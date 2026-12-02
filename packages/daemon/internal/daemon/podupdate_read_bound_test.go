@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// deadlineReader is the fake runtime whose launcher read of a pod's workspace records the
-// deadline the daemon gave it, and answers the fake's reading.
 type deadlineReader struct {
 	*fake.Runtime
 	deadline time.Time
