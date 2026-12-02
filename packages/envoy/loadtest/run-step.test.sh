@@ -41,7 +41,8 @@
 # the list auto gives, the step's not-run record carries that refusal, and restart-step.sh refuses
 # it itself, before it starts its step; on the faked stack, (q) a step beside
 # LOADTEST_SERVER_CPUS under a CPU quota whose generator list is unset, and one whose list is auto,
-# run loadgen run on the list auto gives, while with no quota an unset list stays unset.
+# run loadgen run on the list auto gives, while with no quota an unset list stays unset; (r) a
+# replay step passes --writes to loadgen as -replay-writes and a non-replay step refuses it.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -222,6 +223,8 @@ expect_refused_before_build() {
 }
 expect_refused_before_build "a --replay step with --events" "--events is not a replay flag" \
   bash "$run_step" replay-step --replay --events 1
+expect_refused_before_build "a non-replay step with --writes" "--writes requires --replay" \
+  bash "$run_step" writes-step "${step_args[@]}" --writes issue-create
 expect_refused_before_build "a --replay step with --dispatch-commit deadbeef" "--dispatch-commit 'deadbeef' names no commit" \
   bash "$run_step" replay-step --replay --dispatch-commit deadbeef
 expect_refused_before_build "a --replay step without LOADTEST_REPLAY_ISSUE" "LOADTEST_REPLAY_ISSUE is required" \
@@ -344,7 +347,7 @@ chmod +x "${relay_dir}/stack.sh"
 : >"${relay_root}/logs/nats.out"
 rc=0
 env -u LOADTEST_SERVER_CPUS -u LOADTEST_GENERATOR_CPUS -u LOADTEST_GOMAXPROCS -u LOADTEST_MAX_BUSY_BEFORE -u LOADTEST_QUIET_WAIT \
-  LOADTEST_ROOT="$relay_root" LOADTEST_REPLAY_ISSUE=INFRA-1 bash "${relay_dir}/run-step.sh" relay-step --replay \
+  LOADTEST_ROOT="$relay_root" LOADTEST_REPLAY_ISSUE=INFRA-1 bash "${relay_dir}/run-step.sh" relay-step --replay --writes issue-create \
   >"${temporary_dir}/relay-output" 2>&1 || rc=$?
 last=$(tail -n 1 "${temporary_dir}/relay-output")
 if ((rc == 0)) || grep -q 'failed: loadgen run exited' "${temporary_dir}/relay-output" ||
@@ -354,6 +357,17 @@ if ((rc == 0)) || grep -q 'failed: loadgen run exited' "${temporary_dir}/relay-o
   exit 1
 fi
 printf 'PASS: a step refused for a GOMAXPROCS other than the server list'"'"'s CPU count closes on that refusal\n'
+mapfile -t replay_args <"${relay_root}/loadgen-run-args"
+for ((i = 0; i < ${#replay_args[@]}; i++)); do
+  if [[ ${replay_args[i]} == -replay-writes && ${replay_args[i+1]:-} == issue-create ]]; then
+    break
+  fi
+done
+if ((i == ${#replay_args[@]})); then
+  printf 'FAIL: loadgen run did not get -replay-writes issue-create:\n%s\n' "${replay_args[*]}" >&2
+  exit 1
+fi
+printf 'PASS: a replay step passes --writes issue-create as -replay-writes issue-create\n'
 
 # The environment of a step on the faked stack.
 relay_env=(env -u LOADTEST_SERVER_CPUS -u LOADTEST_GENERATOR_CPUS -u LOADTEST_GOMAXPROCS -u LOADTEST_MAX_BUSY_BEFORE

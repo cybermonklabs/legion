@@ -24,6 +24,8 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -216,6 +218,7 @@ type replayRun struct {
 	cpu           replayCPU
 	meta          replayMetaRecord
 	endRead       chan struct{}
+	metricsErr    error // read after runReplay's done channel closes
 }
 
 // prepareReplay reads public.loadtest_replay_ids over the stack's Postgres URL, matches the
@@ -322,11 +325,37 @@ func (rr *replayRun) readBaseTexts(ctx context.Context, a *api) error {
 	return nil
 }
 
-// runReplay sends the plan: at the window start one /proc read of Dispatch and heap-start.pprof,
-// then each action at winStart + (offset - from) on its own goroutine, paced as a request
-// (pacer: its offset against when it was sent); at the window end heap-end.pprof and a /proc
-// read, then the drain, then the end state of the documents written. done closes once every
-// action has returned and the drain and the end state are read.
+type replayMetricsScrape struct {
+	At      time.Time          `json:"at"`
+	Metrics map[string]float64 `json:"metrics"`
+}
+
+type replayMetricsBracket struct {
+	Before replayMetricsScrape `json:"before"`
+	After  replayMetricsScrape `json:"after"`
+}
+
+func readReplayMetrics(base string) (replayMetricsScrape, error) {
+	at := time.Now().UTC()
+	metrics, err := scrapeMetrics(base)
+	return replayMetricsScrape{At: at, Metrics: metrics}, err
+}
+
+func (b replayMetricsBracket) write(out string) error {
+	const name = "metrics-bracket.json"
+	data, err := json.MarshalIndent(b, "", "  ")
+	if err == nil {
+		err = os.WriteFile(filepath.Join(out, name), append(data, '\n'), 0o644)
+	}
+	if err != nil {
+		return fmt.Errorf("replay: write %s: %w", name, err)
+	}
+	return nil
+}
+
+// runReplay sends each action at winStart + (offset - from) on its own goroutine. It brackets the
+// actions with metrics scrapes, and samples Dispatch's CPU and heap at the window edges.
+// done closes once the replay finishes or a scrape prevents it from starting.
 func (st *step) runReplay(ctx context.Context, a *api) (load *requestLoad, done <-chan struct{}) {
 	rr := st.replay
 	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: newPacer(st.start, st.winStart, st.winEnd)}
@@ -354,6 +383,11 @@ func (st *step) runReplay(ctx context.Context, a *api) (load *requestLoad, done 
 		rr.cpu.start = rr.readCPU()
 		rr.meta.HeapStartAt = time.Now()
 		fetchTo(rr.pprof+"/debug/pprof/heap", rr.out+"/heap-start.pprof", 60*time.Second, rr.lg)
+		before, err := readReplayMetrics(a.base)
+		if err != nil {
+			rr.metricsErr = fmt.Errorf("replay: metrics before actions: %w", err)
+			return
+		}
 
 		actionsDone := make(chan struct{})
 		endDone := make(chan struct{})
@@ -387,6 +421,12 @@ func (st *step) runReplay(ctx context.Context, a *api) (load *requestLoad, done 
 		}
 		wg.Wait()
 		close(actionsDone)
+		after, err := readReplayMetrics(a.base)
+		if err != nil {
+			rr.metricsErr = fmt.Errorf("replay: metrics after actions: %w", err)
+		} else {
+			rr.metricsErr = (replayMetricsBracket{Before: before, After: after}).write(rr.out)
+		}
 		<-endDone
 		rr.readEndState(a)
 	}()

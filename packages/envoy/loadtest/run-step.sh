@@ -13,7 +13,7 @@
 # duration, and the window is the schedule's total (a --duration given must equal it). Both flags go
 # to `loadgen run` as -schedule and -recovery-ref-p99 (README.md, "Load schedule and recovery").
 #
-#   run-step.sh <name> --replay [--rate F] [--reads RHO] [--read-mix M] [--uploads U]
+#   run-step.sh <name> --replay [--rate F] [--reads RHO] [--writes KIND,...] [--read-mix M] [--uploads U]
 #     [--rng-seed N] [--from D --to D] [--roster N] [--keys-file FILE] [--warmup D]
 #     [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE] [--heap-samples] [--out <dir>]
 #
@@ -41,10 +41,9 @@
 # replay-2026-10-26.json; nothing to do once done; LOADTEST_REPLAY_ISSUE names the issue they are
 # file artifacts of and is required, refused here before anything starts), replay-prepare (this
 # build's template, once per build) and reset --replay, then `loadgen run -source replay` with the
-# -replay-* flags: --rate, --reads, --read-mix, --uploads, --from, --to, --roster and --keys-file
-# are -replay-rate, -replay-reads, -replay-read-mix, -replay-uploads, -replay-from, -replay-to,
-# -replay-roster and -replay-keys-file. --events, --sessions, --requests and the other flags of
-# the generated load are refused; the synthetic seed and its migration check are not used.
+# -replay-* flags: --rate, --reads, --writes, --read-mix, --uploads, --from, --to, --roster and
+# --keys-file take the -replay- prefix. --events, --sessions, --requests and the other flags of the
+# generated load are refused; the synthetic seed and its migration check are not used.
 # Dispatch reaches Postgres directly (LOADTEST_PG_DIRECT=1) unless the environment sets
 # LOADTEST_PG_DIRECT; --gomaxprocs sets LOADTEST_GOMAXPROCS. The reset's replay/last-reset.json is
 # copied into the step directory.
@@ -237,7 +236,7 @@ while [ $# -gt 0 ]; do
       --events | --sessions | --requests | --duration | --grace | --event-mix | --route-mix | --human | --live | --editors | --editor-rate | --editor-docs)
         die "$flag is not a replay flag: a --replay step sends the bundle's logged writes"
         ;;
-      --rate | --reads | --read-mix | --uploads | --from | --to | --roster) flag=--replay-${flag#--} ;;
+      --rate | --reads | --writes | --read-mix | --uploads | --from | --to | --roster) flag=--replay-${flag#--} ;;
       --keys-file)
         flag=--replay-keys-file
         value=$(abs_file --keys-file "$value")
@@ -278,6 +277,7 @@ while [ $# -gt 0 ]; do
         LOADTEST_ENVOY_RTT=$value
         continue
         ;;
+      --writes) die "--writes requires --replay" ;;
       --route-mix) value=$(abs_file --route-mix "$value") ;;
       *) die "unknown flag '$flag'" ;;
     esac

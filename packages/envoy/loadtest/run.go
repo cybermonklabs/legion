@@ -930,6 +930,11 @@ func execute(cfg runConfig, sf seedFile) error {
 	for _, done := range generators {
 		<-done
 	}
+	if st.replay != nil && st.replay.metricsErr != nil {
+		cancel()
+		lg.Print(st.replay.metricsErr)
+		return st.replay.metricsErr
+	}
 	if unitsDone != nil {
 		// The unit sessions' schedule ends with the window; the sessions it started live on
 		// until their life runs out or the step's context ends (loopSessions.stop).

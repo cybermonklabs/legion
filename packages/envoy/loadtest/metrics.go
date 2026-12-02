@@ -2,24 +2,28 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
 	"maps"
 	"math"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 )
 
-// The Prometheus endpoint that DISPATCH_METRICS_ADDR names (GET /metrics). The 5 s sampler
-// scrapes it and keeps every dispatch_* series in its sample (sample.Metrics). A scrape it
-// does not answer is a failed read. summarizeMetrics reduces the in-window samples to the
-// Pools and admission table.
+// Both the 5 s sampler and the replay bracket keep Dispatch's series from GET /metrics.
+// summarizeMetrics reduces the in-window samples to the Pools and admission table.
 
-// metricsPrefix is the prefix of the series a sample keeps.
-const metricsPrefix = "dispatch_"
+const (
+	dispatchRegistryMetricsPrefix = "envoy_dispatch_"
+	lockRegistryHoldMetric        = dispatchRegistryMetricsPrefix + "advisory_lock_hold_seconds"
+	lockRegistryNameLabel         = "lock"
+)
+
+// Dispatch's registry also exports series before the lock registry has observed its first hold.
+var metricsPrefixes = []string{"dispatch_", dispatchRegistryMetricsPrefix}
 
 // metricKey is a series' key in sample.Metrics: its name, then its labels sorted by name,
 // name{a="1",b="2"}, each value escaped as the text format escapes it; the name alone when it has
@@ -44,9 +48,9 @@ func metricKey(name string, labels map[string]string) string {
 var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
 // parseMetrics reads Prometheus's text exposition format and keeps the samples of the series
-// whose name starts with prefix, by metricKey. Comment and blank lines are skipped; a sample's
-// timestamp is ignored. A line that is not a sample is an error.
-func parseMetrics(r io.Reader, prefix string) (map[string]float64, error) {
+// whose name starts with one of the prefixes, by metricKey. Comment and blank lines are skipped;
+// a sample's timestamp is ignored. A line that is not a sample is an error.
+func parseMetrics(r io.Reader, prefixes []string) (map[string]float64, error) {
 	out := map[string]float64{}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
@@ -59,8 +63,11 @@ func parseMetrics(r io.Reader, prefix string) (map[string]float64, error) {
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", n, err)
 		}
-		if strings.HasPrefix(name, prefix) {
-			out[metricKey(name, labels)] = value
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(name, prefix) {
+				out[metricKey(name, labels)] = value
+				break
+			}
 		}
 	}
 	if err := sc.Err(); err != nil {
@@ -156,9 +163,8 @@ func splitMetricKey(key string) (string, map[string]string) {
 	return name, labels
 }
 
-// scrapeMetrics GETs base/metrics and keeps its dispatch_* series; an error when the GET fails,
-// answers other than 200, does not parse or holds no dispatch_* series (a Dispatch build without
-// the endpoint).
+// scrapeMetrics GETs base/metrics and keeps Dispatch's series. A failed GET, an invalid response
+// or a response with no Dispatch series is an error.
 func scrapeMetrics(base string) (map[string]float64, error) {
 	url := base + "/metrics"
 	body, err := getOK(context.Background(), shortClient, url)
@@ -166,12 +172,12 @@ func scrapeMetrics(base string) (map[string]float64, error) {
 		return nil, err
 	}
 	defer body.Close()
-	m, err := parseMetrics(body, metricsPrefix)
+	m, err := parseMetrics(body, metricsPrefixes)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", redactURL(url), err)
 	}
 	if len(m) == 0 {
-		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), metricsPrefix)
+		return nil, fmt.Errorf("GET %s: no Dispatch metrics series", redactURL(url))
 	}
 	return m, nil
 }
@@ -182,12 +188,67 @@ type histBucket struct {
 	count float64
 }
 
+type lockHoldDelta struct {
+	Count         float64
+	Buckets       []histBucket // cumulative observation counts, sorted by upper bound
+	Sum           float64      // seconds
+	P50, P95, P99 float64      // seconds, the upper bounds (possibly +Inf)
+}
+
+// lockHoldReading measures one registry lock between two scrapes of the same Dispatch process.
+// A series missing from before is counted from zero: Dispatch starts it at the first observation.
+func lockHoldReading(before, after map[string]float64, lockName string) (lockHoldDelta, error) {
+	labels := map[string]string{lockRegistryNameLabel: lockName}
+	countKey := metricKey(lockRegistryHoldMetric+"_count", labels)
+	count := after[countKey] - before[countKey]
+	if !finite(count) || count <= 0 {
+		return lockHoldDelta{}, fmt.Errorf("lock %q: non-positive or invalid hold count difference %g", lockName, count)
+	}
+	sumKey := metricKey(lockRegistryHoldMetric+"_sum", labels)
+	sum, ok := after[sumKey]
+	if !ok {
+		return lockHoldDelta{}, fmt.Errorf("lock %q: missing hold sum in the after scrape", lockName)
+	}
+	d := lockHoldDelta{Count: count, Sum: sum - before[sumKey]}
+	const bucketPrefix = lockRegistryHoldMetric + "_bucket{"
+	for key, value := range after {
+		if !strings.HasPrefix(key, bucketPrefix) {
+			continue
+		}
+		_, labels := splitMetricKey(key)
+		if name, ok := labels[lockRegistryNameLabel]; !ok || name != lockName {
+			continue
+		}
+		le, err := strconv.ParseFloat(labels["le"], 64)
+		if err != nil || math.IsNaN(le) {
+			return lockHoldDelta{}, fmt.Errorf("lock %q: invalid hold bucket bound %q", lockName, labels["le"])
+		}
+		d.Buckets = append(d.Buckets, histBucket{le: le, count: value - before[key]})
+	}
+	sortBuckets(d.Buckets)
+	if n := len(d.Buckets); n == 0 || !math.IsInf(d.Buckets[n-1].le, 1) || d.Buckets[n-1].count != count {
+		return lockHoldDelta{}, fmt.Errorf("lock %q: no +Inf hold bucket matching the count difference %g", lockName, count)
+	}
+	d.P50, _ = histogramPctSorted(d.Buckets, 50)
+	d.P95, _ = histogramPctSorted(d.Buckets, 95)
+	d.P99, _ = histogramPctSorted(d.Buckets, 99)
+	return d, nil
+}
+
+func sortBuckets(buckets []histBucket) {
+	slices.SortFunc(buckets, func(a, b histBucket) int { return cmp.Compare(a.le, b.le) })
+}
+
 // histogramPct is the upper bound of the bucket that holds the p-th percentile (the lower nearest
 // rank, as pct) of the observations that cumulative buckets count: +Inf when it lies past the last
 // finite bound. false when the buckets count no observation.
 func histogramPct(buckets []histBucket, p float64) (float64, bool) {
 	bs := slices.Clone(buckets)
-	sort.Slice(bs, func(i, j int) bool { return bs[i].le < bs[j].le })
+	sortBuckets(bs)
+	return histogramPctSorted(bs, p)
+}
+
+func histogramPctSorted(bs []histBucket, p float64) (float64, bool) {
 	if len(bs) == 0 {
 		return 0, false
 	}

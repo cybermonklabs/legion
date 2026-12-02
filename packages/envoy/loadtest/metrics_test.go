@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,23 +21,25 @@ dispatch_db_pool_acquire_seconds_bucket{le="+Inf", pool="requests"} 12 173000000
 dispatch_http_refused_total{class="read",reason="queue_full"} 1.5e1
 dispatch_doc_writer_queued 0
 dispatch_label_escapes{path="a\"b\\c\nd"} 1
+envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"} 2
 go_goroutines 42
 process_cpu_seconds_total 1.25
 `
 
 func TestParseMetricsKeepsTheDispatchSeries(t *testing.T) {
-	m, err := parseMetrics(strings.NewReader(metricsText), metricsPrefix)
+	m, err := parseMetrics(strings.NewReader(metricsText), metricsPrefixes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]float64{
-		`dispatch_db_pool_waiting{pool="requests"}`:                           3,
-		`dispatch_db_pool_waiting{pool="rooms"}`:                              0,
-		`dispatch_db_pool_acquire_seconds_bucket{le="0.001",pool="requests"}`: 10,
-		`dispatch_db_pool_acquire_seconds_bucket{le="+Inf",pool="requests"}`:  12,
-		`dispatch_http_refused_total{class="read",reason="queue_full"}`:       15,
-		`dispatch_doc_writer_queued`:                                          0,
-		`dispatch_label_escapes{path="a\"b\\c\nd"}`:                           1,
+		`dispatch_db_pool_waiting{pool="requests"}`:                                  3,
+		`dispatch_db_pool_waiting{pool="rooms"}`:                                     0,
+		`dispatch_db_pool_acquire_seconds_bucket{le="0.001",pool="requests"}`:        10,
+		`dispatch_db_pool_acquire_seconds_bucket{le="+Inf",pool="requests"}`:         12,
+		`dispatch_http_refused_total{class="read",reason="queue_full"}`:              15,
+		`dispatch_doc_writer_queued`:                                                 0,
+		`dispatch_label_escapes{path="a\"b\\c\nd"}`:                                  1,
+		`envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"}`: 2,
 	}
 	if len(m) != len(want) {
 		t.Fatalf("parsed %d series %v, want %d", len(m), m, len(want))
@@ -57,7 +60,7 @@ func TestParseMetricsKeepsTheDispatchSeries(t *testing.T) {
 		"dispatch_x one\n",
 		"dispatch_x 1 2 3\n",
 	} {
-		if _, err := parseMetrics(strings.NewReader(bad), metricsPrefix); err == nil {
+		if _, err := parseMetrics(strings.NewReader(bad), metricsPrefixes); err == nil {
 			t.Errorf("%q parsed without an error", bad)
 		}
 	}
@@ -75,7 +78,7 @@ func TestScrapeMetricsFailsWithoutTheEndpoint(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	if m, err := scrapeMetrics(srv.URL + "/ok"); err != nil || m[`dispatch_doc_writer_queued`] != 0 || len(m) != 7 {
+	if m, err := scrapeMetrics(srv.URL + "/ok"); err != nil || m[`dispatch_doc_writer_queued`] != 0 || m[`envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"}`] != 2 || len(m) != 8 {
 		t.Fatalf("scrapeMetrics = %v, %v", m, err)
 	}
 	for _, base := range []string{srv.URL + "/missing", srv.URL + "/other", "http://127.0.0.1:1"} {
@@ -105,6 +108,68 @@ func TestHistogramPctIsTheUpperBoundOfThePercentilesBucket(t *testing.T) {
 		if found != c.found || (found && got != c.want) {
 			t.Errorf("%s: %v, %t; want %v, %t", c.name, got, found, c.want, c.found)
 		}
+	}
+}
+
+func TestLockHoldReadingCountsEachCreateOnceAndGivesItsPercentiles(t *testing.T) {
+	// The captured fixture in plan O5 step 2 replaces this hand-made pair once the registry
+	// is on main.
+	const beforeText = `envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="0.01"} 10
+envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="0.02"} 20
+envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="0.05"} 50
+envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="+Inf"} 50
+envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"} 50
+envoy_dispatch_advisory_lock_hold_seconds_sum{lock="owner-lock/project"} 0.75
+`
+	const afterText = `envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="0.01"} 70
+envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="0.02"} %d
+envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="0.05"} 150
+envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="+Inf"} %d
+envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"} %d
+envoy_dispatch_advisory_lock_hold_seconds_sum{lock="owner-lock/project"} 2
+envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/issue"} 1000
+envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/issue",le="+Inf"} 1000
+envoy_dispatch_advisory_lock_hold_seconds_sum{lock="owner-lock/issue"} 42
+`
+	before, err := parseMetrics(strings.NewReader(beforeText), metricsPrefixes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                string
+		after20, afterTotal int
+		wantP99             float64
+	}{
+		// Of 100 observed creates, the 99th is either in the 20 ms bucket (99 there
+		// cumulatively) or in the next one (only 98 at or under 20 ms).
+		{"p99 below 20ms boundary", 119, 150, 0.02},
+		{"p99 above 20ms boundary", 118, 150, 0.05},
+		{"zero count refused", 20, 50, 0},
+		{"negative count refused", 20, 49, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			after, err := parseMetrics(strings.NewReader(fmt.Sprintf(afterText, tc.after20, tc.afterTotal, tc.afterTotal)), metricsPrefixes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := lockHoldReading(before, after, "owner-lock/project")
+			if tc.wantP99 == 0 {
+				if err == nil || !strings.Contains(err.Error(), "non-positive") {
+					t.Fatalf("lockHoldReading error = %v, want non-positive count refusal", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Count != 100 || got.Sum != 1.25 || got.P50 != 0.01 || got.P95 != 0.02 || got.P99 != tc.wantP99 {
+				t.Errorf("lock hold = %+v, want count 100, sum 1.25 s, p50 0.01 s, p95 0.02 s, p99 %g s", got, tc.wantP99)
+			}
+			wantBuckets := []histBucket{{0.01, 60}, {0.02, float64(tc.after20 - 20)}, {0.05, 100}, {math.Inf(1), 100}}
+			if !slices.Equal(got.Buckets, wantBuckets) {
+				t.Errorf("buckets = %v, want %v", got.Buckets, wantBuckets)
+			}
+		})
 	}
 }
 

@@ -314,6 +314,8 @@ packages/envoy/loadtest/run-step.sh <name> --events <per s> --sessions <n> --req
 ```
 
 A replay step takes `--replay` and the replay's flags instead (The replay, below).
+Use `--writes issue-create --reads 0` with `--replay` for a create-only write run.
+Replay steps write `metrics-bracket.json`; either scrape failing makes the step fail.
 
 Example, the 1x step of the root report:
 
@@ -857,6 +859,8 @@ The processes:
   port. The harness sets `DISPATCH_METRICS_ADDR=127.0.0.1:<metrics port>` for #2402's server-side
   Prometheus listener. This tree's Dispatch ignores the variable, so the 5 s sampler records each
   scrape as a failed read and the metric columns stay empty (Pools and admission, below).
+  The replay bracket instead reads `/metrics` on Dispatch's API port, not this unused legacy
+  metrics port.
 - **The listener's latency proxy** (`envoy_proxy`), only under `LOADTEST_ENVOY_RTT` (run-step.sh
   `--envoy-rtt`): `loadgen proxy -rtt <d>` from `LOADTEST_ENVOY_PROXY_PORT` to the listener.
   Dispatch's `ENVOY_URL` names it; `loadgen` reaches the listener directly. `reset` starts it
@@ -1672,8 +1676,8 @@ holds the restored replay seed (`stack.sh replay-seed`'s dump), whose
 # One replay step (setup, start, replay-get, replay-prepare, reset --replay, loadgen run, tables).
 # LOADTEST_REPLAY_ISSUE names the issue the bundle's and the seed's parts are file artifacts of:
 LOADTEST_REPLAY_ISSUE=<issue> packages/envoy/loadtest/run-step.sh replay-f0.05 --replay --rate 0.05
-# The same on Dispatch at production's commit of 2026-10-26, Dispatch on one core:
-LOADTEST_REPLAY_ISSUE=<issue> packages/envoy/loadtest/run-step.sh replay-f0.05-35ef --replay --rate 0.05 --dispatch-commit 35efd326 --gomaxprocs 1
+# Only the logged issue creates, with no read actions added before them:
+LOADTEST_REPLAY_ISSUE=<issue> packages/envoy/loadtest/run-step.sh create-hold --replay --writes issue-create --reads 0 --rate 1
 # What a run would send, without a stack (counts only; no issue, it downloads nothing):
 packages/envoy/loadtest/stack.sh loadgen replay-plan -replay-inputs "$LOADTEST_ROOT/replay/bundle" -replay-rate 0.05
 ```
@@ -1778,7 +1782,7 @@ cmp "$TMPDIR/stock.dump" "$TMPDIR/patched.dump"
 ```
 
 **Running a replay step.** `LOADTEST_REPLAY_ISSUE=<issue> run-step.sh <name> --replay [--rate F]
-[--reads RHO] [--read-mix M] [--uploads U] [--rng-seed N] [--from D --to D] [--roster N]
+[--reads RHO] [--writes KIND,...] [--read-mix M] [--uploads U] [--rng-seed N] [--from D --to D] [--roster N]
 [--keys-file FILE] [--warmup D] [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE]
 [--out DIR]` runs, in order (`LOADTEST_REPLAY_ISSUE` names the issue the manifest's parts are file
 artifacts of; a `--replay` step without it is refused before anything starts):
@@ -1792,9 +1796,8 @@ artifacts of; a `--replay` step without it is refused before anything starts):
 4. `stack.sh replay-prepare`: this build's template, made once per build.
 5. `stack.sh reset --replay`, whose `last-reset.json` it copies into the step directory.
 6. `loadgen run -source replay -events 0 -requests 0 -replay-inputs $LOADTEST_ROOT/replay/bundle`,
-   with `--rate`, `--reads`, `--read-mix`, `--uploads`, `--from`, `--to`, `--roster` and
-   `--keys-file` as `-replay-rate`, `-replay-reads`, `-replay-read-mix`, `-replay-uploads`,
-   `-replay-from`, `-replay-to`, `-replay-roster` and `-replay-keys-file`, then `loadgen tables`.
+   with `--rate`, `--reads`, `--writes`, `--read-mix`, `--uploads`, `--from`, `--to`, `--roster`
+   and `--keys-file` passed with the `-replay-` prefix, then `loadgen tables`.
 
 `--events`, `--sessions`, `--requests`, `--duration`, `--grace`, `--event-mix`, `--route-mix`,
 `--human` and `--live` are refused with `--replay`. A replay step opens 2 dashboard streams: the
@@ -1813,6 +1816,13 @@ their count. The flags `run-step.sh` keeps for itself:
 
 Dispatch reaches Postgres directly (`LOADTEST_PG_DIRECT=1`) unless the environment sets
 `LOADTEST_PG_DIRECT`; `meta.json`'s `pg_direct` records it.
+
+Each replay scrapes Dispatch's API port at `GET /metrics` before sending the first action and
+after every action has returned, before `run-step.sh` stops Dispatch.
+The step directory's `metrics-bracket.json` has `before` and `after`, each with a UTC `at` and a
+`metrics` map of the `dispatch_*` and `envoy_dispatch_*` series.
+Both scrapes must succeed, so a `--dispatch-commit` must serve `/metrics` on its API port.
+Use these two scrapes, not the 5 s sampler's ticks, to subtract the lock-hold histogram counters.
 
 **The manifest** (`replay-2026-10-26.json`, schema 1) names no URL, host or issue. It holds
 `project`, `window` {`from`, `to`}, `bundle` {`tar_zst_sha256`, `bytes`, `fetched_at`,
@@ -1900,6 +1910,7 @@ The flags of `loadgen run -source replay`:
 | `-replay-inputs` | (required) | The bundle directory. |
 | `-replay-rate` | `0.05` | The rate factor F, more than 0 and at most 1: the share of issues replayed, each issue kept or dropped whole (`keepIssue` of `-rng-seed` and the key; an issue created in the window is its own unit). Times are not scaled. F 0.1 and 0.15 were flagged saturated on the 2-core pod, so the default is 0.05. |
 | `-replay-reads` | `1` | Read actions before each write, rho; a fraction is a Bernoulli draw per write. |
+| `-replay-writes` | all write kinds | Send only the named kinds, comma-separated (for example `issue-create`). Unknown kinds are refused. The filter does not add other writes that the selected writes depend on. `-replay-reads 0` stops the added read actions, not the requests that belong to a selected CLI action. |
 | `-replay-read-mix` | `read=0.55,docread=0.30,commentref=0.10,search=0.05` | The read actions' kinds and weights. |
 | `-replay-uploads` | `0.25` | U: the share of named versions with a diff re-sent as a whole-document upload (the rest are edits), drawn per event from `-rng-seed`. |
 | `-replay-from`, `-replay-to` | `0`, `39m` | The sub-window, from 22:55:00: events with from <= offset < to. |
@@ -2373,6 +2384,7 @@ Every percentile in the harness is the lower nearest rank: the value at index
 | `cpu.pprof` | Dispatch's CPU profile over the whole window; with `--restart-at`, from the restarted Dispatch's `/healthz` to the window's end. |
 | `heap.pprof` | Dispatch's heap profile at the end of the window. |
 | `heap-start.pprof`, `heap-end.pprof` | Under `-source replay`: Dispatch's heap profile at the window's start and end (The replay, above). |
+| `metrics-bracket.json` | Under `-source replay`: the timed before and after `/metrics` scrapes that bracket the replay's actions. |
 | `end_state.json` | Under `-source replay`: the end state of every document the run wrote, read after the drain, and its sha256 (`replay.end_state`, The replay, above). |
 | `last-reset.json` | A `--replay` step's copy of `$LOADTEST_ROOT/replay/last-reset.json` (The replay, above). |
 | `heap.txt` | The same heap profile as text (`/debug/pprof/heap?debug=1`), with the runtime's memory statistics (`# runtime.MemStats`, which `loadgen codepaths` reads). `loadgen run` fetches it once, after the window, the CPU profile, the goroutine dump and `heap.pprof`, so its 500 MB render falls outside the window and outside the CPU profile; on the VM deployment nothing else reads Dispatch's profiling port either (The profiling tunnel, below). Its fetch has 10 minutes, since with a heap of tens of GiB the text is over 500 MB; a fetch cut short leaves no `# runtime.MemStats` block, and `loadgen codepaths` then shows `-` in each row from runtime.MemStats, with a note saying why. |

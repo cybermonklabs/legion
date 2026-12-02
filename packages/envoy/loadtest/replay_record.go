@@ -29,6 +29,7 @@ type replayInputs struct {
 	RateFactor    float64            `json:"rate_factor"`
 	ReadsPerWrite float64            `json:"reads_per_write"`
 	ReadMix       map[string]float64 `json:"read_mix"`
+	WriteKinds    []string           `json:"write_kinds,omitempty"`
 	UploadShare   float64            `json:"upload_share"`
 	RNGSeed       uint64             `json:"rng_seed"`
 	FromS         float64            `json:"from_s"`
