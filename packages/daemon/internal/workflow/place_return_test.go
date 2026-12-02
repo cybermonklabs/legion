@@ -97,6 +97,40 @@ func TestAStepWithNoImplementationBeforeItStopsNamingItsPlace(t *testing.T) {
 	}
 }
 
+// A fail of a step its task does not stand at is an error, not a stop: LEGION-208 stands in
+// testing while the task of its plan `implementer reviewer`, whose line holds no testing, waits at
+// no act, so no place of the line is where the tester's step stands (Walk.placeIn). The tester's
+// fail that names no step finds no row of the walk's table, and returnOf answers that the line
+// holds no such return; it does not read the miss as a step with no step before it, which would
+// stop the task at no step (stopUnreturned).
+func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Testing)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	ctx := engine.OpenFact(t.Context())
+	issue, err := engine.store.Issue(ctx, tx, root.Key)
+	if err != nil || issue == nil {
+		t.Fatalf("read %s: %+v, %v", root.Key, issue, err)
+	}
+	pr, err := engine.store.PullRequest(ctx, tx, root.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = engine.transition(ctx, tx, *issue, TriggerTesterFailed, record.TaskPlace{}, record.PhaseRow{}, pr, "")
+	const want = "return the work of LEGION-208 from testing, where task a stands at {Kind: Position:0}: its line [implementing reviewing retro merging] holds no such return"
+	if err == nil || err.Error() != want {
+		t.Fatalf("the tester's fail of %s in testing on `implementer reviewer` = %v, want the error %q", root.Key, err, want)
+	}
+}
+
 // rolesOf is the role each notice names, in order.
 func rolesOf(notices []record.Notice) []claim.Role {
 	roles := make([]claim.Role, len(notices))

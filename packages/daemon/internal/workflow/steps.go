@@ -78,8 +78,8 @@ func standingStep(w Walk, issue record.Issue) (standing, bool) {
 	return stepAt(w, issue, standingIn(record.StandsAt(issue)))
 }
 
-// stepSite is the place a caller of stepAt asks for, made by standingIn or placeNamed, with the
-// phase at, which that place runs as. The zero stepSite is no place: stepAt answers false for it.
+// stepSite is the place a caller of stepAt asks for, made by standingIn or placeNamed, with at,
+// the phase the caller names it for. The zero stepSite is no place: stepAt answers false for it.
 type stepSite struct {
 	at    phase.Phase
 	place record.TaskPlace
@@ -91,16 +91,18 @@ type stepSite struct {
 // task stands at, and on a walk with no plan rows the place of at on today's line.
 func standingIn(at phase.Phase) stepSite { return stepSite{at: at} }
 
-// placeNamed is a place the caller names, which runs as at: place on a stored walk; on a walk with
-// no plan rows, whose line holds each phase once, the place of at on today's line, so an issue
+// placeNamed is place, which the caller names for at. On a stored walk the place is taken as it is
+// given and at is not read: the move to done names the merge row's place (Row.ToPlace), the merge,
+// which runs as merging, so the step at that site is the merge's (placeOnWalk). On a walk with no
+// plan rows, whose line holds each phase once, it is the place of at on today's line, so an issue
 // that ran before plan rows keeps the ids of its records.
 func placeNamed(place record.TaskPlace, at phase.Phase) stepSite {
 	return stepSite{at: at, place: place, named: true}
 }
 
-// resolveSite is the place site names on w: a named place on a stored walk, and otherwise where
-// the task stands in the site's phase (Walk.placeIn), which a walk with no plan rows reads on
-// today's line.
+// resolveSite is the place site names on w: a named place on a stored walk, taken as it is given
+// whatever phase it runs as, and otherwise where the task stands in the site's phase
+// (Walk.placeIn), which a walk with no plan rows reads on today's line.
 func (w Walk) resolveSite(site stepSite) (record.TaskPlace, bool) {
 	if site == (stepSite{}) {
 		return record.TaskPlace{}, false
@@ -112,9 +114,13 @@ func (w Walk) resolveSite(site stepSite) (record.TaskPlace, bool) {
 }
 
 // stepAt is the one place that decides the step issue runs at site on w, the walk of its run, and
-// whether its runs are recorded (placeOnWalk), and false for no place and for a phase that runs no
-// step — admitted, awaiting a person, held, done, a phase the walk's line does not hold — or a
-// record key that is no issue key (recordsSteps).
+// whether its runs are recorded (placeOnWalk). It answers false for no place, for a record key
+// that is no issue key (recordsSteps), and for a site at which no step runs: for a site read by
+// its phase (standingIn, and every site on a walk with no plan rows), a phase that runs no step —
+// admitted, awaiting a person, held, done, a phase the walk's line does not hold — or, on a stored
+// walk whose task stands at a place, a phase that place does not run as (Walk.placeIn); and for a
+// place named on a stored walk (placeNamed), a place no step of the task stands at, whatever phase
+// the site names, so a move to done that names the merge answers the merge's step.
 func stepAt(w Walk, issue record.Issue, site stepSite) (standing, bool) {
 	place, role, typ, ok := placeOnWalk(w, site)
 	return standing{place: place, role: role, typ: typ, at: site.at}, ok && recordsSteps(issue)
@@ -467,10 +473,11 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 
 // endOfTransition is how a transition on trigger ends the step from, where the issue stood, moving
 // it into to with handoff as the completion's row: endOf's result, the place of the step at to on
-// w, the walk of the issue's run, where the work goes back (placeOnWalk; to is the place the
-// transition's row moves the task to), and the handoff record handoff names when its role is the
-// role of from's phase. Its callers name it for the step they found the issue in (nameMoveEnd,
-// stopUnreturned), so from runs a step, and a completion of no role names no report.
+// w, the walk of the issue's run, where the work goes back (placeOnWalk; to is the place the move's
+// row moves the task to, Row.ToPlace, and no place, stepSite{}, for a failed step whose task
+// stops), and the handoff record handoff names when its role is the role of from's phase. Its
+// callers name it for the step they found the issue in: nameMoveEnd, and transition for the stop
+// it hands stopUnreturned. So from runs a step, and a completion of no role names no report.
 func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite, handoff record.PhaseRow) StepEnd {
 	result, returns := endOf(trigger)
 	end := StepEnd{Result: result}

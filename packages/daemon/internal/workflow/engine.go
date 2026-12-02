@@ -1111,13 +1111,16 @@ func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 // returnToOf is the place of the earlier step a failed step's report names as the one its task
 // returns to (fact.ReturnTo), the zero place where it names none, or the refusal of the step it
-// names (returnStep). It is judged against the place of the step that reports: where the task
-// stands for a current completion, and the place of the role's own step for a role that has left
-// it (Walk.placeOfRole), so of two steps that run as step, the reporting role's own. It is judged
-// before anything is written, so a refusal moves nothing and leaves the handoff record the report
-// names unused (record.PhaseRow.LastHandoff), and the agent reports again naming it. The workflow
-// keeps the refusal under the report's key (intake.ApplyFact): the same report again is answered
-// HANDOFF_ALREADY_RECORDED, and a report naming another step or none is a new key.
+// names (returnStep), which answers a place of the task's steps and refuses a step its line does
+// not hold, so no transition reads a named step as a report that names none. It is judged against
+// the place of the step that reports: where the task stands for a current completion, and the
+// place of the role's own step for a role that has left it (Walk.placeOfRole), so of two steps
+// that run as step, the reporting role's own; a role with no step of the task names no place,
+// which returnStep refuses. It is judged before anything is written, so a refusal moves nothing
+// and leaves the handoff record the report names unused (record.PhaseRow.LastHandoff), and the
+// agent reports again naming it. The workflow keeps the refusal under the report's key
+// (intake.ApplyFact): the same report again is answered HANDOFF_ALREADY_RECORDED, and a report
+// naming another step or none is a new key.
 func (e *Engine) returnToOf(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete, reported phase.Phase, current bool) (record.TaskPlace, *intake.Refusal, error) {
 	if fact.ReturnTo <= 0 {
 		return record.TaskPlace{}, nil, nil

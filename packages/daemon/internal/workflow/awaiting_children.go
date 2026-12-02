@@ -629,8 +629,13 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	rebuilt := !merged && record.ReturnsPastImplementing(held.Start)
 	// The run's task goes where the return goes, as a move into that phase moves it: an issue with
 	// plan rows stood at the place of the held start through the wait (awaitChildren), and a return
-	// to an earlier step moves it to the place of that step (Walk.returnPlace).
-	place, _ := w.placeIn(held.Start)
+	// to an earlier step moves it to the place of that step (Walk.returnPlace). A walk with plan
+	// rows whose task stands at no place of the held start refuses the return (noPlaceOfStart),
+	// which would otherwise read the miss as the place of a task at no act.
+	place, found := w.placeIn(held.Start)
+	if !found && w.Stored {
+		return w.noPlaceOfStart(issue.Key, held.Start)
+	}
 	if rebuilt {
 		place, back.Phase, _ = w.returnPlace(held.Start)
 	}
@@ -844,7 +849,9 @@ func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 // back as the first step after it, read by its place, so a step of a role the deployment defines
 // there is the one at that place and not the first that runs as step. Every other held start
 // comes back at its own place. A walk that holds no place of start answers the zero place and
-// start itself.
+// start itself; ReturnFromChildren refuses that miss on a walk with plan rows before it asks
+// (noPlaceOfStart), so the miss reaches returnPlace only on a walk with none, which moves no task
+// (moveTask).
 func (w Walk) returnPlace(start phase.Phase) (record.TaskPlace, phase.Phase, bool) {
 	held, ok := w.placeIn(start)
 	if !ok || !record.ReturnsPastImplementing(start) || held.Kind != record.PlaceStep {
@@ -856,6 +863,17 @@ func (w Walk) returnPlace(start phase.Phase) (record.TaskPlace, phase.Phase, boo
 		return held, start, false
 	}
 	return placeAt(w.Line, implementing+1), steps[implementing+1], true
+}
+
+// noPlaceOfStart is the error that refuses the return out of awaiting_children of w's task, the
+// task of issue key on a walk with plan rows, to start, where the task stands at no place of start
+// (Walk.placeIn): its line holds no such phase, or the task stands at a place that runs as another.
+func (w Walk) noPlaceOfStart(key string, start phase.Phase) error {
+	if _, onLine := w.PlaceOf(start); !onLine {
+		return fmt.Errorf("move task %s of %s to %s: its line %v holds no such phase", w.Task, key, start, w.Line)
+	}
+	return fmt.Errorf("move task %s of %s to %s: it stands at %+v of its line %v, which runs as %q", w.Task, key, start, w.Place, w.Line,
+		record.PhaseAt(w.Line, w.Place, record.TaskRunning))
 }
 
 // goesBack is where the return takes a parent holding the start of held, as the refusals of an

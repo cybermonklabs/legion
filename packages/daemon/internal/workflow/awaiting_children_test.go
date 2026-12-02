@@ -85,7 +85,8 @@ func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 			if err != nil {
 				return err
 			}
-			if place, _ = w.PlaceOf(target); place == (record.TaskPlace{}) {
+			var found bool
+			if place, found = w.PlaceOf(target); !found {
 				return fmt.Errorf("the walk of %s holds no place of %s", key, target)
 			}
 		}

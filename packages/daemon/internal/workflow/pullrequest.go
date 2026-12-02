@@ -819,7 +819,8 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		return nil, err
 	}
 	// The merge ends the merge step the linger left open, passed: no transition runs in a lingering
-	// tree, so this move names that end itself, as a move of the table does (nameMoveEnd).
+	// tree, so this move names that end itself, as a move of the table does (nameMoveEnd). The task
+	// ends at the merge, done: the merge row's own place (Row.ToPlace, TableOf).
 	if err := e.nameMoveEnd(ctx, w, issue, TriggerPullRequestMerged, placeNamed(row.ToPlace, row.To), record.PhaseRow{}); err != nil {
 		return nil, err
 	}
