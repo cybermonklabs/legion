@@ -11,7 +11,7 @@ var renderWork atomic.Uint64
 // updateWork holds the process total that UpdateWork reads.
 var updateWork atomic.Uint64
 
-// scanWork holds the process total that ScanWork reads.
+// scanWork holds the process total for tab, tilde delimiter, and HTML comment scans.
 var scanWork atomic.Uint64
 
 // ParseWork returns the bytes read by the process's inline raw HTML walks. It counts the bytes of
@@ -33,13 +33,20 @@ func UpdateWork() uint64 { return updateWork.Load() }
 // ScanWork returns the bytes that scans read apart from ParseWork and RenderWork.
 // The tab scan in readSource counts through the first tab or to the end of the source.
 // tildeParser counts the run of tildes read by Goldmark's delimiter scan, even if the run is too long
-// to become a delimiter. Coverage does not count the bytes of either scan.
+// to become a delimiter. withoutHTMLComments and htmlCommentEnd count each search for an HTML
+// comment opener or closer through its match or to the end if there is none. Coverage does not
+// count the bytes of these scans.
 func ScanWork() uint64 { return scanWork.Load() }
 
 // indexByteWork counts the bytes an IndexByte search reaches, including a match if it finds one.
 func indexByteWork(length, found int) uint64 {
+	return indexWork(length, found, 1)
+}
+
+// indexWork counts the bytes a search reaches through its match or, on a miss, to the end.
+func indexWork(length, found, matchLength int) uint64 {
 	if found < 0 {
 		return uint64(length)
 	}
-	return uint64(found + 1)
+	return uint64(found + matchLength)
 }

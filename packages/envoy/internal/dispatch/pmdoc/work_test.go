@@ -28,6 +28,13 @@ func TestEachWorkCounterCountsWhatItsOperationReaches(t *testing.T) {
 			return UpdateWork() - before
 		}
 	}
+	scanComments := func(value string) func(*testing.T) uint64 {
+		return func(*testing.T) uint64 {
+			before := ScanWork()
+			withoutHTMLComments(value)
+			return ScanWork() - before
+		}
+	}
 
 	a, b, c, d, e := paragraph("one"), paragraph("two"), paragraph("three"), paragraph("four"), paragraph("five")
 	heading := &Node{Type: "heading", Attrs: Attrs{"level": 1}, Children: b.Children}
@@ -54,6 +61,19 @@ func TestEachWorkCounterCountsWhatItsOperationReaches(t *testing.T) {
 			// readSource reads all 4 bytes for tabs. The delimiter scan reads the 3 tildes
 			// before tildeParser refuses the run. It refuses the remaining starts without scanning.
 			name: "P3 refused tilde run", run: parse("a~~~", ScanWork), want: 4 + 3,
+		},
+		{
+			// The initial check and the first opener search each reach the end of `ab<!--`.
+			// The closer search reaches through `xyz--`; the next opener search reads all of `tail`.
+			name: "D1 closed HTML comment", run: scanComments("ab<!--xyz-->tail"), want: 6 + 6 + 5 + 4,
+		},
+		{
+			// Both opener searches reach the end of `ab<!--`; the closer search reads all of `xyz`.
+			name: "D1 unclosed HTML comment", run: scanComments("ab<!--xyz"), want: 6 + 6 + 3,
+		},
+		{
+			// With no opener, only the initial check reads the value.
+			name: "D1 no HTML comment", run: scanComments("no comment"), want: 10,
 		},
 		{
 			// The closing-bracket search must read all 31 bytes after the first opener.

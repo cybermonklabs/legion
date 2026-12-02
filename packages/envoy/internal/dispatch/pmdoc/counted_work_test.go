@@ -53,6 +53,7 @@ var countedRows = map[string]func() []countedShape{
 	"TestParseIsLinearInFootnoteReferences":                                              footnoteReferenceShapes,
 	"TestBareURLShapesParseAndRenderLinearly":                                            bareURLShapes,
 	"TestUnclosedRawHTMLShapesParseAndRenderLinearly":                                    unclosedRawHTMLShapes,
+	"TestDisplayBodyIsLinearInItsComments":                                               displayBodyCommentShapes,
 	"TestUpdateIsLinearInTheBlockCount":                                                  updateShapes,
 	"TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter": heavyBodyCapShapes,
 	"TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength":                   heavyBodyParseShapes,
