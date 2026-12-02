@@ -799,7 +799,10 @@ counts, or pmdoc's schema manifest, display tree version or block ID generator
 (`pmdoc.UseManifestForTest`, `pmdoc.UseStagedBlockForTest`, `pmdoctest.UseBlockSchema`,
 `pmdoc.SetDisplayTreeVersionForTest`, `pmdoc.SetBlockIDGenerator`), or holds a wall-clock bound
 that missed under parallel load, or writes through another package's test hook. Its first line
-says which (the rule above). A docs test that reads the document service's lines gives each
+says which (the rule above). Those pmdoc seams but `pmdoc.SetBlockIDGenerator` build only under
+the Go tag `testhooks`, as every test hook and every seam only a test sets in `packages/envoy`
+does, so a test file that calls one carries `//go:build testhooks`, and every `go test` of that
+module passes `-tags testhooks`. A docs test that reads the document service's lines gives each
 service it builds a logger of its own (`Deps.Logger`, which also reaches the store `New` builds,
 the service's ygo server and its duty loops), sets its own in the `logger` field of each store it
 builds itself, and runs beside the others; only a test of the default itself sets the default
@@ -987,7 +990,7 @@ own or in a pattern that includes it (`./...`, `./internal/dispatch/...`), passe
 
 ```sh
 cd packages/envoy
-go test -timeout 20m ./internal/dispatch/api
+go test -tags testhooks -timeout 20m ./internal/dispatch/api
 ```
 
 A Legion issue pod does not run that whole package: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
@@ -1047,7 +1050,7 @@ and a command that runs the whole package passes the same:
 
 ```sh
 cd packages/envoy
-go test -timeout 20m ./internal/dispatch/legion/
+go test -tags testhooks -timeout 20m ./internal/dispatch/legion/
 ```
 
 A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
@@ -1116,7 +1119,7 @@ Go's own detector finds a closure that reaches its object:
 
 ```sh
 cd packages/envoy
-GODEBUG=checkfinalizers=1 go test -count=1 -timeout 34m ./internal/dispatch/docs/
+GODEBUG=checkfinalizers=1 go test -tags testhooks -count=1 -timeout 34m ./internal/dispatch/docs/
 ```
 
 It prints `WARNING: LIKELY CLEANUP/FINALIZER ISSUES`, then one `is reachable from cleanup or cleanup argument` line per site naming that site's file and line, and ends the run with `fatal error: detected possible issues with cleanups and/or finalizers`.

@@ -64,8 +64,8 @@ func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Bro
 }
 
 // FirstPassAtStart makes Run run one pass as it starts, before its jittered ticks, for an
-// end-to-end test that must see a pass inside its window (DISPATCH_TEST_RECONCILE_AT_START, under
-// the test hooks). The pass takes the lease for the period its start falls in, as any tick's does:
+// end-to-end test that must see a pass inside its window (DISPATCH_TEST_RECONCILE_AT_START, in
+// dispatchd-test). The pass takes the lease for the period its start falls in, as any tick's does:
 // a bucket of duty.LeasePeriod of the tick interval, aligned to the epoch. The first jittered tick
 // comes within one tick interval of the start, so it can land in that bucket and find it served.
 // A deployment never sets it: the jitter is what keeps a restart from stampeding GitHub.
@@ -75,8 +75,8 @@ func (r *Reconcile) FirstPassAtStart() *Reconcile {
 }
 
 // TickEvery makes Run tick on interval rather than ReconcileInterval, for an end-to-end test
-// whose window is seconds rather than minutes (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, under
-// the test hooks). A non-positive interval leaves the default in place. A deployment never sets
+// whose window is seconds rather than minutes (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, in
+// dispatchd-test). A non-positive interval leaves the default in place. A deployment never sets
 // it: five minutes is what the Delivery page's freshness row promises.
 func (r *Reconcile) TickEvery(interval time.Duration) *Reconcile {
 	r.interval = interval

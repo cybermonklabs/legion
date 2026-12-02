@@ -38,8 +38,8 @@ func fillMadeToFail() error {
 // TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing here) are serial and restore it in
 // t.Cleanup, and Go starts no parallel test of a package until its serial tests have finished, so
 // no parallel test that reads the coverage report runs while it is shortened.
-// cmd/dispatch calls it too, only under DISPATCH_TEST_HOOKS=1 with
-// DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT set, before it serves, and never restores it.
+// dispatchd-test's main calls it too, only with DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT set,
+// before it serves, and never restores it.
 func ShortenCoverageBoundForTest(timeout time.Duration) (restore func()) {
 	healthy := coverageStatementTimeout
 	coverageStatementTimeout = store.StatementTimeout(timeout)
@@ -47,8 +47,8 @@ func ShortenCoverageBoundForTest(timeout time.Duration) (restore func()) {
 }
 
 // ShortenCoverageFillTimeoutForTest points the bound of the whole fill of the coverage counts
-// (coverageFillTimeout) at timeout. cmd/dispatch calls it, and only under DISPATCH_TEST_HOOKS=1
-// with DISPATCH_TEST_COVERAGE_FILL_TIMEOUT set, so a test can start a server whose fill reaches
+// (coverageFillTimeout) at timeout. dispatchd-test's main calls it, and only with
+// DISPATCH_TEST_COVERAGE_FILL_TIMEOUT set, so a test can start a server whose fill reaches
 // its timeout without waiting a deployment's out; the server sets it before the counts loop
 // starts.
 func ShortenCoverageFillTimeoutForTest(timeout time.Duration) {
@@ -56,8 +56,8 @@ func ShortenCoverageFillTimeoutForTest(timeout time.Duration) {
 }
 
 // FailCoverageFillsForTest makes the next failures fills of the coverage counts fail before their
-// first statement (errFillMadeToFail), as a fill that fails does. cmd/dispatch calls it, and only
-// under DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_COVERAGE_FILL_FAILURES set, before the counts
+// first statement (errFillMadeToFail), as a fill that fails does. dispatchd-test's main calls it,
+// and only with DISPATCH_TEST_COVERAGE_FILL_FAILURES set, before the counts
 // loop starts; a test of this package sets the count itself.
 func FailCoverageFillsForTest(failures int) {
 	coverageFillFailures.Store(int64(failures))

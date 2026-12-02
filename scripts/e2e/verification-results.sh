@@ -59,9 +59,9 @@
 # extensions that schema holds, and it leaves what the run wrote there for inspection. The driver
 # reads it too, for the one fixture no route of Dispatch can write: a stored pull request row of
 # the attribution rule before this build's. DISPATCH_BIN is optional and names a prebuilt
-# envoy-dispatch: built from the base commit it is this change's negative control, and it fails at
-# the first result write, the route it does not serve; unset, the script builds ./cmd/dispatch from
-# this checkout.
+# Dispatch server: built from the base commit it is this change's negative control, and it fails at
+# the first result write, the route it does not serve; unset, the script builds dispatchd-test
+# (./cmd/dispatch with -tags testhooks) from this checkout.
 # VERIFICATION_RESULTS_E2E_DISPATCH_CLI is optional and names the bin/dispatch.ts the driver runs
 # in place of this checkout's packages/envoy-client/bin/dispatch.ts; the run refuses a value that
 # is not a readable file and makes it absolute, since `dash-refused` runs the command in another

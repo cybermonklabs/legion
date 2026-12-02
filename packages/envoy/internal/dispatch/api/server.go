@@ -191,13 +191,13 @@ type Deps struct {
 	StreamHeartbeat time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
-	// sets another (cmd/dispatch: DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks), so a row
+	// sets another (cmd/dispatch: DISPATCH_TEST_ROUTE_ROSTER_TTL, in dispatchd-test), so a row
 	// that reads two processes inside one answer's life needs no timing window.
 	RouteRosterTTL time.Duration
 	// ListenerTakeoverWindow replaces how long a sender keeps trying a listener that is being
 	// replaced (listenerTakeoverWindow, envoy_resolve.go). Zero keeps twelve seconds; a
 	// deployment leaves it zero, and only a test process sets another (cmd/dispatch:
-	// DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under the test hooks), so a send to a session that
+	// DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, in dispatchd-test), so a send to a session that
 	// is gone settles without sleeping the production window.
 	ListenerTakeoverWindow time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
@@ -206,7 +206,7 @@ type Deps struct {
 	// failed-observation warning and the failed-persist warning (events.Horizon.SetStallWarning).
 	// Zero keeps the horizon's own five and thirty seconds; a deployment leaves both zero, and
 	// only a test process sets another (cmd/dispatch: DISPATCH_TEST_HORIZON_STALL_AFTER and
-	// DISPATCH_TEST_HORIZON_WARN_EVERY, under the test hooks), so a test whose wait keys on the
+	// DISPATCH_TEST_HORIZON_WARN_EVERY, in dispatchd-test), so a test whose wait keys on the
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration

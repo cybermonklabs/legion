@@ -17,6 +17,7 @@ Every Dispatch setting the server and its subcommands read is a row of one table
 `main` reads each row once, every reader takes its value from that read, and a test fails on any other environment read in `cmd/dispatch` or `internal/dispatch`.
 `envoy-dispatch settings` prints the table (name, `_FILE` form, default, whether it is required, and a one-line description) without a database or a listener, and the docs site's Dispatch configuration reference is generated from it:
 those are where every setting is listed.
+`dispatchd-test settings` prints the same table and, after it, the end-to-end tests' own `DISPATCH_TEST_*` settings, which only that build takes (dispatchd-test, below).
 The items below add only what a setting's one line cannot say.
 
 Each item below names a variable, then its purpose.
@@ -74,18 +75,6 @@ Each item below names a variable, then its purpose.
   The check reads the clock on each request, so the end takes effect at that instant, with no restart.
   Set it only once no client a deployment runs still calls `/api/v1`.
   The web app sets no `User-Agent` of its own, so its requests carry its browser's and the access log does not name it.
-
-- `DISPATCH_TEST_HOOKS`
-
-  Set to `1` to mount test-only routes: `POST /api/v1/live/_test/disconnect` closes every open live socket with 1012 (restart), and `POST /api/v1/live/_test/rotate` closes every one with 4001 (`max age`);
-  `POST /api/v1/agents/{session_id}/stream/_test/publish` (needs the `person` scope) feeds the in-memory agent relay, with `as=drop` ending agent views as `dropped`;
-  `POST /api/v1/artifacts/_test/quiesce` closes every live document and waits for settlements;
-  `POST /api/v1/artifacts/{id}/_test/outside-schema` writes the crafted malformed document e2e uses;
-  `POST /api/v1/artifacts/{id}/_test/newer-content` appends an element no build knows, so the document holds newer content;
-  and `POST /api/v1/writes/_test/slow` `{method, path, delay_ms}` makes every keyed run of that method and exact path wait `delay_ms` once its key is claimed.
-  The first four act on every process serving the database, whichever one the call reached (Running more than one process, below), and the flag costs each process one more Postgres connection outside the shared pool, the one those hooks listen on.
-  A hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment (`POST /api/v2/_test/live/disconnect`, `POST /api/v2/_test/artifacts/{id}/outside-schema`), mounted only with this flag, and the `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
-  Leave unset in every real deployment.
 
 - `DISPATCH_DEV_SIGNIN`
 
@@ -438,7 +427,7 @@ The token may call, on `/api/v2`, the route each of them has as its successor in
 A successor that takes several operations by the body's `state` takes the token for the states the list's entries name: `PUT /api/v2/credential-requests/{id}/state` for `approved` and `denied` and not `dismissed`, `PUT /api/v2/asks/{id}/state` for `answered` and not `resolved`, `retracted` or `declined`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` for `kept`.
 Any other state such a route declares is `403 APPROVE_ONLY_TOKEN` once the decoder has read the body within the route's bound: after the route's scope, login, project and session checks, and before the authority gate's rules, the keyed layer and the handler (`gateApproveOnlyStates`).
 A state the route does not declare is the decoder's `400 STATE_INVALID`.
-The `/api/v2` document lists the `403` on the operations the token may not call whole but those of the delivery and Legion rows of the INFRA-979 tree and of the test hooks, which list no refusal codes.
+The `/api/v2` document lists the `403` on the operations the token may not call whole but those of the delivery and Legion rows of the INFRA-979 tree, which list no refusal codes.
 The list is compiled against the route table once, as the table is built (`applyApprovePolicy`), and the table's rows carry what it admits.
 A table the list does not map onto is refused when it is built, so Dispatch does not start: an entry that names a route the table does not mount or names a route twice, a successor that is missing, deleted or not mounted, a state the successor does not declare or a state for a successor that takes none, a state for a successor the decoder does not read, where no state check holds the token, and no state for a successor that takes several operations by state.
 Every other route of the table, and `GET /ws/live`, answers it `403 APPROVE_ONLY_TOKEN` (`contracts.DispatchApproveOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes and everything else it does.
@@ -585,6 +574,37 @@ For a Google Cloud deployment, use `envoy-infra:gcp:Dispatch` from `packages/env
 It supplies the private Cloud SQL connection, the tailnet entry point, and the pod environment this binary needs;
 see that component's README for its inputs, the IAM grant it writes and the one the consumer writes.
 
+## dispatchd-test
+
+`dispatchd-test` is this server built with the Go tag `testhooks`: `go build -tags testhooks -o dispatchd-test ./cmd/dispatch`, run from `packages/envoy`.
+Every launcher of the test hooks starts it:
+the browser suite (`packages/dispatch/e2e/run-server.sh`), `scripts/e2e/verification-results.sh`, this directory's process tests and the acceptance image, which the `dispatchd-test` stage of `docker/Dockerfile` builds.
+It serves what the production build serves, and beside it the test hooks and the end-to-end tests' own settings.
+The production build, `go build ./cmd/dispatch` with no tag, compiles neither:
+it mounts no hook, and it refuses to start when any of the 26 `DISPATCH_TEST_*` settings is set, naming it (`DISPATCH_TEST_SETTLE_DELAY is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it`).
+A `DISPATCH_TEST_` variable that is no setting of either build, such as the tests' `DISPATCH_TEST_DATABASE_URL`, is never read.
+
+`dispatchd-test settings` prints the table `envoy-dispatch settings` prints and then the end-to-end tests' settings, each with its default and its one line (`cmd/dispatch/settings_testhooks.go`).
+The docs site's configuration reference is generated from `envoy-dispatch settings`, so it lists the production build's settings alone.
+
+A test hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment (`POST /api/v2/_test/live/disconnect`, `POST /api/v2/_test/artifacts/{id}/outside-schema`), and Routes, below, lists each.
+`POST /api/v1/live/_test/disconnect` closes every open live socket with 1012 (restart), and `POST /api/v1/live/_test/rotate` closes every one with 4001 (`max age`);
+`POST /api/v1/agents/{session_id}/stream/_test/publish` (needs the `person` scope) feeds the in-memory agent relay, with `as=drop` ending agent views as `dropped`;
+`POST /api/v1/artifacts/_test/quiesce` closes every live document and waits for settlements;
+`POST /api/v1/artifacts/{id}/_test/outside-schema` writes the crafted malformed document e2e uses;
+`POST /api/v1/artifacts/{id}/_test/newer-content` appends an element no build knows, so the document holds newer content;
+and `POST /api/v1/writes/_test/slow` `{method, path, delay_ms}` makes every keyed run of that method and exact path wait `delay_ms` once its key is claimed.
+The first four act on every process serving the database, whichever one the call reached (Running more than one process, below), and each `dispatchd-test` process holds one more Postgres connection outside the shared pool, the one those hooks listen on.
+A hook's `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
+`dispatchd-test openapi` writes the hooks' own OpenAPI document beside the two public ones (Routes, below).
+
+A test hook, and a seam only a test sets, is in a file under `//go:build testhooks`, and where production code calls it, a `!testhooks` twin beside it does nothing or answers a zero value (`cmd/dispatch/AGENTS.md`).
+So every `go test` and `go vet` of the module passes `-tags testhooks` (Tests, below), and the untagged `go vet ./...` fails on a file that names a tag-only symbol without the tag.
+
+A build from before the `testhooks` tag, such as the previous release that the two-build test and the browser suite's cross-build run start (`scripts/build-dispatch-build.sh`), mounts its hooks and takes the other `DISPATCH_TEST_*` settings only with `DISPATCH_TEST_HOOKS=1`.
+So every launcher that can start such a build still sets `DISPATCH_TEST_HOOKS=1`, for one release (`test-hooks-setting` in `packages/dispatch/e2e/acceptance/root-deletes.txt`).
+`dispatchd-test` takes that setting and ignores it, and the production build refuses it as it refuses every other test setting.
+
 ## Webhook redelivery
 
 GitHub does not redeliver a webhook delivery that failed.
@@ -596,7 +616,7 @@ Both endpoints accept only an App JWT, which is why Dispatch runs this.
 The webhook the App delivers to is the Envoy listener's `/webhook/github`.
 A redelivery carries the original `X-GitHub-Delivery`, and the listener publishes GitHub envelopes under a JetStream MsgId of it.
 So redelivering a delivery that did reach the stream adds nothing to the stream.
-`DISPATCH_TEST_REDELIVERY_INTERVAL` replaces the sweep's two minutes for an end-to-end test, and a deployment never sets it.
+`DISPATCH_TEST_REDELIVERY_INTERVAL` replaces the sweep's two minutes for an end-to-end test, and only `dispatchd-test` takes it (dispatchd-test, above).
 
 - Every failed delivery is asked for again, whatever status code its failed attempts carry:
   a 5xx, an attempt GitHub could not complete, and a 4xx alike (the listener's 401 for a signature it cannot check, 400 for a body it cannot use, 422 for a publish NATS refused), since what the listener cannot take now it may take later.
@@ -934,7 +954,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   `heads_failed` counts the heads whose read failed, `heads_waiting` those whose record carries nothing after their read (no webhook has marked it, or it holds no check run), both left unread to read again after a wait, `heads_held` the heads the pass left out because they wait still, and `heads_given_up` those stamped for a failure no later read mends.
   `read_requests_read` and `read_request_requests` are the read requests this process's verify loop answered with a whole read since the line before, and the GitHub requests those reads sent.
   A process that answers read requests and runs no pass writes no pass line, so each answer's requests are also on its own line, `ci verify read a held head from GitHub`, and the hourly App check's requests are counted only in the rate reading, under `ci_reconcile`.
-  `DISPATCH_TEST_CI_RECONCILE_INTERVAL` replaces the 5 minutes for an end-to-end test, and a deployment never sets it; it is the pass's bound as well as the loop's period.
+  `DISPATCH_TEST_CI_RECONCILE_INTERVAL` replaces the 5 minutes for an end-to-end test, and only `dispatchd-test` takes it (dispatchd-test, above); it is the pass's bound as well as the loop's period.
 
 - Every pass also records itself in `ci_reconcile_passes`, which is that line in a table anyone can read a day later, and one thing the line does not carry: how the pass ended.
   The pass writes its row when it starts, with its process's `server_processes` instance id and the moment it started, and fills the rest in when it ends: the end time, four counts its line carries (`rest_requests`, the line's `requests`; `records`; `heads`; and `heads_known`, the line's `heads_unread`) and how it ended (`complete`, `deadline`, `rate_limit` or `cancelled`, which are the whole set the column's check allows).
@@ -1374,7 +1394,7 @@ refused, a process logs at WARN which live process refuses it and waits up to on
 the process logs `msg="dispatch: stopped while
 waiting for admission to the registry of live server processes"` at INFO and exits 0).
 So a restart after a kill, whose dead process's row still counts as live, starts once that row lapses, while a live process, heartbeating every 5 seconds, keeps refusing.
-`DISPATCH_TEST_PROCESS_HEARTBEAT` replaces those 5 seconds for an end-to-end test, the live window staying three beats of it, and a deployment never sets it.
+`DISPATCH_TEST_PROCESS_HEARTBEAT` replaces those 5 seconds for an end-to-end test, the live window staying three beats of it, and only `dispatchd-test` takes it (dispatchd-test, above).
 A process with a minted key therefore refuses beside any live process, and a process refuses beside it;
 processes that share one data directory share its key and start.
 A pod rolled with a changed secret beside pods that hold only the old key refuses the same way, so the roll stalls on the new pod while the old ones keep serving.
@@ -1507,7 +1527,7 @@ What the two processes share, and what each keeps to itself:
   A targeted message to such a session is queued instead at that moment:
   when neither the listener's registry nor its known-session store holds the session, Dispatch publishes the message on the session's own subject, `notifications.agent.<session>`, under the dedupe key the listener's send would have used, and records the attempt `queued` (`api/message_queue_publish.go`).
   The listener finds no record of the session, waits once for its agent wait (`ENVOY_UNPLACEABLE_RETRY_WINDOW`) and then reports the agent wake, and the session reads the copy when it registers again under its id within the stream's 72 hours.
-  A process with no NATS (`DISPATCH_NATS_DISABLED=1` without test hooks), a failed publish, a role target, a send whose request set `connected_only`, and a model or thinking switch, which is sent `connected_only` whatever its request says, still settle `failed`.
+  A process with no NATS (`DISPATCH_NATS_DISABLED=1` in the production build), a failed publish, a role target, a send whose request set `connected_only`, and a model or thinking switch, which is sent `connected_only` whatever its request says, still settle `failed`.
   A process killed during the wait leaves the attempt to the delivery sweep.
 
 - Times that one process writes and another compares come from the database's clock, never a host's:
@@ -1577,13 +1597,13 @@ What the two processes share, and what each keeps to itself:
   the process whose insert into `delivery_run_warnings` (migration `0161`) writes the run's row logs it, and every other process finds the row and stays quiet.
   A database that cannot record the row leaves the process to log it anyway.
 
-- A test hook acts on every process (`DISPATCH_TEST_HOOKS=1` only, so never in a real deployment).
+- A test hook acts on every process (`dispatchd-test` alone, so never in a real deployment).
   A browser suite against two processes holds its page's stream, delivery socket, document and conversation viewer on whichever process the page reached, and calls a hook on whichever its request reaches.
-  So each process with the hooks on listens on `dispatch_test_hooks` on a connection of its own, holding on it a session-level advisory lock keyed by that connection's backend pid, which dies with the connection;
+  So each `dispatchd-test` process listens on `dispatch_test_hooks` on a connection of its own, holding on it a session-level advisory lock keyed by that connection's backend pid, which dies with the connection;
   a hook call notifies every process, each acts on itself and acknowledges, and the call answers once every process that held a lock when it was sent has acknowledged or died, or `504 TEST_HOOK_TIMEOUT` after ten seconds naming the lock keys that never answered (`api/test_hooks_fanout.go`).
   `quiesce` therefore answers only once no process has a document open.
   A published frame larger than one notification's 8000 bytes travels in several, sent in one transaction.
-  That connection is one more per process outside the shared pool, under the test hooks alone.
+  That connection is one more per `dispatchd-test` process outside the shared pool.
 
 - The registry of live server processes is shared.
   Each process stamps its `server_processes` row every 5 seconds, on a one-connection pool of its own, and counts as live while that heartbeat is within 15 seconds of the database's `now()`;
@@ -1806,7 +1826,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   build N would ignore it and do the request without it.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
-  A test hook (`/_test/…`, mounted only under `DISPATCH_TEST_HOOKS`) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
+  A test hook (`/_test/…`, which only `dispatchd-test` mounts) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
 
 - **Routes.**
   A route is added freely.
@@ -1962,9 +1982,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Main carries the same path for any lapse, such as a stalled database; the lapse here needs earlier processes with no dashboard, which the image never runs.
   This was found by reading the code (`processes.go` `Live`, `admit`, `renew`), not measured.
 
-The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild
+The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild,testhooks
 ./cmd/dispatch`, CI job `dispatch-two-builds`).
-`packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS.
+`packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, with `-tags testhooks` where that commit's tree holds the tag, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS.
+A previous release from before the tag mounts its hooks only with `DISPATCH_TEST_HOOKS=1`, which the test sets for every process it starts (dispatchd-test, above).
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
 On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's own passes (the block-index tick's object pass and the decisions step's phase 1) to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
 It also runs the page admission across the earlier build's departure.
@@ -2103,9 +2124,9 @@ A process that finds it held tries again
   The webhook redelivery sweep (Webhook redelivery, above; `redeliver.Interval`) runs every 2 minutes, its first sweep at start.
   Each waits the interval less up to a tenth of it after every pass (`duty.JitteredWithin`), drawn afresh every time, so no wait is longer than the interval and two processes' passes drift apart rather than ticking in step.
   Each hands its lease a period of 0.9 of its interval (`duty.LeasePeriod`), which every wait is longer than, so a lone process's pass is never refused as a period its own last pass served.
-  `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL` replaces the delivery reconcile's 5 minutes for an end-to-end test, and a deployment never sets it.
-  `DISPATCH_TEST_REDELIVERY_INTERVAL` replaces the sweep's 2 minutes for an end-to-end test, and a deployment never sets it.
-  `DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1` runs the architecture import's first pass as the process starts, rather than after the random delay, for an end-to-end test that must see a pass inside its window, as `DISPATCH_TEST_RECONCILE_AT_START=1` does for the delivery reconcile, and a deployment never sets either.
+  `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL` replaces the delivery reconcile's 5 minutes for an end-to-end test, and only `dispatchd-test` takes it.
+  `DISPATCH_TEST_REDELIVERY_INTERVAL` replaces the sweep's 2 minutes for an end-to-end test, and only `dispatchd-test` takes it.
+  `DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1` runs the architecture import's first pass as the process starts, rather than after the random delay, for an end-to-end test that must see a pass inside its window, as `DISPATCH_TEST_RECONCILE_AT_START=1` does for the delivery reconcile, and only `dispatchd-test` takes either.
   GitHub has no feed of what these three would miss.
   A reconcile pass reads the pull request heads first: the rows a write left unread and the rows an older attribution rule judged, never a row a read has stamped on a timer (`delivery.ListStalePullRequestHeads`).
   It runs whether or not the deployment has delivery settings and outside the deploy repository's permission check (`Reconcile.runOnce`), since every deployment compares a recorded result with those heads;
@@ -2150,7 +2171,7 @@ A process that finds it held tries again
 
 - The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends and clears the answer runs the going routes leave behind (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
   its pass records its period in `duty_passes` like the timers above, so the other process's tick inside a period already served skips.
-  `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` replaces the minute for an end-to-end test, and a deployment never sets it.
+  `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` replaces the minute for an end-to-end test, and only `dispatchd-test` takes it.
   No notification replaces this timer, which is why it is the one piece of maintenance that stayed one:
   a key passes its window by the clock alone, an answer run passes its own and a search record its 90 days by the clock too, and a delivery is owed because the process holding it died, which commits nothing to announce.
   It keeps the lease name the suggestion outcome sweep carried this work under, so during a roll the earlier release's pass and this one still exclude each other on it.
@@ -2182,10 +2203,10 @@ Each read runs in a read-only transaction of its own, under three bounds:
 
 - A client deadline of 10 s for each table, which also covers taking a connection from the pool, a dial or a wait for a free one included.
   At that deadline pgx closes the connection and asks the server to cancel the statement.
-  `DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT` replaces that deadline for an end-to-end test with one past the statement timeout, and a deployment never sets it.
+  `DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT` replaces that deadline for an end-to-end test with one past the statement timeout, and only `dispatchd-test` takes it.
 
 The two reads run one after the other before the server listens, so they delay the boot by at most 20 s in all; a lock on a table alone delays it by about 5 s for that table.
-`DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT` replaces the 5 s lock timeout for an end-to-end test with one of at least 1 ms (the reads send it to Postgres in whole milliseconds, and Postgres reads a `lock_timeout` of `0ms` as none), the statement timeout staying 1 s past it and the client deadline 4 s past that, and a deployment never sets it.
+`DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT` replaces the 5 s lock timeout for an end-to-end test with one of at least 1 ms (the reads send it to Postgres in whole milliseconds, and Postgres reads a `lock_timeout` of `0ms` as none), the statement timeout staying 1 s past it and the client deadline 4 s past that, and only `dispatchd-test` takes it.
 The read takes ACCESS SHARE on its table and holds it until its transaction rolls back or its connection ends, normally milliseconds after the read; no statement timeout bounds how long it holds it.
 Row writes go on beside it, but a `TRUNCATE` or another statement that wants ACCESS EXCLUSIVE waits behind it for that long.
 A read that fails, a timeout included, gives `unknown` and the error in `search_text_versions_rows_error` or `search_text_versions_fill_rows_error`, and the boot goes on.
@@ -5829,17 +5850,20 @@ each mounted `/api/v2` route, sorted by path then method.
 `GET /api/v1` answers every mounted `/api/v1` route with its `method`, `path`, `auth`, `scopes` (left out for none) and `description`, sorted by path then method.
 `envoy-dispatch routes` prints `GET /api/v1`'s body and `envoy-dispatch routes --version 2` prints `GET /api/v2`'s, from the table alone, with no database or listener and never a test hook;
 the docs site's HTTP API reference is generated from both, one page per version, the `/api/v1` page marked deprecated.
-`envoy-dispatch openapi` writes the OpenAPI 3.1 document of each version of the API where the repository commits it, each with that version's test hooks in and each hook's operation marked `x-test-hook`, from the table and the Go types its rows declare and nothing else:
+`envoy-dispatch openapi` writes the OpenAPI 3.1 document of each version of the API where the repository commits it, of every route that version serves with no test hook, from the table and the Go types its rows declare and nothing else:
 `packages/contracts/schemas/dispatch-openapi.json` for `/api/v1`, from the Shape each route's declaration states (`routeDecl.Shape`, in the Go types of `internal/dispatch/api/routes_shapes.go`),
 and `packages/contracts/schemas/dispatch-openapi-v2.json` for `/api/v2`, from each `/api/v2` row's declared query, body and answer types.
-`--check` writes nothing: it compares both committed documents with a fresh render, printing a unified diff for each that differs and exiting 1.
-`--version 1` or `--version 2` takes that version's document alone, and `--out <path>`, which needs `--version`, writes it to that file instead (`-` for standard output), or with `--check` compares that file.
-The `/api/v2` document lists, for the operation of a `/api/v2` row, the refusal codes it can answer with their statuses (`x-refusal-codes`), but those that no layer of the mount writes, and every code `/api/v2` can answer, once, under `components.x-refusal-codes`; the operations of the test hooks (`/api/v2/_test/…`) list none.
+The two public documents are the same bytes in both builds, and neither describes a test hook.
+`dispatchd-test openapi` (`go run -tags testhooks ./cmd/dispatch openapi`) writes them and a third, `packages/contracts/schemas/dispatch-openapi-test-hooks.json`: each test hook at its `/api/v1` path and at its `/api/v2/_test` path, each operation marked `x-test-hook`, and under `components.x-refusal-codes` every code only a hook answers.
+`--check` writes nothing: it compares each committed document of its build with a fresh render, printing a unified diff for each that differs and exiting 1, so only `go run -tags testhooks ./cmd/dispatch openapi --check` holds the hooks' document to the table.
+`--version 1` or `--version 2` takes that version's public document alone, and `--out <path>`, which needs `--version`, writes it to that file instead (`-` for standard output), or with `--check` compares that file.
+The `/api/v2` document lists, for the operation of a `/api/v2` row, the refusal codes it can answer with their statuses (`x-refusal-codes`), but those that no layer of the mount writes, and every code `/api/v2` can answer, once, under `components.x-refusal-codes`; the operations of the hooks' document list none.
 The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their `/api/v1` shape, so their operations list no refusal codes, a query key they do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The test hooks keep their `/api/v1` rules the same way: a query key they do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
-The clients' TypeScript types are rendered from the committed documents (`@legion/contracts` from the `/api/v1` one, `@legion/contracts/dispatch-api-v2` from the `/api/v2` one), so a route added to the table reaches them with no type hand-written for it.
+The clients' TypeScript types are rendered from the committed documents (`@legion/contracts` from the `/api/v1` one, `@legion/contracts/dispatch-api-v2` from the `/api/v2` one, and `@legion/contracts/dispatch-api-test-hooks`, the end-to-end client's hook types, from the hooks' one), so a route added to the table reaches them with no type hand-written for it.
 Each route is a file of its own in `internal/dispatch/api`, `route_<path>+<method>.go` (`internal/dispatch/routefile` names it): each `/api/v1` route but the INFRA-979 tree's holds one `declareRoute(routeDecl{...})` that states every fact of the route (`routeDecl` in `routes_table.go`), the `/api/v2` route that answers it among them (`Successor`), and each `/api/v2` route but a test hook's holds one `declareRow(func(s *server) routeRow { ... })`, whose named columns state every fact of it (`routes_versions.go`).
 A row of the INFRA-979 tree serves both versions from the one `declareRow` of its `route_api_v2_<path>+<method>.go` file, and a test hook's `/api/v2/_test` route comes from its `/api/v1` declaration, which names no `Successor`: `testHookRoutes` makes that route the successor of the hook's `/api/v1` path.
+A test hook's route file opens with `//go:build testhooks`, so only `dispatchd-test` compiles it, and the adopter below writes that line on each hook's file it splits out.
 A `/api/v1` route a merge on main added after `/api/v2`'s freeze names no `Successor` until its `/api/v2` route lands, and `internal/dispatch/api/testdata/v1-awaiting-v2-routes.txt` lists each such route, exactly (`TestAwaitingV2RoutesMatchTheAwaitingList`).
 A branch made before routes moved into files adopts that layout in its merge of main with the adopter, run from `packages/envoy` of a checkout that holds it, with the branch's worktree on a clean tree:
 
@@ -6124,81 +6148,81 @@ Each item below names a path with its method and identity, then its purpose.
   It is answered above the router, so it is never the dashboard's shell, and whoever reaches the HTTP port can read it.
   Nothing scrapes it yet.
 
-- `/api/v1/artifacts/_test/quiesce` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+- `/api/v1/artifacts/_test/quiesce` (POST; cookie, trusted header, or bearer; `dispatchd-test` only)
 
   Close every live document on every process and wait for the settlements in flight, answering once every process has; not mounted otherwise.
 
-- `/api/v1/artifacts/_test/rooms` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+- `/api/v1/artifacts/_test/rooms` (GET; cookie, trusted header, or bearer; `dispatchd-test` only)
 
   List the documents this process holds a room of now: `{"rooms": [artifact id, ...]}`.
   Not mounted otherwise.
 
-- `/api/v1/artifacts/{id}/_test/outside-schema` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+- `/api/v1/artifacts/{id}/_test/outside-schema` (POST; cookie, trusted header, or bearer; `dispatchd-test` only)
 
   Write the crafted malformed tree e2e uses; not mounted otherwise.
 
-- `/api/v1/artifacts/{id}/_test/newer-content` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+- `/api/v1/artifacts/{id}/_test/newer-content` (POST; cookie, trusted header, or bearer; `dispatchd-test` only)
 
   Append an element no build knows, so the document holds newer content (the cross-build browser test); not mounted otherwise.
 
-- `/api/v1/artifacts/{id}/_test/room-counters` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+- `/api/v1/artifacts/{id}/_test/room-counters` (GET; cookie, trusted header, or bearer; `dispatchd-test` only)
 
   What this process did with the document since the process started, and what its room holds now:
   `{"room_failures": n, "lock_waiting_compactions": n, "room_closes": n, "notified_head": n, "swept_head": n, "listen_stands": n, "notified_issue_closes": n, "rechecked_issue_closes": n, "relayed_awareness": {"<client>": {"states": n, "removals": n, "expired": n}, ...}, "settlement_resumptions": [RFC 3339 time, ...], "awareness_clients": n}` - its room failures, lock-waiting compactions, closes of a room of the document by the service (a replaced history, an issue's close or reopen, a failed room's eviction, shutdown;
   not ygo's idle retirement), the highest version its room of the document held every update through after a catch-up another process's notification asked for, or its retry (not a room's start, the retry of a catch-up nothing notified, or a catch-up asked again after a replaced history), and after the sweep each `LISTEN` that stands runs, the `LISTEN`s its listener has stood up (one at start, one more for each redial; the same for every document), the notifications that the document's issue closed or reopened that its issue-open lane applied (not the recheck after a `LISTEN`, nor the append gate's close of a room whose append it refused) and, apart from them, the closes of its room the recheck after a `LISTEN` made (not a recheck that found the room's record matching the issue), per awareness client the states and removals of that client its room took from other processes' notifications (not an entry it dropped as stale, nor a change the room made itself) and, apart from them, the room's removals, with no notification, of a client it took from another process (its expiry of that client, or a local peer's frame that removes it), the time of each settlement-resumption pass that armed the document's owed settlement, and the awareness client entries its room of the document holds now (0 with no room here), which `maxAwarenessClientsPerRoom` bounds.
   Not mounted otherwise.
 
-- `/api/v1/artifacts/{id}/_test/hold-persistence` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+- `/api/v1/artifacts/{id}/_test/hold-persistence` (POST; cookie, trusted header, or bearer; `dispatchd-test` only)
 
   Take `{"duration": "<Go duration>"}` and hold every append of a browser update that this process's rooms of the document make, for that long from now;
   `204` once the hold is set, `400 DURATION_INPUT` for a duration that is not positive.
   Not mounted otherwise.
 
-- `/api/v1/artifacts/{id}/_test/live-write-pauses/{point}` (PUT; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+- `/api/v1/artifacts/{id}/_test/live-write-pauses/{point}` (PUT; cookie, trusted header, or bearer; `dispatchd-test` only)
 
   Park the document's next live write on this process at `{point}`: `after-first-append` (it holds the document's lock) or `after-commit` (before its publish).
   `204` once armed, `409 PAUSE_ARMED` when a pause is armed already, `400 PAUSE_POINT_INPUT` for another point.
   Not mounted otherwise.
 
-- `/api/v1/artifacts/{id}/_test/live-write-pauses/{point}` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+- `/api/v1/artifacts/{id}/_test/live-write-pauses/{point}` (GET; cookie, trusted header, or bearer; `dispatchd-test` only)
 
   Wait up to `?wait` (a Go duration, 10 s when absent) for a write to park at the armed pause: `{"parked": true}`, or `{"parked": false}` when none did.
   `404 PAUSE_NOT_ARMED` when no pause is armed.
   Not mounted otherwise.
 
-- `/api/v1/artifacts/{id}/_test/live-write-pauses/{point}` (DELETE; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+- `/api/v1/artifacts/{id}/_test/live-write-pauses/{point}` (DELETE; cookie, trusted header, or bearer; `dispatchd-test` only)
 
   Disarm the pause and let the write parked there continue: `{"parked": bool}`, whether a write had parked.
   `404 PAUSE_NOT_ARMED` when no pause is armed.
   Not mounted otherwise.
 
-- `/api/v1/live/_test/disconnect` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+- `/api/v1/live/_test/disconnect` (POST; cookie, trusted header, or bearer; `dispatchd-test` only)
 
   Close every open live socket on every process with 1012, as a restart does; not mounted otherwise.
 
-- `/api/v1/live/_test/rotate` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+- `/api/v1/live/_test/rotate` (POST; cookie, trusted header, or bearer; `dispatchd-test` only)
 
   Close every open live socket on every process with 4001 (`max age`); not mounted otherwise.
 
-- `/api/v1/agents/{session_id}/stream/_test/publish` (POST; cookie, trusted header, or bearer; needs the `person` scope; `DISPATCH_TEST_HOOKS=1`)
+- `/api/v1/agents/{session_id}/stream/_test/publish` (POST; cookie, trusted header, or bearer; needs the `person` scope; `dispatchd-test` only)
 
   Feed every process's in-memory agent relay;
   `as=drop` ends agent views as `dropped`, so the page subscribes again and rebuilds from the replay; not mounted otherwise.
 
-- `/api/v1/writes/_test/slow` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+- `/api/v1/writes/_test/slow` (POST; cookie, trusted header, or bearer; `dispatchd-test` only)
 
   `{method, path, delay_ms}` arms or replaces a delay for that method and exact request path, and `delay_ms: 0` removes it:
   every keyed run of it waits `delay_ms` on its handler's context once its key is claimed, and a context that ends during the wait answers `503 SLOW_WRITE_CUT_OFF` with the handler never run; a bad body is `400`.
   It arms the process the call reached, not every process.
   Not mounted otherwise.
 
-- `/api/v1/settings/new-issue/_test` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+- `/api/v1/settings/new-issue/_test` (POST; cookie, trusted header, or bearer; `dispatchd-test` only)
 
   `{label, session}` replaces what `GET /api/v1/settings/new-issue` answers on the process the call reached, in place of what that process's environment set; an empty value is none, and a bad body is `400`.
   A browser test reads the bar with a label and a session configured and then with the session cleared, which no deployment setting can change while the server runs.
   Not mounted otherwise.
 
-- `/api/v1/messages/_test/queued` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+- `/api/v1/messages/_test/queued` (GET; cookie, trusted header, or bearer; `dispatchd-test` only)
 
   List the targeted messages this process queued itself for a session that neither the listener's registry nor its known-session store held, oldest first, each as the envelope that session's own subject would hold:
   `{"queued": [{subject, dedupe_key, event_id, source, payload_summary, payload, urgency}]}`.
@@ -8615,29 +8639,33 @@ Each item below names a status and code, then its meaning.
 ```sh
 cd packages/envoy
 export DISPATCH_TEST_DATABASE_URL='postgres://postgres:dispatch@127.0.0.1:55432/dispatch?sslmode=disable'
-go test -timeout 20m ./internal/dispatch/api
-go test -timeout 20m $(go list ./internal/dispatch/... ./cmd/dispatch/... | grep -v '/internal/dispatch/api$')
+go test -tags testhooks -timeout 20m ./internal/dispatch/api
+go test -tags testhooks -timeout 20m $(go list -tags testhooks ./internal/dispatch/... ./cmd/dispatch/... | grep -v '/internal/dispatch/api$')
+go vet -tags testhooks ./...
 go vet ./...
 ```
+
+Every `go test` and `go vet` of the module passes `-tags testhooks`, the tag of the test hooks and of the seams only a test sets (dispatchd-test, above), and a suite with a tag of its own joins the two (`-tags multiprocess,testhooks`).
+The untagged `go vet ./...` vets the production build, and fails on a file that names a tag-only symbol without the tag, as CI's `envoy-go-build` job does.
 
 `internal/dispatch/api` alone takes close to `go test`'s default ten-minute package deadline (about 600 s), so it runs first and on its own, with 20 minutes, as CI's `envoy-go` job runs it (`docs/testing.md`, "Go's package deadline").
 
 `./scripts/dev-postgres.sh` prints the database URL to set (Local Postgres, above).
 Its server preloads `pg_stat_statements` (`-c shared_preload_libraries=pg_stat_statements`), which the priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from; that test stops where the server does not preload the module.
 When `dispatch-pg` already exists on the pinned image, the script reads `shared_preload_libraries` from its server; where `pg_stat_statements` is missing (a container created before the script passed that argument), the script refuses it and prints the move-aside commands that dump its databases and restore them into a new container with the module preloaded.
-One test: `go test -run TestName ./internal/dispatch/api`, which needs no deadline of its own.
+One test: `go test -tags testhooks -run TestName ./internal/dispatch/api`, which needs no deadline of its own.
 
 Three suites build only under a tag, and the commands above run none of them.
 A claim about two processes, or two builds, on one database needs evidence from them.
 Each needs `DISPATCH_TEST_DATABASE_URL`.
 
 ```sh
-go test -tags memory -count=1 -timeout 60m ./cmd/dispatch        # resident memory of real servers
-go test -tags multiprocess -count=1 -timeout 30m ./cmd/dispatch  # two servers, one database
+go test -tags memory,testhooks -count=1 -timeout 60m ./cmd/dispatch        # resident memory of real servers
+go test -tags multiprocess,testhooks -count=1 -timeout 30m ./cmd/dispatch  # two servers, one database
 bash scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 bash scripts/build-dispatch-build.sh --commit edb69e0d7588ec037847182e74a04a343a0664c9 --out "$TMPDIR/dispatch-first-rollout"
 DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD="$TMPDIR/dispatch-first-rollout" \
-  go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # this build beside earlier ones
+  go test -tags twobuild,testhooks -count=1 -timeout 30m ./cmd/dispatch   # this build beside earlier ones
 ```
 
 "Two builds at once", above, says what the two-build test runs and why it needs the first-rollout build.

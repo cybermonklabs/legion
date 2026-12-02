@@ -416,9 +416,9 @@ func readSchemaVersion(ctx context.Context, health *pgxpool.Pool) (int, error) {
 // held only while something subscribes to them, the events outbox's listener, the process's shared
 // listener hub (pglisten.Hub, on which the document rooms' room sync and cmd/dispatch's woken
 // background loops are registered, one connection for all of their channels) and the document
-// rooms' NOTIFY sender - and a sixth, the
-// test hooks' (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone, which production never
-// sets. Each connection is hijacked as soon as it is opened, so it leaves with its caller and the
+// rooms' NOTIFY sender - and a sixth, the test hooks' (api/test_hooks_fanout.go), in
+// dispatchd-test alone, the build with -tags testhooks, which no deployment runs. Each connection
+// is hijacked as soon as it is opened, so it leaves with its caller and the
 // pool holds none between dials: what one bounds is dials in flight, not connections held. A
 // caller redialling while another dials waits that dial out, which is what a loop that dials and
 // then waits for notifications for the life of the process can afford, and what the sender's
@@ -428,7 +428,7 @@ const listenerPoolSize = 1
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
 // shared pool's configuration and hijacked, so it holds no shared connection. The caller closes it.
 // The events outbox (outbox/lease.go) holds one for the life of the process, as does the test
-// hooks' fan-out (api/test_hooks_fanout.go) under DISPATCH_TEST_HOOKS; the delivery hub
+// hooks' fan-out (api/test_hooks_fanout.go) in dispatchd-test; the delivery hub
 // (api/delivery_live_hub.go) and the event stream relay (api/event_stream_relay.go) each hold one
 // while something subscribes to them, and close it when the last subscriber leaves. A connection
 // of the shared pool held that long would be one fewer for every request, and a LISTEN on a
@@ -680,8 +680,8 @@ const registryPoolSize = 1
 // outbox's LISTEN is its own rather than a registration on the hub, as the delivery hub's and the
 // relay's are: cmd/dispatch builds the outbox only with NATS, and the LISTEN starts and stops
 // inside outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks'
-// fan-out (api/test_hooks_fanout.go) holds a sixth under DISPATCH_TEST_HOOKS alone, which
-// production never sets, so it is not counted here.
+// fan-out (api/test_hooks_fanout.go) holds a sixth in dispatchd-test alone, the build with
+// -tags testhooks, which no deployment runs, so it is not counted here.
 const listenerConnections = 5
 
 // ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres:

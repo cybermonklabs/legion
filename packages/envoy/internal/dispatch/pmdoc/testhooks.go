@@ -22,8 +22,8 @@ func createsStaged() bool { return createStaged.Load() }
 // CreateStagedForTest makes this process create each element its manifest reads but stages for
 // the next version, until restore is called: refuseUncreatable refuses none. It changes what a
 // write may create and nothing a reader is told (SchemaCreatable, the editor's offer). Dispatch's
-// test setting DISPATCH_TEST_CREATE_STAGED calls it, and only beside DISPATCH_TEST_HOOKS=1, so a
-// test process can write what the next release creates. restore may be called more than once.
+// test setting DISPATCH_TEST_CREATE_STAGED, which only dispatchd-test takes, calls it, so a test
+// process can write what the next release creates. restore may be called more than once.
 func CreateStagedForTest() (restore func()) {
 	previous := createStaged.Swap(true)
 	return func() { createStaged.Store(previous) }

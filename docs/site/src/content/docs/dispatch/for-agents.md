@@ -489,8 +489,9 @@ and every write takes an `Idempotency-Key`.
 `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
 no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and
-`DELETE` take no `Idempotency-Key`. The test hooks under `/api/v2/_test/`, which a server serves
-only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
+`DELETE` take no `Idempotency-Key`. The test hooks under `/api/v2/_test/` keep their `/api/v1`
+rules the same way. Only `dispatchd-test`, the server built with the Go tag `testhooks` for the
+end-to-end tests, serves them: no deployment serves one, and the document leaves them out.
 
 `/api/v1` is deprecated. Its routes keep their answers but for a few fixes of this release (the
 `unsettled` member a document's text read adds among them), an answer

@@ -8,6 +8,9 @@ It also serves the web app's build, `packages/dispatch/web/dist`; the web app ha
 
 - A setting is a row of the table in `cmd/dispatch/settings.go`, never an `os.Getenv`.
 
+- A test hook, or a seam only a test sets, goes in a `//go:build testhooks` file beside a `!testhooks` twin that does nothing, and a setting only a test sets is a row of `cmd/dispatch/settings_testhooks.go`.
+  `dispatchd-test`, `go build -tags testhooks ./cmd/dispatch`, is that build, and every launcher of the test hooks starts it; the production build holds no hook and refuses each `DISPATCH_TEST_*` setting (README, "dispatchd-test").
+
 - A route is a file of its own in `internal/dispatch/api`, `route_<path>+<method>.go`, holding one `declareRoute(routeDecl{...})` that states every fact of the route (`routeDecl` in `routes_table.go`);
   `internal/dispatch/routefile` names the file.
   A branch made before routes moved into files adopts the layout with `go run ./cmd/dispatch-route-adopt -C <that worktree>`, run from `packages/envoy` of a checkout that holds the command, on a clean tree:

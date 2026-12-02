@@ -966,8 +966,10 @@ declare is refused `400 QUERY_KEY_UNKNOWN`, and every write takes an `Idempotenc
 `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
 lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`
-and `DELETE` take no `Idempotency-Key`. The test hooks under `/api/v2/_test/`, which a server
-serves only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
+and `DELETE` take no `Idempotency-Key`. The test hooks under `/api/v2/_test/` keep their
+`/api/v1` rules the same way. Only `dispatchd-test`, the server built with the Go tag
+`testhooks` for the end-to-end tests, serves them: the production build serves none, and the
+OpenAPI documents of the API leave them out.
 `GET /api/v2` lists every route with its method, who may call it, what it serves and a
 description, with no credential, and the [HTTP API reference](/legion/dispatch/reference/api/) is
 the same list.

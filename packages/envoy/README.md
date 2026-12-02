@@ -113,11 +113,20 @@ Run the Go commands from `packages/envoy`:
 
 ```bash
 go build ./cmd/dispatch ./cmd/listener
-go test -timeout 20m ./...
-go test -count=1 -run '^TestName$' ./internal/bus/
+go build -tags testhooks -o dispatchd-test ./cmd/dispatch
+go test -tags testhooks -timeout 20m ./...
+go test -tags testhooks -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
+go vet -tags testhooks ./...
 go vet ./...
 ```
+
+`testhooks` is this module's base tag: the test hooks, and the seams only a test sets, build
+under it alone, so every `go test` and `go vet` passes it, joined with a suite's own tag
+(`-tags natslive,testhooks`). The untagged `go build ./cmd/dispatch` is the production
+build, which serves no hook and refuses every `DISPATCH_TEST_*` setting, and the untagged
+`go vet ./...` vets that build. `dispatchd-test`, the tagged build, is the server the
+end-to-end tests start (`cmd/dispatch/README.md`, "dispatchd-test").
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing.md` at the repository root, "Go's
@@ -133,9 +142,9 @@ The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and
 prints its URL, and `scripts/database-skips.sh` (`scripts/README.md`) fails a run on any
 skip.
 
-Build tags hold the slow and live suites, which `go test ./...` does not build: among them
-`natslive` (a NATS image, so it needs Docker), `smoke` (the listener image),
-`multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory`
+Build tags hold the slow and live suites, which `go test -tags testhooks ./...` does not
+build: among them `natslive` (a NATS image, so it needs Docker), `smoke` (the listener
+image), `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory`
 (`cmd/dispatch/README.md`, "Tests"). The `ci-job-*.yaml` files in `.github/workflows/` at
 the repository root show how CI runs each.
 

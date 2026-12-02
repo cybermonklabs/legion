@@ -349,10 +349,11 @@ port, each is used as given when set and chosen by the OS when unset; the proxy 
 the servers, since both serve its origin, so A's and B's ports are held first (a
 `held-port.py keep` each) and each server serves on its keeper's port. Both servers sign
 cookies with one key the run generates, so a person stays signed in whichever answers.
-`DISPATCH_E2E_SERVER_BIN` runs a prebuilt `envoy-dispatch` instead of the one `run-server.sh`
-builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of its own (the
-harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds of the server
-against the one database as `DISPATCH_E2E_WEB_DIST_B` puts two builds of the dashboard there;
+`DISPATCH_E2E_SERVER_BIN` runs a prebuilt Dispatch server instead of the `dispatchd-test` that
+`run-server.sh` builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of
+its own (the harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds
+of the server against the one database as `DISPATCH_E2E_WEB_DIST_B` puts two builds of the
+dashboard there;
 `scripts/e2e/dispatch-two-builds.sh` and the cross-build spec below are the proofs that use
 them. It runs
 the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run
@@ -376,9 +377,14 @@ DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
 ```
 
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from
-`packages/envoy`). That build must be `legion-envoy-v30.11.0` or later, which
-`build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs
-since migration `20261111210103`, it serves on the port the harness holds for it, as
+`packages/envoy`). `build-dispatch-build.sh` builds a commit whose tree holds the `testhooks` tag
+with that tag. A build from before the tag mounts its hooks and takes the `DISPATCH_TEST_*`
+settings only with `DISPATCH_TEST_HOOKS=1`, which `run-server.sh` sets for every server it
+starts, for one release (`test-hooks-setting` in `e2e/acceptance/root-deletes.txt`);
+`dispatchd-test` takes it and ignores it. That build must be `legion-envoy-v30.11.0` or later,
+which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every
+project needs since migration `20261111210103`, it serves on the port the harness holds for it,
+as
 A does, and signs cookies with the run's shared key, so no run names a port for B and the run's
 global setup checks it like any other B. `e2e/cross-build.multiprocess.e2e.ts` splits each browser
 context, its page from one build and its API, sockets and `/auth` from the other.

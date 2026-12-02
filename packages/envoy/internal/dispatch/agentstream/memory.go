@@ -9,8 +9,9 @@ import (
 
 // Memory is an in-process Source. The e2e harness runs Dispatch with NATS disabled, so a browser
 // test of the conversation view has no bus to take frames from; a test hook publishes into this
-// instead. It is mounted only where Deps.TestHooksEnabled is set, and it holds a session's
-// frames no longer than the session's viewers are attached.
+// instead. Only dispatchd-test, the build with -tags testhooks, compiles it, for its API to mount
+// (api.Deps.TestHooks). It holds a session's frames no longer than the session's viewers are
+// attached.
 type Memory struct {
 	mu        sync.Mutex
 	next      int

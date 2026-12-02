@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The production build of Dispatch's server (`go build ./cmd/dispatch`, `envoy-dispatch`) holds
+  no test hook: it mounts none of the 32 test hook routes (each hook at its `/api/v1/…/_test`
+  path and at its `/api/v2/_test` path), and it refuses to start when any of the 26
+  `DISPATCH_TEST_*` settings is set, `DISPATCH_TEST_HOOKS` among them, naming that setting.
+  `dispatchd-test`, the same server built with `-tags testhooks`, serves every hook and takes
+  every `DISPATCH_TEST_*` setting with no switch; it takes `DISPATCH_TEST_HOOKS` and ignores it.
+  The browser suite's `run-server.sh`, the end-to-end scripts, the process tests, CI and the
+  acceptance compose file, which builds the Dockerfile's new `dispatchd-test` stage, start
+  `dispatchd-test`, and the release image ships no test binary. `dispatchd-test settings` prints
+  the test settings after the table `envoy-dispatch settings` prints, and
+  `dispatchd-test openapi` writes the hooks' own OpenAPI document. Every `go test` and `go vet`
+  of the module passes `-tags testhooks`, but the untagged runs that check the production build.
+time: 2026-12-02T18:45:09Z
+custom:
+    Issue: INFRA-7385

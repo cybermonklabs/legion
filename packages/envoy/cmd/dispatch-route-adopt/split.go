@@ -31,8 +31,9 @@ const (
 	routeShapesName     = "routeShapes"
 	readClassesName     = "readClasses"
 
-	// hooksCondition is the one condition of routes() whose rows are the test hooks', mounted
-	// only where Deps.TestHooksEnabled is set. readRows refuses a row under any other condition,
+	// hooksCondition is the one condition of the old layout's routes() whose rows are the test
+	// hooks', mounted there only where that layout's Deps.TestHooksEnabled is set (this tree's
+	// hooks build under the testhooks tag instead). readRows refuses a row under any other condition,
 	// and sharedCode cuts the rows of this one alone.
 	hooksCondition = "s.deps.TestHooksEnabled"
 )

@@ -31,8 +31,8 @@ type Leases interface {
 // to. Within the two-key space the other namespaces are the copy locks'
 // (docs.copiedAsksLockNamespace, "COPY"), the owner locks' (store.OwnerLockNamespace, "OWNR"),
 // the owner lock gate's (store.OwnerLockGateNamespace, "OWNG"), the test hooks' (the api
-// package's testHookLockNamespace, "HOOK", taken only under
-// DISPATCH_TEST_HOOKS), a person's marks' (the api package's personMarksLockNamespace, "MARK"),
+// package's testHookLockNamespace, "HOOK", taken only by dispatchd-test, the testhooks build),
+// a person's marks' (the api package's personMarksLockNamespace, "MARK"),
 // a conditional edit's admission's
 // (docs.conditionalEditQueueLockNamespace), the issue dependencies' (api's
 // lockProjectIssueDependencies), the deployment's own issue dependencies' (api's
