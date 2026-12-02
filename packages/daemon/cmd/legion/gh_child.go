@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -76,7 +77,7 @@ var ghChildTestEnviron []string
 // runs with the gh directory dir, "" for none: what a program carrying the GitHub token gh will
 // send keeps (leakguard.TokenChildKeeps for leakguard.TokenOf(environ) and, where that is the
 // directory's and a proxy variable names the airlock (leakguard.NamesAirlock), dir's own token
-// (ghDirToken): PATH, HOME, TMPDIR, TERM, TZ, LANG, the LC_ names and the proxy variables, less
+// (ghconfig.DirToken): PATH, HOME, TMPDIR, TERM, TZ, LANG, the LC_ names and the proxy variables, less
 // the secrets broker's airlock proxy and ALL_PROXY where gh sends its directory's token inside an
 // `agent-secrets` command, unless that token is the airlock's placeholder, which keeps them and
 // the airlock's bundle, SSL_CERT_FILE), and these names, each with what reads it (cli/cli v2.104.0
@@ -125,7 +126,7 @@ var ghChildTestEnviron []string
 func ghChildKeeps(environ []string, dir string) func(name, value string) bool {
 	source, token := leakguard.TokenOf(environ), ""
 	if source == leakguard.DirectoryToken && dir != "" && leakguard.NamesAirlock(environ) {
-		token, _ = ghDirToken(dir)
+		token, _ = ghconfig.DirToken(dir)
 	}
 	tokenChild := leakguard.TokenChildKeeps(environ, source, token)
 	return func(name, value string) bool { return tokenChild(name, value) || ghChildNames[name] }

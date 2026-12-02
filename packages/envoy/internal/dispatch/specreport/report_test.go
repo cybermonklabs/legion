@@ -1,4 +1,4 @@
-package main
+package specreport
 
 import (
 	"os"
@@ -12,7 +12,8 @@ import (
 
 // The reports in testdata are what go test -json wrote, not text written by hand, and
 // testdata/probe/make-reports.sh makes report.jsonl, killed.jsonl and cached.jsonl again from the
-// packages of testdata/probe/cases.
+// packages of testdata/probe/cases. cmd/ci-report's tests run the reporter over testdata/spec and
+// these reports too.
 // testdata/report.jsonl is `go test -json -count=1 -trimpath -timeout 5s ./...` over a module,
 // example.com/acme/probe, of four packages: claims, where one test passes, one fails and one
 // skips; slow, where one test passes and one sleeps for 30 s, so go test stops it at the 5 s time
@@ -34,7 +35,7 @@ const job = "go-checks"
 func TestOnlyTheChecksOfTheJobArePlanned(t *testing.T) {
 	t.Parallel()
 	var got []string
-	for _, p := range planReports(specTree(t), job, readReport(t, "report.jsonl")) {
+	for _, p := range PlanReports(specTree(t), job, readReport(t, "report.jsonl")) {
 		got = append(got, p.Check)
 	}
 	want := []string{
@@ -46,7 +47,7 @@ func TestOnlyTheChecksOfTheJobArePlanned(t *testing.T) {
 		t.Errorf("planned checks = %q, want %q", got, want)
 	}
 	got = nil
-	for _, p := range planReports(specTree(t), "web-checks", readReport(t, "report.jsonl")) {
+	for _, p := range PlanReports(specTree(t), "web-checks", readReport(t, "report.jsonl")) {
 		got = append(got, p.Check+" "+p.Outcome)
 	}
 	if want := []string{"a-read-of-one-claim-ends-in-time pass"}; !slices.Equal(got, want) {
@@ -60,7 +61,7 @@ func TestEachCheckHasTheOutcomeOfItsTest(t *testing.T) {
 	t.Parallel()
 	ran := readReport(t, "report.jsonl")
 	planned := map[string]Planned{}
-	for _, p := range planReports(specTree(t), job, ran) {
+	for _, p := range PlanReports(specTree(t), job, ran) {
 		planned[p.Check] = p
 	}
 	output := func(pkg, test string) string {
@@ -116,7 +117,7 @@ func TestEachCheckHasTheOutcomeOfItsTest(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			row.want.Check = row.check
 			if got := planned[row.check]; got != row.want {
-				t.Errorf("planReports gives %+v\nwant %+v", got, row.want)
+				t.Errorf("PlanReports gives %+v\nwant %+v", got, row.want)
 			}
 			if row.observed != "" && !strings.Contains(row.want.Observed, row.observed) {
 				t.Errorf("the output of %s holds no %q, so the fixture does not show the case", row.check, row.observed)
@@ -132,7 +133,7 @@ func TestATestTheJobsEndKilledCouldNotRun(t *testing.T) {
 	t.Parallel()
 	ran := readReport(t, "killed.jsonl")
 	var got []Planned
-	for _, p := range planReports(specTree(t), job, ran) {
+	for _, p := range PlanReports(specTree(t), job, ran) {
 		if p.Check == "a-read-of-many-claims-ends-in-time" {
 			got = append(got, p)
 		}
@@ -143,9 +144,9 @@ func TestATestTheJobsEndKilledCouldNotRun(t *testing.T) {
 		Why: "the report gives the test no one end: go test stopped it at its time limit, its process or the job ended inside it, or the report gives it two ends",
 	}}
 	if !slices.Equal(got, want) {
-		t.Errorf("planReports gives %+v\nwant %+v", got, want)
+		t.Errorf("PlanReports gives %+v\nwant %+v", got, want)
 	}
-	if !recorded(want[0].Outcome) {
+	if !Recorded(want[0].Outcome) {
 		t.Errorf("a check whose test could not run is not recorded, want a result")
 	}
 }
@@ -165,15 +166,15 @@ func TestATestOfAPackageReplayedFromTheCacheKeepsItsOutcome(t *testing.T) {
 		t.Fatalf("testdata/cached.jsonl holds no summary line of a package go test replayed from its test cache")
 	}
 	ran := readReport(t, "cached.jsonl")
-	got := planReports(specTree(t), "web-checks", ran)
+	got := PlanReports(specTree(t), "web-checks", ran)
 	want := []Planned{{
 		Check: "a-read-of-one-claim-ends-in-time", Test: "example.com/acme/probe/slow TestTheQuickReadEnds",
 		Outcome: "pass", Observed: "=== RUN   TestTheQuickReadEnds\n    slow_test.go:9: the read ended in 1 ms\n--- PASS: TestTheQuickReadEnds (0.00s)\n",
 	}}
 	if !slices.Equal(got, want) {
-		t.Errorf("planReports gives %+v\nwant %+v", got, want)
+		t.Errorf("PlanReports gives %+v\nwant %+v", got, want)
 	}
-	if !recorded(want[0].Outcome) {
+	if !Recorded(want[0].Outcome) {
 		t.Errorf("a check whose test go test replayed from its cache is not recorded, want a result")
 	}
 }
