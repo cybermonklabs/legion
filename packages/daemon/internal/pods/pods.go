@@ -285,6 +285,8 @@ type IdleView struct {
 	// start row StartWaitsForPodSQL holds): only the pod's update round
 	// or its release lets them start.
 	StartsWaitingForPod []claim.Role
+	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
+	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that

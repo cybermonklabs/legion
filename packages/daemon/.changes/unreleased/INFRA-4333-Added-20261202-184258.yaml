@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    The project's controller is told, as a `pod-wait-held` notice, of a start that waits because the
+    issue's pod was built before the deployment defined its role, where nothing ends that wait:
+    once for each wait where no claim records the pod and the deployment's idle release is off or a
+    decline of the pod stands, and once for each streak of the hold where a suspension the operator
+    or the controller holds keeps the pod. The resume of a project's pause ends the pause's hold of
+    a pod where every role the pause still owes a launch in it is one the pod was built without.
+time: 2026-12-02T18:42:58Z
+custom:
+    Issue: INFRA-4333

@@ -649,14 +649,14 @@ func TestAPodHoldEndsAtAReadyOnlyWhereARoleIsLive(t *testing.T) {
 	if _, err := holdPod(st, pause, rootIssue, pausedAt); err != nil {
 		t.Fatalf("hold the pod: %v", err)
 	}
-	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldReady, pausedAt.Add(time.Minute)); err != nil || ended {
+	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldReady, pausedAt.Add(time.Minute), nil); err != nil || ended {
 		t.Fatalf("the end with no live role = %t, %v; want nothing ended", ended, err)
 	}
 	if err := st.PutClaim(ctx, supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: "legion", Tree: rootIssue,
 		Issue: rootIssue, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateReady}); err != nil {
 		t.Fatalf("make the implementer ready: %v", err)
 	}
-	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldReady, pausedAt.Add(2*time.Minute)); err != nil || !ended {
+	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldReady, pausedAt.Add(2*time.Minute), nil); err != nil || !ended {
 		t.Fatalf("the end at the implementer's ready = %t, %v; want the hold ended", ended, err)
 	}
 	if n := pauseCount(t, st, `select count(*) from project_pause_pod_holds where issue = $1 and ended_why = 'ready'`, rootIssue); n != 1 {
@@ -670,7 +670,7 @@ func TestAPodHoldEndsAtAReadyOnlyWhereARoleIsLive(t *testing.T) {
 		Issue: "OTHER-5", Role: claim.RoleArchitect, Generation: 1, State: supervise.StateReady}); err != nil {
 		t.Fatalf("make the architect of OTHER-5 ready: %v", err)
 	}
-	if ended, err := st.EndLivePausePodHold(ctx, "legion", "OTHER-5", PausePodHoldReady, pausedAt.Add(3*time.Minute)); err != nil || !ended {
+	if ended, err := st.EndLivePausePodHold(ctx, "legion", "OTHER-5", PausePodHoldReady, pausedAt.Add(3*time.Minute), nil); err != nil || !ended {
 		t.Fatalf("the end at the ready of OTHER-5's architect = %t, %v; want the hold LEGION's pause put on its pod ended", ended, err)
 	}
 }
@@ -696,7 +696,7 @@ func TestTheResumeEndsNoPodHoldForAClaimWithNoProcessYet(t *testing.T) {
 		Role: claim.RoleTester, TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
 		t.Fatalf("queue the tester: %v", err)
 	}
-	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldResumed, resumedAt); err != nil || ended {
+	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldResumed, resumedAt, nil); err != nil || ended {
 		t.Fatalf("the resume's end with the tester queued and no process recorded = %t, %v; want nothing ended", ended, err)
 	}
 	const token = claim.Token("legion-legion-legion-208-implementer")
@@ -705,7 +705,7 @@ func TestTheResumeEndsNoPodHoldForAClaimWithNoProcessYet(t *testing.T) {
 	if err := st.PutClaim(ctx, waiting); err != nil {
 		t.Fatalf("park the implementer's launch: %v", err)
 	}
-	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldResumed, resumedAt); err != nil || ended {
+	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldResumed, resumedAt, nil); err != nil || ended {
 		t.Fatalf("the resume's end with the implementer launching and no process recorded = %t, %v; want nothing ended", ended, err)
 	}
 	waiting.Generation = 2
@@ -714,8 +714,54 @@ func TestTheResumeEndsNoPodHoldForAClaimWithNoProcessYet(t *testing.T) {
 	if err := st.PutClaim(ctx, waiting); err != nil {
 		t.Fatalf("record the implementer's launch in the pod: %v", err)
 	}
-	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldResumed, resumedAt); err != nil || !ended {
+	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldResumed, resumedAt, nil); err != nil || !ended {
 		t.Fatalf("the resume's end with the implementer's process coming up in the pod = %t, %v; want the hold ended", ended, err)
+	}
+}
+
+// The resume ends a hold whose pause owes launches in the pod only to roles the pod was built
+// without, though no role of the pod is live: no such launch can run in the pod. It reads the owed
+// roles itself, under the issue's lock, so a role owed a launch that the resume did not name as
+// lacked keeps the hold, and a hold whose pause owes no launch is kept as before; OpenPausePodHolds
+// reads the owed roles the resume asks the runtime about. The control is the end as it stood,
+// which read a live role alone.
+func TestTheResumeEndsAPodHoldWhosePauseOwesOnlyRolesThePodLacks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const checker = claim.Role("checker")
+	for _, tc := range []struct {
+		name   string
+		owed   []claim.Role
+		lacked []claim.Role
+		ended  bool
+	}{
+		{name: "every owed role lacked", owed: []claim.Role{checker}, lacked: []claim.Role{checker}, ended: true},
+		{name: "an owed role the pod has", owed: []claim.Role{checker, claim.RoleImplementer}, lacked: []claim.Role{checker}},
+		{name: "no owed role", lacked: []claim.Role{checker}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			openRunningTree(t, st)
+			pause, _ := pauseLegion(t, st, pausedAt)
+			if _, err := holdPod(st, pause, rootIssue, pausedAt); err != nil {
+				t.Fatalf("hold the pod: %v", err)
+			}
+			for _, role := range tc.owed {
+				if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, pause_id)
+					values (0, 'legion', $1, $2, $3, $4, $4, $5)`, rootIssue, string(role), pods.WakePause, pausedAt.Add(time.Minute), pause.ID); err != nil {
+					t.Fatalf("owe %s a launch: %v", role, err)
+				}
+			}
+			holds, err := st.OpenPausePodHolds(ctx, "LEGION")
+			if err != nil || len(holds) != 1 || !slices.Equal(holds[0].Owed, tc.owed) {
+				t.Fatalf("the open holds = %+v, %v; want the one hold, owing %v", holds, err, tc.owed)
+			}
+			ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldResumed, pausedAt.Add(time.Hour), tc.lacked)
+			if err != nil || ended != tc.ended {
+				t.Fatalf("the resume's end with %v owed and %v lacked = %t, %v; want %t", tc.owed, tc.lacked, ended, err, tc.ended)
+			}
+		})
 	}
 }
 

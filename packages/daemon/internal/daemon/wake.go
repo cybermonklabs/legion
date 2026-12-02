@@ -286,7 +286,7 @@ func (w *workflowRuntime) podResume(c supervise.Claim, state supervise.ClaimStat
 // of the same pod that commits first, and opens a hold because no role runs any more, keeps its
 // hold. A failed end is logged, and the next ready of a role of the pod ends it.
 func (w *workflowRuntime) endPodHoldAtReady(ctx context.Context, c supervise.Claim) {
-	ended, err := w.idleStore.EndLivePausePodHold(ctx, w.projectID, c.Issue, store.PausePodHoldReady, w.clockNow().UTC())
+	ended, err := w.idleStore.EndLivePausePodHold(ctx, w.projectID, c.Issue, store.PausePodHoldReady, w.clockNow().UTC(), nil)
 	switch {
 	case err != nil:
 		w.log.Warn("pause: could not end a pod's hold at a role's ready; the next ready of a role of the pod ends it",

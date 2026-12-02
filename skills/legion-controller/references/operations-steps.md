@@ -23,6 +23,10 @@ Read this when `skill://legion-controller/references/operations.md` sends you he
 3. Name the ask in your summary, and in the day's report while it is open.
 4. On `Resume it`, run `<op>` again; on a second 409, reply under the ask with the refusal, and run it again at the next reply. On `Keep it held`, run nothing.
 
+## A role waiting for its pod
+
+A `pod-wait-held` wake: `role` waits for a pod made before the deployment defined it, and no update round or release of the pod comes. `dispatch ask` the operator to resume or stop a claim the operator suspended, and resume or stop yours. If the idle release is off and no role runs in the pod, ask the operator, quoting `reason`. Never propose deleting the pod.
+
 ## An action another agent asks for
 
 1. Read the comment's `author`: the entry of `GET /api/v1/issues/<KEY>/comments` (the `curl` form of `references/session.md`) whose `id` is the comment's. It is `{kind, id, origin: {session_title}}`.
