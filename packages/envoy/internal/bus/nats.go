@@ -3015,21 +3015,34 @@ type StoredAck struct {
 // failure after a send that nothing answered wraps ErrUnacknowledged, since the stream may hold the
 // copy (sendStored).
 func (c *Client) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
+	return c.publishStoredAck(ctx, subject, item, msgID, nil)
+}
+
+// PublishStoredAckWithKeepFor is PublishStoredAck for a role's kept copy whose keep time
+// Dispatch chose. It stores the duration on the role's kept subject (KeptKeepForHeader)
+// without changing the envelope that the next live holder sees.
+func (c *Client) PublishStoredAckWithKeepFor(ctx context.Context, role string, item contracts.Envelope, msgID string, keepFor time.Duration) (StoredAck, error) {
+	return c.publishStoredAck(ctx, KeptRoleSubject(role), item, msgID, nats.Header{KeptKeepForHeader: {keepFor.String()}})
+}
+
+// publishStoredAck checks the stored subject and stream path before publishing the envelope,
+// with the same refusal and acknowledgement for writes with or without a header.
+func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	if c.publishPathOf(subject) == refusedUndeployed {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredEnvelope(ctx, subject, item, msgID)
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, header)
 }
 
 // publishStoredEnvelope is the body of a stored publish of an envelope once its subject has been
 // checked (checkSubject) and its path decided: the envelope's encoding, the acknowledgement bound,
 // the connect and the send (sendStored). It reads no verdict of its own (publishPathOf): its two
-// callers decide the path before it, PublishStoredAck by its own refusal of a subject the deployed
-// stream does not capture, and publishJetStream through its caller, PublishAckWithin.
-func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
+// callers decide the path before it: publishStoredAck refuses a subject the deployed stream
+// does not capture, and publishJetStream reads the verdict through its caller, PublishAckWithin.
+func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
@@ -3043,7 +3056,7 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 	if msgID != "" {
 		options = append(options, nats.MsgId(msgID))
 	}
-	return c.sendStored(ctx, subject, data, options...)
+	return c.sendStored(ctx, &nats.Msg{Subject: subject, Data: data, Header: header}, options...)
 }
 
 // PublishStoredAs is PublishStoredAck for a caller that needs no acknowledgement: the listener's
@@ -3105,7 +3118,7 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope) 
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
-	return c.publishStoredEnvelope(ctx, item.Topic, item, msgID)
+	return c.publishStoredEnvelope(ctx, item.Topic, item, msgID, nil)
 }
 
 // ErrUnacknowledged is wrapped by the error of a stored publish that failed and may still have put
@@ -3161,10 +3174,10 @@ func unacknowledged(err error, mayHold bool) error {
 // Once one send of the call is such a send, every failure after it wraps it too, the resend's and
 // that of the reconnect before the resend, since the first send may have stored the message. The
 // resend's acknowledgement is Resent, since its Duplicate may name the copy the first send stored.
-func (c *Client) sendStored(ctx context.Context, subject string, data []byte, options ...nats.PubOpt) (StoredAck, error) {
+func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.PubOpt) (StoredAck, error) {
 	sentAt := time.Now()
 	live := ctx.Err() == nil
-	ack, err := c.JS().Publish(subject, data, options...)
+	ack, err := c.JS().PublishMsg(msg, options...)
 	mayHold := live && sendUnanswered(err)
 	resent := false
 	if err != nil && (errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected)) {
@@ -3174,14 +3187,14 @@ func (c *Client) sendStored(ctx context.Context, subject string, data []byte, op
 		sentAt = time.Now()
 		resent = true
 		live = ctx.Err() == nil
-		ack, err = c.JS().Publish(subject, data, options...)
+		ack, err = c.JS().PublishMsg(msg, options...)
 		mayHold = mayHold || live && sendUnanswered(err)
 	}
 	if err != nil {
-		if denied := c.deniedPublish(subject, sentAt); denied != nil {
+		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
 			return StoredAck{}, denied
 		}
-		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, len(data))), mayHold)
+		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, len(msg.Data))), mayHold)
 	}
 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent}, nil
 }
@@ -3279,10 +3292,11 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return StoredAck{}, err
 	}
+	msg := &nats.Msg{Subject: subject, Data: data}
 	if extra == nil {
-		return c.sendStored(ctx, subject, data, nats.Context(ctx))
+		return c.sendStored(ctx, msg, nats.Context(ctx))
 	}
-	return c.sendStored(ctx, subject, data, nats.Context(ctx), extra)
+	return c.sendStored(ctx, msg, nats.Context(ctx), extra)
 }
 
 // cursorMoved names a cursor write's lost precondition (preconditionLost) as the ErrCursorMoved it

@@ -1705,7 +1705,7 @@ func runListener(credentialWait time.Duration) {
 		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
 		publishDeadLetter:     client.PublishStoredAs,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
-		keepPublish:           client.PublishStoredAck,
+		keepPublish:           roleCopyPublisher(client),
 
 		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,
 
@@ -1971,15 +1971,16 @@ func runListener(credentialWait time.Duration) {
 	// goroutine of the process that started it, and only a claim the claim route grants, that
 	// route's refresh of a claimant that was not live, a keep or a registration that makes a holder
 	// live again starts one, so a listener restarted or replaced mid-handover leaves the copies
-	// behind its cursor for one of those, which seldom comes inside roleKeepWindow: a live holder
-	// claims no second time and its heartbeats start none. A role nobody holds is handed nothing
-	// at all, and its copies must still end at the end of their hour, each with a dead letter to
-	// its sender, while the copies still young wake the role again. This is the backstop over
+	// behind its cursor for one of those, which seldom comes inside a copy's keep window: a live
+	// holder claims no second time and its heartbeats start none. A role nobody holds is handed
+	// nothing at all, and its copies must still end at the end of their windows, with a dead
+	// letter to the sender or an expiry notice to Dispatch if the copy is owed one, while the
+	// copies still young wake the role again. This is the backstop over
 	// them, on the reapers' cadence and under their context, with its first pass inside its first
 	// interval, at the phase its pod name gives it (sweepPhaseSeed), so the shared listeners'
 	// passes stay apart however their restarts line up.
 	// Each pass walks the kept copies from where its last completed pass left off, about the last
-	// hour, and reads the head of each lane it finds there; the first pass of the process walks
+	// hour for default keeps, and reads the head of each lane it finds there; the first pass of the process walks
 	// every kept copy the stream holds (startKeptRoleSweep, role_keep_sweep.go). Its cadence is the
 	// interval the repeated wake report is named by (roleWakeInterval). An edge listener runs none,
 	// since its grant writes no kept lane: the shared listeners' sweeps hand over the lanes of roles

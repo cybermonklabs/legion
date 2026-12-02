@@ -96,14 +96,16 @@ type listenerDeliveryHandlerConfig struct {
 	// session to read when it answers again.
 	fanoutUnresponsiveSkips *metrics.Counter
 	deliveryDuration        *metrics.Histogram
-	// roleKeptExpired counts the kept role copies a walk dropped at the end of their hour
+	// roleKeptExpired counts the kept role copies a walk dropped at the end of their keep windows
 	// (envoy_role_kept_expired_total, keptRoleDroppedReport), whether or not a session held the
-	// role, under two labels: kept_by, listener or dispatch_outbox for a copy Dispatch's outbox
-	// kept (bus.KeptCopyOutbox), and stale, true for a copy no walk had claimed whose hour ended more
-	// than an hour before the walk that dropped it (roleKeepStaleAge). A listener copy dropped
-	// with stale false is one whose sender is sent a dead letter when its publish named one, or
-	// Dispatch an expiry notice for a copy of its delivery of a post (bus.KeptCopyDispatchDelivery), so
-	// a reading that climbs says messages kept for roles go unread by any holder in their hour.
+	// role, under two labels: kept_by, listener, dispatch_outbox for a copy Dispatch's outbox
+	// kept (bus.KeptCopyOutbox), or dispatch_keep_for for a copy Dispatch asked the listener to
+	// keep (bus.KeptCopyDispatchKept); and stale, true for a copy no walk had claimed whose
+	// window ended more than an hour before the walk that dropped it (roleKeepStaleAfter).
+	// A listener copy dropped with stale false is one whose sender is sent a dead letter when
+	// its publish named one. A copy Dispatch answers for gets an expiry notice even when
+	// stale, a copy of its delivery of a post (bus.KeptCopyDispatchDelivery) among them.
+	// A reading that climbs says messages kept for roles go unread by any holder in their windows.
 	roleKeptExpired *metrics.Counter
 	// roleKeptExpiredUnaccounted counts the kept role copies a walk ended telling no one
 	// (envoy_role_kept_expired_unaccounted_total): a copy the listener kept whose publish named no
@@ -149,9 +151,9 @@ type listenerDeliveryHandlerConfig struct {
 	// answer of its own, and may set it again over an earlier one.
 	consumerGrant *consumerGrantAnswer
 	// keepPublish is the stored publish a keep (keepRoleMessage) and a takeover's copy
-	// (keepTakenRoleFrame) make onto a role's kept lane: main.go sets it to
-	// client.PublishStoredAck, and so does every test that builds a config, while a test that
-	// answers that publish itself replaces it on its copy.
+	// (keepTakenRoleFrame) make onto a role's kept lane, and a handover makes onto the next
+	// session's subject: main.go and the test configurations use roleCopyPublisher, while a
+	// test that answers that publish itself replaces it on its copy.
 	keepPublish keptRolePublish
 	// publishDeadLetter stores a dead letter, item, on subject - the agent subject of the session
 	// whose kept copy a walk dropped - under the Nats-Msg-Id msgID, and returns the stream's
@@ -687,8 +689,9 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 // registration that makes a holder live again (subscribeHandler), or that of the claim route's
 // refresh of a claimant that was not live (roleSetHandler) - finds a live holder: the holder
 // answering again, or a successor that claimed the role. The walk that handover makes forwards
-// the copy while it is inside its hour (roleKeepWindow); once it is older, the first walk that
-// reads it drops it with a WARN, with a holder or without one, and sends its sender a dead letter
+// the copy while it is inside its keep window (keptCopyWindow); once it is older, the first
+// walk that reads it drops it, with a holder or without one, and reports the drop. It sends
+// its sender a dead letter when one is owed or such a copy's expiry notice to Dispatch
 // (judgeKeptRoleCopy).
 //
 // Every other case leaves its branch as it was before the kept lane: an unclaimed role whose keep

@@ -913,12 +913,12 @@ const senderStampReadTimeout = 1 * time.Second
 // the role live and answers 202 kept, and with no live holder hands it to the daemon of the role's
 // newest Legion session, finished or not, and answers 200 with that session as recipient
 // (handOffToLegion on the role token), or else keeps it for the role's next live holder and
-// answers 202 kept when it names a source session, and refuses it 404 with nothing kept when it
-// names none, as each of Dispatch's sends does (handOffOrKeepRoleSend), so the role's message
-// never lands on the subject of a session that no longer holds the role, unless the send asked
-// connected_only, which is the 409 a
-// stopped target gives, with nothing kept. A claim read that did not answer is the bus-unavailable
-// 503, and so is a resolution of the holder it names that did not answer.
+// answers 202 kept when it names a source session or asks for a keep time, and refuses it 404
+// with nothing kept when it names neither (handOffOrKeepRoleSend). The role's message never
+// lands on the subject of a session that no longer holds the role. If the send asked
+// connected_only, it gets the 409 a stopped target gives, with nothing kept or handed off.
+// A claim read that did not answer is the bus-unavailable 503, and so is a resolution of the
+// holder it names that did not answer.
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record := &requestRecord{logger: logger, line: "listener send", laneKey: "target_session"}
@@ -943,6 +943,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = targetSession
 		if refusal := sessionNotBound(r, logger, strings.TrimSpace(body.SourceSession)); refusal != "" {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
+			return
+		}
+		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, request.Role != "", !request.ConnectedOnly)
+		if refused {
 			return
 		}
 		if refuseRoleMark(w, r, d, record, request.Role) {
@@ -979,7 +983,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		defer charge.settle()
-		if answerRoleSend(ctx, w, d, record, charge, &item, senderOf(r, item), request, targetSession) {
+		if answerRoleSend(ctx, w, d, record, charge, &item, senderOf(r, item), request, targetSession, keepFor) {
 			return
 		}
 		// The cache alone cannot say a session is gone: it trails the bucket it follows, and is
@@ -1410,20 +1414,20 @@ var publisherLanes = []struct{ prefix, publisher string }{
 //
 // keep is this route's own request field, meaningful only for a role topic, and unset means true:
 // a role message the listener cannot deliver because no live session holds the role - no claim,
-// or a claim whose holder is not live - is kept on the role's kept lane for an hour and handed to
-// the role's next live holder, and the send is answered 202 kept, with the copy's kept_until,
-// rather than 404 (roleSend.kept). A sender that holds a queue of its own and must get the 404
-// passes keep: false, which keeps nothing and answers 404 unclaimed or holder_lapsed. It is read by
-// this route's give-up alone (roleSend.noHolder) and rides no envelope, which travels on to the
-// holder and back in the answer. A role token no claim can name keeps nothing either, which the
-// keep itself refuses, for this route and the role lane alike (keepForNextHolder), and neither does
-// a send that names no source session, whose copy's expiry no dead letter could report
-// (roleSend.keepTellsNobody): both are answered that 404. The one send that names no source session
-// and is kept is Dispatch's delivery of a post (dispatch_post, refuseDispatchPost), whose copy's
-// end the walk tells Dispatch with an expiry notice instead (bus.KeptCopyDispatchDelivery); a Dispatch
-// of an earlier release sends no post, and its publish is answered that 404 as before, as is
-// every publish of this release's Dispatch to a listener of an earlier release, which ignores the
-// field.
+// or a claim whose holder is not live - is kept on the role's kept lane for an hour by default
+// and handed to the role's next live holder, and the send is answered 202 kept, with the
+// copy's kept_until, rather than 404 (roleSend.kept). A sender that holds a queue of its own
+// and must get the 404 passes keep: false, which keeps nothing and answers 404 unclaimed or
+// holder_lapsed. The field rides no envelope, which travels on to the holder and back in the
+// answer. A role token no claim can name keeps nothing either, which the keep itself refuses,
+// for this route and the role lane alike (keepForNextHolder), and neither does a send that
+// names no source session, whose copy's expiry no dead letter could report (roleSend.keepTellsNobody).
+// Both are answered that 404. Dispatch's delivery of a post (dispatch_post, refuseDispatchPost)
+// and a send that asks for a keep time (keep_for, parseKeepFor) can be kept even though they
+// name no source session: the walk tells Dispatch of their copies' ends with an expiry notice
+// instead. A publish that an earlier listener refuses for naming no source session still gets
+// that 404, since it ignores these fields. A connected_only publish with no live holder
+// answers 409 without handing the send off, keeping it or waking the role.
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		arrived := time.Now()
@@ -1442,6 +1446,15 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = request.Topic
 		if refusal := sessionNotBound(r, logger, strings.TrimSpace(request.SourceSession)); refusal != "" {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
+			return
+		}
+		lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix)
+		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, isRole, !request.ConnectedOnly && (request.Keep == nil || *request.Keep))
+		if refused {
+			return
+		}
+		if request.ConnectedOnly && !isRole {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "connected_only requires a role topic", "connected_only")
 			return
 		}
 		if refuseDispatchPost(w, r, d, record, request) {
@@ -1561,7 +1574,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// /v1/roles/set refuses its claim (roleLaneProjectError): its claim is keyed on the bare
 		// name, so the send would reach the holder of the role's own project. It comes before the
 		// sender limit's take, as every other refusal of the request's own fields does.
-		if lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix); isRole {
+		if isRole {
 			if err := roleLaneProjectError(lane); err != nil {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), "topic")
 				return
@@ -1572,7 +1585,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		defer charge.settle()
-		if lane, ok := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix); ok {
+		if isRole {
 			// The lane names its role in either form while every reader takes both: its project
 			// and then the role, or the role alone. The claim this send resolves is the one that
 			// name is keyed by (store.RoleClaimKeyOf, which store.Registry.ReadRole answers): the
@@ -1587,11 +1600,11 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 			ctx, cancel := context.WithDeadline(r.Context(), arrived.Add(publishDeliveryWindow))
 			defer cancel()
-			// The request's keep flag is read by sendToRole and nowhere else: it belongs to this
-			// route's give-up (roleSend.noHolder) rather than to the envelope, which travels on to
-			// the holder and back in this route's own answer. No flag at all means keep, so every
-			// publisher that sets none is unchanged.
-			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings)
+			// The request's keep flag belongs to this route's give-up (roleSend.noHolder)
+			// rather than to the envelope, which travels on to the holder and back in this
+			// route's own answer. No flag at all means keep, so every publisher that sets
+			// none is unchanged. keepFor is only stored in a header on the kept copy.
+			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings, keepFor)
 			return
 		}
 		// The counts are of the moment the message is published, and are read from memory alone

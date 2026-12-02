@@ -930,7 +930,7 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	kept.DedupeKey = takenFrameDedupeKey(key, seq)
 	msgID := takenFrameMsgID(key, role, seq)
 	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, bus.KeptRoleSubject(role), kept, msgID)
+		return cfg.keepPublish(ctx, bus.KeptRoleSubject(role), kept, msgID, 0)
 	})
 	if err != nil {
 		return ack, fmt.Errorf("copy role %s's message %s to its kept lane: %w", role, item.EventID, err)
@@ -1036,7 +1036,7 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 					return bus.StoredAck{}, err
 				}
 			}
-			return cfg.keepPublish(publishCtx, subject, mark, msgID)
+			return cfg.keepPublish(publishCtx, subject, mark, msgID, 0)
 		})
 		if err != nil {
 			cancel()

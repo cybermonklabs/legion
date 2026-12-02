@@ -23,13 +23,16 @@ const storedMessageWait = 10 * time.Second
 
 // StoredMessage is one message the notification stream holds: its stream sequence, the concrete
 // subject it was published on, when the stream stored it, its body, and the Nats-Msg-Id it was
-// published under (empty for one published under none).
+// published under (empty for one published under none). KeepFor is the valid duration carried
+// by KeptKeepForHeader, zero when the header is absent or does not name a duration within the
+// bound. Readers then use the default keep window.
 type StoredMessage struct {
 	Sequence uint64
 	Subject  string
 	Time     time.Time
 	Data     []byte
 	MsgID    string
+	KeepFor  time.Duration
 }
 
 // NextStoredMessage reads the first message the notification stream holds at or after sequence seq
@@ -237,6 +240,11 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 	if len(response.Message.Header) > 0 {
 		if header, err := nats.DecodeHeadersMsg(response.Message.Header); err == nil {
 			stored.MsgID = header.Get(nats.MsgIdHdr)
+			if raw := header.Get(KeptKeepForHeader); raw != "" {
+				if d, err := time.ParseDuration(raw); err == nil && d > 0 && d <= KeptRoleWindowMax {
+					stored.KeepFor = d
+				}
+			}
 		}
 	}
 	return stored, nil

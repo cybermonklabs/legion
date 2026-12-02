@@ -678,7 +678,7 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		sendToRole(ctx, recorder, scope, record, rig.deps, item, sender, listenerwire.PublishRequest{Keep: &keep}, role, arrived, nil)
+		sendToRole(ctx, recorder, scope, record, rig.deps, item, sender, listenerwire.PublishRequest{Keep: &keep}, role, arrived, nil, 0)
 	}()
 	if movedTo == "" {
 		testwait.Next(t, "the send's third forward, which its third pass makes", forwarded, func(n int32) bool { return n == 3 })

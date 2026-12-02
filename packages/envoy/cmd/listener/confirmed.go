@@ -186,6 +186,10 @@ type roleSend struct {
 	// send's own rather than the envelope's, so no copy the listener forwards and no answer it
 	// writes carries it.
 	keep bool
+	// keepFor is Dispatch's requested keep window, or zero for the default.
+	keepFor time.Duration
+	// connectedOnly refuses a role without a live holder instead of handing off or keeping.
+	connectedOnly bool
 	// optedOut is the request's handoff field read as "handoff": false: the message is then never
 	// handed to a stopped Legion agent's daemon (noHolder, handOffToLegion), which is how the
 	// daemon's own notices keep their 404 and its outbox row its retry.
@@ -352,16 +356,18 @@ const (
 )
 
 // keepTellsNobody reports whether a copy this send kept would expire with no word to anyone: the
-// send asks to be kept and its copy is bus.KeptCopyUnanswered, naming no source session and
-// delivering no Dispatch post. The walk that drops a copy at the end of its hour sends its dead
-// letter to the copy's source session and to nobody else, and tells Dispatch of a copy of its
-// delivery of a post with an expiry notice (judgeKeptRoleCopy), which Dispatch settles that
-// delivery's attempt by. A send that would tell nobody is refused rather than kept when its role
-// has no live holder (noHolder), so its sender learns at once that nothing waits for the role,
-// where a 202 kept would have promised a copy whose loss it is never told of. Dispatch's delivery
-// of a post names no source session and is kept, since Dispatch hears of its copy's end.
+// send asks to be kept, asks for no keep time, and its copy is bus.KeptCopyUnanswered, naming
+// no source session and delivering no Dispatch post. The walk that drops a copy at the end of
+// its keep window sends its dead letter to the copy's source session and to nobody else, and
+// tells Dispatch of a copy of its delivery of a post with an expiry notice (judgeKeptRoleCopy),
+// which Dispatch settles that delivery's attempt by. A copy kept for a time Dispatch chose is
+// owed a notice too, naming the original dedupe key and keep time. A send that would tell
+// nobody is refused rather than kept when its role has no live holder (noHolder), so its sender
+// learns at once that nothing waits for the role, where a 202 kept would have promised a copy
+// whose loss it is never told of. Dispatch's delivery of a post and a send that asks for a keep
+// time can be kept without a source session, since Dispatch hears of the copy's end.
 func (s *roleSend) keepTellsNobody() bool {
-	return s.keep && bus.ClassifyKeptCopy(s.item) == bus.KeptCopyUnanswered
+	return s.keep && s.keepFor == 0 && bus.ClassifyKeptCopy(s.item) == bus.KeptCopyUnanswered
 }
 
 // resolve resolves the role's holder within ctx (roles.ResolveHolder). Only a send whose keep
@@ -371,8 +377,9 @@ func (s *roleSend) keepTellsNobody() bool {
 // asks keepTellsNobody too, to know that such a send's miss was read from the leaders already.
 //
 // Every other send reads as GET /v1/roles/<role> reads (roleHolderSessions), Dispatch's delivery
-// of a post among them. A send that asks to be kept and names a session, or delivers a Dispatch
-// post, is kept when that read finds no live holder, and the keep hands the role's kept lane to
+// of a post and a send kept for a time Dispatch chose among them. A send that asks to be kept
+// and names a session, delivers a Dispatch post, or asks for a keep time is kept when that
+// read finds no live holder, and the keep hands the role's kept lane to
 // the session that holds the role live (keepForNextHolder), so a copy of a bucket that is behind
 // costs the message a pass through the lane and loses it nothing. A `keep: false` send and a send
 // whose keep failed get the 404 with nothing kept on that read: the first asked for no keep and
@@ -388,7 +395,8 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 	return roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
 }
 
-// noHolder answers a role with no live holder. A Legion role whose newest session's daemon
+// noHolder answers a role with no live holder. A connected-only request is refused without
+// handing off, keeping or waking the role. Otherwise a Legion role whose newest session's daemon
 // answers for it takes the message through that daemon (handOffForRequest), whether the role's
 // issue has left the workflow or not: that agent has stopped, failed or been suspended with the
 // role unclaimed, the daemon's idle release among what suspends it, and the daemon answers this
@@ -453,10 +461,10 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // question, is answered the same 503 and costs nothing, though its wake has gone out
 // (senderCharge.published).
 //
-// A send whose keep would tell nobody (keepTellsNobody: no source session, and no Dispatch post
-// delivered) keeps nothing and gets that same 404, with the same reason, holder fields and
-// exception, its error naming the role and saying that nothing was kept and why
-// (noSourceSessionNotKept), recorded role_no_source_session
+// A send whose keep would tell nobody (keepTellsNobody: no source session, no Dispatch post
+// delivered and no keep time asked for) keeps nothing and gets that same 404, with the same
+// reason, holder fields and exception, its error naming the role and saying that nothing was
+// kept and why (noSourceSessionNotKept), recorded role_no_source_session
 // (requestRecord.refuseRoleNoSourceSession). Its resolution was read from the buckets' leaders
 // (resolve), and is the confirmation a hand-off asks for too (missConfirmed).
 // A 404 rather than any other status, because every client of this route already reads
@@ -466,12 +474,14 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // delivery of a post (bus.KeptCopyDispatchDelivery) names no source session and is kept, and raises the
 // role's wake, as every kept send does: its copy's end is told to Dispatch, which settles the
 // delivery's attempt, recorded queued until then, as undelivered.
+// A send that asks for a keep time can also be kept and wakes the role; its notice tells
+// Dispatch of its end by the send's dedupe key.
 //
 // It is also the one place a message to a Legion role of a released issue pod that no daemon
 // answers for is seen at all, so once nothing was handed off, and no keep was refused before it,
 // it raises the wake report beside the answer, before either answer and waiting for neither
-// (reportRoleWake). Both answers need it: a message kept for the role's next holder waits, for one
-// hour at most, until a live session holds the role again, and a publish with keep: false keeps
+// (reportRoleWake). Both answers need it: a kept copy waits within its keep window
+// until a live session holds the role again, and a publish with keep: false keeps
 // nothing and is still answered 404, so only the wake brings the released pod back to claim the
 // role, drain what was kept for it (drainKeptRole) and take the sender's next attempt. The report
 // names the role and nothing else; which daemon owns it, and whether any claim of that role is
@@ -479,6 +489,10 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // own, so for a role whose newest agent is not released the wake raised after the hand-off rather
 // than before it changes nothing.
 func (s *roleSend) noHolder(result roles.Resolution) {
+	if s.connectedOnly {
+		refuseConnectedRoleMiss(s.w, s.record, s.role)
+		return
+	}
 	handed, duplicate, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{
 		roleToken: s.role, optedOut: s.optedOut, confirmMiss: s.missConfirmed,
 	}, s.record, s.sender, &s.item)
@@ -508,7 +522,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	if keepable {
 		if tellsNobody {
 			refuse = s.record.refuseRoleNoSourceSession
-		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item); err == nil {
+		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, s.keepFor); err == nil {
 			s.kept(result, kept)
 			return
 		} else if notSent(err) {
@@ -802,24 +816,28 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 }
 
 // sendToRole delivers a role message through the publish route, answering through record. request
-// is the body the route read, and its keep, handoff and expects_reply fields, which are this
-// send's own and travel on no copy the listener forwards or keeps, are read here. The first
-// resolution reads the holder as an HTTP lookup does (roles.ResolveHolder), within
+// is the body the route read, and its keep, connected_only, handoff and expects_reply fields,
+// which are this send's own and travel on no copy the listener forwards or keeps, are read
+// here. keepFor is the request's verified keep time, which only the kept copy carries, in a
+// stream header. The first resolution reads the holder as an HTTP lookup does (roles.ResolveHolder), within
 // sendRequestBudget of arrived as GET /v1/roles/<role> reads it, and gives that route's answers: a
 // role with no live holder - no claim, or a claim whose holder is not live - is kept for the
 // role's next live holder and answered 202 while the request's keep field asks for it, true when
 // it set none (roleKeepable), else 404 unclaimed or holder_lapsed (noHolder), which a send that
-// names no source session and delivers no Dispatch post (keepTellsNobody) also gets, read from the
-// buckets' leaders (resolve), unless the daemon of the role's newest Legion session takes it first
-// (handOffToLegion), which the request's "handoff": false turns off (optedOutOfHandoff); and for a
-// resolution that failed the lookup's 503 or 500 (unresolved). The first attempt forwards to that
-// holder without reading the claim again; every other attempt resolves the holder again, so a
+// names no source session, delivers no Dispatch post and asks for no keep time (keepTellsNobody)
+// also gets, read from the buckets' leaders (resolve), unless the daemon of the role's newest
+// Legion session takes it first (handOffToLegion), which the request's "handoff": false turns
+// off (optedOutOfHandoff). A connected-only request gets the 409 without a hand-off, keep or
+// wake (noHolder). A resolution that failed gets the lookup's 503 or 500 (unresolved). The
+// first attempt forwards to that holder without reading the claim again; every other attempt
+// resolves the holder again, so a
 // holder that relaunched under a new session between attempts gets the next one. On those
 // attempts an unclaimed role is answered as the first resolution answers it, since the claim
-// itself is gone; a holder that stopped answering keeps its claim and fails that attempt only, as
-// a read that failed does, so a holder that comes back inside the window still gets the message,
-// and a send whose window ends on such attempts is a 504 that kept nothing: the sender is told the
-// send failed for the holder its first resolution read live.
+// itself is gone. A holder that stopped answering still keeps its claim; a connected-only
+// request is then refused 409. Otherwise a holder that stopped answering fails that attempt
+// only, as a read that failed does, so a holder that comes back inside the window still gets
+// the message, and a send whose window ends on such attempts is a 504 that kept nothing: the
+// sender is told the send failed for the holder its first resolution read live.
 // Each attempt forwards the same envelope, until the send meets a withdrawn frame (below), under
 // the role forward's dedupe key and under one Nats-Msg-Id, the key and the holder's subject
 // (bus.ForwardMsgID), and waits what is left of the send, at most roleForwardTimeout, for the
@@ -843,9 +861,10 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // who the request speaks for (senderOf), which decides how much of a copy the stream or the kept
 // lane already held an answer carries. warnings is what its 200 and 202 name of the topic's old
 // form.
-func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string) {
+func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, keepFor time.Duration) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
+		keepFor: keepFor, connectedOnly: request.ConnectedOnly,
 		optedOut: optedOutOfHandoff(request.MessageBody), arrived: arrived, warnings: warnings}
 	// The sender is stamped before the holder is resolved, so the copy a keep stores carries the
 	// sender's title, roles and directory exactly as the forward of a live delivery does: the
@@ -890,7 +909,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 		switch {
 		case err != nil:
 			// Retried below, as every resolution not answered here is.
-		case resolved.State == roles.Unclaimed:
+		case resolved.State == roles.Unclaimed || (send.connectedOnly && resolved.State == roles.Lapsed):
 			send.noHolder(resolved)
 			return
 		case resolved.State == roles.Live:

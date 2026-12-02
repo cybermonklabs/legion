@@ -34,27 +34,31 @@ import (
 // before it starts the next.
 const roleKeepSweepHandovers = 16
 
-// roleKeepSweepHoldWarnAge is how old the copy a pass holds the next pass's walk at may be before
-// the pass names the role whose lane holds it at WARN (keptRoleSweep.advance): two hours, an hour
-// past the end of the copy's hour, by which a handover of the sweep's has had twelve passes to end
-// it. A copy that waits inside its hour holds the walk for up to that hour and one interval, so a
-// copy this old is one no handover ends, and every pass meanwhile walks every kept copy stored since.
-const roleKeepSweepHoldWarnAge = 2 * time.Hour
+// keptCopySweepWarnAge is how old the copy a pass holds the next pass's walk at may be before
+// the pass names the role whose lane holds it at WARN (keptRoleSweep.advance): an hour after the
+// copy's keep window, with a minimum of two hours even for a shorter keep. An hour gives the
+// sweep's handovers twelve passes to end the copy. A copy that waits inside its window holds
+// the walk for up to that window and one interval, so a copy this old is one no handover ends,
+// and every pass meanwhile walks every kept copy stored since.
+func keptCopySweepWarnAge(window time.Duration) time.Duration {
+	return max(window, roleKeepWindow) + time.Hour
+}
 
-// roleKeepWakeAge is how old a copy the listener kept may be for the sweep to raise its role's
-// wake report again (raiseKeptRoleWake): forty minutes, so a role woken by the report has at
-// least twenty of the copy's hour left to claim the role before the walk drops the copy. A copy
-// whose first forty minutes have passed raises no more reports.
-const roleKeepWakeAge = roleKeepWindow - 20*time.Minute
+// roleKeepWakeMargin is the time a copy leaves for a role woken by the sweep (raiseKeptRoleWake)
+// to claim before the walk drops it: twenty minutes, so a copy with the default window raises
+// no more reports after its first forty minutes. A copy kept for less than the margin raises
+// no more reports once it has any age.
+const roleKeepWakeMargin = 20 * time.Minute
 
-// startKeptRoleSweep is the backstop under which no kept copy waits past its hour. A handover runs
+// startKeptRoleSweep is the backstop for copies whose keep windows end. A handover runs
 // in a goroutine of this process, so a listener restarted or replaced mid-handover ends it, and
 // nothing starts another while the holder stays live: a keep happens only while a role has no live
 // holder, a live holder claims no second time, and a heartbeat of a holder that was live already
 // starts no handover, since only the registration that makes a holder live again
 // (subscribeHandler) and the claim route's refresh of a claimant that was not live
 // (roleSetHandler) start one. A role nobody claims is handed nothing at all, and its copies must
-// still end at the end of their hour, with a dead letter to their senders. Every interval, at the
+// still end at the end of their windows, with a dead letter to their senders or a notice to
+// Dispatch for a copy it answers for. Every interval, at the
 // phase phase in it (startSweep, sweepPhase), this walks the kept copies from where the last
 // completed pass of this loop left off and hands over every lane among them with copies left
 // (sweepKeptRoleLanes), at most roleKeepSweepHandovers at a time across the passes of this one
@@ -226,11 +230,12 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	}
 }
 
-// walkedKeptCopy is one kept copy a pass's walk read: its stream sequence and when the stream
-// stored it.
+// walkedKeptCopy is one kept copy a pass's walk read: its stream sequence, when the stream
+// stored it, and its keep window, which the pass needs if the copy holds the next walk.
 type walkedKeptCopy struct {
 	seq    uint64
 	stored time.Time
+	window time.Duration
 }
 
 // keptCopyWalk is what one walk of the kept copies read (walkKeptCopies): each role's copies, in
@@ -258,7 +263,7 @@ func walkKeptCopies(ctx context.Context, client *bus.Client, from uint64) (keptC
 		if err != nil {
 			return walk, fmt.Errorf("read the kept copies from %d: %w", next, err)
 		}
-		walked := walkedKeptCopy{seq: stored.Sequence, stored: stored.Time}
+		walked := walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)}
 		walk.copies++
 		walk.last, next = walked, stored.Sequence+1
 		if role, ok := strings.CutPrefix(stored.Subject, bus.KeptRoleSubjectPrefix); ok && role != "" {
@@ -427,7 +432,7 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 // itself, that copy and the cursor hold rests on. It sets the age of the copy the next walk is held
 // at, by the listener's clock against the time the stream stored it, 0 when no copy holds it
 // (envoy_role_kept_sweep_hold_age_seconds), and names at WARN the role whose lane holds it when that
-// copy is roleKeepSweepHoldWarnAge old or older, once each pass, with the reason it holds the walk.
+// copy's age reaches keptCopySweepWarnAge, once each pass, with the reason it holds the walk.
 func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopyWalk, hold keptSweepHold) {
 	from := s.from
 	var set walkedKeptCopy
@@ -447,11 +452,12 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopy
 		age = max(0, cfg.now().Sub(hold.kept.stored))
 	}
 	cfg.roleKeptSweepHoldAge.Set(int64(age / time.Second))
-	if age >= roleKeepSweepHoldWarnAge {
+	if hold.kept.seq != 0 && age >= keptCopySweepWarnAge(hold.kept.window) {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's walk is held back at a copy two hours old or older",
 			slog.String("role", hold.role),
 			slog.String("reason", hold.reason),
 			slog.Uint64("sequence", hold.kept.seq),
+			slog.Duration("keep_window", hold.kept.window),
 			slog.Duration("age", age))
 	}
 	cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep walked the kept copies",
@@ -538,14 +544,16 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 
 // keptLaneWakesItsRole reports whether role's kept lane holds, from the copy stored at from on and
 // within scanMax copies, the configuration's scan bound (keptScanBound), a copy the listener kept
-// (any kind but bus.KeptCopyOutbox) whose age at now is at most roleKeepWakeAge - a copy of
-// Dispatch's delivery of a post the publish route kept (bus.KeptCopyDispatchDelivery) among them,
-// whose keep raised the role's wake as every keep of the route does. The read goes forward because
-// the stream reads no message before a sequence; a lane's copies grow younger along it, so the read
-// ends at the first copy that wakes the role. An outbox copy wakes nothing, as the outbox's own
-// keep raises no report, and a copy whose role no read can tell (readRoleFrame) wakes nothing
-// either, as the walk ends it, nor does a withdrawal mark (isWithdrawnFrame), which the walk ends
-// and forwards to no one. A copy is read field by field, as the walk reads it
+// (any kind but bus.KeptCopyOutbox) whose age at now is at most its keep window less
+// roleKeepWakeMargin, clamped at zero. Dispatch's delivery of a post (bus.KeptCopyDispatchDelivery)
+// and a copy kept for a time Dispatch chose (bus.KeptCopyDispatchKept) both qualify, since the
+// route's keep raised the role's wake for both. The read goes forward because the stream reads
+// no message before a sequence, and ends at the first copy that wakes the role. A lane's copies
+// grow younger along it, but their wake deadlines may not: each copy has its own window.
+// An outbox copy wakes nothing, as the outbox's own keep raises no report, and a copy whose
+// role no read can tell (readRoleFrame) wakes nothing either, as the walk ends it, nor does a
+// withdrawal mark (isWithdrawnFrame), which the walk ends and forwards to no one. A copy is read
+// field by field, as the walk reads it
 // (roleFrame.envelope), so a copy the walk forwards wakes the role, an expects_reply word this
 // build does not know among it.
 func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, role string, from uint64, now time.Time, scanMax int) (bool, error) {
@@ -560,14 +568,14 @@ func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, role string, 
 			return false, fmt.Errorf("read role %s's kept lane from %d: %w", role, next, err)
 		}
 		next = stored.Sequence + 1
-		if now.Sub(stored.Time) > roleKeepWakeAge {
+		if now.Sub(stored.Time) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
 			continue
 		}
 		frame, err := readRoleFrame(stored.Data)
 		if err != nil {
 			continue
 		}
-		if item := frame.envelope(); bus.ClassifyKeptCopy(item) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, role) {
+		if item := frame.envelope(); bus.ClassifyStoredKeptCopy(stored, item) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, role) {
 			return true, nil
 		}
 	}
