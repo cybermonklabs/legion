@@ -1501,10 +1501,11 @@ until_true 300 "the implementer's answer to that task to end" implementer_at_res
 # Claude Code answers the tool's result with one more response, and step-models-check.sh refuses a
 # step one of whose reads has a response ending within 2 s on either side of it (NEAR and gapsOf,
 # lib/step-models-check.ts), past the one that holds the completion call. In an issue pod a closing
-# reply of one line ended 1.310 s after the end read. So the instruction asks for a closing reply of
-# some length, which ends well past that margin, as the Go live proof's stand-ins wait 3 s before
-# each answer (stepModelsAnswerDelay, packages/daemon/internal/daemon/step_models_live_test.go).
-send_agent "$issue" implementer "Claude backend proof correction operation: the tester failed your change and names one correction: append the line \`$correction\` to the end of $smoke_file in your $repo workspace, below the lines already there, and change nothing else. Commit it on legion/$issue, push the branch to origin, which updates the existing pull request #$pr_number, write the required implementation handoff with dispatch handoff-write, then call the legion tool's handoff_complete with a concise summary: a push alone does not complete the phase. Do not merge. Once handoff_complete answers, call no other tool, and end your turn with a plain-prose reply of about 200 words that says what the correction changed, how you checked it, and what the legion tool answered."
+# reply of one line ended 1.310 s after the end read, and one of about 200 words 1.989 s after it.
+# So the instruction asks for a closing reply of about 800 words, which ends well past that margin,
+# as the Go live proof's stand-ins wait 3 s before each answer (stepModelsAnswerDelay,
+# packages/daemon/internal/daemon/step_models_live_test.go).
+send_agent "$issue" implementer "Claude backend proof correction operation: the tester failed your change and names one correction: append the line \`$correction\` to the end of $smoke_file in your $repo workspace, below the lines already there, and change nothing else. Commit it on legion/$issue, push the branch to origin, which updates the existing pull request #$pr_number, write the required implementation handoff with dispatch handoff-write, then call the legion tool's handoff_complete with a concise summary: a push alone does not complete the phase. Do not merge. Once handoff_complete answers, call no other tool, and end your turn with a plain-prose reply of about 800 words that says what the correction changed, how you checked it, and what the legion tool answered."
 # The correction runs the implementer's whole loop (the edit, the push, the handoff record, the
 # completion), as a Stage 3 correction round does: 1200 s.
 wait_for_phase "$issue" testing 1200
