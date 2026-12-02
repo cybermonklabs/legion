@@ -121,7 +121,7 @@ const (
 	//
 	// A caller that wants a Dispatch access token and nothing else sends "false": each trade
 	// that asks writes a launcher_credentials row keyed by the machine and the key it proved
-	// (exchange.MachineSubject) and a token_login audit row, and a key is one process's, so a
+	// (google.MachineSubject) and a token_login audit row, and a key is one process's, so a
 	// fleet of short-lived callers that never read a secret would fill an operator's
 	// machine-logins list with rows nothing ever removes. Every TypeScript client's machine trade
 	// declines (packages/cipher-client/src/environment.ts, brokerTokenClient): none of them reads
@@ -396,27 +396,28 @@ func BaseProjectScope(word string) string {
 
 // AccountSubjectPrefix opens a Kubernetes service account's subject,
 // system:serviceaccount:<namespace>:<name>. It tells a Kubernetes subject from a Google account
-// address where a reader holds one string that may be either (exchange.Set.ProjectsForAccount);
-// whether a string is a whole subject is AccountSubject's to answer.
+// address where a reader holds one string that may be either
+// (identity.Registry.ProjectsForAccount); whether a string is a whole subject is AccountSubject's
+// to answer.
 const AccountSubjectPrefix = "system:serviceaccount:"
 
 // AccountSubject is a Kubernetes service account's whole subject, the one a pod's projected token
 // carries: system:serviceaccount:<namespace>:<name>, the namespace a DNS label and the name a DNS
-// subdomain. It is the one spelling of that grammar: the broker's configuration holds every
-// account its settings name to it (config), and the exchange every account entry and read entry
-// (exchange.NewSet), so it is also the service a ProjectScopeNamed token that names no person
-// and no project carries: the one entry that mints that shape is an account entry naming no
-// person, whose token acts as the account (exchange.Set.Pod). A resource server reads a named
-// token that names no person and no project and a service this does not match whole as no token
-// the broker mints (ciphertoken). A job's named token names no person and one project, and its
-// service is any identity a job entry lists, an account, a workflow or a Google account.
+// subdomain. It is the one spelling of that grammar: the broker's configuration holds every account
+// its settings name to it (config), and the exchange every account entry and read entry
+// (exchange.NewSet), so it is also the service a ProjectScopeNamed token that names no person and
+// no project carries: the one entry that mints that shape is an account entry naming no person,
+// whose token acts as the account (kubernetes.AccountEntry). A resource server reads a named token
+// that names no person and no project and a service this does not match whole as no token the
+// broker mints (ciphertoken). A job's named token names no person and one project, and its service
+// is any identity a job entry lists, an account, a workflow or a Google account.
 var AccountSubject = regexp.MustCompile(`^` + AccountSubjectPrefix + `[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?:[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$`)
 
 // CIRun is the GitHub Actions run a result entry's token was minted for, as the run's own GitHub
 // token named it: the claims of that token copied onto the token the exchange mints and answered
 // back by introspection (Introspection.CI), each a string as the claim spells it, WorkflowRef
 // being the token's job_workflow_ref. Every reader holds it to one rule, ParseCIRun: the exchange
-// mints a token only for a run that reads (exchange.Set.Workflow), a resource server admits one
+// mints a token only for a run that reads (the github identity provider's Decide), a resource server admits one
 // only so (ciphertoken), and Dispatch stores a result from the Run it reads to. The check run is
 // the job's identity: GitHub names the check run of each job, and a resource server reads its name
 // and its commit from GitHub by this id.
@@ -426,7 +427,7 @@ type CIRun struct {
 	// WorkflowRef is the token's job_workflow_ref, <owner>/<name>/<workflow path>@refs/heads/<branch>,
 	// which JobWorkflowPath reads the path out of: the workflow file the job is written in, at the
 	// branch the result entry takes it at, the repository's default branch
-	// (exchange.ResultWorkflowEntry.WorkflowRef). It is not the token's workflow_ref claim, the
+	// (the github provider's ResultEntry.WorkflowRef). It is not the token's workflow_ref claim, the
 	// workflow the run entered through, which for a run on any other branch is a workflow of that
 	// branch that calls this one. Its path is the one the run's session and principal name.
 	WorkflowRef string `json:"workflow_ref"`
@@ -573,7 +574,7 @@ func positiveDecimal(text string) (int64, bool) {
 // reads the path: it is what is left once the prefix "<repository>/" and the suffix "@<ref>" are
 // removed. It answers false for a workflow_ref that does not start with that prefix, does not end
 // with that suffix, or holds no path between them. The broker reads a run's workflow with it
-// (exchange.Set.Workflow).
+// (the github identity provider's Decide).
 func WorkflowPath(workflowRef, repository, ref string) (string, bool) {
 	prefix, suffix := repository+"/", "@"+ref
 	if len(workflowRef) <= len(prefix)+len(suffix) ||
@@ -586,15 +587,15 @@ func WorkflowPath(workflowRef, repository, ref string) (string, bool) {
 // JobBranchMark is what a job_workflow_ref holds between the path of the job's workflow file and
 // the name of the branch a result entry takes that file at. JobWorkflowPath cuts the path at the
 // last one, and the broker refuses an entry whose branch's name holds one
-// (exchange.CheckWorkflowRef), so both read the one mark.
+// (the github provider's CheckWorkflowRef), so both read the one mark.
 const JobBranchMark = "@refs/heads/"
 
 // JobWorkflowPath is the path, inside repository, of the workflow file that the job_workflow_ref
 // of a result entry's run names, "<repository>/<path>@refs/heads/<branch>": the file at the branch
-// the entry takes it at (exchange.ResultWorkflowEntry.WorkflowRef). That branch is not the run's
+// the entry takes it at (the github provider's ResultEntry.WorkflowRef). That branch is not the run's
 // ref, so no suffix the run names ends the path: the path is what lies between the prefix
 // "<repository>/" and the last "@refs/heads/". A workflow file's name may hold "@refs/heads/", and
-// the branch's name holds none (exchange.CheckWorkflowRef), so the last one begins the ref. It
+// the branch's name holds none (the github provider's CheckWorkflowRef), so the last one begins the ref. It
 // answers false for a job_workflow_ref that does not start with that prefix, holds no
 // "@refs/heads/" after it, or holds no path or no branch's name around the last. Every reader of
 // a results token's run reads the path with it through ParseCIRun (Run.Workflow), Dispatch the
@@ -615,7 +616,7 @@ func JobWorkflowPath(jobWorkflowRef, repository string) (string, bool) {
 // ResultPrincipal is the principal a result entry's run writes under: workflow-results:, the
 // repository and the path of the workflow file the job is written in (JobWorkflowPath), one
 // holder for every run of the workflow whatever its ref. The broker spells it so
-// (exchange.Set.Workflow), and Dispatch stores it as the recorder of a result, so the two spell
+// (the github identity provider's Decide), and Dispatch stores it as the recorder of a result, so the two spell
 // one string with one definition.
 func ResultPrincipal(repository, workflow string) string {
 	return "workflow-results:" + repository + "/" + workflow

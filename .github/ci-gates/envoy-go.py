@@ -7,6 +7,13 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     step_run(ENVOY_NATSLIVE_JOB, "Integration test envoy (a real NATS server, in the test process)",
              "go test ./internal/integration/ -timeout 300s -count=1", ENVOY, ["./internal/integration/"],
              workflow=ENVOY_GO_FILE),
+    # One vet per identity provider left out of the build (cipher_no_<kind>), so a deployment that
+    # ships without a provider still compiles: the registry's files are built behind those tags.
+    *(step_run(ENVOY_SKIPS_JOB, f"Vet the build with no {kind} identity provider",
+               f"go vet -tags cipher_no_{kind} ./cmd/cipherd/ ./cmd/cipher/ ./cmd/cipher-helper/ ./internal/cipher/... ./internal/cipherclient/...",
+               ENVOY, ["./cmd/cipherd/", "./cmd/cipher/", "./cmd/cipher-helper/", "./internal/cipher/...", "./internal/cipherclient/..."],
+               workflow=ENVOY_GO_FILE, tags=f"cipher_no_{kind}", mode="vet")
+      for kind in ("kubernetes", "google", "github")),
     # ADOPTER_PACKAGES' tests, under go-test.sh, after install-jj, in envoy-go-skips, built from the
     # one list that also puts the package with that job in the legs file (hold_envoy_legs).
     step_run(ENVOY_SKIPS_JOB, ADOPTER_STEP, ADOPTER_TEXT, ENVOY, ADOPTER_PKGS, workflow=ENVOY_GO_FILE),
