@@ -91,7 +91,8 @@ func WithAccessLifetime(d time.Duration) Option {
 func WithListen(address string) Option { return internal.WithListen(address) }
 
 // WithClusterIssuer is internal/cipher/ciphertest.WithClusterIssuer: the broker verifies pod,
-// login and caller tokens against a real cluster's service-account issuer for audience.
+// login and caller tokens against a real cluster's service-account issuer for audience, and the
+// token exchange's pod subject tokens against that issuer too.
 func WithClusterIssuer(issuer, audience string, client *http.Client, logins, services map[string]string) Option {
 	return internal.WithClusterIssuer(issuer, audience, client, logins, services)
 }
