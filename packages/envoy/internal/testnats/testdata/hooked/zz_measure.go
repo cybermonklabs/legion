@@ -31,7 +31,8 @@ type MeasureEvent struct {
 	State []byte
 	// Seq is the sequence involved, if any: at stream.apply, the stream sequence the entry stores;
 	// at stream.signal, the stream sequence of the stored message whose signal the stream is about to
-	// hand its consumers.
+	// hand its consumers; at ack.process, the stream sequence of the message the acknowledgement
+	// acknowledges, as its subject names it (ackReplyInfo).
 	Seq uint64
 	// Err is the error result, if any.
 	Err error
@@ -43,10 +44,12 @@ type MeasureEvent struct {
 	// Account is the account's name, at a server point.
 	Account string
 	// Subject is the request's subject at api.worker, the message's at client.publish, stream.apply
-	// and stream.signal.
+	// and stream.signal, and the acknowledgement's at ack.process: the reply subject the consumer
+	// delivered the message with ($JS.ACK.<stream>.<consumer>.…), which names the consumer and the
+	// sequences.
 	Subject string
-	// Stream is the stream's name at stream.apply, stream.signal, meta.apply, msgget.timeSelected and
-	// the duplicate-window points (dedupe.reset, dedupe.purged).
+	// Stream is the stream's name at stream.apply, stream.signal, ack.process, meta.apply,
+	// msgget.timeSelected and the duplicate-window points (dedupe.reset, dedupe.purged).
 	Stream string
 	// Client is the publishing connection's name at client.publish, and Kind its kind (CLIENT,
 	// JETSTREAM, SYSTEM, ACCOUNT).
@@ -117,9 +120,11 @@ func measurePublish(c *client, acc *Account, point string) {
 		Subject: string(c.pa.subject), Client: c.opts.Name, Kind: c.kindString()})
 }
 
-// measureApply reports one committed stream entry its server is about to store (stream.apply), or
+// measureApply reports one committed stream entry its server is about to store (stream.apply),
 // one stored message whose signal its stream is about to hand the stream's consumers
-// (stream.signal, in signalConsumersLoop, with recovering false).
+// (stream.signal, in signalConsumersLoop, with recovering false), or one acknowledgement a consumer
+// of the stream has taken off its ack queue and is about to apply (ack.process, in
+// processInboundAcks, with recovering false).
 func measureApply(s *Server, mset *stream, subject string, seq uint64, recovering bool, point string) {
 	if MeasureHook.Load() == nil {
 		return

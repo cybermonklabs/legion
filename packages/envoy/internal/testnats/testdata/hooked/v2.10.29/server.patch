@@ -11,6 +11,18 @@ index 829f6f0..ef6a8e6 100644
  	// Match the subscriptions. We will use our own L1 map if
  	// it's still valid, avoiding contention on the shared sublist.
  	var r *SublistResult
+diff --git a/server/consumer.go b/server/consumer.go
+index c2f6961..5e17f2f 100644
+--- a/server/consumer.go
++++ b/server/consumer.go
+@@ -3921,6 +3921,7 @@ func (o *consumer) processInboundAcks(qch chan struct{}) {
+ 		case <-o.ackMsgs.ch:
+ 			acks := o.ackMsgs.pop()
+ 			for _, ack := range acks {
++				measureApply(s, mset, ack.subject, func() uint64 { sseq, _, _ := ackReplyInfo(ack.subject); return sseq }(), false, "ack.process")
+ 				o.processAck(ack.subject, ack.reply, ack.hdr, ack.msg)
+ 				ack.returnToPool()
+ 			}
 diff --git a/server/filestore.go b/server/filestore.go
 index da5acb1..e049a8a 100644
 --- a/server/filestore.go

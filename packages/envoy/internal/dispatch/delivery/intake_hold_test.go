@@ -719,7 +719,7 @@ func TestAGracefulStopHandsTheBufferedMessagesToTheStandby(t *testing.T) {
 	standby := startIntakeProcessWith(t, pool, natsURL, nil, tries.on)
 	tries.standBy(t, "the standby, while the holder held the durable", 0)
 
-	publishMergedPullRequest(t, publisher, inFlight)
+	first := publishMergedPullRequest(t, publisher, inFlight)
 	waitFor(t, func() bool { return holder.fetches(inFlight) == 1 }, func() string {
 		return "the holder never started on the first message: " + consumerState(publisher)
 	})
@@ -750,6 +750,21 @@ func TestAGracefulStopHandsTheBufferedMessagesToTheStandby(t *testing.T) {
 	// has handled the unsubscribe.
 	waitFor(t, func() bool { return !deliveryDurableBound(publisher) }, func() string {
 		return "the stopped holder's subscription is still on the durable: " + consumerState(publisher)
+	})
+	// The standby's take-over starts right after the old durable's ack floor (takeOverStart), and
+	// nats-server applies the holder's acknowledgement of the first message only after it has
+	// reached the server: v2.15.1's pushAck queues it (server/consumer.go:2833-2835), and the
+	// consumer's processInboundAcks (:5295) takes it off that queue later, on a goroutine of its own,
+	// and applies it (:5328, processAck). The stop waits for its hand-backs to reach the server,
+	// which makes that acknowledgement reach it too, but not for the server to apply it, so a try
+	// right after the stop could take the durable over at the first message, and the standby would
+	// handle it again. internal/testnats/hooktest's
+	// TestForcedOrderAnAcknowledgementIsAppliedAfterItReachesTheServer holds that application.
+	waitFor(t, func() bool {
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && info.AckFloor.Stream >= first
+	}, func() string {
+		return fmt.Sprintf("the old durable has not applied the stopped holder's acknowledgement of the first message, stream sequence %d: %s", first, consumerState(publisher))
 	})
 	if !tries.next(t, "the standby's first try after the holder's stop released its hold") {
 		t.Fatalf("the standby's first try after the holder's stop released its hold did not take the durable over: %s", consumerState(publisher))
