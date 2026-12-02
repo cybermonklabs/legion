@@ -32,7 +32,10 @@
 #          $GITHUB_ENV), and some named job runs the gate's test in a step whose environment
 #          holds it; or, where the row names `set_by_script`, that script assigns it or hands it
 #          to a container (`docker run -e NAME=…`), and a step of a named job runs the script,
-#          itself or through a repository script that runs it from the step's directory;
+#          itself or through a repository script that runs it from the step's directory or
+#          sources it by its path from the checkout's root (`. "$root/lib/x.sh"`, where the
+#          sourcing script sets `root=$(cd "$(dirname "$0")/../.." && pwd)` for its own depth, or
+#          `root=$GITHUB_WORKSPACE`);
 #        prerequisite: the gate calls testprereq.Require, requireOrSkip or skipWithout, or reads
 #          GITHUB_ACTIONS and fails there - a Bun `skipIf` among them whose condition holds on
 #          GitHub Actions only through terms that read no variable (`notLinux || (omp ===
@@ -45,10 +48,12 @@
 #          that runs it sets the variable.
 #      A gate in a tool holds under any row. A variable a test only sets is no gate, and neither
 #      is one its package's own tests pass to a child process (`"NAME=value"`, `NAME + "="`) or a
-#      test that its package's tests start again as a child (`-test.run=^TestXHelper$`) reads:
-#      the value is the test's own. A comparison of one read with one value the test holds,
-#      whose branches only assert (`if c.Env["PATH"] != os.Getenv("PATH") { t.Fatal(…) }`), is
-#      an assertion on that value and no gate;
+#      test that its package's tests start again as a child (`-test.run=^TestXHelper$`) reads,
+#      or assigns to a package-level variable: the value is the test's own, and the variable
+#      keeps its own in every other test. A comparison of one read with one value the test holds,
+#      or of a value the test holds with the value a read gave it, whose branches only assert
+#      (`if c.Env["PATH"] != os.Getenv("PATH") { t.Fatal(…) }`, `if len(got) != 1 || got[0] !=
+#      want { t.Fatal(…) }`), is an assertion on that value and no gate;
 #   4. script: a script (a `.sh`, `.bash` or `.py` file, or one that starts with `#!`) whose first
 #      15 lines use the words proof, smoke, check or test, or a `*.test.sh` harness whatever its
 #      words, that no required step runs - directly, through a script, an action or a
@@ -165,13 +170,20 @@
 #
 # How it reads a gate. A Go file of a test (a `_test.go` file, or one that imports `testing`) is
 # read token by token: each function's reads of os.Getenv and os.LookupEnv, the names that hold a
-# read (a local, a field or an element of one, and a container written at a key that holds one,
-# `only[name] = true`; a package-level variable a declaration initialises with one, `var dsn =
-# os.Getenv(X)`, or a function of the package assigns one to with a plain `=`; a call of a
-# function that returns one as a plain value, a function of the package's own non-test source
-# among them, as a `liveEnabled() bool` beside the tests), counted where the expression holds
-# the value itself or a reshaping of it (strings, strconv, filepath, os.Stat) and not where it is
-# the argument of another call; and each `if`, `switch` and `case` whose condition holds one, with
+# read (a local; a field assigned one, `r.evidence = …`, which a read of that field, of one under
+# it or of r whole holds, and a read of another field, `r.st`, does not; the root of an element
+# assigned one, and a container written at a key that holds one, `only[name] = true`; a
+# package-level variable a declaration initialises with one, `var dsn = os.Getenv(X)`, or a
+# function of the package assigns one to with a plain `=`, but for one that only a test its
+# package's tests start again as a child process (`-test.run=^TestXHelper$`), which first skips
+# where its own helper variable is unset, assigns one to, itself or through a function only it
+# calls: in the test process the variable keeps the value it starts with; a call of a function
+# that returns one as a plain value, a function of the package's own non-test source among them,
+# as a `liveEnabled() bool` beside the tests), counted where the expression holds the value
+# itself or a reshaping of it (strings, strconv, filepath, os.Stat) and not where it is the
+# argument of another call; and each `if`, `switch` and `case` whose condition holds one (read
+# for its init statement's right side, and not for the names that statement assigns: `if r.st,
+# err = open(…); err != nil` reads `open(…)` and `err != nil`, not `r.st` or `err`), with
 # the calls its branches make. An `if` whose branch ends the rest of its block - a bare `return`,
 # a `continue`, and in TestMain an `os.Exit` - before that rest asserts (in TestMain, before it
 # runs `m.Run()`) is a gate on the same terms as one that skips. A call of testprereq.Require
@@ -184,9 +196,11 @@
 # function returns carries no variable, and an assertion it makes on what it is handed (`if err
 # := op(value); err != nil { t.Fatal(…) }`) is its own check of that value. Two shapes are no
 # gate: an `if` that is itself an assertion about the environment or on a value the test holds
-# (its condition names nothing but reads, their holders, an error and constants, or is one
-# comparison, `==` or `!=`, of one read with one value that holds none, and its branches only
-# assert: `if _, set := os.LookupEnv(X); set { t.Fatal(…) }`, `if c.Env["PATH"] !=
+# (its condition names nothing but reads, their holders, an error and constants, is one
+# comparison, `==` or `!=`, of one read with one value that holds none, or uses each read it
+# holds only as the value a comparison with a value of the test's own expects, its other terms
+# holding none, and its branches only assert: `if _, set := os.LookupEnv(X); set { t.Fatal(…) }`,
+# `if len(got) != 1 || got[0] != want { t.Fatal(…) }` with want read off X, `if c.Env["PATH"] !=
 # os.Getenv("PATH") { t.Fatal(…) }`), and, inside a block a read guards, an `if err != nil` or
 # such a check of the value, which is the block's own reading or writing of what the variable
 # names. A read of a variable its package's TestMain sets for the whole test process
@@ -252,7 +266,7 @@ import re
 import shlex
 import subprocess
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1582,14 +1596,15 @@ class GoGates:
         return set(), close + 1
 
     def reads_in(self, function: GoFunc, tokens: list[Tok], tainted: dict) -> set:
-        """The variables an expression holds: a read in it, a local that holds one, a call of a
-        function that returns one, each at its own level or inside a call that only reshapes the
-        value (VALUE_CALLS: strings.TrimSpace, strconv.Atoi, os.Stat, …). An argument of any other
-        call is that call's, and the result holds what the call made of it, not the read: a store
-        opened on a URL a variable names holds no variable."""
+        """The variables an expression holds: a read in it, a local or a field path that holds one
+        (held_at), a call of a function that returns one, each at its own level or inside a call
+        that only reshapes the value (VALUE_CALLS: strings.TrimSpace, strconv.Atoi, os.Stat, …). An
+        argument of any other call is that call's, and the result holds what the call made of it,
+        not the read: a store opened on a URL a variable names holds no variable."""
         found = set()
         index = 0
         imports = self.imports(function.file.path)
+        fields = held_fields(tainted)
         while index < len(tokens):
             read = self.read(function, tokens, index)
             if read is not None:
@@ -1600,8 +1615,8 @@ class GoGates:
             if token.kind == "ident":
                 after_dot = index > 0 and tokens[index - 1].text == "."
                 calls = index + 1 < len(tokens) and tokens[index + 1].text == "("
-                if token.text in tainted and not after_dot and not calls:
-                    found |= tainted[token.text]
+                if not after_dot and not calls:
+                    found |= held_at(tainted, tokens, index, fields)
                 if calls and not after_dot:
                     found |= self.returning.get((function.file.directory, token.text), frozenset())
                     if token.text not in VALUE_BUILTINS:
@@ -1613,8 +1628,6 @@ class GoGates:
                     target = self.tree.directory_of(imports[token.text]) if token.text in imports else None
                     if target:
                         found |= self.returning.get((target, tokens[index + 2].text), frozenset())
-                    if token.text in tainted:
-                        found |= tainted[token.text]
                     if qualified not in VALUE_CALLS and qualified[0] not in VALUE_PACKAGES:
                         index = match_close(tokens, index + 3) + 1
                         continue
@@ -1633,8 +1646,9 @@ class GoGates:
         return self._taint[function]
 
     def local_taint(self, function: GoFunc, tainted: dict[str, set], assigned: set[str] | None = None) -> dict[str, set]:
-        """The names of a function that hold a read, added to `tainted`; `assigned` collects the
-        names a plain `=` assigns (no `:=`, no `var`), which a name of the package can be."""
+        """The names and field paths of a function that hold a read, added to `tainted`; `assigned`
+        collects the names a plain `=` assigns (no `:=`, no `var`), a field's by its root, which a
+        name of the package can be."""
         statements = split_statements(function.body)
         for _ in range(3):
             for statement in statements:
@@ -1646,25 +1660,26 @@ class GoGates:
                     left = left[1:2]
                 elif left and left[0].text in ("if", "for", "switch"):
                     left = left[1:]
-                roots, keys = [], []
+                paths, keys = [], []
                 for operand in split_commas(left):
-                    # `x`, a field of it or an element of it, `x.y[k].z`: the root is what holds the
-                    # read, and so it is where a key holds one (`only[name] = true`).
-                    found = operand_root(operand)
+                    # `x` or a field of it, `x.y.z`, holds the read itself, and another field of x
+                    # (`x.w`) holds none; an element, `x.y[k].z`, marks its root, which is where a
+                    # key holds one (`only[name] = true`).
+                    found = operand_path(operand)
                     if found is None:
-                        roots = []
+                        paths = []
                         break
-                    roots.append(found[0])
+                    paths.append(found[0])
                     keys += found[1]
-                if not roots:
+                if not paths:
                     continue
                 if (assigned is not None and statement[assign].text == "="
                         and statement[0].text not in ("var", "if", "for", "switch")):
-                    assigned.update(roots)
+                    assigned.update(path.partition(".")[0] for path in paths)
                 held = self.reads_in(function, statement[assign + 1:], tainted) | self.reads_in(function, keys, tainted)
-                for root in roots:
-                    if held and root not in ("_", "err"):
-                        tainted.setdefault(root, set()).update(held)
+                for path in paths:
+                    if held and path not in ("_", "err"):
+                        tainted.setdefault(path, set()).update(held)
         return tainted
 
     def parsed_before(self, function: GoFunc, tokens: list[Tok], index: int, header: list[Tok],
@@ -1675,7 +1690,11 @@ class GoGates:
         that `err` without assigning one of its own, the error says whether X holds a value of
         that form. The name `err` is held to that one statement and its `if`, never to the
         function: every other `err` of the function is another call's."""
-        if not any(t.text == "err" for t in header) or any(t.text == ":=" for t in header):
+        parts = split_tokens(header, ";")
+        init = parts[0] if len(parts) > 1 else []
+        assign = next((i for i, t in enumerate(init) if t.text == "="), 0)
+        if (not any(t.text == "err" for t in header) or any(t.text == ":=" for t in header)
+                or any(t.text == "err" for t in init[:assign])):
             return set()
         start = index
         while start > 0 and tokens[start - 1].kind != "nl":
@@ -1725,8 +1744,12 @@ class GoGates:
     def package_taint(self, directory: str) -> dict[str, set]:
         """The package-level variables that hold a read, with the variables each holds: those a
         declaration initialises with one (`var dsn = os.Getenv(X)`), and those a function of the
-        package assigns one to with a plain `=` (a snapshot TestMain takes); a `:=` of the same
-        name declares a local of its own."""
+        package assigns one to with a plain `=` (a snapshot TestMain takes), a field of one by its
+        path (`cfg.dsn = os.Getenv(X)`); a `:=` of the same name declares a local of its own. A
+        function that runs only in a child process the package's tests start (child_only) assigns
+        the child's variable, not the test process's: what it assigns counts only where another
+        function or the declaration also gives that variable a read, and otherwise the variable
+        keeps the value it starts with in every other test."""
         if directory not in self._package_taint:
             declared = self.declarations(directory)
             globals_ = {name for _, names, _ in declared for name in names}
@@ -1736,6 +1759,8 @@ class GoGates:
                 for name in names:
                     if held and name != "_":
                         found.setdefault(name, set()).update(held)
+            children = self.child_only(directory) if globals_ else set()
+            child: dict[str, set] = {}
             for go_file in self.tree.by_directory.get(directory, []):
                 if go_file.path not in self._functions or not globals_:
                     continue
@@ -1744,12 +1769,66 @@ class GoGates:
                     if not (any(t.text == "=" for t in function.body)
                             and any(t.kind == "ident" and t.text in globals_ for t in function.body)):
                         continue
+                    into = child if function.name in children and not function.receiver else found
                     assigned: set[str] = set()
                     for name, held in self.local_taint(function, {}, assigned).items():
-                        if name in globals_ and name in assigned:
-                            found.setdefault(name, set()).update(held)
+                        root = name.partition(".")[0]
+                        if root in globals_ and root in assigned:
+                            into.setdefault(name, set()).update(held)
+            roots = {name.partition(".")[0] for name in found}
+            for name, held in child.items():
+                if name.partition(".")[0] in roots:
+                    found.setdefault(name, set()).update(held)
             self._package_taint[directory] = found
         return self._package_taint[directory]
+
+    def child_only(self, directory: str) -> set[str]:
+        """The functions (no method) of a package that run only in a child process its tests start:
+        each Test of a test file that a test of the package starts again (`-test.run=^TestXHelper$`,
+        reruns) and whose first statement skips where its own helper variable is unset
+        (skips_unless_helper), and each function that only such functions name. It looks in the
+        files read token by token, as package_taint does."""
+        reruns = self.reruns(directory)
+        if not reruns:
+            return set()
+        files = self.tree.by_directory.get(directory, [])
+        functions = [function for go_file in files if go_file.path in self._functions
+                     for function in self._functions[go_file.path] if not function.receiver]
+        only = [function for function in functions
+                if function.name in reruns and function.file.is_test
+                and any(name == function.name for name, _ in function.file.tests)
+                and self.skips_unless_helper(function, files)]
+        while only:
+            names = {function.name for function in only}
+            inside = Counter(t.text for caller in only for t in caller.body if t.kind == "ident")
+            # Its declaration is its one mention outside them; one in a comment or a string counts.
+            added = [function for function in functions
+                     if function.name not in names and inside[function.name]
+                     and sum(len(re.findall(rf"\b{re.escape(function.name)}\b", go_file.text)) for go_file in files)
+                     == inside[function.name] + 1]
+            if not added:
+                break
+            only += added
+        return {function.name for function in only}
+
+    def skips_unless_helper(self, function: GoFunc, files: list[GoFile]) -> bool:
+        """Whether a test's first statement is an `if` that reads one variable and skips where it
+        is unset, `if os.Getenv(HELPER) == "" { t.Skip(…) }`, HELPER being the test's own helper
+        variable: one a file of the package hands a child (`HELPER=`)."""
+        tokens = [t for t in function.body if t.kind != "nl"]
+        if not tokens or tokens[0].text != "if":
+            return False
+        open_at = header_close(tokens, 1)
+        if open_at >= len(tokens):
+            return False
+        header = tokens[1:open_at]
+        read = [variable for variable in self.header_reads(function, header, {}) if isinstance(variable, str)]
+        branch = tokens[open_at + 1:match_close(tokens, open_at)]
+        if len(read) != 1 or not calls_in(branch, frozenset(self.imports(function.file.path))) & SKIP_CALLS:
+            return False
+        condition, values = self.condition_of(function, header)
+        return (self.go_truth(function, condition, {read[0]: ""}, values) is True
+                and any(f"{read[0]}=" in go_file.text for go_file in files))
 
     def analyse(self) -> None:
         """Functions that return a plain value read off a variable (a bool, a string, a number: a
@@ -1814,7 +1893,8 @@ class GoGates:
             held = self.package_taint(directory)
             if not held:
                 continue
-            naming = re.compile(r"\b(?:" + "|".join(sorted(map(re.escape, held))) + r")\b")
+            naming = re.compile(r"\b(?:" + "|".join(sorted({re.escape(name.partition(".")[0]) for name in held}))
+                                + r")\b")
             for go_file in testing:
                 if go_file.directory == directory and naming.search(go_file.text):
                     targets[go_file.path] = go_file
@@ -2003,7 +2083,7 @@ class GoGates:
                 if after + 1 < len(tokens) and tokens[after].text == "else" and tokens[after + 1].text == "{":
                     branches.append(tokens[after + 2:match_close(tokens, after + 1)])
                 header = tokens[index + 1:header_end]
-                variables = (self.reads_in(function, header, tainted)
+                variables = (self.header_reads(function, header, tainted)
                              | self.parsed_before(function, tokens, index, header, tainted))
                 if variables:
                     each = [self.branch_calls(function, branch, packages, tainted) for branch in branches]
@@ -2023,7 +2103,7 @@ class GoGates:
                 open_at = header_close(tokens, index + 1)
                 if open_at >= len(tokens):
                     break
-                tag_variables = self.reads_in(function, tokens[index + 1:open_at], tainted)
+                tag_variables = self.header_reads(function, tokens[index + 1:open_at], tainted)
                 for case_header, case_body in switch_cases(tokens[open_at + 1:match_close(tokens, open_at)]):
                     variables = tag_variables | self.reads_in(function, case_header, tainted)
                     calls = self.branch_calls(function, case_body, packages, tainted)
@@ -2101,6 +2181,17 @@ class GoGates:
                     "guard" in roles and not any(role == "guard" and went for role, went in zip(roles, taken))):
                 found.add(variable)
         return frozenset(found)
+
+    def header_reads(self, function: GoFunc, header: list[Tok], tainted: dict) -> set:
+        """The variables an `if` or `switch` header holds: those of its condition (or its tag) and
+        of the right side of its init statement. `if r.st, err = store.Open(…); err != nil` reads
+        `store.Open(…)` and `err != nil`: the names its init statement assigns are written, not
+        read."""
+        found = set()
+        for part in split_tokens(header, ";"):
+            assign = next((i for i, t in enumerate(part) if t.text in (":=", "=")), None)
+            found |= self.reads_in(function, part if assign is None else part[assign + 1:], tainted)
+        return found
 
     def condition_of(self, function: GoFunc, header: list[Tok]) -> tuple[list[Tok], dict[str, tuple[str, str]]]:
         """An `if` header's condition, after its init statement, and the names that hold a read as
@@ -2212,16 +2303,20 @@ class GoGates:
                                tainted: dict, packages: frozenset, constants: dict) -> bool:
         """Whether an `if` (or a `case`) is itself an assertion about the environment, or on a
         value the test holds, rather than a gate on one: its condition names nothing but reads,
-        the names that hold them, an error and constants (names_only_reads), or is one comparison
-        of one read with one value the test holds (compares_one_read), and its branches do nothing
-        but assert (and return). `if _, set := os.LookupEnv(X); set { t.Fatal(…) }` checks that X
-        is unset in every run, `if err != nil || n < 1 { t.Fatalf(…) }` after `n, err :=
-        strconv.Atoi(os.Getenv(X))` that its value is a count, and `if c.Env["PATH"] !=
-        os.Getenv("PATH") { t.Fatal(…) }` that the environment c holds hands on PATH; `if
-        os.Getenv(X) == "1" && elapsed > bound { t.Errorf(…) }` asserts on elapsed only where X is
-        set, which is a gate, and a branch that skips gates whatever its condition (is_gate)."""
+        the names that hold them, an error and constants (names_only_reads), is one comparison of
+        one read with one value the test holds (compares_one_read), or uses each read it holds
+        only as the value a comparison expects (expects_reads), and its branches do nothing but
+        assert (and return). `if _, set := os.LookupEnv(X); set { t.Fatal(…) }` checks that X is
+        unset in every run, `if err != nil || n < 1 { t.Fatalf(…) }` after `n, err :=
+        strconv.Atoi(os.Getenv(X))` that its value is a count, `if c.Env["PATH"] !=
+        os.Getenv("PATH") { t.Fatal(…) }` that the environment c holds hands on PATH, and `if
+        len(got) != 1 || got[0] != want { t.Fatalf(…) }` that got is the one value want, built
+        from a read, expects; `if os.Getenv(X) == "1" && elapsed > bound { t.Errorf(…) }` asserts
+        on elapsed only where X is set, which is a gate, and a branch that skips gates whatever
+        its condition (is_gate)."""
         if not (self.names_only_reads(condition, tainted, packages, constants)
-                or self.compares_one_read(function, condition, tainted)):
+                or self.compares_one_read(function, condition, tainted)
+                or self.expects_reads(function, condition, tainted, packages, constants)):
             return False
         for branch in branches:
             for statement in split_statements(branch):
@@ -2249,33 +2344,63 @@ class GoGates:
                 if token.text in packages and index + 1 < len(tokens) and tokens[index + 1].text == ".":
                     index += 1
                     continue
-                if token.text not in tainted and token.text not in GO_NEUTRAL_WORDS and token.text not in constants:
+                if (not held_at(tainted, tokens, index) and token.text not in GO_NEUTRAL_WORDS
+                        and token.text not in constants):
                     return False
             index += 1
         return True
 
     def compares_one_read(self, function: GoFunc, condition: list[Tok], tainted: dict) -> bool:
-        """Whether a condition, after its init statement, is one comparison (`==` or `!=`) of one
-        read, `os.Getenv(X)` whole or a name that holds one (taint), with one value that holds no
-        read (reads_in): a value the test holds, as `c.Env["PATH"]` in `c.Env["PATH"] !=
-        os.Getenv("PATH")`. A condition that joins the comparison with another term (`&&`, `||`,
-        a `case` list's `,`) is none."""
+        """Whether a condition, after its init statement, is one comparison of one read with one
+        value that holds none (compared_value). A condition that joins the comparison with another
+        term (`&&`, `||`, a `case` list's `,`) is none."""
         parts = split_tokens(condition, ";")
         tokens = parts[-1] if parts else []
         if any(len(split_tokens(tokens, joint)) > 1 for joint in ("&&", "||", ",")):
             return False
-        compared = [sides for sides in (split_tokens(tokens, "=="), split_tokens(tokens, "!=")) if len(sides) > 1]
-        if len(compared) != 1 or len(compared[0]) != 2:
+        return self.compared_value(function, tokens, tainted) is not None
+
+    def expects_reads(self, function: GoFunc, condition: list[Tok], tainted: dict, packages: frozenset,
+                      constants: dict) -> bool:
+        """Whether a condition, after its init statement, uses the reads it holds only as the value
+        a comparison expects: each of its terms, joined by `&&` or `||`, holds no read, or compares
+        one read with a value the test holds that names more than constants (compared_value, and
+        not names_only_reads), as `got[0]` in `len(got) != 1 || got[0] != want` after `want :=
+        strings.TrimSpace(os.Getenv(X))`. A read compared with a constant (`os.Getenv(X) == "1"`
+        in `os.Getenv(X) == "1" && elapsed > bound`) is what the condition tests, and gates."""
+        parts = split_tokens(condition, ";")
+        tokens = parts[-1] if parts else []
+        if len(split_tokens(tokens, ",")) > 1:
             return False
+        expected = False
+        for part in split_tokens(tokens, "||"):
+            for term in split_tokens(part, "&&"):
+                if not self.reads_in(function, term, tainted):
+                    continue
+                value = self.compared_value(function, term, tainted)
+                if value is None or self.names_only_reads(value, {}, packages, constants):
+                    return False
+                expected = True
+        return expected
+
+    def compared_value(self, function: GoFunc, term: list[Tok], tainted: dict) -> list[Tok] | None:
+        """The value a term compares one read with, where it is one comparison (`==` or `!=`) of
+        one read (one_read) with one value that holds no read (reads_in): a value the test holds,
+        as `c.Env["PATH"]` in `c.Env["PATH"] != os.Getenv("PATH")`. None for any other term."""
+        compared = [sides for sides in (split_tokens(term, "=="), split_tokens(term, "!=")) if len(sides) > 1]
+        if len(compared) != 1 or len(compared[0]) != 2:
+            return None
         left, right = compared[0]
-        return any(self.one_read(function, read, tainted) and value and not self.reads_in(function, value, tainted)
-                   for read, value in ((left, right), (right, left)))
+        return next((value for read, value in ((left, right), (right, left))
+                     if self.one_read(function, read, tainted) and value
+                     and not self.reads_in(function, value, tainted)), None)
 
     def one_read(self, function: GoFunc, operand: list[Tok], tainted: dict) -> bool:
-        """Whether an operand is one read and nothing else: `os.Getenv(X)`, or a name that holds
-        a read."""
-        if len(operand) == 1:
-            return operand[0].kind == "ident" and operand[0].text in tainted
+        """Whether an operand is one read and nothing else: `os.Getenv(X)`, or a name or a field
+        path that holds a read (held_at)."""
+        if (operand and all(t.kind == "ident" for t in operand[::2])
+                and all(t.text == "." for t in operand[1::2]) and len(operand) % 2 == 1):
+            return bool(held_at(tainted, operand, 0))
         read = self.read(function, operand, 0) if operand else None
         return read is not None and read[1] == len(operand) and operand[2].text == "Getenv"
 
@@ -2408,22 +2533,55 @@ def split_statements(tokens: list[Tok]) -> list[list[Tok]]:
     return statements
 
 
-def operand_root(operand: list[Tok]) -> tuple[str, list[Tok]] | None:
-    """The name an assignment's operand writes - `x`, `x.y.z` or `x[k].y` - with the tokens of the
-    keys it indexes by; None for any other operand (`*p`, `f().x`)."""
+def operand_path(operand: list[Tok]) -> tuple[str, list[Tok]] | None:
+    """What an assignment's operand writes - the name `x`, the field path `x.y.z`, or the root `x`
+    of an element, `x[k].y` - with the tokens of the keys it indexes by; None for any other operand
+    (`*p`, `f().x`)."""
     if not operand or operand[0].kind != "ident":
         return None
-    keys, index = [], 1
+    names, keys, indexed, index = [operand[0].text], [], False, 1
     while index < len(operand):
         if operand[index].text == "." and index + 1 < len(operand) and operand[index + 1].kind == "ident":
+            names.append(operand[index + 1].text)
             index += 2
         elif operand[index].text == "[":
             close = match_close(operand, index)
             keys += operand[index + 1:close]
+            indexed = True
             index = close + 1
         else:
             return None
-    return operand[0].text, keys
+    return (operand[0].text if indexed else ".".join(names)), keys
+
+
+def held_fields(tainted: dict) -> list[str]:
+    """The field paths among the names that hold a read (`r.evidence`, as local_taint writes one)."""
+    return [name for name in tainted if "." in name]
+
+
+def held_at(tainted: dict, tokens: list[Tok], index: int, fields: list[str] | None = None) -> set:
+    """What the value whose name is tokens[index] holds: what its name holds, and what each field
+    path among the names that hold a read (held_fields) holds where the selector the name starts
+    is that path, is under it or holds it: `r.evidence`, `r.evidence.x` and `r` hold what
+    `r.evidence` holds, and `r.st` does not. A call's method is no part of the selector: `r.st.m(…)`
+    reads `r.st`. The caller reads the set and leaves it as it is."""
+    own = tainted.get(tokens[index].text)
+    if fields is None:
+        fields = held_fields(tainted)
+    if not fields:
+        return own or set()
+    names, at = [tokens[index].text], index + 1
+    while at + 1 < len(tokens) and tokens[at].text == "." and tokens[at + 1].kind == "ident":
+        names.append(tokens[at + 1].text)
+        at += 2
+    if len(names) > 1 and at < len(tokens) and tokens[at].text == "(":
+        names.pop()
+    path = ".".join(names)
+    found = set(own or ())
+    for field in fields:
+        if field == path or field.startswith(path + ".") or path.startswith(field + "."):
+            found |= tainted[field]
+    return found
 
 
 def split_commas(tokens: list[Tok]) -> list[list[Tok]]:
@@ -3665,24 +3823,66 @@ def registry() -> dict[str, Row]:
 SCRIPT_ASSIGNS = r"(?:^|[\s\"'])(?:export\s+)?{name}="
 
 
+# A variable a script assigns the checkout's root to: `root=$GITHUB_WORKSPACE`, or `root=$(cd
+# "$(dirname "$0")/../.." && pwd)` (`${BASH_SOURCE[0]}` for `$0` too) with one `..` for each
+# directory the script is below the root.
+ROOT_FROM_WORKSPACE = re.compile(r"""^\s*(?:export\s+)?([A-Za-z_]\w*)="?\$(?:GITHUB_WORKSPACE|\{GITHUB_WORKSPACE\})"?\s*$""",
+                                 re.M)
+ROOT_FROM_SCRIPT = re.compile(r"""^\s*(?:export\s+)?([A-Za-z_]\w*)=\$\(\s*cd\s+"\$\(dirname\s+"(?:\$0|\$\{BASH_SOURCE\[0\]\})"\)"""
+                              r"""((?:/\.\.)*)/?"\s*&&\s*pwd\s*\)\s*$""", re.M)
+
+
+def root_variables(text: str, program: str | None) -> frozenset[str]:
+    """The variables a script's text assigns the checkout's root to (ROOT_FROM_WORKSPACE, and
+    ROOT_FROM_SCRIPT where `program`, the repository script its `$0` names, is that many
+    directories below the root), GITHUB_WORKSPACE among them."""
+    names = {"GITHUB_WORKSPACE", *ROOT_FROM_WORKSPACE.findall(text)}
+    if program is not None:
+        depth = len(Path(program).parent.parts)
+        names |= {name for name, ups in ROOT_FROM_SCRIPT.findall(text) if ups.count("..") == depth}
+    return frozenset(names)
+
+
+def sourced_script(words: list[str], roots: frozenset[str]) -> str | None:
+    """The repository's shell script a `.` or `source` command reads by its path from the
+    checkout's root, through a variable of `roots` (`. "$root/scripts/e2e/lib/live-rig.sh"`), or
+    None: a path through any other variable, or one a variable holds alone, names no script here."""
+    if len(words) < 2 or words[0] not in (".", "source"):
+        return None
+    name = re.match(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})/", words[1])
+    if name is None or (name.group(1) or name.group(2)) not in roots:
+        return None
+    path = norm(words[1][name.end():])
+    return path if path.endswith((".sh", ".bash")) and (ROOT / path).is_file() else None
+
+
 def script_runners(flows: Workflows, script: str) -> set[str]:
     """The required jobs a step of which runs `script`, by its path from the step's directory or
     from the checkout's root through $GITHUB_WORKSPACE (repository_script), or inside a repository
     script the step runs that runs it in turn, from the directory the wrapper runs it in (placed):
     dispatch-browser.yaml's visual step runs .github/scripts/dispatch-browser-visual-suite.sh,
-    which runs e2e/visual-run.sh from packages/dispatch."""
-    def runs(text: str, cwd: str, seen: frozenset) -> bool:
+    which runs e2e/visual-run.sh from packages/dispatch. A script that such a script sources by
+    its path from the checkout's root (sourced_script) runs in that script's shell, where it runs
+    and sets what it sets: live-rig-smoke.sh sets `root=$(cd "$(dirname "$0")/../.." && pwd)` and
+    runs `. "$root/scripts/e2e/lib/live-rig.sh"`."""
+    def runs(text: str, cwd: str, seen: frozenset, program: str | None, roots: frozenset[str]) -> bool:
+        roots = roots | root_variables(text, program)
         for directory, words in placed(cwd, text):
             while words and INLINE.match(words[0]):
                 words = words[1:]
             path = repository_script(directory, words)
+            # A script it runs is a process of its own, with its own `$0`; one it sources is not.
+            inner = (path, frozenset())
+            if path is None:
+                path, inner = sourced_script(words, roots), (program, roots)
             if path is None or path in seen:
                 continue
-            if path == script or runs(read_text(path), directory, seen | {path}):
+            if path == script or runs(read_text(path), directory, seen | {path}, *inner):
                 return True
         return False
 
-    return {step.part.job for step in required_steps(flows) if runs(step.script, step.workdir, frozenset())}
+    return {step.part.job for step in required_steps(flows)
+            if runs(step.script, step.workdir, frozenset(), None, frozenset())}
 
 
 def variable_findings(rows: dict[str, Row], gates: list[Gate], flows: Workflows, tree: GoTree,
