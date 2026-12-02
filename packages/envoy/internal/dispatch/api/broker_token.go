@@ -122,7 +122,7 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 // `person` or `approve` turn it away (gateRouteScopes).
 //
 // A caller that names a service and no person under the project scope named and names no project
-// is an account entry's that names no person and no project (cipher/exchange's Set.Pod): its
+// is an account entry's that names no person and no project (cipher/identity/kubernetes's AccountEntry): its
 // service is the account, system:serviceaccount:<namespace>:<name>, and its writes are recorded
 // under that account, as the session the token names acting for that service and for no person
 // (model.Actor.Service). writeNeedsASignedInPerson lets it write, since there is somebody to
@@ -145,7 +145,7 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 // account and writes nothing, as every read-only token does. The broker narrows no job's token.
 // Its credential is marked read-only (model.Credential.ReadOnly), with the token's cut
 // (model.Credential.Cut), and refuseLimitedToken answers it 403 READ_ONLY_TOKEN on every route
-// outside the read class (routeDecl.Read, v2ReadClasses) and on GET /ws/live, ahead of the scope
+// outside the read class (routeDecl.Read, routeRow.Read) and on GET /ws/live, ahead of the scope
 // gate, the sign-in check, an account entry's write as its account and everything else the route
 // does. A token that carries a cut is answered as of its cut on every read of kind answers
 // (asOfGate), and GET /api/v1/whoami and GET /api/v2/me name the cut (asOfCaller); every other
@@ -334,17 +334,23 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		actor.Project = &project
 	}
 	// The writer the line names: the person, or the service for a token that names none, under
-	// the `service:` prefix requestKeyLogin spells a service with, so one field never reads a
-	// fleet's name or an account as a person's login. A results token's writer is the session of
-	// its run: the airlock authenticated the run, and the person its result entry names ran
-	// nothing and stays inside the server (R12).
+	// serviceLoginPrefix, as requestKeyLogin spells a service. A results token's writer is the
+	// session of its run, which the broker names under brokerResultsWriterPrefix: the airlock
+	// authenticated the run, and the person its result entry names ran nothing and stays inside
+	// the server (R12).
 	writer := caller.Person
 	switch {
 	case caller.ResultsOnly:
 		writer = caller.Session
 	case writer == "":
-		writer = "service:" + caller.Service
+		writer = serviceLoginPrefix + caller.Service
 	}
 	accesslog.Note(r.Context(), accesslog.KindBrokerToken, writer)
 	return actor, false, nil
 }
+
+// brokerResultsWriterPrefix starts a results token's session, the writer its access-log line names
+// (brokerTokenActor): the broker names every run of a result entry's workflow
+// ci-results:<repository>/<workflow> (cipher's exchange.ResultSession). With serviceLoginPrefix it
+// is how a broker token's writer that names no person is told from a person's login.
+const brokerResultsWriterPrefix = "ci-results:"

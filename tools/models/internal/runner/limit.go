@@ -1,0 +1,79 @@
+package runner
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/report"
+	"github.com/sjawhar/legion/tools/models/internal/selection"
+)
+
+type modelLimit struct{ depth, duration string }
+
+func (l *modelLimit) Error() string {
+	return fmt.Sprintf("reached the %s limit of %s", l.depth, l.duration)
+}
+
+func limitDetail(ctx context.Context, fallback string) string {
+	if limit, ok := context.Cause(ctx).(*modelLimit); ok {
+		return limit.Error()
+	}
+	return fallback
+}
+
+// A model limit stops checkers too, but the stages still enumerate their unfinished rows.
+func interruptErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil && limitDetail(ctx, "") == "" {
+		return err
+	}
+	return nil
+}
+
+func (s *session) runModelChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) (string, error) {
+	if depth.Limit == "" {
+		return "", s.runChecks(ctx, model, depth, checks)
+	}
+	// Reading the Apalache version pin is outside the checks' budget.
+	if model.NeedsJava(s.options.Depth) {
+		if _, err := s.apalacheVersion(ctx); err != nil {
+			return "", err
+		}
+	}
+	limit, _ := time.ParseDuration(depth.Limit) // Manifest validation has checked the duration.
+	start := time.Now()
+	if s.options.EnforceLimit {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadlineCause(ctx, start.Add(limit), &modelLimit{s.options.Depth, depth.Limit})
+		defer cancel()
+	}
+	err := s.runChecks(ctx, model, depth, checks)
+	elapsed := time.Since(start)
+	if s.results.WallTimes == nil {
+		s.results.WallTimes = map[string]report.WallTime{}
+	}
+	s.results.WallTimes[model.ID] = report.WallTime{
+		Elapsed: elapsed, Depth: s.options.Depth, Limit: depth.Limit,
+		OverLimit: !s.options.EnforceLimit && elapsed > limit,
+	}
+	return limitDetail(ctx, ""), err
+}
+
+// capture also checks the deadline before calling an injected checker.
+func (s *session) capture(ctx context.Context, command checker.Command) checker.Output {
+	if ctx.Err() != nil {
+		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
+	}
+	out := s.Capture(ctx, command)
+	if out.Incomplete() {
+		out.Problem = limitDetail(ctx, out.Problem)
+	}
+	return out
+}
+
+// A checker that never started has no elapsed time or seed to report.
+func limitBeforeStart(ctx context.Context, out checker.Output) bool {
+	return out.Elapsed == nil && out.Problem != "" && out.Problem == limitDetail(ctx, "")
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // referenceTargetsMax is how many references one batched read may name. Its value is
@@ -63,6 +64,16 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // no tree, as a block read of it is refused naming the deletion (itemBlockNotFound): the delete
 // indexes the empty body, which takes every block out of the post (planEditedItem, in
 // clearDeletedPostBody).
+//
+// A member naming a comment, a message or an ask, a block of a comment or a message, or a part
+// of an ask carries author, the actor that made it as its graph node names its first maker
+// (refs.TargetName): for the answer part of an ask the answerer, and for every other part the
+// asker. A member naming a part of an ask carries ask_part, the part's type. A member naming an
+// ask or a comment a project document owns, or a block of one, carries document_name, the name
+// of that document, which such a reference names by its slug in place of an issue. A gone
+// member carries none of the three, and a deleted post's member, which is not gone, carries its
+// author still. Each is read by the statement that reads the member's name, so none costs a
+// statement of its own.
 //
 // A reference whose item id or block id is written short is read as GET /api/v1/references reads
 // its ?to= (wholeReferences): as the one item that carries the prefix among the items of the
@@ -160,6 +171,7 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 			answer := &answers[index]
 			answer.Name, answer.Gone = name.Name, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
+			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
 		}
 	}
 	if err := s.blockTrees(ctx, answers, named, trees); err != nil {
@@ -235,6 +247,8 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // document defines outside it (registerBlockTree), as the coverage and the results reads register
 // a typed block's, and one whose text holds a call (`[^`) is handed to calledFootnotes, which
 // reads its document for them; every other block registers its text as it stands.
+// A block of a comment's or a message's body is read in the body mode its post is read in, and a
+// document's block and a part of an ask in the latest mode (blockTextMode).
 //
 // A document's block that stands in a list item, a quote or a footnote definition, a list or a
 // quote among them, has the prefix its containers write before each of its lines after the
@@ -366,10 +380,20 @@ func (s *server) blockTrees(ctx context.Context, answers []model.ReferenceTarget
 	}
 	for index, target := range named {
 		if answers[index].Kind == "block" && !answers[index].Gone {
-			registerBlockTree(trees, &answers[index].TextTree, contents[target], called[target])
+			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], called[target])
 		}
 	}
 	return nil
+}
+
+// blockTextMode is the display mode the text of block target is read in: the mode of the item
+// whose block it is (texttrees.ModeOfKind), read off its node id (refs.ParseItemBlockNode), and
+// the latest mode for a document's block, whose node id names no item.
+func blockTextMode(target refs.Target) pmdoc.DisplayMode {
+	if item, _, _, ok := refs.ParseItemBlockNode(target.ID); ok {
+		return texttrees.ModeOfKind(string(item))
+	}
+	return pmdoc.DisplayLatest
 }
 
 // blockTextContent is the markdown a block's text_tree is read from, given the block's whole
@@ -608,10 +632,12 @@ func withoutBlankEnds(lines string) string {
 }
 
 // referenceTargetsETag hashes the answer itself, every member in order: its reference, its kind,
-// whether it is gone, whether it is ambiguous, its post's marks, its name and its tree, each of
-// the last two after its length so no name's own line endings can read as another member's
-// fields. The answer depends on nothing else, so a set whose members all stand as they did is
-// answered 304, and a member renamed, deleted or restored changes the tag; for a caller given
+// whether it is gone, whether it is ambiguous, its post's marks, its author, its part type, its
+// document's name, its name and its tree, each of the last four after its length so no name's
+// own line endings can read as another member's fields. The answer depends on nothing else, so a
+// set whose members all stand as they did is answered 304, and a member renamed, deleted or
+// restored changes the tag, as does one whose author, part type or document's name changed, the
+// member of an item of a project document that was renamed among them; for a caller given
 // trees, a block whose text changed anywhere changes the tag, and so does a footnote definition
 // added or removed elsewhere in its document, which changes how the block reads a call of it and
 // not its stored text (calledFootnotes). An edit of a post changes the tag of every member naming
@@ -630,8 +656,9 @@ func referenceTargetsETag(targets []model.ReferenceTarget) string {
 // referenceTargetsETag describes: the tag of each version of the read hashes its members so.
 func hashReferenceTargets(hash io.Writer, targets []model.ReferenceTarget) {
 	for _, target := range targets {
-		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
+		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %s %d %s %d %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
 			target.Ambiguous, etagTime(target.EditedAt), etagTime(target.DeletedAt), etagActor(target.DeletedBy),
+			etagActor(target.Author), len(target.AskPart), target.AskPart, len(target.DocumentName), target.DocumentName,
 			len(target.Name), target.Name, len(target.TextTree), target.TextTree)
 	}
 }
@@ -645,7 +672,8 @@ func etagTime(at *time.Time) string {
 	return at.UTC().Format(time.RFC3339Nano)
 }
 
-// etagActor is actor as referenceTargetsETag hashes it: "-" for no actor, else its kind and id.
+// etagActor is actor as referenceTargetsETag hashes it, a post's deleter or a member's author:
+// "-" for no actor, else its kind and id.
 func etagActor(actor *model.Actor) string {
 	if actor == nil {
 		return "-"
