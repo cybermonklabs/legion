@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -596,7 +597,7 @@ const (
 	VolumeReportSizesMissing = 50
 	// VolumeReportRefusedReads is how many refused /proc reads a report names (RefusedReads): one
 	// per process of the pod the kernel refused a read of, or one for /proc itself. A pod runs
-	// six roles and their children, and an operator who must go and look needs a handful of pids
+	// its roles and their children, and an operator who must go and look needs a handful of pids
 	// rather than one per process.
 	VolumeReportRefusedReads = 25
 	// VolumeReportFaults is how many recovered panics a report carries (Faults), the newest ones.
@@ -951,13 +952,20 @@ type ToolExecutionEnd struct {
 // when the shim's grace runs out. The shim acts on it and never forwards it.
 type Shutdown struct{}
 
-// AdoptWorkingCopy asks the shim to run the working-copy adoption in its own workspace under the
-// given jj identity. The daemon names the identity and the budget, never a command or a path.
+// AdoptWorkingCopy asks the shim to run the working-copy adoption under the given jj identity, in
+// the working copy of the task whose branch Branch is. The daemon names the identity, the branch
+// and the budget, never a command or a path. Branch "" is the issue's own working copy, the shim's
+// own workspace, and is left off the wire, so a shim built before the key reads such a frame as it
+// always has. This release's shim adopts the issue's own working copy alone, for "" or the issue's
+// own branch: it refuses a frame that names a task's branch, answering ok false, and makes no
+// working copy of a task, whose branch is adopted from a later release on (internal/shim's
+// adoptsBranch). This release's daemon sends no branch.
 type AdoptWorkingCopy struct {
 	ID        string `json:"id"`
 	JJUser    string `json:"jjUser"`
 	JJEmail   string `json:"jjEmail"`
 	TimeoutMs int    `json:"timeoutMs"`
+	Branch    string `json:"branch,omitempty"`
 }
 
 // AdoptWorkingCopyResult answers AdoptWorkingCopy (worker-shim.ts:332-341).
@@ -979,6 +987,10 @@ type WorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
 	TimeoutMs int    `json:"timeoutMs"`
+	// AllHeads asks for the read of a disk a project's pause holds unused (workspace.ReadAllWork,
+	// which says what it counts) in place of the ordinary one. Only a pod's launcher makes this
+	// read, and its result affirms it (WorkspaceWorkResult.AllHeads).
+	AllHeads bool `json:"allHeads,omitempty"`
 }
 
 // MaxWorkspaceWorkCommits is the most work commits one WorkspaceWorkResult lists. Twenty ids are
@@ -988,16 +1000,20 @@ const MaxWorkspaceWorkCommits = 20
 
 // WorkspaceWorkResult answers WorkspaceWork: the commit the working copy sits on (Head), whether
 // that commit holds a change (Changed), the first MaxWorkspaceWorkCommits work commits and how
-// many there are in all (Count). It always fits one line, so it crosses the shim's lane with no
+// many there are in all (Count). AllHeads says the read was the all-head read WorkspaceWork.AllHeads
+// asked for, and is set only on a read that succeeded; a launcher that predates the field answers
+// the ordinary read without it, and the daemon takes that answer to an all-head request as a read
+// that could not be made. It always fits one line, so it crosses the shim's lane with no
 // rpc_chunk sequence.
 type WorkspaceWorkResult struct {
-	ID      string   `json:"id"`
-	OK      bool     `json:"ok"`
-	Error   string   `json:"error,omitempty"`
-	Head    string   `json:"head,omitempty"`
-	Changed bool     `json:"changed"`
-	Commits []string `json:"commits,omitempty"`
-	Count   int      `json:"count"`
+	ID       string   `json:"id"`
+	OK       bool     `json:"ok"`
+	Error    string   `json:"error,omitempty"`
+	Head     string   `json:"head,omitempty"`
+	Changed  bool     `json:"changed"`
+	Commits  []string `json:"commits,omitempty"`
+	Count    int      `json:"count"`
+	AllHeads bool     `json:"allHeads,omitempty"`
 }
 
 // StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,
@@ -1008,7 +1024,8 @@ type WorkspaceWorkResult struct {
 // workspace.StartAtBranch).
 // The daemon names the two branches, the merged head and the budget, never a command or a path: the
 // shim works in the one workspace its environment names, with the jj and the git credential its
-// role already works with.
+// role already works with. It refuses, before any command runs, a Bookmark that is not the issue's
+// own branch, as it refuses such a branch of an adoption (internal/shim's adoptsBranch).
 type StartAtBranch struct {
 	ID         string `json:"id"`
 	Bookmark   string `json:"bookmark"`
@@ -1339,7 +1356,8 @@ func (f Hello) Validate() error {
 
 // Validate refuses an adoption request the shim would refuse. The daemon is its only sender, so
 // a malformed one is a bug to name rather than a condition to paper over
-// (worker-shim.ts:171-180).
+// (worker-shim.ts:171-180). A branch is "" or one claim.BranchTask reads as an issue's or a task's,
+// since the shim decides from it which working copy the adoption is of.
 func (f AdoptWorkingCopy) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1348,6 +1366,11 @@ func (f AdoptWorkingCopy) Validate() error {
 		return fmt.Errorf("%w: adopt-working-copy carries no jj identity", ErrMalformedFrame)
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: adopt-working-copy timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
+	}
+	if f.Branch != "" {
+		if _, _, ok := claim.BranchTask(f.Branch); !ok {
+			return fmt.Errorf("%w: adopt-working-copy branch %q is no branch of an issue or of a task of one", ErrMalformedFrame, f.Branch)
+		}
 	}
 	return nil
 }

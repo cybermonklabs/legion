@@ -22,12 +22,12 @@ var (
 // starts, stops and stored roles) and the mode change with physical starts: a later re-admission
 // starts only after this patch, and makes a Sandbox of its own rather than resuming this one. No
 // database transaction spans a Kubernetes call. Once the pod is gone the Sandbox is deleted
-// (deleteStoredSandbox), with the six role Secrets it owns — each holding a launcher token and a
-// rendered `gh` credential bundle — so a close leaves the issue nothing. An ephemeral disk was the
-// pod's own and went with it. A kept volume (keptVolume) is the Sandbox's own claim, and the
-// foreground delete takes it with the Sandbox: a close deletes a kept volume too. The issue's next
-// launch, if a person sets it todo again, makes the Sandbox afresh (ensureSandbox). The parent's
-// Sandbox is another issue's and is never touched.
+// (deleteStoredSandbox), with the role Secrets it owns, one for each role of the issue — each
+// holding a launcher token and a rendered `gh` credential bundle — so a close leaves the issue
+// nothing. An ephemeral disk was the pod's own and went with it. A kept volume (keptVolume) is the
+// Sandbox's own claim, and the foreground delete takes it with the Sandbox: a close deletes a
+// kept volume too. The issue's next launch, if a person sets it todo again, makes the Sandbox
+// afresh (ensureSandbox). The parent's Sandbox is another issue's and is never touched.
 func (r *Runtime) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error)) error {
 	_, err := r.endIssuePod(ctx, issue, tree, authorize, nil, false)
 	return err
@@ -38,13 +38,15 @@ func (r *Runtime) SuspendIssue(ctx context.Context, issue, tree string, authoriz
 // the pod as SuspendIssue does, under the same launch turn and after the same authorize. Then a
 // Sandbox that owns the issue's kept volume (ownsKeptVolume) is kept, Suspended, with its uid and
 // the claim of its volume, for the issue's next pod, which mounts that claim (issuePod.disk). The
-// seven Secrets the Sandbox owns are deleted: the provisioning Secret and the six role Secrets,
-// each of which holds a token that no pod reads any more. The next launch writes each of them
-// again before its pod starts (provision, writeLauncherSecrets). Once every delete has succeeded,
-// the release records on the Sandbox that it deleted them (secretsReleasedAnnotation), in a patch
-// of its own. A release that stops before that patch leaves no record, and the next release
-// deletes the Secrets again, each one already gone counted as deleted, and then records it. Every
-// other Sandbox holds nothing the next pod can use, and is deleted as SuspendIssue deletes it.
+// Secrets the Sandbox owns are deleted: the provisioning Secret and the role Secret of each role of
+// the issue and of each role its pod was built with, each of which holds a token that no pod reads
+// any more. The next launch writes each
+// of them again before its pod starts (provision, writeLauncherSecrets). Once every delete has
+// succeeded, the release records on the Sandbox that it deleted them (secretsReleasedAnnotation),
+// in a patch of its own. A release that stops before that patch leaves no record, and the next
+// release deletes the Secrets again, each one already gone counted as deleted, and then records
+// it. Every other Sandbox holds nothing the next pod can use, and is deleted as SuspendIssue
+// deletes it.
 //
 // The pod may show that an init container failed on the kept volume for a cause local to it
 // (volumeFault, localInitFailure). The release then writes the reset mark (volumeResetAnnotation)
@@ -71,20 +73,23 @@ func (r *Runtime) ReleaseIssue(ctx context.Context, issue, tree string, authoriz
 // false acts on nothing. A Sandbox already gone, and a kept Sandbox an earlier release already
 // released (releasedKept), are done once authorize has answered, because the caller acts on that
 // answer as on any other. The Sandbox is set Suspended in the one write of its mode here
-// (suspendOver), and its pod is waited out. That write is setMode's JSON patch for a Sandbox that
-// is not Suspended yet, and nothing for one that is. A release reads the stored pod for that write
-// and a close reads none, so a release whose pod failed on the kept volume (volumeFault) sends one
-// merge patch of the mode and the reset mark in its place, or of the mark alone for a Sandbox
-// already Suspended that does not carry it. A release that keeps the Sandbox sends one merge patch
-// more once it has deleted the Secrets, which records that delete (annotate,
+// (suspendOver), and its pod is waited out. That write is the bare JSON patch of the mode
+// (sendSuspended), for a Sandbox that is not Suspended yet, and nothing for one that is. A release
+// reads the stored pod for that write and a close reads none, so a release whose pod failed on the
+// kept volume (volumeFault) sends one merge patch of the mode and the reset mark in its place, or
+// of the mark alone for a Sandbox already Suspended that does not carry it. The suspension names
+// nothing beside the mode (daemonEnd), so it records the daemon's end of the pod under
+// daemonSuspendedAct before either patch is sent. A release that keeps the Sandbox sends one merge
+// patch more once it has deleted the Secrets, which records that delete (annotate,
 // secretsReleasedAnnotation) and changes no mode.
 //
 // It answers true once it has deleted or kept the Sandbox it found, and false where it acted on
 // nothing (runtime.IssueReleaser): authorize's false, a Sandbox already gone, and the released
 // kept Sandbox read off the object the API answered (releasedKept), each with authorize's error,
 // if any. writing, where it is not nil, runs once that Sandbox is found and is this release's to
-// act on, after authorize and just before suspendOver, the first write. A delete and a release's
-// record on a kept Sandbox are kept for IssueSandbox until the store shows them (noteTaken).
+// act on, after authorize and just before suspendOver, the first write; a writing that fails
+// leaves the daemon's end unrecorded and the Sandbox unwritten. A delete and a release's record
+// on a kept Sandbox are kept for IssueSandbox until the store shows them (noteTaken).
 func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
 	writing func(context.Context) error, keep bool) (bool, error) {
 	act := "suspend"
@@ -143,14 +148,21 @@ func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize
 			return false, fmt.Errorf("%s issue %s: %w", act, issue, err)
 		}
 	}
-	if _, err := r.suspendOver(ctx, s, pod, nil); err != nil {
+	// The pod the suspension ends is ended by the daemon, and the suspension, naming nothing beside
+	// the mode, records that under daemonSuspendedAct before its patch is sent, the reset mark's
+	// merge patch as the JSON patch (daemonEnd, suspendOver), so the end reads as the daemon's
+	// own rather than as something outside the pod ending it. The idle release's teardown comes
+	// through here too: both are this one effect on the issue's pod. A Sandbox a try of its own
+	// already suspended takes no second suspension, since that try made the record its patch
+	// needed.
+	if _, err := r.suspendOver(ctx, s, pod, daemonEnd{}); err != nil {
 		return false, fmt.Errorf("%s issue %s: %w", act, issue, err)
 	}
 	if _, err := r.awaitPodGone(ctx, s); err != nil {
 		return false, err
 	}
 	if keep && ownsKeptVolume(s) {
-		if err := r.deleteIssueSecrets(ctx, name); err != nil {
+		if err := r.deleteIssueSecrets(ctx, s); err != nil {
 			return false, fmt.Errorf("%s issue %s: %w", act, issue, err)
 		}
 		// The record goes on only after every delete has succeeded, so it is never on a Sandbox
@@ -175,27 +187,38 @@ func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize
 	return true, nil
 }
 
-// deleteIssueSecrets deletes the seven Secrets that the issue Sandbox name owns, the provisioning
-// Secret (secretName) and the role Secret of each of the issue's six roles (roleSecretName), each
-// one already gone counted as deleted, and then forgets what is held of the role Secrets
-// (forgetLauncherCredentials). Its caller holds the pod's launch turn, so no launch writes one of
-// them in between. It is the delete a writeSecret already sends, so it needs no new permission.
-func (r *Runtime) deleteIssueSecrets(ctx context.Context, name string) error {
+// deleteIssueSecrets deletes the Secrets that the issue Sandbox s owns, the provisioning Secret
+// (secretName) and the role Secret (roleSecretName) of each of its roles (sandboxRoles): the
+// runtime's issue roles, Legion's six and each role of the deployment, and each other role its
+// stored template names, a role the deployment no longer defines, whose Secret still holds its
+// launcher token and the gh files of its App; each one already gone counted as deleted. A role
+// dropped before the pod's last replacement has no Secret left to delete: that replacement deleted
+// it (deleteRoleSecrets in relaunch). It forgets what is held of each role Secret it deletes. Its
+// caller holds the pod's launch turn, so no launch writes one of them in between. It is the delete
+// a writeSecret already sends, so it needs no new permission.
+func (r *Runtime) deleteIssueSecrets(ctx context.Context, s *sandbox) error {
+	if err := r.kube.CoreV1().Secrets(r.namespace).Delete(ctx, secretName(s.Name), metav1.DeleteOptions{}); err != nil && fault.Kubernetes(fault.KubeSecretDelete, err).Class != fault.Gone {
+		return fmt.Errorf("delete Secret %s: %w", secretName(s.Name), err)
+	}
+	return r.deleteRoleSecrets(ctx, s, r.sandboxRoles(s))
+}
+
+// deleteRoleSecrets deletes the role Secret of each of roles in the Sandbox s, each one already
+// gone counted as deleted, and forgets what is held of it (launcherCredentials.forget). Its
+// callers hold the pod's launch turn: the release of a kept volume (deleteIssueSecrets), and a
+// launch that replaces the pod, for each role the old pod's template names that the new pod is
+// not built with (relaunch), so a role the deployment dropped leaves no Secret behind, whose App
+// token no refresh renews and whose launcher no hello accepts, in a Sandbox that outlives its pod.
+// The daemon reads and deletes Secrets by name and never lists them (its RBAC grants no list), so
+// the names are built from the roles.
+func (r *Runtime) deleteRoleSecrets(ctx context.Context, s *sandbox, roles []claim.Role) error {
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
-	remove := func(secret string) error {
-		if err := secrets.Delete(ctx, secret, metav1.DeleteOptions{}); err != nil && fault.Kubernetes(fault.KubeSecretDelete, err).Class != fault.Gone {
-			return fmt.Errorf("delete Secret %s: %w", secret, err)
+	for _, role := range roles {
+		name := roleSecretName(s.Name, role)
+		if err := secrets.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && fault.Kubernetes(fault.KubeSecretDelete, err).Class != fault.Gone {
+			return fmt.Errorf("delete Secret %s: %w", name, err)
 		}
-		return nil
+		r.launcherAuth.forget(name)
 	}
-	if err := remove(secretName(name)); err != nil {
-		return err
-	}
-	for _, role := range claim.Roles {
-		if err := remove(roleSecretName(name, role)); err != nil {
-			return err
-		}
-	}
-	r.forgetLauncherCredentials(name)
 	return nil
 }

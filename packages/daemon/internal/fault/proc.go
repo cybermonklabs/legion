@@ -20,7 +20,7 @@ const (
 	ProcRead Op = "proc_read"
 	// ProcScan covers the memory guard's scan reads.
 	ProcScan Op = "proc_scan"
-	// ProcAlive covers /proc liveness reads and Wait4.
+	// ProcAlive covers /proc liveness reads, Wait4 and namespace reads.
 	ProcAlive Op = "proc_alive"
 	// ProcSignal covers raw kills (including signal-zero probes), process-handle
 	// signals and pidfd operations.
@@ -80,6 +80,25 @@ const ProcUnsupported = "unsupported"
 // result and keep going, just as on success; every other error ends the pass.
 func ProcWaitError(err error) *Error {
 	return classifyProc(ProcAlive, procWait, err)
+}
+
+// ProcDescendantWaitError sorts a wait on one of role-init's listed children.
+// ECHILD means there is no child to reap. An interrupted wait is not a reap
+// failure: the caller can retry it on a later pass. ESRCH is still an error.
+func ProcDescendantWaitError(err error) *Error {
+	return classifyProc(ProcAlive, procDescendantWait, err)
+}
+
+// ProcNamespaceParentError lets a walk stop when the parent is outside the
+// caller's user namespace. The kernel answers EPERM at that boundary.
+func ProcNamespaceParentError(err error) *Error {
+	return classifyProc(ProcAlive, procNamespaceParent, err)
+}
+
+// ProcNamespaceLinkError distinguishes a gone process from a namespace the
+// caller may not open. The namespace sweep skips both.
+func ProcNamespaceLinkError(err error) *Error {
+	return classifyProc(ProcAlive, procNamespaceLink, err)
 }
 
 // ProcKillError sorts a raw kill, including a signal-zero group probe. Only
@@ -253,6 +272,9 @@ const (
 	procKill
 	procBroadcast
 	procHandle
+	procDescendantWait
+	procNamespaceParent
+	procNamespaceLink
 )
 
 type procReadEvidence uint8
@@ -301,18 +323,39 @@ var procRows = [...]ruleRow[procInput]{
 	}},
 	{ProcAlive, Log, []rule[procInput]{
 		{
-			input: "ENOENT on a /proc liveness read", class: Gone, code: "ENOENT",
-			matches: func(in procInput) bool { return in.call == procLiveness && errors.Is(in.err, fs.ErrNotExist) },
+			input: "ENOENT on a /proc liveness read or namespace link open", class: Gone, code: "ENOENT",
+			matches: func(in procInput) bool {
+				return (in.call == procLiveness || in.call == procNamespaceLink) && errors.Is(in.err, fs.ErrNotExist)
+			},
 		},
 		{
 			input: "ECHILD on a wait", class: Gone, code: "ECHILD",
-			matches: func(in procInput) bool { return in.call == procWait && errors.Is(in.err, syscall.ECHILD) },
+			matches: func(in procInput) bool {
+				return (in.call == procWait || in.call == procDescendantWait) && errors.Is(in.err, syscall.ECHILD)
+			},
 		},
-		{input: "ESRCH", class: Gone, matches: procErrorIs(syscall.ESRCH)},
-		// A wait interrupted after neither ECHILD nor ESRCH still uses its pid result.
 		{
-			input:   "EINTR on a wait",
-			matches: func(in procInput) bool { return in.call == procWait && errors.Is(in.err, syscall.EINTR) },
+			input: "ESRCH except on a descendant wait", class: Gone, code: "ESRCH",
+			matches: func(in procInput) bool { return in.call != procDescendantWait && errors.Is(in.err, syscall.ESRCH) },
+		},
+		// An interrupted wait has not reaped the process; the caller can try again.
+		{
+			input: "EINTR on a wait",
+			matches: func(in procInput) bool {
+				return (in.call == procWait || in.call == procDescendantWait) && errors.Is(in.err, syscall.EINTR)
+			},
+		},
+		{
+			input: "ESRCH on a descendant wait", class: Transient, code: "ESRCH",
+			matches: func(in procInput) bool { return in.call == procDescendantWait && errors.Is(in.err, syscall.ESRCH) },
+		},
+		{
+			input:   "EPERM on a namespace parent read",
+			matches: func(in procInput) bool { return in.call == procNamespaceParent && errors.Is(in.err, syscall.EPERM) },
+		},
+		{
+			input:   "namespace link open matching fs.ErrPermission",
+			matches: func(in procInput) bool { return in.call == procNamespaceLink && errors.Is(in.err, fs.ErrPermission) },
 		},
 		{input: "EPERM", class: Permanent, matches: procErrorIs(syscall.EPERM)},
 		{input: "EACCES", class: Permanent, matches: procErrorIs(syscall.EACCES)},
