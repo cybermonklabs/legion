@@ -8,7 +8,7 @@ Read it before you set a gh variable, before you comment on a pull request in a 
 - Before you report a resource unreachable, or read a GitHub `404` as no access, try the call through `skill://agent-secrets` and read the profiles in `AWS_CONFIG_FILE`.
   Request a secret only for your issue's work.
 
-- A comment on a pull request in a repository the implement App is installed on and your App is not takes the broker's implement App token, narrowed to that repository (`skill://legion-architect/references/operations.md#the-token-the-secrets-broker-lends`).
+- A comment on a pull request in a repository the implement App is installed on and your App is not takes the broker's implement App writes, `GITHUB_WRITE`, narrowed to that repository (`skill://legion-architect/references/operations.md#the-writes-the-secrets-broker-lends`).
   It is the one write the token is lent to you for.
   A branch that your App cannot create is the implementer's work: send it to the architect as a cross-phase decision.
   Any other write your `gh` cannot make is a finding.
