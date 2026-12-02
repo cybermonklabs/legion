@@ -863,6 +863,37 @@ async function scrollYInTwoFrames(page: Page): Promise<number> {
   });
 }
 
+// INFRA-3135's round-41 tester, from the goal red team's item 2
+// (dispatch://INFRA-3135/comment/39ca3233-f128-4e22-b899-4fd7da85d154): a pointer press on the
+// view chooser's control while its menu is open closes the menu with the focus back on the
+// control, as the old chooser did. The menu holds the focus on its checked choice, and the press
+// closes it, so a close that does not give the focus back leaves it on the body.
+test("below 1280 px a second press on the view chooser's control closes its menu with the focus on the control", async ({
+  browser,
+}) => {
+  await phase(browser, seedFrame, async (page, { key }) => {
+    for (const width of [1279, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, presetPath(key, "spec"));
+      await presetChooser(page).click();
+      await expect(openMenu(page)).toHaveCount(1);
+      await expect(
+        presetMenuItem(page, "spec"),
+        `at ${width} px the menu did not take the focus on the view that is on`
+      ).toBeFocused();
+      await presetChooser(page).click();
+      await expect(
+        openMenu(page),
+        `at ${width} px the second press left the menu open`
+      ).toHaveCount(0);
+      await expect(
+        presetChooser(page),
+        `at ${width} px the second press on the control left the focus off it`
+      ).toBeFocused();
+    }
+  });
+});
+
 // A focus that enters the view row while it stays at the top of the screen leaves a scrolled page
 // where it is (decision 113 of the parts, review 5930786767): each control in the row
 // takes a top scroll margin of minus the row's height. The row stands in the band the page's
