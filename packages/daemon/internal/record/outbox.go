@@ -2589,8 +2589,8 @@ func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
 // is lost, not given, and the daemon's sweep writes the claim a new row of this kind at a later
 // tick.
 //
-// Branch, OwnFix and FixReads are the push the ask told the role to make (supervise.UpdatePush),
-// copied from it so a test reads them, and so the daemon's updateAsk publishes the ask only while
+// Branch, OwnFix and FixReads are the push the ask told the role to make, copied from it so a test
+// reads them, and so the daemon's updateAsk publishes the ask only while
 // the role's push is still this one: Branch the branch beside a running fix the role pushes to,
 // OwnFix that the branch is the fix's own, and FixReads that the fix still reads its job, so the
 // implementer pushes nothing. An ask of an issue with no fix names none of them, and its row is
@@ -2714,7 +2714,7 @@ func (ConflictConfirm) OutboxKind() OutboxKind { return OutboxKindConflictConfir
 // FixJobRead reads from Dispatch the CI job whose failure fix Fix of Task at Generation starts
 // for: the job that failed check Check at Head, its name and the address of its page, which the
 // fix's task names. The fix stands reading (FixReading) until the read's answer, or the error of
-// a read that found none, is applied (intake.FixJobRead), which starts the fix. The row's issue
+// a read that found none, is applied, which starts the fix. The row's issue
 // column is the issue. It is a durable row for the reason MergeQueueRead is: the failure's fact is
 // acknowledged once its transaction commits, so a restart between that fact and the read loses
 // nothing.
@@ -2801,8 +2801,7 @@ func MergeForwardWorker(step MergeForwardStep, at phase.Phase) (claim.Role, bool
 // that is open, that no fix took as its own (MergeForward.Fix) - and whether it is. A close keeps
 // the record's ask (workflow's Engine.closed), but a closed pull request gets no push and no
 // landing, so nothing it holds is owed and no worker waits for it; a reopen drops the ask
-// (workflow's pullRequestOpened). An ask a fix of the task took (workflow's takeOwedMerge) is the
-// fix's own work, which its one end push makes: no role owes it, no worker waits for it, and once
+// (workflow's pullRequestOpened). An ask a fix of the task took is the fix's own work, which its one end push makes: no role owes it, no worker waits for it, and once
 // the fix no longer holds the task's branch a read of the same head asks again (workflow's
 // mergeForward). Every reader of the record's ask reads this one rule, the workflow's drop of it
 // on a move into awaiting_children among them. Two checks of the state stand apart, on purpose,
@@ -4070,12 +4069,12 @@ func designReview(decision DecisionKind) bool {
 // reaches the issue's architect only when that is another claim (the daemon's deliverNotice);
 // or by a failed step that no step before it of the type implementation can take the work back
 // from (workflow's stopUnreturned); or by a stop that ends a fix of the task, told to the owner
-// with no StoppedBy, so it reaches an owner that made the stop too (workflow's fixStopped), its
-// reason naming the fix and the branches where the work beside it stands. The task's owner reads
+// with no StoppedBy, so it reaches an owner that made the stop too, its reason naming the fix and
+// the branches where the work beside it stands. The task's owner reads
 // which task, and which step, fix or architect, in its reason.
 //
-// `retro-held` is a task held before its retro, each such notice written by workflow's
-// retroHeldFor; it carries one of two meanings. A parent whose task's last step is not the
+// `retro-held` is a task held before its retro, each such notice written by the workflow; it
+// carries one of two meanings. A parent whose task's last step is not the
 // owner's acceptance, held before its retro because it passed its last step, or moved back out of
 // merging, while a hold on its acceptance holds it: issues beneath it still in the workflow, roots
 // that rest on its approval still in the workflow, or its open Dispatch children (workflow's
@@ -4084,8 +4083,7 @@ func designReview(decision DecisionKind) bool {
 // any longer (workflow's StartHeldRetro). It is told once for each of the three holds and each run
 // of the retro (workflow's tellRetroHeld). Or a task whose last step passed, held while a fix of it
 // runs (HoldForFix) or until each check a CI job runs passes at its head (HoldForCI), the end hold
-// of every task whose run takes a fix (workflow's retroHold, endHoldNotice): its reason names the
-// fix's check and head, or each check not yet passed, and what the owner can do before then.
+// of every task whose run takes a fix: its reason names the fix's check and head, or each check not yet passed, and what the owner can do before then.
 //
 // `plan-not-taken` is a plan its issue's first step did not take, the first step telling the
 // issue's architect once, whatever number of versions it passed over, after it deleted their
@@ -4110,8 +4108,8 @@ func designReview(decision DecisionKind) bool {
 // of migration 20261120042902 deletes its unsent rows.
 //
 // `ci-failed` is a check that a CI job runs failing at the head of a task where no fix takes the
-// failure, which the task's owner is told of once for that check at that head (workflow's
-// endFailure, ciFailedNotice; Store.TellOwnerOnce): its reason names the check and the head and,
+// failure, which the task's owner is told of once for that check at that head
+// (Store.TellOwnerOnce): its reason names the check and the head and,
 // where a fix ran for it, that its one fix ended. No earlier release decodes it, so the way back
 // of migration 20261130205630_fix_beside_steps deletes its unsent rows.
 //
