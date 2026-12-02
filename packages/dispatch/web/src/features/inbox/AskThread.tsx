@@ -658,13 +658,16 @@ export function AskThread({
   // its body, while the bar's own box stays inside that padding: a box that reached past it
   // drew its content past its own box, which Part 5, 21.2 refuses and the card's audit reads
   // (it measured 16 px at the card's `px-4` and 12 px at its `px-3`). A `::before` paints
-  // outside without widening anything, so the ground spans the card and the words of the bar
-  // start where every other line of the body does. Its colours are written out because
-  // Tailwind reads the class from the source, so `pageHairBorder` and `pagePaneBg` cannot be
-  // handed to the pseudo through a variable.
+  // outside without moving anything, so the ground spans the card and the words of the bar
+  // start where every other line of the body does. It reaches exactly the card's own padding,
+  // which the card hands over as `--ask-card-pad` (`AskCard.tsx`): a ground that reached
+  // farther would stand past the card and make the column it is in scroll sideways, as it did
+  // by 4 px in the reading view's wider windows, whose body is `px-3` (c-fixes row 26 at
+  // 1022 px). Its colours are written out because Tailwind reads the class from the source, so
+  // `pageHairBorder` and `pagePaneBg` cannot be handed to the pseudo through a variable.
   const pinnedBlock = (children: ReactNode) => (
     <div
-      className="sticky bottom-0 z-10 mt-3 space-y-3 py-3 before:absolute before:inset-y-0 before:-right-4 before:-left-4 before:-z-10 before:border-page-hair before:border-t before:bg-page-pane before:content-[''] max-md:before:-right-3 max-md:before:-left-3"
+      className="sticky bottom-0 z-10 mt-3 space-y-3 py-3 before:absolute before:inset-y-0 before:right-[calc(var(--ask-card-pad,16px)*-1)] before:left-[calc(var(--ask-card-pad,16px)*-1)] before:-z-10 before:border-page-hair before:border-t before:bg-page-pane before:content-['']"
       data-ask-pinned-answer=""
     >
       {children}

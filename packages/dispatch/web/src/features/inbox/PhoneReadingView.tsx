@@ -356,15 +356,26 @@ export function PhoneReadingView({
           press square to be its own (Part 5, 22.3): the inset is at least 47 px. Row 1 of the
           rows file holds the card's words to 92 px from the top (Verification v25), and they
           start 8 px under the head's foot, at `inset + 45`: the inset is at most 47 px. */}
-      {/* The item's own scroller takes no sideways overscroll to the browser: in a window with
-          touch that the browser does not read as a phone's - a tri-fold's 1022 px, a desktop
-          Chromium with touch on - a swipe across the item that reached the browser was its own
-          back gesture, so a swipe to the right left the Inbox and the next left Dispatch
-          (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 2). The
-          root carries the same rule (styles.css), since a scroller passes what it does not take
-          up its chain. */}
+      {/* The item's own scroller takes no sideways pan and no sideways overscroll to the
+          browser: in a window with touch that the browser does not read as a phone's - a
+          tri-fold's 1022 px, a desktop Chromium with touch on - a swipe across the item that
+          reached the browser was its own back gesture, so a swipe to the right left the Inbox
+          and the next left Dispatch
+          (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 2).
+
+          `touch-action` stands on the scroller rather than on this box, which is the element
+          the swipe is read on (`swipe-between-items.ts`): the browser reads the chain from
+          where the finger lands up to the scroller that would take the pan, and a value above
+          that scroller is never read. Measured at 1022 px in the full Chromium: with
+          `pan-y pinch-zoom` on this box and `auto` on the scroller, one swipe to the right
+          still made the browser's own back traversal (its document's navigation type reads
+          `back_forward`), and with it on the scroller the swipe makes one navigation, the
+          page's own. A code block, a table or the board keeps its sideways pan, since the
+          chain from a finger inside one up to that block holds nothing of this. The root
+          carries the overscroll rule as well (styles.css), since a scroller passes what it
+          does not take up its chain. */}
       <div
-        className="min-h-0 min-w-0 [&_[data-testid=inbox-pane-scroller]]:overscroll-x-none [&_[data-testid=inbox-pane-scroller]]:pt-[47px]"
+        className="min-h-0 min-w-0 [&_[data-testid=inbox-pane-scroller]]:[touch-action:pan-y_pinch-zoom] [&_[data-testid=inbox-pane-scroller]]:overscroll-x-none [&_[data-testid=inbox-pane-scroller]]:pt-[47px]"
         ref={body}
       >
         <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>

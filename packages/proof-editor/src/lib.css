@@ -918,14 +918,20 @@ span[data-dispatch="ask"] {
  * approval's state, Approve and Request changes from moving under a long document
  * (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8; c-fixes row 26).
  *
- * The title takes one line however long it is, and `fitTitles` holds it to the width of the
- * stored text it stands over, so a title longer than its own reference is cut with an ellipsis
- * rather than drawn over the words after it; the whole of it stays the element's text, which a
- * screen reader reads and the reference's hover card shows. Until that measure - a document
- * drawn where nothing is laid out, a frame before the first measure - the cap below stands, and
- * it is never wider than the block the title sits in, so a narrow column (a phone) cuts it
- * there rather than scroll. In a table cell the cap is 24em alone: a cell's width comes from
- * what it holds, so a percentage of it is ignored while the column is sized.
+ * The title takes one line however long it is, and `fitTitles` places it over the first box of
+ * the stored text it stands for and holds it to that box's width, so a title longer than its
+ * own reference is cut with an ellipsis rather than drawn over the words after it; the whole
+ * of it stays the element's text, which a screen reader reads and the reference's hover card
+ * shows. Its own static place is where the stored run begins, which is the end of the line
+ * above when an unbroken address is pushed to the next line, and a title left there stands
+ * past the column's edge (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775).
+ * The two boxes are placed on one centre, which puts the title's baseline on the line's, where
+ * `vertical-align: bottom` below holds it until the first measure. Until that measure - a
+ * document drawn where nothing is laid out, a frame before the first measure - the place and
+ * the cap below stand, and the cap is never wider than the block the title sits in, so a
+ * narrow column (a phone) cuts it there rather than scroll. In a table cell the cap is 24em
+ * alone: a cell's width comes from what it holds, so a percentage of it is ignored while the
+ * column is sized.
  */
 .dispatch-reference-text {
   visibility: hidden;

@@ -2194,6 +2194,29 @@ function documentSection(
   return parts.join("\n\n");
 }
 
+/** How many times the wrapping run writes the address: no column the row reads holds this many
+ *  of them on one line, whatever its width, so a line of that paragraph begins with one. */
+const WRAPPING_ADDRESSES = 8;
+
+/**
+ * A section whose one paragraph writes the same long `dispatch://` address of the comment the
+ * document cites over and over, with a comma and a space between them. The address is one word
+ * no line breaks, and a comma stays with the address before it, so every line break of that
+ * paragraph falls right before an address: the words before it end at the line above, and the
+ * address stands at the start of the next line while the title's own static place is where
+ * those words ended. A title left at that place stands past the pane's edge and widens its
+ * scroller (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775; c-fixes
+ * row 26). Eight of them reach the wrap at every width the row reads, where a run of
+ * sentences of different lengths only reaches it at some of them.
+ */
+function wrappingReferences(cited: DocumentReferences): string {
+  const readings = Array.from({ length: WRAPPING_ADDRESSES }, () => cited.comment).join(", ");
+  return [
+    "## The readings the drain was decided on",
+    `The drain was decided in these readings, in the order they were taken: ${readings}, and the cap held through every one of them.`,
+  ].join("\n\n");
+}
+
 /** How many sections the long document holds, and which of them draw a picture: the first
  *  section, which stands on the reader's first screen at every width and whose picture the
  *  browser therefore loads, and two further down, which it loads as the reader reaches them. */
@@ -2261,6 +2284,9 @@ export async function seedLongRealDocument(): Promise<LongDocumentSeed> {
   const sections = Array.from({ length: LONG_DOCUMENT_SECTIONS }, (_, index) =>
     documentSection(index + 1, pictures[PICTURE_SECTIONS.indexOf(index + 1)], cited)
   );
+  // The run that reaches the wrap stands after the first section, on the reader's first
+  // screens at every width, where its titles are drawn with the document's first frame.
+  sections.splice(1, 0, wrappingReferences(cited));
   await editArtifact(
     spec,
     { ops: [{ after: "end", markdown: sections.join("\n\n"), op: "insert" }], summary: "v2" },

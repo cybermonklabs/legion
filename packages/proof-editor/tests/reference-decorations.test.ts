@@ -478,6 +478,136 @@ test("an edit re-reads the text it touched and nothing else", async () => {
   });
 });
 
+/** The box a drawn layout gives one element: what `fitTitles` reads of it. */
+interface DrawnBox {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+}
+
+/** The prototype of `node`'s chain that defines `key`, which is where a window's own class for
+ *  it stands: happy-dom builds those classes per window, so a stub written there reaches this
+ *  editor's elements alone. */
+function prototypeDefining(node: object, key: string): object {
+  for (
+    let proto = Object.getPrototypeOf(node);
+    proto !== null;
+    proto = Object.getPrototypeOf(proto)
+  ) {
+    if (Object.hasOwn(proto, key)) return proto;
+  }
+  throw new Error(`no prototype of the window's elements defines ${key}`);
+}
+
+/** How tall a drawn layout makes a stored text's own box: a run of text, as tall as its font,
+ *  where the title that stands over it takes a whole line box. */
+const STORED_TEXT_BOX = 20;
+
+/**
+ * Draws the layout `fitTitles` reads, which happy-dom lays out none of: the editor's own box,
+ * which every title is placed from, the line box every title takes, and the first box of each
+ * stored text, by the text stored there. A stored text this names no box for keeps none, as
+ * every text of a document drawn where nothing is laid out does. Hands back what puts the
+ * window's classes back.
+ */
+function drawLayout(
+  view: EditorView,
+  editor: DrawnBox & { readonly border: number; readonly lineBox: number },
+  stored: Record<string, DrawnBox>
+): () => void {
+  const boxOf = (box: DrawnBox, height: number) => ({
+    bottom: box.top + height,
+    height,
+    left: box.left,
+    right: box.left + box.width,
+    top: box.top,
+    width: box.width,
+    x: box.left,
+    y: box.top,
+  });
+  const rects = prototypeDefining(view.dom, "getClientRects");
+  const listed = Object.getOwnPropertyDescriptor(rects, "getClientRects");
+  Object.defineProperty(rects, "getClientRects", {
+    configurable: true,
+    value(this: Element) {
+      const box = this.classList.contains("dispatch-reference-text")
+        ? stored[this.textContent ?? ""]
+        : undefined;
+      return (box === undefined ? [] : [boxOf(box, STORED_TEXT_BOX)]) as unknown as DOMRectList;
+    },
+    writable: true,
+  });
+  // A title's own box is the line box it takes, which its place is measured against; every
+  // other element's is the editor's, since the editor is what each title is placed from.
+  const boxes = prototypeDefining(view.dom, "getBoundingClientRect");
+  const bounding = Object.getOwnPropertyDescriptor(boxes, "getBoundingClientRect");
+  Object.defineProperty(boxes, "getBoundingClientRect", {
+    configurable: true,
+    value(this: Element) {
+      return this.classList.contains("dispatch-reference")
+        ? (boxOf({ left: 0, top: 0, width: 0 }, editor.lineBox) as DOMRect)
+        : (boxOf(editor, 900) as DOMRect);
+    },
+    writable: true,
+  });
+  // The editor's border and the element every title is placed from: a title's place is measured
+  // from the padding box of its `offsetParent`, which happy-dom has no notion of.
+  const offsets = prototypeDefining(view.dom, "className");
+  const parent = Object.getOwnPropertyDescriptor(offsets, "offsetParent");
+  Object.defineProperty(offsets, "offsetParent", { configurable: true, get: () => view.dom });
+  for (const [key, value] of [
+    ["clientLeft", editor.border],
+    ["clientTop", editor.border],
+  ] as const) {
+    Object.defineProperty(view.dom, key, { configurable: true, value });
+  }
+  return () => {
+    for (const [holder, key, had] of [
+      [rects, "getClientRects", listed],
+      [boxes, "getBoundingClientRect", bounding],
+      [offsets, "offsetParent", parent],
+    ] as const) {
+      if (had === undefined) Reflect.deleteProperty(holder, key);
+      else Object.defineProperty(holder, key, had);
+    }
+  };
+}
+
+test("a stored text pushed to the next line carries its title to the start of that line", async () => {
+  const host = hostReferences();
+  await withMarksEditor("Decided in CORE-1 last night.", async ({ handle, view }) => {
+    handle.setReferences(host.references);
+    resolve(handle, host, { "CORE-1": CORE_1 });
+    const title = view.dom.querySelector<HTMLElement>("a.dispatch-reference");
+    if (title === null) throw new Error("the reference was drawn with no title");
+    // Nothing is laid out yet, so the title keeps the place and the cap the stylesheet gives it.
+    expect([title.style.left, title.style.top, title.style.maxWidth]).toEqual(["", "", ""]);
+
+    // The stored text is an address too long for what the line had left, so it stands on the
+    // next line while the title's own static place is the end of the line above.
+    const putBack = drawLayout(
+      view,
+      { border: 2, left: 20, lineBox: 24, top: 100, width: 980 },
+      { "CORE-1": { left: 45, top: 160, width: 601 } }
+    );
+    try {
+      resolve(handle, host, { "CORE-1": { ...CORE_1, title: "CORE-1 Fix the thing, read again" } });
+      const placed = view.dom.querySelector<HTMLElement>("a.dispatch-reference");
+      if (placed === null) throw new Error("the reference was drawn with no title");
+      // 45 - 20 - 2 across, and 160 - 100 - 2 down less the 2 px by which the title's 24 px
+      // line box stands above the stored text's 20 px box: the two share a centre, measured
+      // from the padding box of the block the title is placed in.
+      expect([placed.style.left, placed.style.top, placed.style.maxWidth]).toEqual([
+        "23px",
+        "56px",
+        "601px",
+      ]);
+    } finally {
+      putBack();
+    }
+  });
+});
+
 test("the editor's stylesheet draws a title on one line, cut with an ellipsis", async () => {
   const stylesheet = await Bun.file(new URL("../src/lib.css", import.meta.url)).text();
   const rule = /\.dispatch-reference \{([^}]*)\}/.exec(stylesheet)?.[1];

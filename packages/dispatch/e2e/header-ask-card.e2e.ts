@@ -94,7 +94,15 @@ import { focusRow, focusThePage, nodeRow, nodeRows, rowAct } from "./issue-page-
 import { pendingWrites } from "./keyed-writes";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState } from "./settled";
-import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
+import {
+  chromium,
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  type Response,
+  test,
+} from "./test";
 import { touchDrag } from "./touch";
 import { assertPageFits } from "./unclipped";
 import { signIn } from "./users";
@@ -5729,10 +5737,15 @@ test("row 25: at 390 px an agent's name stands on one line in its chip @phone @p
 
 /** The windows the swipe row reads: a phone's whole screen, and the phone layout at its widest,
  *  2 px below the split width, where the page draws no reading column and the item's own strip
- *  carries Previous and Next (Verification v35). Each is opened with touch on. */
+ *  carries Previous and Next (Verification v35). Each is opened with touch on.
+ *
+ *  `gesture` is the window whose swipes the browser itself answered, with the overscroll back
+ *  gesture that took the reader out of the opened item: those run in the full Chromium, since
+ *  the headless shell the projects launch makes no such gesture and would read a page that
+ *  still had the fault as a pass (Verification v48, c-swipe). */
 const SWIPE_WINDOWS = [
-  { height: 844, width: 390 },
-  { height: 768, width: PHONE_LAYOUT_WIDTH },
+  { gesture: false, height: 844, width: 390 },
+  { gesture: true, height: 768, width: PHONE_LAYOUT_WIDTH },
 ] as const;
 
 /** Swipes one finger `way` across the middle of the opened item, from one side of it to the
@@ -5775,18 +5788,34 @@ async function panCodeBlock(page: Page, code: Locator): Promise<void> {
 // Each window is a desktop Chromium context with touch on and no mobile mode, which is what a
 // tri-fold phone's browser is at 1022 px: there Chromium read a swipe to the right as its own
 // back gesture, and the page left the Inbox for `/` and then for `about:blank`
-// (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 2). So every
-// reading of the open item reads the address with it: the Inbox's, with that item open.
-// SLOW(>=2s): five items seeded, then two windows, each opened, swiped through four times,
+// (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 2). One swipe to
+// the right made two navigations there, the page's own to the previous item and the browser's
+// to `/` (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775). So every swipe
+// reads what the page did: the item it opened, the address it settled at, and every navigation
+// of the main frame between the finger landing and the page settling, which must be that one
+// item's and no other.
+//
+// Sequence A opens an item by its address and swipes left, left, right, right; sequence B opens
+// a reply by its address and swipes right. Both run at the split width less 2 px in the full
+// Chromium, because the headless shell makes no overscroll back gesture at all and would read
+// a page that still had the fault as a pass (Verification v48, c-swipe).
+// SLOW(>=2s): five items seeded, then two windows, each opened, swiped through five times,
 // stepped with Previous and Next, scrolled with a thumb and panned inside its code block.
 test("a swipe on an opened item opens the next or the previous item @phone", async ({
+  baseURL,
   browser,
 }) => {
   test.slow();
   const seed = await seedSwipeItems();
   for (const size of SWIPE_WINDOWS) {
     const named = `${size.width}x${size.height}`;
-    const context = await browser.newContext({ hasTouch: true, viewport: size });
+    // The full Chromium this window asks for, launched for it and closed with its context.
+    const own = size.gesture ? await chromium.launch({ channel: "chromium" }) : undefined;
+    const context = await (own ?? browser).newContext({
+      baseURL,
+      hasTouch: true,
+      viewport: { height: size.height, width: size.width },
+    });
     await signIn(context, "alice");
     const page = await context.newPage();
     try {
@@ -5799,7 +5828,21 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
         page.locator("[data-inbox-row]"),
         `${named}: the five questions and the two reply threads the row seeded`
       ).toHaveCount(7);
-      const [, second, third, fourth] = await drawnIds(page);
+      const drawn = await drawnIds(page);
+      const [, , third, fourth, fifth] = drawn;
+      // The two reply rows in the order the list draws them, which is what makes sequence B's
+      // swipe a swipe to the right: the reader goes back from the later row to the one above
+      // it, as the owner went back to the reply he had read.
+      const [earlierReply, laterReply] = [...seed.replies].sort(
+        (left, right) => drawn.indexOf(left) - drawn.indexOf(right)
+      );
+      if (earlierReply === undefined || laterReply === undefined) {
+        throw new Error("the row seeded no two replies");
+      }
+      expect(
+        drawn.indexOf(laterReply) - drawn.indexOf(earlierReply),
+        `${named}: the two reply rows stand next to each other in the list`
+      ).toBe(1);
       const view = readingView(page);
       /** The Inbox's address as the row reads it: the path and the item it has open. */
       const addressOf = (url: string) => {
@@ -5813,35 +5856,63 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
           `${named}: ${what}, and the address is the Inbox's with it open`
         ).toBe(`/?item=${id}`);
       };
-      /** Swipes `way` and reads what the page did: the item it opened, the address it settled
-       *  at, and every navigation it made on the way there. One swipe is one navigation, to
+      /** Swipes `way` and reads what the page did: every navigation of the main frame it made,
+       *  the item it opened, and the address it settled at. One swipe is one navigation, to
        *  the item it opens: at `f12ea708` a swipe to the right at 1022 px made two, the second
        *  of them to `/`, which took the reader out of the item they had just opened
-       *  (dispatch://INFRA-6758/comment/2bb8831b-f20f-4192-856f-61bd79f67eff). */
+       *  (dispatch://INFRA-6758/comment/2bb8831b-f20f-4192-856f-61bd79f67eff).
+       *
+       *  The navigations are read first, and whatever the settling threw is thrown after them:
+       *  a navigation of the browser's own ends the page's execution context, and the error
+       *  that lands then is a helper's, where the addresses the page went to are the reading
+       *  that says what happened. */
       const swipeTo = async (way: "left" | "right", what: string, id: string) => {
         const went: string[] = [];
+        const addresses: string[] = [];
         const record = (frame: { url: () => string }) => {
-          if (frame === page.mainFrame()) went.push(addressOf(frame.url()));
+          if (frame !== page.mainFrame()) return;
+          went.push(addressOf(frame.url()));
+          addresses.push(frame.url());
         };
         page.on("framenavigated", record);
+        let settling: unknown;
         try {
           await swipeItem(page, way);
+          // Answers at once where the page stayed, and at the new document where it did not.
+          await page.waitForLoadState("domcontentloaded");
           await nextFrames(page);
           await opened(what, id);
           await nextFrames(page);
-        } finally {
-          page.off("framenavigated", record);
+        } catch (error) {
+          settling = error;
         }
+        // A reading that failed is the mark of a navigation of the browser's own: its context
+        // goes with the page, and the navigation itself lands a moment later. It is waited for
+        // and recorded before the reading below, so the row names the address the browser went
+        // to rather than the error a helper raised as the page left.
+        if (settling !== undefined) {
+          await page.waitForEvent("framenavigated", { timeout: FIRST_LOOK }).catch(() => undefined);
+        }
+        await page.waitForLoadState("load").catch(() => undefined);
+        page.off("framenavigated", record);
         expect(went, `${named}: ${what}, in one navigation and no other`).toEqual([`/?item=${id}`]);
+        if (settling !== undefined) {
+          // A navigation of the browser's own ends the page's execution context, and what lands
+          // then is a helper's error: the addresses the page went to and the one it stands at
+          // are what say which navigation that was.
+          throw new Error(
+            `${named}: ${what}: the page went to ${JSON.stringify(addresses)} and stands at ${page.url()}; the reading after the swipe said: ${String(settling)}`
+          );
+        }
         expect(
           addressOf(page.url()),
           `${named}: ${what}, and the address it settles at is that item's`
         ).toBe(`/?item=${id}`);
       };
 
-      // Opened by its own address, as a link to the item opens it and as the owner opened his:
-      // the entry the view stands on is then the address's own, with nothing of the list under
-      // it, which is the entry `leaveView` answers by clearing `?item=`
+      // Sequence A. Opened by its own address, as a link to the item opens it and as the owner
+      // opened his: the entry the view stands on is then the address's own, with nothing of
+      // the list under it, which is the entry `leaveView` answers by clearing `?item=`
       // (`inbox/pane-selection.ts`; dispatch://INFRA-6758/comment/2bb8831b-f20f-4192-856f-61bd79f67eff).
       await page.goto(`/?item=${third}&assignee=everyone`);
       await opened("the third item is open", third);
@@ -5863,20 +5934,21 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
         `${named}: neither the root nor the item's scroller passes a sideways swipe to the browser`
       ).toEqual({ root: "none", scroller: "none" });
       await swipeTo("left", "a swipe to the left opens the next item", fourth);
-      await swipeTo("right", "a swipe to the right opens the previous item", third);
-      await swipeTo("right", "a second swipe to the right opens the second item", second);
+      await swipeTo("left", "a second swipe to the left opens the item after it", fifth);
+      await swipeTo("right", "a swipe to the right opens the previous item", fourth);
+      await swipeTo("right", "a second swipe to the right opens the third item again", third);
 
       // The strip's own two controls open the items the swipes opened.
       const strip = view.locator("[data-inbox-reading-bar]");
       const press = (name: "Next item" | "Previous item") =>
         strip.getByRole("button", { exact: true, name }).click();
       await press("Next item");
-      await opened("Next opens the item a swipe to the left opens", third);
+      await opened("Next opens the item a swipe to the left opens", fourth);
       await press("Next item");
-      await opened("Next opens the fourth item, as the swipe to the left did", fourth);
+      await opened("Next opens the item the second swipe to the left opened", fifth);
       await press("Previous item");
       await press("Previous item");
-      await opened("Previous opens the items the swipes to the right open", second);
+      await opened("Previous opens the items the swipes to the right open", third);
 
       // A scroll of the reader's own moves the item and opens nothing. It is read on a
       // question, which every seeded one is taller than the screen: a reply thread's own view
@@ -5909,19 +5981,16 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
         `${named}: the pan scrolled the code block`
       ).toBeGreaterThan(0);
 
-      // The owner's own case (c-swipe v46): two reply threads of the default Inbox, no filter
-      // and no view. The first is opened by its own address, so its read mark lands on it; the
-      // read mark drops a reply from the unread state of `GET /api/v1/me/replies`
-      // (`replies.go`'s `myRepliesUnread`), which is what INFRA-1196's architect saw the
-      // owner's two replies leave. Then the second is opened, and the reader goes back to the
-      // first by a swipe and by the strip's step: each is one navigation, to that reply's own
-      // `?item=`, and the page settles there, never at `/`.
-      const [firstReply, secondReply] = seed.replies;
-      if (firstReply === undefined || secondReply === undefined) {
-        throw new Error("the row seeded no two replies");
-      }
-      await page.goto(`/?item=${firstReply}&assignee=everyone`);
-      await opened("the first reply is open", firstReply);
+      // Sequence B, the owner's own case (c-swipe v46 and v48): two reply threads of the
+      // default Inbox, no filter and no view. The one the list draws first is opened by its
+      // own address, so its read mark lands on it; the read mark drops a reply from the unread
+      // state of `GET /api/v1/me/replies` (`replies.go`'s `myRepliesUnread`), which is what
+      // INFRA-1196's architect saw the owner's two replies leave. Then the row under it is
+      // opened, and the reader goes back up to the read one by a swipe to the right and by
+      // Previous: each is one navigation, to that reply's own `?item=`, and the page settles
+      // there, never at `/`.
+      await page.goto(`/?item=${earlierReply}&assignee=everyone`);
+      await opened("the reply the list draws first is open", earlierReply);
       // Its read mark has landed once the unread state of the reader's replies no longer holds
       // it: the state the Inbox's count reads, and the one the architect read it leaving.
       await expect
@@ -5929,10 +5998,10 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
           async () => {
             const answer = await page.request.get("/api/v1/me/replies?kind=reply");
             const read = (await answer.json()) as { rows: { thread_id: string }[] | null };
-            return (read.rows ?? []).some((row) => firstReply.endsWith(row.thread_id));
+            return (read.rows ?? []).some((row) => earlierReply.endsWith(row.thread_id));
           },
           {
-            message: `${named}: the first reply's read mark has dropped it from the unread replies`,
+            message: `${named}: the read reply's own mark has dropped it from the unread replies`,
             timeout: INBOX_READ_WAIT,
           }
         )
@@ -5940,22 +6009,25 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
       // The list keeps it: the Inbox reads its threads in the state that answers what is in the
       // Inbox, read or not (`inboxThreadsQuery`'s `state: "inbox"`), so the row the reader has
       // open is still a row of the list and the view is still on it.
-      await opened("the first reply is still open once its read mark has landed", firstReply);
-      await page.goto(`/?item=${secondReply}&assignee=everyone`);
-      await opened("the second reply is open", secondReply);
-      const listed = await drawnIds(page);
-      const back = listed.indexOf(firstReply) < listed.indexOf(secondReply) ? "right" : "left";
-      await swipeTo(back, "a swipe back to the reply the reader read opens it", firstReply);
-      await page.goto(`/?item=${secondReply}&assignee=everyone`);
-      await opened("the second reply is open again", secondReply);
-      const step = back === "right" ? "Previous item" : "Next item";
+      await opened("the read reply is still open once its mark has landed", earlierReply);
+      // Back to the list first, as the owner was when he opened his reply: the entry under the
+      // one the reader opens next is then the Inbox's own, so a browser that takes the swipe
+      // as its back gesture leaves the item for the Inbox with nothing open, which is what the
+      // owner saw (`/`).
+      await page.goto("/?assignee=everyone");
+      await page.goto(`/?item=${laterReply}&assignee=everyone`);
+      await opened("the reply under it is open", laterReply);
+      await swipeTo("right", "a swipe back to the reply the reader read opens it", earlierReply);
+      await page.goto(`/?item=${laterReply}&assignee=everyone`);
+      await opened("the reply under it is open again", laterReply);
       await readingView(page)
         .locator("[data-inbox-reading-bar]")
-        .getByRole("button", { exact: true, name: step })
+        .getByRole("button", { exact: true, name: "Previous item" })
         .click();
-      await opened(`${step} opens the reply the reader read`, firstReply);
+      await opened("Previous opens the reply the reader read", earlierReply);
     } finally {
       await context.close();
+      await own?.close();
     }
   }
 });
@@ -6361,6 +6433,179 @@ async function firstPictureLoaded(page: Page): Promise<boolean> {
   });
 }
 
+/**
+ * Every reference title the pane draws, read against the stored text it stands for: the
+ * title's own box and centre, the first box of that text, and where the words before that text
+ * end, which is the title's own place while nothing moves it. With the pane's scroller: its
+ * content box, how much more it holds across than that box shows, and what stands past its
+ * right edge, which is what such an overflow is made of.
+ */
+async function referenceTitlesOf(page: Page) {
+  return page.evaluate(() => {
+    const pane = document.querySelector('[data-testid="inbox-pane"]');
+    const scroller = document.querySelector('[data-testid="inbox-pane-scroller"]');
+    if (pane === null || scroller === null) return null;
+    const round = (value: number) => Math.round(value * 10) / 10;
+    const titles = [...pane.querySelectorAll(".dispatch-reference")].flatMap((title) => {
+      const box = title.getBoundingClientRect();
+      // A title in a part of the page that draws nothing has no place to read.
+      if (box.width === 0 && box.height === 0) return [];
+      const stored = title.closest(".dispatch-reference-text") ?? title.nextElementSibling;
+      // The box the run's words are drawn in: a run that begins at the end of the line its
+      // text was pushed off has an empty box there first, and `fitTitles` passes it by too.
+      const boxes = stored === null ? [] : [...stored.getClientRects()];
+      const first = boxes.find((rect) => rect.width > 0) ?? boxes[0];
+      // Where the words before the stored text end, which is where the title stands while
+      // nothing moves it. A title drawn as the stored text's own sibling rather than inside it
+      // stands between the two, and it is the words before that one that say where the line
+      // above ended.
+      let words = stored === null ? null : stored.previousSibling;
+      while (
+        words !== null &&
+        words instanceof Element &&
+        words.classList.contains("dispatch-reference")
+      ) {
+        words = words.previousSibling;
+      }
+      let before: { right: number; top: number } | null = null;
+      if (words !== null) {
+        const range = document.createRange();
+        range.selectNodeContents(words);
+        const ends = [...range.getClientRects()].at(-1);
+        if (ends !== undefined) before = { right: round(ends.right), top: round(ends.top) };
+      }
+      return [
+        {
+          before,
+          down: round(box.top + box.height / 2),
+          left: round(box.left),
+          right: round(box.right),
+          stored:
+            first === undefined
+              ? null
+              : {
+                  down: round(first.top + first.height / 2),
+                  left: round(first.left),
+                  top: round(first.top),
+                },
+          text: (stored?.textContent ?? "").slice(0, 48),
+          top: round(box.top),
+        },
+      ];
+    });
+    // The content box of the scroller, which is what its own overflow is measured against, and,
+    // where it holds more than it shows, what carries that: a box inside it that holds more
+    // across than it shows and does not cut it, and a run of text that hangs out of a box that
+    // does not cut it either - a word too long for its line, which no element's box holds. The
+    // search is made only where there is an overflow to name, since it reads the style of every
+    // box of the document.
+    const column = scroller.getBoundingClientRect();
+    const content = { left: column.left + scroller.clientLeft, width: scroller.clientWidth };
+    const edge = content.left + content.width;
+    const overflow = scroller.scrollWidth - scroller.clientWidth;
+    const named = (element: Element) =>
+      `${element.tagName.toLowerCase()}.${element.className.toString().slice(0, 32)}`;
+    const cut = (node: Node) => {
+      let element = node instanceof Element ? node : node.parentElement;
+      for (; element !== null && element !== scroller; element = element.parentElement) {
+        if (getComputedStyle(element).overflowX !== "visible") return true;
+      }
+      return false;
+    };
+    const widest: { name: string; over: number; text: string }[] = [];
+    if (overflow > 1) {
+      for (const element of scroller.querySelectorAll("*")) {
+        const over = element.scrollWidth - element.clientWidth;
+        if (over <= 1 || getComputedStyle(element).overflowX !== "visible") continue;
+        widest.push({
+          name: `${named(element)} holds`,
+          over,
+          text: (element.textContent ?? "").trim().slice(0, 32),
+        });
+      }
+      const walker = document.createTreeWalker(scroller, NodeFilter.SHOW_TEXT);
+      const run = document.createRange();
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        run.selectNodeContents(node);
+        const over = Math.max(...[...run.getClientRects()].map((box) => box.right - edge), -1);
+        if (over <= 1 || cut(node)) continue;
+        widest.push({
+          name: `text in ${node.parentElement === null ? "none" : named(node.parentElement)}`,
+          over: round(over),
+          text: (node.textContent ?? "").trim().slice(0, 32),
+        });
+      }
+    }
+    return {
+      column: { left: round(content.left), right: round(edge) },
+      overflow,
+      past: widest.sort((left, right) => right.over - left.over).slice(0, 6),
+      titles,
+    };
+  });
+}
+
+/**
+ * Each reference title of the pane stands over the first box of its own stored text, inside the
+ * pane, and the pane's scroller holds no more across than its box shows: a title left at its
+ * static place stood past the pane's edge and made the scroller 105 to 250 px wider than its
+ * box (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775). The seed's own
+ * reach is read with them: at least one stored address starts a line below the words before it,
+ * which is where the title would stand with nothing to move it, so the reading is of the fault
+ * and not of a document in which no address wrapped.
+ */
+async function expectReferenceTitlesPlaced(page: Page, named: string): Promise<void> {
+  const read = await referenceTitlesOf(page);
+  if (read === null) throw new Error(`${named}: the pane drew no scroller`);
+  expect(
+    read.titles.length,
+    `${named}: the document draws its references as titles`
+  ).toBeGreaterThan(0);
+  // The overflow first: it is what a title left at its static place does to the pane, and the
+  // reading that names the fault row 26 holds.
+  expect(
+    read.overflow,
+    `${named}: the pane's scroller holds ${read.overflow} px more across than its box shows, with ${JSON.stringify(read.past)} past its edge`
+  ).toBeLessThanOrEqual(1);
+  // Over the box, not at its top: the title's own box is a line box and the stored text's is
+  // the run's, so the two share a centre and the title's baseline is the line's.
+  expect(
+    read.titles.filter(
+      (title) =>
+        title.stored !== null &&
+        (Math.abs(title.left - title.stored.left) > 1 ||
+          Math.abs(title.down - title.stored.down) > 1)
+    ),
+    `${named}: each title stands over the first box of its stored text`
+  ).toEqual([]);
+  expect(
+    read.titles.filter(
+      (title) => title.left < read.column.left - 1 || title.right > read.column.right + 1
+    ),
+    `${named}: each title stands inside the pane`
+  ).toEqual([]);
+  const wrapped = read.titles.filter(
+    (title) =>
+      title.stored !== null && title.before !== null && title.stored.top > title.before.top + 1
+  );
+  const nearest = read.titles
+    .filter((title) => title.stored !== null && title.before !== null)
+    .sort(
+      (left, right) =>
+        (right.stored?.top ?? 0) -
+        (right.before?.top ?? 0) -
+        ((left.stored?.top ?? 0) - (left.before?.top ?? 0))
+    )
+    .slice(0, 3);
+  const starting = read.titles.filter(
+    (title) => title.stored !== null && Math.abs(title.stored.left - read.column.left) <= 2
+  ).length;
+  expect(
+    wrapped.length,
+    `${named}: at least one stored address starts a line below the words before it, of ${read.titles.length} titles read in a column of ${read.column.right - read.column.left} px, ${starting} of them at the start of a line, the nearest to a line below ${JSON.stringify(nearest)}`
+  ).toBeGreaterThan(0);
+}
+
 // Row 26's second reading (Verification v41): the same three controls over a long document
 // shaped as a real one, whose pictures and references draw late. On INFRA-481's "approval
 // after an earlier approval" the document above the controls grew by 218 px at 1440, 53 to
@@ -6478,6 +6723,20 @@ test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ pa
           track.moved,
           `${named}: ${control} was first drawn at ${placeOf(track.first)} and stands at ${placeOf(track.last)}, with the document's pictures landing between the two readings`
         ).toBeLessThanOrEqual(1);
+      }
+      // Each title stands over its own stored text, inside the pane, with nothing of the
+      // document reaching past the pane's edge. Read at the phone layout's widest window as
+      // well as at the split width, since that is the window a title stood past the edge in.
+      for (const read of width === SPLIT_WIDTH ? [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH] : [width]) {
+        if (read !== width) {
+          await at(page, read);
+          await nextFrames(page);
+        }
+        await expectReferenceTitlesPlaced(page, `${named}, read at ${read} px`);
+      }
+      if (width === SPLIT_WIDTH) {
+        await at(page, width);
+        await nextFrames(page);
       }
     }
   }

@@ -4,17 +4,24 @@
  * Next do - a swipe to the left opens the next item, a swipe to the right the previous one
  * (INFRA-6758's owner, 2026-12-01 17:37Z: "You can't swipe between items in the inbox").
  *
- * The rule, whole: one finger, which lands outside every block of the item that pans sideways in
- * itself, and whose travel from where it landed to where it lifted is at least `SWIPE_TRAVEL` px
- * across and at least `SWIPE_SLOPE` times as far across as up or down. Nothing else steps: a
- * scroll down, however far the thumb's arc carries it sideways on the way; a drag shorter than
- * the travel; a gesture a second finger joined; a pan inside a code block, a table or the board;
- * and any pointer that is not a finger, which sends no touch at all.
+ * The rule, whole: one finger, which lands outside every block inside the item that pans
+ * sideways in itself, and whose travel from where it landed to where it lifted is at least
+ * `SWIPE_TRAVEL` px across and at least `SWIPE_SLOPE` times as far across as up or down.
+ * Nothing else steps: a scroll down, however far the thumb's arc carries it sideways on the
+ * way; a drag shorter than the travel; a gesture a second finger joined; a pan inside a code
+ * block, a table or the board; and any pointer that is not a finger, which sends no touch at
+ * all.
  *
- * Every listener is passive and none calls `preventDefault`, and the item wears no `touch-action`
- * of its own, so the browser's own scrolling runs as it always did: the item scrolls down under
- * the finger, and a code block keeps its own sideways pan (the layout rules' point 4,
- * `web/src/AGENTS.md`).
+ * Every listener is passive and none calls `preventDefault`, so the browser scrolls under the
+ * finger as it always did: the item scrolls down, and a code block, a table or the board keeps
+ * its own sideways pan (the layout rules' point 4, `web/src/AGENTS.md`). What the view takes
+ * away is the sideways pan the browser would otherwise take for itself: the pane's scroller
+ * wears `touch-action: pan-y pinch-zoom` (`PhoneReadingView`), since at 1022 px in a desktop
+ * Chromium with touch a swipe to the right was read as the browser's own back gesture and
+ * carried the reader out of the Inbox, and `overscroll-behavior-x: none` did not stop it
+ * (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775). A scroller no finger
+ * pans sideways is no sideways block to this rule, however much it holds across, and
+ * `pansSideways` stops before `item` as well: a pan of the item is the swipe itself.
  */
 import { type RefObject, useEffect, useRef } from "react";
 
@@ -50,20 +57,28 @@ export function swipeStep(across: number, down: number): "next" | "previous" | u
  */
 const SIDEWAYS_BLOCKS = "pre, table, [role=table], [role=grid], [data-layout-scroll]";
 
-/** Whether `element` holds more across than its box shows and pans to the rest. */
+/** Whether `element` holds more across than its box shows and a finger pans it to the rest: a
+ *  block the browser takes no sideways pan on - the pane's scroller, which wears
+ *  `touch-action: pan-y pinch-zoom` (`PhoneReadingView`) - pans nowhere under a finger,
+ *  whatever it holds. */
 function pansInItself(element: Element): boolean {
   if (element.scrollWidth - element.clientWidth <= 1) return false;
+  const drawn = getComputedStyle(element);
+  // A window that computes no value - a unit test's - reads as the property's own initial one.
+  const touch = drawn.touchAction === "" ? "auto" : drawn.touchAction;
+  const acrossByFinger =
+    touch === "auto" || touch === "manipulation" || /pan-(x|left|right)/.test(touch);
+  if (!acrossByFinger) return false;
   if (element.matches(SIDEWAYS_BLOCKS)) return true;
-  const across = getComputedStyle(element).overflowX;
-  return across === "auto" || across === "scroll";
+  return drawn.overflowX === "auto" || drawn.overflowX === "scroll";
 }
 
-/** Whether `target` lies in a block of `item` that pans sideways in itself, `item` included. */
+/** Whether `target` lies in a block inside `item` that pans sideways in itself. The item itself
+ *  is no such block: a pan of the item is the swipe this reads, not a pan of a block in it. */
 export function pansSideways(target: EventTarget | null, item: Element): boolean {
   let node = target instanceof Element ? target : null;
-  while (node !== null) {
+  while (node !== null && node !== item) {
     if (pansInItself(node)) return true;
-    if (node === item) return false;
     node = node.parentElement;
   }
   return false;

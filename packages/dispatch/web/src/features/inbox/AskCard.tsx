@@ -1,4 +1,4 @@
-import { type ReactNode, useContext, useId, useState } from "react";
+import { type CSSProperties, type ReactNode, useContext, useId, useState } from "react";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type {
@@ -426,10 +426,19 @@ export function AskCard({
       />
       {/* In the phone's reading view the body starts 8 px under the head's foot, so the item's
           words stand within the 92 px the 44 px strip and the 36 px head line leave above them
-          (c-fixes row 1 at 390 px, `inbox-phone.e2e.ts`; Verification v25). */}
+          (c-fixes row 1 at 390 px, `inbox-phone.e2e.ts`; Verification v25).
+
+          The body's own side padding is handed on as `--ask-card-pad`: the pinned answer's
+          ground paints across it (`AskThread.tsx`'s `pinnedBlock`), and a ground wider than the
+          padding reaches past the card and makes the column it stands in scroll sideways - 4 px
+          of it at the reading view's wider windows, where the body is `px-3` and that ground
+          was written for `px-4` (c-fixes row 26 at 1022 px). One value says both. */}
       <div
         className={
           dense ? "px-3 pt-2 pb-3" : variant === "compact" ? "px-3 pt-3 pb-3" : "px-4 pt-3 pb-4"
+        }
+        style={
+          { "--ask-card-pad": dense || variant === "compact" ? "12px" : "16px" } as CSSProperties
         }
       >
         {content}

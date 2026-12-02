@@ -92,8 +92,11 @@ export const test = base.extend<DispatchOptions & DispatchFixtures>({
 });
 
 /** What a spec takes from Playwright beside this `test`, re-exported so a converted file has one
- *  import line rather than two: `devices` and `expect`, and the types the suite's specs name. A
- *  type Playwright exports and no spec names yet is not here; add it when a spec needs it. */
+ *  import line rather than two: `chromium`, `devices` and `expect`, and the types the suite's
+ *  specs name. A type Playwright exports and no spec names yet is not here; add it when a spec
+ *  needs it. `chromium` is the browser type a row launches itself where the project's own
+ *  browser is the wrong one - the swipe row's full Chromium, whose headless mode makes the
+ *  overscroll back gesture the headless shell makes none of (header-ask-card.e2e.ts). */
 export type {
   APIResponse,
   Browser,
@@ -108,4 +111,4 @@ export type {
   WebSocket,
   WebSocketRoute,
 } from "@playwright/test";
-export { devices, expect } from "@playwright/test";
+export { chromium, devices, expect } from "@playwright/test";

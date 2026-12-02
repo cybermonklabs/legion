@@ -487,28 +487,54 @@ function sameReferences(left: EditorReferences, right: EditorReferences): boolea
 }
 
 /**
- * Holds each drawn title to the width of the stored text it stands over. The title is out of
- * the flow (lib.css), so nothing it does moves a line; what this stops is a title drawn past
- * its own reference and over the words after it. A title with nothing to measure - a document
- * drawn where nothing is laid out, as a unit test's is - keeps the cap the stylesheet gives it.
+ * Places each drawn title over the first box of the stored text it stands for, and holds it to
+ * that box's width. The title is out of the flow (lib.css), so nothing it does moves a line;
+ * its static place is where the stored text's run begins, which is the end of the line above
+ * when an unbroken `dispatch://` address is pushed to the next line, and a title left there is
+ * drawn over the words after it and past the column's edge
+ * (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775). A title with nothing to
+ * measure - a document drawn where nothing is laid out, as a unit test's is - keeps the place
+ * and the cap the stylesheet gives it.
  *
  * Every box is read before any is written, so a document of hundreds of references costs one
  * layout rather than one for each.
  */
 function fitTitles(view: EditorView): void {
   const titles = [...view.dom.querySelectorAll<HTMLElement>(`.${TITLE_CLASS}`)];
-  const widths = titles.map((title) => {
+  const places = titles.map((title) => {
     const stored = title.closest(`.${HIDDEN_TEXT_CLASS}`) ?? title.nextElementSibling;
     // The first line of the run: a reference broken over two lines keeps its title on the first
-    // of them, rather than taking the width of both.
+    // of them, rather than taking the width of both. A run that begins at the end of a line it
+    // draws nothing on - the line its text was pushed off - has an empty box there first, and
+    // the line the words are drawn on is the one after it.
     // `Element`'s own method, not `instanceof HTMLElement`: the editor's window need not be the
     // global one (a unit test draws it in a window of its own).
-    const box = stored === null ? undefined : stored.getClientRects()[0];
-    return box === undefined ? 0 : box.width;
+    const boxes = stored === null ? [] : [...stored.getClientRects()];
+    const box = boxes.find((rect) => rect.width > 0) ?? boxes[0];
+    // Where the title is placed from: the padding box of its `offsetParent`, which is the
+    // containing block an absolutely positioned element is laid out in - the editor's own box
+    // (`.milkdown`, lib.css). The cell rule of `offsetParent` holds for a statically positioned
+    // element alone, so a title in a table cell is placed from that same box as well. A window
+    // that lays nothing out has no such box, and happy-dom defines no `offsetParent` at all.
+    const frame = title.offsetParent ?? undefined;
+    if (box === undefined || frame === undefined) return undefined;
+    const around = frame.getBoundingClientRect();
+    // The title's own box is a line box, as tall as the line height; the stored text's box is
+    // the run's own, as tall as the font. Placing the two on one centre puts the title's
+    // baseline on the line's, which is where `vertical-align: bottom` held it while its static
+    // place stood.
+    const line = title.getBoundingClientRect();
+    return {
+      left: box.left - around.left - frame.clientLeft,
+      top: box.top - around.top - frame.clientTop - (line.height - box.height) / 2,
+      width: box.width,
+    };
   });
   for (const [index, title] of titles.entries()) {
-    const width = widths[index] ?? 0;
-    title.style.maxWidth = width > 0 ? `${width}px` : "";
+    const place = places[index];
+    title.style.left = place === undefined ? "" : `${place.left}px`;
+    title.style.top = place === undefined ? "" : `${place.top}px`;
+    title.style.maxWidth = place !== undefined && place.width > 0 ? `${place.width}px` : "";
   }
 }
 

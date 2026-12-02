@@ -125,6 +125,59 @@ test("a finger that lands in a block that pans sideways pans it and opens no ite
   }
 });
 
+test("a finger on an item that holds more across than its box shows steps all the same", () => {
+  const { box, words } = item();
+  // The item itself holds more across than its box shows, as an opened item with a wide block
+  // in it does. A pan of the item is the swipe this reads, not a pan of a block in it.
+  layOutScrollBox(box, { client: 358, scroll: 1_200 });
+  const { both, taken } = steps();
+  const stop = swipeBetweenItems(box, () => both);
+  try {
+    expect(pansSideways(words, box)).toBe(false);
+    expect(pansSideways(box, box)).toBe(false);
+    finger(words, "touchstart", [320, 400]);
+    finger(words, "touchmove", [240, 404]);
+    finger(words, "touchend");
+    expect(taken).toEqual(["next"]);
+  } finally {
+    stop();
+    box.remove();
+  }
+});
+
+test("a finger in a scroller the browser pans no sideways steps, and in one it pans does not", () => {
+  const { box } = item();
+  // The pane's own scroller, which wears `touch-action: pan-y pinch-zoom` so that no sideways
+  // pan of it reaches the browser (`PhoneReadingView`): it holds more across than its box
+  // shows and pans nowhere under a finger, so a swipe across it is the page's to read.
+  const scroller = document.createElement("div");
+  box.append(scroller);
+  const words = scroller.appendChild(document.createElement("p"));
+  layOutScrollBox(scroller, { client: 358, scroll: 1_200 });
+  scroller.style.overflowX = "auto";
+  const { both, taken } = steps();
+  const stop = swipeBetweenItems(box, () => both);
+  try {
+    scroller.style.touchAction = "pan-y pinch-zoom";
+    expect(pansSideways(words, box)).toBe(false);
+    finger(words, "touchstart", [320, 400]);
+    finger(words, "touchmove", [240, 404]);
+    finger(words, "touchend");
+    expect(taken).toEqual(["next"]);
+
+    // The same scroller with the browser's own pan left on it is a block the finger pans.
+    scroller.style.touchAction = "";
+    expect(pansSideways(words, box)).toBe(true);
+    finger(words, "touchstart", [320, 400]);
+    finger(words, "touchmove", [240, 404]);
+    finger(words, "touchend");
+    expect(taken).toEqual(["next"]);
+  } finally {
+    stop();
+    box.remove();
+  }
+});
+
 test("a block the item shows whole, and one that scrolls down alone, pan nowhere sideways", () => {
   const { box, words } = item();
   try {
