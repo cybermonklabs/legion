@@ -23,6 +23,7 @@ import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { cardTopOnIssuePage } from "../issue-page/margin-card-top";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
@@ -222,6 +223,12 @@ export function DecisionList({
       const block = document.querySelector<HTMLElement>(
         `[data-block-id="${CSS.escape(item.blockId)}"]`
       );
+      // On the new issue page the document scrolls in a box of its own and the cards stand in a
+      // fixed drawer, so the mark is read in the page's layout (`margin-card-top.ts`).
+      const onIssuePage = block === null ? undefined : cardTopOnIssuePage(block, origin);
+      if (onIssuePage !== undefined) {
+        return onIssuePage;
+      }
       return block === null ? placement.top : block.getBoundingClientRect().top - origin;
     },
     [blockPlacements]
