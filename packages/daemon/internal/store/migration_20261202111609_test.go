@@ -19,32 +19,31 @@ const (
 	// controllerPublicationRevisionVersion is main's controller publication revision migration
 	// (20261201022640, #6622), the newest migration main at 5da5c22c embeds.
 	controllerPublicationRevisionVersion = 20261201022640
-	// fleetAlertLinesVersion is main's fleet alert lines migration (20261201074923, #6669), the
-	// newest migration main at 4e9b03a4 embeds.
-	fleetAlertLinesVersion = 20261201074923
 	// kindsAfterTheMergeHoldsVersion is the version of the migration this file tests, standing
 	// above main's 20261129140936, 20261130050204, 20261130114611, 20261130141605, 20261130141611,
-	// 20261201022639, 20261201022640 and 20261201074923 so the first boot announces a newer schema
-	// version than main's and every upgraded database ends with the 38-kind list.
-	kindsAfterTheMergeHoldsVersion = 20261201151355
+	// 20261201022639, 20261201022640, 20261201074923, 20261201223437 and 20261201223438 so the
+	// first boot announces a newer schema version than main's and every upgraded database ends
+	// with the 41-kind list.
+	kindsAfterTheMergeHoldsVersion = 20261202111609
 )
 
-// 20261201151355 writes outbox_kind_check again above main's 20261129140936, 20261130050204,
-// 20261130114611, 20261130141605, 20261130141611, 20261201022639 and 20261201022640 with main's
-// 20261201022639 list and dispatch://INFRA-4730's retention_end (38 kinds, without
-// merge_holds_changed). Migrating through it moves the store's schema version from main's
-// 20261201074923 to 20261201151355. Before it the check is main's 20261201022639 list, which
-// refuses retention_end, the negative control; every pending row of that list's 37 kinds,
-// project_controller_publish among them, is kept through it, and after it the check admits
-// exactly record.OutboxLanes(), retention_end among them, and refuses merge_holds_changed and
-// unknown kinds.
+// 20261202111609 writes outbox_kind_check again above main's 20261129140936, 20261130050204,
+// 20261130114611, 20261130141605, 20261130141611, 20261201022639, 20261201022640, 20261201223437
+// and 20261201223438 with main's 20261201223438 list and dispatch://INFRA-4730's retention_end (41
+// kinds, without merge_holds_changed). Migrating through it moves the store's schema version from
+// main's 20261201223438 to 20261202111609. Before it the check is main's 20261201223438 list,
+// which refuses retention_end, the negative control; every pending row of that list's 40 kinds,
+// project_controller_publish and the three kinds of the close (verifyingOutboxKinds) among them,
+// is kept through it, and after it the check admits exactly the kinds of record.OutboxLanes(),
+// retention_end among them, and the three kinds of the close, which stand on no lane, and refuses
+// merge_holds_changed and unknown kinds.
 func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, kindsAfterTheMergeHoldsVersion-1)
-	if version, err := store.SchemaVersion(ctx); err != nil || version != fleetAlertLinesVersion {
-		t.Fatalf("the schema version before the migration = %d, %v; want main's fleet alert lines %d", version, err, fleetAlertLinesVersion)
+	if version, err := store.SchemaVersion(ctx); err != nil || version != mergedNewWorkVersion {
+		t.Fatalf("the schema version before the migration = %d, %v; want main's merged new work %d", version, err, mergedNewWorkVersion)
 	}
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {
@@ -67,9 +66,12 @@ func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotic
 	}
 	retentionEnd := string(record.OutboxKindRetentionEnd)
 	if err := queue(retentionEnd); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a %s row before the migration = %v, want main's 20261201022639 list to refuse it", retentionEnd, err)
+		t.Fatalf("queueing a %s row before the migration = %v, want main's 20261201223438 list to refuse it", retentionEnd, err)
 	}
 	mains := slices.DeleteFunc(slices.Clone(lanes), func(kind string) bool { return kind == retentionEnd })
+	for _, kind := range verifyingOutboxKinds {
+		mains = append(mains, string(kind))
+	}
 	for _, kind := range mains {
 		if err := queue(kind); err != nil {
 			t.Fatalf("queue a %s row before the migration: %v", kind, err)
@@ -77,7 +79,7 @@ func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotic
 	}
 	migrateThrough(t, store, kindsAfterTheMergeHoldsVersion)
 	if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
-		t.Fatalf("the schema version after the migration = %d, %v; want %d, above main's controller publication revision", version, err, kindsAfterTheMergeHoldsVersion)
+		t.Fatalf("the schema version after the migration = %d, %v; want %d, above main's merged new work", version, err, kindsAfterTheMergeHoldsVersion)
 	}
 	for _, kind := range mains {
 		var pending int
@@ -93,8 +95,10 @@ func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotic
 	}
 	admitted := admittedOutboxKinds(t, store)
 	slices.Sort(admitted)
-	if !slices.Equal(admitted, lanes) {
-		t.Fatalf("after the migration the kind check admits %v, want %v", admitted, lanes)
+	want := append(slices.Clone(mains), retentionEnd)
+	slices.Sort(want)
+	if !slices.Equal(admitted, want) {
+		t.Fatalf("after the migration the kind check admits %v, want %v", admitted, want)
 	}
 	for _, refused := range []string{"merge_holds_changed", "quiesce"} {
 		if err := queue(refused); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {

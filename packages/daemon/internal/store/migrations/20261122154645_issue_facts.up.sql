@@ -65,26 +65,30 @@
 -- news's design_changes and the basis seeds' pending_basis_seed and reparent_seed among them, with
 -- retention_end added, main's merge_holds_changed (20261126110259), main's three state kinds,
 -- state_change, state_admission and state_boot (20261126163320), main's retro_bound
--- (20261126164240) and main's project_controller_publish (20261201022639), thirty-nine in all.
+-- (20261126164240), main's project_controller_publish (20261201022639) and main's close_read,
+-- close_wait_publish and merge_read (20261201223437 and 20261201223438), forty-two in all.
 -- Migrate applies every unrecorded migration in version order, so of the lists a database has not
 -- recorded, the one with the higher version is applied last. 20261122154643 says its list is the
 -- last word because of its version; this file stands above it. Main's 20261126110259,
--- 20261126163320, 20261126164240, 20261129041016 and 20261201022639 stand above this file, and
--- this branch leaves each as main wrote it, without retention_end. The merge's 20261128030241
--- names the same kinds as this list, and the merge's 20261201151355, which stands above every
--- other migration that writes the kind check, names them all but merge_holds_changed, so its list
--- is applied last on every database. None of main's five refuses a row of this file's kind: a
+-- 20261126163320, 20261126164240, 20261129041016, 20261201022639, 20261201223437 and
+-- 20261201223438 stand above this file, and this branch leaves each as main wrote it, without
+-- retention_end. The merge's 20261128030241 names the same kinds as this list, and the merge's
+-- 20261202111609, which stands above every other migration that writes the kind check, names
+-- them all but merge_holds_changed, so its list is applied last on every database. None of
+-- main's seven refuses a row of this file's kind: a
 -- database main migrated at or after one's version recorded it before this file and never applies
 -- it again, and one main migrated at an earlier release applies it in the same boot as this file,
 -- before the daemon queues any retention_end row. No deployment runs a build of this branch, so a
 -- database such a build migrated is a scratch database. On a database main migrated, which
 -- recorded 20261126110259 and can hold a merge_holds_changed row, which, where it recorded
 -- 20261126163320 too, can hold a state row, which, where it recorded 20261126164240 too, can hold
--- a retro_bound row, and which, where it recorded 20261201022639 too, can hold a
+-- a retro_bound row, which, where it recorded 20261201022639 too, can hold a
 -- project_controller_publish row (a broker-enabled daemon queues one at each boot, and it waits
--- while Dispatch serves no route for it), this file is applied after them, so it names
--- merge_holds_changed, the three state kinds, retro_bound and project_controller_publish: a list
--- without one of them would fail the upgrade over a pending row of it before 20261128030241 ran.
+-- while Dispatch serves no route for it), and whose check, where it recorded 20261201223437 and
+-- 20261201223438 too, admits a close_read, a close_wait_publish and a merge_read row, this file
+-- is applied after them, so it names merge_holds_changed, the three state kinds, retro_bound,
+-- project_controller_publish and the three kinds of the close: a list without one of them would
+-- fail the upgrade over a pending row of it before 20261128030241 ran.
 -- A list here that left out design_changes, pending_basis_seed or reparent_seed would fail the
 -- upgrade of a database that holds one pending in the same way.
 --
@@ -336,7 +340,7 @@ alter table outbox add constraint outbox_kind_check check (kind in (
   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
   'retention_end', 'merge_holds_changed', 'state_change', 'state_admission', 'state_boot',
-  'retro_bound', 'project_controller_publish'));
+  'retro_bound', 'project_controller_publish', 'close_read', 'close_wait_publish', 'merge_read'));
 
 -- design_news_counts is the one rule of which news of a delivery's copy still counts: an item or
 -- an opening rendered for told_issue at told_generation, under the gate root told_root standing at

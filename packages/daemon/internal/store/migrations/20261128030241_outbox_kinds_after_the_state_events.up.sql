@@ -5,11 +5,13 @@
 -- kinds of every list below it: the merge's union of main's state events and retro bound and
 -- dispatch://INFRA-4730's retention end.
 --
--- The check is one list, so the migration that sets it names every kind: thirty-nine, the
+-- The check is one list, so the migration that sets it names every kind: forty-two, the
 -- thirty-seven of main's 20261126164240_run_retros, its three state kinds (state_change,
 -- state_admission, state_boot), merge_holds_changed and retro_bound among them, with
--- dispatch://INFRA-4730's retention_end and main's later project_controller_publish
--- (20261201022639, #6622) added. 20261122154645_issue_facts, below it, names these same kinds,
+-- dispatch://INFRA-4730's retention_end, main's later project_controller_publish
+-- (20261201022639, #6622) and main's later close_read, close_wait_publish and merge_read
+-- (20261201223437 and 20261201223438, #6610) added. 20261122154645_issue_facts, below it, names
+-- these same kinds,
 -- kind by kind (its header says why). None of main's 20261126110259, 20261126163320 and
 -- 20261126164240_run_retros, which this branch leaves as main wrote them, names retention_end,
 -- and the first two name no retro_bound either. This file stands above them all, so on every
@@ -19,6 +21,9 @@
 -- database main migrated at or after 20261201022639 can hold a project_controller_publish row,
 -- which a broker-enabled daemon queues at each boot and which waits while Dispatch serves no
 -- route for it, and this file is applied after that migration there, so it names that kind too.
+-- The check of a database main migrated at or after 20261201223438 admits a close_read, a
+-- close_wait_publish and a merge_read row, and this file is applied after both of main's
+-- migrations there, so it names the three kinds as well.
 -- No retention_end row is pending when one of main's three is applied: a database
 -- main migrated at or after its version recorded it before dispatch://INFRA-4730's migrations and
 -- never applies it again, and one main migrated at an earlier release applies it in the same boot
@@ -35,11 +40,13 @@
 -- 20261127204213_design_gate_verdict as its newest, and dispatch://INFRA-4730's migrations stand
 -- below it, so without a version above it the first boot of the merge would announce the schema
 -- version the earlier daemon announced; this version stood above 20261127204213 for that reason.
--- Main's 20261129041016_drop_merge_holds, 20261129140936_pull_request_conflict_notice and
--- 20261201022639_project_controller_publish now stand above this version and above
+-- Main's 20261129041016_drop_merge_holds, 20261129140936_pull_request_conflict_notice,
+-- 20261201022639_project_controller_publish, 20261201223437_done_by_checks and
+-- 20261201223438_merged_new_work now stand above this version and above
 -- 20261129055642_idle_release_declines_work_key, and
--- 20261201151355_outbox_kinds_after_the_merge_holds stands above all of them: it writes the final
--- kind check without merge_holds_changed and with retention_end and project_controller_publish,
+-- 20261202111609_outbox_kinds_after_the_merge_holds stands above all of them: it writes the final
+-- kind check without merge_holds_changed and with retention_end, project_controller_publish and
+-- the three kinds of the close,
 -- and is the schema version the first boot announces. Dispatch reads a daemon whole at a boot
 -- whose schema version differs from
 -- the one it read last (its state intake's movesSchema), and at no other boot. The earlier
@@ -49,8 +56,8 @@
 -- from that read on.
 --
 -- It carries no way back: the earlier release writes no kind this list leaves out. A rollback to
--- that release keeps this version, 20261129055642 and 20261201151355 recorded, so the earlier
--- daemon's boot announces 20261201151355 still and Dispatch reads it whole at no boot; the guide's
+-- that release keeps this version, 20261129055642 and 20261202111609 recorded, so the earlier
+-- daemon's boot announces 20261202111609 still and Dispatch reads it whole at no boot; the guide's
 -- way back says how its trees are read again (docs/kubernetes.md, "Rolling back the release that
 -- stores no tree").
 alter table outbox drop constraint if exists outbox_kind_check;
@@ -62,4 +69,4 @@ alter table outbox add constraint outbox_kind_check check (kind in (
   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
   'merge_holds_changed', 'retention_end', 'state_change', 'state_admission', 'state_boot',
-  'retro_bound', 'project_controller_publish'));
+  'retro_bound', 'project_controller_publish', 'close_read', 'close_wait_publish', 'merge_read'));

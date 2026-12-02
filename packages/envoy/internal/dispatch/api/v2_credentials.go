@@ -185,7 +185,8 @@ var (
 	brokerPendingCall = brokerCall{
 		Routes: []string{"GET /v1/pending"},
 		Refusals: []apicode.Refusal{
-			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, brokerInternalRefusal, brokerStateInputRefusal,
+			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, brokerInternalRefusal, brokerRequestEndedRefusal,
+			brokerStateInputRefusal,
 		},
 	}
 	// brokerDecisionCall is Client.Approve and Client.Deny, whose routes answer alike.

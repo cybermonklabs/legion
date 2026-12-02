@@ -206,21 +206,23 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 	}
 }
 
-// thisBranchsMigrationsMainLacks are the versions this head embeds that main at 5da5c22c has not
+// thisBranchsMigrationsMainLacks are the versions this head embeds that main at e95fb04f has not
 // recorded, read off that commit as releaseDatabase says:
 // dispatch://INFRA-4730's three (20261122154644, 20261122154645 and 20261126035722), the earlier
 // union of the kind lists (20261128030241) and the decline work key (20261129055642), every one of
-// them below main's newest, 20261201022640, and the merge's kind check after the merge holds
-// (20261201151355), which stands above main's newest. Every other embedded version is one main's
+// them below main's newest, 20261201223438, and the merge's kind check after the merge holds
+// (20261202111609), which stands above main's newest. Every other embedded version is one main's
 // run applied, #6133's told columns of step_starts (20261128211638), #6207's removal of the merge
 // holds (20261129041016), #6233's pull request conflict notice (20261129140936), #6377's claim
 // review launch (20261130050204), #6451's claim start work (20261130114611), #6258's pause hold of
-// a pod replacement's record (20261129151407) and #6622's controller publication (20261201022639
-// and 20261201022640) among them.
+// a pod replacement's record (20261129151407), #6622's controller publication (20261201022639
+// and 20261201022640), #6420's stacked check waits (20261130100000) and #6610's done-by-checks
+// and merged-new-work migrations (20261201223437 and 20261201223438) among them.
 // 20261122154645 and 20261128030241 rewrite outbox_kind_check over the rows main's daemon left,
-// a project_controller_publish row among them, which both name for that reason, and
-// 20261201151355 rewrites it last without merge_holds_changed and with retention_end, as it
-// does on every database this release upgrades.
+// a project_controller_publish row among them, which both name for that reason, as both name
+// close_read, close_wait_publish and merge_read, the kinds main's 20261201223437 and
+// 20261201223438 admit, and 20261202111609 rewrites it last without merge_holds_changed and with
+// retention_end, as it does on every database this release upgrades.
 // The upgrade applies all six whatever main's newest version is: Store.apply asks each migration
 // whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
@@ -241,17 +243,19 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // re-parented root (20261122154643), a retro_bound for each retro it runs after a close
 // (20261126164240), and a project_controller_publish at each boot of a daemon that writes Dispatch
 // with its broker's credential and at each change of its controller (20261201022639), which waits
-// while Dispatch serves no route for it. The upgrade applies 20261122154645's kind list,
-// 20261128030241's kind list, and then 20261201151355's kind list over those rows, and
-// `ADD CONSTRAINT … CHECK` validates the rows the table holds, so a list that left any of the ten
-// kinds out would fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. The embedded
-// lists main's run applied are main's own text, none of which names retention_end, so no row of
-// that kind is queued before the upgrade, and the rows the upgrade meets are rows main's daemon
-// writes. After the upgrade the outbox takes a retention_end row and refuses a merge_holds_changed
-// row: 20261201151355's list, which names retention_end and omits merge_holds_changed, is the last
-// word of the check. The upgrade moves the store's schema version from the one main's daemon
-// announced, 20261201022640, to 20261201151355, which the release's first boot announces
-// (20261201151355's file says why).
+// while Dispatch serves no route for it. Its check admits a close_read, a close_wait_publish and a
+// merge_read row too (20261201223437 and 20261201223438), which nothing in main's release at
+// e95fb04f queues yet. The upgrade applies 20261122154645's kind list,
+// 20261128030241's kind list, and then 20261202111609's kind list over those rows, and
+// `ADD CONSTRAINT … CHECK` validates the rows the table holds, so a list that left any of the
+// thirteen kinds out would fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. The
+// embedded lists main's run applied are main's own text, none of which names retention_end, so no
+// row of that kind is queued before the upgrade, and the rows the upgrade meets are rows main's
+// schema admits. After the upgrade the outbox takes a retention_end row and refuses a
+// merge_holds_changed row: 20261202111609's list, which names retention_end and omits
+// merge_holds_changed, is the last word of the check. The upgrade moves the store's schema version
+// from the one main's daemon announced, 20261201223438, to 20261202111609, which the release's
+// first boot announces (20261202111609's file says why).
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -272,7 +276,8 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		t.Fatalf("the database main migrated reports schema version %d (%v), want one below the merge's %d, which main's run never applied", version, err, kindsAfterTheMergeHoldsVersion)
 	}
 	kinds := []string{"step_record", "plan_record", "conflict_confirm", "merge_forward", "design_changes",
-		"phase_ended", "pending_basis_seed", "reparent_seed", "retro_bound", "project_controller_publish"}
+		"phase_ended", "pending_basis_seed", "reparent_seed", "retro_bound", "project_controller_publish",
+		"close_read", "close_wait_publish", "merge_read"}
 	for _, kind := range kinds {
 		if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind); err != nil {
@@ -298,7 +303,7 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		t.Fatalf("queue a retention_end row after the upgrade: %v", err)
 	}
 	if err := queueRowOfKind(store, "merge_holds_changed"); err == nil {
-		t.Fatal("the upgraded constraint took a merge_holds_changed row, want it refused: 20261129041016 and 20261201151355 remove the merge holds")
+		t.Fatal("the upgraded constraint took a merge_holds_changed row, want it refused: 20261129041016 and 20261202111609 remove the merge holds")
 	}
 }
 
@@ -459,6 +464,10 @@ const (
 	podReleaseGiveUpsVersion     = 20261126001514
 )
 
+// stackedCheckWaitsVersion is #6420's stacked check waits, which main took at e95fb04f below the
+// newest of its databases at d85a26a3 and at 5da5c22c.
+const stackedCheckWaitsVersion = 20261130100000
+
 // suspendedByControllerVersion is #4065's controller source of a claim's suspension, which main
 // took at a2ac5fd7 beside the drop of the controller wakes for nothing (dropControllerWakesVersion),
 // both below the newest of every database of an earlier merge.
@@ -558,8 +567,8 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // 32b3c6c3 renumbered 20261128030241 (below), and which stood above every other migration that
 // writes the kind check then (with 20261129055642_idle_release_declines_work_key above it, writing
 // no kind check): every database here lacks both, above its newest, so each upgrade applies
-// 20261128030241 and then the kind check after the merge holds (20261201151355), which stands above
-// main's 20261129041016 and 20261129140936 and ends every upgrade at 20261201151355. Its list, which
+// 20261128030241 and then the kind check after the merge holds (20261202111609), which stands above
+// main's 20261129041016 and 20261129140936 and ends every upgrade at 20261202111609. Its list, which
 // names the kinds of 20261122154645's but merge_holds_changed, and so those of the run retros'
 // (20261126164240, below) with retention_end in place of merge_holds_changed, is the last word of
 // the check on each database here.
@@ -599,7 +608,7 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // One that main at 32b3c6c3 migrated holds the claim left, an issue whose record names the claim a
 // release left and a left session's claim release among its rows, and lacks INFRA-4730's three,
 // below its newest, 20261127193428, as main's at f9809362 does; its upgrade moves the store's
-// schema version to 20261201151355, above main's newest.
+// schema version to 20261202111609, above main's newest.
 // The merge of main f16e32b4 brought #4539's moment a release armed a pod's backstop
 // (20261119232419), a column it adds to pod_wake_backstops, and #6006's launches of a claim
 // (20261125171320), the table claim_launches and a column of step_starts. Neither adds an outbox
@@ -610,7 +619,7 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // One that main at f16e32b4 migrated holds both, a pod backstop with the moment its release armed
 // it and a claim's launch among its rows, and lacks INFRA-4730's three, below its newest,
 // 20261127193428, as main's at 32b3c6c3 does; its upgrade moves the store's schema version to
-// 20261201151355, above main's newest.
+// 20261202111609, above main's newest.
 // The merge of main 5e2a1c56 brought dispatch://INFRA-5602's run retros (20261126164240): the
 // table run_retros, a column of claims and one of pending_task_deliveries, and the outbox kind
 // retro_bound, which its kind list, written whole, names. It stands above the state events and
@@ -622,7 +631,7 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // retention_end, so no row of that kind is queued. Its upgrade applies
 // 20261122154645's list, which names retro_bound, over the pending retro_bound row (with
 // retro_bound out of that list, the Migrate fails on that row), and moves the store's schema
-// version to 20261201151355, above main's newest.
+// version to 20261202111609, above main's newest.
 // The merge of main 6b7b64cf brought #5894's production check look id (20261127171352): five
 // nullable columns on production_checks and pending_task_deliveries, and no outbox kind. It stands
 // above the run retros and below the claim left. No database of an earlier merge recorded it: the
@@ -630,7 +639,7 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // every other one above its newest. One that main at 6b7b64cf migrated holds it, an open
 // production check with its look id and opened generation among its rows, and lacks INFRA-4730's
 // three, below its newest, 20261127193428, and nothing else; its upgrade moves the store's schema
-// version to 20261201151355, above main's newest.
+// version to 20261202111609, above main's newest.
 // The merge of main 5dd96109 brought #5919's design gate verdict (20261127204213): the verdict's
 // columns, told_open, basis_root_version and carried on design_gates, the table
 // design_gate_verdict_boots, and no outbox kind. It stands above the claim left and below the
@@ -639,7 +648,7 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // design gate step in hash mode with Dispatch's verdict, its told standing and a carried copy's
 // mark, and a boot with its marker, among its rows, and lacks INFRA-4730's three, below its
 // newest, 20261127204213, and nothing else; its upgrade moves the store's schema version to
-// 20261201151355, above main's newest.
+// 20261202111609, above main's newest.
 // The merge of main a4e7a55b brought #6377's claim review launch (20261130050204): the columns
 // review_launch_head and review_launch_generation of claims, null on every row it finds, and no
 // outbox kind. It stands above every version of main's an earlier merge brought and below the
@@ -648,7 +657,23 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // holds it, a reviewer's claim with the head its launch was given and a claim no reviewer launch
 // gave one among its rows, and lacks INFRA-4730's three, the union of the kind lists and the
 // decline work key, below its newest, 20261130050204; its upgrade moves the store's schema
-// version to 20261201151355, above main's newest.
+// version to 20261202111609, above main's newest.
+// The merge of main e95fb04f brought #6420's stacked check waits (20261130100000): pull_requests'
+// merged_at and the base and time a close's check waits for, and no outbox kind. It stands below
+// the newest of main's at d85a26a3 and at 5da5c22c, each of which lacks it, and above the newest
+// of every other earlier database. That merge brought #6610's done-by-checks and merged-new-work
+// migrations too (20261201223437 and 20261201223438): the phase verifying, the close wait's
+// columns and tables, and the outbox kinds close_read, close_wait_publish and merge_read, which
+// their lists, each written whole, name. Both stand above every version of main's an earlier
+// merge brought and above the kind check after the merge holds as it was numbered,
+// 20261201151355, so that merge renumbered the check to 20261202111609: its list is again the
+// last word of the check on every database, and its version the one the first boot announces
+// (20261202111609's file says why). No database of an earlier merge recorded either of the two,
+// and each applies both above its newest and then 20261202111609. One that main at e95fb04f
+// migrated holds all three, an issue in verifying with its merge and a row of each of the three
+// kinds among its rows, and lacks INFRA-4730's three, the union of the kind lists and the decline
+// work key, below its newest, 20261201223438; its upgrade moves the store's schema version to
+// 20261202111609, above main's newest.
 // Store.Migrate asks each embedded migration whether its own version is recorded (apply) and
 // never compares it with the newest, so each upgrade applies the versions that database lacks,
 // below its newest and above it alike, and leaves every embedded version recorded once.
@@ -658,7 +683,8 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // main's daemon can queue that the list leaves out fails the upgrade. After it the outbox takes the
 // two basis seeds as well. Main's database at e0d5db543e06 holds a row of each kind its check
 // admits and two architect's notices, one of the merge holds and one of another kind, and the
-// upgrade applies 20261129041016 and 20261201151355: it deletes the merger's merge_holds_changed
+// upgrade applies 20261129041016 and each list above it, 20261202111609 last: it deletes the
+// merger's merge_holds_changed
 // row and the notice of the merge holds, keeps every other row, refuses merge_holds_changed and
 // takes retention_end after it. This branch's database at 10e98a85ef53 and dispatch://INFRA-4730's
 // at 910fabb572 each hold a row of the copy of Dispatch's issues as the release before
@@ -699,7 +725,7 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // RecordWorkflowBoot), and the upgrade keeps them as they were. Main's database at 73fb109d holds
 // a pull request with a recorded conflict notice and a queued conflict notice role_message row, as
 // #6233's daemon writes them, and the upgrade keeps both, moves the schema version to
-// 20261201151355, takes retention_end and refuses merge_holds_changed. Main's database at 2099ee27
+// 20261202111609, takes retention_end and refuses merge_holds_changed. Main's database at 2099ee27
 // holds an acceptance's open run with the told columns of 20261128211638 set and a queued
 // owner-step notice, as #6133's daemon writes them (record's MarkOwnerStepTold and
 // MarkOwnerStepEnded, workflow's tellOwner), and the upgrade keeps both as they were. Main's
@@ -707,10 +733,15 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // launch's generation, as #6377's daemon writes them (store's upsertClaim), and a claim with
 // neither, as every row from before 20261130050204 holds, and the upgrade keeps both, which the
 // claim store reads back as that recorded launch and as no recorded launch, and moves the schema
-// version to 20261201151355. Main's database at 5da5c22c holds a controller with the revision of
+// version to 20261202111609. Main's database at 5da5c22c holds a controller with the revision of
 // its publication and a queued project_controller_publish row, as #6622's daemon writes them
 // (store's MintController and record's EnqueueProjectController), and the upgrade keeps both:
 // 20261122154645 and 20261128030241 write their kind lists over that row, so both name its kind.
+// Main's database at e95fb04f holds an issue in verifying with its merge snapshot and since when
+// its close waits, as #6610's schema holds one, and a row of close_read, of close_wait_publish
+// and of merge_read, which its check admits, and the upgrade keeps them all: 20261122154645 and
+// 20261128030241 write their kind lists over those rows too, so both name the three kinds, and
+// the outbox takes a row of each after it.
 //
 // Each database is built from the migrations numbered up to its own newest alone, but those it
 // lacks, so a migration added after this test still finds the database that release left, and the
@@ -756,7 +787,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			}
 		}
 		if err := queueRowOfKind(store, "merge_holds_changed"); err == nil {
-			t.Error("the upgraded constraint took a merge_holds_changed row, want it refused: 20261129041016 and 20261201151355 remove the merge holds")
+			t.Error("the upgraded constraint took a merge_holds_changed row, want it refused: 20261129041016 and 20261202111609 remove the merge holds")
 		}
 	}
 	for _, release := range []releaseDatabase{
@@ -814,7 +845,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 					t.Errorf("queue a retention_end row after the upgrade: %v", err)
 				}
 				if err := queueRowOfKind(store, "merge_holds_changed"); err == nil {
-					t.Error("the upgraded constraint took a merge_holds_changed row, want it refused: 20261129041016 and 20261201151355 remove the merge holds")
+					t.Error("the upgraded constraint took a merge_holds_changed row, want it refused: 20261129041016 and 20261202111609 remove the merge holds")
 				}
 			},
 		},
@@ -1008,7 +1039,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 					t.Errorf("queue a retention_end row after the upgrade: %v", err)
 				}
 				if err := queueRowOfKind(store, "merge_holds_changed"); err == nil {
-					t.Error("the upgraded constraint took a merge_holds_changed row, want it refused: 20261129041016 and 20261201151355 remove the merge holds")
+					t.Error("the upgraded constraint took a merge_holds_changed row, want it refused: 20261129041016 and 20261202111609 remove the merge holds")
 				}
 			},
 		},
@@ -1031,7 +1062,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 					t.Errorf("queue a retention_end row after the upgrade: %v", err)
 				}
 				if err := queueRowOfKind(store, "merge_holds_changed"); err == nil {
-					t.Error("the upgraded constraint took a merge_holds_changed row, want it refused: 20261129041016 and 20261201151355 remove the merge holds")
+					t.Error("the upgraded constraint took a merge_holds_changed row, want it refused: 20261129041016 and 20261202111609 remove the merge holds")
 				}
 				const resolved = `select row(resolved_known, resolved_priority, priority_from)::text from issues where key = 'LEGION-703'`
 				if got, want := rowsAsText(t, store, resolved), []string{"(t,0,OTHER-7)"}; !slices.Equal(got, want) {
@@ -1459,7 +1490,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			name:   "main at d85a26a3",
 			newest: claimStartWorkVersion,
 			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion,
-				kindsAfterTheStateEventsVersion, declineWorkKeyVersion},
+				kindsAfterTheStateEventsVersion, declineWorkKeyVersion, stackedCheckWaitsVersion},
 			seed: func(t *testing.T, store *Store) {
 				queueKinds(t, store)
 				// #6451's claim write records the work a workflow start brought the claim back for
@@ -1490,7 +1521,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			name:   "main at 5da5c22c",
 			newest: controllerPublicationRevisionVersion,
 			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion,
-				kindsAfterTheStateEventsVersion, declineWorkKeyVersion},
+				kindsAfterTheStateEventsVersion, declineWorkKeyVersion, stackedCheckWaitsVersion},
 			seed: func(t *testing.T, store *Store) {
 				// The kinds this database's check admits include #6622's project_controller_publish,
 				// which a daemon that writes Dispatch with its broker's credential queues at each
@@ -1512,6 +1543,46 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				}
 				if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
 					t.Errorf("schema version after upgrading main at 5da5c22c = %d (%v), want %d", version, err, kindsAfterTheMergeHoldsVersion)
+				}
+				keepsMainsStateRows(t, store)
+			},
+		},
+		{
+			name:   "main at e95fb04f",
+			newest: mergedNewWorkVersion,
+			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion,
+				kindsAfterTheStateEventsVersion, declineWorkKeyVersion},
+			seed: func(t *testing.T, store *Store) {
+				// The kinds this database's check admits include #6610's close_read,
+				// close_wait_publish and merge_read: 20261122154645 and 20261128030241 write their
+				// kind lists over a row of each, so both name them.
+				queueKinds(t, store)
+				// #6610's schema holds an issue in verifying with its merge snapshot
+				// (issues.merge_number to merged_at) and since when its close waits
+				// (issues.close_wait_since).
+				if _, err := store.pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+					merge_number, merge_sha, merge_base, merged_at, close_wait_since)
+					values ('LEGION-731', 'LEGION-731', 'LEGION', 'merged root', 'verifying', 2, 'testing', 'A', 9,
+						6610, 'c0ffee', 'main', '2026-12-01T22:00:00Z', '2026-12-01T22:00:00Z')`); err != nil {
+					t.Fatalf("write an issue in verifying as main's schema at e95fb04f holds one: %v", err)
+				}
+			},
+			check: func(t *testing.T, store *Store) {
+				for _, kind := range verifyingOutboxKinds {
+					var pending int
+					if err := store.pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, string(kind)).Scan(&pending); err != nil || pending != 1 {
+						t.Errorf("%s rows after the upgrade = %d (%v), want the one the database held", kind, pending, err)
+					}
+					if err := queueRowOfKind(store, string(kind)); err != nil {
+						t.Errorf("queue a %s row after the upgrade: %v", kind, err)
+					}
+				}
+				const waiting = `select row(key, phase, generation, merge_number, merge_sha, merge_base)::text from issues where key = 'LEGION-731'`
+				if got, want := rowsAsText(t, store, waiting), []string{"(LEGION-731,verifying,2,6610,c0ffee,main)"}; !slices.Equal(got, want) {
+					t.Errorf("the issue in verifying after the upgrade (key, phase, generation, merge number, commit, base) = %v, want %v, as the database held it", got, want)
+				}
+				if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
+					t.Errorf("schema version after upgrading main at e95fb04f = %d (%v), want %d", version, err, kindsAfterTheMergeHoldsVersion)
 				}
 				keepsMainsStateRows(t, store)
 			},

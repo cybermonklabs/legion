@@ -80,14 +80,15 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 }
 
 // NoticeStartsAtParent is whether the owner walk for a notice of kind, about role's claim, starts
-// at its issue's parent (OwningIssue's fromParent) rather than at the issue itself. Two notices do.
-// A child's close or status change (ChildNotice): it tells of the child's own run starting,
+// at its issue's parent (OwningIssue's fromParent) rather than at the issue itself. Three notices
+// do. A child's close or status change (ChildNotice): it tells of the child's own run starting,
 // leaving, coming back or closing, which is not the child's own architect to judge (a leave
 // suspends that architect and a close as done retires it, in workflow's leave), and the architect
-// above it decides what the rest of the work under it does. And a worker-died, a worker-stalled, a
-// provider-errors or a claim-write-refused about an issue's own architect (role is
-// claim.RoleArchitect): the notice is about that architect, so the architect above it must hear
-// it, and a root's own architect, which has none above it, hears its own worker-died and
+// above it decides what the rest of the work under it does. A pr-merged-into-base: this merge
+// does not close the issue, and the architect above the child can end it. And a worker-died, a
+// worker-stalled, a provider-errors or a claim-write-refused about an issue's own architect (role
+// is claim.RoleArchitect): the notice is about that architect, so the architect above it must
+// hear it, and a root's own architect, which has none above it, hears its own worker-died and
 // worker-stalled (the walk from a root ends at the root, OwningIssue); the daemon writes no
 // architect row for a root architect's own provider-errors (daemon's providerErrorRunReached),
 // since that wake would reach the session the provider keeps refusing, nor for its own
@@ -102,7 +103,7 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	aboutItsArchitect := role == claim.RoleArchitect &&
 		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
-	return aboutItsArchitect || ChildNotice(kind)
+	return aboutItsArchitect || ChildNotice(kind) || kind == PRMergedIntoBaseNotice
 }
 
 // OwningIssue is the key of the issue whose architect owns key (R18 of dispatch://INFRA-3320), read

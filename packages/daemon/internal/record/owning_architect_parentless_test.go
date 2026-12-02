@@ -62,3 +62,32 @@ func TestEveryPhaseFinishedStartsAtItsIssue(t *testing.T) {
 		t.Errorf("the phase-finished of the gate's opening of the root %s goes to the architect of %s, want the root's own", root.Key, got)
 	}
 }
+
+func TestMergeNoticesStartAtDifferentIssues(t *testing.T) {
+	t.Parallel()
+	root := chainIssue("LEGION-1", "LEGION-1", "", phase.Implementing, "in_progress")
+	child := chainIssue("LEGION-2", "LEGION-1", "LEGION-1", phase.Planning, "in_progress")
+	issues := []Issue{root, child}
+	chains := chainsOf(issues, copyOf(issues...))
+	rootArchitect, childArchitect := architectToken(t, root.Key), architectToken(t, child.Key)
+	runs := func(token claim.Token) bool {
+		return token == rootArchitect || token == childArchitect
+	}
+	for _, tc := range []struct {
+		issue, want string
+		kind        NoticeKind
+		fromParent  bool
+	}{
+		{child.Key, child.Key, "pr-merged", false},
+		{child.Key, root.Key, PRMergedIntoBaseNotice, true},
+		{root.Key, root.Key, PRMergedIntoBaseNotice, true},
+	} {
+		fromParent := NoticeStartsAtParent(tc.kind, claim.RoleArchitect)
+		if fromParent != tc.fromParent {
+			t.Errorf("%s on %s: starts at parent = %t, want %t", tc.kind, tc.issue, fromParent, tc.fromParent)
+		}
+		if got := OwningIssue("legion", chains, tc.issue, fromParent, runs); got != tc.want {
+			t.Errorf("%s on %s: architect owns %s, want %s", tc.kind, tc.issue, got, tc.want)
+		}
+	}
+}

@@ -26,16 +26,20 @@ type Options struct {
 
 type Model struct {
 	manifest.Model
-	Stages []string
+	Stages        []string
+	usesPinnedBun bool
 }
 
-func CheckDepth(depth string) error {
-	switch depth {
-	case "ci", "deep", "sim":
+// CheckDepth checks the profiles the command accepts. Only run accepts sim.
+func CheckDepth(command, depth string) error {
+	if depth == "ci" || depth == "deep" || command == "run" && depth == "sim" {
 		return nil
-	default:
-		return &Error{"run: --depth must be ci, deep or sim"}
 	}
+	profiles := "ci or deep"
+	if command == "run" {
+		profiles = "ci, deep or sim"
+	}
+	return &Error{command + ": --depth must be " + profiles}
 }
 
 func stagesOf(kind string) []string {
@@ -50,18 +54,15 @@ func Select(ctx context.Context, root string, catalog []manifest.Model, o Option
 	if (len(o.Models) != 0) == o.All {
 		return refuse("name one or more models or use --all")
 	}
-	for _, name := range o.Models {
-		if !slices.ContainsFunc(catalog, func(m manifest.Model) bool { return m.ID == name }) {
-			return refuse("unknown model " + name)
-		}
+	if name, unknown := unknownModel(catalog, o.Models); unknown {
+		return refuse("unknown model " + name)
 	}
 	if o.Jobs <= 0 {
 		return refuse("--jobs must be a positive integer")
 	}
-	if err := CheckDepth(o.Depth); err != nil {
+	if err := CheckDepth("run", o.Depth); err != nil {
 		return nil, err
 	}
-	sim := o.Depth == "sim"
 	switch o.Depth {
 	case "ci", "deep":
 		if o.Seed != nil || o.Samples != nil || o.Steps != nil {
@@ -75,15 +76,31 @@ func Select(ctx context.Context, root string, catalog []manifest.Model, o Option
 			return refuse("sim runs only the simulate stage of Quint models")
 		}
 	}
+	return filterModels(ctx, root, catalog, o, lister, stderr, "run")
+}
+
+func unknownModel(catalog []manifest.Model, names []string) (string, bool) {
+	for _, name := range names {
+		if !slices.ContainsFunc(catalog, func(m manifest.Model) bool { return m.ID == name }) {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+func filterModels(ctx context.Context, root string, catalog []manifest.Model, o Options, lister *Packages, stderr io.Writer, command string) ([]Model, error) {
+	sim := o.Depth == "sim"
 	var candidates []Model
 	stageNames, propertyNames := map[string]bool{}, map[string]bool{}
+	checkBun := o.ChangedSince != nil || command == "select" && o.Depth == "deep"
+	bunPinned, bunPinChecked := false, false
 	for _, m := range catalog {
 		if !o.All && !slices.Contains(o.Models, m.ID) {
 			continue
 		}
 		if sim && m.Kind != "quint" {
 			if !o.All {
-				return refuse("sim runs only the simulate stage of Quint models")
+				return nil, &Error{command + ": sim runs only the simulate stage of Quint models"}
 			}
 			continue
 		}
@@ -105,7 +122,18 @@ func Select(ctx context.Context, root string, catalog []manifest.Model, o Option
 		}
 		if len(stages) != 0 && len(props) != 0 {
 			m.Properties = props
-			candidates = append(candidates, Model{m, stages})
+			candidate := Model{Model: m, Stages: stages}
+			if checkBun &&
+				slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool {
+					return in.Family != "" && len(in.Generate) != 0 && in.Generate[0] == "bun"
+				}) {
+				if !bunPinChecked {
+					bunPinned = manifest.GeneratorIsTool(root, "bun")
+					bunPinChecked = true
+				}
+				candidate.usesPinnedBun = bunPinned
+			}
+			candidates = append(candidates, candidate)
 		}
 	}
 	for _, filter := range []struct {
@@ -123,7 +151,7 @@ func Select(ctx context.Context, root string, catalog []manifest.Model, o Option
 		}
 		if len(unknown) != 0 {
 			slices.Sort(unknown)
-			return refuse("no selected model has " + filter.name + " " + strings.Join(slices.Compact(unknown), ", "))
+			return nil, &Error{command + ": no selected model has " + filter.name + " " + strings.Join(slices.Compact(unknown), ", ")}
 		}
 	}
 	if o.ChangedSince == nil {

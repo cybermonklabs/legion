@@ -160,8 +160,9 @@ func ClosePassCandidate(issue record.Issue) bool {
 // merged issue that waits in merging for its children queues its close (closeMergedOn), which
 // catches the child the daemon records nothing of whose own done no departure reads. A child a
 // person unlinked since holds the close no more, since the copy no longer shows it under the issue.
-// A close on its way, one of an earlier run or phase entry and an issue out of Legion's work queue
-// nothing. It answers whether it queued a close.
+// A close on its way, one of an earlier run or phase entry, an issue out of Legion's work and an
+// issue whose pull request merged into a known base that is not the default branch
+// (mergedIntoNonDefaultBase) queue nothing. It answers whether it queued a close.
 //
 // The pull requests of the issues that await their merge are read in one statement
 // (record.Store.PullRequestsOf), and the merged path asks the children of chains: a close writes
@@ -212,7 +213,7 @@ func (e *Engine) writeDueClose(ctx context.Context, tx pgx.Tx, issue record.Issu
 			return true, e.writeClose(ctx, tx, issue, pending.Kind, pending.Reason)
 		}
 	}
-	if !awaitsMerge(issue) || pr == nil || pr.State != record.PullRequestMerged {
+	if !awaitsMerge(issue) || pr == nil || pr.State != record.PullRequestMerged || mergedIntoNonDefaultBase(issue, pr) {
 		return false, nil
 	}
 	waiting, err := e.closeMergedOn(ctx, tx, chains, issue, pr)

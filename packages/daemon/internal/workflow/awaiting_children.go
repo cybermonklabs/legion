@@ -720,11 +720,12 @@ func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.Children
 }
 
 // mergedChildren names each of children, the children a wait of parent was on
-// (record.ChildrenWait.Children), whose record stands at done with its pull request recorded
-// merged, each with that pull request, in the order the wait recorded them: the words with which a
-// task the return starts names the children that merged during the wait, "" where none did. A
-// child the daemon holds no record of, one that left the workflow another way, and one whose pull
-// request did not merge is no child that merged.
+// (record.ChildrenWait.Children), whose record stands closed (closedIssue: at the status done, or
+// the phase done, since a done that is not the merge's close keeps the phase the child stood in)
+// with its pull request recorded merged, each with that pull request, in the order the wait
+// recorded them: the words with which a task the return starts names the children that merged
+// during the wait, "" where none did. A child the daemon holds no record of, one that left the
+// workflow another way, and one whose pull request did not merge is no child that merged.
 func (e *Engine) mergedChildren(ctx context.Context, tx pgx.Tx, parent string, children []string) (string, error) {
 	if len(children) == 0 {
 		return "", nil
@@ -735,7 +736,7 @@ func (e *Engine) mergedChildren(ctx context.Context, tx pgx.Tx, parent string, c
 	}
 	var done []string
 	for _, child := range records {
-		if child.Phase == phase.Done {
+		if closedIssue(child) {
 			done = append(done, child.Key)
 		}
 	}
