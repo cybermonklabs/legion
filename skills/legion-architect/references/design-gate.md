@@ -22,7 +22,8 @@ Read this before you write a root spec, before any edit to an approved one, and 
   the words a person wrote in it, and what its `Filed for` line cites.
 
 - Review the spec requirements and Verification checks before you request approval or register a spec without approval.
-  Require changes if either permits an unknown or unmeasured outcome without a named blocker or a bound on its effect.
+  Refuse any requirement or check that permits an unknown or unmeasured outcome without a bound on the effect or a specific missing access, record or person.
+  A failed search does not identify a blocker.
 
 ## A check CI proves
 

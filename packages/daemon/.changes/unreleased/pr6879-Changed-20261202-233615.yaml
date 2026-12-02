@@ -1,0 +1,5 @@
+kind: Changed
+body: Legion implementers review gaps in their results and pull request bodies before they publish results or complete their step. Testers and reviewers reject gaps that lack evidence or that the implementer could have closed.
+time: 2026-12-02T23:36:15.611746577Z
+custom:
+    Issue: pr6879

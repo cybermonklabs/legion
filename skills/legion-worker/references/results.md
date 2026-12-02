@@ -69,6 +69,7 @@ They also reject a blocked or bounded claim if the implementer can close the gap
 None of the classes substitutes for the evidence a required check needs to pass.
 A check that is not yet due is not an evidence gap for that step.
 Use the existing CI rules for the status of a `ci_check`.
+Report a running CI check as running, not as a gap.
 Do not change who runs a check, when it runs, or what you may access.
 
 ## The rules every phase's evidence follows

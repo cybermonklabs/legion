@@ -61,7 +61,8 @@ Use one item per gap.
 Give each gap's class and evidence as `skill://legion-worker/references/results.md#gaps-in-results` specifies.
 Keep private evidence and request links in Dispatch, and summarize them in the PR body without private details.
 The reviewer writes `Look at first` at each round.
-With no reviewer step, the implementer also writes `Look at first` and names any claimed check not concluded at the head under `Not proven / risk`.
+With no reviewer step, the implementer also writes `Look at first`.
+If the body claims a check that has not concluded at the head, give its status separately from the gap items.
 With no reviewer step, at retro the implementer updates `Not proven / risk` after reading the tester's handoff where the task has a tester step.
 A stale `Outcome` is a finding against the implementer; the merger rewrites nothing.
 
