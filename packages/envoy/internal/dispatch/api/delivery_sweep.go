@@ -7,75 +7,63 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The delivery sweep (INFRA-258). A write that delivers to sessions - a send to one session, the
 // live view's model and thinking switch, a broadcast's recipients, an issue message to a session,
 // a comment's and a document comment's mentions, and a retry from an agent card - commits each
 // attempt claimed, with its delivery intent, and sends nothing: the outbox relays the intent
-// (dispatch://INFRA-7343). A sender claims each attempt before its send and settles it after, and
-// a process that dies between the two leaves the attempt pending under a claim no process holds;
-// once that claim lapses (model.DeliveryClaimFreeSQL, a minute) the attempt is owed. Nobody has to
-// ask again for it: every pass of the maintenance loop (RunMaintenanceSweep, once a minute across
-// the processes) sends each owed attempt, once, under the idempotency key its write gives it (one
-// key for every attempt of a comment mention, model.CommentMentionIdempotencyKey), so the listener
-// drops a frame that did land (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts).
+// (dispatch://INFRA-7343). This sweep sends nothing either. The relay is the one sender of this
+// build, and an attempt left pending by a build before the delivery intents - its claim lapsed
+// and nothing coming for it - is adopted by the outbox's intent pass, which gives it the intent
+// it has none of and relays that (adoptOldBuildAttempts in internal/dispatch/outbox). What is
+// left here is the two settle passes: the owed attempts nothing can send, and the ones a later
+// attempt of their mention superseded.
 //
 // An attempt is owed when it is its message's latest attempt, or its mention's to send still -
 // no later attempt of that mention stands in its place, every later one having failed
 // (model.MentionAttemptStandsSQL) - and it is pending, its claim lapsed, and opened over a lease
-// ago: every attempt a write opens commits claimed, and a mention's send that waits on its
-// recipient's lane keeps its claim while it waits (mentionSender), so a live process's queue is
-// never swept out of order. A pending attempt a later retry
-// delivered the write in the place of is that retry's to answer, and the sweep sends the attempt
-// it found owed and no other (deliverMessageResuming and claimCommentDeliveryAttempt, bound to
-// its number). A keyed send whose process died between its message's commit and its first attempt
-// has no attempt at all; its key's recovery point names the message, and its first attempt is
-// owed once the key's holder is gone. Only an earlier release leaves such a row: this release's
-// createStoredMessage writes attempt 1 in the transaction that stores the message.
+// ago: every attempt a write opens commits claimed, and the relay renews that claim on the
+// attempt and on its intent while it holds the intent (renewPendingIntentClaims in
+// internal/dispatch/outbox), so no attempt a live relay holds is owed. owedCommentAttempt and
+// owedMessageAttempt spell that, for the passes here and for the adoption's own reads.
 //
-// An owed attempt nothing can send is settled instead of sent: a comment mention attempt whose
+// An owed attempt nothing can send is settled instead: a comment mention attempt whose
 // comment no longer holds its mention, and one whose document is no longer a project's, which the
 // comment's owner check refuses for good (ownerStatus). A closed issue is not one of them: a
 // message and a comment on a closed issue are delivered like any other (lockIssue,
-// lockedCommentAllowingClosed), so an attempt stranded on an issue that closed under it is sent,
-// not settled. A settle fails the attempt with its cause and appends the receipt its row owes, in
-// a transaction of its own that takes the owner's lock first and judges the cause again under it,
-// so a comment that holds its mention again keeps its attempt owed. A document-gone attempt has no
-// owner left to take that lock or that receipt, so its settle fails and the pass logs it. A pass
-// settles every such attempt before it sends anything, and its reads of what to send leave every
-// one of them out, settled or not, so however many accumulate - a deploy can strand a delivery in
-// flight - they never crowd what can be sent out of a pass's batch.
+// lockedCommentAllowingClosed), so an attempt stranded on an issue that closed under it is
+// relayed, not settled. A settle fails the attempt with its cause and appends the receipt its row
+// owes, in a transaction of its own that takes the owner's lock first and judges the cause again
+// under it, so a comment that holds its mention again keeps its attempt owed. A document-gone
+// attempt has no owner left to take that lock or that receipt, so its settle fails and the pass
+// logs it. The adoption leaves every such attempt to these passes, so neither crowds the other.
 //
 // A pending mention attempt a later attempt of its mention has already delivered the comment in
-// the place of is settled too, superseded rather than sent: the lane that stood down from it gave
-// its claim back and binds to it no more, and this sweep sends only the attempts that stand, so
-// without this pass it would stay pending for good (settleSupersededMentions).
+// the place of is settled too, superseded rather than relayed: the lane that stood down from it
+// gave its claim back and binds to it no more, and the adoption takes only the attempts that
+// stand, so without this pass it would stay pending for good (settleSupersededMentions).
 //
-// Of two senders that both find an attempt owed - the sweeps of two processes - the one that
-// claims it sends and the other finds it taken and sends nothing (deliverMessageResuming,
-// claimCommentDeliveryAttempt).
+// The old build's own senders (resumeOwedDelivery, deliverMessageResuming,
+// deliverResolvedCommentMention and the mention sender) stay for the reply and delete paths and
+// for the two-build window, where the build before this one runs its own sweep against the same
+// database; dispatch://INFRA-7180's own pull request deletes them once a release carries this
+// one. Every one of them takes a claim-free attempt alone (model.DeliveryClaimFreeSQL), so none
+// of them touches an attempt this build's relay holds.
 
-// deliverySweepBatch bounds how many attempts of each kind one pass resumes, so a pass after a
-// crash that stranded many is bounded too; the rest are the next pass's. The attempts nothing can
-// send are read in batches of it too, until none is left.
+// deliverySweepBatch bounds how many attempts one pass settles, so a pass after a crash that
+// stranded many is bounded too; the rest are the next pass's. Each settle pass reads in batches
+// of it until none is left.
 //
 // It also bounds how long a pass can take, and so how long the suggestion-outcome sweep's lease
-// is held while it runs: a send may now wait a listener take-over out, listenerTakeoverWindow
-// (12 s) from its first try, and the try that starts just inside that window is bounded by the
-// listener client's own five seconds, so one attempt is about 17 seconds at worst. A pass reads
-// three kinds - the owed message attempts, the keyed sends with no attempt and the owed mention
-// attempts - deliverySweepBatch of each, so 300 attempts, and sends them
-// broadcastDeliveryWorkers (4) at a time: 75 rounds of about 17 seconds, some 21 minutes, is the
-// worst case, and no other process runs a pass of that loop for the whole of it. It needs every
-// one of those 300 attempts to meet a take-over; a pass with nothing owed ends in five reads.
+// is held while it runs. A pass sends nothing now - the outbox's relay is this build's one
+// sender - so each of its attempts is one short transaction, and the bound is what keeps a
+// backlog of them from holding that lease for a whole pass of its own.
 const deliverySweepBatch = 100
 
 // sweepBatchSize is the batch one pass of the delivery sweep reads of each kind: deliverySweepBatch
@@ -96,19 +84,19 @@ const (
 var (
 	// owedCommentAttempt is model.OwedMentionAttemptSQL, built from the same lease the outbox's
 	// split of a pending attempt reads (model.MentionResumedSQL, which counts beside the attempts
-	// this sweep sends every attempt past that lease that is not abandoned - one queued behind a
+	// a relay adopts every attempt past that lease that is not abandoned - one queued behind a
 	// held lane, whose sender writes its claim again, and one a later attempt overtook while its
 	// sender holds it, which that sender sends or settles when its lane reaches it). So the
-	// outbox holds a session's copy back for every attempt a send is still coming for, this
-	// sweep's and a live sender's alike, and waits on no attempt longer than this sweep does;
+	// outbox holds a session's copy back for every attempt a send is still coming for, an
+	// adopted one and a live sender's alike, and waits on no attempt longer than this lease;
 	// one no send is coming for while it reads so counts abandoned (model.MentionAbandonedSQL) -
 	// the attempt a lane stood down from among them, for as long as the attempt that overtook it
 	// is pending - and the outbox publishes that copy rather than waiting on it. Should that
-	// overtaking attempt then fail, the stood-down attempt stands again and is this sweep's.
+	// overtaking attempt then fail, the stood-down attempt stands again and is the relay's to adopt.
 	owedCommentAttempt = `d.state = 'pending' and ` + model.OwedMentionAttemptSQL("d")
 	// supersededCommentAttempt holds for a pending mention attempt a later attempt of the same
 	// mention has delivered the comment in the place of (model.MentionAttemptDeliveredLaterSQL)
-	// and no sender holds. Nothing sends it, since this sweep sends only the attempts that stand,
+	// and no sender holds. Nothing sends it, since only the attempts that stand are adopted,
 	// so this sweep settles it superseded instead (settleSupersededMentions).
 	supersededCommentAttempt = `d.state = 'pending' and ` + model.DeliveryClaimFreeSQL +
 		` and ` + model.MentionAttemptDeliveredLaterSQL("d")
@@ -158,8 +146,8 @@ func (s *server) owedMessageAttempt() string {
 		and d.attempt = (select max(attempt) from message_deliveries l where l.message_id = d.message_id)`
 }
 
-// owedDelivery is one attempt the sweep resumes, bound to its number: a message's, or a comment
-// mention's.
+// owedDelivery is one attempt the old build's sweep resumes, bound to its number: a message's,
+// or a comment mention's.
 type owedDelivery struct {
 	messageID string
 	attempt   int
@@ -171,14 +159,12 @@ type owedDelivery struct {
 	target      string
 }
 
-// resumeOwedDeliveries is one pass of the delivery sweep: it settles every owed attempt nothing can
-// send and every attempt a later attempt of its mention superseded, then reads every other owed
-// attempt and sends each, broadcastDeliveryWorkers at a time, returning once every one has
-// settled. The sends run on a context the pass's own cancellation does
-// not reach and are counted in the server's background wait, so a shutdown that cuts the pass short
-// lets the sends it started finish. Only a read of what is owed fails it; a send the listener
-// refuses is recorded on its attempt, and an attempt it could not settle is logged and left to the
-// next pass.
+// resumeOwedDeliveries is one pass of the delivery sweep: it settles every owed attempt nothing
+// can send and every attempt a later attempt of its mention superseded, and sends nothing. The
+// attempts that can be sent are the outbox relay's: the intent its write committed, or, for one
+// an older build left with no intent, the intent the relay's intent pass adopts it with
+// (adoptOldBuildAttempts in internal/dispatch/outbox). Only a read fails the pass; an attempt it
+// could not settle is logged and left to the next pass.
 func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 	if s.deps.Envoy == nil {
 		return nil
@@ -188,46 +174,13 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 	if err := s.settleUndeliverable(ctx); err != nil {
 		return err
 	}
-	if err := s.settleSupersededMentions(ctx); err != nil {
-		return err
-	}
-	owed, err := s.owedDeliveries(ctx)
-	if err != nil {
-		return err
-	}
-	if len(owed) == 0 {
-		return nil
-	}
-	slog.Info("dispatch: resume deliveries a process left owed", "attempts", len(owed))
-	sending := context.WithoutCancel(ctx)
-	pending := make(chan owedDelivery)
-	var wait sync.WaitGroup
-	for range min(broadcastDeliveryWorkers, len(owed)) {
-		wait.Go(func() {
-			for delivery := range pending {
-				// A mark of this worker's own: workers sharing one would refuse each other a
-				// connection (store.ErrNestedAcquire).
-				worker, err := store.ForConcurrentRead(sending)
-				if err == nil {
-					err = s.resumeOwedDelivery(worker, delivery)
-				}
-				if err != nil {
-					slog.Error("dispatch: resume an owed delivery", "message", delivery.messageID,
-						"comment", delivery.commentID, "target", delivery.target, "attempt", delivery.attempt, "error", err)
-				}
-			}
-		})
-	}
-	for _, delivery := range owed {
-		pending <- delivery
-	}
-	close(pending)
-	wait.Wait()
-	return nil
+	return s.settleSupersededMentions(ctx)
 }
 
-// resumeOwedDelivery sends one owed attempt, bound to its number and holding no claim of its own:
-// an attempt a live sender took in the meantime, or
+// resumeOwedDelivery sends one owed attempt, bound to its number and holding no claim of its
+// own: the sender of the build before the delivery intents, which this build's sweep no longer
+// calls (resumeOwedDeliveries) and dispatch://INFRA-7180's own pull request deletes. An attempt
+// a live sender took in the meantime, or
 // that settled, is left as it is, and no attempt of the sweep's own is opened. A mention attempt
 // whose session must take an earlier event of the comment's owner first, or whose read of that
 // rule failed (mentionHeldForOrder), is handed, under the claim the send took, to this process's
@@ -265,9 +218,11 @@ func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) erro
 	return nil
 }
 
-// owedDeliveries reads what the sweep resumes: the owed message attempts, the first attempt of
-// every keyed send that has none, and the owed comment mention attempts, oldest first, less every
-// one settleUndeliverable settles.
+// owedDeliveries reads what the old build's sweep resumed: the owed message attempts, the first
+// attempt of every keyed send that has none, and the owed comment mention attempts, oldest
+// first, less every one settleUndeliverable settles. This build's pass reads none of them - the
+// relay's adoption takes the attempts that can be sent - and it stays for the build before this
+// one, which dispatch://INFRA-7180's own pull request deletes with its sender.
 func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	window := contracts.DeliveryDuplicateWindow.Seconds()
 	var owed []owedDelivery
@@ -384,8 +339,8 @@ func (s *server) settleUndeliverable(ctx context.Context) error {
 // or a round settles none of what it read. Three paths leave one: a lane that stood down from an
 // attempt while a Retry was in flight that then landed, the sender of that Retry failing to
 // settle it (supersedeOvertakenAttempts), and a reply that turned that Retry's failed attempt
-// into a sent one (replyComment). Nothing binds to such an attempt again - this sweep sends only
-// the attempts that stand, and a keyed repeat requeues only a mention with a single attempt - so
+// into a sent one (replyComment). Nothing binds to such an attempt again - only the attempts
+// that stand are adopted, and a keyed repeat requeues only a mention with a single attempt - so
 // without this pass it would stay pending for good. An attempt it cannot settle is logged and
 // left to the next pass.
 func (s *server) settleSupersededMentions(ctx context.Context) error {

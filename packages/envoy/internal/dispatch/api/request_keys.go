@@ -90,7 +90,8 @@ import (
 //     first request ended: the single-session send, the broadcast, an issue message and a comment,
 //     whose mentions deliver it. Their first answer shows deliveries the repeat must report as they
 //     stand now. A delivery a dead process owed is made once whether anyone asks again or not: the
-//     delivery sweep resumes it (resumeOwedDeliveries), and a repeat only sooner.
+//     outbox's relay sends the intent its write committed, or the one its adoption gives an
+//     attempt an older build left, and a repeat only reads it sooner.
 //   - A write made of steps that each commit in a transaction of their own, the status change
 //     (status_change.go), keeps its progress as its recovery point instead: each step adds what it
 //     made in its own transaction - the ids of its events and of the asks it withdrew to the head

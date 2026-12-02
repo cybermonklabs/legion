@@ -429,11 +429,267 @@ func (o *Outbox) keepIntentClaimsRenewed(ctx context.Context, hold *duty.Hold) {
 	}
 }
 
-// adoptOldBuildAttempts is the W6 hook in the intent pass (plan v9 W4 step 2): W6 replaces this
-// no-op with adoption of pending attempts an older build left behind without a delivery_intents
-// row.
-func (o *Outbox) adoptOldBuildAttempts(_ context.Context, _ fence) (bool, error) {
+// owedAttempt is one pending attempt a build before the delivery intents left with no intent of
+// its own, as readOwedAttempts reads it: everything the intent it owes is written from. mode is
+// the mention's own mode, which keys every send of a mention (empty for a message), and
+// eventOwner is the ordering owner key of the post's event, "" where that event names no owner
+// or was not found (an ownerless event's intents are ordered under agent:<addressee>, as the
+// writers order them).
+type owedAttempt struct {
+	postKind      string
+	postID        string
+	target        string
+	attempt       int
+	delivery      string
+	mode          string
+	connectedOnly bool
+	eventID       *int64
+	eventSeq      *int64
+	eventOwner    *string
+}
+
+// intent is the delivery_intents row the attempt owes: its post, target and attempt, the
+// addressee and reason its target and kind name, and the dedupe id every send of it goes under
+// at the base - the mention's one key (model.CommentMentionIdempotencyKey) or the message's id
+// and the attempt's mode - so a send an older build already made is a repeat the recipient's
+// host drops (plan v9, D2).
+func (a owedAttempt) intent() (model.DeliveryIntent, error) {
+	route, err := model.ParseRoute(a.target)
+	if err != nil {
+		return model.DeliveryIntent{}, fmt.Errorf("the attempt's target %q is no route: %w", a.target, err)
+	}
+	owner := ""
+	if a.eventOwner != nil {
+		owner = *a.eventOwner
+	} else if a.eventID != nil {
+		// The post's event names no owner of its own - a direct message's, a broadcast copy's -
+		// and its intents are ordered under their addressee, as a writer of one orders them
+		// (messageEventOwnerKey in internal/dispatch/api).
+		owner = "agent:" + route.ID
+	}
+	intent := model.DeliveryIntent{
+		PostKind: a.postKind, PostID: a.postID, Target: a.target, Attempt: a.attempt,
+		EventID: a.eventID, EventOwner: owner, Addressee: route.ID,
+		Delivery: a.delivery, ConnectedOnly: a.connectedOnly,
+		DedupeID: a.postID + ":" + a.delivery,
+	}
+	if a.eventSeq != nil {
+		intent.EventSeq = *a.eventSeq
+	}
+	switch a.postKind {
+	case model.IntentPostComment:
+		intent.Reason, intent.DedupeID = model.IntentReasonMention,
+			model.CommentMentionIdempotencyKey(a.postID, a.target, a.mode)
+	case model.IntentPostBroadcast:
+		intent.Reason = model.IntentReasonBroadcast
+	default:
+		intent.Reason = model.IntentReasonDirect
+	}
+	return intent, nil
+}
+
+// adoptOldBuildAttempts gives an intent to each pending attempt a build before the delivery
+// intents left behind, so that the relay finishes it (dispatch://INFRA-7343, R3; plan v9, W6).
+// It is the intent pass's second step: the attempts it adopts are read as due by the pass that
+// follows it.
+//
+// An attempt is adopted when the sweep of the build before this one would have sent it - owed
+// (model.OwedMentionAttemptSQL for a mention, owedMessageAttemptSQL for a message or a broadcast
+// copy: pending, its claim lapsed, opened more than a lease and less than the duplicate window
+// ago, with no later attempt standing in its place) - and it has no delivery_intents row of its
+// own. An attempt that sweep would settle rather than send is left to the settle passes that
+// stayed with it (resumeOwedDeliveries in internal/dispatch/api): a mention its comment no
+// longer holds, one whose document is gone, and one a later attempt superseded, which is no
+// longer the attempt that stands.
+//
+// Each adoption is one statement, fenced by the publisher hold as every write of this pass is:
+// it claims the attempt row and writes the intent under that same claim, so an older build's
+// sweep, Retry and keyed repeat read the attempt as held from the moment it is adopted
+// (Decision 1), and does neither where the hold is no longer this process's. It reports
+// lost = true then, and the pass gives the hold up.
+func (o *Outbox) adoptOldBuildAttempts(ctx context.Context, hold fence) (lost bool, err error) {
+	owed, err := o.readOwedAttempts(ctx)
+	if err != nil || len(owed) == 0 {
+		return false, err
+	}
+	for _, attempt := range owed {
+		if ctx.Err() != nil {
+			return false, nil
+		}
+		if o.pastDeadline(hold) {
+			return true, nil
+		}
+		intent, err := attempt.intent()
+		if err != nil {
+			// A target no route parses is no attempt the relay could send either; it is left to
+			// the settle passes rather than failing the pass for every other attempt.
+			slog.Error("dispatch outbox: adopt an old build's delivery attempt",
+				"instance", o.instance, "post", attempt.postID, "attempt", attempt.attempt, "error", err)
+			continue
+		}
+		mine, err := o.adoptAttempt(ctx, intent)
+		if err != nil {
+			return false, err
+		}
+		if !mine {
+			return true, nil
+		}
+	}
 	return false, nil
+}
+
+// readOwedAttempts reads, oldest first, up to batchSize of the pending attempts an older build
+// left with no delivery intent: the owed mention attempts and the owed message and broadcast
+// copy attempts in one statement, each with the post's own event where there is one
+// (events_comment_created_id and events_message_state serve those two reads). In the common
+// case - every attempt of this build carrying the intent its write committed - it reads nothing,
+// and it is the one statement the adoption costs a pass.
+func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
+	rows, err := o.deps.intentStore().Pool.Query(ctx, `
+		(
+			select 'comment', d.comment_id::text, d.target, d.attempt, d.delivery, m.delivery,
+			       false, ev.id, ev.seq, ev.owner, d.created_at
+			from comment_deliveries d
+			join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
+			join comments c on c.id = d.comment_id
+			left join lateral (
+				select e.id, e.seq::bigint as seq, `+intentEventOwnerSQL+`
+				from events e
+				where e.type = 'comment.created' and e.payload ->> 'id' = d.comment_id::text
+				order by e.id
+				limit 1
+			) ev on true
+			where d.state = 'pending'
+			  and `+model.OwedMentionAttemptSQL("d")+`
+			  and (
+			      c.issue_key is not null
+			      or exists (select 1 from artifacts a where a.id = c.artifact_id and a.issue_key is null)
+			  )
+			  and not exists (
+			      select 1 from delivery_intents i
+			      where i.post_kind = 'comment' and i.post_id = d.comment_id
+			        and i.target = d.target and i.attempt = d.attempt
+			  )
+			order by d.created_at
+			limit $2
+		)
+		union all
+		(
+			select case when m.broadcast_id is null then 'message' else 'broadcast' end,
+			       m.id::text, m.target, d.attempt, d.delivery, '',
+			       `+model.ConnectedOnlySQL+`, ev.id, ev.seq, ev.owner, d.created_at
+			from message_deliveries d
+			join messages m on m.id = d.message_id
+			left join lateral (
+				select e.id, e.seq::bigint as seq, `+intentEventOwnerSQL+`
+				from events e
+				where e.type in ('message.created', 'message.answered') and e.payload ->> 'id' = m.id::text
+				order by e.id
+				limit 1
+			) ev on true
+			where m.target is not null
+			  and `+owedMessageAttemptSQL+`
+			  and not exists (
+			      select 1 from delivery_intents i
+			      where i.post_kind in ('message', 'broadcast') and i.post_id = m.id and i.attempt = d.attempt
+			  )
+			order by d.created_at
+			limit $2
+		)
+		order by 11
+		limit $2
+	`, contracts.DeliveryDuplicateWindow.Seconds(), batchSize)
+	if err != nil {
+		return nil, fmt.Errorf("read the delivery attempts an older build left: %w", err)
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedAttempt, error) {
+		var owed owedAttempt
+		var created time.Time
+		err := row.Scan(&owed.postKind, &owed.postID, &owed.target, &owed.attempt, &owed.delivery, &owed.mode,
+			&owed.connectedOnly, &owed.eventID, &owed.eventSeq, &owed.eventOwner, &created)
+		return owed, err
+	})
+}
+
+// intentEventOwnerSQL is the ordering owner key of the event read as e, as the delivery writers
+// write it on an intent (commentEventOwnerKey and messageEventOwnerKey in internal/dispatch/api):
+// issue:<key> for an issue's posts and artifact:<id> for a project document's comments. An event
+// with neither - a direct message's, a broadcast copy's - answers null, and its intent is
+// ordered under its addressee instead (owedAttempt.intent).
+const intentEventOwnerSQL = `case
+			when e.issue_key is not null then 'issue:' || e.issue_key
+			when e.artifact_id is not null then 'artifact:' || e.artifact_id::text
+		end as owner`
+
+// owedMessageAttemptSQL is what an owed attempt of a targeted message is, read as d, with $1
+// contracts.DeliveryDuplicateWindow in seconds: the deployment's own spelling of
+// owedMessageAttempt in internal/dispatch/api, which the sweep of the build before this one
+// reads - its message's latest attempt, pending, no sender holding it, opened more than
+// model.DeliveryClaimLapse ago and less than the duplicate window ago.
+var owedMessageAttemptSQL = `d.state = 'pending'
+			  and (d.claimed_at is null or d.claimed_at < now() - ` + model.DeliveryClaimLapseInterval + `)
+			  and d.created_at < now() - ` + model.DeliveryClaimLapseInterval + `
+			  and d.created_at > now() - make_interval(secs => $1)
+			  and d.attempt = (select max(attempt) from message_deliveries l where l.message_id = d.message_id)`
+
+// adoptAttempt writes one adopted intent and the claim it is held under, in one statement fenced
+// by the publisher hold: the attempt row's claim is moved to this process's now() and the intent
+// is inserted carrying that same claim, so the attempt and its intent never differ (Decision 1)
+// and every sender of an older build reads the attempt as held. It writes nothing when the
+// attempt is no longer owed, when another pass adopted it first, or when the hold is no longer
+// this process's, which mine = false reports.
+func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) (mine bool, err error) {
+	where, claimed := `d.comment_id = $4 and d.target = $5 and d.attempt = $6`, `comment_deliveries`
+	if intent.PostKind != model.IntentPostComment {
+		where, claimed = `d.message_id = $4 and d.attempt = $6`, `message_deliveries`
+	}
+	var adopted bool
+	err = o.deps.intentStore().Pool.QueryRow(ctx, `
+		with hold as (
+			select exists (
+				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
+			) as mine
+		),
+		claim as (
+			update `+claimed+` d
+			set claimed_at = now()
+			where `+where+`
+			  and d.state = 'pending'
+			  and (d.claimed_at is null or d.claimed_at < now() - `+model.DeliveryClaimLapseInterval+`)
+			  and (select mine from hold)
+			  and not exists (
+			      select 1 from delivery_intents i
+			      where i.post_kind = $3 and i.post_id = $4 and i.target = $5 and i.attempt = $6
+			  )
+			returning d.claimed_at
+		),
+		adopted as (
+			insert into delivery_intents (
+				post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
+				addressee, reason, delivery, connected_only, dedupe_id, claimed_at
+			)
+			select $3, $4, $5, $6, $7, nullif($8::text, ''), $9, $10, $11, $12, $13, $14, claim.claimed_at
+			from claim
+			on conflict (post_kind, post_id, target, attempt) do nothing
+			returning 1
+		)
+		select (select mine from hold), exists (select 1 from adopted)
+	`,
+		publisherHold, o.instance,
+		intent.PostKind, intent.PostID, intent.Target, intent.Attempt,
+		intent.EventID, intent.EventOwner, intent.EventSeq,
+		intent.Addressee, intent.Reason, intent.Delivery, intent.ConnectedOnly, intent.DedupeID,
+	).Scan(&mine, &adopted)
+	if err != nil {
+		return false, fmt.Errorf("adopt the delivery attempt %s %s/%d an older build left: %w",
+			intent.PostKind, intent.PostID, intent.Attempt, err)
+	}
+	if adopted {
+		slog.Info("dispatch outbox: adopted a delivery attempt an older build left",
+			"instance", o.instance, "post_kind", intent.PostKind, "post", intent.PostID,
+			"target", intent.Target, "attempt", intent.Attempt)
+	}
+	return mine, nil
 }
 
 // intentPassWorkers bounds how many lanes the intent pass relays side by side: concurrentBatches,

@@ -45,10 +45,6 @@ import (
 // Broadcasting needs the person scope (its route's OAuthScopes, at /api/v1 its declaration's and
 // at /api/v2 the row's), like the one-session route it is built from.
 
-// broadcastDeliveryWorkers is how many owed attempts one pass of the delivery sweep sends at once
-// (resumeOwedDeliveries), each on a tracking context of its own (store.ForConcurrentRead).
-const broadcastDeliveryWorkers = 4
-
 // broadcastResolveConcurrency is how many per-session listener reads a send has in flight
 // while it resolves its recipients, and broadcastResolveTimeout is how long the whole
 // resolution may take. See resolveBroadcastSessions for why a send needs both.
