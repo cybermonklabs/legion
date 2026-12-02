@@ -1853,7 +1853,6 @@ second_job=$(cat <<'YAML'
 YAML
 )
 replace "$root/.github/workflows/ci.yaml" $'\n  lint:\n' $'\n'"$second_job"$'\n'
-replace "$root/.github/workflows/ci.yaml" "'{\"app\": \"app\", \"image\": \"image\"}'" "'{\"app\": \"app\", \"app2\": \"app\", \"image\": \"image\"}'"
 replace "$root/.github/workflows/ci.yaml" "needs: [changes, app, image, lint]" "needs: [changes, app, app2, image, lint]"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
