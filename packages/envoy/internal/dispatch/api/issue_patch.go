@@ -415,7 +415,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// takes this one lock first, before any owner lock, so two of them run one after the other: a
 	// create under a parent (createIssue), and each step of a status change or of R25's fix that
 	// unlinks a child, which comes through here with a parent of null.
-	dependencyWrite := input.BlockedBy != nil || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	dependencyWrite := patchDependencyKinds(input, parentProvided, priorityProvided) != 0
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).

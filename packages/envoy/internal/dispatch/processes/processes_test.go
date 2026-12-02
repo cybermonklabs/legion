@@ -135,6 +135,21 @@ func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
 	}
 }
 
+func TestARegisteredProcessRecordsItsDependencyLockProtocol(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	registration := mustRegister(t, database, "c1", "K1 K0")
+	var protocol int
+	if err := database.Pool.QueryRow(t.Context(),
+		`select dependency_lock_protocol from server_processes where instance = $1`,
+		registration.ID).Scan(&protocol); err != nil {
+		t.Fatalf("read the registered process's dependency-lock protocol: %v", err)
+	}
+	if protocol != store.DependencyLockProtocol {
+		t.Errorf("registered dependency_lock_protocol = %d, want %d", protocol, store.DependencyLockProtocol)
+	}
+}
+
 // liveProcess is id's row as Live reads it.
 func liveProcess(t *testing.T, database *store.Store, id string) Process {
 	t.Helper()

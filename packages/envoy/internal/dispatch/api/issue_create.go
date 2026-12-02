@@ -344,7 +344,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
 	// takes none. The blockers and the parent may each be an issue of another project, whose
 	// dependency lock the write takes too.
-	if len(blockers) > 0 || parentKey != "" {
+	if createDependencyKinds(blockers, parentKey) != 0 {
 		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, blockers, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
