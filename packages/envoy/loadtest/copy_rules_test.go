@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // schemaColumn describes one column from information_schema.columns.
@@ -302,6 +302,8 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 				return countAfter, countAfter >= 1
 			})
 		},
+		"search_term_stats":  func(t *testing.T) { testRelatedCheckRebuildsTermCounts(t, "search_term_stats") },
+		"search_term_totals": func(t *testing.T) { testRelatedCheckRebuildsTermCounts(t, "search_term_totals") },
 	}
 
 	var cacheTables []string
@@ -320,5 +322,96 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 			t.Fatalf("cache table %q has no rebuild-on-read test", table)
 		}
 		t.Run(table, fn)
+	}
+}
+
+// copyTestPost sends body to path as alice and returns the answer, failing on any but 200 or 201.
+func copyTestPost(t *testing.T, handler http.Handler, path, body string) []byte {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Dispatch-User", "alice")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		t.Fatalf("POST %s -> %d: %s", path, rec.Code, rec.Body.String())
+	}
+	return rec.Body.Bytes()
+}
+
+// testRelatedCheckRebuildsTermCounts empties table, as the copy empties a cache table, and finds
+// its rows again once GET /api/v1/projects/{key}/related, the related-item check an issue create
+// runs, has read the project.
+func testRelatedCheckRebuildsTermCounts(t *testing.T, table string) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	handler := newCopyTestServer(t, database)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"TRM","name":"Term counts"}`)
+	copyTestPost(t, handler, "/api/v1/issues", `{"project":"TRM","title":"Calibrate the harbour crane","spec":"# Spec\n\nThe harbour crane needs calibration.\n"}`)
+	if _, err := database.Pool.Exec(ctx, `truncate table search_term_stats, search_term_totals`); err != nil {
+		t.Fatalf("empty the term counts: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/TRM/related?title=harbour+crane+calibration&keywords_only=true", nil)
+	req.Header.Set("X-Dispatch-User", "alice")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET related: %d %s", rec.Code, rec.Body.String())
+	}
+	testwait.Until(t, table+" to be rebuilt by the related check", func() (int, bool) {
+		var n int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from `+quoteIdent(table)+` where project_key = 'TRM'`).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		return n, n >= 1
+	})
+}
+
+// TestDerivedTablesRebuildAfterTheCopy proves that each table copyRules marks derived holds rows
+// again after the copy has emptied it and run the rebuild it names (principle 4 of the copy
+// rules): search_text_versions and its cursor, by textversions.FillToHorizon over the copied
+// event log, for the source issue and for its replica.
+func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	t.Run("write", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		copyTestPost(t, handler, "/api/v1/projects", `{"key":"DRV","name":"Derived"}`)
+		copyTestPost(t, handler, "/api/v1/issues", `{"project":"DRV","title":"Rebuild the keyword rows","spec":"# Spec\n\nKeyword rows come back.\n"}`)
+		copyTestPost(t, handler, "/api/v1/issues/DRV-1/comments", `{"body":"A comment the keyword fill reads."}`)
+	})
+	checks := map[string]string{
+		"search_text_versions":      `select count(*) from search_text_versions where issue_key = $1`,
+		"search_text_versions_fill": `select count(*) from search_text_versions_fill where $1 <> ''`,
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple:        2,
+		PrivateProjects: []string{},
+		SkipMigrate:     true,
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	var derived []string
+	for table, rule := range copyRules {
+		if rule.Table == copyRuleDerived {
+			derived = append(derived, table)
+		}
+	}
+	slices.Sort(derived)
+	for _, table := range derived {
+		query, ok := checks[table]
+		if !ok {
+			t.Errorf("derived table %q has no rebuild check", table)
+			continue
+		}
+		for _, key := range []string{"DRV-1", "DRV-2"} {
+			var n int
+			if err := database.Pool.QueryRow(ctx, query, key).Scan(&n); err != nil {
+				t.Fatalf("count %s for %s: %v", table, key, err)
+			}
+			if n == 0 {
+				t.Errorf("derived table %s holds no row for %s after the copy's rebuild", table, key)
+			}
+		}
 	}
 }

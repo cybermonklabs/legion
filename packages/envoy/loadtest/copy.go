@@ -70,6 +70,9 @@ type copyRecord struct {
 	PrivateProjects []string    `json:"private_projects"`
 	Probe           copyProbe   `json:"probe"`
 	Largest         copyLargest `json:"largest"`
+	// ProjectSpans are each project's N_P, its next_number - 1 in the clone (or its largest issue
+	// number, where that is larger): replica r of P-n is P-(n + r*N_P).
+	ProjectSpans []copyProjectSpan `json:"project_spans"`
 	// WriteTargets are the named day's write events by the project each wrote to, which the
 	// replay follows for a write whose body names its target.
 	WriteTargets copyWriteTargets `json:"write_targets"`
@@ -90,6 +93,12 @@ type copyKindCount struct {
 	Kind  string `json:"kind"`
 	Clone int64  `json:"clone"`
 	Copy  int64  `json:"copy"`
+}
+
+// copyProjectSpan is one project's N_P.
+type copyProjectSpan struct {
+	Project string `json:"project"`
+	Issues  int    `json:"issues"`
 }
 
 // copyCensus is the census of the clone (F-dispatch-server-108) beside the copy's.

@@ -33,13 +33,15 @@ type copyOptions struct {
 	// Probe overrides pgCopyProbe{database.Pool} in unit tests that check guard rules without
 	// dropping databases on the shared test Postgres server.
 	Probe copyTargetProbe
-	// AfterScrub is the seam for Part B's second half (multiply step 4, probe projects step 6,
-	// and largest-issue rankings step 7). Nil invokes copyAfterScrubHook (no-op in Part B1).
+	// AfterScrub is the seam of the steps after the multiply (probe projects, step 6, and the
+	// largest-issue rankings, step 7). Nil invokes copyAfterScrubHook.
 	AfterScrub func(ctx context.Context, database *store.Store, rec *copyRecord, opts copyOptions) error
+	// StopAfterSteps, in tests only, stops the copy with errCopyStopped once it has written that
+	// many replicate steps (one table of one replica each), so a test can resume it.
+	StopAfterSteps int
 }
 
-// copyAfterScrubHook is the package-level seam that Part B's second half populates to run
-// multiplication (step 4), probe projects (step 6), and rankings (step 7) inside copyDatabase.
+// copyAfterScrubHook is the package-level seam of the steps after the multiply.
 var copyAfterScrubHook func(ctx context.Context, database *store.Store, rec *copyRecord, opts copyOptions) error
 
 // copyDatabase is the copy's one core (Part B step 1). It ALWAYS runs target.guard before any
@@ -99,22 +101,49 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		seed = 20261201
 	}
 
-	// Step 2: Census — pure SQL read before any migration or mutation runs.
-	rec, err := runCopyCensus(ctx, database.Pool, opts.RecoveryPoint, opts.WriteTargetsFrom, opts.WriteTargetsTo, targetInfo)
-	if err != nil {
-		return nil, fmt.Errorf("census: %w", err)
+	// The copy is resumable: a copy that stopped is run again under the same copy id and finds its
+	// census in public.loadtest_copy_progress rather than counting a half-made copy again.
+	progress := copyProgress{pool: database.Pool, copyID: opts.CopyID}
+	if progress.copyID == "" && !opts.RecoveryPoint.IsZero() {
+		progress.copyID = copyIDFor(opts.RecoveryPoint, multiple)
 	}
-	rec.Multiple = multiple
-	rec.CopyID = opts.CopyID
-	if rec.CopyID == "" {
-		rec.CopyID = fmt.Sprintf("copy-%s-m%d", rec.Clone.RecoveryPoint.UTC().Format("20060102T150405Z"), multiple)
+	if err := progress.ensure(ctx); err != nil {
+		return nil, err
 	}
-	if opts.OutDir != "" {
-		censusPath, err := writeCensusMarkdownFile(opts.OutDir, rec)
-		if err != nil {
+	var rec *copyRecord
+	if progress.copyID != "" {
+		if rec, err = progress.savedRecord(ctx); err != nil {
 			return nil, err
 		}
-		logger.Printf("wrote census markdown: %s", censusPath)
+	}
+	if rec != nil {
+		logger.Printf("resuming copy %s from its saved census", rec.CopyID)
+	} else {
+		// Step 2: Census — pure SQL read before any migration or mutation runs.
+		rec, err = runCopyCensus(ctx, database.Pool, opts.RecoveryPoint, opts.WriteTargetsFrom, opts.WriteTargetsTo, targetInfo)
+		if err != nil {
+			return nil, fmt.Errorf("census: %w", err)
+		}
+		rec.Multiple = multiple
+		rec.CopyID = progress.copyID
+		if rec.CopyID == "" {
+			rec.CopyID = copyIDFor(rec.Clone.RecoveryPoint, multiple)
+		}
+		rec.TimeShiftSeconds = rec.StartedAt.Sub(rec.Clone.RecoveryPoint).Seconds()
+		if rec.ProjectSpans, err = readProjectSpans(ctx, database.Pool); err != nil {
+			return nil, err
+		}
+		progress.copyID = rec.CopyID
+		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
+			return nil, err
+		}
+		if opts.OutDir != "" {
+			censusPath, err := writeCensusMarkdownFile(opts.OutDir, rec)
+			if err != nil {
+				return nil, err
+			}
+			logger.Printf("wrote census markdown: %s", censusPath)
+		}
 	}
 
 	// Apply head migrations with no server loop (Part B step 7 order: guard -> census -> migrate).
@@ -127,14 +156,35 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	// Step 3: Replace private project text and author-visibility text, reseed their Yjs rooms
 	// through docs.CopySeedUpdate, replace private embeddings with seeded vectors, and empty all
 	// omit/derived/cache tables (including text_trees).
-	scrubbedProjects, err := scrubPrivateData(ctx, database, opts.PrivateProjects, seed)
+	scrubbed, err := progress.done(ctx, copyStepScrub, "", 0)
 	if err != nil {
-		return nil, fmt.Errorf("scrub private text: %w", err)
+		return nil, err
 	}
-	rec.PrivateProjects = scrubbedProjects
-	logger.Printf("scrubbed private text for projects=%v", scrubbedProjects)
+	if !scrubbed {
+		scrubbedProjects, err := scrubPrivateData(ctx, database, opts.PrivateProjects, seed)
+		if err != nil {
+			return nil, fmt.Errorf("scrub private text: %w", err)
+		}
+		rec.PrivateProjects = scrubbedProjects
+		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
+			return nil, err
+		}
+		if err := progress.mark(ctx, database.Pool, copyStepScrub, "", 0, nil); err != nil {
+			return nil, err
+		}
+		logger.Printf("scrubbed private text for projects=%v", scrubbedProjects)
+	}
 
-	// Steps 4, 6, 7 seam (multiply, probe projects, largest-issue rankings).
+	// Step 4: multiply within each project, then rebuild what the server derives.
+	if err := multiplyCopy(ctx, database, rec, opts, progress, logger); err != nil {
+		return nil, fmt.Errorf("multiply: %w", err)
+	}
+	if err := countCopySide(ctx, database.Pool, rec); err != nil {
+		return nil, err
+	}
+	logger.Printf("multiplied the clone by %d", multiple)
+
+	// Steps 6 and 7 (probe projects, largest-issue rankings).
 	afterScrub := opts.AfterScrub
 	if afterScrub == nil {
 		afterScrub = copyAfterScrubHook

@@ -48,6 +48,10 @@ type copyTableRule struct {
 	PKCols []string
 	// Why explains global, derived, cache, or omit classification (required for omit).
 	Why string
+	// KeptBy names the trigger that writes this replicate table's rows for each replica when the
+	// copy writes the rows it hangs off (the copy writes with triggers on, plan step 4), so the copy
+	// writes none of this table's rows itself and never empties it.
+	KeptBy string
 }
 
 // copyRules maps every base table of the migrated public schema at HEAD to its copy rule.
@@ -160,380 +164,497 @@ var copyRules = map[string]copyTableRule{
 	},
 
 	// -------------------------------------------------------------------------
-	// Derived tables (emptied by the copy and rebuilt by the server / seed-finish)
+	// Cache tables (emptied by the copy and rebuilt on read by the server).
+	// Each one has a subtest of TestCacheTablesRebuildOnRead.
 	// -------------------------------------------------------------------------
-	"document_search": {
-		Table: copyRuleDerived,
-		Why:   "search projection rebuilt from artifact_versions by the server's search indexers",
-	},
-	"search_coverage_counts": {
-		Table: copyRuleDerived,
-		Why:   "derived coverage count base rebuilt by embedqueue.FillCoverage",
-	},
-	"search_coverage_deltas": {
-		Table: copyRuleDerived,
-		Why:   "derived coverage trigger deltas rebuilt by embedqueue.FillCoverage",
-	},
-	"search_coverage_filled": {
-		Table: copyRuleDerived,
-		Why:   "derived coverage fill marker reset so the server recounts coverage",
-	},
-	"search_coverage_issues": {
-		Table: copyRuleDerived,
-		Why:   "derived per-issue coverage state rebuilt by embedqueue",
-	},
-	"search_term_queue": {
-		Table: copyRuleDerived,
-		Why:   "derived term-stats update queue emptied before rebuild",
-	},
 	"search_term_stats": {
-		Table: copyRuleDerived,
-		Why:   "derived per-project BM25 term frequencies rebuilt by search indexers",
+		Table: copyRuleCache,
+		Why:   "per-project term counts of the project's stored text; GET /api/v1/projects/{key}/related rebuilds a project's rows when it finds no search_term_totals row (ensureSearchTermStats, api/related_terms.go)",
 	},
 	"search_term_totals": {
-		Table: copyRuleDerived,
-		Why:   "derived per-project BM25 item totals rebuilt by search indexers",
-	},
-	"search_text_versions": {
-		Table: copyRuleDerived,
-		Why:   "derived historical search text versions rebuilt from events/items",
-	},
-	"search_text_versions_fill": {
-		Table: copyRuleDerived,
-		Why:   "derived fill cursor for search_text_versions",
-	},
-	"embedding_issue_sources": {
-		Table: copyRuleDerived,
-		Why:   "derived issue embedding source text cache rebuilt by embedqueue",
-	},
-	"embedding_window_states": {
-		Table: copyRuleDerived,
-		Why:   "derived embedding window state tracking rebuilt by embedqueue",
-	},
-	"session_projects": {
-		Table: copyRuleDerived,
-		Why:   "derived session-to-project projection rebuilt from events",
-	},
-	"session_projects_filled": {
-		Table: copyRuleDerived,
-		Why:   "derived fill marker for session_projects",
-	},
-	"session_reached_projects": {
-		Table: copyRuleDerived,
-		Why:   "derived session reached-project projection rebuilt from events",
-	},
-	"document_indexed_versions": {
-		Table: copyRuleDerived,
-		Why:   "derived block-index progress tracking rebuilt by block indexers",
-	},
-	"document_block_versions": {
-		Table: copyRuleDerived,
-		Why:   "derived document block-index version/owed state rebuilt by block indexers",
-	},
-	"comment_block_state": {
-		Table: copyRuleDerived,
-		Why:   "derived comment block-index state rebuilt by block indexers",
-	},
-	"ask_block_state": {
-		Table: copyRuleDerived,
-		Why:   "derived ask block-index state rebuilt by block indexers",
-	},
-	"message_block_state": {
-		Table: copyRuleDerived,
-		Why:   "derived message block-index state rebuilt by block indexers",
-	},
-	"comment_watermarks": {
-		Table: copyRuleDerived,
-		Why:   "derived comment sequence watermarks",
-	},
-	"user_threads": {
-		Table: copyRuleDerived,
-		Why:   "derived user thread inbox projection kept by triggers",
-	},
-	"text_tree_rebuild": {
-		Table: copyRuleDerived,
-		Why:   "derived background backfill cursor for text_trees",
+		Table: copyRuleCache,
+		Why:   "per-project item totals beside search_term_stats, rebuilt by the same related check",
 	},
 
 	// -------------------------------------------------------------------------
-	// Omit tables (emptied on copy; transient runtime state, leases, tokens,
-	// idempotency keys, process rows, background cursors, external poll caches)
+	// Derived tables (emptied by the copy, rebuilt by a server function the copy
+	// calls after it writes). Each one has a subtest of TestDerivedTablesRebuildAfterTheCopy.
+	// -------------------------------------------------------------------------
+	"search_text_versions": {
+		Table: copyRuleDerived,
+		Why:   "keyword rows of every text version, rebuilt from the copied event log by textversions.FillToHorizon, which the copy calls after it multiplies",
+	},
+	"search_text_versions_fill": {
+		Table: copyRuleDerived,
+		Why:   "the keyword fill's cursor; emptied with search_text_versions so FillToHorizon rebuilds every row from the first event",
+	},
+
+	// -------------------------------------------------------------------------
+	// Omit tables (emptied by the copy): credentials, request keys, leases and
+	// process rows, per-process queues and rate-limit state, one-time backfill
+	// markers and the work queues of backfills whose results the copy carries.
 	// -------------------------------------------------------------------------
 	"access_events_scrubbed": {
 		Table: copyRuleOmit,
-		Why:   "one-time historical scrub marker table",
+		Why:   "one-time backfill marker of a historical access-event scrub",
 	},
 	"agent_read_tokens": {
 		Table: copyRuleOmit,
-		Why:   "production read tokens are credentials not carried into load-test copies",
+		Why:   "credentials: production read tokens are not carried into a load-test copy",
 	},
 	"agent_tokens": {
 		Table: copyRuleOmit,
-		Why:   "production agent tokens are credentials not carried into load-test copies",
+		Why:   "credentials: production agent tokens are not carried into a load-test copy",
 	},
 	"block_grammar_owed": {
 		Table: copyRuleOmit,
-		Why:   "transient background block-grammar backfill queue",
+		Why:   "backfill queue of block-grammar re-reads; the copy carries every block row, so nothing is owed, and the copy's own writes fill it again",
 	},
 	"block_index_event_cursors": {
 		Table: copyRuleOmit,
-		Why:   "per-build background block-index event cursor",
-	},
-	"branch_commits": {
-		Table: copyRuleOmit,
-		Why:   "external GitHub branch-membership poll cache",
+		Why:   "process row: one server build's block-index event cursor",
 	},
 	"broker_revocations": {
 		Table: copyRuleOmit,
-		Why:   "transient broker credential revocation queue",
-	},
-	"ci_reconcile_passes": {
-		Table: copyRuleOmit,
-		Why:   "transient CI reconciler pass telemetry",
-	},
-	"commit_holds": {
-		Table: copyRuleOmit,
-		Why:   "external GitHub commit-hold poll cache",
-	},
-	"commit_pull_reads": {
-		Table: copyRuleOmit,
-		Why:   "external GitHub commit pull-request read throttle state",
-	},
-	"dashboard_assets": {
-		Table: copyRuleOmit,
-		Why:   "server-populated static dashboard asset registry",
-	},
-	"dashboard_build_assets": {
-		Table: copyRuleOmit,
-		Why:   "server-populated static dashboard build-asset map",
-	},
-	"dashboard_builds": {
-		Table: copyRuleOmit,
-		Why:   "live/historical server dashboard build registry",
-	},
-	"delivery_changes": {
-		Table: copyRuleOmit,
-		Why:   "transient delivery intake change feed",
-	},
-	"delivery_reconcile_progress": {
-		Table: copyRuleOmit,
-		Why:   "transient delivery reconciler progress cursors",
-	},
-	"delivery_run_jobs": {
-		Table: copyRuleOmit,
-		Why:   "external GitHub workflow job telemetry",
-	},
-	"delivery_run_warnings": {
-		Table: copyRuleOmit,
-		Why:   "external GitHub workflow warning telemetry",
-	},
-	"delivery_runs": {
-		Table: copyRuleOmit,
-		Why:   "external GitHub workflow run telemetry",
-	},
-	"doc_closed_edit_sources": {
-		Table: copyRuleOmit,
-		Why:   "transient closed-issue document edit source state",
+		Why:   "credentials: the secrets broker's revocation queue",
 	},
 	"doc_compaction_owed": {
 		Table: copyRuleOmit,
-		Why:   "transient document compaction queue",
+		Why:   "per-process queue of document compactions",
 	},
 	"doc_conditional_edit_queue": {
 		Table: copyRuleOmit,
-		Why:   "per-process live conditional edit queue",
-	},
-	"doc_pending_authors": {
-		Table: copyRuleOmit,
-		Why:   "transient unsettled document author attributions cleared on room reseed",
-	},
-	"doc_retired_clients": {
-		Table: copyRuleOmit,
-		Why:   "transient retired Yjs client ids cleared on room reseed",
-	},
-	"doc_settlements_pending": {
-		Table: copyRuleOmit,
-		Why:   "transient pending document settlements cleared on room reseed",
+		Why:   "per-process queue of live conditional document edits",
 	},
 	"document_edit_notices": {
 		Table: copyRuleOmit,
-		Why:   "transient pending human edit notices (cleared so server boot does not emit stale events)",
+		Why:   "per-process queue of pending human-edit notices; kept, the copy's first boot would append stale artifact.human_edited events",
 	},
 	"document_search_backfill": {
 		Table: copyRuleOmit,
-		Why:   "one-time search backfill progress cursor",
+		Why:   "one-time backfill marker of document_search",
 	},
 	"dpop_proofs": {
 		Table: copyRuleOmit,
-		Why:   "short-lived DPoP replay prevention nonces",
+		Why:   "credentials: DPoP replay nonces",
 	},
 	"duty_holds": {
 		Table: copyRuleOmit,
-		Why:   "live process duty leases",
+		Why:   "leases: live process duty holds",
 	},
 	"duty_passes": {
 		Table: copyRuleOmit,
-		Why:   "live process duty pass timestamps",
+		Why:   "process rows: live process duty passes",
 	},
 	"embedder_active": {
 		Table: copyRuleOmit,
-		Why:   "active embedder identity tracking; set by the target server",
+		Why:   "process row: the embedder identity the running server sets",
 	},
 	"embeddings_project_key_backfill": {
 		Table: copyRuleOmit,
-		Why:   "one-time embeddings project_key backfill cursor",
+		Why:   "one-time backfill marker of embeddings.project_key",
 	},
 	"embeddings_rate_limit": {
 		Table: copyRuleOmit,
-		Why:   "transient embedder token bucket state",
+		Why:   "rate-limit state: the embedder's token bucket",
 	},
 	"event_horizon": {
 		Table: copyRuleOmit,
-		Why:   "live safe event horizon cursor recomputed by the running server",
+		Why:   "process row: the safe event horizon the running server recomputes",
 	},
 	"github_rate_limits": {
 		Table: copyRuleOmit,
-		Why:   "transient GitHub API rate-limit backoff state",
-	},
-	"github_read_attempts": {
-		Table: copyRuleOmit,
-		Why:   "transient GitHub API read attempt telemetry",
-	},
-	"going_events": {
-		Table: copyRuleOmit,
-		Why:   "transient 'going' stream events",
-	},
-	"going_request_posts": {
-		Table: copyRuleOmit,
-		Why:   "transient 'going' request post links",
-	},
-	"going_requests": {
-		Table: copyRuleOmit,
-		Why:   "transient 'going' prompt requests",
+		Why:   "rate-limit state: GitHub API backoff",
 	},
 	"graph_backfill_horizon": {
 		Table: copyRuleOmit,
-		Why:   "background graph backfill horizon cursor",
-	},
-	"legion_event_cursors": {
-		Table: copyRuleOmit,
-		Why:   "live Legion intake poll cursors and leases",
-	},
-	"legion_event_parts": {
-		Table: copyRuleOmit,
-		Why:   "raw external Legion state event chunks (may carry private project state)",
-	},
-	"legion_reads": {
-		Table: copyRuleOmit,
-		Why:   "transient Legion intake read telemetry",
+		Why:   "one-time backfill marker of the graph backfill",
 	},
 	"machine_login_revocations": {
 		Table: copyRuleOmit,
-		Why:   "transient machine login revocation queue",
-	},
-	"merge_window_merge_groups": {
-		Table: copyRuleOmit,
-		Why:   "transient GitHub merge-queue group cache",
-	},
-	"merge_window_repositories": {
-		Table: copyRuleOmit,
-		Why:   "transient GitHub merge-queue repository cache",
+		Why:   "credentials: machine login revocation queue",
 	},
 	"outbox_kept_expiry_cursor": {
 		Table: copyRuleOmit,
-		Why:   "live outbox expiry cursor",
+		Why:   "per-process queue state: the outbox's role-copy expiry cursor",
 	},
 	"outbox_role_copy_expiries": {
 		Table: copyRuleOmit,
-		Why:   "transient outbox role-copy expiry tracking",
+		Why:   "per-process queue state: the outbox's role-copy deliveries to production destinations",
 	},
 	"outbox_role_undelivered_notes": {
 		Table: copyRuleOmit,
-		Why:   "transient outbox undelivered role notes",
+		Why:   "per-process queue state: the outbox's undelivered-role notes to production destinations",
 	},
 	"owner_lock_legacy_mark": {
 		Table: copyRuleOmit,
-		Why:   "one-time fleet owner-lock rollout mark",
+		Why:   "one-time backfill marker of the fleet owner-lock rollout",
 	},
 	"parent_status_fix": {
 		Table: copyRuleOmit,
-		Why:   "one-time historical parent-status migration marker",
-	},
-	"project_role_holder_marks": {
-		Table: copyRuleOmit,
-		Why:   "transient project role-holder sweep marks",
+		Why:   "one-time backfill marker of a parent-status migration",
 	},
 	"pull_request_attribution_moves": {
 		Table: copyRuleOmit,
-		Why:   "transient PR attribution move queue",
+		Why:   "per-process queue of pull request attribution moves to GitHub state",
 	},
 	"pull_request_reads_owed": {
 		Table: copyRuleOmit,
-		Why:   "transient GitHub PR read queue",
-	},
-	"pull_request_reviews": {
-		Table: copyRuleOmit,
-		Why:   "external GitHub PR review cache",
-	},
-	"pull_request_texts": {
-		Table: copyRuleOmit,
-		Why:   "external GitHub PR title/body/commit text cache (may carry private repo prose)",
-	},
-	"pull_request_window_checks": {
-		Table: copyRuleOmit,
-		Why:   "transient GitHub merge-window check cache",
-	},
-	"pull_request_window_facts": {
-		Table: copyRuleOmit,
-		Why:   "transient GitHub merge-window facts cache",
+		Why:   "per-process queue of GitHub reads the copy's server must not make",
 	},
 	"reference_excerpt_backoff": {
 		Table: copyRuleOmit,
-		Why:   "transient reference-excerpt retry backoff",
+		Why:   "rate-limit state: the reference-excerpt retry backoff",
 	},
 	"refs_forms_owed": {
 		Table: copyRuleOmit,
-		Why:   "transient reference-form backfill queue",
+		Why:   "backfill queue of reference-form re-reads; the copy carries every refs row, and its own writes fill it again",
 	},
 	"refs_grammar_owed": {
 		Table: copyRuleOmit,
-		Why:   "transient reference-grammar backfill queue",
+		Why:   "backfill queue of reference-grammar re-reads; the copy carries every refs row, and its own writes fill it again",
 	},
 	"request_key_steps": {
 		Table: copyRuleOmit,
-		Why:   "request idempotency step log (plan: omit request keys)",
+		Why:   "request keys: the idempotency step log",
 	},
 	"request_keys": {
 		Table: copyRuleOmit,
-		Why:   "request idempotency responses holding raw HTTP bodies (plan: omit request keys)",
+		Why:   "request keys: idempotency responses holding raw HTTP bodies",
 	},
-	"route_roster": {
+	"search_term_queue": {
 		Table: copyRuleOmit,
-		Why:   "ephemeral Envoy listener session roster cache, refreshed from live listener",
-	},
-	"route_roster_session_projects": {
-		Table: copyRuleOmit,
-		Why:   "ephemeral Envoy listener session-project roster cache",
+		Why:   "queue of term-count updates to search_term_stats, which the copy empties; the related check's rebuild counts every item and deletes the project's queue rows",
 	},
 	"server_build_announcements": {
 		Table: copyRuleOmit,
-		Why:   "live process build announcements (plan: omit process rows)",
+		Why:   "process rows: live build announcements",
 	},
 	"server_processes": {
 		Table: copyRuleOmit,
-		Why:   "live server process heartbeat rows (plan: omit process rows)",
+		Why:   "process rows: live server process heartbeats",
 	},
 	"session_titles_backfill": {
 		Table: copyRuleOmit,
-		Why:   "one-time session titles backfill cursor",
+		Why:   "one-time backfill marker of session_titles",
 	},
 	"suggestion_outcome_cursor": {
 		Table: copyRuleOmit,
-		Why:   "transient write-suggestion outcome sweep cursor",
+		Why:   "process row: the write-suggestion outcome sweep's cursor",
+	},
+	"text_tree_rebuild": {
+		Table: copyRuleOmit,
+		Why:   "one-time backfill marker of text_trees, which the copy empties; reset so the server's fill (texttreefill) rebuilds it",
 	},
 	"user_sessions": {
 		Table: copyRuleOmit,
-		Why:   "live user browser login session generations",
+		Why:   "credentials: live browser login sessions",
+	},
+
+	// -------------------------------------------------------------------------
+	// Global tables the server reads to answer workload routes, with no issue or
+	// document of their own (GitHub, delivery, dashboard, Legion intake, roster).
+	// -------------------------------------------------------------------------
+	"branch_commits": {
+		Table: copyRuleGlobal,
+		Why:   "GitHub branch membership by repo and sha, read by the issue results and comparison routes (api/results_comparison.go)",
+	},
+	"commit_holds": {
+		Table: copyRuleGlobal,
+		Why:   "GitHub commit holds by repo and sha, read by the results comparison route",
+	},
+	"commit_pull_reads": {
+		Table: copyRuleGlobal,
+		Why:   "GitHub commit-to-pull answers by repo and sha, read by the results comparison route",
+	},
+	"delivery_runs": {
+		Table: copyRuleGlobal,
+		Why:   "GitHub workflow runs by repo, read by the delivery routes (api/delivery.go)",
+	},
+	"delivery_run_jobs": {
+		Table: copyRuleGlobal,
+		Why:   "GitHub workflow jobs by repo and run, read by the delivery routes",
+	},
+	"delivery_run_warnings": {
+		Table: copyRuleGlobal,
+		Why:   "delivery warnings by repo and run, read by the /api/v2/delivery routes",
+	},
+	"delivery_changes": {
+		Table: copyRuleGlobal,
+		Why:   "the delivery change feed the delivery live hub reads (api/delivery_live_hub.go)",
+	},
+	"dashboard_builds": {
+		Table: copyRuleGlobal,
+		Why:   "dashboard build registry read by api/dashboard_builds.go",
+	},
+	"dashboard_assets": {
+		Table: copyRuleGlobal,
+		Why:   "dashboard asset bytes the web app's routes serve (dashboard/dashboard.go)",
+	},
+	"dashboard_build_assets": {
+		Table: copyRuleGlobal,
+		Why:   "dashboard build-to-asset map the web app's routes serve",
+	},
+	"pull_request_reviews": {
+		Table: copyRuleGlobal,
+		Why:   "GitHub reviews by repo and number, read by the merge window (delivery/window_facts.go)",
+	},
+	"pull_request_texts": {
+		Table:    copyRuleGlobal,
+		TextCols: []string{"title", "body", "commit_messages"},
+		PKCols:   []string{"repo", "number"},
+		PrivateScrubWhere: `(
+			exists (select 1 from delivery_pull_requests d join issues i on i.key = d.issue_key where d.repo = t.repo and d.number = t.number and i.project_key = any($1::text[]))
+			or exists (select 1 from pull_request_heads h join issues i on i.key = h.issue_key where h.repo = t.repo and h.number = t.number and i.project_key = any($1::text[]))
+		)`,
+		Why: "GitHub pull request texts by repo and number, read by the attribution of pull requests to issues; a private project's are replaced",
+	},
+	"pull_request_window_checks": {
+		Table: copyRuleGlobal,
+		Why:   "merge-window check state by repo, number and head, read by the merge window",
+	},
+	"pull_request_window_facts": {
+		Table: copyRuleGlobal,
+		Why:   "merge-window facts by repo and number, read by the merge window",
+	},
+	"merge_window_merge_groups": {
+		Table: copyRuleGlobal,
+		Why:   "merge-queue groups by repo and head, read by the merge window",
+	},
+	"merge_window_repositories": {
+		Table: copyRuleGlobal,
+		Why:   "merge-window repository state, read by the merge window",
+	},
+	"delivery_pull_requests": {
+		Table:             copyRuleGlobal,
+		IssueKeyCol:       "issue_key",
+		TextCols:          []string{"title", "url", "unfetchable_reason"},
+		PKCols:            []string{"repo", "number"},
+		PrivateScrubWhere: `(exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[])) or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author'))`,
+		Why:               "pull requests keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue",
+	},
+	"pull_request_heads": {
+		Table:             copyRuleGlobal,
+		IssueKeyCol:       "issue_key",
+		TextCols:          []string{"head_ref", "base_ref", "title", "url"},
+		PKCols:            []string{"repo", "number"},
+		PrivateScrubWhere: `(exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[])) or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author'))`,
+		Why:               "pull request heads keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue",
+	},
+	"going_requests": {
+		Table:             copyRuleGlobal,
+		TextCols:          []string{"words"},
+		PKCols:            []string{"id"},
+		PrivateScrubWhere: `(t.project = any($1::text[]))`,
+		Why:               "'going' prompt requests of a project, read by the going routes (api/going.go); a private project's words are replaced",
+	},
+	"going_events": {
+		Table:             copyRuleGlobal,
+		TextCols:          []string{"data"},
+		PKCols:            []string{"request_id", "sequence"},
+		PrivateScrubWhere: `exists (select 1 from going_requests g where g.id = t.request_id and g.project = any($1::text[]))`,
+		Why:               "the going request streams, read by GET /api/v1/going/requests/{id}/stream; a private project's are replaced",
+	},
+	"going_request_posts": {
+		Table: copyRuleGlobal,
+		Why:   "the posts a going request made, read by the going routes",
+	},
+	"legion_event_parts": {
+		Table:             copyRuleGlobal,
+		TextCols:          []string{"events"},
+		PKCols:            []string{"project", "first_seq"},
+		PrivateScrubWhere: `(t.project = any($1::text[]))`,
+		Why:               "Legion state event chunks per project, read by the Legion intake and its board (legion/whole_read.go); a private project's are replaced",
+	},
+	"legion_event_cursors": {
+		Table: copyRuleGlobal,
+		Why:   "Legion intake cursors per project, read by the Legion board route (api/legion_board.go)",
+	},
+	"legion_reads": {
+		Table: copyRuleGlobal,
+		Why:   "Legion intake reads per project, read by the Legion board and issue routes",
+	},
+	"route_roster": {
+		Table: copyRuleGlobal,
+		Why:   "the listener's session roster the agents and route-status routes read (api/agents.go, api/issue_route_status.go)",
+	},
+	"route_roster_session_projects": {
+		Table: copyRuleGlobal,
+		Why:   "the roster's sessions by project, kept beside route_roster by its trigger and read by access checks",
+	},
+	"ci_reconcile_passes": {
+		Table: copyRuleGlobal,
+		Why:   "CI reconciler passes, read by api/ci_reconcile_passes.go",
+	},
+	"delivery_reconcile_progress": {
+		Table: copyRuleGlobal,
+		Why:   "the delivery reconciler's progress per step, read by the delivery store",
+	},
+	"issue_facts_computed": {
+		Table: copyRuleGlobal,
+		Why:   "the Legion facts consumer's record of its last whole read of each project (legionfacts.ComputeProject), kept so the copy's server does not read every project whole again",
+	},
+	"issue_facts_cursor": {
+		Table: copyRuleGlobal,
+		Why:   "the Legion facts consumer's position in the event log, kept as the clone holds it; the replicas' events stand past it, so the consumer reads them as it reads new events",
+	},
+	"project_controllers": {
+		Table: copyRuleGlobal,
+		Why:   "one controller record per project, read by the Legion status routes",
+	},
+	"search_records": {
+		Table:             copyRuleGlobal,
+		TextCols:          []string{"words"},
+		PKCols:            []string{"id"},
+		PrivateScrubWhere: `(t.filters->>'project' = any($1::text[]))`,
+		Why:               "the record of each search the server answered, with no issue of its own; kept as the clone holds it, and a search of a private project has its words replaced",
+	},
+	"search_opened_hits": {
+		Table: copyRuleGlobal,
+		Why:   "the hits a person opened from a search record, kept with search_records",
+	},
+	"delivery_changes_pending": {
+		Table: copyRuleOmit,
+		Why:   "per-process queue: the outbox of delivery change notices the eval and Legion tables' triggers write, which the copy's own writes fill again",
+	},
+	"github_read_attempts": {
+		Table: copyRuleGlobal,
+		Why:   "GitHub read outcomes by read, read by githubreads",
+	},
+	"project_role_holder_marks": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		Why:           "per-project role-holder marks, read by the role-holder and Legion status routes",
+	},
+	"search_coverage_counts": {
+		Table: copyRuleGlobal,
+		Why:   "search coverage base counts; the statement triggers on the tables the copy writes add each replica's rows to search_coverage_deltas",
+	},
+	"search_coverage_filled": {
+		Table: copyRuleGlobal,
+		Why:   "marker that the coverage base counts are filled, kept with them",
+	},
+	"session_projects_filled": {
+		Table: copyRuleGlobal,
+		Why:   "marker that session_projects is filled, kept with it",
+	},
+	"doc_pending_authors": {
+		Table: copyRuleGlobal,
+		Why:   "unsettled authors of a clone document's room, kept for that room; a replica's room starts from its own seed and owes none",
+	},
+	"doc_retired_clients": {
+		Table: copyRuleGlobal,
+		Why:   "retired Yjs clients of a clone document's room, kept for that room; a replica's room starts from its own seed",
+	},
+	"doc_settlements_pending": {
+		Table: copyRuleGlobal,
+		Why:   "pending settlements of a clone document's room, kept for that room; a replica's room starts from its own seed",
+	},
+
+	// -------------------------------------------------------------------------
+	// Replicate tables the server derives from other rows. With no rebuild the
+	// copy calls, each keeps its rows: the copy writes each replica's rows, or a
+	// trigger does (KeptBy) when the copy writes the rows it hangs off.
+	// -------------------------------------------------------------------------
+	"document_search": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		MetaTextCols: []string{"search"},
+		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
+		PKCols:       []string{"artifact_id"},
+		KeptBy:       "artifact_versions_document_search",
+	},
+	"search_coverage_deltas": {
+		Table: copyRuleGlobal,
+		Why:   "coverage count deltas by kind and model with no owner; kept as the clone holds them, and the statement triggers search_coverage_count_rows and search_coverage_count_embeddings add each replica's deltas as the copy writes its rows",
+	},
+	"search_coverage_issues": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "key",
+		KeyCols:      []string{"key"},
+		MetaTextCols: []string{"model", "inputs"},
+		PKCols:       []string{"key"},
+		KeptBy:       "search_coverage_issues_rows",
+	},
+	"comment_watermarks": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"artifact_id"},
+		KeptBy:      "comments_watermark",
+	},
+	"user_threads": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key", "project_key"},
+		UUIDCols:      []string{"thread_id", "artifact_id", "last_reply_id"},
+		MetaTextCols:  []string{"login", "kind"},
+		PKCols:        []string{"login", "thread_id"},
+		Why:           "kept by the user_threads_* triggers; the copy writes each replica's rows over the trigger's so read state matches the source",
+	},
+	"embedding_issue_sources": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "key",
+		KeyCols:     []string{"key"},
+		TextCols:    []string{"source"},
+		PKCols:      []string{"key"},
+	},
+	"embedding_window_states": {
+		Table:        copyRuleReplicate,
+		IDCols:       []string{"owner_key"},
+		MetaTextCols: []string{"kind", "block_state"},
+		OwnerJoin: `left join artifacts a on t.kind = 'document_block' and a.id::text = t.owner_key
+			left join comments c on t.kind = 'comment_block' and 'comment/' || c.id::text = t.owner_key
+			left join messages m on t.kind = 'message_block' and 'message/' || m.id::text = t.owner_key
+			left join asks k on t.kind = 'ask_part' and 'ask/' || k.id::text = t.owner_key
+			left join issues i on i.key = coalesce(a.issue_key, c.issue_key, m.issue_key, k.issue_key)`,
+		PKCols: []string{"kind", "owner_key"},
+	},
+	"session_projects": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		IDCols:        []string{"session_id"},
+	},
+	"session_reached_projects": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		IDCols:        []string{"session_id"},
+	},
+	"document_indexed_versions": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+	},
+	"document_block_versions": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		Why:      "the copy writes each replica's row over the owed row the document_block_versions_owe trigger writes, so a replica owes no block index",
+	},
+	"comment_block_state": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"comment_id"},
+		MetaTextCols: []string{"body_sha256"},
+		OwnerJoin:    `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
+	},
+	"ask_block_state": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"ask_id"},
+		MetaTextCols: []string{"body_sha256"},
+		OwnerJoin:    `join asks k on k.id = t.ask_id left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id`,
+	},
+	"message_block_state": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"message_id"},
+		MetaTextCols: []string{"body_sha256"},
+		OwnerJoin:    `join messages m on m.id = t.message_id left join issues i on i.key = m.issue_key`,
+	},
+	"doc_closed_edit_sources": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		MetaTextCols: []string{"last_actor"},
+		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 	},
 
 	// -------------------------------------------------------------------------
@@ -807,12 +928,12 @@ var copyRules = map[string]copyTableRule{
 		)`,
 	},
 	"comment_fallback_copies": {
-		Table:        copyRuleReplicate,
-		UUIDCols:     []string{"comment_id"},
-		EventIDCols:  []string{"event_id"},
-		IDCols:       []string{"destination", "session_id", "target"},
-		OwnerJoin:    `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
-		PKCols:       []string{"comment_id", "destination"},
+		Table:       copyRuleReplicate,
+		UUIDCols:    []string{"comment_id"},
+		EventIDCols: []string{"event_id"},
+		IDCols:      []string{"destination", "session_id", "target"},
+		OwnerJoin:   `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
+		PKCols:      []string{"comment_id", "destination"},
 	},
 	"comment_mentions": {
 		Table:        copyRuleReplicate,
@@ -952,12 +1073,12 @@ var copyRules = map[string]copyTableRule{
 		)`,
 	},
 	"post_body_history": {
-		Table:     copyRuleReplicate,
-		UUIDCols:  []string{"comment_id", "message_id"},
-		TextCols:  []string{"body"},
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"comment_id", "message_id"},
+		TextCols:     []string{"body"},
 		MetaTextCols: []string{"edited_by"},
-		OwnerJoin: `left join comments c on c.id = t.comment_id left join messages m on m.id = t.message_id left join issues i on i.key = coalesce(c.issue_key, m.issue_key) left join artifacts a on a.id = c.artifact_id`,
-		PKCols:    []string{"id"},
+		OwnerJoin:    `left join comments c on c.id = t.comment_id left join messages m on m.id = t.message_id left join issues i on i.key = coalesce(c.issue_key, m.issue_key) left join artifacts a on a.id = c.artifact_id`,
+		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
 			exists (
 				select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
@@ -1073,14 +1194,14 @@ var copyRules = map[string]copyTableRule{
 		)`,
 	},
 	"graph_nodes": {
-		Table:         copyRuleReplicate,
-		ProjectKeyCol: "project_key",
-		KeyCols:       []string{"project_key"},
-		IDCols:        []string{"id"},
-		EventIDCols:   []string{"source_event"},
-		TextCols:      []string{"attributes"},
-		MetaTextCols:  []string{"kind", "supertag", "visibility", "state", "made_by", "parties"},
-		PKCols:        []string{"kind", "id"},
+		Table:             copyRuleReplicate,
+		ProjectKeyCol:     "project_key",
+		KeyCols:           []string{"project_key"},
+		IDCols:            []string{"id"},
+		EventIDCols:       []string{"source_event"},
+		TextCols:          []string{"attributes"},
+		MetaTextCols:      []string{"kind", "supertag", "visibility", "state", "made_by", "parties"},
+		PKCols:            []string{"kind", "id"},
 		PrivateScrubWhere: `(t.project_key = any($1::text[]) or t.visibility = 'author')`,
 	},
 	"graph_tuples": {
@@ -1125,41 +1246,45 @@ var copyRules = map[string]copyTableRule{
 		)`,
 	},
 	"architecture_snapshots": {
-		Table:         copyRuleReplicate,
+		Table:         copyRuleGlobal,
 		ProjectKeyCol: "project_key",
 		KeyCols:       []string{"project_key"},
 		TextCols:      []string{"commit", "files"},
 		PKCols:        []string{"id"},
+		Why:           "a project's architecture snapshots, unique by project and commit, which a replica inside the same project cannot hold twice; kept once and read by the architecture routes; a private project's text is replaced",
 	},
 	"components": {
-		Table:         copyRuleReplicate,
+		Table:         copyRuleGlobal,
 		ProjectKeyCol: "project_key",
 		KeyCols:       []string{"project_key"},
 		IDCols:        []string{"id", "parent"},
 		TextCols:      []string{"title", "prose", "paths"},
 		PKCols:        []string{"project_key", "id"},
+		Why:           "a project's architecture components, keyed by project and component id, which a replica inside the same project cannot hold twice; kept once; a private project's text is replaced",
 	},
 	"component_depends": {
-		Table:         copyRuleReplicate,
+		Table:         copyRuleGlobal,
 		ProjectKeyCol: "project_key",
 		KeyCols:       []string{"project_key"},
 		IDCols:        []string{"from_id", "to_id"},
 		PKCols:        []string{"project_key", "from_id", "to_id"},
+		Why:           "dependencies between a project's components, kept once with them",
 	},
 	"component_facts": {
-		Table:         copyRuleReplicate,
+		Table:         copyRuleGlobal,
 		ProjectKeyCol: "project_key",
 		KeyCols:       []string{"project_key"},
 		IDCols:        []string{"id"},
 		MetaTextCols:  []string{"digest"},
 		PKCols:        []string{"project_key", "id"},
+		Why:           "facts of a project's components, kept once with them",
 	},
 	"session_titles": {
-		Table:    copyRuleReplicate,
-		IDCols:   []string{"session_id"},
-		TextCols: []string{"title"},
+		Table:     copyRuleReplicate,
+		IDCols:    []string{"session_id"},
+		TextCols:  []string{"title"},
 		OwnerJoin: `left join session_projects sp on sp.session_id = t.session_id`,
-		PKCols:   []string{"session_id"},
+		PKCols:    []string{"session_id"},
 		PrivateScrubWhere: `(
 			exists (select 1 from session_projects sp where sp.session_id = t.session_id and sp.project_key = any($1::text[]))
 			or exists (select 1 from session_reached_projects srp where srp.session_id = t.session_id and srp.project_key = any($1::text[]))
@@ -1277,6 +1402,22 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:  []string{"field"},
 		PKCols:        []string{"project", "issue_key", "field"},
 	},
+	"issue_facts": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"project_key", "issue_key", "root_key"},
+		MetaTextCols:  []string{"hours_by_phase", "waiting_reason", "bars", "idle_by_role", "repo", "growth", "written_build"},
+		PKCols:        []string{"project_key", "issue_key"},
+	},
+	"issue_filings": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"project_key", "issue_key", "filer_issue", "root_key"},
+		MetaTextCols:  []string{"filer_role", "filer_phase", "class", "written_build"},
+		PKCols:        []string{"issue_key"},
+	},
 	"legion_observations": {
 		Table:         copyRuleReplicate,
 		ProjectKeyCol: "project",
@@ -1285,24 +1426,5 @@ var copyRules = map[string]copyTableRule{
 		TextCols:      []string{"value"},
 		MetaTextCols:  []string{"field"},
 		PKCols:        []string{"id"},
-	},
-	"delivery_pull_requests": {
-		Table:        copyRuleReplicate,
-		IssueKeyCol:  "issue_key",
-		KeyCols:      []string{"issue_key", "attribution_title_keys", "attribution_branch_keys", "attribution_commit_keys", "attribution_body_trailer_keys", "attribution_commit_trailer_keys"},
-		IDCols:       []string{"sessions", "attribution_cited_issues"},
-		TextCols:     []string{"title", "url", "unfetchable_reason"},
-		MetaTextCols: []string{"repo", "author", "merge_commit_sha"},
-		PKCols:       []string{"repo", "number"},
-		PrivateScrubWhere: `(exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[])) or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author'))`,
-	},
-	"pull_request_heads": {
-		Table:        copyRuleReplicate,
-		IssueKeyCol:  "issue_key",
-		KeyCols:      []string{"issue_key"},
-		TextCols:     []string{"head_ref", "base_ref", "title", "url"},
-		MetaTextCols: []string{"repo", "head_sha", "state", "attribution_source", "merge_commit_sha", "ci_read_sha"},
-		PKCols:       []string{"repo", "number"},
-		PrivateScrubWhere: `(exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[])) or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author'))`,
 	},
 }
