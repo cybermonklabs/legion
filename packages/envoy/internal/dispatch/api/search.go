@@ -2197,6 +2197,15 @@ func logMeaningStatementEnded(ctx context.Context, parameters searchParameters, 
 // The request line names searchFallbackKeyword where the keyword read's answer decided the search,
 // and searchFallbackKeywordCancelled where the hedge started the read and the meaning statement
 // then decided the search.
+//
+// The search's record says what runMeaningSearchWithFallback's says. A meaning statement its bound
+// ended, with a keyword read run, ends the statement's step there, timed out, and the step
+// keyword_fallback follows it with the read's own outcome (searchKeywordFallbackOutcome), and the
+// record names the fallback reason meaning_timeout and no vector set (noteMeaningTimeout). Steps
+// never overlap, so that step counts from the meaning statement's end, which is the wait the read
+// still made the search; a read the hedge started earlier ran beside the statement's step. A
+// meaning statement that decided the search leaves the record a meaning search's, and the read
+// it beat is no step of it.
 func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
 	meaningCtx, err := store.ForConcurrentRead(ctx)
 	if err != nil {
@@ -2224,7 +2233,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 			cancelKeyword = cancel
 			go func() {
 				response, err := s.runKeywordSearch(keywordCtx, parameters, bound)
-				read <- hedgedKeywordRead{response: response, err: err, ended: keywordCtx.Err() != nil}
+				read <- hedgedKeywordRead{response: response, err: err, outcome: searchKeywordFallbackOutcome(ctx, keywordCtx, err)}
 			}()
 		})
 	}
@@ -2254,8 +2263,12 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	if parameters.logKey != "" {
 		accesslog.NoteSearchFallback(ctx, searchFallbackKeyword)
 	}
+	trace := searchTraceOf(ctx)
+	fallback := trace.handOffStatement(searchOutcomeTimedOut, searchStepKeywordFallback)
 	keyword := <-read
-	if keyword.err != nil && !keyword.ended && !searchStatementEnded(keyword.err) {
+	fallback.end(keyword.outcome)
+	trace.noteMeaningTimeout()
+	if keyword.outcome == searchOutcomeFailed {
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", keyword.err, "search_key", parameters.logKey, "search_shape", shape)
 	}
 	if keyword.err != nil || len(keyword.response.Results) == 0 {
@@ -2267,13 +2280,14 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 }
 
 // hedgedKeywordRead is what the keyword read a hedged search started answered
-// (runHedgedMeaningSearch), and whether its context had ended as it answered: the search reads
-// the answer only once the meaning statement has run out, past the context's deadline, so it
-// asks then what runMeaningSearchWithFallback asks of fallbackCtx as its read returns.
+// (runHedgedMeaningSearch), and that read's outcome as it answered (searchKeywordFallbackOutcome):
+// the search reads the answer only once the meaning statement has run out, past the read's
+// deadline, so the outcome is read when the read returns, as runMeaningSearchWithFallback reads
+// fallbackCtx then.
 type hedgedKeywordRead struct {
 	response model.SearchResponse
 	err      error
-	ended    bool
+	outcome  string
 }
 
 // stampSearchPostMarks sets the marks of each comment and message hit of results whose author
