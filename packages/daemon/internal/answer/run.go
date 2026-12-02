@@ -223,7 +223,6 @@ func (r *run) converse(ctx, parent context.Context) ending {
 		if before.reply != nil {
 			return ending{form: before.reply, held: true}
 		}
-		r.seq = max(r.seq, before.seq)
 	}
 	if end := r.checkModel(state); end.fault != "" {
 		return end

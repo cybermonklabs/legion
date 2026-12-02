@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -77,15 +78,20 @@ func continuationText(req Request, lacking []lackingCall) string {
 	return b.String()
 }
 
-// recordedCallsText is one line for each of lacking's calls, its seq, tool and arguments, then the
-// result the daemon recorded for it, fenced (fenced), or, where it recorded none, that its outcome
-// is unknown. A call recorded with no exit did not run only where its tool refused it before it
-// started (store.AnswerToolCall.RefusedBeforeRun); any other may have run, such as one the daemon
-// stopped during, whose result says what is known of it.
+// recordedCallsText is one line for each of lacking's calls, its seq, tool and arguments (no seq
+// for a call the session shows that no record pairs with), then the result the daemon recorded for
+// it, fenced (fenced), or, where it recorded none, that its outcome is unknown. A call recorded
+// with no exit did not run only where its tool refused it before it started
+// (store.AnswerToolCall.RefusedBeforeRun); any other may have run, such as one the daemon stopped
+// during, whose result says what is known of it.
 func recordedCallsText(lacking []lackingCall) string {
 	var b strings.Builder
 	for _, call := range lacking {
-		fmt.Fprintf(&b, "\n- Call %d, `%s` with the arguments %s: ", call.seq, call.tool, call.args)
+		if call.seq == 0 {
+			fmt.Fprintf(&b, "\n- A call of `%s` with the arguments %s: ", call.tool, call.args)
+		} else {
+			fmt.Fprintf(&b, "\n- Call %d, `%s` with the arguments %s: ", call.seq, call.tool, call.args)
+		}
 		record := call.record
 		switch {
 		case record == nil || record.Result == nil:
@@ -104,14 +110,22 @@ func recordedCallsText(lacking []lackingCall) string {
 	return b.String()
 }
 
+// closingTag finds the closing tags of the `result` family in a text, in any case and spacing a
+// reader of markup takes as closing (`</result>`, `</RESULT >`, `</ result>`, `</result\n>`,
+// `</result-2 x>`), naming each tag in its first group.
+var closingTag = regexp.MustCompile(`(?i)<\s*/\s*(result[-\w]*)[^>]*>`)
+
 // fenced is text between a `<result>` line and a `</result>` line. A recorded result can hold what
-// an outside party wrote, such as a pull request's body that gh printed, so where the text holds
-// the closing tag, in any case, the tag is numbered (`result-1`, `result-2`, ...) until the text
-// holds its closing tag nowhere: no text of a result closes its own fence.
+// an outside party wrote, such as a pull request's body that gh printed, so the fence's tag is the
+// first of `result`, `result-1`, `result-2`, ... that no closing tag in the text names, in any form
+// closingTag finds, in one scan of the text: no text of a result closes its own fence.
 func fenced(text string) string {
-	lower := strings.ToLower(text)
+	closed := map[string]bool{}
+	for _, match := range closingTag.FindAllStringSubmatch(text, -1) {
+		closed[strings.ToLower(match[1])] = true
+	}
 	tag := "result"
-	for n := 1; strings.Contains(lower, "</"+tag+">"); n++ {
+	for n := 1; closed[tag]; n++ {
 		tag = "result-" + strconv.Itoa(n)
 	}
 	return "<" + tag + ">\n" + text + "\n</" + tag + ">"
