@@ -535,7 +535,7 @@ func TestALastFloorOnAStreamWithNoIdentityDoesNotCount(t *testing.T) {
 // With Config.NativeMissingCurrent, Ensure creates a current the server no longer holds by the
 // family's first-create rule when that rule answers a native start, and the record saves the start
 // it answers: the listener's durable, which the server removed, is created again at deliver policy
-// new, as its fixed-mode create is (#4194). A create of it lost before its publish is made again by
+// new, as its fixed-mode create is. A create of it lost before its publish is made again by
 // Step 0 by start sequence at that saved start. The control is the same steps without the option:
 // the current is created again at the start its record proves, the sequence after its own last
 // floor on this stream, as the session family keeps it.

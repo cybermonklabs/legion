@@ -113,11 +113,11 @@ func durableNames(client *bus.Client, durable string) *consumernames.Names {
 		// stored since the cutover. A saved start and replay_from still win.
 		NativeFirstCreate: true,
 		// A durable the server removed (an outside delete, its 7-day inactivity removal, a hub
-		// move) is created again at deliver policy new too, as the fixed mode creates it again
-		// (#4194), rather than at the start its record proves, which would hand the new durable
-		// every message stored since, each a wake report or a role message this listener would
-		// decide again (dispatch://INFRA-7004/comment/154ea243-474b-406b-8fee-63bb0333e0bf). Its
-		// record saves the sequence after the stream's last at the reservation, as a first create's.
+		// move) is created again at deliver policy new too, as the fixed mode creates it again,
+		// rather than at the start its record proves, which would hand the new durable every
+		// message stored since, each a wake report or a role message this listener would decide
+		// again. Its record saves the sequence after the stream's last at the reservation, as a
+		// first create's.
 		NativeMissingCurrent: true,
 	})
 }

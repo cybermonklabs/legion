@@ -52,7 +52,8 @@ const (
 	OpDelete  OpKind = "delete"
 )
 
-// Native is a native deliver policy a first create keeps (Start.Native).
+// Native is a native deliver policy a native create keeps (Start.Native): a first create, or a
+// missing current under Config.NativeMissingCurrent.
 type Native string
 
 const (

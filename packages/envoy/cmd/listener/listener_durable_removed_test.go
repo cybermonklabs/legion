@@ -13,8 +13,8 @@ import (
 
 // TestADurableTheServerRemovedTakesNoMessageStoredBeforeItsCreateAgain: a listener durable that
 // the server removed (its 7-day inactivity removal, or an operator's delete) is created again by
-// the monitor's rebuild at deliver policy new, as main's #4194 creates it in the fixed mode, so
-// it takes no message the stream stored before that create: it reports no wake and forwards no
+// the monitor's rebuild at deliver policy new, as the fixed mode creates it, so it takes no
+// message the stream stored before that create: it reports no wake and forwards no
 // role message for any of them a second time. Here the durable's handler takes and acknowledges
 // two messages, the server removes the durable's current, and the rebuild creates it again. The
 // durable the rebuild created has delivered or holds no more messages than the stream stored
