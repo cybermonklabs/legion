@@ -389,11 +389,11 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 //   - the member is in the workflow (InWorkflow), its tree does not linger (Issue.Lingers on the
 //     tree's root, as TreeLingers reads it), and its phase has a holder, a phase whose work a role
 //     is named for: the role phase.RoleFor names, or at step a running step there (Issue.WorkerAt:
-//     the role the plan names): not awaiting_person, done, held or awaiting_children, which a
-//     restart or the return from the children moves back into its phase, and not admitted, which
-//     RoleFor names the tree's architect for and which comes before any working phase of the
-//     member, so its first phase's holder takes its baseline at that phase's start (workflow's
-//     Engine.enter);
+//     the role the plan names): not awaiting_person, verifying, done, held or awaiting_children,
+//     which a restart or the return from the children moves back into its phase, and not
+//     admitted, which RoleFor names the tree's architect for and which comes before any working
+//     phase of the member, so its first phase's holder takes its baseline at that phase's start
+//     (workflow's Engine.enter);
 //   - its pull request has not merged, in whatever phase it stands: merging is the usual case,
 //     but a pull request can merge while its issue still stands in reviewing, and merged work
 //     never moves back.
