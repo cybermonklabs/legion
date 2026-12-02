@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/tlstimeout"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -41,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
+	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -282,6 +284,9 @@ type overrides struct {
 	// on one worker_stream_port hands over a socket it holds across both, so the port is never free
 	// between its pick and a bind (controllerSandboxRig).
 	streamListen func(network, address string) (net.Listener, error)
+	// fleetAlerts is set only by a test. It receives the loaded writer once per boot.
+	// In production it is nil and does nothing.
+	fleetAlerts func(*fleetalert.Writer)
 	// strandedReported runs once the boot's report of the claims nothing will wake has finished,
 	// whether it logged or not (reportStranded); nil, in production, is nothing. The report runs
 	// beside the API, so a test that asserts on its line waits for this rather than for /healthz.
@@ -1296,7 +1301,13 @@ func renewDispatchCredential(ctx context.Context, client *cipherclient.Client, h
 // the launcher credential, since the daemon enrols nothing with this identity. A variable the
 // identity needs and does not have is refused by name: AGENT_SECRETS_MACHINE_IDENTITY, the
 // variables the identity it names reads (MachineIdentity's own words), and AGENT_SECRETS_URL.
+//
+// Before it reads the identity it has every client cipherclient.HTTPClient makes in the process
+// record each TLS handshake timeout it meets (RecordBrokerTLSTimeouts, tlsTimeouts): the client the
+// trade sends over, and those MachineIdentity hands a pool or github-actions identity for its own
+// exchange.
 func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog.Logger) (*cipherclient.Client, cipheraddr.Address, error) {
+	RecordBrokerTLSTimeouts(tlsTimeouts)
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {
 		return nil, cipheraddr.Address{}, fmt.Errorf("dispatch_token_broker is set, so the daemon trades its own pod identity for its Dispatch credential: %w", err)
@@ -1326,6 +1337,19 @@ func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog
 		return nil, cipheraddr.Address{}, fmt.Errorf("dispatch_token_broker: %w", err)
 	}
 	return client, broker, nil
+}
+
+// RecordBrokerTLSTimeouts has every client cipherclient.HTTPClient makes in this process from then
+// on send over http.DefaultTransport with a record of each TLS handshake timeout it meets (r),
+// which hands the call the transport's own error, so the call fails as it would without it
+// (cipherclient.SetTransport). Those clients are a trade's at the secrets broker and the ones
+// cipherclient.MachineIdentity hands its pool and github-actions identities for their exchanges,
+// so a caller calls it before it reads its identity. The two processes of legion that trade at the
+// broker call it: the daemon, for its Dispatch credential (daemonBrokerClient, with tlsTimeouts),
+// and `legion controller start`, for its check of the controller's (cmd/legion's
+// controllerDispatchBroker); every other process of legion keeps cipherclient's default.
+func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
+	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, r))
 }
 
 // tradeTransient is every failed trade but a refusal no retry cures
@@ -1623,6 +1647,8 @@ type plan struct {
 	beforeDecision func(claim.Token, supervise.Event)
 	// streamListen is overrides.streamListen; nil binds the worker stream's address.
 	streamListen func(network, address string) (net.Listener, error)
+	// fleetAlerts is overrides.fleetAlerts; nil runs nothing.
+	fleetAlerts func(*fleetalert.Writer)
 	// totalsClock is overrides.totalsClock, and clock where that is nil: the clock of each read of
 	// an agent's totals (workflowRuntime.readTotals).
 	totalsClock supervise.Clock
@@ -1810,6 +1836,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
+		fleetAlerts: o.fleetAlerts,
 		totalsClock: totalsClock,
 	}
 	if cfg.Runtime.Name == "kubernetes" {
@@ -2144,6 +2171,9 @@ type supervision struct {
 	supervisor *supervisor
 	tokens     *api.BootTokens
 	claims     []supervise.Claim
+	// alerts is the daemon's one writer of fleet alert lines. Boot loads it before the worker
+	// stream listens. The worker stream and the reach keeper will open their lines through it.
+	alerts *fleetalert.Writer
 	// refreshGate is the daemon's one stale-plugin refresh gate, the same object every machine of
 	// this supervision holds on its Deps (supervise.RefreshGate, built in run and handed to
 	// openSupervision beside the wake limiter). Supervision keeps the reference because the
@@ -2469,6 +2499,15 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	if err != nil {
 		return nil, err
 	}
+	// Load the daemon's one writer before anything can write a line, so a case that holds
+	// through the restart writes none.
+	alerts, err := loadFleetAlerts(boot, log, st, cfg.Project)
+	if err != nil {
+		return nil, err
+	}
+	if p.fleetAlerts != nil {
+		p.fleetAlerts(alerts)
+	}
 
 	supervising, cancel := context.WithCancel(context.Background())
 	draining, endDrain := context.WithCancel(context.Background())
@@ -2591,6 +2630,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// with too; the rest is what runs the claims.
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
+	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
@@ -3456,12 +3496,13 @@ func drainOf(budget time.Duration) time.Duration {
 // stop ends supervision without ending a single agent: it halts it, if nothing has yet, ends the
 // drain (endDrain: the routes' decisions and the worker stream), then waits until every decision
 // in flight has returned and every send already out has its outcome handled, so nothing writes to
-// the store once it closes. Last it waits for the clean stops of session registrations, which the
+// the store once it closes. It also waits for the clean stops of session registrations, which the
 // halt does not end (sessionStopsInFlight says which it waits for and what becomes of the rest):
 // an idle release decided on serve's context can return just before the halt with its stop in
-// flight, and a released claim is the one a wake acts on (sessionStop.send). The panes and pods
-// keep running; the next boot re-adopts them. The wait is unbounded here; run stops waiting for
-// it at the stop's budget.
+// flight, and a released claim is the one a wake acts on (sessionStop.send). Last it waits for
+// the writer's records of open fleet alert lines, so the next boot reads them as open and writes
+// none of them again. The panes and pods keep running; the next boot re-adopts them. The wait
+// is unbounded here; run stops waiting for it at the stop's budget.
 func (s *supervision) stop() {
 	s.stopOnce.Do(func() {
 		s.halt(nil)
@@ -3470,6 +3511,9 @@ func (s *supervision) stop() {
 		s.supervisor.wait()
 		s.wg.Wait()
 		s.sessionStops.wait()
+		if s.alerts != nil {
+			s.alerts.Wait()
+		}
 	})
 }
 
