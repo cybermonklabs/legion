@@ -25,7 +25,8 @@ const heldParentNeverReleased = "LEGION-211"
 // and every reason beside a todo set back on a held root says what starts the retro with
 // (intake.HeldParentRetroStarts), written out so the words are held here.
 const retroHeldStarts = "Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow, " +
-	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
+	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open. Legion then starts the retro, " +
+	"unless it holds the task before its retro still, while a fix of the task runs or until each check a CI job runs passes at the task's head."
 
 // reviewingWithoutAcceptance walks key, a root at admitted with its open pull request, through the
 // plan `implementer reviewer` to its reviewing at step 2.
