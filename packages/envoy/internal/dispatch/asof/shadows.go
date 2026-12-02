@@ -72,6 +72,11 @@ func ShadowedTables() []string {
 // a review whose source is backfill and names both absent (reason E, the api package's
 // approvalAtTheCut). The insert's own trigger writes every other pin, which the review held from
 // its insert.
+//
+// One writer deletes rows of such a table: the check-result retention (api/results_retention.go)
+// deletes a superseded before_merge result of two issues done a week, and its retraction goes with
+// it (check_result_retractions cascades). Neither is kept anywhere, so a read at a cut before that
+// delete leaves out the deleted result and its retraction, which the cut held.
 func createdByTheCut(table string) func(cut string) string {
 	return func(cut string) string {
 		return "select * from public." + table + " where created_at <= " + cut
