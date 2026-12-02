@@ -10,8 +10,8 @@ import (
 	"unicode"
 )
 
-// patchPaths maps the paths in a -p1 unified diff to whether the patch creates them.
-func patchPaths(path string) (map[string]bool, error) {
+// PatchPaths maps the paths in a -p1 unified diff to whether the patch creates them.
+func PatchPaths(path string) (map[string]bool, error) {
 	data, err := ReadSource(path)
 	if err != nil {
 		return nil, err
@@ -106,7 +106,7 @@ func validationPaths(m object, root string) ([]readPath, error) {
 		if err != nil || !Within(root, resolved) {
 			return nil, errors.New("fault patch leaves the repository")
 		}
-		targets, err := patchPaths(full)
+		targets, err := PatchPaths(full)
 		if err != nil {
 			return nil, err
 		}
@@ -127,8 +127,24 @@ func validationPaths(m object, root string) ([]readPath, error) {
 		if !ok {
 			return nil, errors.New("expected an input object")
 		}
-		if err := add(in.get("path"), "input path"); err != nil {
-			return nil, err
+		if !in.has("family") {
+			if err := add(in.get("path"), "input path"); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if !relative(in.get("path")) {
+			return nil, errors.New("bad input path")
+		}
+		if args, _ := in.get("generate").([]any); len(args) != 0 {
+			program, _ := args[0].(string)
+			pin := generatorPins[program]
+			if pin.path != "" {
+				paths = append(paths, readPath{pin.path, "generator tool pin"})
+			}
+			if relative(program) && !GeneratorIsTool(root, program) {
+				paths = append(paths, readPath{filepath.Clean(program), "generator program"})
+			}
 		}
 	}
 	if !m.has("kind") {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestARestrictedMemberDeniesNoServicesLogin: a service's login a broker from before token logins
@@ -103,11 +104,30 @@ func TestARestrictedMemberDeniesNoServicesLogin(t *testing.T) {
 	})
 
 	t.Run("while Dispatch does not answer, the deny is refused within the wait of the route Dispatch relays", func(t *testing.T) {
+		if projectaccess.RelayedReadBound >= dispatchRelayWait {
+			t.Fatalf("projectaccess.RelayedReadBound is %s; want less than the %s Dispatch waits for the route", projectaccess.RelayedReadBound, dispatchRelayWait)
+		}
 		svc := newFixture(t)
 		recordID, code, _ := insertServiceRecord(t, svc, record.AnyoneApprover)
-		stalled := &stalledKind{}
+		start := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
+		reads := clocktest.New(start)
+		svc.Clock = reads
+		stalled := &stalledKind{asked: make(chan struct{}, 1)}
 		svc.Enroll.Projects = stalled
-		_, _, err := svc.ApplyDecision(ctx, recordID, false, member, code, store.IssuerSubject{}, nil, nil)
+		// The deny runs off the test goroutine, which moves the Service's clock once the read's
+		// bound is armed on it. It runs under t.Context(), so a wait below that fails ends the
+		// stalled read, and with it the deny, before t's cleanups close the database.
+		denied := make(chan error, 1)
+		go func() {
+			_, _, err := svc.ApplyDecision(t.Context(), recordID, false, member, code, store.IssuerSubject{}, nil, nil)
+			denied <- err
+		}()
+		testwait.Receive(t, "the deny's member-kind read to reach the Dispatch that does not answer", stalled.asked)
+		// A read with no bound of its own arms nothing on the Service's clock, and one with
+		// another bound arms another moment: either fails this wait, naming what was armed.
+		reads.AwaitArmedAt(t, "the deny's member-kind read's bound, projectaccess.RelayedReadBound on the Service's clock", start.Add(projectaccess.RelayedReadBound))
+		reads.Advance(projectaccess.RelayedReadBound)
+		err := testwait.Receive(t, "the deny, once the Service's clock reached its member-kind read's bound", denied)
 		var uncheckable *projectaccess.MemberKindUncheckable
 		if !errors.As(err, &uncheckable) || uncheckable.Person != member {
 			t.Fatalf("ApplyDecision(deny) by %s while Dispatch does not answer = %v; want MemberKindUncheckable naming them", member, err)
@@ -115,7 +135,6 @@ func TestARestrictedMemberDeniesNoServicesLogin(t *testing.T) {
 		if n := decisions(t, svc, recordID); n != 0 {
 			t.Fatalf("the refused deny wrote %d decisions; want none", n)
 		}
-		stalled.requireBounded(t)
 	})
 
 	t.Run("a restricted member's own machine login is theirs to deny, asking nothing", func(t *testing.T) {
@@ -145,14 +164,13 @@ func TestARestrictedMemberDeniesNoServicesLogin(t *testing.T) {
 // must end before it, or the route answers nobody.
 const dispatchRelayWait = 5 * time.Second
 
-// stalledKind is a projectaccess.Access whose member-kind reads Dispatch never answers: each waits
-// until its caller's context ends, and records how long that context had left. A read whose
-// context has no deadline would wait as long as its caller, so it is answered at once with an
-// error and counted as unbounded, which the row reads as the fault. It answers no project.
+// stalledKind is a projectaccess.Access whose member-kind reads Dispatch never answers: each says
+// it arrived on asked, whose buffer holds one, and then waits until its caller's context ends. It
+// reads no deadline of that context, since a context of a clocktest.Fake reports its parent's
+// deadline and never its own: the row reads the read's bound from what is armed on the fake
+// instead. It answers no project.
 type stalledKind struct {
-	mu        sync.Mutex
-	unbounded int
-	bounds    []time.Duration
+	asked chan struct{}
 }
 
 func (s *stalledKind) Access(context.Context, string, string) (projectaccess.Answer, error) {
@@ -164,31 +182,10 @@ func (s *stalledKind) States(context.Context, []string) (map[string]projectacces
 }
 
 func (s *stalledKind) MemberKind(ctx context.Context, _ string) (string, error) {
-	deadline, bounded := ctx.Deadline()
-	s.mu.Lock()
-	if !bounded {
-		s.unbounded++
-		s.mu.Unlock()
-		return "", errors.New("stalledKind: a member-kind read with no deadline")
+	select {
+	case s.asked <- struct{}{}:
+	default:
 	}
-	s.bounds = append(s.bounds, time.Until(deadline))
-	s.mu.Unlock()
 	<-ctx.Done()
 	return "", ctx.Err()
-}
-
-// requireBounded fails t unless s was asked at least one member-kind read, and every read had a
-// deadline short of dispatchRelayWait.
-func (s *stalledKind) requireBounded(t *testing.T) {
-	t.Helper()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.unbounded != 0 || len(s.bounds) == 0 {
-		t.Fatalf("the deny asked %d member-kind reads with no deadline and %d with one; want at least one read, each bounded", s.unbounded, len(s.bounds))
-	}
-	for _, bound := range s.bounds {
-		if bound >= dispatchRelayWait {
-			t.Fatalf("the deny read a member kind with %s to run; want less than the %s Dispatch waits for the route", bound, dispatchRelayWait)
-		}
-	}
 }
