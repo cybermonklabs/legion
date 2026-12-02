@@ -1,7 +1,6 @@
-// This row is pmdoc's one exception to the rule that no test's verdict reads a clock.
-// No counter sees inside the standard library's strings.IndexByte. The old entityReference
-// searched the rest of the text for ';' at a call site that no longer exists. The counted leaf
-// a_b&/Render covers the same fault written as pmdoc code.
+// This row uses CPU time to detect a strings.IndexByte search for ';' over the remaining text
+// from each '&'. No counter sees the bytes read inside that call. The counted a_b&/Render leaf
+// detects the same repeated scan when it runs in pmdoc code.
 
 package pmdoc
 
@@ -44,7 +43,6 @@ var timedRows = map[string]timedRow{
 	},
 }
 
-// rendered is a render's answer: the bytes it wrote.
 func rendered(markdown string, err error) (string, error) {
 	if err != nil {
 		return "", err

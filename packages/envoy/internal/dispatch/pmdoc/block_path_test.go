@@ -338,7 +338,7 @@ func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 								}
 								entry.Row, entry.Column, entry.Header = *place.Table.Row, *place.Table.Column, openingWords(*place.Table.Header)
 							} else {
-								// BlockPathOf's own placement (tablePosition) of a cell no id reaches.
+								// Cells without IDs still have positions but cannot use BlockPathOf.
 								entry.Header = openingWords(*tablePosition(doc, node, tableID, []int{rowIndex, column}).Header)
 							}
 							want[rowIndex].Cells[column] = entry

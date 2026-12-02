@@ -45,7 +45,6 @@ type linearReading struct {
 	countedReading
 }
 
-// withLinearReadings binds each reading to the shape and operation that took it.
 func withLinearReadings(shapes []countedShape, readings map[string]linearReading) []countedShape {
 	for i := range shapes {
 		shape := &shapes[i]
@@ -129,11 +128,11 @@ func renderGrowthShape(shape, unit string, body func(int) string, label string) 
 	return leaf
 }
 
-// TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText counts each shape at two sizes,
-// including work in Goldmark and the bytes that standard-library searches read. The reader
-// formerly walked back over delimiter runs for each closer, and the renderer searched the
-// rest of the text from each opener. A caller's write of a mebibyte of some shapes would be
-// refused for the elements it makes, so the uncapped parse reads them as a rendering does.
+// TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText counts work in Goldmark and the
+// bytes read by standard-library searches. A reader that walks back over a delimiter run for
+// each closer is quadratic, as is a renderer that searches the remaining text from each opener.
+// ParseRendering exercises shapes that the write's element limit would reject at large sizes.
+// Each shape runs at two sizes.
 func TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText(t *testing.T) {
 	runLinearRow(t)
 }
@@ -146,20 +145,18 @@ func delimiterAndOpenerShapes() []countedShape {
 			func(n int) string { return strings.Repeat(repeat, n) }, false))
 	}
 
-	// Reading a blank line in a list item's typed block once per item walked the whole
-	// block and then the list again for each node. readSpreads now reads the document once.
-	// Each item brings 200 blank lines so both grow, without hitting MaxDocumentElements.
-	// Refusing the write would stop the operation before the work this shape must count.
+	// A scan that walks a typed block and its enclosing list for each item is quadratic.
+	// Each item adds 200 blank lines so both grow without hitting MaxDocumentElements.
+	// Refusing the write would stop the operation before the repeated scans this shape checks.
 	spacedItem := "  - p\n" + strings.Repeat("\n", 200)
 	shapes = append(shapes, parseGrowthShape("a typed block of spaced items in a list item", "ParseForWrite", "item",
 		func(n int) string {
 			return "- a\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n" + strings.Repeat(spacedItem, n) + "  :::\n"
 		}, false))
 
-	// A typed block in a quote that ends with a bare quote marker inserts its exits before
-	// events already read. Inserting one by one moved the stream and walked every line's
-	// marks per block, so insertEvents and writeInserts now collect and write them once.
-	// Each block brings 200 blank lines. This shape also requires the write to succeed.
+	// A typed block ending on a bare quote marker inserts its exits before events already read.
+	// Moving the event stream and walking each line's marks once per block is quadratic.
+	// Each block adds 200 blank lines. The write must succeed to exercise all the exits.
 	bareExit := "> :::callout{#c%d kind=\"note\" title=\"T\"}\n>\nb\n" + strings.Repeat("\n", 200)
 	shapes = append(shapes, parseGrowthShape("quoted typed blocks ending on a bare line", "ParseForWrite", "block",
 		func(n int) string {
@@ -170,12 +167,11 @@ func delimiterAndOpenerShapes() []countedShape {
 			return text.String()
 		}, false))
 
-	// Goldmark's ProcessDelimiters walked past runs of either character: `~~a ` then `a* `
-	// and `*a ` then `a~ ` took 3.8–4.2 s at 112 KB. Pairing tilde runs by length makes
-	// `~~a ` then `a~ ` and `~a ` then `a~~ ` do the same walk (INFRA-534). The rule of
-	// three prevents the `*` of `a*a` from closing `**`, so `**a ` then `a*a` took 100 s
-	// at 437 KiB. Both readers may refuse these shapes for the elements or nesting their
-	// marks make, but neither may take quadratic work to answer.
+	// Searching a run of incompatible openers for each closer is quadratic. The pairs
+	// exercise different delimiter characters, unequal tilde run lengths, and the rule of
+	// three, which prevents the `*` of `a*a` from closing `**`. Either reader may refuse
+	// the resulting marks for their element count or nesting depth, but not take quadratic work.
+	// The table also puts delimiters inside a link and interleaves delimiter runs.
 	for _, part := range []struct{ before, open, close, after string }{
 		{"", "~~a ", "a~ ", ""},
 		{"", "~a ", "a~~ ", ""},
@@ -201,8 +197,7 @@ func delimiterAndOpenerShapes() []countedShape {
 	return withLinearReadings(shapes, delimiterAndOpenerReadings)
 }
 
-// delimiterAndOpenerReadings records the counts at the chosen sizes (2026-11-28, pod legion-infra-infra-6314, Go 1.27.3).
-// The a_/ParseRendering reading was measured in the issue pod on 2026-12-01 with Go 1.27.3.
+// Delimiter and opener readings (Go 1.27.3).
 var delimiterAndOpenerReadings = map[string]linearReading{
 	"**a …a*a…/Parse":          {292, countedReading{past: 1709.5308219178082, most: 1722.541095890411, scanMost: 7}},
 	"**a …a*a…/ParseRendering": {292, countedReading{past: 1517.0308219178082, most: 1529.7705479452054, scanMost: 7}},
@@ -238,11 +233,10 @@ func refusedForItsMarks(err error) bool {
 	return errors.Is(err, ErrTooManyElements) || errors.As(err, &nesting) && nesting.inline
 }
 
-// TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds counts shapes that took quadratic work
-// before LEGION-465. Each delimiter character measured its whole run; each `[^` before one `]`
-// case-folded the label to look it up; each line feed joined the rest of the text to ask if only
-// whitespace followed; and Goldmark's strikethrough parser rescanned a run from each `~`. Before
-// the fix 128 KiB of each text took 18–115 s to render, and 32 KiB of `[^a` took 7.7 s.
+// TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds guards against scanning a whole delimiter
+// run from each character and case-folding a footnote label from each `[^` before one `]`.
+// It also guards against joining the remaining text at each line feed to check for whitespace
+// and against Goldmark's strikethrough parser rescanning a run from each `~`.
 func TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds(t *testing.T) {
 	runLinearRow(t)
 }
@@ -273,8 +267,7 @@ func runsAndLabelsShapes() []countedShape {
 	return withLinearReadings(shapes, runsAndLabelsReadings)
 }
 
-// runsAndLabelsReadings records the counts at the chosen sizes. The two resized delimiter
-// renders were measured again in the issue pod on 2026-11-28 with Go 1.27.3.
+// Run, footnote label and line feed readings (Go 1.27.3).
 var runsAndLabelsReadings = map[string]linearReading{
 	"[^a before one ] with a long label defined/Render":  {512, countedReading{past: 32.335379464285715, most: 171.4296875, searchedMost: 0.999755859375}},
 	"[^a before one ] with a short label defined/Render": {32, countedReading{past: 32.36607142857143, most: 91.8125, searchedMost: 0.99609375}},
@@ -288,12 +281,9 @@ var runsAndLabelsReadings = map[string]linearReading{
 	"line feeds/Render":                                  {256, countedReading{past: 286, most: 287.15234375}},
 }
 
-// TestParseIsLinearInATableOfEscapedPipes counts the read-back of a table whose every row
-// holds an escaped pipe in a code span. Goldmark's table transformer compared each code span
-// with every escaped pipe in the document. On a machine with a load of about 300, 16 KiB took
-// 35 ms and 256 KiB took 6.8 s, and 1 MiB took 2 min 9 s. unescapeTablePipes took 19 ms,
-// 0.6–0.8 s and 2.0–2.4 s there. A large table is read as a rendering so the element limit
-// does not stop the parse before it reaches the escaped pipes.
+// TestParseIsLinearInATableOfEscapedPipes guards against comparing every code span with every
+// escaped pipe in the document. Each table row holds an escaped pipe in a code span.
+// ParseRendering lets the parser reach the escaped pipes without a write element limit.
 func TestParseIsLinearInATableOfEscapedPipes(t *testing.T) {
 	runLinearRow(t)
 }
@@ -307,7 +297,7 @@ func escapedPipeTableShapes() []countedShape {
 	}, escapedPipeTableReadings)
 }
 
-// escapedPipeTableReadings records the counts at the chosen sizes (2026-11-28, pod legion-infra-infra-6314, Go 1.27.3).
+// Escaped pipe table readings (Go 1.27.3).
 var escapedPipeTableReadings = map[string]linearReading{
 	"a table of \\| cells/ParseRendering": {409, countedReading{past: 2010.03108627314, most: 2022.9364303178484, scanMost: 5.034229828850855}},
 }
@@ -351,7 +341,7 @@ func TestNoReaderRegistersGoldmarksTableASTTransformer(t *testing.T) {
 		{"storedMarkdown", storedMarkdown},
 		{"flankingMarkdown", flankingMarkdown},
 	} {
-		// Build both parsers even if the table's render did not need this reader.
+		// Build both parsers even if rendering the table does not use this reader.
 		for _, labels := range [][]string{nil, {"note"}} {
 			if _, _, err := parseInlineWithDefinitions(inline, labels, entry.read); err != nil {
 				t.Fatalf("build %s with definitions %v: %v", entry.name, labels, err)
@@ -388,9 +378,9 @@ func astTransformerTypes(t *testing.T, p parser.Parser) []reflect.Type {
 
 // TestParseIsLinearInFootnoteReferences counts one paragraph referring to each definition,
 // many paragraphs with their own definitions, and references that match only up to case.
-// Goldmark's footnote parser walked every definition for each reference: at a load of about
-// 800, a paragraph of 16,000 references took 1.1 s, 16 times the 65 ms of 4,000. pmdoc's
-// footnoteReferenceParser looks up each definition in a map built once per parse.
+// Walking every definition for each reference is quadratic. pmdoc's footnoteReferenceParser
+// looks up definitions in a map it builds once per parse.
+// The number of definitions grows with the number of references.
 func TestParseIsLinearInFootnoteReferences(t *testing.T) {
 	runLinearRow(t)
 }
@@ -426,9 +416,7 @@ func footnoteReferenceShapes() []countedShape {
 	return withLinearReadings(shapes, footnoteReferenceReadings)
 }
 
-// footnoteReferenceReadings were read at these sizes in build-cluster Job
-// infra6314-pf-footnote-readings-3524-96v7h at 35246ebc (2026-11-28, Go 1.27.3, 4 CPUs): the largest
-// body exceeds a mebibyte, so the pod does not run this row.
+// Footnote reference readings (Go 1.27.3).
 var footnoteReferenceReadings = map[string]linearReading{
 	"many paragraphs that each refer to their own definition/ParseRendering": {3616, countedReading{past: 7887.762760745892, most: 7856.891765763275, scanMost: 42.46439435840708}},
 	"one paragraph that refers to each definition/ParseRendering":            {2512, countedReading{past: 5939.858905823476, most: 5914.661823248408, scanMost: 30.342157643312103}},
@@ -470,8 +458,7 @@ func bareURLShapes() []countedShape {
 	return withLinearReadings(shapes, bareURLReadings)
 }
 
-// bareURLReadings records the counts at the chosen sizes. The 18 resized spellings were
-// measured again in the issue pod on 2026-11-28 with Go 1.27.3.
+// Bare URL readings (Go 1.27.3).
 var bareURLReadings = map[string]linearReading{
 	" \"'https://-a.b/ParseRendering+Render":                          {16, countedReading{past: 5194, most: 5942.5, scanMost: 30.5}},
 	" \".www.a/ParseRendering+Render":                                 {32, countedReading{past: 3789, most: 3969.78125, scanMost: 16.125}},
@@ -508,21 +495,14 @@ var bareURLReadings = map[string]linearReading{
 }
 
 // TestUnclosedRawHTMLShapesParseAndRenderLinearly counts a read and its render as one operation.
-// A declaration opens at `<!` and an ASCII letter and ends at `>` even on a later line of the
-// block. Without a closer, each opener walked to the block's end. A mebibyte of `p ` and `<!a`
-// repeated took 9.97 s to Parse and 19.38 s to ParseForWrite. With `<!A` it took 19.24 s and
-// 37.02 s because Goldmark's own parser walked the block again. `x <!a` on each line took
-// 6.88 s at 64 KiB and 27.60 s at 128 KiB. unclosedRawHTML records the missing closer, and
-// inlineRawHTMLParser walks a declaration once rather than twice. The same reads took 0.21 s,
-// 0.67 s, 0.20 s, 0.51 s, 0.05 s and 0.13 s after those changes.
+// A declaration opens at `<!` and an ASCII letter and closes at `>`, possibly on a later line.
+// Comments close at `-->`, processing instructions at `?>`, and CDATA sections at `]]>`.
+// Walking to the end of the block from each opener without a closer is quadratic.
+// unclosedRawHTML records a missing closer by kind so later openers do not repeat the walk.
+// inlineRawHTMLParser handles declarations itself so Goldmark does not repeat the walk for `<!A`.
 //
-// A comment ends at `-->`, a processing instruction at `?>`, and a CDATA section at `]]>`.
-// Goldmark walked to the end from each opener. A mebibyte took 24.97 s to Parse and 50.17 s to
-// ParseForWrite for comments, 46.31 s and 93.65 s for processing instructions, and 1.61 s and
-// 1.66 s for CDATA, which the element limit refused. The wrapper now records each kind's
-// missing closer, so the same reads took 0.23 s and 0.55 s, 0.22 s and 0.62 s, and 0.15 s and
-// 0.11 s. CDATA has a link opener at each `[`, so reading as a rendering keeps the element
-// limit from stopping its parse.
+// Each `[` in the CDATA shape can open a link. ParseRendering avoids a write refusal that
+// would stop the parser before it reaches all the openers.
 func TestUnclosedRawHTMLShapesParseAndRenderLinearly(t *testing.T) {
 	runLinearRow(t)
 }
@@ -537,8 +517,7 @@ func unclosedRawHTMLShapes() []countedShape {
 	return withLinearReadings(shapes, unclosedRawHTMLReadings)
 }
 
-// unclosedRawHTMLReadings records the counts at the chosen sizes. The comment opener was
-// measured again in the issue pod on 2026-11-28 with Go 1.27.3.
+// Unclosed raw HTML readings (Go 1.27.3).
 var unclosedRawHTMLReadings = map[string]linearReading{
 	"p <!--/ParseRendering+Render":                {8, countedReading{past: 920, most: 2182, searchedMost: 22.25, scanMost: 5.25}},
 	"p <!A/ParseRendering+Render":                 {10, countedReading{past: 625, most: 1627.4, searchedMost: 10, scanMost: 4}},
@@ -548,25 +527,19 @@ var unclosedRawHTMLReadings = map[string]linearReading{
 	"x <!a and a line feed/ParseRendering+Render": {64, countedReading{past: 1792, most: 4103, searchedMost: 17.9375, scanMost: 7.5}},
 }
 
-// readAndRenderShape keeps the input's prefix and closer fixed while the middle grows.
 func readAndRenderShape(name, head, repeat, tail string) countedShape {
 	return parseGrowthShape(name, "ParseRendering+Render", "repeat",
 		func(n int) string { return head + strings.Repeat(repeat, n) + tail + "._\n" }, false)
 }
 
 // TestUpdateIsLinearInTheBlockCount counts the work of seeding or replacing contiguous blocks.
-// Update used to insert the children one index at a time, and ygo walks to the index for each
-// insert unless the element is still buffered. On a machine with load 140–200, seeding 16,384
-// one-word paragraphs took 2.1 s of CPU and 65,536 took 36 s; a quote of 21,844 rules took
-// 4.3 s, and replacing a quote of 21,844 headings with a quote of rules took 11 s through the
-// upload route. A rebuild writes the stored rendering whole, whatever its block count.
+// Inserting contiguous children one at a time is quadratic if ygo walks to each index.
+// A rebuild writes the stored rendering whole, whatever its block count.
 //
-// Every other block is a separate run, so the index walks necessarily grow quadratically.
-// At 4,096 and 16,384 blocks, Update took 134 ms and 5.83 s, or 2.1 and 1.6 times ygo's
-// Delete and Insert alone. Before batching, it took 112 ms and 5.65 s (1.6 times ygo's walks
-// at both sizes). Typing each batch from the live fragment's children caused another full
-// walk per replaced block and took 936 ms at 4,096 blocks (12.7 times). This shape counts
-// the items reached, and compares its counted statements with the same edits made in ygo.
+// Replacing every other block requires a separate delete and insert at each index. Those walks
+// already grow quadratically. An extra traversal of the live fragment for each replaced block
+// adds work to that baseline. The test counts the items reached and compares Update's statement
+// count with ygo's count for the same edits.
 func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 	runLinearRow(t)
 }
@@ -597,7 +570,7 @@ func updateShapes() []countedShape {
 	return withLinearReadings(append(shapes, alternatingShape()), updateReadings)
 }
 
-// updateReadings records the counts at the chosen sizes (2026-11-28, pod legion-infra-infra-6314, Go 1.27.3).
+// Update readings (Go 1.27.3).
 var updateReadings = map[string]linearReading{
 	"replacing a quote of headings with a quote of rules/Update": {128, countedReading{past: 846.875, most: 845.55859375}},
 	"replacing every other block/Update":                         {512, countedReading{past: 15670.966145833334, most: 12725.46142578125}},
@@ -618,9 +591,9 @@ const alternatingAllowance = 4
 // raises that to 1.49 to 1.59.
 const alternatingStatementRatio = 1.25
 
-// alternatingFloor and alternatingCeiling bound the counted statements per reached item allowed.
-// At the same reading as updateReadings, 512 blocks took 14.957489 statements per allowed item
-// and 2,048 took 12.378854. The bounds are a quarter of the lower and four times the higher.
+// alternatingFloor and alternatingCeiling bound statements per allowed item. The readings
+// are 14.957489 at 512 blocks and 12.378854 at 2,048 blocks.
+// The bounds are a quarter of the lower reading and four times the higher reading.
 const (
 	alternatingFloor   = 12.378854 / countedMargin
 	alternatingCeiling = 14.957489 * countedMargin
@@ -674,7 +647,6 @@ func countedUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, wan
 	return countedResult{blocks: blocks}
 }
 
-// requireUpdateReadBack requires the measured Update to write exactly the requested tree.
 func requireUpdateReadBack(t *testing.T, fragment *crdt.YXmlFragment, want *Node) {
 	t.Helper()
 	if got, err := Read(fragment); err != nil || !got.Equal(want) {
@@ -693,7 +665,6 @@ func repeatedBlocks(t *testing.T, unit string, blocks int) *Node {
 	return tree
 }
 
-// writeUpdate writes tree into fragment in one transaction of doc.
 func writeUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
 	t.Helper()
 	if err := doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) }); err != nil {

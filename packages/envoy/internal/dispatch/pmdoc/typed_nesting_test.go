@@ -10,10 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
 )
 
-// TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly checks the two bodies that froze
-// a browser tab (INFRA-581). The parser must refuse the bare directive at both sizes. The
-// counted work must grow linearly with the number of openers and stay bounded per character.
-// The API checks the refusal on the same full bodies (INFRA-1404).
+// TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly checks two bodies: unclosed
+// directive openers followed by a long line, and directive openers followed by closers.
+// The parser must refuse the bare directive at both sizes. Counted work must grow linearly
+// with the number of openers and stay bounded per character. The API checks both full bodies.
+// The growth leaves count the refusal, not the work of building the body.
 func TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly(t *testing.T) {
 	runLinearRow(t)
 }
@@ -24,8 +25,8 @@ func nestedDirectiveShapes() []countedShape {
 	for _, directive := range heavybodies.NestedDirectives() {
 		leaf := linearShape(directive.Name, "ParseForWrite", "opener")
 		whole := directive.Openers
-		// The infra6314-pf-pfd-* build-cluster Jobs at 5955cd4e chose 1/8 for the unclosed
-		// openers and full size for the openers with closers (sizes.tsv).
+		// The larger sample uses one eighth of the unclosed body's openers. The body with
+		// closers uses its full opener count.
 		if directive.ID == "directive-openers-then-long-line" {
 			whole /= 8
 		}
@@ -45,8 +46,7 @@ func nestedDirectiveShapes() []countedShape {
 	return leaves
 }
 
-// nestedDirectiveReadings records each refusal's growth and its ceiling at the full body.
-// The resized leaf was measured in the issue pod on 2026-11-28 with Go 1.27.3.
+// Refusal growth readings and full-body ceilings (Go 1.27.3).
 var nestedDirectiveReadings = map[string]countedReading{
 	"directive-openers-then-long-line": {past: 917.5890410958904, most: 60.07096774193548, scanMost: 1},
 	"directive-openers-then-closers":   {past: 1644, most: 182.97088888888888, scanMost: 1},

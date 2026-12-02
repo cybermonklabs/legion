@@ -156,13 +156,10 @@ func recordTablePadding(pc parser.Context, padding tablePadding) bool {
 	return false
 }
 
-// Extend gives the parser goldmark's table paragraph transformer, behind lazyTableRows. It asks
-// goldmark for the transformer here, at the call, rather than reading a variable of this package:
-// goldmark.New calls Extend through the goldmark.Extender interface while it initializes
-// blockReader and displayReader, and Go's initialization order follows no call through an
-// interface. A package variable used for the transformer was still nil in builds without
-// inlining (-gcflags=all=-l) and in coverage builds, so the readers copied nil and tables
-// panicked. Go initializes goldmark's package before this one, so its transformer is ready.
+// Extend obtains the transformer from goldmark, whose package Go initializes before this one.
+// A variable in this package is unsafe here: blockReader and displayReader call Extend through
+// goldmark.Extender during initialization, and Go does not follow interface calls to order
+// those initializers.
 func (lazyAwareTable) Extend(m goldmark.Markdown) {
 	m.Parser().AddOptions(parser.WithParagraphTransformers(util.Prioritized(lazyTableRows{table: extension.NewTableParagraphTransformer()}, 200)))
 }
@@ -179,7 +176,6 @@ func (lazyAwareTable) Extend(m goldmark.Markdown) {
 // of the table that parser reads, the lines before them left a paragraph of their own where
 // goldmark would read no table in them at all (textBeforeTable). Where goldmark would read a
 // table, the budget pays for its padded cells before goldmark's transformer builds them.
-// The table field holds the paragraph transformer from extension.NewTableParagraphTransformer.
 type lazyTableRows struct{ table parser.ParagraphTransformer }
 
 func (t lazyTableRows) Transform(node *ast.Paragraph, reader gmtext.Reader, pc parser.Context) {

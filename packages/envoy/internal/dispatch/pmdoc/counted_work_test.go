@@ -287,7 +287,6 @@ func runCountedChild(t *testing.T, binary, what, profile string, env ...string) 
 	return result, nil
 }
 
-// runProfiledCountedChild reads one covered child's report and its profile.
 func runProfiledCountedChild(t *testing.T, what string, env ...string) (countedMeasurement, countedProfile, error) {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "profile.txt")
@@ -306,7 +305,6 @@ func readCountedNone(t *testing.T) (countedStatementRun, error) {
 	return countedStatementRun{statements: profile.total}, err
 }
 
-// countedBuildReady builds the counted child once and returns any build error.
 func countedBuildReady(t *testing.T) error {
 	t.Helper()
 	countedBuild.buildOnce.Do(func() { countedBuild.buildErr = buildCounted(t) })
@@ -454,7 +452,6 @@ func TestCountedAnswersRefuseDifferentResults(t *testing.T) {
 	}
 }
 
-// TestHeavyBodiesCountedHelper runs the requested child mode.
 func TestHeavyBodiesCountedHelper(t *testing.T) {
 	t.Parallel()
 	mode := os.Getenv(countedModeEnv)
@@ -539,7 +536,6 @@ type countedProfile struct {
 	blocks []countedProfileBlock
 }
 
-// countedProfileBlock identifies a block and records its statement and execution counts.
 type countedProfileBlock struct {
 	position, module  string
 	statements, count uint64
@@ -585,7 +581,7 @@ func countedWorkBetween(prepared, whole countedProfile) (countedProfileDifferenc
 var countedPosition = regexp.MustCompile(`^[0-9]+\.[0-9]+,[0-9]+\.[0-9]+$`)
 
 // parseCountedProfile reads a count-mode coverage profile and sums statements times executions.
-// It refuses unknown packages and integers outside the range both old readers accept.
+// It refuses unknown packages and counts outside the nonnegative signed 64-bit range.
 func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile, error) {
 	lines := bufio.NewScanner(r)
 	if !lines.Scan() && lines.Err() != nil {
@@ -639,8 +635,6 @@ func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile
 	return result, nil
 }
 
-// TestTheCountedProfileReaderRefusesWhatItCannotCount uses the fold package's slice of
-// the profile captured from the original 2048-character bracket proof leaf.
 // In profile order the total is 1*1 + 1*2 + 2*1 + 1*2047 + 1*1024 + 1*1 + 1*0 + 1*0 = 3077.
 func TestTheCountedProfileReaderRefusesWhatItCannotCount(t *testing.T) {
 	t.Parallel()

@@ -628,7 +628,6 @@ func parseAsTheEngine(t *testing.T, markdowns []string) []*Node {
 	return compareEngineReadings(t, markdowns, engineReadings(t, markdowns))
 }
 
-// compareEngineReadings checks Go's parse against the engine's reading of each input.
 func compareEngineReadings(t *testing.T, markdowns []string, readings []*Node) []*Node {
 	t.Helper()
 	if len(readings) != len(markdowns) {

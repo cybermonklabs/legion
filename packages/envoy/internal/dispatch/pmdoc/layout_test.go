@@ -17,8 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// spliceTally counts what a differential run of Layout.Splice saw. Parallel subtests add counts
-// under the lock. The parent reads them only after the subtests finish.
+// Parallel splice trials add counts under the lock. The parent reads them after the subtests finish.
 type spliceTally struct {
 	mu                         sync.Mutex
 	documents, trials, spliced int
@@ -49,7 +48,6 @@ func (tally *spliceTally) count(kind string, text, spliced bool) {
 	}
 }
 
-// countDocument records a document that the differential rendered.
 func (tally *spliceTally) countDocument() {
 	tally.mu.Lock()
 	defer tally.mu.Unlock()

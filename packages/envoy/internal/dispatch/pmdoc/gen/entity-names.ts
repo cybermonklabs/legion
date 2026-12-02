@@ -3,7 +3,6 @@
 // copy of character-entities that the editor uses.
 import { createRequire } from "node:module";
 
-/** Loads the names from the same dependency that the engine uses. */
 export async function engineEntityNames(): Promise<string[]> {
   let from = createRequire(import.meta.path).resolve("@legion/proof-editor");
   for (const name of [

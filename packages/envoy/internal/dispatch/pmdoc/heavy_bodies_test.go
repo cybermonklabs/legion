@@ -12,30 +12,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
 )
 
-// These rows cover the eleven bodies in heavybodies.Shapes. Nine come from bodies that froze
-// a browser tab (sjawhar/legion#2519). The other two cover footnote resolution that walked every
-// definition for each reference, and a reference parser that searched the rest of the line after
-// each bang. Six bodies share bytes with the browser suite, as shared-bodies.json records. The
-// API also checks the write verdict on these same Go fixtures (INFRA-1404).
+// These rows cover eleven bodies with long runs of list items, brackets or other Markdown
+// markers, deep lists, and lazy continuations. Two bodies exercise footnote resolution and
+// parsing bangs before carets. Six bodies share bytes with the browser suite, as
+// shared-bodies.json records. The API checks the write verdicts on the same Go fixtures.
 //
-// INFRA-985 moved the API writes from Playwright, where a one-second wall-time limit failed on
-// shared CI runners. The browser still limits the longest main-thread hold when it draws a card
-// (longestHoldMs). CPU time failed here too (INFRA-3904): one loaded race run spent 1.179 s on
-// the plain list, and faster pods fit more calls into a timed window and triggered a collection.
-//
-// The verdicts now count statements, allocated bytes and the bytes individual searches read.
-// The shared coverage build counts statements in pmdoc and its non-standard dependencies,
-// including goldmark's extensions. Each leaf counts the operation alone and with preparation.
-// The invoking build checks the same outcome and also measures allocation, including under -race.
-// The fixed budgets use both the builder's size and the body's length, which can differ because
-// of a fixed prefix or rounding in the builder. Growth past the cap can expose quadratic work
-// that remains small beside the rest of an operation at the cap.
+// The verdicts count statements, allocated bytes and bytes searched because elapsed time
+// varies with machine load. The coverage build counts statements in pmdoc and its non-standard
+// dependencies, including Goldmark's extensions. Each leaf counts the operation alone and with
+// preparation. The invoking build checks the same outcome and measures allocation, including
+// under -race. Fixed budgets use both the builder size and the body length because a prefix
+// or rounding can make them differ.
 //
 // The counted build reads sources from disk. Go's coverage build does not apply -overlay to the
 // packages it instruments (Go 1.27.3). Apply changes to those sources before counting them.
 
-// TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter checks the
-// write's parse at the cap, the growth of each refused parse, and each rendering read past the cap.
+// TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter checks
+// the write's parse at the cap and the growth of refused parses and rendering reads.
+// The larger rendering read can exceed the cap for the footnote and 100-nested-item bodies.
 func TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter(t *testing.T) {
 	if heavybodies.MaxNesting != maxNesting {
 		t.Fatalf("heavybodies.MaxNesting = %d, want pmdoc's maxNesting %d", heavybodies.MaxNesting, maxNesting)
@@ -55,27 +49,20 @@ func TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength(t *testing
 }
 
 // TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength counts the parse,
-// update and encode that precede a durable API write. Past the cap it also counts the read-back
-// that refuses a document stored differently than it was written (documentMisread). That write
-// uses an unlimited element budget, since the ordinary budget can refuse bodies at those sizes.
+// update and encode that precede a durable API write. Whole write also counts the read-back
+// that detects a mismatch (documentMisread). It removes the element limit so that the
+// footnote body can complete the write at the larger size above the cap.
 func TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength(t *testing.T) {
 	runLinearRow(t)
 }
 
-// statementsPerCharacter is the fixed limit on statements in each heavy operation. At the cap
-// the two shapes that leave 49 lists open over blank lines executed 8,855 and 9,514 statements a
-// character in a parse. A write took 8,859 and 9,517. The 100 nested items took 5,730 before
-// refusal, the brackets 2,461 to parse and 2,464 to write, the plain list 1,530 and 2,042, and
-// the others at most 714. Allowing 200 for each container gives about twice the largest count.
+// statementsPerCharacter allows 200 statements per character for each permitted nesting level.
+// This leaves about twice the cost of parsing the most expensive bodies at the cap.
 const statementsPerCharacter = 200 * maxNesting
 
-// bytesPerCharacter is the fixed limit on allocation in each heavy operation. At the cap the
-// two shapes that leave 49 lists open allocated 13,469 and 13,458 bytes a character in a parse,
-// and 13,485 and 13,472 in a write. The 100 nested items allocated 8,444 before refusal, the
-// brackets 2,652 and 2,657, the plain list 2,389 and 4,217, and the others at most 1,247.
-// In one race build the plain list allocated 16,328 bytes a character: sync.Pool drops some
-// regexp backtrackers in that build. The limit is 64 KiB. A parser that copied a list's events
-// for each item it opened allocated 196,364 bytes a character on the plain list.
+// bytesPerCharacter leaves room for the plain list's allocation even when the race detector
+// causes sync.Pool to drop regexp backtrackers. Copying a list's events for each item exceeds
+// this budget on the plain list.
 const bytesPerCharacter = 64 << 10
 
 // growthStep is the usual ratio of the full builder size to the small one.
@@ -85,12 +72,11 @@ const growthStep = 8
 // quadratic count grows 64 times, past the 24 times allowed for linear work.
 const linearSlack = 3
 
-// checkLength is the multiplier for a read or whole write past the cap. Quadratic work per
-// character grows eightfold there, where linear work per character does not grow.
+// checkLength is the usual ratio between the sizes of a read or whole write. With a divisor
+// of eight, the pair is Grown/8 and Grown. At this step, quadratic work per character grows
+// eightfold and linear work per character stays constant.
 const checkLength = 8
 
-// checkLengthOf uses a longer step for footnote references so their old resolution cost
-// cannot hide beside the rest of the read or write.
 func checkLengthOf(shape heavybodies.Shape) int {
 	if shape.ID == "footnote-references-then-definitions" {
 		return footnoteCheckLength
@@ -98,17 +84,13 @@ func checkLengthOf(shape heavybodies.Shape) int {
 	return checkLength
 }
 
-// footnoteCheckLength is the longer multiplier for footnote references and definitions. The old
-// resolution walked every definition for each reference and cost about a tenth of a whole write
-// at the cap. At eight times the length its read grew 2.0 to 4.2 times per character and its
-// whole write 1.0 to 2.7, straddling the 2.5 bound. At 32 times, with that resolution restored
-// (footnotes.go at 33a29d1967), those ratios were 21.9 to 27.6 and 10.2 to 17.0 over four runs.
-// With the current resolution they were 1.4 and 1.2 (CPU samples from INFRA-3904).
+// footnoteCheckLength gives the footnote body a longer step. A resolver that walks every
+// definition for each reference can still contribute little to the total work at eight times
+// the small size. A 32-fold step makes that quadratic cost stand out.
 const footnoteCheckLength = 32
 
-// growthPerCharacter limits how much counted work, allocation or searched bytes per body
-// character may grow past the cap. It keeps the 2.5 ratio from the CPU verdict, where the
-// largest observed per-character growth on the clean code was 1.5.
+// growthPerCharacter bounds growth in work per body character between the two read or whole
+// write sizes, whether the larger size is inside or above the cap.
 const growthPerCharacter = 2.5
 
 // heavyBodyCapShapes checks all the stored and refused bodies at the cap and in a rendering read.
@@ -152,12 +134,11 @@ func heavyBodyWriteShapes() []countedShape {
 	return leaves
 }
 
-// heavyBodySizeDivisors records the chosen scales from sizes.tsv in the infra6314-pf-pfd-*
-// build-cluster Jobs at 5955cd4e. Parse at the cap stays at full size because the cap is the
-// claim. Read and whole write divide both original sizes, keeping the step from checkLengthOf:
-// the footnote regression can hide beside the rest of the work at an eightfold step.
-// The bracket run uses the full builder size for parse and write because the smaller pair
-// did not catch the bracket regression when measured again at 12e3db2a.
+// Parse at the cap uses the full builder size because the cap is the claim. The bracket run
+// also needs the full builder size for parse and write to expose repeated bracket scans.
+// Read and whole write start at Grown divided by the operation's divisor and grow by
+// checkLengthOf. Most use Grown/8 and Grown. The read of 100 nested items uses Grown/4 and
+// 2*Grown, and the footnote read and whole write use Grown/8 and 4*Grown.
 var heavyBodySizeDivisors = map[string]struct {
 	parse, write, read, wholeWrite int
 }{
@@ -240,11 +221,11 @@ func expectVerdict(t *testing.T, what, refusal string, characters int, err error
 	return err.Error()
 }
 
-// heavyClientID fixes the encoded client ID's length. The random IDs ygo normally gives a
-// document use one to five bytes, which varied the statement count by up to 0.22 percent.
+// heavyClientID fixes the encoded client ID's length so the statement count does not vary
+// with the one to five bytes ygo uses for a random ID.
 const heavyClientID = crdt.ClientID(math.MaxUint32)
 
-// wholeWriteBudget removes the element limit so even the write past the cap runs every step.
+// wholeWriteBudget removes the element limit so the footnote write above the cap runs every step.
 func wholeWriteBudget() *WriteBudget {
 	budget := NewWriteBudget()
 	budget.elements = newElementCount(0)
@@ -297,9 +278,7 @@ var heavyCapReadings = map[string]countedReading{
 	"bangs-before-carets":                  {most: 302.9734375, scanMost: 1.9999375},
 }
 
-// heavyParseReadings records parse growth by fixture ID. The resized leaves, including the
-// bracket run at 3,750 and 30,000 characters, were measured in the issue pod on 2026-11-28
-// with Go 1.27.3.
+// Parse growth readings (Go 1.27.3).
 var heavyParseReadings = map[string]countedReading{
 	"plain-list":                           {past: 1563.0078571428571, most: 1564.0495, scanMost: 2},
 	"lazy-quote":                           {past: 578.5428244874633, most: 582.216608304152, scanMost: 2.003001500750375},
@@ -314,9 +293,7 @@ var heavyParseReadings = map[string]countedReading{
 	"bangs-before-carets":                  {past: 302.75314285714285, most: 322.3, scanMost: 2},
 }
 
-// heavyWriteReadings records write growth at sizes within the cap by fixture ID. The resized
-// leaves, including the bracket run at 3,750 and 30,000 characters, were measured in the issue
-// pod on 2026-11-28 with Go 1.27.3.
+// Write growth readings within the cap (Go 1.27.3).
 var heavyWriteReadings = map[string]countedReading{
 	"plain-list":                           {past: 2079.9691428571427, most: 2084.379, scanMost: 2},
 	"lazy-quote":                           {past: 580.542967354811, most: 585.0695347673837, scanMost: 2.003001500750375},
@@ -328,8 +305,7 @@ var heavyWriteReadings = map[string]countedReading{
 	"bangs-before-carets":                  {past: 304.7537142857143, most: 330.046, scanMost: 2},
 }
 
-// heavyReadReadings records growth for each rendering read by fixture ID, measured in the issue
-// pod on 2026-11-28 with Go 1.27.3.
+// Rendering read growth readings (Go 1.27.3).
 var heavyReadReadings = map[string]countedReading{
 	"plain-list":                           {past: 641.0039285714286, most: 641.6885, scanMost: 1},
 	"lazy-quote":                           {past: 419.0149658892024, most: 419.63968015992003, scanMost: 1},
@@ -344,8 +320,7 @@ var heavyReadReadings = map[string]countedReading{
 	"bangs-before-carets":                  {past: 135.66182142857141, most: 136.889, scanMost: 1},
 }
 
-// heavyWholeWriteReadings records growth for each whole write by fixture ID, measured in the issue
-// pod on 2026-11-28 with Go 1.27.3.
+// Whole write growth readings (Go 1.27.3).
 var heavyWholeWriteReadings = map[string]countedReading{
 	"plain-list":                           {past: 2054.230285714286, most: 2053.88434375, scanMost: 2},
 	"lazy-quote":                           {past: 548.0196449619602, most: 549.8498250874562, scanMost: 2},

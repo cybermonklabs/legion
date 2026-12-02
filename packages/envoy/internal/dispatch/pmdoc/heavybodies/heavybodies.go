@@ -235,7 +235,7 @@ type NestedDirective struct {
 	Markdown string
 	// Body scales the rest of the input with the number of openers.
 	Body func(openers int) string
-	// Openers is the number of directive openers in Markdown.
+
 	Openers int
 }
 

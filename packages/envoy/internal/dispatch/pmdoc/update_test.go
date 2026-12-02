@@ -209,7 +209,6 @@ func hasMark(node *Node, markType string) bool {
 	return false
 }
 
-// decodeWithYProsemirror uses the decoder's one-update form for tests with one update.
 func decodeWithYProsemirror(t *testing.T, update []byte) *Node {
 	t.Helper()
 	output := genResult(t, "decode.ts", base64.StdEncoding.EncodeToString(update))
@@ -222,7 +221,6 @@ func decodeWithYProsemirror(t *testing.T, update []byte) *Node {
 	return decoded
 }
 
-// browserUpdate pairs a fixture's name with the Yjs bytes sent to the browser decoder.
 type browserUpdate struct {
 	name   string
 	update []byte
@@ -383,7 +381,6 @@ func genInputLines(t *testing.T, script string, input []byte, flags []string, fi
 	return genLines(t, script, out, append(args, fields...)...)
 }
 
-// genLines runs a script with its arguments and reads the lines it writes to out.
 func genLines(t *testing.T, script, out string, args ...string) []string {
 	t.Helper()
 	return jsonlLines(genOutput(t, script, out, args...))

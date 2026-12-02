@@ -254,9 +254,8 @@ const commentsAgainstEachOtherFull = 280_000
 // A body of comments written against each other costs its length, not its length squared: any
 // commenter can write one. The row counts the scan at two sizes growthStep apart: the statements
 // it runs, the bytes it allocates and the bytes its searches for an opener or a closer reach
-// (ScanWork). A scan that searched the value again from its start at every comment, for the next
-// opener or for the closer, reads about growthStep² times as many bytes at the larger size and
-// fails it.
+// (ScanWork). A scan that starts over for each comment, for either its opener or its closer,
+// reads about growthStep² times as many bytes at the larger size and fails.
 func TestDisplayBodyIsLinearInItsComments(t *testing.T) {
 	runLinearRow(t)
 }
@@ -265,11 +264,11 @@ func TestDisplayBodyIsLinearInItsComments(t *testing.T) {
 // anything of the body draws.
 func displayBodyCommentShapes() []countedShape {
 	leaf := linearShape("dropping comments written against each other", "withoutHTMLComments", "byte")
-	// Five comments (35 bytes) is the least body the leaf can count: at four (28 bytes) the
-	// counted build allocated nothing, which the harness refuses as a reading.
+	// Five comments (35 bytes) are the smallest input with a nonzero allocation count.
+	// The harness rejects four comments (28 bytes) because the counted build allocates nothing.
 	const small = 36
 	leaf.sizes = [2]int{small, small * growthStep}
-	// Measured in the issue pod on 2026-12-02 with Go 1.27.3.
+	// Go 1.27.3 reading.
 	leaf.reading = countedReading{past: 4.714285714285714, most: 5.527777777777778, scanMost: 0.9444444444444444}
 	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
 		body := commentsAgainstEachOther(size)

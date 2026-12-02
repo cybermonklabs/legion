@@ -2,21 +2,16 @@ package pmdoc
 
 import "sync/atomic"
 
-// parseWork holds the process total that ParseWork reads.
 var parseWork atomic.Uint64
-
-// renderWork holds the process total that RenderWork reads.
 var renderWork atomic.Uint64
-
-// updateWork holds the process total that UpdateWork reads.
 var updateWork atomic.Uint64
 
 // scanWork holds the process total for tab, tilde delimiter, and HTML comment scans.
 var scanWork atomic.Uint64
 
-// ParseWork returns the bytes read by the process's inline raw HTML walks. It counts the bytes of
-// each line a walk reads while looking for a closer with bytes.Index or a regexp. Coverage counts
-// the calls, not the bytes those standard-library searches read.
+// ParseWork returns the process total of bytes on lines read while looking for an inline HTML
+// closer: the declaration's walk to > and Goldmark's walks to -->, ?> and ]]>. It does not count
+// open tags matched by a regexp. Coverage counts calls to the searches, not the bytes they read.
 func ParseWork() uint64 { return parseWork.Load() }
 
 // RenderWork returns the bytes read by the process's forward scans for a closing bracket or angle
