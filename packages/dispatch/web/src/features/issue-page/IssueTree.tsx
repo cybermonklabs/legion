@@ -447,16 +447,27 @@ export function IssueTree({
   // other; the reader's first act, or the focus going to any other row or out of the tree, ends
   // it. The row a zoom leaves the reader on is the other that does not place itself, until the
   // reader's next act (`zoomTo`); `zoomLanding` tells the focus a zoom key gives a row, from the
-  // key until the zoom is placed, from every other.
+  // key until the zoom is placed, from every other. So is the row a landing at the page's top
+  // focuses (`revealAtTop`: Back to an entry of the reader's history where they had the page's
+  // very top), until the reader's next act (`topLandingRow`): placed as it took the focus and
+  // again as its body opened, it put the page back at 595 px at 390 by 844, 196 px at 768 and
+  // 36 px at 1024, where the reader had left it at 0.
   const [unplaced, setUnplaced] = useState<string | undefined>(undefined);
   const openingRow = useRef<string | undefined>(undefined);
   const zoomLanding = useRef(false);
+  const topLandingRow = useRef<string | undefined>(undefined);
+  const topLanding = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => topLanding.current?.abort(), []);
 
   const takeFocus = useCallback(
     (row: string, node: TreeNode) => {
       setFocused(row);
       setStop(row);
-      setUnplaced(row === openingRow.current || zoomLanding.current ? row : undefined);
+      setUnplaced(
+        row === openingRow.current || row === topLandingRow.current || zoomLanding.current
+          ? row
+          : undefined
+      );
       // A move to a row is the reader going on from what a key reported.
       setReport(undefined);
       setFocusedNode(focusedNodeOf(node));
@@ -800,6 +811,14 @@ export function IssueTree({
     const asked = landingAsked.current;
     if (asked?.row === row && !asked.signal.aborted) return;
     const landed = landingReport === undefined ? undefined : () => reportHere(landingReport);
+    if (revealAtTop) {
+      topLanding.current?.abort();
+      topLandingRow.current = row.dataset.rowKey;
+      topLanding.current = abortOnReaderAct(() => {
+        topLandingRow.current = undefined;
+        startTransition(() => setUnplaced(undefined));
+      });
+    }
     landingAsked.current = {
       row,
       signal: landOnRow(row, onScreenHold, landed, revealAtTop).signal,

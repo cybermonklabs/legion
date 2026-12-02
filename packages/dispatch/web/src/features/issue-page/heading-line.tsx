@@ -11,6 +11,7 @@ import { OUTLINE_CONTROL_ATTRIBUTE, PAGE_INSET, PANE_WIDTHS, usePane } from "./c
 import { entryAtOrBefore } from "./current-point";
 import { type HeadingGroups, publishHeadingGroup, useOfferedHeadings } from "./heading-groups";
 import { CONTENTS_ENTRIES, CONTENTS_PANE, OUTLINE_SHEET } from "./IssueContents";
+import { HEADING_LINE_HEIGHT_PROPERTY, publishHeadingHeads } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { NodeGlyph } from "./NodeGlyph";
 import { headingLineCut, statedLine, useIssueNames, useOneLineBox } from "./one-line";
@@ -159,6 +160,10 @@ function bringEntry(id: string, root: TreeNode): void {
 /** The pixels the line spends on its sides: the press's side padding. */
 const LINE_PADDING = 8;
 
+/** The line's box above and below its press: its rule at its foot, and 4 px above and below its
+ *  press, 8 px above it by touch. */
+const LINE_BOX = "border-b py-1 any-pointer-coarse:pt-2";
+
 /**
  * The heading line, drawn under the view row by its slot (`slots/view-row.tsx`), across the
  * content column alone: beside the Contents pane where it stands, so it covers no part of the
@@ -183,7 +188,28 @@ export function HeadingLine({
   const lineNames = useIssueNames(issue.key);
   const hanger = useRef<HTMLDivElement>(null);
   const measure = useRef<HTMLDivElement>(null);
+  const sizer = useRef<HTMLDivElement>(null);
   const box = useOneLineBox(measure);
+  // How far the line reaches below the band whether it is drawn or not
+  // (`HEADING_LINE_HEIGHT_PROPERTY`), so the page's one rule places a row clear of it
+  // (`identity-block.ts`'s `bringOnScreen`): the sizer's box, drawn as the line is, less the
+  // pixel the line stands over the row's lower edge (`-mt-px`).
+  useLayoutEffect(() => {
+    const drawn = sizer.current;
+    if (drawn === null) return;
+    const root = document.documentElement;
+    const publish = () => {
+      const height = Math.max(0, Math.round(drawn.getBoundingClientRect().height) - 1);
+      root.style.setProperty(HEADING_LINE_HEIGHT_PROPERTY, `${height}px`);
+    };
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(publish);
+    sizes?.observe(drawn);
+    publish();
+    return () => {
+      sizes?.disconnect();
+      root.style.removeProperty(HEADING_LINE_HEIGHT_PROPERTY);
+    };
+  }, []);
   const [at, setAt] = useState<HeadingAt | undefined>(undefined);
   // The groups the watch's callbacks read, held so that a view handing over new groups with the
   // same heads - its decisions, asks or names read again - reads the heads and the line again
@@ -198,8 +224,10 @@ export function HeadingLine({
     if (heads === undefined || page === null || page === undefined) {
       setAt(undefined);
       publishHeadingGroup(undefined);
+      publishHeadingHeads(undefined);
       return;
     }
+    publishHeadingHeads(heads);
     let found: readonly HTMLElement[] = [];
     let stale = true;
     let frame = 0;
@@ -258,6 +286,7 @@ export function HeadingLine({
       window.removeEventListener("resize", later);
       reread.current = undefined;
       publishHeadingGroup(undefined);
+      publishHeadingHeads(undefined);
     };
   }, [heads]);
   // New groups with the same heads: the heads and the line are read again in this commit.
@@ -303,9 +332,18 @@ export function HeadingLine({
       <div className={PAGE_INSET}>
         <div className="w-full" ref={measure} />
       </div>
+      {/* How tall the line is drawn, whether it is drawn or not: a box of its own, laid out as
+          the line is and never painted, which the hanger's overflow clips away. */}
+      <div
+        aria-hidden="true"
+        className={`invisible absolute inset-x-0 top-0 ${LINE_BOX}`}
+        ref={sizer}
+      >
+        <div className={pageControlHeight} />
+      </div>
       {at === undefined || words === undefined || drawn === undefined ? null : (
         <div
-          className={`border-b py-1 any-pointer-coarse:pt-2 ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg}`}
+          className={`${LINE_BOX} ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg}`}
           data-heading-line={at.id}
           style={at.push < 0 ? { transform: `translateY(${at.push}px)` } : undefined}
         >

@@ -2395,6 +2395,27 @@ test("A21 each decision has one place: its line in Spec holds its parts, its who
       );
       await expect(entry, `the ${kind} decision's entry does not hold the focus`).toBeFocused();
       await expect(entry, `the ${kind} decision's entry is not in view`).toBeInViewport();
+      // Whole under all that stays at the top: the view row, and the heading line under it, which
+      // hid the landed entry's first 27 px on the preview at 76aa3845.
+      const clear = await settledValue(`where the ${kind} decision's entry landed`, () =>
+        entry.evaluate((row) => {
+          const stays = [
+            document.querySelector("[data-issue-page] [data-filter-row]"),
+            ...document.querySelectorAll("[data-issue-page] [data-heading-line]"),
+          ].reduce(
+            (bottom, band) =>
+              band === null || !band.checkVisibility()
+                ? bottom
+                : Math.max(bottom, band.getBoundingClientRect().bottom),
+            0
+          );
+          return Math.round(row.getBoundingClientRect().top - stays);
+        })
+      );
+      expect(
+        clear,
+        `the ${kind} decision's entry landed under what stays at the top`
+      ).toBeGreaterThanOrEqual(0);
       expect(
         await page.evaluate(() => history.length),
         `the ${kind} decision's link did not write one history entry`
@@ -3167,10 +3188,12 @@ test("F6 a failed read's line the reader's Retry takes away hands the focus to t
 // Rows B1 and B2, check `c-contents-back` (plan v22, fault (d)): a press of a Contents entry
 // writes one history entry, whose address names the entry's node in a form the page reads, so the
 // browser's Back keeps the reader on the issue's Conversation, at the address and the row of
-// before the press, and Forward brings the entry's node back. The base's press focuses the node
-// and writes no entry, so its Back leaves the issue. Each row reaches the press at the base too,
-// through the base's own Outline control, sheet, pane and entries, and fails there on the
-// history's length.
+// before the press, and Forward brings the entry's node back. "The row of before" is the row the
+// reader had: the address's row, the page's very top where they left it at 0 px, and the row at
+// the column's top where they scrolled away from the row the page focused
+// (`expectBackToReadersPlace`). The base's press focuses the node and writes no entry, so its
+// Back leaves the issue. Each row reaches the press at the base too, through the base's own
+// Outline control, sheet, pane and entries, and fails there on the history's length.
 
 /** Whether `url` opens the seed's issue on Conversation at thread `id`, read as the page reads an
  *  address (`issue-address.ts`'s `issueAddress`). A thread's node id is its first comment's own
@@ -3250,9 +3273,93 @@ async function expectBackAroundEntry(
   await expectRowHeld(page, size, entry, `at ${where}, after Forward`);
 }
 
-// SLOW(>=2s): the views seed, then Conversation loaded at 390 px on a thread, the Outline sheet
-// tapped open and an entry tapped, and the browser's Back and Forward, each waited on until the
-// page's reads went quiet.
+/** The node id of the row at the column's top: the first row of the content column that reaches
+ *  below the view row's lower edge, as the page's watch of the reader's place reads it
+ *  (`current-point.ts`'s `placeOnScreen`, at an address that names no node). */
+function rowAtColumnTop(page: Page): Promise<string | null> {
+  return settledValue("the row at the column's top", () =>
+    page.evaluate(() => {
+      const edge =
+        document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
+          .bottom ?? 0;
+      const row = [...document.querySelectorAll<HTMLElement>("[data-issue-page] [data-node-row]")]
+        .filter(
+          (one) => one.closest('[data-testid="issue-contents"], [data-heading-line]') === null
+        )
+        .find((one) => one.getBoundingClientRect().bottom > edge + 1);
+      return row?.getAttribute("data-node-id") ?? null;
+    })
+  );
+}
+
+/**
+ * Check `c-contents-back` from where the reader had the page, at Conversation's own address,
+ * which names no node, so the page opened with the focus on its first row: at the page's very
+ * top, where Back gives the top back, and scrolled to the page's middle with that focus left far
+ * above, where Back comes back to the row at the column's top, the row the reader had, and not to
+ * the focused one. On the preview at 76aa3845 Back from the top gave 595 px at 390 px, 196 px at
+ * 768 and 36 px at 1024, and Back from 2,048 to 5,400 px down gave the first row at every width.
+ */
+async function expectBackToReadersPlace(
+  page: Page,
+  seed: ViewsSeed,
+  size: ViewSize,
+  entry: string,
+  open: () => Promise<Locator>,
+  press: (target: Locator) => Promise<void>
+): Promise<void> {
+  const where = sizeName(size);
+  for (const middle of [false, true]) {
+    const place = middle ? "the page's middle" : "the page's top";
+    await openView(page, seed, "conversation");
+    // A turn of the wheel first, the reader's own act, which ends whatever the page's opening
+    // holds on the screen - the question it lands on where one waits on the reader - as the
+    // reader's own scroll does; then the page put where the case reads it.
+    await page.mouse.wheel(0, 1);
+    await scrollDocumentTo(page, middle ? (await scrollRoom(page)) / 2 : 0);
+    const had = middle ? await rowAtColumnTop(page) : null;
+    if (middle) {
+      expect(had, `at ${where}, no row stands at the column's top at ${place}`).not.toBeNull();
+    }
+    const scope = await open();
+    await settleAfter(page, () => press(contentsEntry(scope, entry)));
+    await expect(
+      page,
+      `at ${where}, the press of a Contents entry at ${place} wrote no address of its node`
+    ).toHaveURL((url) => namesThread(url, seed, entry));
+    await settleAfter(page, async () => {
+      await page.goBack();
+    });
+    if (had === null) {
+      const top = await settledValue("where Back left the page", () =>
+        page.evaluate(() => window.scrollY)
+      );
+      expect(top, `at ${where}, Back from ${place} did not give the top back`).toBe(0);
+    } else {
+      await expectRowHeld(page, size, had, `at ${where}, after Back from ${place}`);
+    }
+  }
+}
+
+/** Opens the Outline sheet by a tap on the Outline control at 390×844, and answers it. */
+function openSheet(page: Page): () => Promise<Locator> {
+  return async () => {
+    await expect(
+      outlineControl(page),
+      "the view row draws no Outline control at 390×844"
+    ).toBeVisible();
+    await settleAfter(page, () => outlineControl(page).tap());
+    await expect(
+      outlineSheet(page),
+      "the Outline control opened no sheet at 390×844"
+    ).toBeVisible();
+    return outlineSheet(page);
+  };
+}
+
+// SLOW(>=2s): the views seed, then Conversation loaded at 390 px on a thread and twice at its own
+// address, at its top and at its middle, the Outline sheet tapped open and an entry tapped, and
+// the browser's Back and Forward, each waited on until the page's reads went quiet.
 test("B1 by touch, an entry tapped in the Outline sheet writes one history entry: Back returns to the row before it, Forward to the entry @views", async ({
   browser,
 }) => {
@@ -3260,31 +3367,17 @@ test("B1 by touch, an entry tapped in the Outline sheet writes one history entry
   const seed = seeded();
   await withViews(browser, seed, PHONE, async (page) => {
     // The reader's thread under an open question, a level down in the outline, as A17 presses.
-    await expectBackAroundEntry(
-      page,
-      seed,
-      PHONE,
-      seed.comments.nested,
-      async () => {
-        await expect(
-          outlineControl(page),
-          "the view row draws no Outline control at 390×844"
-        ).toBeVisible();
-        await settleAfter(page, () => outlineControl(page).tap());
-        await expect(
-          outlineSheet(page),
-          "the Outline control opened no sheet at 390×844"
-        ).toBeVisible();
-        return outlineSheet(page);
-      },
-      (target) => target.tap()
-    );
+    for (const check of [expectBackAroundEntry, expectBackToReadersPlace]) {
+      await check(page, seed, PHONE, seed.comments.nested, openSheet(page), (target) =>
+        target.tap()
+      );
+    }
   });
 });
 
-// SLOW(>=2s): the views seed, then Conversation loaded at 1440 px on a thread, an entry of the
-// pane clicked, and the browser's Back and Forward, each waited on until the page's reads went
-// quiet.
+// SLOW(>=2s): the views seed, then Conversation loaded at 1440 px on a thread and twice at its
+// own address, at its top and at its middle, an entry of the pane clicked, and the browser's Back
+// and Forward, each waited on until the page's reads went quiet.
 test("B2 with a mouse, an entry clicked in the pane writes one history entry: Back returns to the row before it, Forward to the entry @views", async ({
   browser,
 }) => {
@@ -3294,13 +3387,15 @@ test("B2 with a mouse, an entry clicked in the pane writes one history entry: Ba
     // The reader's thread under an open question, a level down in the outline, as B1 and A17
     // press: the base's pane draws its entry, where it draws none of the last thread's
     // (`comments.late`, builds Job e2e-rows-bh5ff at main's a7b18b02).
-    await expectBackAroundEntry(
-      page,
-      seed,
-      DESKTOP,
-      seed.comments.nested,
-      async () => (await outlineScope(page, DESKTOP)).scope,
-      (target) => target.click()
-    );
+    for (const check of [expectBackAroundEntry, expectBackToReadersPlace]) {
+      await check(
+        page,
+        seed,
+        DESKTOP,
+        seed.comments.nested,
+        async () => (await outlineScope(page, DESKTOP)).scope,
+        (target) => target.click()
+      );
+    }
   });
 });

@@ -34,6 +34,7 @@ import {
   IndexSection,
 } from "../IssueContents";
 import { briefCounts, IssueThreeThings } from "../IssueThreeThings";
+import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "../identity-block";
 import {
   blockPath,
   type IssueAddress,
@@ -181,13 +182,19 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
             if (to === createPath(here)) {
               navigate(to, { replace: true, state: entryRow });
             } else {
-              // The row the reader had - the node the focus was last on, else the row at the
-              // column's top - recorded on the entry they leave, beside what it holds already,
-              // as the words box's mark of its following (`slots/following.ts`); and where the
-              // page stood at its very top, that the top was theirs, which Back gives back
-              // (`body.tsx`'s `ReaderRow`): the row then landed under the view row, 595 px down at
-              // 390 px, where the reader had left the page at 0.
-              const had = lastFocused.current ?? readerPlaceNode();
+              // The row the reader had - the node the focus was last on, where its row stands on
+              // the screen, else the row at the column's top, else the focused one where no row
+              // stands there - recorded on the entry they leave, beside what it holds already, as
+              // the words box's mark of its following (`slots/following.ts`); and where the page
+              // stood at its very top, that the top was theirs, which Back gives back (`body.tsx`'s
+              // `ReaderRow`). A focus the reader scrolled away from is no row they had: the
+              // page's opening focuses its first row, and Back from a place 2,048 to 5,400 px
+              // down went to that first row.
+              const focused = lastFocused.current;
+              const had =
+                focused !== undefined && rowOnScreen(focused)
+                  ? focused
+                  : (readerPlaceNode() ?? focused);
               if (had !== undefined) {
                 const held: ReaderRow = { readerRow: had, readerTop: whereTheReaderIs(null) === 0 };
                 const kept =
@@ -215,6 +222,23 @@ function LastFocusedRow({ into }: { into: RefObject<string | undefined> }): Reac
     into.current = id;
   }, [id, into]);
   return null;
+}
+
+/** Whether the row of node `id` in the content column stands on the screen now, some of it
+ *  between what stays at the top and the box at the foot, by the heights the page publishes for
+ *  them, as the page's one rule reads them (`identity-block.ts`'s `bringOnScreen`). */
+function rowOnScreen(id: string): boolean {
+  const row = document.querySelector<HTMLElement>(
+    `[data-testid="issue-column"] ${nodeRowSelectorOf(id)}`
+  );
+  if (row === null) return false;
+  const published = getComputedStyle(document.documentElement);
+  const height = (property: string) => Number.parseFloat(published.getPropertyValue(property)) || 0;
+  const box = row.getBoundingClientRect();
+  return (
+    box.bottom > height(IDENTITY_HEIGHT_PROPERTY) &&
+    box.top < window.innerHeight - height(FOOT_HEIGHT_PROPERTY)
+  );
 }
 
 /**

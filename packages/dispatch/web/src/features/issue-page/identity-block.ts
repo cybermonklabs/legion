@@ -51,6 +51,31 @@ export const FOOT_BOX = `[${FOOT_BOX_ATTRIBUTE}]`;
  *  it; the page finds it by `FOOT_BOX`. */
 export const FOOT_BOX_TEST_ID = "issue-composer";
 
+/** How far the heading line under the view row (`heading-line.tsx`) reaches below the band, on
+ *  the document element, whether a line is drawn now or not: it comes as a group's first line
+ *  passes under the row, so a row placed just under the band stood under it once the page had
+ *  moved there. Unset while no view row draws the line. */
+export const HEADING_LINE_HEIGHT_PROPERTY = "--issue-heading-line-height";
+
+/** The selector of the heads of the groups the heading line names (`HeadingGroups.heads`), while
+ *  a view offers it groups (`heading-line.tsx`); undefined while none does. */
+let headingHeads: string | undefined;
+
+/** Tells `bringOnScreen` the heads of the groups the heading line names now, or that it names
+ *  none (`headingHeads`). */
+export function publishHeadingHeads(heads: string | undefined): void {
+  headingHeads = heads;
+}
+
+/** Whether the heading line stands over `element` where the page places it under the band: an
+ *  element of a view that offers the line groups, which is no group's head and holds none. A head
+ *  stands at the band's edge, where the line names its group in its place (`heading-line.tsx`'s
+ *  `headingAt`): placed under the line, it would leave the line on the group before it. */
+function underHeadingLine(element: HTMLElement): boolean {
+  const heads = headingHeads;
+  return heads !== undefined && !element.matches(heads) && element.querySelector(heads) === null;
+}
+
 /** How far from the band a target is placed when it has to be scrolled to: enough that it does
  *  not sit flush against it. */
 export const CLEARANCE = 8;
@@ -63,6 +88,12 @@ export const CLEARANCE = 8;
  * nothing guesses at it. An element already whole and clear is left where it is, so a key never
  * scrolls the page for nothing; one under the foot's box is scrolled up until its bottom clears
  * the box where it fits between the two, and to the top band otherwise.
+ *
+ * What stays at the top of the screen holds the heading line under the view row too (design part
+ * 3), wherever it stands over the element (`underHeadingLine`): its height is cleared as well
+ * (`HEADING_LINE_HEIGHT_PROPERTY`), so the element stands whole under all that stays. An entry
+ * of Decisions that "whole decision ›" landed on stood with its first 27 px under the line with
+ * a mouse, 39 px by touch. A group's head clears the band alone.
  *
  * Details' drawer (`margin/Margin.tsx`) is a layer over the page, the block included, with a
  * scroll box of its own: a target inside it is brought into that box, and the page under it,
@@ -80,7 +111,9 @@ export function bringOnScreen(element: HTMLElement): void {
     const value = Number.parseFloat(published.getPropertyValue(property));
     return Number.isFinite(value) ? value : 0;
   };
-  const clear = height(IDENTITY_HEIGHT_PROPERTY);
+  const clear =
+    height(IDENTITY_HEIGHT_PROPERTY) +
+    (underHeadingLine(element) ? height(HEADING_LINE_HEIGHT_PROPERTY) : 0);
   const floor = window.innerHeight - height(FOOT_HEIGHT_PROPERTY);
   const box = element.getBoundingClientRect();
   if (box.top >= clear && box.bottom <= floor) return;

@@ -41,6 +41,7 @@ import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
+import { bringOnScreen } from "../identity-block";
 import { documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import type { OutlineReads } from "../outline-reads";
@@ -834,15 +835,19 @@ export function DecisionsFilterBody({
   const footRows = `${headings}-agents-rows`;
   const partId = (part: IndexedPart): string => `${headings}-part-${part}`;
   // Takes the reader to one part from its link in the header: brings the part's heading to the
-  // top under the view row (`scroll-padding-top` clears what stays) and puts the focus on its
-  // first drawn row, or on the foot's control while the foot is folded.
+  // top under the view row (`scroll-padding-top` clears what stays), then its first drawn row
+  // whole under the heading line as well, by the page's one rule (`bringOnScreen`): placed by the
+  // part's heading alone, the row stood with its first 27 px under the line with a mouse and 39 px
+  // by touch. The focus goes to that row, or to the foot's control while the foot is folded.
   const jumpToPart = (part: IndexedPart): void => {
     const group = body.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(part)}"]`);
     if (group === null || group === undefined) return;
     placeInView(group, { block: "start" });
     const row = group.querySelector<HTMLElement>("[data-node-row]");
-    if (row !== null) row.focus({ preventScroll: true });
-    else if (part === "agents") footControl.current?.focus({ preventScroll: true });
+    if (row !== null) {
+      bringOnScreen(row);
+      row.focus({ preventScroll: true });
+    } else if (part === "agents") footControl.current?.focus({ preventScroll: true });
   };
   // The lines the body says over the list: each read that says which entries there are and
   // stands refused, the decisions before the questions, then the names' line (`namesLine`), as

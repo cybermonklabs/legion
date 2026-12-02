@@ -1,7 +1,14 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { act, renderHook } from "@testing-library/react";
 
-import { HEADER_SCROLLS_QUERY, useIdentityBlock } from "./identity-block";
+import {
+  bringOnScreen,
+  HEADER_SCROLLS_QUERY,
+  HEADING_LINE_HEIGHT_PROPERTY,
+  IDENTITY_HEIGHT_PROPERTY,
+  publishHeadingHeads,
+  useIdentityBlock,
+} from "./identity-block";
 
 /** Leaves the page `y` pixels down, as a scroll leaves `window.scrollY`. */
 function scrolledTo(y: number): void {
@@ -106,5 +113,51 @@ test("the header draws no shadow where it scrolls away", () => {
     } else {
       Object.defineProperty(window, "scrollY", scrollY);
     }
+  }
+});
+
+// Design part 3: what stays at the top of the screen holds the view's heading line, which hangs
+// under the band. The page's one rule places a row of a group under the line clear of it as well
+// - an entry of Decisions a link landed on stood with its first 27 px under it - and leaves a
+// group's head at the band's edge, where the line names its group in the head's place. Here the
+// band is 100 px and the line 36 px, and each element stands 110 px down, 40 px tall.
+test("a row under the heading line is placed clear of it, and a group's head clears the band alone", () => {
+  const root = document.documentElement;
+  root.style.setProperty(IDENTITY_HEIGHT_PROPERTY, "100px");
+  root.style.setProperty(HEADING_LINE_HEIGHT_PROPERTY, "36px");
+  const group = document.createElement("div");
+  group.innerHTML = '<div data-head=""></div><div data-row=""></div>';
+  document.body.append(group);
+  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 110, 300, 40)
+  );
+  const moves = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const moved = (element: Element | null): number[] => {
+    moves.mockClear();
+    bringOnScreen(element as HTMLElement);
+    return moves.mock.calls.map((call) => (call as unknown as [number, number])[1]);
+  };
+  try {
+    publishHeadingHeads("[data-head]");
+    // 110 px less the band, the line and the 8 px a placed row keeps from them.
+    expect(moved(group.querySelector("[data-row]")), "the row stayed under the line").toEqual([
+      -34,
+    ]);
+    expect(moved(group.querySelector("[data-head]")), "the head was placed under the line").toEqual(
+      []
+    );
+    expect(moved(group), "what holds a head was placed under the line").toEqual([]);
+    // A view that offers the line no groups draws none over its rows.
+    publishHeadingHeads(undefined);
+    expect(moved(group.querySelector("[data-row]")), "a row with no line over it moved").toEqual(
+      []
+    );
+  } finally {
+    publishHeadingHeads(undefined);
+    boxes.mockRestore();
+    moves.mockRestore();
+    group.remove();
+    root.style.removeProperty(IDENTITY_HEIGHT_PROPERTY);
+    root.style.removeProperty(HEADING_LINE_HEIGHT_PROPERTY);
   }
 });

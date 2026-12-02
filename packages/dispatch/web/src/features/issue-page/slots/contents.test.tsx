@@ -11,12 +11,13 @@ import {
   useNavigate,
   useNavigationType,
 } from "react-router-dom";
-
+import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { buildIssuePath, parseIssuePath } from "../../refs/page-routes";
 import { useKeymapScope } from "../../shell/keymap";
+import { useWatchReaderPlace } from "../current-point";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { TWO_THREADS } from "../outline-fixtures";
@@ -56,8 +57,17 @@ interface Held {
 
 /** The page's stage and its Contents slot at the address the router holds, under the page's own
  *  providers and in the issue's keymap scope, as the page's root draws them: the route read from
- *  the address at every render. */
-function AddressedPage({ held, issue }: { held: Held; issue: IssueDetails }): ReactNode {
+ *  the address at every render. With `watchesPlace`, in the page's frame and its content column,
+ *  with the watch of the reader's place the view row's slot keeps (`useWatchReaderPlace`). */
+function AddressedPage({
+  held,
+  issue,
+  watchesPlace = false,
+}: {
+  held: Held;
+  issue: IssueDetails;
+  watchesPlace?: boolean;
+}): ReactNode {
   const location = useLocation();
   held.address = createPath(location);
   held.move = useNavigationType();
@@ -65,22 +75,35 @@ function AddressedPage({ held, issue }: { held: Held; issue: IssueDetails }): Re
   useKeymapScope("issue");
   const route = parseIssuePath(location.pathname, location.search);
   if (route === undefined) throw new Error(`${location.pathname} names no route`);
-  return (
+  const page = (
     <ProvidersSlot issue={issue} route={route}>
       <StageSlot issue={issue} route={route} />
       <ContentsSlot issue={issue} route={route} />
     </ProvidersSlot>
   );
+  if (!watchesPlace) return page;
+  return (
+    <div data-issue-page="">
+      <PlaceWatch />
+      <div data-testid="issue-column">{page}</div>
+    </div>
+  );
+}
+
+/** The watch of the reader's place on the page, at an address that names no node. */
+function PlaceWatch(): ReactNode {
+  useWatchReaderPlace(undefined);
+  return null;
 }
 
 /** The page at `address`, and what its router holds. */
-function drawPage(address: string): { held: Held; view: RenderResult } {
+function drawPage(address: string, watchesPlace = false): { held: Held; view: RenderResult } {
   const held: Held = {};
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={[address]}>
       <AppProviders client={client}>
-        <AddressedPage held={held} issue={issueDetails()} />
+        <AddressedPage held={held} issue={issueDetails()} watchesPlace={watchesPlace} />
       </AppProviders>
     </MemoryRouter>
   );
@@ -212,6 +235,91 @@ test("Back after a Contents entry chosen at the page's top gives the top back, a
       window.scrollTo(0, 0);
       cleanup();
     }
+  }
+});
+
+// Check `c-contents-back` at the page's very top, as a phone draws it: the first thread's row
+// stands 595 px down under the header, and its body, which opens with the focus, takes it past
+// the screen's foot a turn after the commit that focuses it. The row a landing at the top
+// focuses places nothing of its own until the reader acts, so Back keeps the top: placed as its
+// body opened, it put the page back at 595 px at 390 by 844.
+test("Back after a Contents entry chosen at the page's top keeps the top as the row's body opens", async () => {
+  const user = userEvent.setup();
+  const original = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(private readonly report: ResizeObserverCallback) {}
+    disconnect(): void {}
+    observe(target: Element): void {
+      if (!target.matches("[data-node-row]")) return;
+      queueMicrotask(() => this.report([], this as unknown as ResizeObserver));
+    }
+    unobserve(): void {}
+  } as unknown as typeof ResizeObserver;
+  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.matches('[data-node-row][data-node-id="head-a"]')
+      ? new DOMRect(0, 595, 300, 400)
+      : new DOMRect(0, 0, 0, 0);
+  });
+  const page = drawPage(CONVERSATION);
+  try {
+    await rowTakesFocus(page.view, rowOf("head-a"), "the page's opening");
+    await user.click(await entryOf(page.view, "head-b"));
+    await rowTakesFocus(page.view, rowOf("head-b"), "the choice of the second thread's entry");
+    await go(page.held, -1);
+    await rowTakesFocus(page.view, rowOf("head-a"), "Back, from the page's top");
+    await afterFrameAndTasks();
+    expect(window.scrollY, "Back from the page's top left it scrolled").toBe(0);
+  } finally {
+    window.scrollTo(0, 0);
+    cleanup();
+    boxes.mockRestore();
+    globalThis.ResizeObserver = original;
+  }
+});
+
+// Check `c-contents-back` from a scrolled place: the page opened with the focus on the first
+// thread's row, and the reader scrolled on with a wheel, which moves no focus, to the first
+// thread's reply. The row they had is the one on the screen, which the page's watch of their
+// place reads (here, the reply alone), and not the focused row far above it: Back lands there.
+test("Back after a Contents entry chosen far below the focused row lands on the row the reader had scrolled to", async () => {
+  const user = userEvent.setup();
+  const original = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver = class {
+    constructor(private readonly report: IntersectionObserverCallback) {}
+    disconnect(): void {}
+    observe(target: Element): void {
+      if (target.getAttribute("data-node-id") !== "reply-a") return;
+      this.report(
+        [{ isIntersecting: true, target } as IntersectionObserverEntry],
+        this as unknown as IntersectionObserver
+      );
+    }
+    takeRecords(): IntersectionObserverEntry[] {
+      return [];
+    }
+    unobserve(): void {}
+  } as unknown as typeof IntersectionObserver;
+  // The first thread's row stands 2,000 px above the screen.
+  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.matches(rowOf("head-a").replace("[data-issue-body] ", ""))
+      ? new DOMRect(0, -2000, 300, 100)
+      : new DOMRect(0, 0, 0, 0);
+  });
+  const page = drawPage(CONVERSATION, true);
+  try {
+    await rowTakesFocus(page.view, rowOf("head-a"), "the page's opening");
+    await user.click(await entryOf(page.view, "head-b"));
+    await rowTakesFocus(page.view, rowOf("head-b"), "the choice of the second thread's entry");
+    await go(page.held, -1);
+    await rowTakesFocus(page.view, rowOf("reply-a"), "Back, to the row the reader had scrolled to");
+  } finally {
+    cleanup();
+    boxes.mockRestore();
+    globalThis.IntersectionObserver = original;
   }
 });
 
