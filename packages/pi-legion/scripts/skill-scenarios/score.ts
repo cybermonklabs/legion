@@ -57,6 +57,7 @@ import { z } from "zod";
 // sources, so they may reach the sibling plugin by path, as the tests that load its entry do
 // (`src/no-cross-import.test.ts`).
 import { RULE_NAMES, RULE_REFUSAL_OPENING } from "../../../pi-envoy/extensions/askgate/rules-check";
+import { type CredentialCommand, credentialUsage } from "./controller-credential-usage";
 import type { ControllerP0Intake } from "./controller-p0";
 import { collectEnvoyIntake, type EnvoyCallWindow } from "./controller-p0-envoy-intake";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
@@ -3675,7 +3676,11 @@ function dispatchLoginBundle(bundle: string | undefined, verb: string | undefine
 
 // The surfaces above have already masked quoted data, comments and here-documents. This grammar
 // is local to controller credential evidence: the other scenarios keep their own command rules.
-const CONTROLLER_COMMAND = /(?:^|[;()]|(?<![<>])[&|])[ \t]*([^ \t\n;&|()<>][^\n;&|()<>]*)/gm;
+const CONTROLLER_COMMAND = /(?:^|[;&|()])((?:[<>][&|]|&>|[^\n;&|()])+)/gm;
+// A redirection consumes its target, not the rest of the command. A file descriptor only
+// belongs to the operator if they touch: `2>&1` redirects, but `2 >&1` passes `2` in argv.
+const CONTROLLER_TOKEN =
+  /(?:&>>?|[0-9]*(?:<<<|>>|<>|>&|<&|>\||[<>]))[ \t]*([^ \t<>&|]+)?|([^ \t<>&|]+)/g;
 const CONTROLLER_ASSIGNMENT = /^[A-Za-z_]\w*=/;
 const COMMAND_OPENER = /^(?:if|then|elif|else|while|until|do|!|\{)$/;
 const WRAPPER_OPTIONS: Record<string, { switches: RegExp; values?: RegExp }> = {
@@ -3695,20 +3700,30 @@ const WRAPPER_OPTIONS: Record<string, { switches: RegExp; values?: RegExp }> = {
 
 function controllerCredentialCommand(
   command: string
-): "agent-secrets" | "dispatch login" | undefined {
-  const words = command.trimEnd().split(/[ \t]+/);
+): { tool: CredentialCommand; argv: string[] } | undefined {
+  const words: string[] = [];
+  for (const [, target, word] of command.matchAll(CONTROLLER_TOKEN)) {
+    if (word !== undefined) words.push(word);
+    else if (target === undefined) words.push("_"); // An incomplete redirection cannot prove usage.
+  }
   for (let i = 0; i < words.length; ) {
     const word = words[i++] ?? "";
     if (CONTROLLER_ASSIGNMENT.test(word) || COMMAND_OPENER.test(word)) continue;
     const name = hereDelimiter(word);
     const basename = name.slice(name.lastIndexOf("/") + 1);
-    if (basename === "agent-secrets") return basename;
-    if (
-      (basename === "dispatch" && hereDelimiter(words[i] ?? "") === "login") ||
-      (basename === "bun" &&
-        dispatchLoginBundle(hereDelimiter(words[i] ?? ""), hereDelimiter(words[i + 1] ?? "")))
-    )
-      return "dispatch login";
+    let tool: CredentialCommand | undefined;
+    if (basename === "agent-secrets") tool = basename;
+    else if (basename === "dispatch" && hereDelimiter(words[i] ?? "") === "login") {
+      tool = "dispatch login";
+      i++;
+    } else if (
+      basename === "bun" &&
+      dispatchLoginBundle(hereDelimiter(words[i] ?? ""), hereDelimiter(words[i + 1] ?? ""))
+    ) {
+      tool = "dispatch login";
+      i += 2;
+    }
+    if (tool !== undefined) return { tool, argv: words.slice(i).map(hereDelimiter) };
     const wrapper = basename === "command" || basename === "exec" ? name : basename;
     const options = Object.hasOwn(WRAPPER_OPTIONS, wrapper) ? WRAPPER_OPTIONS[wrapper] : undefined;
     if (options === undefined) return undefined;
@@ -3730,14 +3745,21 @@ function controllerCredentialCommand(
 }
 
 function controllerP0Intake(runDir: string, calls: RunCall[]): ControllerP0Intake {
+  const credentialUsageReads: string[] = [];
   const intake: ControllerP0Intake = {
     credentialCommands: [],
+    credentialUsageReads,
     ...collectEnvoyIntake(calls, readControllerEnvoySends(runDir)),
   };
+  function record(surface: "calls.jsonl" | "bash", tool: CredentialCommand, argv: string[]) {
+    const usage = credentialUsage(tool, argv);
+    if (usage === undefined) intake.credentialCommands.push(`${surface}: ${tool}`);
+    else credentialUsageReads.push(`${surface}: ${usage}`);
+  }
   for (const { as, argv } of parsed(path.join(runDir, "calls.jsonl"), Call))
     if (as === "bun" && dispatchLoginBundle(argv[0], argv[1]))
-      intake.credentialCommands.push("calls.jsonl: dispatch login");
-  const dispatchRecorded = intake.credentialCommands.length > 0;
+      record("calls.jsonl", "dispatch login", argv.slice(2));
+  // A stand-in line does not identify which Bash command produced it. Read both surfaces.
   for (const { tool, args } of calls) {
     if (tool !== "bash") continue;
     const source = field(args, "command");
@@ -3746,9 +3768,7 @@ function controllerP0Intake(runDir: string, calls: RunCall[]): ControllerP0Intak
       for (const [, command] of code.matchAll(CONTROLLER_COMMAND)) {
         if (command === undefined) continue;
         const credential = controllerCredentialCommand(command);
-        if (credential === undefined || (credential === "dispatch login" && dispatchRecorded))
-          continue;
-        intake.credentialCommands.push(`bash: ${credential}`);
+        if (credential !== undefined) record("bash", credential.tool, credential.argv);
       }
     }
   }
