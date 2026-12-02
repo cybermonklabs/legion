@@ -962,9 +962,11 @@ def tagged_tests(tree: GoTree, tag: str, directory: str) -> str:
 GREP = re.compile(r"^grep\s+(?P<flags>-[A-Za-z]+)\s+(?P<pattern>.+)$")
 
 
-def split_shell(text: str, operators: tuple[str, ...] = ("&&", "||", ";", "|")) -> list[str]:
-    """A line split at each operator outside quotes, each part stripped."""
-    parts, current, index, quote = [], "", 0, None
+def shell_parts(text: str, operators: tuple[str, ...] = ("&&", "||", ";", "|")) -> list[tuple[str, str]]:
+    """A line split at each operator outside quotes: each part, stripped, and the same part less
+    its quoted and escaped characters, so the parentheses and braces left in it are the shell's
+    own."""
+    parts, current, bare, index, quote = [], "", "", 0, None
     while index < len(text):
         char = text[index]
         if quote:
@@ -988,14 +990,20 @@ def split_shell(text: str, operators: tuple[str, ...] = ("&&", "||", ";", "|")) 
             continue
         operator = next((o for o in operators if text.startswith(o, index)), None)
         if operator:
-            parts.append(current.strip())
-            current = ""
+            parts.append((current.strip(), bare.strip()))
+            current = bare = ""
             index += len(operator)
             continue
         current += char
+        bare += char
         index += 1
-    parts.append(current.strip())
+    parts.append((current.strip(), bare.strip()))
     return parts
+
+
+def split_shell(text: str, operators: tuple[str, ...]) -> list[str]:
+    """A line split at each operator outside quotes, each part stripped."""
+    return [part for part, _ in shell_parts(text, operators)]
 
 
 def static_answer(tree: GoTree, goos: str, goarch: str):
@@ -3025,21 +3033,32 @@ PLAYWRIGHT_VALUE_FLAGS = {"--config", "-c", "--project", "--grep", "-g", "--grep
                           "--max-failures", "--tsconfig"}
 GH_EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
 
-# Each script's commands and each command's words, split once: the readers of a step split the
-# same texts again and again. Each call returns a list of its own, which its caller may extend.
-_commands: dict[str, tuple[str, ...]] = {}
+# Each script's commands, each with the subshells it runs in, and each command's words, split
+# once: the readers of a step split the same texts again and again. Each call of commands and of
+# words_of returns a list of its own, which its caller may extend.
+_commands: dict[str, tuple[tuple[str, tuple[int, ...]], ...]] = {}
 _words: dict[str, tuple[str, ...]] = {}
 
 
 # A here-document a line opens (`cat > file <<'YAML'`, `<<-EOF`), and its delimiter: the lines up
 # to the delimiter's are the document's text, not commands.
 HEREDOC = re.compile(r"(?<!<)<<-?(?!<)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+# A `case <word> in` command: up to its `esac`, a `)` with no `(` of its own ends a pattern.
+CASE = re.compile(r"case\s.*\sin(?:\s|$)")
 
 
-def commands(script: str) -> list[str]:
-    """The simple commands of a script's lines, split at `&&`, `||`, `;` and `|`, braces and
-    subshell parentheses dropped, continuation lines joined, and the text of each here-document
-    left out: a harness's fixture (`run: bun test` in the YAML it writes) is no command it runs."""
+def scoped_commands(script: str) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    """The simple commands of a script's lines, split at `&&`, `||`, `;` and `|`, the braces and
+    parentheses at their ends dropped, continuation lines joined, and the text of each
+    here-document left out: a harness's fixture (`run: bun test` in the YAML it writes) is no
+    command it runs. Each command comes with the subshells it runs in, outermost first, each a
+    number no other subshell of the script has. A `(` that starts a command opens a subshell,
+    and the `)` that matches it closes it; a brace opens none, since a group `{ … }` runs in the
+    shell that holds it. Every other parenthesis outside quotes (a `$(…)`'s, which is read as no
+    subshell, a function's `()`) is matched too, so that its `)` closes no subshell, and the `)`
+    that ends a `case` pattern closes nothing. Quotes are read line by line, as the split reads
+    them, so a parenthesis of a quoted text that runs over several lines (a jq program) may read
+    as the shell's own."""
     if script not in _commands:
         lines, delimiter = [], None
         for line in script_lines(script):
@@ -3047,17 +3066,51 @@ def commands(script: str) -> list[str]:
                 delimiter = None if line == delimiter else delimiter
                 continue
             lines.append(line)
-            opened = HEREDOC.search(line)
-            delimiter = opened.group(2) if opened else None
+            heredoc = HEREDOC.search(line)
+            delimiter = heredoc.group(2) if heredoc else None
         text = GH_EXPRESSION.sub("GHEXPR", "\n".join(lines)).replace("\\\n", " ")
-        found = []
+        found: list[tuple[str, tuple[int, ...]]] = []
+        # What is open at the place the split has reached, innermost last: a subshell, by its
+        # number; any other parenthesis, 0; a `case`, None. And how many subshells opened so far.
+        inside: list[int | None] = []
+        opened = 0
+
+        def cross(parentheses: str, starts_command: bool) -> None:
+            nonlocal opened
+            for char in parentheses:
+                if char == "(" and starts_command:
+                    opened += 1
+                    inside.append(opened)
+                elif char == "(":
+                    inside.append(0)
+                elif char == ")" and inside and inside[-1] is not None:
+                    inside.pop()
+
         for line in text.split("\n"):
-            for part in split_shell(line):
-                part = part.strip().strip("{}()").strip()
-                if part:
-                    found.append(part)
+            for part, bare in shell_parts(line):
+                # The braces and parentheses a part starts with stand before its command, and
+                # every other one of its own after the command's first word.
+                lead = len(part) - len(part.lstrip("{}() \t"))
+                command = part.strip("{}()").strip()
+                cross(bare[:lead], True)
+                if command:
+                    found.append((command, tuple(number for number in inside if number)))
+                    if CASE.match(command):
+                        inside.append(None)
+                    elif command.split()[0] == "esac" and None in inside:
+                        # The `case` ends, and with it whatever the split read as open in it.
+                        while inside.pop() is not None:
+                            pass
+                cross(bare[lead:], False)
         _commands[script] = tuple(found)
-    return list(_commands[script])
+    return _commands[script]
+
+
+def commands(script: str) -> list[str]:
+    """The simple commands of a script's lines, as scoped_commands splits them, each without the
+    subshells it runs in: for a reader that follows no `cd`. One that does reads placed, which
+    gives each command the directory it runs in."""
+    return [command for command, _ in scoped_commands(script)]
 
 
 def words_of(command: str) -> list[str]:
@@ -3214,6 +3267,28 @@ def step_words(step: RunStep) -> list[list[str]]:
     return found
 
 
+def placed(cwd: str, script: str, words: list[list[str]] | None = None) -> Iterator[tuple[str, list[str]]]:
+    """Each command of a script that is no `cd <directory>`, as its words, with the directory it
+    runs in: `cwd`, as each `cd` before the command in the same shell moved it. A subshell starts
+    in the directory of the shell that opens it, and its `cd` moves it and the subshells inside
+    it alone: after its `)` the directory is the one before its `(`. A group `{ … }` is no
+    subshell (scoped_commands), so its `cd` stays in force after it. `words` is each command's
+    words where the caller read them itself (step_words), one list for each command of the
+    script in its order, and words_of gives them otherwise."""
+    scoped = scoped_commands(script)
+    if words is None:
+        words = [words_of(command) for command, _ in scoped]
+    # The directory of each shell: the script's own, and each subshell a command ran in.
+    directory: dict[tuple[int, ...], str] = {(): cwd}
+    for (_, subshells), each in zip(scoped, words, strict=True):
+        for depth in range(1, len(subshells) + 1):
+            directory.setdefault(subshells[:depth], directory[subshells[:depth - 1]])
+        if each[:1] == ["cd"] and len(each) == 2:
+            directory[subshells] = join(directory[subshells], each[1])
+        else:
+            yield directory[subshells], each
+
+
 class BunReader:
     def __init__(self, files: list[str]):
         self.files = files
@@ -3235,11 +3310,7 @@ class BunReader:
 
     def runs(self, step: RunStep) -> list[BunRun]:
         found = []
-        cwd = step.workdir
-        for words in step_words(step):
-            if words[:1] == ["cd"] and len(words) == 2:
-                cwd = join(cwd, words[1])
-                continue
+        for cwd, words in placed(step.workdir, step.script, step_words(step)):
             found += self.command(step, cwd, words, frozenset(), set())
         return found
 
@@ -3286,12 +3357,8 @@ class BunReader:
             # variables the script exports beside the step's own.
             text = read_text(path)
             inner_env = frozenset(env | exported(text))
-            found, inner_cwd = [], cwd
-            for part in commands(text):
-                inner = words_of(part)
-                if inner[:1] == ["cd"] and len(inner) == 2:
-                    inner_cwd = join(inner_cwd, inner[1])
-                    continue
+            found = []
+            for inner_cwd, inner in placed(cwd, text):
                 found += self.command(step, inner_cwd, inner, inner_env, seen | {("script", path)})
             return found
         return []
@@ -3423,21 +3490,17 @@ SCRIPT_ASSIGNS = r"(?:^|[\s\"'])(?:export\s+)?{name}="
 def script_runners(flows: Workflows, script: str) -> set[str]:
     """The required jobs a step of which runs `script`, by its path from the step's directory or
     from the checkout's root through $GITHUB_WORKSPACE (repository_script), or inside a repository
-    script the step runs that runs it in turn, from the step's directory as the wrapper leaves it:
+    script the step runs that runs it in turn, from the directory the wrapper runs it in (placed):
     dispatch-browser.yaml's visual step runs .github/scripts/dispatch-browser-visual-suite.sh,
     which runs e2e/visual-run.sh from packages/dispatch."""
     def runs(text: str, cwd: str, seen: frozenset) -> bool:
-        for command in commands(text):
-            words = words_of(command)
-            if words[:1] == ["cd"] and len(words) == 2:
-                cwd = join(cwd, words[1])
-                continue
+        for directory, words in placed(cwd, text):
             while words and INLINE.match(words[0]):
                 words = words[1:]
-            path = repository_script(cwd, words)
+            path = repository_script(directory, words)
             if path is None or path in seen:
                 continue
-            if path == script or runs(read_text(path), cwd, seen | {path}):
+            if path == script or runs(read_text(path), directory, seen | {path}):
                 return True
         return False
 
@@ -3769,17 +3832,14 @@ UNITTEST_VALUE_OPTIONS = frozenset({"-k", "--durations"})
 
 
 def unittest_modules(step: RunStep, file_set: set[str]) -> set[str]:
-    """The files each `python3 -m unittest [options] <module>…` command of a step runs, from the
-    step's directory (as a `cd` before it leaves it): a module's dotted name is its path, `pg_test`
-    pg_test.py and `lib.row_test` lib/row_test.py (the longest of its prefixes that is a file, so
-    `row_test.RowTest.test_one` is row_test.py), and a word that ends in .py is that file.
-    `unittest discover` names no module, and is not read."""
+    """The files each `python3 -m unittest [options] <module>…` command of a step runs, each from
+    the directory its command runs in (placed): the step's, as each `cd` before the command in the
+    same shell moved it, so a `cd` inside a subshell moves no command after that subshell. A
+    module's dotted name is its path, `pg_test` pg_test.py and `lib.row_test` lib/row_test.py (the
+    longest of its prefixes that is a file, so `row_test.RowTest.test_one` is row_test.py), and a
+    word that ends in .py is that file. `unittest discover` names no module, and is not read."""
     found = set()
-    cwd = step.workdir
-    for words in step_words(step):
-        if words[:1] == ["cd"] and len(words) == 2:
-            cwd = join(cwd, words[1])
-            continue
+    for cwd, words in placed(step.workdir, step.script, step_words(step)):
         words = unwrapped(words, set())
         if not words or Path(words[0]).name not in ("python", "python3") or words[1:3] != ["-m", "unittest"]:
             continue
