@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -603,6 +604,10 @@ func TestALongLegionGhCallWritesItsLineWhileItRuns(t *testing.T) {
 // call's line names the guard whole, the read's source and its one REST request. A call the shared
 // check alone read makes no such read. Where the call can make no file for the hand-over (no state
 // directory), the read writes its own line, marked as the guard's read.
+//
+// The hand-over's file is under the state home the call log is under (leakguard.StateHome): a call
+// told no XDG_STATE_HOME, or a relative one, under a HOME hands its counts over all the same, and
+// keeps its call log under `$HOME/.local/state` and nothing beside its working directory.
 func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 	t.Parallel()
 	write := []string{"pr", "comment", "1", "-R", "acme/widgets", "--body", "a plain comment"}
@@ -610,12 +615,16 @@ func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 		name               string
 		args               []string
 		noState            bool
+		relativeState      string
+		home               bool
 		guard, source      string
 		guardREST, ownRead int
 	}{
 		{name: "a write guarded whole", args: write, guard: ghGuardWhole, source: "github", guardREST: 1},
 		{name: "a read the check alone cleared", args: []string{"pr", "view", "1", "-R", "acme/widgets"}, guard: ghCheckedOnlyVisibility},
 		{name: "a write with no state directory", args: write, noState: true, guard: ghGuardWhole, source: "github", ownRead: 1},
+		{name: "a write with no XDG_STATE_HOME, under a HOME", args: write, noState: true, home: true, guard: ghGuardWhole, source: "github", guardREST: 1},
+		{name: "a write with a relative XDG_STATE_HOME, under a HOME", args: write, relativeState: "state", home: true, guard: ghGuardWhole, source: "github", guardREST: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -624,7 +633,15 @@ func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 			if tc.noState {
 				delete(env, "XDG_STATE_HOME")
 			}
-			_, wait := ghShim(t, t.TempDir(), "", env, "", tc.args...)
+			if tc.relativeState != "" {
+				env["XDG_STATE_HOME"] = tc.relativeState
+			}
+			home := t.TempDir()
+			if tc.home {
+				env["HOME"] = home
+			}
+			dir := t.TempDir()
+			_, wait := ghShim(t, dir, "", env, "", tc.args...)
 			run := wait()
 			if run.code != 7 {
 				t.Fatalf("legion gh %q = exit %d, stderr %q; want gh's exit 7", tc.args, run.code, run.stderr)
@@ -651,6 +668,17 @@ func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 			for _, read := range reads {
 				if read["command"] != "api" || number(read, "rest") != 1 || read["repository"] != "acme/widgets" {
 					t.Errorf("the guard's read's own line is %v, want `api` with one REST request of acme/widgets", read)
+				}
+			}
+			if !tc.home {
+				return
+			}
+			if log := filepath.Join(home, ".local", "state", "legion-gh", "calls.log"); !strings.Contains(readRecord(t, log), `path="pr comment"`) {
+				t.Errorf("the call log %s holds no line of the call", log)
+			}
+			if tc.relativeState != "" {
+				if _, err := os.Lstat(filepath.Join(dir, tc.relativeState)); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("the call made %s beside its working directory (%v), want nothing there: a relative XDG_STATE_HOME is no state home", tc.relativeState, err)
 				}
 			}
 		})

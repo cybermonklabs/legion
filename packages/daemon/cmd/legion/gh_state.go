@@ -9,13 +9,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The stores `legion gh` keeps under a legion-gh directory, its call log (appendGhCallLog) in the
-// role's state home, $XDG_STATE_HOME where the pane holds one and $HOME/.local/state where it does
+// The stores `legion gh` keeps under a legion-gh directory, its call log (appendGhCallLog) and the
+// file its guard's visibility reads hand their counts through (openGuardFile) in the role's state
+// home, $XDG_STATE_HOME where the pane holds an absolute one and $HOME/.local/state where it does
 // not (leakguard.StateHome), and its copies of gh's help (ghHelpKeep) in the role's own state
 // volume (or the state home where there is none), make their directories, open their files and
-// write them through these helpers, so both hold one rule: a directory that is no link, and a file
-// that is no link, each owned by this process's user with no permission for its group or for
-// others (ghPrivate), and a file written whole or not at all (ghReplaceFile).
+// write them through these helpers, so all of them hold one rule: a directory that is no link, and
+// a file that is no link, each owned by this process's user with no permission for its group or
+// for others (ghPrivate), and a file written whole or not at all (ghReplaceFile).
 
 // ghStateDir makes dir with mode 0700 where it is missing and says whether it is one this user may
 // write a store into: a directory, not a link to one, owned by uid, which it then sets to mode 0700.

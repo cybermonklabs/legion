@@ -422,7 +422,8 @@ func TestGhHelpKeepReadsEachHelpOnce(t *testing.T) {
 // the helps under the home's own state directory, `$HOME/.local/state` (leakguard.StateHome),
 // rather than keeping none: a tmux pane inherits the operator's environment, which need name no
 // state home, and a pane that kept nothing would start gh for every help of every call. A call
-// that is told neither variable still keeps nothing and reads each help from gh again.
+// told a relative XDG_STATE_HOME keeps them there too, since a relative value is no state home,
+// and a call that is told neither variable still keeps nothing and reads each help from gh again.
 func TestTheGhHelpCacheFallsBackToHomeLocalState(t *testing.T) {
 	t.Parallel()
 	stub, log := loggingGh(t)
@@ -443,6 +444,11 @@ func TestTheGhHelpCacheFallsBackToHomeLocalState(t *testing.T) {
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
 		t.Fatalf("the keep's directory %s = %v, %v; want a directory of mode 0700", dir, info, err)
+	}
+	relative := maps.Clone(env)
+	relative["XDG_STATE_HOME"] = "relative/state"
+	if keep := newGhHelpKeep(context.Background(), stub, none, relative, nil); keep.dir != dir {
+		t.Errorf("a call told the relative XDG_STATE_HOME %q keeps its helps in %q, want %s", relative["XDG_STATE_HOME"], keep.dir, dir)
 	}
 
 	homeless := map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"], "XDG_DATA_HOME": env["XDG_DATA_HOME"]}

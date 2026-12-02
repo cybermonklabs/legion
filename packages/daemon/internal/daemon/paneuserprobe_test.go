@@ -74,17 +74,20 @@ func (s probeSwitch) Host(_ context.Context, op string, request any, answer func
 // The rows are the whole of what the probe refuses: a sudo rule that does not work or that names
 // the wrong user, a kernel that hides the pane user's processes from the daemon, a pane
 // environment sudo dropped a name from, each key of the daemon's own that the pane user can read,
-// and an overlay a pane names and that user cannot. Three rows are deployments that pass: one
+// and an overlay a pane names and that user cannot. The rows that pass are deployments too: one
 // overlay several roles name, which is asked about once; the pane seed, which is every pane's by
-// design; and a host where none of the keys is readable, which is what the operator is asked for.
+// design; a host where none of the keys is readable, which is what the operator is asked for; and
+// a /proc mounted with `hidepid` whose `gid=` is a group of the daemon's, which is the other
+// remedy the refusal of a hiding /proc names.
 func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	// The account stands for the operator's pane user: not root, not this process's own.
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
-	// The daemon's own environment, as boot read it. LEDGER_ENDPOINT is the operator's own
-	// variable, which every pane carries and sudo must not drop.
-	environ := []string{"PATH=/usr/bin:/bin", "LEDGER_ENDPOINT=https://ledger.example"}
+	// The daemon's own environment, as boot read it. LEDGER_ENDPOINT and PYTHONPATH are the
+	// operator's own variables, which every pane carries and sudo must not drop; sudo's built-in
+	// env_delete list holds PYTHONPATH.
+	environ := []string{"PATH=/usr/bin:/bin", "LEDGER_ENDPOINT=https://ledger.example", "PYTHONPATH=/opt/ledger/python"}
 	paneEnv := tmux.PaneUserEnvironment(environ, account)
 
 	write := func(name string) string {
@@ -137,6 +140,19 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	// them.
 	arrived := append(slices.Sorted(maps.Keys(paneEnv)), "SUDO_USER")
 	good := paneuser.SelfTestAnswer{UID: account.UID, GID: account.GID, PID: os.Getpid(), Names: arrived}
+	// hidingProc is a /proc whose mount options are options and where the helper's pid is gone, as
+	// it is once the helper has exited, so the daemon judges the mount's options alone.
+	hidingProc := func(options string) func(string) ([]byte, error) {
+		return func(path string) ([]byte, error) {
+			if path == "/proc/self/mountinfo" {
+				return []byte("22 1 0:5 / / rw shared:1 - ext4 /dev/root rw\n23 28 0:21 / /proc rw,relatime shared:12 - proc proc " + options + "\n"), nil
+			}
+			return nil, fs.ErrNotExist
+		}
+	}
+	// The daemon's own groups as the rows' kernel counts them: its gid, 1000, and one
+	// supplementary group.
+	theDaemonsGroups := []int{1000, 1007}
 
 	for _, tc := range []struct {
 		name     string
@@ -146,6 +162,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		self     func(*paneuser.SelfTestAnswer)
 		selfErr  error
 		readProc func(string) ([]byte, error)
+		groups   []int
 		says     []string
 		absent   []string
 	}{
@@ -157,22 +174,45 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			says: []string{"ran as this daemon's own user"}},
 		{name: "the helper ran as a third user", self: func(a *paneuser.SelfTestAnswer) { a.UID = account.UID + 7 },
 			says: []string{fmt.Sprintf("ran as uid %d", account.UID+7)}},
+		// The name is the operator's own and no env_delete of the operator's names it, as with a
+		// name sudo's built-in list drops: the refusal names the two remedies that let it through.
 		{name: "sudo dropped a name of the pane environment",
 			self: func(a *paneuser.SelfTestAnswer) {
 				a.Names = slices.DeleteFunc(slices.Clone(arrived), func(name string) bool { return name == "LEDGER_ENDPOINT" })
 			},
-			says: []string{"sudo dropped LEDGER_ENDPOINT", "SETENV"}, absent: []string{"https://ledger.example"}},
+			says: []string{"sudo dropped LEDGER_ENDPOINT", "`Defaults:<daemon user> env_delete -= \"LEDGER_ENDPOINT\"`",
+				"take them out of the daemon's own environment"},
+			absent: []string{"https://ledger.example", "SETENV", "no env_delete"}},
+		{name: "sudo dropped two names, as its built-in env_delete list drops PYTHONPATH",
+			self: func(a *paneuser.SelfTestAnswer) {
+				a.Names = slices.DeleteFunc(slices.Clone(arrived), func(name string) bool { return name == "LEDGER_ENDPOINT" || name == "PYTHONPATH" })
+			},
+			says: []string{"sudo dropped LEDGER_ENDPOINT, PYTHONPATH", "`Defaults:<daemon user> env_delete -= \"LEDGER_ENDPOINT PYTHONPATH\"`",
+				"take them out of the daemon's own environment"},
+			absent: []string{"https://ledger.example", "/opt/ledger/python"}},
 		{name: "the kernel refuses the daemon the helper's own /proc entry",
 			readProc: func(string) ([]byte, error) { return nil, fs.ErrPermission },
-			says:     []string{"hides that user's processes from the daemon", "hidepid=0"}},
+			says:     []string{"hides that user's processes from the daemon", "hidepid=0", "a `gid=` naming a group the daemon's own user is in"}},
 		{name: "the /proc mount hides it outright",
-			readProc: func(path string) ([]byte, error) {
-				if path == "/proc/self/mountinfo" {
-					return []byte("23 28 0:21 / /proc rw,relatime shared:12 - proc proc rw,hidepid=2\n"), nil
-				}
-				return nil, fs.ErrNotExist
-			},
-			says: []string{"/proc is mounted hidepid=2"}},
+			readProc: hidingProc("rw,hidepid=2"),
+			says:     []string{"/proc is mounted hidepid=2 and no gid=", "hidepid=0", "a `gid=` naming a group the daemon's own user is in"}},
+		// What the refusal tells the operator to do passes: the mount's `gid=` names the daemon's
+		// own gid, or one of its supplementary groups, and the kernel shows that group every
+		// process.
+		{name: "the /proc mount shows every process to the daemon's own group",
+			readProc: hidingProc("rw,gid=1000,hidepid=invisible")},
+		{name: "the /proc mount shows every process to a supplementary group of the daemon's",
+			readProc: hidingProc("rw,gid=1007,hidepid=noaccess")},
+		{name: "the /proc mount names no gid=, and the daemon is in group 0, the kernel's default",
+			readProc: hidingProc("rw,hidepid=invisible"), groups: []int{0}},
+		{name: "the /proc mount shows every process to a group the daemon is not in",
+			readProc: hidingProc("rw,gid=1001,hidepid=invisible"),
+			says: []string{"/proc is mounted hidepid=invisible,gid=1001, a group this daemon is not a member of",
+				"hidepid=0", "a `gid=` naming a group the daemon's own user is in"}},
+		{name: "hidepid=ptraceable hides it from the daemon whatever its groups",
+			readProc: hidingProc("rw,gid=1000,hidepid=ptraceable"),
+			says:     []string{"/proc is mounted hidepid=ptraceable", "Mount /proc with hidepid=0", "whatever groups it is in"},
+			absent:   []string{"a `gid=` naming"}},
 		{name: "the configuration file holds the database URL", cfg: withDSN, readable: []string{withDSNPath},
 			says: []string{"the configuration file", withDSNPath, "chmod o-rwx,g-rwx"}},
 		{name: "the configuration file holds an App's private key", cfg: withAppKey, readable: []string{withAppKeyPath},
@@ -238,9 +278,14 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			if readProc == nil {
 				readProc = os.ReadFile
 			}
+			groups := tc.groups
+			if groups == nil {
+				groups = theDaemonsGroups
+			}
 			probe := paneUserProbe{
 				host:    probeSwitch{self: self, selfErr: tc.selfErr, readable: readable},
 				account: account, cfg: tc.cfg, paneEnv: paneEnv, lookup: lookup(tc.environ), readProc: readProc,
+				groups: func() []int { return groups },
 			}
 
 			err := probe.run(context.Background())
@@ -378,7 +423,7 @@ func TestRealBootProbeThroughTheSudoRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Config{OperatorTokenFile: key, RoleConfigFiles: map[claim.Role][]string{claim.RoleTester: {overlay}}}
-	probe := paneUserProbe{host: host, account: account, cfg: cfg, paneEnv: paneEnv, lookup: lookup(nil), readProc: os.ReadFile}
+	probe := paneUserProbe{host: host, account: account, cfg: cfg, paneEnv: paneEnv, lookup: lookup(nil), readProc: os.ReadFile, groups: daemonGroups}
 
 	if err := probe.run(t.Context()); err != nil {
 		t.Fatalf("the boot probe through the operator's sudo rule: %v", err)

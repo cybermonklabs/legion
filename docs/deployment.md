@@ -333,7 +333,7 @@ A caller's own `GH_DEBUG` never reaches gh, so no caller reads gh's debug output
 gh logs a request its on-disk cache answers as a request, so `cached` counts those that took under a millisecond and did not fail, which no round trip to GitHub does; `rest`, `graphql` and `other_hosts` include them.
 gh's request lines show no status, so a 304 is not counted apart.
 A call is not counted, and its line says `counted: false` and why, where the caller's standard error is a terminal, which gh reads its spinner and colour from, except `gh api --verbose`, which is counted from its standard output; where it is `gh attestation` with a terminal standard output; where it is `gh api --verbose` with a terminal standard output; and where no pipe could be made to read gh's output through.
-`guard` is how much of the leak guard ran (`none`, `whole`, `checked-only`, `no-rules` or `refused`), `guard_source` where its visibility answer came from, and `guard_rest` and `guard_graphql` the requests of its own visibility reads, which hand their counts to the call's line through a file under `$XDG_STATE_HOME/legion-gh`; a read with no such file, such as a push's pre-push hook's, writes a line of its own with `visibility_read: true`.
+`guard` is how much of the leak guard ran (`none`, `whole`, `checked-only`, `no-rules` or `refused`), `guard_source` where its visibility answer came from, and `guard_rest` and `guard_graphql` the requests of its own visibility reads, which hand their counts to the call's line through a file under the state home's `legion-gh` (`$XDG_STATE_HOME/legion-gh`, or `$HOME/.local/state/legion-gh` where that variable is unset or relative); a read with no such file, such as a push's pre-push hook's, writes a line of its own with `visibility_read: true`.
 A call that runs longer writes a line every 50 seconds while gh runs, with `final: false`; each line counts what the call made since its previous line, so a sum over any span counts each request once.
 Once gh has exited, `legion gh` passes on all it wrote, and stops reading after 2 seconds with nothing more from a process gh left holding its output, whose later writes then reach no one.
 `legion gh auth git-credential` writes a line only where it reads a fork from GitHub, for a fork whose owner the bundle holds no directory for: that one REST read, with `GH_CONFIG_DIR`'s token; its line of the call log then names that fork as its repository.
@@ -1480,8 +1480,19 @@ Write it in a file of its own under `/etc/sudoers.d`, mode 0440, and check it wi
 `NOPASSWD` is needed because nobody is at a terminal to type a password, and `SETENV` because the
 daemon runs the helper with `sudo -n -E -H -u <pane user>`: the environment it keeps is the one
 the daemon computed for that user, and a rule without `SETENV` refuses the call.
-Write no `env_delete` or `env_check` of the names a pane carries; the boot refuses, naming each
-name sudo dropped, where either takes one away.
+`-E` keeps that environment only as far as sudo and the dynamic linker let it through, and the
+boot refuses, naming each name that did not arrive.
+sudo applies its `env_delete` and `env_check` lists to what `-E` keeps, its built-in lists among
+them, so it drops a name though no rule of the operator's names it: the built-in `env_delete`
+list holds `PYTHONPATH`, `TERMINFO` and others, and `sudo -V`, run as root, prints both lists.
+A `Defaults` line for the daemon's user lets such a name through:
+`Defaults:legion env_delete -= "PYTHONPATH"` for a name an `env_delete` list dropped (one name, or
+several in one quoted list), and `Defaults:legion env_check -= "<name>"` for one `env_check`
+dropped, a list whose names, such as `LANG` or `TZ`, sudo drops only for a value it deems unsafe.
+Taking the name out of the daemon's own environment works whatever dropped it.
+The dynamic linker drops `LD_LIBRARY_PATH`, `LD_PRELOAD` and a few more names from the
+environment of every set-user-ID program, sudo among them, before sudo reads it, so for those
+names that is the only remedy.
 The rule admits `worker-shim` and nothing else: every pane and every helper is that one command,
 so the daemon can act as the pane user for its panes and for nothing else on the host.
 
@@ -1620,8 +1631,11 @@ moved with neither user.
 Boot proves the rule works before it starts anything.
 It runs `legion worker-shim host self-test` through the switch, and refuses a run that fails
 (quoting sudo's first line of standard error), a uid that is root's, the daemon's own or not the
-pane user's, a `/proc/<pid>/stat` the daemon cannot read, which is `hidepid` and would have
-supervision read every pane as gone, and a name of the pane environment that did not arrive.
+pane user's, a `/proc/<pid>/stat` of that user's the daemon cannot read or a `/proc` mounted
+with a `hidepid` that hides that user's processes from the daemon (any but `0` or `off`, unless
+the daemon's user is in the group its `gid=` names and the value is not `ptraceable`), which
+would have supervision read every pane as gone, and a name of the pane environment that did not
+arrive.
 It then asks that user, through `legion worker-shim host can-read`, which of the daemon's own
 keys it can read — the `legion.yaml` that holds `postgres_dsn` or an inline `private_key`, each
 NATS seed or service token file the file or the environment names, `operator_token_file`, the
@@ -1766,27 +1780,42 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    second agent on the same claim and branch.
 2. Put each claim's session file where its pane's Oh My Pi keeps sessions, in a folder one level
    down, under its recorded file name (`<timestamp>_<session id>.jsonl`): either at the recorded
-   path itself, or in one of the two sessions directories a launch searches. The first is the
-   pane's own, read from the environment the pane inherits: `<HOME>/.omp/agent/sessions`, or
-   `<HOME>/.omp/profiles/<profile>/agent/sessions` when the daemon's environment or `pane_env`
-   sets `OMP_PROFILE` or `PI_PROFILE`, or `$XDG_DATA_HOME/omp[/profiles/<profile>]/sessions` when
-   that directory already exists. The second, searched after it, is the directory this daemon's
-   panes used before the release that stopped moving their XDG base directories,
+   path itself, or in one of the two sessions directories a launch searches.
+   The first is the pane's own, read from the environment the pane inherits:
+   `<HOME>/.omp/agent/sessions`, or `<HOME>/.omp/profiles/<profile>/agent/sessions` when the
+   daemon's environment or `pane_env` sets `OMP_PROFILE` or `PI_PROFILE`, or
+   `$XDG_DATA_HOME/omp[/profiles/<profile>]/sessions` when that directory already exists.
+   The second, searched after it, is the directory this daemon's panes used before the release
+   that stopped moving their XDG base directories,
    `<state_dir>/home/.local/share/omp[/profiles/<profile>]/sessions`, again only when it already
    exists; a session found there is resumed where it is, and the launch warns, naming that
-   directory. A profile named only inside `omp_launch_prefix` is not read in either. A session the
-   Kubernetes runtime kept in its session database (`runtime.kubernetes.session_store`) is not
-   carried: no command writes its row out as a file, so its claim starts a fresh agent from the
-   issue's pushed branch and committed handoffs.
-3. Set `runtime.tmux.take_over: kubernetes` and boot the tmux daemon with the same Postgres. Each
-   claim whose recorded process is a pod is reported gone, displaced, and relaunched in a pane,
-   charged nothing, on its session when step 2 put its file in one of those places, searched by
-   file name or session id. A session found nowhere starts a fresh agent, uncharged, which
-   registers a session of its own; the loss is posted on the issue and told to its architect, to
-   the controller and to the new agent in its own prompt. That holds whether or not `take_over` is
-   set — a session no store holds is gone whichever runtime last wrote it — so what this key buys
-   is the takeover of the other runtime's locators: a claim whose pod this daemon cannot see is
-   resumed without waiting that process out. Each workspace is provisioned before its first launch.
+   directory.
+   A profile named only inside `omp_launch_prefix` is not read in either.
+   Under `runtime.tmux.pane_user`, put the file in the pane user's own sessions directory alone,
+   the first of the two with `<HOME>` the pane user's home and `$XDG_DATA_HOME` only what
+   `pane_env` sets, as a file that user owns, in a folder that user can read: its agent reads the
+   file and writes on to it.
+   A pod's recorded path stands under none of the directories a pane under a pane user keeps its
+   own data in, so the launch carries the file from there only where it stands one folder below a
+   sessions directory of the daemon's own panes, and the search after that reads the pane user's
+   own directory alone
+   ([Running panes as their own user](#running-panes-as-their-own-user)): a file at the recorded
+   path, or under `<state_dir>/home/.local/share/omp[/profiles/<profile>]/sessions`, is found
+   nowhere, and its claim starts a fresh agent.
+   A session the Kubernetes runtime kept in its session database
+   (`runtime.kubernetes.session_store`) is not carried: no command writes its row out as a file,
+   so its claim starts a fresh agent from the issue's pushed branch and committed handoffs.
+3. Set `runtime.tmux.take_over: kubernetes` and boot the tmux daemon with the same Postgres.
+   Each claim whose recorded process is a pod is reported gone, displaced, and relaunched in a
+   pane, charged nothing, on its session when step 2 put its file in a place it names for this
+   deployment, searched by file name or session id.
+   A session found nowhere starts a fresh agent, uncharged, which registers a session of its own;
+   the loss is posted on the issue and told to its architect, to the controller and to the new
+   agent in its own prompt.
+   That holds whether or not `take_over` is set — a session no store holds is gone whichever
+   runtime last wrote it — so what this key buys is the takeover of the other runtime's locators:
+   a claim whose pod this daemon cannot see is resumed without waiting that process out.
+   Each workspace is provisioned before its first launch.
 4. Retry what failed to launch meanwhile, once the cause is gone: `legion claims retry --failed`
    (an architect relaunches on its session, or on a new one once supervise's `forgetSession` has
    dropped it; a phase worker whose issue is held for its own role retries that phase).

@@ -41,9 +41,10 @@ import (
 // In an issue pod every role runs as one user, so those checks keep out no other role; the volume
 // does: role-init binds it back inside the role's own mount namespace alone
 // (leakguard.RoleStateBase), so no other role of the pod sees it. A tmux pane has no role volume
-// and keeps its copies in `<state home>/legion-gh/help`, where the state home is XDG_STATE_HOME,
-// else `.local/state` under HOME (leakguard.StateHome); one user runs every role there, so there
-// another role is not kept out. Where the volume is there, no copy under the state home is read.
+// and keeps its copies in `<state home>/legion-gh/help`, where the state home is XDG_STATE_HOME
+// where it is absolute, else `.local/state` under HOME (leakguard.StateHome); one user runs every
+// role there, so there another role is not kept out. Where the volume is there, no copy under the
+// state home is read.
 // With no GH_CONFIG_DIR, a gh path that is not absolute or whose links end at a file not named gh,
 // or neither a role volume nor a state home, nothing is kept and every help is read from gh.
 type ghHelpKeep struct {

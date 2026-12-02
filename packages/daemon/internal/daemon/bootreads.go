@@ -420,7 +420,7 @@ func readPaneUser(cfg config.Config, environ []string, lookup func(string) (stri
 	if err != nil {
 		return nil, fmt.Errorf("runtime.tmux.pane_user is %s: %w", account.Name, err)
 	}
-	probe := paneUserProbe{host: host, account: account, cfg: cfg, paneEnv: paneUserEnv, lookup: lookup, readProc: os.ReadFile}
+	probe := paneUserProbe{host: host, account: account, cfg: cfg, paneEnv: paneUserEnv, lookup: lookup, readProc: os.ReadFile, groups: daemonGroups}
 	if err := probe.run(context.Background()); err != nil {
 		return nil, err
 	}
@@ -446,7 +446,9 @@ const paneUserSudoRule = "give the daemon's own user the sudo rule docs/deployme
 // check` rather than from a pane that will not start.
 //
 // readProc reads a file of /proc: os.ReadFile at boot, and a test's own for the rows that stand
-// in for a kernel that hides one user's processes from another.
+// in for a kernel that hides one user's processes from another. groups answers the groups the
+// kernel counts this daemon a member of: daemonGroups at boot, and a test's own for the rows that
+// stand in for a /proc mount whose `gid=` names one group or another.
 type paneUserProbe struct {
 	host     paneuser.Switch
 	account  paneuser.Account
@@ -454,6 +456,17 @@ type paneUserProbe struct {
 	paneEnv  map[string]string
 	lookup   func(string) (string, bool)
 	readProc func(string) ([]byte, error)
+	groups   func() []int
+}
+
+// daemonGroups is every group the kernel counts this process a member of where /proc's `gid=`
+// lets a group see every process: its effective gid, which its filesystem gid follows, and its
+// supplementary groups. Where the supplementary groups cannot be read it is the effective gid
+// alone, which can refuse a host where the daemon is a member but never passes one where it is
+// not.
+func daemonGroups() []int {
+	groups, _ := os.Getgroups()
+	return append(groups, os.Getegid())
 }
 
 // run makes both reads, the self-test first: what the second asks about is only worth asking
@@ -509,55 +522,89 @@ func (p paneUserProbe) selfTest(ctx context.Context) error {
 // `hidepid=1` leaves the directory there and lets no other user read it. A pid that is not there
 // at all says nothing — the helper has done its one op and may already have exited — so the
 // setting itself is read instead, from the options the daemon's own /proc is mounted with
-// (proc(5), `hidepid=2` and `hidepid=invisible`, which hide the directory outright). A
-// mountinfo this host does not answer leaves the boot alone: a read the daemon cannot make is
-// no proof of anything, and a refusal here stops a deployment that may be perfectly good.
+// (hidepidOptions), and judged as the kernel judges a read of another user's process (proc(5)):
+// every `hidepid` but `0` (`off`) hides it, unless the daemon is a member of the group `gid=`
+// names, which is group 0 where the mount prints no `gid=`; under `hidepid=ptraceable` no group
+// does, since the kernel then shows a process only to a caller that may trace it. A mountinfo
+// this host does not answer leaves the boot alone: a read the daemon cannot make is no proof of
+// anything, and a refusal here stops a deployment that may be perfectly good.
 func (p paneUserProbe) refuseHiddenProcesses(pid int) error {
-	hidden := func(how string) error {
-		return fmt.Errorf("runtime.tmux.pane_user is %s, and this host's /proc hides that user's processes from the daemon (%s): supervision reads /proc/<pid>/stat of every pane it watches, so each would be read as gone and its claim relaunched over a running agent. Mount /proc with hidepid=0, or put the daemon's own user in the gid the `gid=` option of hidepid names",
-			p.account.Name, how)
+	hidden := func(how, remedy string) error {
+		return fmt.Errorf("runtime.tmux.pane_user is %s, and this host's /proc hides that user's processes from the daemon (%s): supervision reads /proc/<pid>/stat of every pane it watches, so each would be read as gone and its claim relaunched over a running agent. %s",
+			p.account.Name, how, remedy)
 	}
+	const remedy = "Mount /proc with hidepid=0, or with a `gid=` naming a group the daemon's own user is in"
 	switch _, err := p.readProc(fmt.Sprintf("/proc/%d/stat", pid)); {
 	case err == nil:
 		return nil
 	case !errors.Is(err, fs.ErrNotExist):
-		return hidden(err.Error())
+		return hidden(err.Error(), remedy)
 	}
 	mountinfo, err := p.readProc("/proc/self/mountinfo")
 	if err != nil {
 		return nil
 	}
-	if option := hidepidOption(string(mountinfo)); option != "" && option != "0" && option != "off" {
-		return hidden("/proc is mounted hidepid=" + option)
+	hidepid, gid := hidepidOptions(string(mountinfo))
+	switch hidepid {
+	case "", "0", "off":
+		return nil
+	case "ptraceable":
+		return hidden("/proc is mounted hidepid=ptraceable",
+			"Mount /proc with hidepid=0: under hidepid=ptraceable the kernel shows the daemon only the processes it may trace, whatever groups it is in")
 	}
-	return nil
+	admitted := gid
+	if admitted == "" {
+		admitted = "0"
+	}
+	for _, group := range p.groups() {
+		if strconv.Itoa(group) == admitted {
+			return nil
+		}
+	}
+	if gid == "" {
+		return hidden("/proc is mounted hidepid="+hidepid+" and no gid=", remedy)
+	}
+	return hidden("/proc is mounted hidepid="+hidepid+",gid="+gid+", a group this daemon is not a member of", remedy)
 }
 
-// hidepidOption is the `hidepid` the /proc this daemon reads is mounted with, as
-// /proc/self/mountinfo prints it, and "" where /proc names none. Each line ends with ` - <fs
+// hidepidOptions is the `hidepid` the /proc this daemon reads is mounted with, as
+// /proc/self/mountinfo prints it, and the `gid=` beside it, each "" where /proc names none: the
+// kernel prints `gid=` only for a group other than 0, its default. Each line ends with ` - <fs
 // type> <source> <super options>` (proc(5), /proc/<pid>/mountinfo), and the mount point is the
 // fifth field of what stands before that separator.
-func hidepidOption(mountinfo string) string {
+func hidepidOptions(mountinfo string) (hidepid, gid string) {
 	for line := range strings.SplitSeq(mountinfo, "\n") {
 		before, after, found := strings.Cut(line, " - ")
 		fields, options := strings.Fields(before), strings.Fields(after)
 		if !found || len(fields) < 5 || fields[4] != "/proc" || len(options) < 3 || options[0] != "proc" {
 			continue
 		}
+		hidepid, gid = "", ""
 		for option := range strings.SplitSeq(options[2], ",") {
-			if value, ok := strings.CutPrefix(option, "hidepid="); ok {
-				return value
+			name, value, _ := strings.Cut(option, "=")
+			switch name {
+			case "hidepid":
+				hidepid = value
+			case "gid":
+				gid = value
 			}
 		}
+		if hidepid != "" {
+			return hidepid, gid
+		}
 	}
-	return ""
+	return "", ""
 }
 
 // refuseDroppedNames refuses a sudo rule under which a name of the pane environment did not
-// reach the helper, which is sudo's `env_delete` or `env_check` at work (sudoers(5)): a pane
-// that is missing a name the daemon's own environment gave it runs under an environment nobody
-// configured. It names the name and never its value, since the pane environment holds the
-// operator's own variables.
+// reach the helper: a pane that is missing a name the daemon's own environment gave it runs
+// under an environment nobody configured. sudo applies its env_delete and env_check lists to what
+// `-E` keeps (sudoers(5)), its built-in lists among them, so it drops a name no rule of the
+// operator's names, and the dynamic linker drops LD_LIBRARY_PATH and its kind from the
+// environment of every set-user-ID program, sudo's own. The refusal names the names and never a
+// value, since the pane environment holds the operator's own variables, and the two remedies:
+// `env_delete -=`, for a name an env_delete list dropped, and taking the name out of the daemon's
+// own environment, which works whatever dropped it.
 //
 // PATH is exempt: sudo replaces it with its `secure_path`, which is why every request carries
 // the PATH a pane gets and the helper sets it first. The SUDO_* names are sudo's own additions,
@@ -576,8 +623,8 @@ func (p paneUserProbe) refuseDroppedNames(arrived []string) error {
 	if len(dropped) == 0 {
 		return nil
 	}
-	return fmt.Errorf("runtime.tmux.pane_user is %s, and sudo dropped %s from the environment a pane of this deployment runs under: write the rule with SETENV and with no env_delete or env_check of those names (docs/deployment.md, \"The `runtime.tmux` block\")",
-		p.account.Name, strings.Join(dropped, ", "))
+	return fmt.Errorf("runtime.tmux.pane_user is %s, and sudo dropped %s from the environment a pane of this deployment runs under: where an env_delete list dropped them, sudo's built-in one among them, which holds PYTHONPATH, TERMINFO and other names no rule need name, let them through with `Defaults:<daemon user> env_delete -= \"%s\"`, or take them out of the daemon's own environment, which works whatever dropped them (docs/deployment.md, \"Running panes as their own user\", names what else drops a name)",
+		p.account.Name, strings.Join(dropped, ", "), strings.Join(dropped, " "))
 }
 
 // keys refuses a deployment whose pane user reads a key of the daemon's own

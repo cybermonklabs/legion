@@ -444,22 +444,19 @@ func lookup(env []string, key string) (string, bool) {
 }
 
 // StateHome is the directory a feature keeps what it remembers between calls under, as env names
-// it: XDG_STATE_HOME where it is set, else `.local/state` under HOME, the place the XDG base
-// directory specification gives that variable's default. "" is neither, where a caller keeps
-// nothing rather than write beside whatever directory it was started in. The values are read in
-// that order and taken as they are set, as the person's own clients read them
-// (cipher-client's signInDirectory, registry.Path), so one environment names one directory to all
-// of them. env answers a name's value: the guard reads its own (value), and a caller holding the
-// environment as a map reads that.
+// it: XDG_STATE_HOME where it is an absolute path, else `.local/state` under HOME, the place the
+// XDG base directory specification gives that variable's default; the specification takes a
+// relative value as invalid, to be ignored, so a relative XDG_STATE_HOME is read as unset. "" is
+// neither, where a caller keeps nothing rather than write beside whatever directory it was
+// started in. env answers a name's value: the guard reads its own (value), a caller holding the
+// environment as a map reads that, and registry.Path answers HOME with the home its caller found.
 //
-// It is read by the three features that keep something under the state home and run in a tmux
-// pane: the `legion gh` call log and its help cache (cmd/legion), and the guard's own cache of the
-// repositories GitHub answered public (visibilityCachePath). Before the release that stopped
-// moving a pane's XDG base directories, a pane was always told an XDG_STATE_HOME of the daemon's
-// own; a pane that inherits the operator's environment may be told none at all, and each of the
-// three keeps working there.
+// It is the one rule of every Go reader of a state home, so one environment names one state home
+// to all of them: the guard's cache of the repositories GitHub answered public
+// (visibilityCachePath); `legion gh`'s call log, the file its guard's visibility reads hand their
+// counts through, and its help cache (cmd/legion); and the legions registry (registry.Path).
 func StateHome(env func(name string) string) string {
-	if state := env("XDG_STATE_HOME"); state != "" {
+	if state := env("XDG_STATE_HOME"); filepath.IsAbs(state) {
 		return state
 	}
 	if home := env("HOME"); home != "" {
