@@ -57,9 +57,10 @@ type Walk struct {
 // todaysSteps is the steps of the task default of a run with no plan rows, which walks today's
 // line, phase.Order: the default steps of a project that names none (config.Project.RunsByDefault),
 // never the configured project's, so such a run walks today's line whatever `default_steps` says,
-// and its places, and the ids of its records, stay where the release before put them. They are
-// read once.
-var todaysSteps = planSteps("", 0, defaultTask, config.Project{}.RunsByDefault())
+// and its places, and the ids of its records, stay where the release before put them. Each takes
+// the type of its role among Legion's own (record.BuiltinDeployment), whatever the deployment
+// defines. They are read once.
+var todaysSteps = planSteps(record.BuiltinDeployment, "", 0, defaultTask, config.Project{}.RunsByDefault())
 
 // todaysWalk is the walk of a run with no plan rows: the task default walking todaysSteps on
 // today's line, phase.Order, with Stored false.
@@ -395,4 +396,42 @@ func (w Walk) backwardPlace(from, to phase.Phase) (record.TaskPlace, bool, []rec
 		return record.TaskPlace{}, false, found[len(found)-2:]
 	}
 	return record.TaskPlace{}, false, nil
+}
+
+// lostAt says whether place is a step of w's task whose role d does not define: a role the
+// deployment lost, whose step no role may start. Legion's own roles are in every deployment
+// (config.Config.Deployment, and New's default), so only a role of a deployment's own can be lost.
+func (w Walk) lostAt(place record.TaskPlace, d plan.Deployment) (record.TaskPlace, bool) {
+	role := record.StepRoleAt(w.Steps, place)
+	if !w.Stored || role == "" || d.Defines(string(role)) {
+		return record.TaskPlace{}, false
+	}
+	return place, true
+}
+
+// lostStep is the first step w's task still has to run whose role d does not define (lostAt): the
+// step it stands at and each after it, or every step of a task at no act; none for a task at its
+// retro or its merge, done, left or stopped.
+func (w Walk) lostStep(d plan.Deployment) (record.TaskPlace, bool) {
+	if !w.Stored || w.State != record.TaskRunning && w.State != record.TaskWaiting {
+		return record.TaskPlace{}, false
+	}
+	first := 1
+	switch w.Place.Kind {
+	case record.PlaceStep:
+		first = w.Place.Position
+	case record.PlaceRetro, record.PlaceMerge:
+		return record.TaskPlace{}, false
+	}
+	return w.lostFrom(first, d)
+}
+
+// lostFrom is the first step of w's task from step first on whose role d does not define (lostAt).
+func (w Walk) lostFrom(first int, d plan.Deployment) (record.TaskPlace, bool) {
+	for n := first; n <= len(w.Steps); n++ {
+		if lost, ok := w.lostAt(record.TaskPlace{Kind: record.PlaceStep, Position: n}, d); ok {
+			return lost, true
+		}
+	}
+	return record.TaskPlace{}, false
 }

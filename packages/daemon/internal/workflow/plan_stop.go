@@ -71,18 +71,19 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 }
 
 // StoppedStepRole is the role whose process the stop of issue's task stopped (stopTask's
-// step_stop): the role of the phase a task-stopped hold is from, and no role for an issue held for
-// any other reason or not held, for a stop at a phase no role works, and for a stop at accepting,
-// whose architect is the owner itself and runs no process of Legion's for the step. That role
-// starts again only when its task does: a later version of the plan that starts the task again,
-// or a person's todo on a stopped root, clears the hold in the same write that queues the role's
-// start (restartTask), and every other start of that role while the hold stands finishes without
-// acting where every start of a role is run (the daemon outbox's start).
+// step_stop): the role that works the step a task-stopped hold is from (record.Issue.RoleAt, at
+// step the role of the deployment that runs it), and no role for an issue held for any other
+// reason or not held, for a stop at a phase no role works, and for a stop at accepting, whose
+// architect is the owner itself and runs no process of Legion's for the step. That role starts
+// again only when its task does: a later version of the plan that starts the task again, or a
+// person's todo on a stopped root, clears the hold in the same write that queues the role's start
+// (restartTask), and every other start of that role while the hold stands finishes without acting
+// where every start of a role is run (the daemon outbox's start).
 func StoppedStepRole(issue record.Issue) claim.Role {
 	if !record.HeldFor(issue, record.HoldTaskStopped) {
 		return ""
 	}
-	if role := phase.RoleFor(issue.Hold.From); role != claim.RoleArchitect {
+	if role := issue.RoleAt(issue.Hold.From); role != claim.RoleArchitect {
 		return role
 	}
 	return ""
@@ -222,7 +223,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: phase.RoleFor(from), Phase: from,
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: issue.RoleAt(from), Phase: from,
 		StoppedBy: fact.By, Reason: why + ", the architect " + string(fact.By)})
 }
 

@@ -32,15 +32,18 @@ import (
 type roleForSite struct{ file, fn string }
 
 // roleForReader is what the reader list pins for one site: how many times the function reads
-// RoleFor, and the behaviour test that holds what the site does with the answer today.
+// RoleFor, and the behaviour tests that hold what the site does with the answer today. The first
+// holds its answer for a phase the architect works; where a task of the deployment's roles added
+// the read or moved it onto a forwarder, the test that holds its answer at step follows, where the
+// forwarder names the role the plan gives the running step.
 type roleForReader struct {
 	calls int
-	test  string
+	tests []string
 }
 
 // roleForReaders is every non-test reader of phase.RoleFor in the daemon, read directly or through
 // one of its forwarders (internal/workflow's RoleFor, record.Issue.RoleAt, and record's roleAt, the
-// one rule Issue.RoleAt and StoredPlan.Running read), and the test that holds each one's behaviour.
+// one rule Issue.RoleAt and StoredPlan.Running read), and the tests that hold each one's behaviour.
 // A reader is a call, or the function passed as a value to a caller that calls it
 // (internal/daemon's wiring of api.Options.RoleFor). Four of them have a guard of their own for
 // admitted, the phase RoleFor answers the architect for: Engine.transition reads the role whose
@@ -88,53 +91,53 @@ type roleForReader struct {
 // A reader this list does not hold fails the test, so a new one is decided rather than taking
 // whatever RoleFor answers at admitted.
 var roleForReaders = map[roleForSite]roleForReader{
-	{file: "cmd/legion/main.go", fn: "entriesBehind"}:                                  {calls: 1, test: "TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor"},
-	{file: "internal/admit/admit.go", fn: "Admission.startMidPhaseMembers"}:            {calls: 1, test: "TestReadmissionStartsTheTreesMidPhaseChildren"},
-	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:                       {calls: 1, test: "TestAWaitByDesignIsNeverToldAsAStall"},
-	{file: "internal/daemon/daemon.go", fn: "serve"}:                                   {calls: 1, test: "TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine"},
-	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}:                 {calls: 1, test: "TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"},
-	{file: "internal/daemon/design_news_holders.go", fn: "phaseHolder"}:                {calls: 1, test: "TestOnlyAPhaseWorkerHoldsAMembersPhase"},
-	{file: "internal/intake/facts.go", fn: "EntryFence"}:                               {calls: 1, test: "TestArchitectUnchangedByItsCompletionAtAdmitted"},
-	{file: "internal/phase/phase.go", fn: "Of"}:                                        {calls: 1, test: "TestArchitectUnchangedByItsCompletionAtAdmitted"},
-	{file: "internal/projection/project.go", fn: "Project"}:                            {calls: 1, test: "TestProjectShowsARootsArchitectHandshake"},
-	{file: "internal/record/design_news.go", fn: "untold"}:                             {calls: 1, test: "TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"},
-	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}:                        {calls: 1, test: "TestALaterVersionChangesTheTextOfARunningTaskAlone"},
-	{file: "internal/record/record.go", fn: "Issue.RoleAt"}:                            {calls: 1, test: "TestAnIssueReadsTheRoleOfItsRunningStep"},
-	{file: "internal/record/record.go", fn: "roleAt"}:                                  {calls: 1, test: "TestAnIssueReadsTheRoleOfItsRunningStep"},
-	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}:                      {calls: 1, test: "TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames"},
-	{file: "internal/record/outbox.go", fn: "MergeForwardMessage.tells"}:               {calls: 1, test: "TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase"},
-	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}:            {calls: 1, test: "TestTheArchitectTaskOfEachShape"},
-	{file: "internal/workflow/awaiting_children.go", fn: "heldCause"}:                  {calls: 1, test: "TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting"},
-	{file: "internal/workflow/awaiting_children.go", fn: "Engine.StopForChildren"}:     {calls: 1, test: "TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"},
-	{file: "internal/workflow/awaiting_children.go", fn: "undeliveredStart"}:           {calls: 1, test: "TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"},
-	{file: "internal/workflow/awaiting_children.go", fn: "Engine.ReturnFromChildren"}:  {calls: 1, test: "TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld"},
-	{file: "internal/workflow/awaiting_children.go", fn: "Engine.samePhaseExempt"}:     {calls: 1, test: "TestParentWaitsHoldsEveryPhaseStart"},
-	{file: "internal/workflow/design_news.go", fn: "memberWords"}:                      {calls: 1, test: "TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend"},
-	{file: "internal/workflow/effects.go", fn: "HeldNotice"}:                           {calls: 1, test: "TestACarriedRootResumesFromTheApprovedHeadAndTheHold"},
-	{file: "internal/workflow/effects.go", fn: "RoleFor"}:                              {calls: 1, test: "TestRoleForAnswersEveryPhaseOfPhaseAll"},
-	{file: "internal/workflow/effects.go", fn: "backwardMoveReason"}:                   {calls: 1, test: "TestArchitectUnchangedByABackwardMoveFromAdmitted"},
-	{file: "internal/workflow/engine.go", fn: "Engine.claimFailed"}:                    {calls: 1, test: "TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice"},
-	{file: "internal/workflow/engine.go", fn: "Engine.leftItsPhase"}:                   {calls: 1, test: "TestArchitectUnchangedByAWorkersCompletionAtAdmitted"},
-	{file: "internal/workflow/engine.go", fn: "Engine.restartPhase"}:                   {calls: 1, test: "TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"},
-	{file: "internal/workflow/engine.go", fn: "Engine.retryPhase"}:                     {calls: 1, test: "TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"},
-	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}:                       {calls: 2, test: "TestArchitectUnchangedByABackwardMoveFromAdmitted"},
-	{file: "internal/workflow/engine.go", fn: "Engine.transition"}:                     {calls: 2, test: "TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody"},
-	{file: "internal/workflow/plan_stop.go", fn: "StoppedStepRole"}:                    {calls: 1, test: "TestStopTaskHoldsTheIssueAndStopsTheStep"},
-	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}:                 {calls: 1, test: "TestStopTaskHoldsTheIssueAndStopsTheStep"},
-	{file: "internal/workflow/plan_stop.go", fn: "Engine.restartTask"}:                 {calls: 1, test: "TestATodoOnAStoppedRootStartsItsTaskAtStepOne"},
-	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}:                    {calls: 1, test: "TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened"},
-	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}:                     {calls: 1, test: "TestASettlementMovesNothingAndTellsTheThreeRoles"},
-	{file: "internal/workflow/conflict_notice.go", fn: "Engine.tellConfirmedConflict"}: {calls: 1, test: "TestConfirmedConflictTellsTheCurrentRoleOncePerHead"},
-	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}:                  {calls: 1, test: "TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"},
-	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}:                   {calls: 1, test: "TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"},
-	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}:             {calls: 2, test: "TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"},
-	{file: "internal/workflow/standing.go", fn: "reportsBefore"}:                       {calls: 1, test: "TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"},
-	{file: "internal/workflow/standing.go", fn: "WorkingCopy"}:                         {calls: 1, test: "TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"},
-	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}:                      {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
-	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:                   {calls: 2, test: "TestAnIssueAtAdmittedRunsNoStep"},
-	{file: "internal/workflow/steps.go", fn: "endOfTransition"}:                        {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
-	{file: "internal/workflow/stranded.go", fn: "Stranded"}:                            {calls: 1, test: "TestStrandedNamesTheClaimsNothingWillWake"},
-	{file: "internal/workflow/wake.go", fn: "OpenRoleOf"}:                              {calls: 1, test: "TestAnArchitectGetsNoBackstop"},
+	{file: "cmd/legion/main.go", fn: "entriesBehind"}:                                  {calls: 1, tests: []string{"TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor"}},
+	{file: "internal/admit/admit.go", fn: "Admission.startMidPhaseMembers"}:            {calls: 1, tests: []string{"TestReadmissionStartsTheTreesMidPhaseChildren"}},
+	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:                       {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall"}},
+	{file: "internal/daemon/daemon.go", fn: "serve"}:                                   {calls: 1, tests: []string{"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine"}},
+	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}:                 {calls: 1, tests: []string{"TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"}},
+	{file: "internal/daemon/design_news_holders.go", fn: "phaseHolder"}:                {calls: 1, tests: []string{"TestOnlyAPhaseWorkerHoldsAMembersPhase"}},
+	{file: "internal/intake/facts.go", fn: "EntryFence"}:                               {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted"}},
+	{file: "internal/phase/phase.go", fn: "Of"}:                                        {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted"}},
+	{file: "internal/projection/project.go", fn: "Project"}:                            {calls: 1, tests: []string{"TestProjectShowsARootsArchitectHandshake"}},
+	{file: "internal/record/design_news.go", fn: "untold"}:                             {calls: 1, tests: []string{"TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"}},
+	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}:                        {calls: 1, tests: []string{"TestALaterVersionChangesTheTextOfARunningTaskAlone", "TestRunningNamesTheRoleOfEachRunningActAndRefusesAPlaceNoRoleWorks"}},
+	{file: "internal/record/record.go", fn: "Issue.RoleAt"}:                            {calls: 1, tests: []string{"TestAnIssueReadsTheRoleOfItsRunningStep"}},
+	{file: "internal/record/record.go", fn: "roleAt"}:                                  {calls: 1, tests: []string{"TestAnIssueReadsTheRoleOfItsRunningStep"}},
+	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}:                      {calls: 1, tests: []string{"TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames"}},
+	{file: "internal/record/outbox.go", fn: "MergeForwardMessage.tells"}:               {calls: 1, tests: []string{"TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase"}},
+	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}:            {calls: 1, tests: []string{"TestTheArchitectTaskOfEachShape"}},
+	{file: "internal/workflow/awaiting_children.go", fn: "heldCause"}:                  {calls: 1, tests: []string{"TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting"}},
+	{file: "internal/workflow/awaiting_children.go", fn: "Engine.StopForChildren"}:     {calls: 1, tests: []string{"TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"}},
+	{file: "internal/workflow/awaiting_children.go", fn: "undeliveredStart"}:           {calls: 1, tests: []string{"TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"}},
+	{file: "internal/workflow/awaiting_children.go", fn: "Engine.ReturnFromChildren"}:  {calls: 1, tests: []string{"TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld"}},
+	{file: "internal/workflow/awaiting_children.go", fn: "Engine.samePhaseExempt"}:     {calls: 1, tests: []string{"TestParentWaitsHoldsEveryPhaseStart"}},
+	{file: "internal/workflow/design_news.go", fn: "memberWords"}:                      {calls: 1, tests: []string{"TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend"}},
+	{file: "internal/workflow/effects.go", fn: "HeldNotice"}:                           {calls: 1, tests: []string{"TestACarriedRootResumesFromTheApprovedHeadAndTheHold"}},
+	{file: "internal/workflow/effects.go", fn: "RoleFor"}:                              {calls: 1, tests: []string{"TestRoleForAnswersEveryPhaseOfPhaseAll"}},
+	{file: "internal/workflow/effects.go", fn: "backwardMoveReason"}:                   {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
+	{file: "internal/workflow/engine.go", fn: "Engine.claimFailed"}:                    {calls: 1, tests: []string{"TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice"}},
+	{file: "internal/workflow/engine.go", fn: "Engine.leftItsPhase"}:                   {calls: 1, tests: []string{"TestArchitectUnchangedByAWorkersCompletionAtAdmitted"}},
+	{file: "internal/workflow/engine.go", fn: "Engine.restartPhase"}:                   {calls: 1, tests: []string{"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"}},
+	{file: "internal/workflow/engine.go", fn: "Engine.retryPhase"}:                     {calls: 1, tests: []string{"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"}},
+	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}:                       {calls: 2, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
+	{file: "internal/workflow/engine.go", fn: "Engine.transition"}:                     {calls: 2, tests: []string{"TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody", "TestAnIssueAtAdmittedRunsNoStep", "TestADeploymentRoleOfAnyTypeStartsAndReports"}},
+	{file: "internal/workflow/plan_stop.go", fn: "StoppedStepRole"}:                    {calls: 1, tests: []string{"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestABootStopsATaskWhoseRoleTheDeploymentLost"}},
+	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}:                 {calls: 1, tests: []string{"TestStopTaskHoldsTheIssueAndStopsTheStep"}},
+	{file: "internal/workflow/plan_stop.go", fn: "Engine.restartTask"}:                 {calls: 1, tests: []string{"TestATodoOnAStoppedRootStartsItsTaskAtStepOne"}},
+	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}:                    {calls: 1, tests: []string{"TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened"}},
+	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}:                     {calls: 1, tests: []string{"TestASettlementMovesNothingAndTellsTheThreeRoles"}},
+	{file: "internal/workflow/conflict_notice.go", fn: "Engine.tellConfirmedConflict"}: {calls: 1, tests: []string{"TestConfirmedConflictTellsTheCurrentRoleOncePerHead"}},
+	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}:                  {calls: 1, tests: []string{"TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"}},
+	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}:                   {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
+	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}:             {calls: 2, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
+	{file: "internal/workflow/standing.go", fn: "reportsBefore"}:                       {calls: 1, tests: []string{"TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"}},
+	{file: "internal/workflow/standing.go", fn: "WorkingCopy"}:                         {calls: 1, tests: []string{"TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"}},
+	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}:                      {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep", "TestTheStartOfADeploymentStepNamesItsAgent"}},
+	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:                   {calls: 2, tests: []string{"TestAnIssueAtAdmittedRunsNoStep", "TestATaskMovesToItsRowsPlaceAndCountsItsReturn"}},
+	{file: "internal/workflow/steps.go", fn: "endOfTransition"}:                        {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
+	{file: "internal/workflow/stranded.go", fn: "Stranded"}:                            {calls: 1, tests: []string{"TestStrandedNamesTheClaimsNothingWillWake", "TestTheResumePathsGiveTheRunningDeploymentRoleItsWork"}},
+	{file: "internal/workflow/wake.go", fn: "OpenRoleOf"}:                              {calls: 1, tests: []string{"TestAnArchitectGetsNoBackstop", "TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted", "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting", "TestTheResumePathsGiveTheRunningDeploymentRoleItsWork"}},
 }
 
 // R2: the reader list is complete and nothing reads RoleFor that this test does not hold. The
@@ -205,8 +208,13 @@ func TestEveryReaderOfRoleForLeavesTheArchitectUnchanged(t *testing.T) {
 		case calls != pinned.calls:
 			t.Errorf("%s's %s calls RoleFor %d times, want the %d this test's table pins: decide what each new call answers for a phase the architect works", site.file, site.fn, calls, pinned.calls)
 		}
-		if !declared[pinned.test] {
-			t.Errorf("%s's %s names the behaviour test %s, which no test file of the daemon declares", site.file, site.fn, pinned.test)
+		if len(pinned.tests) == 0 {
+			t.Errorf("%s's %s names no behaviour test: name the test that holds what it answers for admitted", site.file, site.fn)
+		}
+		for _, test := range pinned.tests {
+			if !declared[test] {
+				t.Errorf("%s's %s names the behaviour test %s, which no test file of the daemon declares", site.file, site.fn, test)
+			}
 		}
 	}
 	for _, site := range sortedSites(found) {

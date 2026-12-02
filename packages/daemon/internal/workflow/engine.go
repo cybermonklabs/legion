@@ -86,7 +86,12 @@ type Config struct {
 	// none, and of a task whose block names neither steps nor a sub-owner. Nil takes the steps of
 	// a project that names none.
 	DefaultSteps []plan.Step
-	Clock        func() time.Time
+	// Deployment is the roles a step of this deployment names, each with its type
+	// (config.Config.Deployment): Legion's own and each role of `roles`. A stored step takes the
+	// type of its role here (planSteps). A Config that sets no roles takes Legion's own
+	// (plan.BuiltinRoles).
+	Deployment plan.Deployment
+	Clock      func() time.Time
 	// ReviewAppLogin is the review App's bot login (<slug>[bot]) from its boot token lease. A review
 	// it submits is the reviewer's own only when its Legion footer also names the session the
 	// reviewer's claim records (byReviewer), and only then does it decide a round whatever GitHub
@@ -231,7 +236,8 @@ type Engine struct {
 var _ intake.Handler = (*Engine)(nil)
 
 // New constructs a workflow engine, taking the shipped review round cap, production check bound,
-// default steps and clock for every one of them a caller omits.
+// default steps, deployment and clock for every one of them a caller omits. A deployment it takes
+// is a fresh map of Legion's own roles for each engine, so a role one engine adds reaches no other.
 func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
 	if cfg.ReviewRoundCap <= 0 {
 		cfg.ReviewRoundCap = 3
@@ -247,6 +253,9 @@ func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
 	}
 	if cfg.DefaultSteps == nil {
 		cfg.DefaultSteps = config.Project{}.RunsByDefault()
+	}
+	if cfg.Deployment.Roles == nil {
+		cfg.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
 	}
 	if log == nil {
 		log = slog.Default()
@@ -619,14 +628,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 // A hold of the root's plan (planHold) is not a failure a retry answers. A todo on a root held for
 // its stopped task ends the stop: a task whose work ran starts again at its first step
 // (restartTask), and a task stopped before its first step went out waits for that step again
-// (waitForFirstStep). A todo on a root held before its retro (record.HoldForChildren) leaves the
-// hold, since the retro starts by itself once nothing holds the root, keeps the observation, and
-// logs why. It queues the status the record keeps, the last step's, over the todo, with the reason
-// the hold still stands posted beside it (heldParentWait's reason), so the person who set the todo
-// reads why the board went back, as the release of any other hold queues the status of the phase
-// it ends in: every later status write of the issue is keyed on the record's status
-// (Engine.status), the retro's that ends the hold among them (StartHeldRetro), and finds the board
-// at it only once this row has put it back.
+// (waitForFirstStep). Where a step of that task names a role the deployment no longer defines,
+// the stop stands instead and the owner is told again (keepLostStop). A todo on a root held before
+// its retro (record.HoldForChildren) leaves the hold, since the retro starts by itself once nothing
+// holds the root, keeps the observation, and logs why. It queues the status the record keeps, the
+// last step's, over the todo, with the reason the hold still stands posted beside it
+// (heldParentWait's reason), so the person who set the todo reads why the board went back, as the
+// release of any other hold queues the status of the phase it ends in: every later status write of
+// the issue is keyed on the record's status (Engine.status), the retro's that ends the hold among
+// them (StartHeldRetro), and finds the board at it only once this row has put it back.
 func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	released, err := e.observedIssue(ctx, tx, issue, fact)
 	if err != nil {
@@ -650,6 +660,9 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 		return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status, wait.reason()))
 	default:
+		if lost, ok := w.lostFrom(1, e.cfg.Deployment); ok {
+			return e.keepLostStop(ctx, tx, released, w, lost, fact)
+		}
 		if !w.Place.Started() {
 			return e.waitForFirstStep(ctx, tx, released, w, restartReason)
 		}
@@ -3119,6 +3132,17 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if stops {
 		return e.stopUnreturned(ctx, tx, issue, w, endOfTransition(w, trigger, record.StandsAt(issue), stepSite{}, handoff))
 	}
+	// A move into the step of a role the deployment no longer defines starts no role: the task
+	// stops where it stands, naming the step (stopLostRole), and the step it stood at ends as the
+	// move would have ended it. A move stands in a phase a hold stands in, so a refusal of the
+	// stop is an error.
+	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok {
+		refusal, err := e.stopLostRole(ctx, tx, issue, w, lost, endOfTransition(w, trigger, record.StandsAt(issue), stepSite{}, handoff))
+		if err == nil && refusal != nil {
+			err = fmt.Errorf("stop task %s of %s at its lost role: %s", w.Task, issue.Key, refusal.Message)
+		}
+		return err
+	}
 	// Two counters move here, and they count different things. Every move back to an earlier phase
 	// counts the task a pass: the tester's fail, a review's request for changes and a worker's
 	// backward move. The pass tells each pass through a phase from the last
@@ -3549,6 +3573,99 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		}
 	}
 	return e.transition(ctx, tx, issue, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{}, nil, "")
+}
+
+// stopLostRole stops w's task of issue, whose step at lost names a role the engine's deployment no
+// longer defines (Walk.lostAt): the daemon restarted with settings that dropped the role while a
+// task still had a step of it to run. The task stops where it stands as stop_task stops it
+// (stopTask), its step ending as end says, with the reason that names the step and the role, and
+// the task's owner is told once, in a task-stopped notice that names the lost role. The owner's
+// next version of the plan, or a person who defines the role again and sets the root back to
+// todo, starts the task again. It answers stopTask's refusal of a stop that cannot stand where the
+// issue stands now (a root that waits on a person before its first step), and writes nothing then.
+func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, lost record.TaskPlace, end StepEnd) (*intake.Refusal, error) {
+	why, told := lostStop(issue, w, lost)
+	if refusal, err := e.stopTask(ctx, tx, issue, w, why, told.Reason, end); err != nil || refusal != nil {
+		return refusal, err
+	}
+	return nil, e.notice(ctx, tx, issue.Key, told)
+}
+
+// keepLostStop answers a person's todo on a root held for its stopped task when a step of the task
+// names a role the engine's deployment no longer defines (Walk.lostFrom from step 1, since every
+// step of the task runs again once it goes on): nothing starts, and the stop stands, now for that
+// step, which the owner's next version of the plan or the role defined again ends. A task its
+// owner stopped before the role was lost, which the boot leaves as it stands (stopLostRoles), takes
+// the lost step's reason here. The issue keeps its hold, with the observation the todo brought
+// (released); the status the record keeps is written back over the todo with the stop's reason, as
+// a todo on a root held for its children has its status written back; and the owner is told again,
+// in the task-stopped notice that names the role. Nothing moved, so no movement is marked and no
+// process is stopped: the stop that held the issue stopped it.
+func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, released record.Issue, w Walk, lost record.TaskPlace, fact intake.DispatchIssue) error {
+	why, told := lostStop(released, w, lost)
+	if err := e.store.StopTask(ctx, tx, released.Key, released.Generation, w.Task, why); err != nil {
+		return err
+	}
+	if err := e.WriteIssue(ctx, tx, released); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a todo starts no task whose step names a role the deployment no longer defines; the task stays stopped",
+		"issue", released.Key, "tree", released.Tree, "task", w.Task, "step", lost.Position, "reason", why)
+	if err := e.enqueue(ctx, tx, released.Key, record.OrdinaryStatusWrite(released.Status, fact.Status, told.Reason)); err != nil {
+		return err
+	}
+	return e.notice(ctx, tx, released.Key, told)
+}
+
+// lostStop is the stop of w's task of issue for its step at lost, whose role the engine's
+// deployment no longer defines: the task's reason, which names the step and the role, and the
+// task-stopped notice that tells the task's owner, which names the role, the place the issue stands
+// and that reason.
+func lostStop(issue record.Issue, w Walk, lost record.TaskPlace) (string, record.Notice) {
+	role := w.Steps[lost.Position-1].Role
+	why := fmt.Sprintf("step %d names the role %s, which the deployment no longer defines", lost.Position, role)
+	return why, record.Notice{Kind: "task-stopped", Role: claim.Role(role), Phase: record.StandsAt(issue),
+		Reason: fmt.Sprintf("task %s of %s was stopped: %s", w.Task, issue.Key, why)}
+}
+
+// stopLostRoles stops, at the daemon's boot, the task of each issue of the project in the workflow
+// whose task still has a step to run of a role the engine's deployment no longer defines
+// (Walk.lostStep), running or waiting: the settings are read at the start, so a restart is where a
+// role leaves the deployment while the store still names it. A task its plan already holds
+// (planHold) has nothing to stop: a todo on its root keeps it stopped while one of its steps names
+// a lost role (keepLostStop). A task whose stop cannot stand where its issue stands now (a root
+// that waits on a person before its first step) is passed over with one log line: the move into
+// its first step stops it then.
+func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
+	issues, err := e.store.Issues(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, issue := range issues {
+		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
+			continue
+		}
+		w, err := e.walk(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if planHold(issue, w.Stored) {
+			continue
+		}
+		lost, ok := w.lostStep(e.cfg.Deployment)
+		if !ok {
+			continue
+		}
+		refusal, err := e.stopLostRole(ctx, tx, issue, w, lost, stepStopped)
+		if err != nil {
+			return err
+		}
+		if refusal != nil {
+			e.logOnCommit(ctx, "workflow: a task whose step names a role the deployment no longer defines is not stopped where it stands",
+				"issue", issue.Key, "task", w.Task, "step", lost.Position, "reason", refusal.Message)
+		}
+	}
+	return nil
 }
 
 // everyClaim enqueues op for every claim an issue can hold but except's: its architect, which

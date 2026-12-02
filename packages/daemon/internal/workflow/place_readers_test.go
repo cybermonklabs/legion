@@ -38,7 +38,7 @@ func TestTheReadersOfWhereATaskStandsReadItsPlace(t *testing.T) {
 
 	t.Run("moved on to step 3", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := returnEngine()
+		engine := deploymentEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedStepsAt(t, pool, root.Key, root.Generation, 2, types, "implementer", "checker", "linter")
 		move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
@@ -98,7 +98,7 @@ func TestTheRecordOfAReturnNamesThePlaceItReturnsTo(t *testing.T) {
 
 	t.Run("the critic at step 4 moves back to step 3", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := returnEngine()
+		engine := deploymentEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedStepsAt(t, pool, root.Key, root.Generation, 3, map[string]string{"checker": "testing", "linter": "review", "critic": "review"},
 			"implementer", "checker", "linter", "critic")

@@ -395,7 +395,7 @@ func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 	t.Parallel()
 	t.Run("two passes", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := returnEngine()
+		engine := deploymentEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 2)
 
@@ -407,7 +407,7 @@ func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 
 	t.Run("a move back from step 3 to step 2", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := returnEngine()
+		engine := deploymentEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 3)
 
@@ -427,7 +427,7 @@ func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 func TestTheFifthReturnFromOneStepOfStepToAnotherFiresTheHook(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := returnEngine()
+	engine := deploymentEngine()
 	root := stepRoot(t, pool, phase.Step)
 	seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 3)
 

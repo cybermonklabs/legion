@@ -31,7 +31,7 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 
 	t.Run("the critic at step 4", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := returnEngine()
+		engine := deploymentEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedStepsAt(t, pool, root.Key, root.Generation, 4, types, "implementer", "checker", "linter", "critic")
 
