@@ -112,10 +112,12 @@ var ghChildTestEnviron []string
 // GIT_CONFIG_PARAMETERS, GIT_CEILING_DIRECTORIES, GIT_DISCOVERY_ACROSS_FILESYSTEM, GH_EDITOR, EDITOR,
 // VISUAL, GIT_EDITOR, GH_BROWSER, BROWSER, PAGER, GH_HOST, GH_ENTERPRISE_TOKEN,
 // GITHUB_ENTERPRISE_TOKEN, GH_TELEMETRY_ENDPOINT_URL, GH_TELEMETRY, DO_NOT_TRACK, GH_DEBUG,
-// GH_FORCE_TTY, and CLAUDE_CONFIG_DIR and DOCKER_CONFIG, which only `gh skills` and `gh
-// attestation verify oci://` read and no Legion caller runs through `legion gh`, among them. A
-// caller's GH_DEBUG is not gh's: runGhChild hands gh one of its own (ghDebugValue) where it reads
-// gh's standard error, and takes the lines it adds out of it.
+// GH_FORCE_TTY, CLAUDE_CONFIG_DIR and DOCKER_CONFIG, which only `gh skills` and `gh attestation
+// verify oci://` read and no Legion caller runs through `legion gh`, and LEGION_GH_STEP_FILE and
+// LEGION_GH_DEADLINE, which a caller hands this command for itself (runGh), among them. A caller's
+// GH_DEBUG is not gh's: runGhChild, where it reads gh's standard error, and the guard's in-process
+// visibility read (ghGuardRead) each hand gh one of their own (ghDebugValue, ghDebugged), and take
+// the lines it adds out of it.
 //
 // dir is the directory gh is handed (ghChildEnviron's GH_CONFIG_DIR), never the caller's
 // GH_CONFIG_DIR, so the token read is the one gh sends. It is read only where TokenChildKeeps reads
