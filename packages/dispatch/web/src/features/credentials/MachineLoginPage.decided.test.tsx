@@ -18,6 +18,7 @@ function machineRecord(decided: RecordResponse["decided"] = null): RecordRespons
     identifiers: ["worker-7.example.com"],
     kind: "launcher_credential",
     lifetime_seconds: 900,
+    machine_account: null,
     reason: "",
     record_id: "req-2",
     requested_at: "2026-09-27T00:00:00Z",
@@ -25,10 +26,11 @@ function machineRecord(decided: RecordResponse["decided"] = null): RecordRespons
     service: null,
     session: { enrollment: null, request: null },
     state: decided === null ? "pending" : decided.event,
+    thumbprint: null,
   };
 }
 
-async function lookUp() {
+async function lookUp(recordFact = "worker-7.example.com") {
   const user = userEvent.setup();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
@@ -41,7 +43,7 @@ async function lookUp() {
   await user.click(screen.getByLabelText("Code shown on the machine"));
   await user.paste("abcd1234");
   await user.click(screen.getByRole("button", { name: "Look up" }));
-  expect(await screen.findByText("worker-7.example.com")).toBeDefined();
+  expect(await screen.findByText(recordFact)).toBeDefined();
 }
 
 // Once the broker records the decision the page must say so and stop offering it: the looked-up
@@ -166,3 +168,44 @@ test("a looked-up approved service's login says it starts worker pods as the ser
     getMachineLogins.mockRestore();
   }
 });
+
+for (const [state, message] of [
+  [
+    "approved",
+    "Approved. This box sign-in was given approve, which it keeps until the sign-in is revoked in Settings.",
+  ],
+  ["denied", "Denied. This request granted no approve scope."],
+  ["expired", "This request expired before anyone decided it."],
+  ["revoked", "This box sign-in was revoked."],
+] as const) {
+  test(`a box-approve request decided ${state} shows that and no decision buttons`, async () => {
+    const machine = "workstations@example-project.iam.gserviceaccount.com";
+    const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue({
+      ...machineRecord(
+        state === "approved" || state === "denied"
+          ? { at: "2026-09-27T00:05:00Z", credential_id: null, event: state }
+          : null
+      ),
+      identifiers: [],
+      kind: "person_signin_approve",
+      lifetime_seconds: null,
+      machine_account: machine,
+      rules_version: "",
+      state,
+      thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs",
+    });
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+    try {
+      await lookUp("Requested");
+      expect(screen.getByText(message)).toBeInTheDocument();
+      expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Deny" })).not.toBeInTheDocument();
+      expect(screen.queryByText(/^Credential /)).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+      lookup.mockRestore();
+      getMachineLogins.mockRestore();
+    }
+  });
+}

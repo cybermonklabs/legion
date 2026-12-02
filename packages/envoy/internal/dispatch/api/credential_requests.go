@@ -222,6 +222,13 @@ func (s *server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 
 // --- POST .../{id}/approve, .../{id}/deny, .../machine-lookup ---
 
+// brokerApproverAtBrowser reads the human caller resolved by the route's scope gate.
+// The incoming browser header is never used to decide who made the request.
+func brokerApproverAtBrowser(r *http.Request) bool {
+	caller, _ := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
+	return caller.human
+}
+
 // approveCredentialRecord and denyCredentialRecord decide a machine login, whose decision carries
 // the code the person typed. A secret request is decided on the broker's own page alone: the broker
 // answers either route for one 403 DECIDE_ON_BROKER_PAGE with its approve_url, relayed verbatim like
@@ -235,7 +242,7 @@ func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	body, err := client.Approve(r.Context(), r.PathValue("id"), decision)
+	body, err := client.Approve(r.Context(), r.PathValue("id"), decision, brokerApproverAtBrowser(r))
 	relayBrokerResponse(w, r, body, err)
 }
 
@@ -248,7 +255,7 @@ func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body, err := client.Deny(r.Context(), r.PathValue("id"), decision)
+	body, err := client.Deny(r.Context(), r.PathValue("id"), decision, brokerApproverAtBrowser(r))
 	relayBrokerResponse(w, r, body, err)
 }
 
@@ -261,7 +268,7 @@ func (s *server) lookupMachineCredential(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	body, err := client.MachineLookup(r.Context(), relayBody)
+	body, err := client.MachineLookup(r.Context(), relayBody, brokerApproverAtBrowser(r))
 	relayBrokerResponse(w, r, body, err)
 }
 

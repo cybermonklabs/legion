@@ -18,7 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -27,7 +28,7 @@ const (
 	alice = "alice@example.com"
 	dave  = "dave@example.com"
 	// legionPlanner is the role claim token the Legion daemon's launcher states for the planner of
-	// issue ACME-1 (packages/daemon/internal/claim.NewToken), which B4's enrollments.claim keeps.
+	// issue ACME-1 (packages/daemon/internal/claim.NewToken), which enrollments.claim keeps.
 	legionPlanner = "legion-acme-acme-1-planner"
 )
 
@@ -65,7 +66,7 @@ func (s *standInAssignees) keys() []string {
 	return slices.Clone(s.asked)
 }
 
-// newClaimPod inserts a live pod enrollment with no operator whose launcher stated claim, as B4's
+// newClaimPod inserts a live pod enrollment with no operator whose launcher stated claim, as
 // enroll.Service.Create keeps it in enrollments.claim; "" states none.
 func newClaimPod(t *testing.T, m *Machine, claim string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
@@ -79,27 +80,72 @@ func newClaimPod(t *testing.T, m *Machine, claim string) (string, *ecdsa.Private
 }
 
 // askShared asks for SHARED_KEY, the fixture's shared human-tier secret, as enrollment, and
-// fails t unless the request is pending on record.AnyoneApprover.
+// fails t unless the request is pending on record.AnyoneApprover. Create runs on a goroutine of
+// its own (askingShared) and the test waits for its answer (testwait.Receive), so a Create that
+// waits on a clocktest.Fake nothing moves fails t when that wait gives up rather than holding the
+// test binary until its -timeout. Every check runs on the test goroutine.
 func askShared(t *testing.T, m *Machine, enrollment string, key *ecdsa.PrivateKey) Request {
 	t.Helper()
-	req, err := m.Create(context.Background(), enrollment, signRequest(t, m, key, "need the shared key", "SHARED_KEY"), "")
+	got := testwait.Receive(t, "Create's answer for SHARED_KEY", askingShared(t, m, enrollment, key))
+	requireSharedPending(t, got.value, got.err)
+	return got.value
+}
+
+// askingShared starts Create's request for SHARED_KEY as enrollment, signed by key (signShared),
+// on a goroutine of its own (onItsOwn), and answers the channel its answer comes on.
+func askingShared(t *testing.T, m *Machine, enrollment string, key *ecdsa.PrivateKey) <-chan callAnswer[Request] {
+	t.Helper()
+	signed := signShared(t, m, key)
+	return onItsOwn(func() (Request, error) { return m.Create(context.Background(), enrollment, signed, "") })
+}
+
+// signShared is the request object askShared asks with, signed by key.
+func signShared(t *testing.T, m *Machine, key *ecdsa.PrivateKey) string {
+	t.Helper()
+	return signRequest(t, m, key, "need the shared key", "SHARED_KEY")
+}
+
+// requireSharedPending fails t unless req and err, what Create answered for SHARED_KEY, are a
+// request pending on record.AnyoneApprover.
+func requireSharedPending(t *testing.T, req Request, err error) {
+	t.Helper()
 	if err != nil || req.State != "pending" || req.RecordID == nil || req.Approver == nil || *req.Approver != record.AnyoneApprover {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending on %s", req, err, record.AnyoneApprover)
 	}
-	return req
+}
+
+// askSharedPastTheBound is askShared for a Dispatch that never answers the assignee read
+// (assignees blocks), with the machine's clock on fake: once Create, on a goroutine of its own
+// (askingShared), has asked for ACME-1's assignee, the test moves the fake past the read's bound
+// (assigneeBound, passBound), which alone ends the read. Every check runs on the test goroutine.
+func askSharedPastTheBound(t *testing.T, m *Machine, fake *clocktest.Fake, assignees *standInAssignees, enrollment string, key *ecdsa.PrivateKey) Request {
+	t.Helper()
+	at := fake.Now().Add(assigneeBound)
+	answered := askingShared(t, m, enrollment, key)
+	testwait.Until(t, "Create to ask Dispatch for ACME-1's assignee", func() ([]string, bool) {
+		asked := assignees.keys()
+		return asked, slices.Contains(asked, "ACME-1")
+	})
+	got := passBound(t, fake, "the assignee read's bound", at, answered)
+	requireSharedPending(t, got.value, got.err)
+	return got.value
 }
 
 // listsFor reports whether GET /v1/pending's list for login holds recordID. It reads both of
 // PendingForApprover's statements, the one with no state and Dispatch's (pending and expired),
-// and fails when they disagree: the notify rule is one filter both read.
+// and fails when they disagree: the notify rule is one filter both read. Each read runs on a
+// goroutine of its own (onItsOwn) and the test waits for its answer (testwait.Receive), as
+// askShared's Create does; every check runs on the test goroutine.
 func listsFor(t *testing.T, m *Machine, login, recordID string) bool {
 	t.Helper()
 	holds := func(states PendingStates) bool {
-		pending, err := m.PendingForApprover(context.Background(), login, states)
-		if err != nil {
-			t.Fatalf("PendingForApprover(%s, %+v): %v", login, states, err)
+		got := testwait.Receive(t, fmt.Sprintf("PendingForApprover(%s, %+v)'s answer", login, states), onItsOwn(func() ([]PendingSummary, error) {
+			return m.PendingForApprover(context.Background(), login, states)
+		}))
+		if got.err != nil {
+			t.Fatalf("PendingForApprover(%s, %+v): %v", login, states, got.err)
 		}
-		return slices.ContainsFunc(pending, func(p PendingSummary) bool { return p.RecordID == recordID })
+		return slices.ContainsFunc(got.value, func(p PendingSummary) bool { return p.RecordID == recordID })
 	}
 	plain, byState := holds(PendingStates{}), holds(PendingStates{Pending: true, Expired: true})
 	if plain != byState {
@@ -172,14 +218,16 @@ func TestASharedRequestIsListedForTheClaimIssuesAssignee(t *testing.T) {
 }
 
 // TestASharedRequestWithNoResponsiblePersonIsListedForEveryone is case 4: wherever no step names
-// a person, the request is everyone's to see, as it was before, so no request waits where nobody
-// sees it. A Dispatch that does not answer in time names nobody too, and Create does not wait for
-// it much past its bound. A read that failed, ran out of its bound or panicked logs one
-// AssigneeUnreadMessage WARN naming the issue, the enrollment, the error and whether the bound was
-// reached, so an operator sees that the step is off, and the line holds nothing of what the read
-// held; a row that read nothing, or read an issue nobody is assigned to, logs none.
+// a person, the request is everyone's to see, so no request waits where nobody sees it. A
+// Dispatch that does not answer in time names nobody too, and Create waits for it no longer than
+// its bound, which runs on the machine's clock, a clocktest.Fake here: the row moves the fake past
+// the bound once the read has been asked, and Create then answers. A read that failed, ran out of
+// its bound or panicked logs one AssigneeUnreadMessage WARN naming the issue, the enrollment, the
+// error and whether the bound was reached, so an operator sees that the step is off, and the line
+// holds nothing of what the read held; a row that read nothing, or read an issue nobody is
+// assigned to, logs none.
 func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`took > most`).
+	t.Parallel()
 	for _, c := range []struct {
 		name      string
 		claim     string
@@ -207,9 +255,10 @@ func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) 
 		{name: "a machine whose fleet names no person", machine: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			capture := &logtest.Recorder{}
-			logtest.SetDefault(t, capture)
 			m, _, _, _ := newFixture(t)
+			capture := captureRecords(m)
+			fake := clocktest.New(time.Now())
+			m.Clock = fake
 			if !c.noReader && c.assignees != nil {
 				m.Assignees = c.assignees
 				if c.assignees.block != nil {
@@ -224,10 +273,11 @@ func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) 
 			} else {
 				enrollment, key = newClaimPod(t, m, c.claim)
 			}
-			start := time.Now()
-			req := askShared(t, m, enrollment, key)
-			if took, most := time.Since(start), assigneeBound+3*time.Second; took > most {
-				t.Errorf("Create took %s; want it back within %s, whatever Dispatch does", took, most)
+			var req Request
+			if c.assignees != nil && c.assignees.block != nil {
+				req = askSharedPastTheBound(t, m, fake, c.assignees, enrollment, key)
+			} else {
+				req = askShared(t, m, enrollment, key)
 			}
 			requireListedFor(t, m, *req.RecordID, "", []string{alice, bob}, alice, bob)
 			if c.assignees != nil && (c.claim == "" || c.claim == "legion-acme-controller") {
@@ -299,8 +349,8 @@ func TestIssueKeyOfClaim(t *testing.T) {
 }
 
 // TestAPersonsOwnSecretIsListedForItsOwnerAlone: a request the policy sends to a person, the
-// secret's owner, is that owner's alone whoever asks, as before. A Legion pod's request for it
-// reads no assignee, since its approver is no sentinel.
+// secret's owner, is that owner's alone whoever asks. A Legion pod's request for it reads no
+// assignee, since its approver is no sentinel.
 func TestAPersonsOwnSecretIsListedForItsOwnerAlone(t *testing.T) {
 	t.Parallel()
 	m, _, _, owner := newFixture(t)

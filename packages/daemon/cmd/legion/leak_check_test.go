@@ -234,11 +234,12 @@ func legionLeakCheckPrePush(t *testing.T, dir string, env map[string]string, lin
 // A push a real gh makes in a pod — `gh repo create --source=. --push` — runs git's pre-push
 // hook, `legion leak-check pre-push`, under the variable `legion gh` gives every real gh it runs
 // (leakguard.RunByRealGhVar), since gh's git inherits it. With a rule file named, the guard reads
-// the destination's visibility with `gh`, which in a pod is `legion gh`, and it blanks the
-// variable for that read, so the read reaches the real gh and the push is cleared. Under the
-// variable the read would be refused as a real gh leading back to `legion gh`, and the push with
-// it, leaving the repository gh created empty. The command runs as its own process, so the
-// fixture's rule file is named in that process's environment.
+// the destination's visibility with the real gh, which it runs itself (ghGuardRead), and it
+// blanks the variable in what it hands that read, so the read is not refused and the push is
+// cleared. Under the variable a read made through `gh` on PATH, `legion gh` in a pod, would be
+// refused as a real gh leading back to `legion gh`, and the push with it, leaving the repository
+// gh created empty. The command runs as its own process, so the fixture's rule file is named in
+// that process's environment.
 func TestLeakCheckPrePushUnderTheRealGhsVariableReadsTheVisibility(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -252,7 +253,32 @@ func TestLeakCheckPrePushUnderTheRealGhsVariableReadsTheVisibility(t *testing.T)
 	}
 	record := filepath.Join(t.TempDir(), "gh")
 	dir, _, line := aPushFixture(t, "a commit of nothing in particular")
-	// The visibility read still names GitHub, but the destination's ref read stays offline.
+	answer := derivedForkRead(t, "not-a-fork.http", `"full_name": "Outside-Org/sample-library"`, `"full_name": "acme/widgets"`)
+	curl := newFakeGitHub(t, "ghs_acme_write", printsAnswer(answer, 0))
+	bin := gitWithNoAdvertisedTips(t)
+	code, printed := legionLeakCheckPrePush(t, dir, map[string]string{
+		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
+		"PATH":              strings.Join([]string{bin, ghWrapperDir(t), os.Getenv("PATH")}, string(os.PathListSeparator)),
+		"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
+		"GH_STANDIN_RECORD": record, leakguard.RunByRealGhVar: stub,
+		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
+		testCurlEnv:            curl.program,
+	}, line, "https://github.com/acme/widgets.git")
+	if code != leakguard.StatusClean || printed != "" {
+		t.Errorf("legion leak-check pre-push under %s = exit %d, stderr %q; want exit 0 and nothing printed", leakguard.RunByRealGhVar, code, printed)
+	}
+	if want := "visibility " + strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " ") + "\n"; readRecord(t, record) != want {
+		t.Errorf("gh recorded %q, want the guard's REST read, %q", readRecord(t, record), want)
+	}
+	if got := len(curl.runs(t)); got != 1 {
+		t.Errorf("curl ran %d times, want one fork lookup", got)
+	}
+}
+
+// gitWithNoAdvertisedTips keeps ls-remote offline and models an empty destination. The guard
+// still uses real git to read the local clone and walk the push.
+func gitWithNoAdvertisedTips(t *testing.T) string {
+	t.Helper()
 	bin := t.TempDir()
 	if err := execfile.Write(filepath.Join(bin, "git"), []byte(`#!/bin/sh
 case " $* " in
@@ -262,18 +288,87 @@ exec `+shellprefix.Literal(fixturegit.CompiledGit(t))+` "$@"
 `), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	return bin
+}
+
+// TestLeakCheckPrePushPrintsOneLineForAParentItCouldNotRead checks that a fork lookup's 404
+// reaches the command's stderr writer without refusing a clean push to a public destination.
+func TestLeakCheckPrePushPrintsOneLineForAParentItCouldNotRead(t *testing.T) {
+	// Not parallel: it changes the environment, working directory, leakguardCurl and leakCheckStdin.
+	dir, _, line := aPushFixture(t, "a commit of nothing in particular")
+	bin := gitWithNoAdvertisedTips(t)
+	visibilityArgs := strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " ")
+	if err := execfile.Write(filepath.Join(bin, "gh"), []byte("#!/bin/sh\n[ \"$*\" = "+shellWord(visibilityArgs)+" ] || exit 1\nprintf 'public\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const token = "ghs_acme_write"
+	curl := newFakeGitHub(t, token, curlNotFound(t))
+	useForkRead(t, curl.program, forkReadBound)
+
+	t.Chdir(dir)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GH_TOKEN", token)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes))
+	t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
+
+	code, printed := leakCheck(t, line, "pre-push", "origin", "https://github.com/acme/widgets.git")
+	const want = "legion leak-check: the push to origin: the fork parent of acme/widgets was not read, " +
+		"so only the destination's tips count as held: the fork lookup: " +
+		"GitHub answered the read of acme/widgets with the status 404 (Not Found)\n"
+	if code != leakguard.StatusClean || printed != want {
+		t.Errorf("legion leak-check pre-push = exit %d, stderr %q; want exit 0, stderr %q", code, printed, want)
+	}
+}
+
+// `legion leak-check pre-push` in a process whose environment names a real gh (LEGION_GH_PATH)
+// but whose PATH's first gh is not the wrapper that runs `legion gh` — a machine's own gh, in a
+// shell outside a pane — reads the destination's visibility with that gh from PATH, since the
+// guard runs its reads with the real gh itself only where PATH's first gh is that wrapper
+// (ghGuardRead), and the push is cleared. `legion gh` refuses every call in such an environment
+// (ghWrapperPath), since the git gh runs would not authenticate through the wrapper; the hook's
+// read is no such call, and the guard refuses nothing for it. The fork lookup takes its token
+// from that gh too, as a machine's own gh answers `gh auth git-credential get` from its login,
+// and finds acme/widgets no fork. The real gh LEGION_GH_PATH names never runs.
+func TestLeakCheckPrePushWithAnotherGhFirstOnPathReadsTheVisibilityWithThatGh(t *testing.T) {
+	t.Parallel()
+	root, defaultDir := gitCredentialBundle(t)
+	help, err := filepath.Abs(ghHelpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const token = "ghs_acme_write"
+	// The visibility read still names GitHub, but the destination's ref read stays offline.
+	bin := gitWithNoAdvertisedTips(t)
+	if err := execfile.Write(filepath.Join(bin, "gh"), []byte(ghStandInPrefix(help)+
+		"if [ \"$*\" = 'auth git-credential get' ]; then\n  cat >/dev/null\n  printf 'username=x-access-token\\npassword="+token+"\\n'\n  exit 0\nfi\n"+
+		"exit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(t.TempDir(), "gh")
+	real := filepath.Join(t.TempDir(), "gh")
+	if err := execfile.Write(real, []byte("#!/bin/sh\necho \"LEGION_GH_PATH ran $*\" >>\"$GH_STANDIN_RECORD\"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, _, line := aPushFixture(t, "a commit of nothing in particular")
+	answer := derivedForkRead(t, "not-a-fork.http", `"full_name": "Outside-Org/sample-library"`, `"full_name": "acme/widgets"`)
+	curl := newFakeGitHub(t, token, printsAnswer(answer, 0))
 	code, printed := legionLeakCheckPrePush(t, dir, map[string]string{
-		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-		"PATH":              strings.Join([]string{bin, ghWrapperDir(t), os.Getenv("PATH")}, string(os.PathListSeparator)),
+		"PATH": bin + ":" + os.Getenv("PATH"), "LEGION_GH_PATH": real, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 		"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
-		"GH_STANDIN_RECORD": record, leakguard.RunByRealGhVar: stub,
-		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
+		"GH_STANDIN_RECORD": record, leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
+		testCurlEnv: curl.program,
 	}, line, "https://github.com/acme/widgets.git")
 	if code != leakguard.StatusClean || printed != "" {
-		t.Errorf("legion leak-check pre-push under %s = exit %d, stderr %q; want exit 0 and nothing printed", leakguard.RunByRealGhVar, code, printed)
+		t.Errorf("legion leak-check pre-push with another gh first on PATH = exit %d, stderr %q; want exit 0 and nothing printed", code, printed)
 	}
 	if want := "visibility " + strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " ") + "\n"; readRecord(t, record) != want {
-		t.Errorf("gh recorded %q, want the guard's REST read, %q", readRecord(t, record), want)
+		t.Errorf("the gh stand-ins recorded %q, want the guard's REST read by the gh first on PATH alone, %q", readRecord(t, record), want)
+	}
+	if got := len(curl.runs(t)); got != 1 {
+		t.Errorf("curl ran %d times, want one fork lookup", got)
 	}
 }
 
@@ -601,16 +696,17 @@ func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
 }
 
 // `legion leak-check pre-push` to a repository whose owner the gh bundle holds no directory for:
-// the guard's REST read goes through the pod's `gh`, `legion gh`, which refuses it, exit 2, naming
-// the owner, and the real gh never runs. The guard then reads the visibility with git's
-// ls-remote and no credential, once. Where ls-remote lists the refs, the repository is public and
-// the push goes on to the scan, which refuses this push's ref name, exit 3. Where GitHub asks
-// ls-remote for a credential, as it does for a private repository, the push is refused as a setup
-// failure naming both reads, exit 2. A push to a repository of an owner the bundle holds is read
-// by the real gh, as before, and git never runs. The fixture rule file is named
-// (LEGION_PRIVATE_NAME_RULES_FILE): with no rule file the guard reads no destination's visibility.
+// the guard's REST read is refused by `legion gh`'s routing of it (ghGuardRead,
+// ghVisibilityReadChild), naming the owner, and the real gh never runs. The guard then reads the
+// visibility with git's ls-remote and no credential, once. Where ls-remote lists the refs, the
+// repository is public and the push goes on to the scan, which refuses this push's ref name,
+// exit 3. Where GitHub asks ls-remote for a credential, as it does for a private repository, the
+// push is refused as a setup failure naming both reads, exit 2. A push to a repository of an
+// owner the bundle holds is read by the real gh, and git never runs. The fixture rule file is
+// named (LEGION_PRIVATE_NAME_RULES_FILE): with no rule file the guard reads no destination's
+// visibility.
 func TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variable leakCheckStdin (leakCheck).
+	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variables leakCheckStdin (leakCheck) and ghRoleStateBase.
 	root, defaultDir := gitCredentialBundle(t)
 	help, err := filepath.Abs(ghHelpDir)
 	if err != nil {
@@ -645,10 +741,19 @@ func TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential(t *test
 		{name: "a served owner's private repository", repo: "acme/widgets", git: lists, code: 0, reads: "rest\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// The command runs in this test's own process, whose guard keeps a private answer
+			// under ghRoleStateBase for 2 minutes: each row's is a directory of its own, so a run
+			// of the row again in this process (-count=2) reads GitHub again rather than its keep.
+			previous := ghRoleStateBase
+			t.Cleanup(func() { ghRoleStateBase = previous })
+			ghRoleStateBase = t.TempDir()
 			bin, record := t.TempDir(), filepath.Join(t.TempDir(), "reads")
+			// The stand-in real gh names its record by its path: the command runs in this test's
+			// own process, and the guard runs the real gh itself, so gh's environment holds none
+			// of the variables a run of this binary as `legion` hands it (ghChildTestEnviron).
 			stub := filepath.Join(bin, "real-gh")
 			script := ghStandInHelp(help) +
-				"echo rest >> \"$GH_STANDIN_RECORD\"\n" +
+				"echo rest >> " + shellWord(record) + "\n" +
 				"printf '%s\\r\\n' 'HTTP/2.0 200 OK' 'X-Ratelimit-Remaining: 4999' ''\nprintf '%s\\n' private\nexit 0\n"
 			if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
