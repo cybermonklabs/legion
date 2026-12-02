@@ -226,22 +226,19 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A create that names priority 0 makes its new issue's own priority P0, which needs the p0
-	// scope (p0_scope.go): a priority the issue's parent has is none of the new issue's own. The
-	// check is here, after the answer for an external ref Dispatch already imported, which makes
+	// A create that names priority 0 makes its new issue's own priority P0. It needs
+	// the p0 scope or the written project's controller authority (p0_scope.go).
+	// Check after answering an external ref Dispatch already imported, which makes
 	// no new issue and changes no priority, and before the near-copy gate, which writes a
 	// near_copy_checks row at its 409, and before everything else the create writes.
-	if err := refuseP0WithoutScope(caller.credential, priority, nil); err != nil {
+	if _, err := refuseP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, input.Project, priority, nil); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A create with no priority of its own under a parent that reads P0 makes its new issue P0 by
-	// the priority it takes from that parent, which needs the p0 scope unless the writer's session
-	// is the parent's architect (refuseNewChildP0WithoutScope). It is asked here first, on the
-	// pool, after the scoped caller's read of its parent above and before the near-copy gate, so a
-	// refused create writes no near_copy_checks row; the check in the transaction below decides.
+	// A create that inherits P0 also permits the parent's architect. Ask first on the
+	// pool, before the near-copy gate; only the check in the transaction grants authority.
 	if parentKey != "" && priority == nil {
-		if err := refuseNewChildP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, parentKey); err != nil {
+		if _, err := refuseNewChildP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, input.Project, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -353,15 +350,32 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
+	var parentProject string
 	var parentAssignee *string
 	boardParent := ""
 	if parentKey != "" {
-		var parentProject string
 		parentProject, parentAssignee, err = readCreateParent(r.Context(), tx, callerProject, parentKey)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+	}
+	// Take the project owner lock before authorizing against its controller row. A
+	// publication or clear takes these locks in the same order.
+	var number int
+	var artifactID string
+	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
+		select next_number, gen_random_uuid()::text from projects where key = $1
+	`, []any{input.Project}, &number, &artifactID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	p0Role, err := refuseP0WithoutScope(r.Context(), tx, caller, input.Project, priority, nil)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if parentKey != "" {
 		// The p0 check of a new issue with no priority under a P0 parent again, under the
 		// dependency lock that every write of a priority or a parent takes, so the chain above
 		// the parent is the one this create commits under: this is the check that decides. Like
@@ -369,7 +383,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		// runs (refuseSpecWriter), so a session that is no architect of the parent meets the p0
 		// refusal.
 		if priority == nil {
-			if err := refuseNewChildP0WithoutScope(r.Context(), tx, caller, parentKey); err != nil {
+			p0Role, err = refuseNewChildP0WithoutScope(r.Context(), tx, caller, input.Project, parentKey)
+			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -390,8 +405,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		// The check of who writes the spec of an issue Legion runs, on the new row as the create
 		// leaves it: its labels, and its parent's chain, whose architects pass. A parent of another
 		// project ends that chain at the new row, so the check judges the new issue as a root of
-		// its own project, which it does not judge. It runs before the project's owner lock and the
-		// spec's document call, and before the create's first write.
+		// its own project, which it does not judge. This runs before the first write.
 		if err := refuseSpecWriter(r.Context(), tx, writer, specWrite{
 			act: specWriteCreate, under: parentKey, labels: labels, project: input.Project,
 		}); err != nil {
@@ -399,29 +413,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	// The project's owner lock comes before its row's update: every writer of a projects row
-	// takes it first (an event append, the default assignee's and the default repository's PUTs,
-	// the gated steps' publish), so none of them holds the row while it waits on the lock this
-	// create holds.
-	//
 	// The create's read phase (INFRA-636): the spec's parse, render and encoding (SeedText), its
 	// task count, its reference index and the advice all run here, before the update of the
 	// project's next_number - the create's first write, which every later statement follows - so
-	// none of that work holds the transaction's id. The issue's key is read now, in the statement
-	// after the lock: next_number is written by an issue create alone, under the project's owner
-	// lock this one holds, so the update below takes exactly this number. The spec's id is taken
-	// in the same read, before its row is written (gen_random_uuid assigns no transaction id), so
-	// the document's writes, which name it, are queued here with its version, its task count and
-	// its index, and run in the write phase after the artifact's insert. An issue created without
+	// none of that work holds the transaction's id. The read above took the next number
+	// under the project owner lock and the spec's id before either row is written.
+	// The spec's writes are queued here with its version, its task count and its index,
+	// and run in the write phase after the artifact's insert. An issue created without
 	// a spec gets an empty primary document.
-	var number int
-	var artifactID string
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
-		select next_number, gen_random_uuid()::text from projects where key = $1
-	`, []any{input.Project}, &number, &artifactID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	key := fmt.Sprintf("%s-%d", input.Project, number)
 	actorJSON, err := encodeJSON(actor)
 	if err != nil {
@@ -643,6 +642,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	payload.Forced = outcome.Forced
+	payload.P0Role = p0Role
 	// The issue.created event and its stamp of the spec's new edges follow the spec's queued
 	// writes: the stamp needs the index's edges written, and the document's pending-settlement row
 	// comes before the event.

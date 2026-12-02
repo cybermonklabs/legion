@@ -577,6 +577,21 @@ type server struct {
 	// cannot rebuild the hash of a guessed query. A server register did not build has none and
 	// hashes under the empty key, which only a test's server does.
 	searchLogKey []byte
+	// searchPipeline is the version of the search pipeline this process runs
+	// (searchPipelineVersion over searchPipelineInputsOf its Deps), which each search's record
+	// names: register computes it once, since every input is fixed for the process's life. A
+	// server register did not build has none, and its records name "", which only a test's server
+	// does.
+	searchPipeline string
+	// searchRecordFailures counts the search records that could not be stored
+	// (storeSearchRecord); nil, which counts nothing, where Deps.Metrics is nil.
+	searchRecordFailures *metrics.Counter
+	// beforeSearchAskStates runs on a route search's request once runSearch has answered, just
+	// before the route reads its hits' ask states (attachAskStates, searchAnswer), and its error
+	// stands in for that read failing; nil, which every server the deployment builds leaves it,
+	// runs nothing. Only a test sets it: it is how a case fails a search after runSearch answered,
+	// to read that the search's record names that failure and the handler's whole time.
+	beforeSearchAskStates func(ctx context.Context) error
 	// meaningSlots bounds the meaning work this process runs at once; the first call of
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots
@@ -1148,6 +1163,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// ends the process when the system's source fails.
 	s.searchLogKey = make([]byte, 32)
 	_, _ = rand.Read(s.searchLogKey)
+	// Every input of the search pipeline's version is fixed for the process's life, so it is
+	// computed once here; it reads the embedder's identity, a string, and nothing else of Deps.
+	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
 	s.liveKinds = map[string]liveKind{
 		liveEventsView: {resumes: true, start: s.startEventsView},
 		liveAgentView:  {start: s.startAgentView},
@@ -1159,6 +1177,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
+	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
