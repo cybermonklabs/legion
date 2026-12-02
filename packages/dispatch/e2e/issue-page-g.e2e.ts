@@ -49,6 +49,7 @@ import {
   unfoldEveryBranch,
   WIDE_NOTE_COLUMNS,
 } from "./issue-page-g";
+import { issueLandingWithout } from "./landing";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -499,6 +500,9 @@ test("a decision's chip naming a deleted comment stays inside its row at 360 px,
   test.setTimeout(60_000);
   await phase(browser, seedDeletedComment, async (page, seeded) => {
     const decision = blockNodeId(seeded.decisionsSlug, seeded.tiedOlder);
+    // The landing carries the decisions, so the row answers them null, and the page reads them on
+    // the decisions route the row fakes below (`issueLandingWithout`, `e2e/landing.ts`).
+    await issueLandingWithout(page, "decisions");
     await page.route(
       new RegExp(`/api/v1/issues/${seeded.key}/decisions(?:\\?|$)`, "u"),
       async (route) => {

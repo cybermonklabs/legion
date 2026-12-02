@@ -18,6 +18,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { editTitleButton, issueHeader } from "./issue-page-p";
+import { landingWithout } from "./landing";
 import {
   commentField,
   documentHit,
@@ -507,6 +508,10 @@ test("a space keeps @ open while the agent list is out, lists the role once it a
 
   try {
     const page = await alice.newPage();
+    // The landing carries the agent list, so the row answers it null on each page, and the page
+    // reads it on the agents route, held here and refused on the second page (`landingWithout`,
+    // `e2e/landing.ts`).
+    await landingWithout(page, "agents");
     await page.route(isAgentList, async (route) => {
       await listed.promise;
       await route.continue().catch(() => undefined);
@@ -521,6 +526,7 @@ test("a space keeps @ open while the agent list is out, lists the role once it a
     await expect.poll(() => pickerRows(list)).toEqual([`Roles: ${ROLE_TOKEN}`]);
 
     const refusedPage = await alice.newPage();
+    await landingWithout(refusedPage, "agents");
     await refusedPage.route(isAgentList, (route) =>
       route.fulfill({ json: { code: "INTERNAL", error: "The agent list is down." }, status: 500 })
     );
