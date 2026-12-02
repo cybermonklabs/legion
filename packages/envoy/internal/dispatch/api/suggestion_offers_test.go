@@ -146,7 +146,11 @@ func seedCrossProjectOffers(t *testing.T, asking, other string, count int) offer
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
+	// The held clock holds the check's relative bounds, which never fire on it. Its meaning
+	// deadline is a moment counted from the check's start on the held clock's Now, which reads the
+	// wall clock, so meaningVerdictBound sets it at the shared wait's give-up rather than at
+	// production's three seconds, which a loaded runner can spend before the check arms it.
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, relatedBound: meaningVerdictBound(t), clock: clocktest.Held()})
 	_, _, host, hostArtifact := crossProjectAsker(t, handler, database, embedder, asking)
 	createSuggestionProject(t, handler, other)
 	owner := createSearchIssue(t, handler, other, "Backlog runbook", "What to do when the backlog grows.")
