@@ -26,8 +26,8 @@ def at(job: str, step: str, held_by: str = "") -> str:
     """A `why` naming a step of `job`, in the file that holds it:
     .github/workflows/ci-job-<id>.yaml, whose id is `held_by` where that is given and `job` where
     it is not. ci.yaml's job of that id keeps the gate and calls the file. `held_by` names it for a
-    job whose steps are in a file of another job's id: a half of a split job (ci_job_reads.py's
-    SHARED_FILE), or another job of a called file, as dispatch-ui-harness is of
+    job whose steps are in a file of another job's id: a half of a split job (the job's
+    `.github/workflows/ci.yaml#uses:` names that file), or another job of a called file, as dispatch-ui-harness is of
     ci-job-dispatch-ui.yaml. A job whose steps are in a file of another name writes its own `why`,
     as the docs row does."""
     return f"ci-job-{held_by or job}.yaml's {job} job: {step}"

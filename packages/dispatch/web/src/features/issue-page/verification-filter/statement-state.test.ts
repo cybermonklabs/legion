@@ -436,6 +436,7 @@ function issueTree(checks: readonly CheckV2[]): TreeNode {
     created_by: { id: "alice", kind: "user" },
     decisions_artifact_id: "",
     design_gates: [],
+    due_date: null,
     external_links: [],
     key: ISSUE_KEY,
     labels: [],

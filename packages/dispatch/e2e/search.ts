@@ -1,9 +1,13 @@
-/** The search fixture the palette rows are read over, and the control that opens it. Shared by
- *  `search.e2e.ts` and the rows of that family which run against a recording
- *  (`search.stub.e2e.ts`). */
+/** Shared search fixtures and browser controls. */
 import type { Page } from "@playwright/test";
 
 import { createComment, createIssue, createMessage, createProject } from "./api";
+
+// The path every palette search takes, whatever tier asks it: `/api/v2/search-results`, with
+// the keystroke tier's `keywords_only` and a project or an issue page's `number_project` in its
+// query. A stub or a hold in either file matches the path, so no tier's request gets past it.
+export const searchPath = (url: URL): boolean => url.pathname === "/api/v2/search-results";
+
 export const searchTerm = "astrolabe";
 export const searchSpec =
   "# Instruments\n\nThe astrolabe measures altitude. Every astrolabe is brass.\n";

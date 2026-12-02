@@ -125,6 +125,14 @@ func projectsTourSteps() []tourStep {
 			Missing: projectMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/controller", Status: http.StatusOK,
+			Setup: onProject(nil, nil), Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Name: "clear by a person", Status: http.StatusOK,
+			Setup: onProject(nil, map[string]any{"session": nil}), Missing: projectMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/architecture", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				project, _ := tour.architectureSource(t)
@@ -231,13 +239,6 @@ func projectsTourSteps() []tourStep {
 				return tourRequest{Path: map[string]string{"id": id}, As: alice}
 			},
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.NearCopyCheckNotFound}},
-		},
-		{
-			Method: http.MethodGet, Pattern: "/repositories", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				project, _ := tour.repository(t)
-				return tourRequest{Query: url.Values{"project": {project, tour.project(t)}}, As: alice}
-			},
 		},
 		{
 			// GitHub answers 404 for a repository it does not show the App, which is {installed:

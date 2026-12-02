@@ -116,7 +116,9 @@ export function inboxDismissBody(input: InboxDismissInput): InboxDismissBody {
   }
   return {
     items: input.rows.map(({ item }) =>
-      restore ? { dismissed: false, id: item.id, kind: item.kind } : item
+      restore && (item.kind === "message" || item.kind === "thread")
+        ? { dismissed: false, id: item.id, kind: item.kind }
+        : item
     ),
   };
 }

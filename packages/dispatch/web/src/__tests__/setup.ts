@@ -12,6 +12,7 @@ import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
 import { resetFormRefusals } from "../features/doc/form-refusals";
+import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
 import { resetDraftStorage } from "../features/inbox/draft-store";
 import { resetOutstandingAnswers } from "../features/inbox/outstanding-answers";
@@ -19,6 +20,7 @@ import { resetReplyDrafts } from "../features/inbox/reply-drafts";
 import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
 import { resetTimestampTick } from "../features/refs/Timestamp";
+import { resetOpenedHits } from "../features/search/opened-hits";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
 import {
@@ -248,6 +250,10 @@ afterEach(resetReachability);
 // So is whether the page went: a row that tells the page it goes (`pagehide`) ends no page, and
 // the next row's writes would else all be sent as the page goes (`api/client.ts`'s `pageGoing`).
 afterEach(resetPageGoing);
+// So is an opened hit's retry (`features/search/opened-hits.ts`), which outlives the bar on purpose
+// and so outlives the row that opened the hit: a retry still waiting would be sent in the next row,
+// where nothing answers it.
+afterEach(resetOpenedHits);
 // The origins a whoami answer named are the page's for every later read (`origins.ts`): a test
 // whose fake whoami named a second origin would otherwise have the next test read its links
 // against it.
@@ -258,6 +264,12 @@ afterEach(() => setDispatchOrigins([]));
 // `<Timestamp>` would tick. `clearTimeout` clears a timer of either clock (measured on Bun 1.4.4),
 // so this reset needs no place relative to the clock restore below.
 afterEach(resetTimestampTick);
+// What a page records about itself outlives the test that drew the page, and is that test's
+// alone: where the page's own place-keeping last left the window (`readers-place.ts`), which a
+// row whose own scroll puts the window there would read as the page's. Each record that a part of
+// the page holds only while it is mounted - the reader's scroll and press - is let go by that part
+// as it unmounts, and needs nothing here.
+afterEach(resetWhereThePageLeftIt);
 // Each text a row reads is kept in one module-level cache (`row-references.ts`), and so is the id of
 // each list of keys it was read against. A rerun of the file keeps both with the module: a row that
 // counts the readings it makes found its texts read by the run before and counted fewer reads than

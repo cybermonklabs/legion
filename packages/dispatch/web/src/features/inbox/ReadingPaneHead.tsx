@@ -180,13 +180,7 @@ export function ReadingPaneHead({
     approvalState !== undefined && approvalState !== "draft" && approvalState !== "approved";
 
   return (
-    <PaneHead
-      mark={
-        artifact === undefined || approval === undefined ? undefined : (
-          <ApprovalChip artifact={artifact} size="compact" />
-        )
-      }
-    >
+    <PaneHead>
       <InboxOwnerLink ask={ask} rowOwner />
       {page === undefined ? null : (
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>

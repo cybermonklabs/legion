@@ -1008,7 +1008,7 @@ func TestTheV2ThreadRoutesRefuseWhatTheyCannotAnswer(t *testing.T) {
 		asOfWrite(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOT", "name": "The thread routes"}, "alice")
 		issue := asOfIssue(t, rig.handler, map[string]any{"project": "ASOT", "title": "An issue whose threads are read at a cut"})
 		caller := newBrokerCaller(t)
-		cut := asof.CutAt(databaseClock(t, rig).Add(-time.Hour))
+		cut := asof.CutAt(databaseClock(t, rig.database).Add(-time.Hour))
 		const token = "a-cut-token-at-the-thread-routes"
 		sayCutToken(t, rig, caller, token, cut)
 		const uncut = "the-same-token-with-no-cut-at-the-thread-routes"

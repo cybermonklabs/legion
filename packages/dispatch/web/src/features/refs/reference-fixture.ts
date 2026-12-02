@@ -55,6 +55,7 @@ export function issueSummary(
     created_at: "2026-09-01T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
     decisions_artifact_id: "",
+    due_date: null,
     external_links: [],
     labels: [],
     last_seq: 0,

@@ -201,8 +201,8 @@ export interface FormReading {
   readonly reference: string;
   /** An issue's title, the question an ask asks, a comment's words, a session's title. */
   readonly name: string;
-  /** An issue as its key and title, a party as `@` and its name, a worded link as its words,
-   *  any other as its name. */
+  /** An issue as its key and title, a party as `@` and its name, a worded link as its words, a
+   *  comment its address names as its citation, any other as its name. */
   readonly reads: string;
   readonly opens: string | RegExp;
   readonly unread: string | undefined;
@@ -251,7 +251,8 @@ function formReading(world: ReadingWorld, form: DispatchReadingForm): FormReadin
         form,
         name: READING_COMMENT,
         opens: `/issues/${world.keyed.key}/comments/${id}`,
-        reads: READING_COMMENT,
+        // A comment's address reads as its citation, its author alice, who wrote it.
+        reads: `${world.keyed.key} · comment by alice`,
         reference: world.shortened,
         unread: prefix,
         written: `dispatch://${world.keyed.key}/comment/${prefix}`,

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
 // tourSpecCommit is the commit every run the fixtures make tested, which its results name.
@@ -37,7 +38,7 @@ const tourSpecCheckRun = "97"
 // tells the tour's GitHub to answer the reads the write makes of that repository at the run's
 // commit, and answers the project with a results token of that run. Each run has a repository of
 // its own because the server keeps every successful read of GitHub for the life of the process
-// (specResultReads), so a step that needs a read to fail needs a repository no step read before.
+// (specresults.Reads), so a step that needs a read to fail needs a repository no step read before.
 // breaking, where it is set, is the status GitHub answers for the read it names instead.
 func (tour *routeTour) specRun(t *testing.T, breaking map[string]int) tourSpecRun {
 	t.Helper()
@@ -82,7 +83,7 @@ func (tour *routeTour) specRun(t *testing.T, breaking map[string]int) tourSpecRu
 			"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64",
 		}))
 	}
-	tour.github.answer(http.MethodGet, "/repos/"+repo+"/git/trees/"+commit+":"+specDir, answerOr("files",
+	tour.github.answer(http.MethodGet, "/repos/"+repo+"/git/trees/"+commit+":"+specresults.Dir, answerOr("files",
 		answerJSON(http.StatusOK, map[string]any{"sha": "tree-" + commit, "truncated": false, "tree": entries})))
 	tour.github.answer(http.MethodGet, "/repos/"+repo+"/contents/"+workflow, answerOr("workflow",
 		answerJSON(http.StatusOK, map[string]any{
@@ -151,7 +152,7 @@ func specCheckResultsTourSteps() []tourStep {
 // as a run of a repository of its own whose check run GitHub does not answer: the result was not
 // judged, and /api/v2 answers 502 GITHUB_UNREADABLE for every read of GitHub that did not answer.
 // The repository is its own because the server keeps each successful read for the life of
-// the process (specResultReads).
+// the process (specresults.Reads).
 func refusalResultsRunThatGitHubDoesNotAnswer(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	run := tour.specRun(t, map[string]int{"check-run": http.StatusInternalServerError})

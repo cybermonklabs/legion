@@ -39,8 +39,10 @@ var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: a
 
 // stepRecordText is what a step route's description says of the record it answers.
 const stepRecordText = "attempt its place among the issue's runs of the same task, step and kind from 1, rating and " +
-	"rating_reason a retro's alone, and experiment and variant the experiment a draw put the issue in and the " +
-	"variant it drew there, each null where the run holds none"
+	"rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the " +
+	"variant it drew there, and start_commit, end_commit and fix_check the commits the run's task's head was at " +
+	"when it started and when it ended and the block id of the CI check a fix run fixes, each null where the run " +
+	"holds none"
 
 // The refusals of a parent or blocked_by write that would make a loop, which /api/v2 answers with
 // one code, 409 ISSUE_CYCLE, where /api/v1 answers PARENT_INPUT and DEPENDENCY_CYCLE (R7).
@@ -69,6 +71,7 @@ func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.AdvancesInvalid, Code: apicode.AdvancesInput},
 		{Condition: apicode.BlockedByInvalid, Code: apicode.BlockedByInput},
 		{Condition: apicode.ComponentsInvalid, Code: apicode.ComponentsInput},
+		{Condition: apicode.DueDateInvalid, Code: apicode.DueDateInput},
 		{Condition: apicode.IssueInputInvalid, Code: apicode.InvalidIssue},
 		{Condition: apicode.ParentInvalid, Code: apicode.ParentInput},
 		{Condition: apicode.ParentChainTooDeep, Code: apicode.ParentTooDeep},
@@ -239,13 +242,20 @@ type projectIssuesV2Query struct {
 // issueReadV2Query is GET /api/v2/issues/{key}'s query.
 type issueReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"`
+	// Exclude leaves out a member the read answers unasked: artifacts, and with them the pull
+	// request. The read then runs neither one's statements, so exclude=artifacts with no include
+	// reads the issue's row alone, but for the one read every query of this route makes: a request
+	// that asks for display trees (Dispatch-Trees: 1), of an issue whose components attachment
+	// gives a reason for touching none, also reads that reason's stored display tree
+	// (getIssueV2).
+	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
 	AsOf string `query:"as_of"`
 }
 
-// issueReadV2 is GET /api/v2/issues/{key}'s answer (the route map's J3): the issue's own fields
-// and its artifacts as a /api/v2 read of artifacts answers them,
-// and each member include= names.
+// issueReadV2 is GET /api/v2/issues/{key}'s answer (the route map's J3): the issue's own fields,
+// its pull request, its artifacts as a /api/v2 read of artifacts answers them unless exclude=
+// names them, and each member include= names.
 // It is a type of its own, so no /api/v1 shape's tags
 // change (dispatch://INFRA-4071/spec R3).
 type issueReadV2 struct {
@@ -263,10 +273,13 @@ type issueReadV2 struct {
 	// Blocks does.
 	CommentCount *int `json:"comment_count,omitempty"`
 	// PullRequest is the pull request pull_request_heads attributes to the issue
-	// (issuePullRequestStatement), read on every read whatever include names, absent where none is
-	// attributed or at a past-time cut.
+	// (issuePullRequestStatement), read on every read whatever include names but one that excludes
+	// the artifacts (the row alone), absent where none is attributed or at a past-time cut.
 	PullRequest *issuePullRequest `json:"pull_request,omitempty"`
-	Artifacts   []artifactV2      `json:"artifacts"`
+	// Artifacts are the issue's artifacts, [] when it holds none. Only exclude=artifacts leaves
+	// them out, which omitzero makes optional in the document: every other read writes the member,
+	// since artifactRowsV2 answers a list that is never nil.
+	Artifacts []artifactV2 `json:"artifacts,omitzero"`
 	// Progress is the spec's task-list items and the direct children, with include=progress.
 	Progress *model.IssueProgress `json:"progress,omitempty"`
 	// OpenAsks are the issue's open asks, oldest first, with include=open_asks.
@@ -340,7 +353,7 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
 		fields.BlockedBy != nil || fields.Advances != nil || fields.AdvancesRevision != nil ||
-		fields.Components != nil || fields.Repo != nil || fields.RefuseOpenForeignChildren {
+		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}
 	input := statusChangeInput{ExpectedSeq: fields.ExpectedSeq, Actor: fields.Actor}
@@ -515,7 +528,7 @@ func referenceRowsV2(ctx context.Context, q queryer, relation string, links []mo
 	}
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {
-			reader.text(&rows[index].NameTree, rows[index].Name)
+			reader.textIn(graphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
 		}
 	})
 	documents, err := loadReferenceRowsV2(ctx, q, ids)
@@ -734,23 +747,30 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 	s.createIssueFrom(w, r, v2Body[createIssueInput](r))
 }
 
-// getIssueV2 answers GET /api/v2/issues/{key}: the issue's row and artifacts, read as GET
-// /api/v1/issues/{key} reads them (readIssueParts), and each member include= names, read only
-// where it names it. At a cut it reads them as that route reads them at the cut, an issue made
-// after the cut being 404 ISSUE_NOT_FOUND, with no route roster read for reach, and leaves out
-// what the records at the cut do not give (issueV2AtTheCut); include=legion is refused before the
-// handler runs (refuseCutElements).
+// getIssueV2 answers GET /api/v2/issues/{key}: the issue's row, read as GET /api/v1/issues/{key}
+// reads it (readIssueParts), its pull request and its artifacts unless exclude= names the
+// artifacts, and each member include= names, each read only where it is answered.
+// exclude=artifacts with no include reads the row alone, in one round trip of the row's
+// statement and its external links', but for the one read every query of this route makes: a
+// request that asks for display trees (Dispatch-Trees: 1), of an issue whose components
+// attachment gives a reason for touching none (Components.Mode == "none"), also reads that
+// reason's stored display tree (components_reason_tree, readDisplayTrees).
+// At a cut it reads them as that route reads them at the cut, an issue made after the cut being
+// 404 ISSUE_NOT_FOUND, with no route roster read for reach, and leaves out what the records at the
+// cut do not give (issueV2AtTheCut); include=legion is refused before the handler runs
+// (refuseCutElements).
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	key := r.PathValue("key")
-	include := v2Query[issueReadV2Query](r).Include
-	wants := func(member string) bool { return slices.Contains(include, member) }
+	query := v2Query[issueReadV2Query](r)
+	wants := func(member string) bool { return slices.Contains(query.Include, member) }
+	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
-		blocks: wants("blocks"), children: wants("children"), commentCount: wants("comment_count"),
-		designGates: wants("design_gates"), referencedByCount: wants("referenced_by_count"),
-		pullRequest: true,
+		artifacts: readsArtifacts, blocks: wants("blocks"), children: wants("children"),
+		commentCount: wants("comment_count"), designGates: wants("design_gates"),
+		referencedByCount: wants("referenced_by_count"), pullRequest: readsArtifacts,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
@@ -760,14 +780,16 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	artifacts, err := s.artifactRowsV2(r.Context(), r, parts.artifacts, artifactV2Include{}, elementsOf("/artifacts"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	answer := issueReadV2{
 		Issue: parts.issue, Components: newComponentsV2(parts.issue.Components),
-		PullRequest: parts.pullRequest, Artifacts: artifacts,
+		PullRequest: parts.pullRequest,
+	}
+	if readsArtifacts {
+		answer.Artifacts, err = s.artifactRowsV2(r.Context(), r, parts.artifacts, artifactV2Include{}, elementsOf("/artifacts"))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if wants("blocks") {
 		answer.Blocks = &parts.blocks
@@ -1348,28 +1370,12 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 // made no call.
 func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInput {
 	held := sent
-	text := func(member *string, value string) *string {
-		if member == nil || *member == "" {
-			return member
-		}
-		return &value
-	}
-	held.Task = text(sent.Task, stored.Task)
-	held.Kind = text(sent.Kind, stored.Kind)
-	held.Role = text(sent.Role, stored.Role)
-	held.Type = text(sent.Type, stored.Type)
-	held.Agent = text(sent.Agent, stored.Agent)
-	held.Session = text(sent.Session, stored.Session)
-	held.Model = text(sent.Model, stored.Model)
-	held.SetModel = text(sent.SetModel, stored.SetModel)
-	held.Result = text(sent.Result, stored.Result)
-	held.Report = text(sent.Report, stored.Report)
-	if sent.Step != nil {
-		held.Step = &stored.Place
-	}
-	if sent.Generation != nil {
-		held.Generation = &stored.Generation
-	}
+	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
+	held.Session = heldText(sent.Session, stored.Session)
+	held.Model = heldText(sent.Model, stored.Model)
+	held.SetModel = heldText(sent.SetModel, stored.SetModel)
+	held.Result = heldText(sent.Result, stored.Result)
+	held.Report = heldText(sent.Report, stored.Report)
 	if sent.StartedAt != nil {
 		held.StartedAt = stored.StartedAt
 	}
@@ -1390,6 +1396,35 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 		}
 	}
 	return held
+}
+
+// identityHeld is the run's identity stored, in the type every step body names it in, for the
+// members sent states alone (stepHeld, commitsHeld): a member sent leaves out, or sends null or
+// "", states nothing and stands as sent, and so does its actor, which is no field of the record.
+func identityHeld(sent stepIdentityInput, stored workflowstore.StepRead) stepIdentityInput {
+	held := sent
+	held.Task = heldText(sent.Task, stored.Task)
+	held.Kind = heldText(sent.Kind, stored.Kind)
+	held.Role = heldText(sent.Role, stored.Role)
+	held.Type = heldText(sent.Type, stored.Type)
+	held.Agent = heldText(sent.Agent, stored.Agent)
+	if sent.Step != nil {
+		held.Step = &stored.Place
+	}
+	if sent.Generation != nil {
+		held.Generation = &stored.Generation
+	}
+	return held
+}
+
+// heldText is a text member of a step body as the record stored holds it (identityHeld, stepHeld,
+// commitsHeld): a member the body leaves out, or sends null or "", states nothing and stands as
+// sent, and any other stands as value, the record's.
+func heldText(member *string, value string) *string {
+	if member == nil || *member == "" {
+		return member
+	}
+	return &value
 }
 
 // putIssueStepRatingV2 answers PUT /api/v2/issues/{key}/steps/{id}/rating: the write PUT
@@ -1445,6 +1480,19 @@ func experimentHeld(sent stepExperimentInput, stored workflowstore.StepRead) ste
 	if stored.Experiment != nil {
 		held.Experiment, held.Variant = &stored.Experiment.Experiment, &stored.Experiment.Variant
 	}
+	return held
+}
+
+// commitsHeld is the record stored in the commits body's own type, as stepHeld writes a step body,
+// for the no-op rule of the commits row at both its paths (putIssueStepCommits): the run's
+// identity as identityHeld holds it, and each of the commits and the fix_check sent states as the
+// record holds it.
+func commitsHeld(sent stepCommitsInput, stored workflowstore.StepRead) stepCommitsInput {
+	held := sent
+	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
+	held.StartCommit = heldText(sent.StartCommit, stored.StartCommit)
+	held.EndCommit = heldText(sent.EndCommit, stored.EndCommit)
+	held.FixCheck = heldText(sent.FixCheck, stored.FixCheck)
 	return held
 }
 

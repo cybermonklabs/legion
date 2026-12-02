@@ -1,3 +1,5 @@
+import type { SearchResultKind } from "../../api/types";
+
 import { statusText } from "../project/board-model";
 
 /**
@@ -35,6 +37,8 @@ export interface SearchRequest {
   readonly author?: string;
   readonly from?: string;
   readonly keywords_only?: boolean;
+  readonly kind?: SearchResultKind[];
+  readonly limit?: number;
 }
 
 /** The `Date` a `YYYY-MM-DD` names where the reader is, or `undefined` for anything the date

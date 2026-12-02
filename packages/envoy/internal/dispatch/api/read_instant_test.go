@@ -197,7 +197,7 @@ type instantAnswered struct {
 func TestEveryV2ListRouteThatAnswersAsOfNamesTheInstantOfItsRead(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), readSlower{}))
-	world := seedAsOfWorld(t, rig.handler)
+	world := seedAsOfWorld(t, rig.handler, rig.database)
 	callers := rig.callers(t)
 	author := slices.IndexFunc(callers, func(caller asOfReader) bool { return caller.person && caller.login == brokerTestPerson })
 	if author < 0 {
@@ -321,7 +321,7 @@ func TestEveryV2ListRouteThatAnswersAsOfNamesTheInstantOfItsRead(t *testing.T) {
 func TestAV2ListRouteSendsNoInstantStatementForACallerThatDoesNotResolve(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), readSlower{}))
-	world := seedAsOfWorld(t, rig.handler)
+	world := seedAsOfWorld(t, rig.handler, rig.database)
 	callers := rig.callers(t)
 	author := slices.IndexFunc(callers, func(caller asOfReader) bool { return caller.person && caller.login == brokerTestPerson })
 	if author < 0 {

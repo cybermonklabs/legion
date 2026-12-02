@@ -48,6 +48,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -57,6 +58,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -233,16 +235,50 @@ func makeTemplate(raw string) (string, error) {
 	if err := migrateTemplate(ctx, server, build); err != nil {
 		return "", err
 	}
+	// The terminate ends only client sessions, since the login that builds can be one that is not a
+	// superuser, and Postgres refuses such a login the end of an autovacuum worker, which has no role,
+	// unless it holds pg_signal_autovacuum_worker ("permission denied to terminate process"): a worker
+	// can visit the build its migrations have just filled. The rename below ends those workers itself:
+	// it sends each autovacuum worker in the database SIGTERM and waits up to 5 s for it to end
+	// (RenameDatabase, through CountOtherDBBackends).
 	for _, statement := range []string{
-		"select pg_terminate_backend(pid) from pg_stat_activity where datname = '" + build + "' and pid <> pg_backend_pid()",
+		"select pg_terminate_backend(pid) from pg_stat_activity where datname = '" + build + "' and pid <> pg_backend_pid() and backend_type = 'client backend'",
 		"alter database " + build + " with allow_connections false",
 		"alter database " + build + " rename to " + name,
 	} {
 		if _, err := conn.Exec(ctx, statement); err != nil {
-			return "", fmt.Errorf("finish the template (%s): %w", statement, err)
+			return "", fmt.Errorf("finish the template (%s): %w; %s", statement, err, finishFailure(ctx, conn, build, err))
 		}
 	}
 	return name, nil
+}
+
+// finishFailure is what makeTemplate adds to the error of a statement that finishes the build and
+// fails, so that a refusal says whose session it was: Postgres's detail of failure, and each
+// backend still in build other than conn's own, by its type and login, read on conn after the
+// failure. A worker that the rename waited 5 s for and could not end is one such backend.
+// pg_stat_activity shows a backend's type only to a login that has the privileges of its role or of
+// pg_read_all_stats, and an autovacuum worker has no role, so to a login without the privileges of
+// pg_read_all_stats such a worker's type is not visible.
+func finishFailure(ctx context.Context, conn *pgx.Conn, build string, failure error) string {
+	detail := "no detail"
+	var postgres *pgconn.PgError
+	if errors.As(failure, &postgres) && postgres.Detail != "" {
+		detail = "detail: " + postgres.Detail
+	}
+	rows, err := conn.Query(ctx, `select format('%s (login %s)', coalesce(backend_type, 'type not visible'), coalesce(usename, '<none>'))
+		from pg_stat_activity where datname = $1 and pid <> pg_backend_pid() order by pid`, build)
+	if err != nil {
+		return detail + "; the backends still in the build could not be read: " + err.Error()
+	}
+	backends, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return detail + "; the backends still in the build could not be read: " + err.Error()
+	}
+	if len(backends) == 0 {
+		return detail + "; backends still in the build: none"
+	}
+	return detail + "; backends still in the build: " + strings.Join(backends, ", ")
 }
 
 // templateLockWait is what takeTemplateLock's wait waits for, as its give-up names it.

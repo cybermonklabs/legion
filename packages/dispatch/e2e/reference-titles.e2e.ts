@@ -25,13 +25,13 @@ import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * What a `dispatch://` reference reads as, everywhere a person meets one: the title of what it
- * names. A bare address and a link whose text is its own address — the form a document stores an
- * autolink in — both read as the target's title in the live editor, in a past version of the
- * same document, in a rendered comment, in that comment's reply where the Inbox draws it, and
- * in a one-line preview; a link whose text its author wrote keeps those words; and an
- * address whose target does not exist reads as the address, since there is no title to read it
- * as.
+ * What a `dispatch://` reference reads as, everywhere a person meets one: the name of what it
+ * names - an issue's and a document's title, and a post's citation, its issue's key, its kind and
+ * its author. A bare address and a link whose text is its own address — the form a document stores
+ * an autolink in — both read as the target's name in the live editor, in a past version of the
+ * same document, in a rendered comment, in that comment's reply where the Inbox draws it, and in
+ * a one-line preview; a link whose text its author wrote keeps those words; and an address whose
+ * target does not exist reads as the address, since there is no name to read it as.
  *
  * The one-line preview is read on the Answers page, whose row is a record and so draws live
  * links. The Replies page carried it until
@@ -188,12 +188,12 @@ async function paragraph(scope: Locator, label: string): Promise<Locator> {
 }
 
 /** Checks that a document view draws the bare and the self-addressed reference to `target` as
- *  its title: one title per paragraph, carrying the address, with the stored text hidden. */
-async function expectDrawnTitles(scope: Locator, kind: TargetKind, target: Target): Promise<void> {
+ *  its name: one name per paragraph, carrying the address, with the stored text hidden. */
+async function expectDrawnNames(scope: Locator, kind: TargetKind, target: Target): Promise<void> {
   for (const form of ["bare", "linked"]) {
     const line = await paragraph(scope, `${kind} ${form}`);
     const title = line.locator("a.dispatch-reference");
-    await expect(title).toHaveText(target.title);
+    await expect(title).toHaveText(target.name);
     await expect(title).toHaveAttribute("data-dispatch-href", target.address);
     await expect(title).toBeVisible();
     await expect(line.locator(".dispatch-reference-text")).toHaveCount(1);
@@ -224,19 +224,19 @@ for (const kind of KINDS) {
     try {
       const page = await context.newPage();
       await openSpec(page, world.host.key, ANCHOR);
-      await expectDrawnTitles(documentEditor(page), kind, target);
+      await expectDrawnNames(documentEditor(page), kind, target);
 
       // The comment's one-line preview, on its collapsed card, and the comment itself: both
       // read each of the two forms as the title.
       const collapsed = await collapsedMarginThread(page, testInfo.project.name, seeded.comment);
       await expect(collapsed.locator(`[data-dispatch-ref="${target.address}"]`)).toHaveText([
-        target.title,
-        target.title,
+        target.name,
+        target.name,
       ]);
       const card = await openMarginThread(page, testInfo.project.name, seeded.comment);
       await expect(card.locator(`a[data-dispatch-ref="${target.address}"]`)).toHaveText([
-        target.title,
-        target.title,
+        target.name,
+        target.name,
       ]);
 
       // The past version: the same document, read-only, before the second version was written.
@@ -247,7 +247,7 @@ for (const kind of KINDS) {
         "false"
       );
       await expect(past).not.toContainText("A second version.");
-      await expectDrawnTitles(past, kind, target);
+      await expectDrawnNames(past, kind, target);
 
       // The reply itself, where a reader meets it on the Inbox: in the drawer a Reply row is the
       // card that draws its thread whole, with live links (`refresh-freshness.e2e.ts` reads the
@@ -257,7 +257,7 @@ for (const kind of KINDS) {
         const where = seeded.written.get(text);
         const turn = inboxReplyTurn(page, where?.thread ?? "", where?.reply ?? "");
         await expect(turn.locator(`a[data-dispatch-ref="${target.address}"]`)).toHaveText(
-          target.title
+          target.name
         );
       }
 
@@ -269,7 +269,7 @@ for (const kind of KINDS) {
       for (const text of [target.address, `[${target.address}](${target.address})`]) {
         const preview = answeredQuestionPreview(page, seeded.written.get(text)?.ask ?? "");
         const link = preview.locator(`a[data-dispatch-ref="${target.address}"]`);
-        await expect(link).toHaveText(target.title);
+        await expect(link).toHaveText(target.name);
         await expect(link).toHaveAttribute("href", /^\//u);
       }
     } finally {
@@ -284,7 +284,7 @@ for (const kind of KINDS) {
 async function expectWordsAndAddresses(scope: Locator, seeded: Seeded): Promise<void> {
   for (const kind of KINDS) {
     const bare = await paragraph(scope, `${kind} bare`);
-    await expect(bare.locator("a.dispatch-reference")).toHaveText(seeded.world.targets[kind].title);
+    await expect(bare.locator("a.dispatch-reference")).toHaveText(seeded.world.targets[kind].name);
     const worded = await paragraph(scope, `${kind} worded`);
     await expect(
       worded.getByRole("link", { exact: true, name: `the ${kind.toLowerCase()} in my words` })

@@ -19,6 +19,7 @@ import {
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
+import { DueDateControl, type DueDateControlFailure } from "../issue/DueDateControl";
 import { GitHubLink } from "../issue/GitHubLink";
 import { gatedStepEntries, STEP_LABELS } from "../issue/gated-steps";
 import {
@@ -48,6 +49,7 @@ import {
   useTitlesRetry,
 } from "./details-error";
 import {
+  CALENDAR_PAGE,
   CIRCLED_DOT,
   FLAG,
   GRID_SQUARE,
@@ -79,7 +81,13 @@ import { statusGlyph, statusTone } from "./issue-status";
 import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
-import { CONTROL_LABELS, FILE_WORDS, issueStatusWord, PROGRESS_NOUNS } from "./page-words";
+import {
+  CONTROL_LABELS,
+  DUE_DATE_REFUSALS,
+  FILE_WORDS,
+  issueStatusWord,
+  PROGRESS_NOUNS,
+} from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { StatusGlyph } from "./StatusGlyph";
 import { firstUsable } from "./usable-control";
@@ -449,6 +457,37 @@ export function IssueMarginPanel({
       {...repoWriteRetry}
     />
   );
+  // The Due date row's control hands its refused or stopped write to the row to say
+  // (`sayFailure`), as the Repository row's does, with Retry's focus handed on in the same way: to
+  // the row's box, drawn while a write is out, else the text the row draws in its place, else
+  // Development's heading. A day Dispatch takes for no day of the calendar (`DUE_DATE_INPUT`) is
+  // said in the page's own sentence (`DUE_DATE_REFUSALS`), with no Retry, which would send the
+  // same day to the same refusal; every other refusal in Dispatch's words, with the control's
+  // Retry. On a closed issue the line has no Retry, since Dispatch refuses every due date of a
+  // closed issue (`ISSUE_CLOSED`), and a pick the reader stopped says the issue is closed instead.
+  const dueDateValue = useRef<HTMLDivElement>(null);
+  const dueDateWriteRetry = useRetryHandOff(() =>
+    firstUsable(
+      dueDateValue.current?.querySelector<HTMLElement>("input"),
+      ...(dueDateValue.current?.querySelectorAll<HTMLElement>("button") ?? []),
+      developmentHeading.current
+    )
+  );
+  const sayDueDateFailure = (failure: DueDateControlFailure): ReactNode => (
+    <DetailsErrorLine
+      message={
+        failure.words === undefined
+          ? (closedStoppedNote(
+              { isClosed, stopped: failure.stopped },
+              `the due date of ${issue.key}`,
+              "due date"
+            ) ?? failure.message)
+          : DUE_DATE_REFUSALS[failure.words]
+      }
+      onRetry={isClosed ? undefined : failure.retry}
+      {...dueDateWriteRetry}
+    />
+  );
   // Referenced by's line stands while its read stands failed (`standsFailed`), as each line of
   // Details' own does - `ReferencedBy` draws it so where it is handed `retried` - so its Retry
   // goes with it once the read the press sent answers. Where the reader's press of Retry took it
@@ -632,6 +671,17 @@ export function IssueMarginPanel({
               ) ?? writes.parentError}
             </p>
           ) : null}
+        </Row>
+        {/* The day the issue is due, beside the issues it waits on: the row draws the day, or
+            None, as text whose press opens the date box, and on a closed issue the text alone. */}
+        <Row glyph={CALENDAR_PAGE} label={PROPERTY_LABELS.due_date} valueRef={dueDateValue}>
+          <DueDateControl
+            disabled={isClosed}
+            dueDate={issue.due_date}
+            inRow
+            issueKey={issue.key}
+            sayFailure={sayDueDateFailure}
+          />
         </Row>
         <Row glyph={SMALL_GLYPH} label={PROPERTY_LABELS.blocked_by} valueRef={blockedByValue}>
           <BlockedByControl

@@ -265,17 +265,11 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 			operation, _ := paths[pattern].(map[string]any)[strings.ToLower(method)].(map[string]any)
 			response, _ := operation["responses"].(map[string]any)[status].(map[string]any)
 			schema, _ := response["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
-			alternatives, isAnyOf := schema["anyOf"].([]any)
-			if !isAnyOf {
+			if _, isAnyOf := schema["anyOf"].([]any); !isAnyOf {
 				t.Errorf("%s answers %s with %v, want an anyOf that holds %s beside its rich refusal", name, status, schema, plain)
 				continue
 			}
-			refs := make([]string, 0, len(alternatives))
-			for _, alternative := range alternatives {
-				if ref, isRef := alternative.(map[string]any)["$ref"].(string); isRef {
-					refs = append(refs, ref)
-				}
-			}
+			refs := openAPIAnyOfRefs(schema)
 			if !slices.Contains(refs, plain) || len(refs) < 2 {
 				t.Errorf("%s answers %s with %v, want %s beside its rich refusal", name, status, refs, plain)
 			}
@@ -297,6 +291,45 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 			t.Errorf("PATCH /api/v1/issues/{key} answers 409 with %s, which does not name %s", encoded, want)
 		}
 	}
+}
+
+// A route the decoder reads, at /api/v2 and at a both-version row's /api/v1 path alike, answers its
+// refusal of an undeclared query key at 400 (queryKeyUnknownBody), and its handler answers plain
+// refusals at 400 too: the commits row's 400 STEP_INPUT and INVALID_JSON at both of its paths. The
+// default answer covers only the statuses the document does not name, so each operation whose 400
+// names QueryKeyUnknownBody names ErrorBody beside it, in an anyOf, since the rich body carries
+// code and error as well.
+func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
+	t.Parallel()
+	unknown, plain := openAPISchemaPrefix+"QueryKeyUnknownBody", openAPISchemaPrefix+"ErrorBody"
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		tree, _ := readOpenAPITreeOf(t, version)
+		paths, _ := tree.(map[string]any)["paths"].(map[string]any)
+		checked := 0
+		for _, pattern := range slices.Sorted(maps.Keys(paths)) {
+			item, _ := paths[pattern].(map[string]any)
+			for _, method := range slices.Sorted(maps.Keys(item)) {
+				operation, _ := item[method].(map[string]any)
+				schema := openAPIAt(operation, "responses", "400", "content", "application/json", "schema")
+				encoded, err := json.Marshal(schema)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(encoded), `"`+unknown+`"`) {
+					continue
+				}
+				checked++
+				refs := openAPIAnyOfRefs(schema)
+				if !slices.Contains(refs, unknown) || !slices.Contains(refs, plain) {
+					t.Errorf("%s %s answers 400 with %s, want an anyOf that holds %s beside %s",
+						strings.ToUpper(method), pattern, encoded, plain, unknown)
+				}
+			}
+		}
+		if checked == 0 {
+			t.Fatalf("no operation of the /api/v%d document answers 400 with %s, so this test read nothing", version, unknown)
+		}
+	})
 }
 
 // The committed artifacts are what the clients' types are rendered from, so a tree whose document
@@ -959,6 +992,19 @@ func openAPIAt(node map[string]any, path ...string) map[string]any {
 	return node
 }
 
+// openAPIAnyOfRefs are the $refs among the alternatives of schema's anyOf, in its order, and none
+// where schema holds no anyOf.
+func openAPIAnyOfRefs(schema map[string]any) []string {
+	alternatives, _ := schema["anyOf"].([]any)
+	refs := make([]string, 0, len(alternatives))
+	for _, alternative := range alternatives {
+		if ref, isRef := alternative.(map[string]any)["$ref"].(string); isRef {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
+}
+
 // Decision 3 of the plan of dispatch://INFRA-4071: the /api/v2 document lists every code /api/v2
 // can answer, once, with its status, and it is the declared list of code constants, so a code
 // added to apicode reaches the document and the clients generated from it, and one the document
@@ -1062,5 +1108,141 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 	}
 	if !slices.Contains(created, "default_assignee") {
 		t.Errorf("POST /api/v2/projects answers 201 the members %v, without default_assignee, the default the create stored", created)
+	}
+}
+
+// TestTheIssueBodiesDescribeTheDueDateAsANullableDay holds both committed OpenAPI documents to
+// describing due_date on the create and PATCH request bodies of v1 and v2 as the openAPIDay
+// fragment beside null (never {}), and on Issue and IssueSummary as a nullable string listed in
+// required.
+func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
+	t.Parallel()
+	const dayPattern = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		var document map[string]any
+		if err := json.Unmarshal(committedOpenAPIOf(t, version), &document); err != nil {
+			t.Fatalf("read the committed /api/v%d document: %v", version, err)
+		}
+		resolve := func(schema map[string]any) map[string]any {
+			for {
+				ref, ok := schema["$ref"].(string)
+				if !ok {
+					return schema
+				}
+				schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, openAPISchemaPrefix))
+			}
+		}
+		prefix := versionPrefix(version)
+		for _, op := range []struct {
+			path   string
+			method string
+		}{
+			{path: prefix + "/issues", method: "post"},
+			{path: prefix + "/issues/{key}", method: "patch"},
+		} {
+			bodySchema := resolve(openAPIAt(document, "paths", op.path, op.method, "requestBody", "content", "application/json", "schema"))
+			dueDate := openAPIAt(bodySchema, "properties", "due_date")
+			if dueDate == nil {
+				t.Errorf("%s %s requestBody has no due_date property", strings.ToUpper(op.method), op.path)
+				continue
+			}
+			anyOf, ok := dueDate["anyOf"].([]any)
+			if !ok || len(anyOf) != 2 {
+				t.Errorf("%s %s due_date = %v, want anyOf of the openAPIDay fragment and null (never {})", strings.ToUpper(op.method), op.path, dueDate)
+				continue
+			}
+			foundDay, foundNull := false, false
+			for _, arm := range anyOf {
+				m, _ := arm.(map[string]any)
+				if m["type"] == "null" {
+					foundNull = true
+				}
+				if m["type"] == "string" && m["format"] == "date" && m["pattern"] == dayPattern {
+					foundDay = true
+				}
+			}
+			if !foundDay || !foundNull {
+				t.Errorf("%s %s due_date anyOf = %v, want string(format=date,pattern=%s) and null", strings.ToUpper(op.method), op.path, anyOf, dayPattern)
+			}
+		}
+
+		// /api/v2 names its issue summary IssueSummaryV2 (issueSummaryV2).
+		summary := "IssueSummary"
+		if version == apiV2 {
+			summary = "IssueSummaryV2"
+		}
+		for _, name := range []string{"Issue", summary} {
+			schema := openAPIAt(document, "components", "schemas", name)
+			if schema == nil {
+				t.Errorf("components.schemas has no %s", name)
+				continue
+			}
+			dueDate := openAPIAt(schema, "properties", "due_date")
+			if dueDate == nil {
+				t.Errorf("components.schemas.%s has no due_date property", name)
+				continue
+			}
+			if !openAPITypeHolds(dueDate["type"], "string") || !openAPITypeHolds(dueDate["type"], "null") {
+				t.Errorf("components.schemas.%s.properties.due_date = %v, want nullable string", name, dueDate)
+			}
+			if required := openAPIRequiredOf(t, name, schema); !slices.Contains(required, "due_date") {
+				t.Errorf("components.schemas.%s.required does not list due_date: %v", name, required)
+			}
+		}
+	})
+}
+
+// The fixtures of TestARawFieldRowIsToldToTheStructThatDeclaresItsField. rawFieldTwiceC reaches
+// rawFieldTwiceE twice, itself and through rawFieldTwiceD, so encoding/json writes its x once.
+// rawFieldShadowG declares an n that shadows rawFieldShadowF's with the same Go name, type, tag
+// and index, so the match cannot tell the two apart.
+type (
+	rawFieldTwiceE struct {
+		X json.RawMessage `json:"x"`
+	}
+	rawFieldTwiceD struct{ rawFieldTwiceE }
+	rawFieldTwiceC struct {
+		rawFieldTwiceE
+		rawFieldTwiceD
+	}
+	rawFieldShadowF struct {
+		Z string          `json:"z"`
+		N json.RawMessage `json:"n"`
+	}
+	rawFieldShadowG struct {
+		rawFieldShadowF
+		N json.RawMessage `json:"n"`
+	}
+)
+
+// TestARawFieldRowIsToldToTheStructThatDeclaresItsField holds rawFieldMatch to its three answers
+// for a property its carrier reaches more than once: one struct reached twice takes its row once;
+// a shadow alike its embedded field is refused, naming both structs, where a row names either; and
+// the same shadow takes no row, and is no refusal, where no row names either.
+func TestARawFieldRowIsToldToTheStructThatDeclaresItsField(t *testing.T) {
+	t.Parallel()
+	row := rawField{Fragment: openAPITimestamp, Nullable: true}
+	twiceE, twiceC := reflect.TypeOf(rawFieldTwiceE{}), reflect.TypeOf(rawFieldTwiceC{})
+	shadowF, shadowG := reflect.TypeOf(rawFieldShadowF{}), reflect.TypeOf(rawFieldShadowG{})
+
+	key, named, err := rawFieldMatch(twiceC, "x", twiceE.Field(0), map[rawFieldKeyOf]rawField{{twiceE, "x"}: row})
+	if err != nil || !named || key != (rawFieldKeyOf{twiceE, "x"}) {
+		t.Errorf("rawFieldTwiceC's x answered (%v, %v, %v), want the row of rawFieldTwiceE's x and no error", key, named, err)
+	}
+
+	_, named, err = rawFieldMatch(shadowG, "n", shadowG.Field(1), map[rawFieldKeyOf]rawField{{shadowF, "n"}: row})
+	if err == nil || named {
+		t.Errorf("rawFieldShadowG's n with a row of rawFieldShadowF's answered (named %v, error %v), want a refusal", named, err)
+	} else {
+		for _, declarer := range []reflect.Type{shadowF, shadowG} {
+			if !strings.Contains(err.Error(), declarer.String()) {
+				t.Errorf("the refusal %q does not name %s", err, declarer)
+			}
+		}
+	}
+
+	key, named, err = rawFieldMatch(shadowG, "n", shadowG.Field(1), map[rawFieldKeyOf]rawField{})
+	if err != nil || named || key != (rawFieldKeyOf{}) {
+		t.Errorf("rawFieldShadowG's n with no row answered (%v, %v, %v), want no row and no error", key, named, err)
 	}
 }

@@ -18,7 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"with a route and the holder's liveness of an issue a session holds. An issue made after the cut is 404 ISSUE_NOT_FOUND.",
 			"include=legion"),
 		Description: "Read one issue: its own fields, pull_request where one is attributed to it, and artifacts, its documents, files and images in " +
-			"creation order as GET /api/v2/issues/{key}/artifacts lists them. It carries " + issuePriorityFields +
+			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
+			"and pull_request out: the answer is then the issue's own fields and the members include= names, read with no " +
+			"statement on the issue's documents or its pull request. It carries " + issuePriorityFields +
 			". include= adds, each as a member of its " +
 			"name: blocks, the keys of the issues whose blocked_by names it, sorted, [] when none; " +
 			"comment_count, how many comments GET /api/v2/issues/{key}/comments lists with no " +
