@@ -423,7 +423,7 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 				}
 				WriteJSON(w, http.StatusOK, answer)
 			}))
-			t.Cleanup(broker.Close)
+			testcleanup.Add(t, broker.Close)
 			handler := newCredentialTestHandler(t, broker.URL)
 			for _, row := range machineCredentialRelays(id, "ABCD-2345", "deny") {
 				body := row.body
