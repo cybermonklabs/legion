@@ -734,11 +734,11 @@ func (m *sessionDelivery) drain(ctx context.Context) {
 // filter and its row. The lock (sessionLocks) is no re-entrant one, so the pass takes it once
 // and the caller releases it once, on every path out of the pass. A registration refused before
 // the lock was taken returns noUnlock, so the caller releases what it was given either way.
-func (m *sessionDelivery) register(ctx context.Context, body listenerwire.SubscribeRequest, topics []string) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
+func (m *sessionDelivery) register(ctx context.Context, body listenerwire.SubscribeRequest, topics []string, wasStopped bool) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
 	if m != nil && m.beforeRegister != nil {
 		m.beforeRegister()
 	}
-	outcome, refusal, unlock := m.consumerFor(ctx, body, topics)
+	outcome, refusal, unlock := m.consumerFor(ctx, body, topics, wasStopped)
 	if refusal == nil && m != nil && m.afterRegisterFilter != nil {
 		m.afterRegisterFilter()
 	}
@@ -859,8 +859,11 @@ func versionPart(version string, i int) (int, bool) {
 // holds on its filters (bus.SessionConsumers.Ensure). The answer's consumer_start and the session
 // entry's start are the start the consumer was created at (bus.SessionConsumerStart.StartSeq),
 // the lowered or clamped one included. A registration with no resume point, or one with no seq or
-// naming another identity, creates it at the first message the stream holds on the session's own
-// agent subject, and at the stream's end only when it holds none (bus.SessionConsumers.Ensure).
+// naming another identity, starts at the resume record's floor plus one when the record matches
+// this stream. Without that record, a session whose stored row was stopped starts at the stream's
+// first sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message
+// the stream holds on the session's own agent subject, or at the stream's end if it holds none
+// (bus.SessionConsumers.Ensure).
 // The filter is the topics the registration is about to store, so a message published on a newly
 // followed topic once the registration is answered is the consumer's to deliver. It is a plan and
 // not a row the bucket holds, so something judges it against the bucket afterwards every time:
@@ -873,7 +876,7 @@ func versionPart(version string, i int) (int, bool) {
 //
 // ctx bounds its calls: the route bounds every consumer call of one registration, and its store
 // work, from when it takes the request, by sendRequestBudget (subscribeHandler).
-func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.SubscribeRequest, topics []string) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
+func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.SubscribeRequest, topics []string, wasStopped bool) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
 	var delivery listenerwire.SubscribeDelivery
 	if body.Delivery != nil {
 		delivery = *body.Delivery
@@ -921,7 +924,11 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 		startSeq = *resume.Seq + 1
 	}
 	unlock := m.locks.lock(body.SessionID)
-	start, err := m.consumers.Ensure(ctx, body.SessionID, sessionConsumerFilter(body.SessionID, topics), startSeq)
+	ensure := m.consumers.Ensure
+	if wasStopped {
+		ensure = m.consumers.EnsureAfterStop
+	}
+	start, err := ensure(ctx, body.SessionID, sessionConsumerFilter(body.SessionID, topics), startSeq)
 	if err != nil {
 		// A call the server answered - the grant it may not make, the stream's consumer cap, a
 		// consumer it refused - set no filter, and the registration settles nothing for it: a
@@ -1520,17 +1527,18 @@ func leftOutAttrs(sessionID string, left filterLeftOut, from string) []slog.Attr
 // holds such a topic only as an earlier build stored it, and the session's next registration, at
 // its next heartbeat (90 s by default), takes the topic out, so each such row is named once.
 //
-// A stopped session's row stays until the interest reaper deletes it (store.Registry.Reap, a pass
-// every 5 minutes), which it does once the row is older than store.InterestReapAllowance, 15
-// minutes after its last write, and the session reads not live (sessionMayBeLive). That gives two
-// cases. Where the session bucket keeps its default maximum age (session.BucketMaxAge, 5 minutes),
-// the session's record lapses 5 minutes after its last registration, it then reads not live, and
-// the row goes 15 to 20 minutes after its last write: one listener names it at most twice. Where
-// the deployment sets a maximum age past the gone horizon (WithSessionMaxAge), the record stands
-// and notGone holds the session live until session.GoneHorizon, an hour after its last
-// registration: the row goes 60 to 65 minutes after it, and one listener names it at most seven
-// times. In either case a busy topic costs at most six lines an hour for one session and topic,
-// where a line per message would flood the log, and every such row is named at least once.
+// A departed session's row still matches on its machine until the interest reaper stops or
+// deletes it (store.Registry.Reap, a pass every 5 minutes), which it does once the row is older
+// than store.InterestReapAllowance, 15 minutes after its last write, and the session reads not
+// live (sessionMayBeLive). That gives two cases. Where the session bucket has a 5-minute maximum
+// age (WithSessionMaxAge), the session's record lapses 5 minutes after its last registration, it
+// then reads not live, and the row stops matching 15 to 20 minutes after its last write: one
+// listener names it at most twice. Where the deployment sets a maximum age past the gone horizon
+// (WithSessionMaxAge), the record stands and notGone holds the session live until
+// session.GoneHorizon, an hour after its last registration: the row stops matching 60 to 65
+// minutes after it, and one listener names it at most seven times. In either case a busy topic
+// costs at most six lines an hour for one session and topic, where a line per message would
+// flood the log, and every such row is named at least once.
 const fanoutLeftOutLogWindow = 10 * time.Minute
 
 // registrationLeftOutLogWindow is how often a registration logs filterLeftOutLine for one session

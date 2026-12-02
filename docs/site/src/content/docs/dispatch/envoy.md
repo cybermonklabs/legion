@@ -635,7 +635,12 @@ consumer per project for each: `legion-go-<project>-dispatch` (filtering
 `notifications.dispatch.issue.>` alone), `legion-go-<project>-github` (filtering each repository
 the project works in) and
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's own wake).
-It sends its own notices to roles and to the
+The listener reports three kinds of wake there: `role_message` for a role with no live holder,
+`agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
+topic a gone session follows, naming the session and the subject. A shared listener reports a
+followed-topic wake at most once for a session and a subject in each five minutes, and an edge
+listener or a listener of an earlier release reports none. The listener also publishes
+`listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
 controller through the listener's HTTP API, not over NATS.
 
 So the NATS user the daemon connects as needs these permissions:
@@ -1055,6 +1060,11 @@ such as through a NATS outage. That answer is "try again", never an empty list: 
 from it is not a session that ended, and neither is one whose row reads `unresponsive`. A read of
 the bucket again keeps every row until it completes.
 
+`GET /v1/interests/?subject=<subject>` lists only the interests whose topics match the subject in
+either name form, stopped sessions included, each matching session once with all its topics. It
+answers the same `refilling` `503` as the whole list, and an edge listener refuses it as it refuses
+the whole list.
+
 Give the listener about 30 seconds to stop after `SIGTERM`. It stops taking requests, lets
 deliveries in progress finish, then exits with a non-zero code so a restart policy brings it back.
 
@@ -1165,9 +1175,10 @@ volume. A restart keeps the last 72 hours of events, and the subscriptions and r
 session still running; once NATS is back, each session shows what was sent to it, or published on
 a topic it follows that the stream keeps, while NATS was down
 ([Messages a session missed](#messages-a-session-missed)). A running session renews its
-registration every 90 seconds; once it stops, Envoy drops its subscriptions and role claims within
-minutes. An Oh My Pi or Claude Code session remembers the topics it follows, so when it is resumed
-it follows them again and recovers what the stream kept for them.
+registration every 90 seconds; once it stops, Envoy drops its role claims within minutes, and
+keeps the topics it subscribed to itself for 30 days after its last registration. An Oh My Pi or
+Claude Code session remembers the topics it follows, so when it is resumed it follows them again
+and recovers what the stream kept for them.
 
 | Task | Command, from `packages/envoy/deploy/compose` |
 | --- | --- |

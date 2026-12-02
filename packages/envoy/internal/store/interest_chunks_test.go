@@ -595,13 +595,29 @@ func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 	}
 	requireNoKey("an unsubscribe of every topic")
 
-	if _, err := reg.Upsert(Interest{SessionID: "ses_reaped", MachineID: "m1"}, kvchunktest.Topics("reaped", 400)); err != nil {
-		t.Fatalf("store the record: %v", err)
+	// Seed an earlier row with only private topics. Its wildcard lets the chunk manifest
+	// carry a compact view, but a current registration would refuse the topics.
+	const gone = "ses_reaped"
+	staleTopics := kvchunktest.Topics("reaped", 400)
+	for i := range staleTopics {
+		staleTopics[i] = bus.ExceptionTopicPrefix + staleTopics[i]
+	}
+	stale := Interest{SessionID: gone, MachineID: "m1", Topics: staleTopics, UpdatedAt: clock.Now().UnixMilli()}
+	raw, err := json.Marshal(stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, _, err := reg.putInterestAt(t.Context(), gone, stale, raw, 0, kvchunk.Layout{})
+	if err != nil || !written.Stored || len(written.Layout.Keys()) == 0 {
+		t.Fatalf("store the chunked private record: %+v, %v", written, err)
+	}
+	if _, _, err := reg.RefreshAt(t.Context(), gone); err != nil {
+		t.Fatalf("read the chunked private record into the copy: %v", err)
 	}
 	clock.Set(clock.Now().Add(InterestReapAllowance(InterestReapGrace) + time.Minute))
-	reaped, err := reg.Reap(func(string) (bool, error) { return false, nil }, InterestReapGrace)
-	if err != nil || reaped != 1 {
-		t.Fatalf("the reaper reaped %d records (%v), want the gone session's one", reaped, err)
+	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, InterestReapGrace)
+	if err != nil || sweep != (InterestSweep{Reaped: 1}) {
+		t.Fatalf("Reap = %+v, %v; want only the gone session's row deleted", sweep, err)
 	}
 	requireNoKey("the reaper's delete")
 }
@@ -664,7 +680,7 @@ func TestAReaperPassCollectsChunksWhenItsReapFailed(t *testing.T) {
 	waitFor(t, 30*time.Second, reg.watcher.Ready)
 	kv := rawInterests(t, conn)
 	legacy := reg.watcher.KV().Legacy()
-	if _, err := reg.Upsert(Interest{SessionID: "ses_dead", MachineID: "m1"}, []string{"notifications.team.dead"}); err != nil {
+	if _, err := reg.Upsert(Interest{SessionID: "ses_dead", MachineID: "m1"}, []string{"notifications.uncaptured.dead"}); err != nil {
 		t.Fatalf("store the dead session's record: %v", err)
 	}
 	useKV(t, reg, &kvchunktest.HeadFailing{KeyValue: legacy, Key: "ses_orphaning"})
