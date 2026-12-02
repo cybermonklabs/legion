@@ -566,13 +566,15 @@ test.each([
   }
 );
 
-// The names a real Oh My Pi bash tool changed from the pane, read from a recorded stand-in row.
-const recordedShellEnvNames = readFileSync(
-  new URL("./testdata/controller-p0-omp-shell-env-names.txt", import.meta.url),
-  "utf8"
-)
-  .split("\n")
-  .filter((line) => line !== "" && !line.startsWith("#"));
+// The names a real Oh My Pi bash tool changed from the pane: the first row of head-2's own
+// pod-calls.jsonl at fa4c310d, unchanged (testdata/controller-p0-head2-pod-calls.jsonl).
+const recordedPodRow = JSON.parse(
+  readFileSync(
+    new URL("./testdata/controller-p0-head2-pod-calls.jsonl", import.meta.url),
+    "utf8"
+  ).split("\n")[0] ?? ""
+);
+const recordedShellEnvNames: readonly string[] = recordedPodRow.changedEnvNames;
 
 test.each([
   ["the recorded shell names", [], 0],
