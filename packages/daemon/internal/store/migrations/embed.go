@@ -51,9 +51,9 @@ const StepRecordsRollForward = 20261117064152
 
 // TaskCopies is the version of 20261202072600_task_copies.up.sql, which gives each task of a plan
 // its branch, keeps the names a generation gave to its tasks and admits the outbox's task_branch,
-// and whose header carries that release's way back (WayBack). Of main's migrations that write
-// outbox_kind_check it is the newest, and 20261202074000_outbox_kinds_with_the_agent_message
-// writes the check after it, so a test that builds the database of a release below it leaves out
+// and whose header carries that release's way back (WayBack). It writes outbox_kind_check after
+// 20261201223438_merged_new_work does, and 20261202074000_outbox_kinds_with_the_agent_message
+// writes it after this one, so a test that builds the database of a release below it leaves out
 // both versions.
 const TaskCopies = 20261202072600
 
