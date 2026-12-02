@@ -235,9 +235,12 @@ describe("an arming an older build recorded due at once", () => {
       arming: { restoreTo: OPUS, entryId: "e1", dueAt: 5_000, cause: "other" },
       levels: {},
     };
-    expect(upgradeRecordedArming(older, OPUS, 4_000, DEFAULT_FALLBACK_COOLDOWN).arming?.dueAt).toBe(
-      4_000 + HOUR
+    // The older build armed it due at the moment of its model change.
+    expect(upgradeRecordedArming(older, OPUS, 5_000, DEFAULT_FALLBACK_COOLDOWN).arming?.dueAt).toBe(
+      5_000 + HOUR
     );
+    // A record due later than its model change waited already, and stands.
+    expect(upgradeRecordedArming(older, OPUS, 4_000, DEFAULT_FALLBACK_COOLDOWN)).toBe(older);
     expect(upgradeRecordedArming(older, OPUS, undefined, DEFAULT_FALLBACK_COOLDOWN)).toBe(older);
   });
 

@@ -1763,7 +1763,7 @@ Without it Oh My Pi returns the session to a model it suppressed itself as soon 
 A refusal that lands before the model has sent any text is one Oh My Pi walks the chain for itself, and it pins the fallback it walks to, which the revert leaves alone however it is set; that pin ends at the plugin's timed return, a `setModel`, which clears it and puts the session back on the role's own model.
 Before that walk, the pinned build sends a classifier refusal (Anthropic's `refusal` stop) to the model that refused it up to two more times, at once and inside `retry.maxRetries`; an OpenAI `cyber_policy` refusal it never sends again.
 A refusal that lands after the text Oh My Pi leaves where it is, so the revert has no fallback of its own to move: there the plugin's own `setModel` walks the chain, and the same timed return brings the session back.
-`scripts/e2e/refusal-fallback-omp.sh` measures a refusal's return on a ten-minute cooldown; its two rate-limited panes still expect the return to wait for the host's suppression, which the one rule replaces with the same cooldown.
+`scripts/e2e/refusal-fallback-omp.sh` measures the return on a ten-minute cooldown in four panes: two refused by a content filter and two rate-limited, whose return waits out the same cooldown rather than the host's suppression.
 
 Two commands replace what a provider keeps refusing, and the compaction is the first of them, because a new session loses what the old one held — what the worker learned of its issue, and what it had not pushed or written down yet:
 

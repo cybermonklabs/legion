@@ -9304,6 +9304,7 @@ describe("the model fallback", () => {
           fallbackLevel: "auto",
         },
         levels: { [OPUS]: 2 },
+        cooldowns: { [OPUS]: expect.any(Number) },
       },
     ]);
     await pane.handlers.get("context")?.({ messages: [] }, landed);
@@ -9434,6 +9435,7 @@ describe("the model fallback", () => {
           fallbackLevel: "auto",
         },
         levels: { [OPUS]: 2 },
+        cooldowns: { [OPUS]: expect.any(Number) },
       },
     ]);
     // Two hours have passed since that entry, so the controller's next request takes it back.
@@ -9469,6 +9471,7 @@ describe("the model fallback", () => {
           fallbackLevel: "auto",
         },
         levels: { [OPUS]: 2 },
+        cooldowns: { [OPUS]: expect.any(Number) },
       },
     ]);
     await controller.handlers.get("context")?.({ messages: [] }, session);
@@ -9565,6 +9568,7 @@ describe("the model fallback", () => {
           fallbackLevel: "auto",
         },
         levels: { [OPUS]: 2 },
+        cooldowns: { [OPUS]: expect.any(Number) },
       },
     ]);
   });

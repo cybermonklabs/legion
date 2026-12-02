@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The live proof of a refusal's cooldown and a rate limit's suppression, using four real Legion
+# The live proof of the one fallback rule on a refusal and on a rate limit, using four real Legion
 # panes of the pinned Oh My Pi. Each loads this checkout's two plugins and talks to its own
 # loopback OpenAI-shaped stand-in. The profile walks from strong-model to weak-model with
 # retry.fallbackRevertPolicy: never and retry.rateLimitWalksChain: true.
@@ -14,15 +14,16 @@
 # The rate-limited pane answers 429 with retry-after: 60. At the pinned Oh My Pi the transport
 # retries that answer until its ten-minute first-event budget ends. The host then sees a timeout
 # with no retry-after, walks the chain and suppresses the strong model for its five-minute floor.
-# The plugin must return within one request's cadence after that suppression, before its own
-# ten-minute cooldown would end. The rate-limited-final pane adds x-should-retry: false, so the
-# host sees the 429 and suppresses for sixty seconds. Its requests are ten seconds apart: a
-# plugin that ignores suppression then produces a strong-model request before sixty seconds.
-# The driver also reads the model_change timestamps to bound the switch itself, because the
-# host chooses each request's model before the plugin's context hook can switch it.
+# The rate-limited-final pane adds x-should-retry: false, so the host sees the 429 at once and
+# suppresses for sixty seconds; its requests are ten seconds apart. Under the one rule every
+# fallback follows (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98), both stay
+# off the strong model from the end of the host's suppression until the plugin's ten-minute
+# cooldown ends, and return after it: a return that waited only for the suppression would send
+# a strong-model request inside that window.
 #
-# The four panes run together for twenty-one minutes, long enough for the retried 429's timeout,
-# suppression and return. A failed expectation does not stop the others' measurements. Each
+# The four panes run together for twenty-five minutes, long enough for the retried 429's timeout,
+# the cooldown after it and the request after the return. A failed expectation does not stop the
+# others' measurements. Each
 # prints its name, measurement and ok or FAIL; any failure makes the script exit non-zero.
 #
 # Run from a Linux checkout after bun install:
@@ -36,9 +37,9 @@
 set -euo pipefail
 
 # The cooldown is ten minutes. Drive beyond the retried 429's ten-minute transport timeout and
-# five-minute host suppression, with room to read the request after the return.
+# the ten-minute cooldown after it, with room to read the request after the return.
 cooldown_ms=600000
-drive_ms=1260000
+drive_ms=1500000
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 if [ -z "${LEGION_OMP_PATH:-}" ]; then

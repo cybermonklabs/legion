@@ -481,13 +481,27 @@ async function fallbackPane(options: {
  * Writes `dueAt` into the arming the pane's transcript recorded last, once its first life is gone:
  * on the omp process's own clock, which no test can move, a case that relaunches a pane sets the
  * boundary of the wait the resumed life restores itself, after every step it takes before the
- * relaunch.
+ * relaunch. The cooldown of the model the arming goes back to ends at the same moment, as the
+ * pane records the two together.
  */
 async function moveDueTime(pane: FallbackPane, dueAt: number): Promise<void> {
   await pane.editTranscriptEntry(LEGION_FALLBACK_ENTRY, (data) => {
     const state = data as FallbackCooldownState;
     if (state.arming === undefined) throw new Error("the last fallback state holds no arming");
-    return { ...state, arming: { ...state.arming, dueAt } };
+    const cooldowns =
+      state.cooldowns === undefined
+        ? undefined
+        : Object.fromEntries(
+            Object.entries(state.cooldowns).map(([model, until]) => [
+              model,
+              until === state.arming?.dueAt ? dueAt : until,
+            ])
+          );
+    return {
+      ...state,
+      arming: { ...state.arming, dueAt },
+      ...(cooldowns === undefined ? {} : { cooldowns }),
+    };
   });
 }
 
@@ -612,15 +626,19 @@ test.skipIf(skip)(
       "middle-model",
     ]);
     const states = await pane.cooldownsAt();
+    const first = states.find((entry) => entry.value.arming !== undefined);
     const armed = states.findLast((entry) => entry.value.arming !== undefined);
     // The defect this case is the proof of: the plugin's own walk armed the return on the model
     // it was leaving, so the session came back to the middle of the chain and never to the model
     // it started on. The second step continues the host's own walk, so the return still points
-    // at the stronger model, and the wait it bought is the doubled one of that model, counted
-    // from the moment the pane armed it.
+    // at the stronger model. The middle model is the one that refused this time, so its own
+    // level rose and its own cooldown started, and the return stays due when the stronger
+    // model's cooldown ends, the base wait counted from the first arming (GPT-6.2 Astra's review
+    // of #6849, finding 3).
     expect(armed?.value.arming).toMatchObject({ restoreTo: STRONG, cause: "refusal" });
-    expect(armed?.value.levels).toEqual({ [STRONG]: 3 });
-    expect(waitOf(armed)).toBe(2 * COOLDOWN_MS);
+    expect(armed?.value.levels).toEqual({ [STRONG]: 2, [MIDDLE]: 2 });
+    expect(waitOf(first)).toBe(COOLDOWN_MS);
+    expect(armed?.value.arming?.dueAt).toBe(first?.value.arming?.dueAt);
     const dueAt = armed?.value.arming?.dueAt ?? 0;
     // Nothing went back before that wait, and what the session went back to is the stronger
     // model: the session's model changes, which omp records on the clock the due time is on, are

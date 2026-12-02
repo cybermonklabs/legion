@@ -1,17 +1,24 @@
 kind: Fixed
 body: |-
     One rule for every model fallback, whichever model fell back to whichever: the model that
-    failed the turn waits out `LEGION_REFUSAL_COOLDOWN_MS` (one hour), doubling on each further
-    fallback off it up to `LEGION_REFUSAL_COOLDOWN_MAX_MS` (eight hours), and the session goes back
-    to it once that cooldown is over; nothing else ends a cooldown, a prompt of the daemon's
-    included. Before, a fallback Oh My Pi applied for a rate limit, an overload or any error that
-    was no content filter was armed due at once and went back as soon as the host stopped
-    suppressing the model (LINUX-2216 went back 32 times in one turn), and a Fireworks Fast degrade
-    armed no return at all; both now wait out the same cooldown. OpenAI's `cyber_policy` refusal,
-    the error of a call Oh My Pi's hold held after it, and the host's reasons for walking its chain
-    for it now read as a content filter: a turn that settles on one steps the session down its
-    chain. The cyber_policy ladder is removed with its `LEGION_CYBER_POLICY_*` settings: it retried
-    the refused request four times inside the turn, ended Oh My Pi's hold with a hidden message of
+    failed the turn waits out a cooldown of `LEGION_REFUSAL_COOLDOWN_MS` (one hour), doubling on
+    each further failure of that same model up to `LEGION_REFUSAL_COOLDOWN_MAX_MS` (eight hours),
+    and the session goes back to its own model once that model's cooldown is over; nothing else
+    ends a cooldown, a prompt of the daemon's included. Each model keeps its own cooldown and its
+    own doubling: a fallback model that fails too starts a cooldown of its own and leaves the
+    return due when the session's own model's cooldown ends, and the plugin's own step down the
+    chain passes over every model still in its cooldown, so a chain that leads back (Sol to
+    Opus 5.5 and Opus 5.5 to Sol) does not put the session back early. A fallback that kept the
+    model and changed its serving tier (Fireworks Fast) sets the tier again at the return. An
+    arming an older build recorded due at once is read as due a cooldown after its failure. Before,
+    a fallback Oh My Pi applied for a rate limit, an overload or any error that was no content
+    filter was armed due at once and went back as soon as the host stopped suppressing the model
+    (LINUX-2216 went back 32 times in one turn), and a Fireworks Fast degrade armed no return at
+    all; both now wait out the same cooldown. OpenAI's `cyber_policy` refusal, the error of a call
+    Oh My Pi's hold held after it, and the host's reasons for walking its chain for it now read as
+    a content filter: a turn that settles on one steps the session down its chain. The
+    cyber_policy ladder is removed with its `LEGION_CYBER_POLICY_*` settings: it retried the
+    refused request four times inside the turn, ended Oh My Pi's hold with a hidden message of
     its own, and stepped only to a weaker model of the same family.
 time: 2026-12-02T17:20:07Z
 custom:

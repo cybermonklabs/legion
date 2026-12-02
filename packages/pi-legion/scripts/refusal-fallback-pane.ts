@@ -1,7 +1,9 @@
 // The driver of scripts/e2e/refusal-fallback-omp.sh: four Legion panes on the real Oh My Pi,
-// each against its own OpenAI-shaped stand-in. The panes run together for twenty-one minutes:
-// two measure a refusal's ten-minute cooldown, and two distinguish a rate limit's suppression
-// from that cooldown. Every output line names its pane.
+// each against its own OpenAI-shaped stand-in. The panes run together for twenty-five minutes,
+// and each measures the one rule every fallback follows: the session stays off the model that
+// failed until the plugin's ten-minute cooldown is over, whatever failed the turn, and comes back
+// then. Two panes are refused by a content filter and two are rate-limited. Every output line
+// names its pane.
 //
 //   LEGION_OMP_PATH=<omp> REFUSAL_FALLBACK_NATS_URL=<nats://host:port> \
 //     bun packages/pi-legion/scripts/refusal-fallback-pane.ts <cooldown-ms> <drive-ms> <evidence-dir>
@@ -25,10 +27,11 @@
 //   - filtered-after-text: the same after streamed text, so the plugin walks the chain itself.
 //   - rate-limited: HTTP 429 with `retry-after: 60`, retried inside the transport until the
 //     first-event budget ends. The host then sees a timeout with no retry-after, walks the chain
-//     and suppresses the model for five minutes. The plugin waits for that suppression.
+//     and suppresses the model for five minutes. The return waits out the cooldown all the same.
 //   - rate-limited-final: the same 429 with `x-should-retry: false`. The host sees the 429,
 //     walks the chain and suppresses the model for its retry-after of sixty seconds. This pane
-//     asks every ten seconds, so ignoring that suppression produces a request before it ends.
+//     asks every ten seconds, so a return that waited only for that suppression produces a
+//     request to the model long before the cooldown ends.
 //
 // Every expectation prints `== <name>`, what was measured and `ok <name>`, or `FAIL <name>: <why>`
 // on stderr. A failed expectation does not stop the other panes' measurements. The exit status
@@ -182,14 +185,16 @@ interface Run {
   readonly what: string;
   /** The answer for turn `nth` of this pane, `nth` counting from 1. */
   readonly answer: (pane: Pane, model: string, nth: number) => Answer;
-  /** True for the two panes a content filter refuses: their return waits out the cooldown. A rate
-   * limit's waits on the host's own suppression instead. */
+  /** True for the two panes a content filter refuses, false for the two a rate limit fails. The
+   * return of both waits out the same cooldown (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98);
+   * the flag decides the arming's recorded cause and the window the quiet verdict reads. */
   readonly refused: boolean;
-  /** For a rate-limited pane (`refused` false): how long the host suppresses the model, which is
-   * the wait the return takes. The 429 the transport retries leaves the host no wait to read, so it
-   * suppresses for its own floor (`HOST_RESTORE_FLOOR_MS`); the 429 the transport surfaces carries
-   * the provider's wait, so the host suppresses for that. Undefined for a refused pane, whose
-   * return waits out the cooldown instead. */
+  /** For a rate-limited pane (`refused` false): how long the host suppresses the model. The 429
+   * the transport retries leaves the host no wait to read, so it suppresses for its own floor
+   * (`HOST_RESTORE_FLOOR_MS`); the 429 the transport surfaces carries the provider's wait, so the
+   * host suppresses for that. The return no longer waits for it: the pane holds that nothing goes
+   * back to the model between the suppression's end and the cooldown's. Undefined for a refused
+   * pane. */
   readonly suppressionMs?: number;
   /** The shorter cadence of the final-429 pane, below its sixty-second suppression. */
   readonly sleepSeconds?: number;
@@ -360,7 +365,7 @@ const runs: readonly Run[] = [
   {
     label: "rate-limited",
     key: "RLIM-1",
-    what: "a 429 with retry-after 60 the transport retries: the return waits on the host's floor suppression",
+    what: "a 429 with retry-after 60 the transport retries: the host suppresses for its floor, and the return waits out the cooldown",
     refused: false,
     suppressionMs: HOST_RESTORE_FLOOR_MS,
     answer: (pane, model, nth) =>
@@ -371,7 +376,7 @@ const runs: readonly Run[] = [
   {
     label: "rate-limited-final",
     key: "RLIF-1",
-    what: "a 429 with retry-after 60 and x-should-retry false: the host walks at once and suppresses for the wait",
+    what: "a 429 with retry-after 60 and x-should-retry false: the host walks at once and suppresses for the wait, and the return waits out the cooldown",
     refused: false,
     suppressionMs: PROVIDER_RETRY_AFTER_MS,
     sleepSeconds: FINAL_REQUEST_SECONDS,
@@ -710,9 +715,10 @@ function verdictsFor(run: Run, pane: Pane): Verdict[] {
   ];
   const armed = pane.states.find((recorded) => recorded.arming !== undefined)?.arming;
   const cause = run.refused ? "refusal" : "other";
-  // A refusal's return is due a whole cooldown after the fallback; any other fallback's arming is
-  // due at once and waits on the host's own suppression instead.
-  const dueIn = run.refused ? cooldownMs : 0;
+  // Every fallback's return is due a whole cooldown after it, whatever failed the turn
+  // (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98). Before, a rate limit's
+  // arming was due at once and the return waited only for the host's own suppression.
+  const dueIn = cooldownMs;
   verdicts.push({
     name: `${run.label}-arms-the-return`,
     measured:
@@ -734,40 +740,19 @@ function verdictsFor(run: Run, pane: Pane): Verdict[] {
   });
   if (armed === undefined || fellBack === undefined) return verdicts;
   const back = pane.served.find((served) => served.at >= fellBack && served.model === STRONG_ID);
-  if (!run.refused) {
-    // The first strong request must be after suppression. The transcript records the switch
-    // itself, which must be within one request's cadence after suppression, not a whole cooldown.
-    // A shorter cadence makes a no-wait return visible in the final-429 pane too.
-    const wait = run.suppressionMs ?? 0;
-    const restored = pane.restoredAt;
-    const cadence = (run.sleepSeconds ?? sleepSeconds) * 1000;
-    verdicts.push({
-      name: `${run.label}-comes-back-on-the-suppression`,
-      measured:
-        back === undefined
-          ? `the session never went back to ${STRONG_ID}`
-          : `back on ${STRONG_ID} at ${minute(back.at)}, ${Math.round((back.at - fellBack) / 1000)}s after the fallback; model switch ${restored === undefined ? "missing" : `${((restored - fellBack) / 1000).toFixed(3)}s`}, host's wait ${Math.round(wait / 1000)}s, cadence ${Math.round(cadence / 1000)}s, cooldown ${Math.round(cooldownMs / 1000)}s`,
-      failure:
-        back === undefined
-          ? `the session never went back to ${STRONG_ID}`
-          : back.at - fellBack < wait
-            ? `it went back ${Math.round((back.at - fellBack) / 1000)}s after the fallback, before the host's ${Math.round(wait / 1000)}s suppression ended`
-            : restored === undefined
-              ? "the transcript recorded no return to the strong model"
-              : restored - fellBack > wait + cadence
-                ? `the model switched ${Math.round((restored - fellBack) / 1000)}s after the fallback, more than one request past the host's ${Math.round(wait / 1000)}s suppression`
-                : back.at - fellBack >= cooldownMs
-                  ? "the strong model was not asked again before the cooldown ended"
-                  : "",
-    });
-    return verdicts;
-  }
-  const from = pane.startedAt + HOST_RESTORE_FLOOR_MS;
+  // The window in which nothing may go back to the strong model: from the host's own restore mark
+  // for a refused pane, and from the end of the host's suppression for a rate-limited one, which
+  // is where a return that waited only for that suppression would have come.
+  const from = run.refused
+    ? pane.startedAt + HOST_RESTORE_FLOOR_MS
+    : fellBack + (run.suppressionMs ?? 0);
   const inWindow = pane.served.filter((served) => served.at >= from && served.at < armed.dueAt);
   const strongInWindow = inWindow.filter((served) => served.model === STRONG_ID);
   const firstStrong = strongInWindow[0];
   verdicts.push({
-    name: `${run.label}-quiet-between-five-and-ten`,
+    name: run.refused
+      ? `${run.label}-quiet-between-five-and-ten`
+      : `${run.label}-quiet-after-the-suppression`,
     measured: `${inWindow.length} request(s) between ${minute(from)} and ${minute(armed.dueAt)}, ${strongInWindow.length} of them on ${STRONG_ID}`,
     failure:
       inWindow.length < 3
