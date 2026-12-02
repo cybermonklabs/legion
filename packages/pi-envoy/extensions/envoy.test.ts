@@ -1440,11 +1440,9 @@ describe("envoy OMP extension", () => {
       },
     ]);
 
-    // The host starts the nudge's agent-attributed custom continuation with no prompt for
-    // `before_agent_start` to read (the pinned Oh My Pi runs no handler for it; a pin that carries
-    // INFRA-6536's member runs it with reason "wake" and an empty prompt, on which the handler
-    // returns at once); it replies and stops, having called no tool, so it owes the period no
-    // check and cannot nudge itself. This is the whole loop safety of the design.
+    // On the host, the nudge's continuation fires `before_agent_start` with reason "wake" and
+    // an empty prompt, so Envoy does not arm a new period. This fixture starts at `agent_start`
+    // and checks that the reply-only continuation, which calls no tool, does not nudge itself.
     await session.runStart();
     await session.stop();
     expect(session.fixture.deliveries).toHaveLength(1);

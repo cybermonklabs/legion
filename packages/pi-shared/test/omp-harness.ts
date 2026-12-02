@@ -1342,21 +1342,21 @@ export function isSkillHint(request: Request): boolean {
   );
 }
 
-/** The text of a Messages request's system prompt: its string, or its text blocks joined. */
-function systemText(request: Request): string {
+/** The text of each system prompt block, or the whole prompt when it is a string. */
+export function systemBlocks(request: Request): string[] {
   const system = request.body.system;
-  if (typeof system === "string") return system;
-  if (!Array.isArray(system)) return "";
-  return system
-    .map((block: unknown) =>
-      typeof block === "object" &&
-      block !== null &&
-      "text" in block &&
-      typeof block.text === "string"
-        ? block.text
-        : ""
-    )
-    .join("\n");
+  if (typeof system === "string") return [system];
+  if (!Array.isArray(system)) return [];
+  return system.map((block: unknown) =>
+    typeof block === "object" && block !== null && "text" in block && typeof block.text === "string"
+      ? block.text
+      : ""
+  );
+}
+
+/** The text of a Messages request's system prompt: its blocks joined with newlines. */
+export function systemText(request: Request): string {
+  return systemBlocks(request).join("\n");
 }
 
 /**
@@ -1634,6 +1634,15 @@ export interface PaneLife {
   readonly whileUp?: (rpc: Rpc) => Promise<void>;
 }
 
+/** The claim token of a Legion test pane, which also names its Envoy role. */
+export function legionPaneClaimToken({
+  name,
+  issue,
+  role,
+}: Pick<LegionPaneOptions, "name" | "issue" | "role">): string {
+  return `legion-${name}-${issue.toLowerCase()}-${role}`;
+}
+
 /**
  * Runs one Legion pane on the real Oh My Pi until its run settles: the Legion and Envoy
  * extensions from this checkout, booted against a stand-in for the daemon's claim and grant
@@ -1652,7 +1661,7 @@ export async function runLegionPane(
   cleanup: Cleanup
 ): Promise<LegionPane> {
   const { name, role, tree, issue } = options;
-  const claimToken = `legion-${name}-${issue.toLowerCase()}-${role}`;
+  const claimToken = legionPaneClaimToken(options);
   // The pane's secrets: the boot token its registration spends, the secret the stand-in daemon
   // answers it with, and its Dispatch bearer.
   const bootToken = fixtureSecret("boot");

@@ -245,9 +245,9 @@ export interface ModelFallback {
    * repeats went on, as when the host drops the retry it had scheduled for a refusal: it is then
    * the run's first settled end. If the host already walked for that refusal, the plugin keeps
    * that step and does not take another. A run with no reply of its own (`createRunEnds`)
-   * neither walks the fallback chain nor resets a cooldown. It makes no return: a return the
-   * timer found the pane too busy for is made at the timer's first firing on an idle pane
-   * (`maybeRestore`). */
+   * neither walks the fallback chain nor resets a cooldown. A run's end does not trigger a
+   * return (`maybeRestore`).
+   */
   readonly turnSettled: (event: AgentEndEvent, ctx: ModelFallbackContext) => Promise<void>;
   /**
    * The return to the model the session fell back from, at the thinking level the session ran at
@@ -255,32 +255,21 @@ export interface ModelFallback {
    * fallback's switch, which this runner makes in one place: one check of whether the arming is
    * due, with these triggers.
    *
-   * - The host's `before_agent_start`, for any arming: it runs before the first request of a run
-   *   a prompt starts. The pinned Oh My Pi runs it for no other run. A pin that carries
-   *   INFRA-6536's Oh My Pi member also runs it before the first request of a run a message starts
-   *   (an Envoy card's, an IRC wake's, a background job's result's), with reason `"wake"` and an
-   *   empty prompt, so there a due return is made before that run's first request too.
+   * - The host's `before_agent_start`, for any arming: it checks for a return before the first
+   *   request of a run started by a prompt or a message. For a message (such as an Envoy card,
+   *   an IRC wake, or a background job result), the host sends reason `"wake"` and an empty prompt.
    * - The host's `context`, for any arming: it runs before every request, but after the host has
    *   read that request's model, so a return made there is the model of the next request.
-   * - A timer at the due time (`armTimer`), for a refusal's arming only: on the pinned Oh My Pi it
-   *   is what puts back a run no prompt starts, an Envoy card's or a background job's result's,
-   *   which neither hook reaches there before that run's first request. The timer switches the
-   *   model only on an idle pane: one that runs no turn and holds no queued message. A switch in
-   *   the middle of a stream drops an OpenAI or Codex response, and a queued message is a steered
-   *   continuation about to read its model. A timer that finds the pane busy fires again
-   *   `BUSY_RECHECK_MS` later, and so on until a firing finds it idle, or until a hook has made
-   *   the return; a busy turn's next `context` hook makes it one request on the fallback model
-   *   later. On the pinned Oh My Pi, a run that an agent-initiated wake starts before the first
-   *   idle firing begins on the fallback model and comes back at its second request; on a pin
-   *   that carries the member, its `before_agent_start` makes the return before its first. A
-   *   message the host holds on a pane that runs no turn keeps the timer firing four times a
-   *   second and making no return until a hook runs: the run that message starts comes back as
-   *   on main, at its `before_agent_start` when a prompt starts it (or, on a pin that carries the
-   *   member, a message), and at its second request otherwise.
+   * - A timer at the due time (`armTimer`), for a refusal's arming only: it attempts the return
+   *   even if no new run starts. It switches only when the pane is idle and has no queued
+   *   messages. A switch during a stream can drop an OpenAI or Codex response, and a queued
+   *   message can continue a turn. If the pane is busy, the timer checks again after
+   *   `BUSY_RECHECK_MS` while the refusal's arming remains. In the meantime, `context` can
+   *   restore the model for the next request of an ongoing run. If a new run starts first,
+   *   `before_agent_start` can make the return before its first request.
    *
-   * An arming of any other cause waits for the host to stop suppressing its model, which no time
-   * says, so it sets no timer: only the two hooks end it, and on the pinned Oh My Pi a run no
-   * prompt starts can begin on the fallback model and come back at its second request.
+   * Other armings wait for the host to stop suppressing the model. They have no timer and rely
+   * on the two hooks.
    */
   readonly maybeRestore: (ctx: ModelFallbackContext) => Promise<void>;
   /**
@@ -444,25 +433,9 @@ function changedAt(entry: ModelChangeEntry): number | undefined {
 const LONGEST_TIMER_MS = 2_147_483_647;
 
 /**
- * How long a timer that found the pane busy waits before it looks again. On the pinned Oh My Pi, a
- * run that a wake starts before the first firing on the idle pane begins on the fallback model
- * (and comes back at its second request), so the interval is the longest idle gap after a turn's
- * end that the return can still miss. A pin that carries INFRA-6536's Oh My Pi member runs
- * `before_agent_start` (reason `"wake"`) before such a run's first request, and the return is
- * made there. Measured on 2026-11-20 over the 2,844 Oh My Pi transcripts this dev box wrote in a
- * day, as the time from a run's last assistant message to the next run's first message:
- *
- * - a background job's result: 9.4% of 6,227 come within 5 ms (a job that ended during the turn,
- *   whose result continues it with no idle firing possible at any interval), 11.1% within 250 ms,
- *   11.9% within 1 s, 15.5% within 5 s;
- * - an Envoy card: 0.1% of 9,161 within 250 ms, 0.8% within 1 s, 6.1% within 5 s;
- * - an IRC message: 0.2% of 6,451 within 250 ms, 0.8% within 1 s, 5.6% within 5 s.
- *
- * At 250 ms the return misses 0.1-0.2% of cards and IRC wakes and 1.7% of job results beyond the
- * 9.4% no interval catches; at 5 s it would miss about 6% of cards and IRC wakes. A firing reads
- * the pane's context, the session's claim and two host flags, and the timer fires four times a
- * second for as long as the pane is busy: while a turn runs, and while the host holds a message on
- * a pane that runs no turn, until a hook runs. That is a small cost against a turn's own requests.
+ * The delay before the refusal timer checks again after finding a run in progress or a queued
+ * message. It lets the timer restore the model once the pane is idle, even if no new run starts.
+ * A new run can restore sooner in `before_agent_start`, including a wake from a message.
  */
 const BUSY_RECHECK_MS = 250;
 

@@ -13,8 +13,8 @@ import (
 
 var updateGolden = flag.Bool("update", false, "rewrite the prompt goldens this package pins")
 
-// resumePromptDir holds the synthetic inputs of INFRA-6536's resume rows and, under golden/, the
-// prompt files ComposePrompt makes of them (TestComposePromptResumeGoldens).
+// resumePromptDir holds the resume tests' synthetic inputs and, under golden/, the prompt files
+// ComposePrompt makes of them (TestComposePromptResumeGoldens).
 var resumePromptDir = filepath.Join("testdata", "resume-prompt")
 
 // writePromptFiles writes each name's text under dir and returns the paths, in the order given.
@@ -71,7 +71,7 @@ func TestComposePrompt(t *testing.T) {
 	}
 }
 
-// The appended prompt files of INFRA-6536's resume rows
+// The appended prompt files of the resume tests
 // (packages/pi-legion/extensions/infra-6536-resume-prefix-omp.test.ts), each the daemon's own
 // output: what ComposePrompt makes for a root architect's launch from the synthetic role files and
 // deployment instructions under testdata/resume-prompt, once for the first launch and once for

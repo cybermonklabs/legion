@@ -974,15 +974,12 @@ export default function legionExtension(pi: PiApi): void {
   // back into the run's messages when the branch no longer holds this process's copy, a notice an
   // earlier recreation saved not counting, and the run saves it on the branch. An Envoy card,
   // sent with triggerTurn, starts its run with no recovery, so its branch keeps the saved copy.
-  // The pinned Oh My Pi runs no before_agent_start for that run either. A pin that carries
-  // INFRA-6536's Oh My Pi member runs it for every run a message starts (a card's, an IRC wake's,
-  // a background job's result's), with reason "wake" and an empty prompt, and ignores the
-  // `message` the handler returns there; on such a run this handler finds the copy session_start
-  // sent still on the branch and returns nothing.
+  // For a run that starts from a message, Oh My Pi calls `before_agent_start` with reason "wake"
+  // and an empty prompt. It ignores a `message` returned by the handler for that wake. On a card's
+  // run, the handler finds the copy `session_start` saved on the branch and returns nothing.
   //
-  // It is also one of the triggers of the model fallback's return: the one for the first request
-  // of a run a prompt starts, and, on a pin that carries that member, of a run a message starts;
-  // `ModelFallback.maybeRestore` (src/model-fallback.ts) states the rule.
+  // This hook also checks for a model fallback return before the first request of either kind
+  // of run. `ModelFallback.maybeRestore` (src/model-fallback.ts) states the rule.
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
     if (await modelFallbackSession(context)) await modelFallback.maybeRestore(context);
@@ -1065,9 +1062,8 @@ export default function legionExtension(pi: PiApi): void {
 
   // A turn that has settled: a content filter the host did not walk is walked here, a clean turn
   // puts the model's wait back to the base, and any other provider failure leaves it alone. It
-  // makes no return: a turn's end can be followed at once by a continuation that reads its model,
-  // so a return the timer found the pane too busy for is made at the timer's first firing on an
-  // idle pane (`ModelFallback.maybeRestore`).
+  // makes no return. The timer, `before_agent_start`, or `context` can make the return instead
+  // (`ModelFallback.maybeRestore`).
   pi.on("agent_end", async (event, context) => {
     if (!(await modelFallbackSession(context))) return;
     const refused = cyberPolicyLadder.runEnded(event);

@@ -12,6 +12,7 @@ import {
   isSkillHint,
   isSummarization,
   type LegionPaneOptions,
+  legionPaneClaimToken,
   ompNatsGuard,
   ownMessages,
   type PaneLife,
@@ -19,6 +20,7 @@ import {
   type Rpc,
   runLegionPane,
   type StandinSkill,
+  systemText,
   textsOf,
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
@@ -31,16 +33,14 @@ import {
   MODEL,
   roleLaneCards,
   streamed,
-  systemBlocks,
 } from "../test/infra-6536-rows";
 
-// K4, the check of INFRA-6536's R4 (rule 9 of its plan, `c-resume`): when a session's process
-// starts again in the same session, its first request sends the system prompt bytes the session
-// stored and keeps the last request before the start as its prefix; a changed instruction section
-// (the role prompt, the deployment instructions, a context file, the skills list) reaches the model
-// as a message at the tail that names the section and says its text replaces the section of the
-// same heading; the next compaction gives the system prompt the current texts; a model change
-// sends the new model's prompt.
+// When a session's process starts again in the same session, its first request sends the system
+// prompt bytes the session stored and keeps the last request before the start as its prefix; a
+// changed instruction section (the role prompt, the deployment instructions, a context file, the
+// skills list) reaches the model as a message at the tail that names the section and says its text
+// replaces the section of the same heading; the next compaction gives the system prompt the current
+// texts; a model change sends the new model's prompt.
 //
 // Each row is a Legion pane as the daemon launches one (`runLegionPane`): the pinned binary in RPC
 // mode with pi-envoy and pi-legion from this checkout, the daemon's launch flags (`--model
@@ -71,15 +71,6 @@ import {
 // the restore ran: the newest `system-prompt-digest` entry after the restart names the digest the
 // session named before it (`SYSTEM_PROMPT_DIGEST_CUSTOM_TYPE`, session-tools.ts).
 //
-// At Oh My Pi `18.18.6-sami.20261127-055727` rows 1 and 6 fail on cause C2 (no `before_agent_start`
-// for a card-started run, so the hook's block is missing from the first request after the resume).
-// Rows 2 to 2c fail with no section message, and their card-started first request carries this
-// process's own build under a new digest: in rows 2 and 2a the restore is refused, since the
-// operator digest hashes the appended text; in rows 2b and 2c the card-started run sends it,
-// where a prompt-started first run keeps the stored prompt (measured on that pin). Rows 3 to 3c
-// fail on the rows they build on; row 4 passes, a regression row. Rows 1 to 3c and 6 pass once the
-// pin carries INFRA-6536's FX1 and FX2 members.
-//
 // LEGION_TEST_OMP names the binary (the repository's .omp-pin) and LEGION_TEST_NATS_URL a
 // JetStream NATS server, which a pane's Envoy registration and every card need. A run without both
 // skips, except on GitHub Actions (`ompNatsGuard`).
@@ -105,9 +96,7 @@ const scratch = temporaryDirectories("infra-6536-resume-");
  *  addressing sentence names. */
 const PANE = { name: "resume", role: "architect", tree: "RESUME-1", issue: "RESUME-1" } as const;
 
-/** The claim token `runLegionPane` names the pane's claim with (`legion-<name>-<issue>-<role>`):
- *  the claim's Envoy role, whose lane a card arrives on. */
-const CLAIM_TOKEN = `legion-${PANE.name}-${PANE.issue.toLowerCase()}-${PANE.role}`;
+const CLAIM_TOKEN = legionPaneClaimToken(PANE);
 
 /** Row 4's model after the relaunch: another id of a prefix-bound family. */
 const NEW_MODEL = "claude-sonnet-5-5";
@@ -122,7 +111,7 @@ const GOLDENS = path.resolve(
 const TASK = "Legion task: plan RESUME-1.";
 const NEXT_TASK = "Legion task: go on with RESUME-1 from the card.";
 
-/** The words of Oh My Pi's instruction-section notice (FX2) that say a section's text replaces
+/** The words of Oh My Pi's instruction-section notice that say a section's text replaces
  *  the section of the same heading. */
 const REPLACES_SECTION = "replaces the section of the same heading";
 
@@ -214,11 +203,6 @@ function launchFlags(file: string, model = "@default"): string[] {
 /** A request's messages, as sent. */
 function messagesOf(request: Request): unknown[] {
   return Array.isArray(request.body.messages) ? request.body.messages : [];
-}
-
-/** A request's system prompt, its blocks joined. */
-function systemText(request: Request): string {
-  return systemBlocks(request).join("\n");
 }
 
 /** The section notices among the text pieces of `messages`: each piece that says its text

@@ -1,7 +1,3 @@
-// What INFRA-6536's two files of rows on the real Oh My Pi (`extensions/infra-6536-*-omp.test.ts`)
-// share: the model of every row, the extension with pi-codegraph's hook, the gateway's answer with
-// the cache use every main reply reports, what a row reads of a request, and the step that hands
-// a pane one Envoy card on its claim's role lane.
 import * as path from "node:path";
 import {
   type Block,
@@ -12,6 +8,7 @@ import {
   type Request,
   roleLaneEnvelope,
   sendRelayFrame,
+  systemBlocks,
 } from "@legion/pi-shared/test/omp-harness";
 import { until } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
@@ -37,20 +34,6 @@ export function streamed(blocks: readonly Block[], id: string, cache = true): Re
 /** The text of every message of a request, as JSON: where a card's summary or a prompt is found. */
 export function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
-}
-
-/** A request's system prompt blocks, as text. */
-export function systemBlocks(request: Request): string[] {
-  const system = request.body.system;
-  const blocks: unknown[] =
-    typeof system === "string" ? [system] : Array.isArray(system) ? system : [];
-  return blocks.map((block) =>
-    typeof block === "string"
-      ? block
-      : typeof block === "object" && block !== null && "text" in block
-        ? String(block.text)
-        : ""
-  );
 }
 
 /** How many times the hook's block is in a request's system prompt. */

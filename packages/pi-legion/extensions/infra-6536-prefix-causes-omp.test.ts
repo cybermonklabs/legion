@@ -12,6 +12,7 @@ import {
   isSummarization,
   type LegionPane,
   type LegionPaneOptions,
+  legionPaneClaimToken,
   ompNatsGuard,
   type PaneStep,
   type Request,
@@ -31,32 +32,20 @@ import {
   streamed,
 } from "../test/infra-6536-rows";
 
-// The inventory of R2 for the causes INFRA-6536's K1 names in pi-legion's reach
-// (dispatch://INFRA-6536/artifact/k1-causes-md): each row drives one cause's input through two main
-// requests of one session on the real Oh My Pi and asserts that the later request repeats the
-// earlier one up to the end of its last message (`firstRequestDifference`, in the provider's cache
-// order: the tools, the system blocks, the messages), so the prompt cache reads all of it again.
+// Each row drives one input that can change a session's prompt through two main requests of one
+// session on the real Oh My Pi, and asserts that the later request repeats the earlier one up to
+// the end of its last message (`firstRequestDifference`, in the provider's cache order: the tools,
+// the system blocks, the messages), so the prompt cache reads all of it again.
 //
 // Each pane is a Legion pane as the daemon launches one: the pinned binary in RPC mode with
 // pi-envoy and pi-legion from this checkout (`runLegionPane`), and in front of them
-// `test/system-prompt-block-hook.ts`, a synthetic extension with `@bopstack/pi-codegraph`'s
-// `before_agent_start` hook, as the worker image loads pi-codegraph. The model is `claude-opus-5-5`
-// under a stand-in provider whose rows reason (`StandinProvider.reasoning`): Oh My Pi's catalog rule
-// for that id binds its thinking to the prompt prefix, as it does for the deployment's model. Every
-// reply but a refusal says it read and wrote the prompt cache (`messageStream`'s `cache`), so Oh My
-// Pi holds a live five-minute entry, as a session on the gateway does.
-//
-// The rows, the cause each holds and the fix that makes it pass:
-// - `K1 C1` and `K1 C2` (FX1): Oh My Pi `18.18.6-sami.20261127-055727` runs `before_agent_start`
-//   only for a run a prompt starts (`AgentSession.#prepareAgentStart`), so the hook's block is in
-//   a prompt-started run's requests and not in a card-started run's, and both rows fail on that
-//   pin, naming a system block. They pass on a cut that carries FX1's member.
-// - `K1 C4` (FX3): the `legion` tool is in a process's first request although the claim's boot can
-//   outlast Oh My Pi's 30-second `session_start` budget, because `extensions/legion.ts` turns the
-//   tool on before the boot; on a pi-legion that turns it on only once the boot answers (the base),
-//   the row fails, naming the tools.
-// - `K1 T1` (FX8): a regression row, which passes since pi-legion 3cfa5068e made the model
-//   fallback's return set the thinking level the session ran at before the fallback.
+// `test/system-prompt-block-hook.ts`, a fixture with `@bopstack/pi-codegraph`'s
+// `before_agent_start` hook, as the worker image loads pi-codegraph. The model is
+// `claude-opus-5-5` under a stand-in provider whose rows reason (`StandinProvider.reasoning`):
+// Oh My Pi's catalog rule for that id binds its thinking to the prompt prefix, as it does for the
+// deployment's model. Every reply but a refusal says it read and wrote the prompt cache
+// (`messageStream`'s `cache`), so Oh My Pi holds a live five-minute entry, as a session on the
+// gateway does.
 //
 // LEGION_TEST_OMP names the binary (the repository's .omp-pin) and LEGION_TEST_NATS_URL a
 // JetStream NATS server, which a pane's Envoy registration and every card need. A run without both
@@ -75,13 +64,11 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
 
-/** The pane's claim: a root architect's, the role whose cache writes K1 measured, and the one role
- *  the phase reminder leaves alone, so only a row's own cards and prompts start a run. */
+/** The phase reminder leaves root architects alone, so only the row's cards and prompts start
+ *  runs. */
 const PANE = { name: "prefix", role: "architect", tree: "PREFIX-1", issue: "PREFIX-1" } as const;
 
-/** The claim token `runLegionPane` names the pane's claim with (`legion-<name>-<issue>-<role>`):
- *  the claim's Envoy role, whose lane a card arrives on. */
-const CLAIM_TOKEN = `legion-${PANE.name}-${PANE.issue.toLowerCase()}-${PANE.role}`;
+const CLAIM_TOKEN = legionPaneClaimToken(PANE);
 
 /** The stand-in's one provider, whose model reasons. */
 const PROVIDERS: readonly StandinProvider[] = [
