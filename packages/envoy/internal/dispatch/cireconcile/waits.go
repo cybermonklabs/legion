@@ -44,21 +44,24 @@ import "time"
 // Beside a listener that marks records, a head is stamped once a read, or the pass's look before
 // one, finds its record carrying it: a webhook marked it, and it holds a check run, finished or
 // not, or GitHub Actions' suite waiting for a person to approve its run; beside the older listener
-// only an overflowed record is stamped so. Its record then carries it on: it settles, or the listener
-// holds it and asks Dispatch to read it on the listener's own doubling wait (cistore's read
-// requests) until the run ends or is approved. So the waits here stand only for a head whose record
-// carries nothing, and a restart that forgets them reads each such head once more at once, since
-// the next pass finds its record carrying nothing still.
+// only an overflowed record is stamped so. Its record then carries it on: it settles, or the
+// listener holds it and asks Dispatch to read it on the listener's own doubling wait (cistore's
+// read requests) until the run ends or is approved. A head the pass gives up, for a failure no
+// later read mends, is stamped too: beside a listener that marks records no pass takes it up again
+// at that commit, and beside the older listener, where the process knows which listener ran in the
+// last hour, the round reads it again once a round, after every head read before it. So the waits
+// here stand only for a head whose record carries nothing, and a restart that forgets them reads
+// each such head once more at once, since the next pass finds its record carrying nothing still.
 //
-// A head the pass waits on is left out of its read of the unread heads (unreadHeadsQuery), so a
-// head waiting holds no place of the UnreadPerPass a pass takes up. The memory is this process's
-// own and is written nowhere, and a deployment of more than one process reads such a head at most
-// once a wait for each process the lease hands the pass to. A head is forgotten when the pass
-// stamps it beside a listener that marks records, and when no pass has taken it up for long
-// enough, because it closed, moved to another commit, or another process stamped it: beside a
-// listener that marks records verifyForget after the time it was due at, and beside the older
-// listener UnrecordedRetryMax after its last read, longer than a round can take, so the round's
-// order outlives a round of more than an hour.
+// A head the pass waits on is left out of its read of the heads (unreadHeadsQuery,
+// openHeadsQuery), so a head waiting holds no place of the UnreadPerPass a pass takes up. The
+// memory is this process's own and is written nowhere, and a deployment of more than one process
+// reads such a head at most once a wait for each process the lease hands the pass to. A head is
+// forgotten when the pass stamps it beside a listener that marks records, and when no pass has
+// taken it up for long enough, because it closed, moved to another commit, or another process
+// stamped it: beside a listener that marks records verifyForget after the time it was due at, and
+// beside the older listener UnrecordedRetryMax after its last read, longer than a round can take,
+// so the round's order outlives a round of more than an hour.
 const (
 	// UnrecordedRetry is how long the pass waits, beside a listener that marks records, before it
 	// reads again, the first time, a head whose read left no record that carries it.
@@ -170,10 +173,11 @@ func (r *Reconciler) knowsTheLastHour(now time.Time) bool {
 	return read || now.Sub(r.servingSince) >= MarkWindow
 }
 
-// pendingHeads is what the pass's read of the unread heads is told of the heads the pass remembers
-// (unreadHeadsQuery): the heads it waits on, which the read leaves out, and, beside the older
-// listener alone, the heads it read before that are due again, each with when it read it, which
-// the read takes after every head the pass has not read, the one read longest ago first.
+// pendingHeads is what the pass's read of the heads is told of the heads the pass remembers
+// (unreadHeadsQuery, openHeadsQuery): the heads it waits on, which the read leaves out, and,
+// beside the older listener alone, the heads it read before that are due again, each with when it
+// read it, which the read takes after every head the pass has not read, the one read longest ago
+// first.
 type pendingHeads struct {
 	waitRepos   []string
 	waitNumbers []int64

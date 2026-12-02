@@ -91,7 +91,7 @@ import (
 )
 
 const (
-	// Interval is how often the running pass takes up the heads an event left unread.
+	// Interval is how often the running pass takes up heads (Pass).
 	Interval = 5 * time.Minute
 
 	// Lease names the lease one pass runs under. It is not what makes the pass safe to run twice
@@ -107,16 +107,17 @@ const (
 	// wait before it names a held head (cistore's heldAfter).
 	UnreadGrace = 10 * time.Minute
 
-	// UnreadPerPass is the most unread heads one pass takes up. A head whose record a webhook
-	// marked costs one read of the CI bucket and no GitHub call. Every other head costs a read of
-	// two or three requests, RequestPace apart: some 200 such heads fill a pass's five minutes, and
-	// a pass with more ends on its bound and leaves the heads it did not reach unread for the
-	// passes after it. So the first passes of this release, which take up every open head once
-	// (migration 20261130021129) while no record written before this release carries the mark,
-	// end on their bound; and so does every pass beside a listener that writes no mark, where each
-	// pass reads the open heads it has not read, the newest event first, then those read longest
-	// ago (waits.go): some 2,700 open heads take about 70 minutes, what the listing pass spent
-	// reading every open head.
+	// UnreadPerPass is the most heads one pass takes up. A head whose record a webhook marked
+	// costs one read of the CI bucket and no GitHub call. Every other head costs a read of two or
+	// three requests, RequestPace apart: some 200 such heads fill a pass's five minutes, and a pass
+	// with more ends on its bound and leaves the heads it did not reach for the passes after it.
+	// So the first passes of this release, which take up every open head once (migration
+	// 20261130021129) while no record written before this release carries the mark, end on their
+	// bound; and so does every pass beside a listener that writes no mark, where each pass reads
+	// the open heads in turn (every one, stamped or not, where the process knows which listener
+	// ran in the last hour), the heads it has not read first, the newest event first, then those
+	// read longest ago (waits.go): some 2,700 open heads take about 70 minutes, what the listing
+	// pass spent reading every open head.
 	UnreadPerPass = 500
 )
 
@@ -124,8 +125,9 @@ const (
 // Its collaborators are fields its caller sets, as redeliver.Sweeper's are, so a test passes its
 // own. One Reconciler runs one pass and one verify pass at a time.
 type Reconciler struct {
-	// Pool reads the open pull request heads an event left unread and stamps the ones a pass
-	// takes up (unreadHeads, stampRead), and the head a read request names (openHead).
+	// Pool reads the open pull request heads a pass takes up, stamps them and clears the stamp of
+	// one whose read leaves a record that carries nothing (unreadHeads, stampRead, leaveUnread),
+	// and reads the head a read request names (openHead).
 	Pool *store.Pool
 	// GitHub reads each head's check objects, as the App the listener's webhook is of (R5: no
 	// credential of its own).
@@ -158,8 +160,8 @@ type Reconciler struct {
 	// nothing.
 	Pace time.Duration
 	// PassTimeout is how long one pass may run, which its caller sets to the interval its loop
-	// runs the pass on. A pass that has not taken up every unread head by then ends where it
-	// stands, logs its one line and leaves the rest unread for the next pass. Zero is unbounded.
+	// runs the pass on. A pass that has not taken up every head it set out to take up by then ends
+	// where it stands, logs its one line and leaves the rest for the next pass. Zero is unbounded.
 	// A rate limit GitHub answers as the bound falls is still written to the shared ledger after
 	// it, for up to githubapp's LimitRecordTimeout (5 s), so a pass's last write can end that
 	// much past PassTimeout.

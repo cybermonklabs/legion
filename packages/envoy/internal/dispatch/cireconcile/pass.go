@@ -105,7 +105,7 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 // the pass forgets any wait of the head; beside the older listener, whose round reads stamped heads
 // too, it remembers when it took the head up (headStamped), so the round reads it again only after
 // every head read before it. A stamp that fails is logged, and the head comes back unstamped:
-// beside a listener that marks records at the next pass, which finds its record and stamps it
+// beside a listener that marks records at the next pass, which takes it up again and stamps it
 // then, and beside the older listener in its round, after every head read before it.
 func (r *Reconciler) stampRead(ctx context.Context, head unreadHead, marks bool) {
 	if marks {
@@ -140,8 +140,10 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // records the pass in ci_reconcile_passes (passes.go), and how the pass ended, which the line
 // does not say, since a pass its caller cancelled logs the line a pass that finished logs.
 //
-// The pass takes up the open heads an event left unread for CI (unreadHeads), oldest first, and
-// for each asks the CI bucket whether the head's record carries it on by itself (cistore's
+// The pass takes up the open heads an event left unread for CI (unreadHeads), the oldest event
+// first beside a listener that marks records, and beside the older listener, where this process
+// knows which listener ran in the last MarkWindow, every open head, stamped or not (below). For
+// each it asks the CI bucket whether the head's record carries it on by itself (cistore's
 // CarriesHead): a record a webhook marked (cistore's State.Webhook) that holds a check run, whose
 // head settles or whose unfinished run the listener asks Dispatch to read, or GitHub Actions'
 // suite waiting for a person to approve its run, which holds the head and has the listener ask for
@@ -151,10 +153,11 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // record no webhook has marked and nothing for the rest.
 //
 // A head whose record a webhook marked is stamped after its read. A head whose record no webhook
-// has marked is never stamped while that lasts: a fork's head, whose webhooks name no pull request,
-// a head whose every delivery was lost, and a head whose record a listener that does not mark
-// records wrote last, until a webhook of the head marks it. The pass cannot tell such a record from
-// one only Dispatch's reads change, so it reads the head again, and when depends on the listener it
+// has marked is stamped while that lasts only where its record overflowed, which no read mends, or
+// where the pass gives the head up (below): a fork's head, whose webhooks name no pull request, a
+// head whose every delivery was lost, and a head whose record a listener that does not mark records
+// wrote last, until a webhook of the head marks it. The pass cannot tell such a record from one
+// only Dispatch's reads change, so it reads the head again, and when depends on the listener it
 // runs beside, which it tells, with no setting, by the newest webhook mark the bucket's records
 // hold as the pass begins (readMarks, besideMarks, waits.go). Beside a listener that marks records,
 // which marks every record it writes and asks Dispatch to read the heads it holds, the pass reads
@@ -174,10 +177,12 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // again: beside a listener that marks records at the first pass after that wait, and beside the
 // older listener in the round, after every head read before its failed read, as the listing pass
 // reached such a head only in its next round. One whose read no later read mends
-// (permanentVerifyFailure) is stamped and named at WARN. Each pass costs the bucket one read of the
-// records written since the last read of them that succeeded, and the first pass of a process, or
-// one whose last such read began more than MarkWindow before, the metadata of every record and the
-// records written in the last MarkWindow (cistore's ReadMarks).
+// (permanentVerifyFailure) is stamped and named at WARN: beside a listener that marks records no
+// pass takes it up again at that commit, and beside the older listener, where this process knows
+// the last MarkWindow, its round reads it again once a round and not first. Each pass costs the
+// bucket one read of the records written since the last read of them that succeeded, and the first
+// pass of a process, or one whose last such read began more than MarkWindow before, the metadata of
+// every record and the records written in the last MarkWindow (cistore's ReadMarks).
 //
 // The pass's loop belongs to its caller, which runs it under Lease every Interval. PassTimeout is
 // that same interval, and the pass is bound at it: a pass too big for one interval ends on that

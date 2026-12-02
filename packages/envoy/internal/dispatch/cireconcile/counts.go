@@ -16,9 +16,10 @@ type counts struct {
 	marks     bool
 	marksRead bool
 	// unread counts the heads the pass took up (unreadHeads): the open pull request heads an
-	// event left unread for CI, and beside the older listener every open head it took up, stamped
-	// or not. recorded counts those of them whose record carried them already, which the pass
-	// stamps with no GitHub read, and heads those it read from GitHub whole.
+	// event left unread for CI, and beside the older listener, where the process knows which
+	// listener ran in the last hour, every open head it took up, stamped or not. recorded counts
+	// those of them whose record carried them already, which the pass stamps with no GitHub read,
+	// and heads those it read from GitHub whole.
 	unread   int
 	recorded int
 	heads    int
@@ -78,17 +79,17 @@ func (c *counts) mark(head pullHead) {
 // report writes the one INFO line a pass logs. Its records and rate limit fields keep their names:
 // an alarm counts a pass's records and its rate limits by them.
 //
-// The line says what the pass took up and what that cost GitHub: the unread heads it took up
-// (heads_unread), how many of them the webhooks had recorded already (heads_recorded) and how many
-// it read from GitHub (heads), the first and the last of those (first_head, last_head), the
-// requests it sent for them (requests), the records it changed (records), the heads whose read
-// failed and wait to be read again (heads_failed), the heads whose record carries nothing after
-// their read and are left to be read again (heads_waiting), the heads it left out because they
-// wait still (heads_held), the heads it gave up for a failure no later read mends
-// (heads_given_up), whether it ran beside a listener that marks records (listener_marks), whether
-// its own read of the bucket's webhook marks succeeded (marks_read), whether its own bound ended
-// it (deadline_reached) and how long it took. Last, what this process's verify loop spent on the
-// listener's read requests since the line before
+// The line says what the pass took up and what that cost GitHub: the heads it took up
+// (heads_unread, counts.unread), how many of them the webhooks had recorded already
+// (heads_recorded) and how many it read from GitHub (heads), the first and the last of those
+// (first_head, last_head), the requests it sent for them (requests), the records it changed
+// (records), the heads whose read failed and wait to be read again (heads_failed), the heads whose
+// record carries nothing after their read and are left to be read again (heads_waiting), the heads
+// it left out because they wait still (heads_held), the heads it gave up for a failure no later
+// read mends (heads_given_up), whether it ran beside a listener that marks records
+// (listener_marks), whether its own read of the bucket's webhook marks succeeded (marks_read),
+// whether its own bound ended it (deadline_reached) and how long it took. Last, what this
+// process's verify loop spent on the listener's read requests since the line before
 // (read_requests_read, read_request_requests). Read requests another process answers are on that
 // process's verify lines ("ci verify read a held head from GitHub", requests), and the hourly
 // check of the App's installations (checkApp) is counted under the CI reconcile's caller kind in
