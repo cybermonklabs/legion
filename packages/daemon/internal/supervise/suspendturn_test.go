@@ -429,10 +429,10 @@ type gatedAdoption struct {
 	release chan struct{}
 }
 
-func (g *gatedAdoption) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity) error {
+func (g *gatedAdoption) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, adoption runtime.Adoption) (runtime.Adopted, error) {
 	g.entered <- string(loc.Claim)
 	<-g.release
-	return g.Runtime.AdoptWorkingCopy(ctx, loc, id)
+	return g.Runtime.AdoptWorkingCopy(ctx, loc, id, adoption)
 }
 
 // Only a held suspension lets a row end in suspended without naming that state. A row that

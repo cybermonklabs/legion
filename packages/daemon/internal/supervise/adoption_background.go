@@ -50,7 +50,7 @@ const adoptionOutstandingTurnLog = "supervise: the agent is in a turn the daemon
 // background jobs, and from the receiving agent's turn. Check other claims before the slower
 // reads and again after them, so they do not widen the gap between the check and the send.
 func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery Delivery, asked bool) (bool, error) {
-	if m.adoptionHeldByTurn(delivery.ID) {
+	if m.adoptionHeldByTurn(delivery) {
 		return true, nil
 	}
 	hold, err := m.issueBackgroundWork(ctx)
@@ -71,15 +71,16 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 			return true, m.recordAgentTurn(ctx, line)
 		}
 	}
-	return m.adoptionHeldByTurn(delivery.ID), nil
+	return m.adoptionHeldByTurn(delivery), nil
 }
 
-// adoptionHeldByTurn names the other claim whose turn or send prevents adoption, if any.
-func (m *Machine) adoptionHeldByTurn(deliveryID string) bool {
-	other, inTurn := m.issueInTurn()
+// adoptionHeldByTurn names the other claim whose turn or send in a working copy this adoption
+// rewrites (copiesOf) prevents adoption, if any.
+func (m *Machine) adoptionHeldByTurn(delivery Delivery) bool {
+	other, inTurn := m.issueInTurn(copiesOf(delivery))
 	if inTurn {
 		m.log.Info("supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
-			"delivery", deliveryID, "issue", m.claim.Issue, "inTurn", other)
+			"delivery", delivery.ID, "issue", m.claim.Issue, "inTurn", other)
 	}
 	return inTurn
 }

@@ -340,6 +340,7 @@ var rebuildFields = map[string]string{
 	"answer":                 "kept: what this daemon observed of the agent",
 	"steppedAt":              "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
 	"openCalls":              "kept: what this daemon observed of the agent",
+	"olderShimPod":           "kept: what this daemon observed of the pod's shim, which no claim write records; a restart asks that pod once more",
 	"podPark":                "kept: settled by unlock against the rebuilt claim",
 	"refreshCredit":          "kept: settled by unlock against the rebuilt claim",
 	"queueTold":              "kept: settled by unlock against the rebuilt claim",
