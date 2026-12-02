@@ -3872,7 +3872,7 @@ the keyword fill's pass of this build stores a replaced issue version's spec vec
 The command writes each such row whole again, `ts_filter(search, '{a}') || setweight(artifact_versions.search, 'C')`, which is what this build reads it as, and deletes its mark in the same statement, so no read sees a narrowed row without its mark.
 A `'version'` mark whose `fill_token` is not the cursor row's, which a fill of the release before this one leaves where it empties the table for a reset log, it deletes and writes no row, as `store.TextVersions` reads that row whole as it stands.
 It works in batches of at most 200 rows and 2 MB of vectors, each one transaction with the pass's `lock_timeout` of 1 s and statement bound, resting as long as each batch ran, and then deletes every `'row'` mark, those of another token among them.
-A row whose spec version's vector is gone (`artifact_versions.search` null) keeps its narrowed vector and its mark, and the command names the first ten such rows and exits 1.
+A row whose spec version's vector is gone (`artifact_versions.search` null), or whose rebuilt whole vector's parts reach the pass's 1,000,000-byte size guard (`pg_column_size(head) + pg_column_size(spec) >= 1000000`, which only a write of `artifact_versions.search` past its trigger makes), keeps its narrowed vector and its mark, and the command names the first ten such rows in `failed_rows` and exits 1.
 Each batch first locks the fill's cursor row, as a batch of the pass does, so it waits for a batch of the pass under way, which may have read the fleet just before a process of an earlier build started, and then reads the marks that batch wrote; a batch that waits longer than 1 s fails, and the command can be run again.
 Each batch then reads the fleet and writes nothing while a live process of this build serves and no process of an earlier build is in the fleet, since that process's pass would narrow again what the batch writes:
 start a process of the build you roll back to first, whose row at 0 holds every pass of this build ("Two builds at once", above), or stop every process, then run the command.
@@ -3882,7 +3882,8 @@ A run stopped anywhere leaves each row whole and unmarked or narrowed and marked
 envoy-dispatch keyword-versions-restore   # the rollback: write every narrowed issue version whole again; exit 1 naming any it could not
 ```
 
-It needs `DATABASE_URL`, which it opens and migrates as `backfill-files` does, and prints one line, `keyword-versions-restore: written=<n> failed=<n> stale=<n>`, with `failed_rows=` naming the rows it left; `stale` counts the marks of another token than the cursor row's, of both kinds, that it deleted and wrote no row for, which a reset by a fill of the release before this one leaves, and is 0 where none did.
+It needs `DATABASE_URL`, which it opens and migrates as `backfill-files` does, and prints `keyword-versions-restore: written=<n> failed=<n> stale=<n>`, with `failed_rows=` naming the first ten rows it left; where it refuses or stops, it prints a second line that says why (`refused:` or `stopped:`).
+`stale` counts the marks of another token than the cursor row's, of both kinds, that it deleted and wrote no row for, which a reset by a fill of the release before this one leaves, and is 0 where none did.
 
 Migration `20261102122300_pull_request_heads` creates `pull_request_heads`, the newest head Dispatch holds of every pull request it has seen an event for, so a recorded result can say whether it ran at the commit the work stands at.
 This is not `delivery_pull_requests`, which keeps the merged pull requests of the delivery population and no head commit:

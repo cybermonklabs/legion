@@ -24,7 +24,8 @@ import (
 // writes a row whole again and deletes its mark in one statement (restoreQuery), so no snapshot
 // sees a narrowed row without its mark. A mark whose token is not the cursor row's names a row of
 // a table a reset has since emptied (lockedCursor): the batch deletes it and writes no row. A row
-// whose spec vector is gone keeps its narrowed vector and its mark, and is counted; once the
+// whose spec vector is gone or whose parts reach the size guard (specVectorBoundSQL) keeps its
+// narrowed vector and its mark, and is counted; once the
 // batches have read the last mark, the restore deletes every 'row' mark.
 const (
 	// restoreFromQuery reads a batch's keys: the rows search_text_versions_spec marks 'version'
@@ -115,7 +116,8 @@ func (e *RestoreRefusedError) Error() string {
 }
 
 // SpecVectorRestore is what a restore did: the rows marked 'version' it wrote whole again, whose
-// marks it deleted; the rows it could not write, whose spec vector is gone (restoreQuery), which
+// marks it deleted; the rows it could not write, whose spec vector is gone or whose parts reach
+// the size guard (restoreQuery), which
 // keep their narrowed vector and their mark, with the first changedShown of them as
 // "<key>/<event_seq>"; and the marks of a table a reset emptied, whose token is not the cursor
 // row's, that it deleted and wrote no row for, of both kinds.
@@ -156,14 +158,16 @@ func RestoreSpecVectors(ctx context.Context, db *store.Store) (SpecVectorRestore
 			return restore, err
 		}
 	}
+	var stale int
 	err := f.restoreTx(ctx, func(tx pgx.Tx) error {
-		var stale int
 		if err := tx.QueryRow(ctx, restoreRowMarksQuery).Scan(&stale); err != nil {
 			return fmt.Errorf("keyword spec vector restore: delete the marks of the rows kept whole: %w", err)
 		}
-		restore.Stale += stale
 		return nil
 	})
+	if err == nil {
+		restore.Stale += stale
+	}
 	return restore, err
 }
 

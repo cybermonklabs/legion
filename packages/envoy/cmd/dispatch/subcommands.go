@@ -516,8 +516,9 @@ keyword fill's cursor row's, it deletes and writes no row.
 Run it before a rollback to a build before that migration, and roll back only once it exits 0 with failed=0.
 It prints the line keyword-versions-restore: written=<n> failed=<n> stale=<n>, stale counting the marks of
 a table a reset emptied that it deleted and wrote no row for, with failed_rows= naming the first ten
-versions it could not write, whose spec version's vector is gone: each keeps its narrowed vector and its
-mark, and the run exits 1. Where it refuses or stops, a second line says why, and the run exits 1.
+versions it could not write (whose spec version's vector is gone, or whose rebuilt whole vector's parts
+reach the 1,000,000-byte size guard): each keeps its narrowed vector and its mark, and the run exits 1.
+Where it refuses or stops, a second line says why, and the run exits 1.
 It refuses, with exit 1, while a live server process of this build serves and no process of an earlier
 build is in the fleet, since that process's pass would narrow each version again: start a process of the
 build you roll back to first, whose row holds that pass, or stop every process, then run it again.

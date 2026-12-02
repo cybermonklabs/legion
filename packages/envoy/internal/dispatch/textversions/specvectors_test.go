@@ -794,11 +794,14 @@ func keywordState(t *testing.T, database *store.Store) string {
 	return "rows " + rows + ", marks " + marks
 }
 
-// staleIssues is how many issues TestAMarkAnEarlierBuildsResetLeavesCountsAsNone writes, and
-// staleWords the word each of the versions of an issue's primary document holds of its own, one
-// version for each, so the earlier fill leaves a mark of each replaced version, staleMarkCount.
-// staleBound bounds the pass's delete of those marks in its pass half (Config.staleMarks): 2,
-// so three batches delete them and take no row, and a fourth deletes none and narrows.
+// staleIssues is how many issues with a primary document
+// TestAMarkAnEarlierBuildsResetLeavesCountsAsNone writes, and staleWords the word each of the
+// versions of an issue's primary document holds of its own, one version for each; staleMarks also
+// writes one issue with no primary document and one replaced version, which the earlier sweep
+// marks 'row'. Together the earlier fill leaves staleMarkCount marks (one 'row', the rest
+// 'version'). staleBound bounds the pass's delete of those marks in its pass half
+// (Config.staleMarks): 2, so three batches delete two marks each and take no row, and a fourth
+// deletes the last mark and narrows.
 const (
 	staleIssues = 2
 	staleBound  = 2
@@ -806,7 +809,7 @@ const (
 
 var staleWords = []string{"alpha", "bravo", "charlie", "delta"}
 
-var staleMarkCount = staleIssues * (len(staleWords) - 1)
+var staleMarkCount = staleIssues*(len(staleWords)-1) + 1
 
 // TestAMarkAnEarlierBuildsResetLeavesCountsAsNone leaves marks of a keyword table that a fill of
 // a build before migration 20261202072449 emptied and filled again (staleMarks): the relation
@@ -882,6 +885,7 @@ func TestAMarkAnEarlierBuildsResetLeavesCountsAsNone(t *testing.T) {
 		database := staleMarks(t)
 		rows := strings.SplitN(keywordState(t, database), ", marks ", 2)[0]
 		restore, err := RestoreSpecVectors(t.Context(), database)
+		t.Logf("the restore over the marks an earlier fill left did written=%d failed=%d stale=%d", restore.Written, restore.Failed, restore.Stale)
 		if err != nil || restore.Written != 0 || restore.Failed != 0 || restore.Stale != staleMarkCount {
 			t.Errorf("the restore over the marks an earlier fill left did %+v, %v; want no row written or failed, and %d marks counted stale", restore, err, staleMarkCount)
 		}
@@ -893,8 +897,10 @@ func TestAMarkAnEarlierBuildsResetLeavesCountsAsNone(t *testing.T) {
 
 // staleMarks writes staleIssues issues, each with a version of its primary document for each of
 // staleWords, each version with its event in a transaction of its own, so each replaced issue
-// version holds at a cut of its own; fills them and sweeps them (SweepToEnd), which marks each
-// replaced version 'version'; and writes a differing document vector of each spec version the
+// version holds at a cut of its own, plus one issue with no primary document and one replaced
+// version; fills them and sweeps them (SweepToEnd), which marks each replaced version with a
+// primary document 'version' and the replaced version with none 'row'; and writes a differing
+// document vector of each spec version the
 // first issue's marked rows name (textversionstest.WriteDifferingSpecVector), each with the first
 // lexeme of its vector dropped, a word of no key or title. Then it empties the keyword table as a
 // fill of a build before migration 20261202072449 does where it finds the log reset, with that
@@ -930,11 +936,19 @@ func staleMarks(t *testing.T) *store.Store {
 			})
 		}
 	}
+	var keptWhole textversionstest.WrittenIssue
+	textversionstest.Commit(t, database, func(tx pgx.Tx) {
+		keptWhole = textversionstest.InsertIssue(t, tx, staleIssues+1, title)
+		textversionstest.AppendEvents(t, tx, broker, keptWhole.Event("issue.created", title))
+	})
+	textversionstest.Commit(t, database, func(tx pgx.Tx) {
+		textversionstest.AppendEvents(t, tx, broker, keptWhole.Event("issue.updated", title+" again"))
+	})
 	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
 		t.Fatalf("fill the issues' events: %v", err)
 	}
-	if swept, err := SweepToEnd(ctx, database); err != nil || swept.Narrowed != staleIssues*(len(staleWords)-1) {
-		t.Fatalf("the sweep did %+v, %v; want each of the %d replaced issue versions narrowed", swept, err, staleIssues*(len(staleWords)-1))
+	if swept, err := SweepToEnd(ctx, database); err != nil || swept.Narrowed != staleIssues*(len(staleWords)-1) || swept.KeptWhole != 1 {
+		t.Fatalf("the sweep did %+v, %v; want %d replaced issue versions narrowed and 1 kept whole", swept, err, staleIssues*(len(staleWords)-1))
 	}
 
 	rows, err := database.Pool.Query(ctx, `
@@ -989,17 +1003,20 @@ func staleMarks(t *testing.T) *store.Store {
 	if after == before {
 		t.Fatalf("the cursor row written again holds the token %s of the row before it; want a new one", after)
 	}
-	var marks, apart int
+	var marks, rowMarks, apart int
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*), count(*) filter (where s.spec_vector = 'version' and v.search <> (ts_filter(v.search, '{a}') || setweight(a.search, 'C')))
+		select count(*),
+		       count(*) filter (where s.spec_vector = 'row'),
+		       count(*) filter (where s.spec_vector = 'version' and a.search is not null
+		                          and v.search <> (ts_filter(v.search, '{a}') || setweight(a.search, 'C')))
 		  from search_text_versions_spec s
 		  join search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
-		  join artifact_versions a on a.artifact_id = v.spec_artifact_id and a.number = v.spec_version`).Scan(&marks, &apart); err != nil {
+		  left join artifact_versions a on a.artifact_id = v.spec_artifact_id and a.number = v.spec_version`).Scan(&marks, &rowMarks, &apart); err != nil {
 		t.Fatalf("read the marks the earlier fill left: %v", err)
 	}
-	if marks != staleIssues*(len(staleWords)-1) || apart != len(written) {
-		t.Fatalf("the earlier fill left %d marks, of which %d name a row that does not recompose; want %d, and %d: the test needs marks a relation that counted them would answer another search for",
-			marks, apart, staleIssues*(len(staleWords)-1), len(written))
+	if marks != staleMarkCount || rowMarks != 1 || apart != len(written) {
+		t.Fatalf("the earlier fill left %d marks (%d 'row'), of which %d name a row that does not recompose; want %d (1 'row'), and %d: the test needs marks a relation that counted them would answer another search for",
+			marks, rowMarks, apart, staleMarkCount, len(written))
 	}
 
 	var cuts []time.Time
