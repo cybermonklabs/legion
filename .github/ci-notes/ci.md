@@ -1114,13 +1114,16 @@ The Envoy client's job (envoy-client).
 The shared race job: the closure of `go test -race` over delivery, the Dispatch
 store, the bus, the listener, the registry store, the session cache, kvwatch, natscred,
 the NATS auth service, the sign-in code flow and the test NATS servers (`go list -deps -test -race` in
-packages/envoy), and every .md file under packages/envoy, which internal/dispatch/store's
-`packages/envoy/internal/dispatch/store/search_text_test.go#TestSearchTextKeepsEveryLexeme` walks (its //ci:reads line declares
-packages/envoy/**/*.md). The
-filter names the wide root rather than that package list and that glob, and its
-generated block keeps it off the Go test files the job does not compile, and
-listener_server_change's tagged soak test, which rule 15 holds this filter to, is
-not among them. No bun_install anchor: no test of these packages runs bun.
+packages/envoy). The hand-held `packages/envoy/**` read leaves out Markdown and Go test
+files. The job still selects Markdown its other reads name: tests' `//ci:reads` lines
+(such as the store's search corpus and `packages/envoy/cmd/dispatch/README.md`, read by
+the store's and delivery's `counts_in_documents_test.go`), its steps' scripts, and the
+files `check-ci-filters.sh`'s rule 15 holds the job to. A change to only another
+Markdown file under `packages/envoy` does not start the shared race job.
+
+The computed filter includes the Go test files the job compiles and the tagged
+`listener_server_change` soak test that rule 15 holds it to. No bun_install anchor:
+no test of these packages runs bun.
 
 ## envoy_go_race: listener-server-change takes its -run from this script
 
