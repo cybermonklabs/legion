@@ -1,6 +1,6 @@
 package api
 
-// 20261125170054 decisions-step-gone: the `decisions` design-gate step is gone, since a person's
+// 20261202213731 decisions-step-gone: the `decisions` design-gate step is gone, since a person's
 // decisions are nodes of the spec, which the `spec` step's approval covers. `gates.design` refuses
 // that step by name (config's readDesignSteps), so the step of `POST /legion/v1/gates/register` is
 // `criteria` or `spec`, and a call naming `decisions` is refused as a step the deployment does not
@@ -17,7 +17,7 @@ package api
 // because a value, once a contract admits it, stays admitted. A loader of this release refuses a
 // file whose `gates.design` names `decisions`, so a deployment takes the step out of the file
 // before it pins an image of this release.
-const decisionsStepGoneContract = 20261125170054
+const decisionsStepGoneContract = 20261202213731
 
 func init() {
 	registerEntry(contractEntry{id: decisionsStepGoneContract, slug: "decisions-step-gone"})
