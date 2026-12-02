@@ -400,10 +400,17 @@ done
 # one of its groups and whose rule covers its attributes. The grants are indexed once a call by
 # the subject they name (a ServiceAccount as its user name system:serviceaccount:<ns>:<name>, a
 # Group by its name, any other kind as a user name), each by its place in grants.json, so a
-# review reads only its own subjects' grants, in that order. A review whose user is no string,
-# whose groups are no list of strings or whose attributes are no object, or grants that are no
-# list of objects each with an object or no subject, are matched by walking every grant, as
-# before the index, so every input is answered, or fails, as then.
+# review reads only its own subjects' grants, in that order. Where no grant names a Group, a
+# review whose user is a string reads the grants listed under its user alone, with no test of its
+# groups or attributes and no unique (a quarter of this jq's CPU in the base world), and gets the
+# answer the index or the walk below gives it: no grant is then listed under a group; a user's
+# list holds each grant's place once, in grants.json's order; the walk reads the groups for a
+# Group grant alone, so it matches the grants listed under the user, in that order; and covers
+# runs on the same grants in the same order, so a review whose attributes are no object fails on
+# the same grant with the same error. Otherwise a review whose user is no string, whose groups
+# are no list of strings or whose attributes are no object, or grants that are no list of
+# objects each with an object or no subject, are matched by walking every grant, as before the
+# index, so every input is answered, or fails, as then.
 @@ kubectl-create-reviews
 shaped_answer reviews
 [ ! -e "$dir/refuse-sar" ] || forbidden subjectaccessreviews.authorization.k8s.io 'create resource "subjectaccessreviews" in API group "authorization.k8s.io"' container.subjectAccessReviews.create
@@ -456,6 +463,7 @@ jq --slurpfile grants "$dir/grants.json" --arg masters "$masters" \
            elif $sub.kind == "Group" then .group[$sub.name] += [$i]
            else .user[$sub.name] += [$i] end)
      else null end) as $index
+  | ($index != null and all($all[]; .subject.kind != "Group")) as $nogroups
   | def answer:
     .spec as $s | ($s.resourceAttributes // {}) as $a
     | ($s.user // "") as $user | ($s.groups // []) as $groups
@@ -464,7 +472,9 @@ jq --slurpfile grants "$dir/grants.json" --arg masters "$masters" \
         and (.resource == "*" or .resource == ($a.resource // "")) and (.subresource == "*" or .subresource == ($a.subresource // ""))
         and (.namespace == null or .namespace == ($a.namespace // ""))
         and (.name == null or .name == ($a.name // ""));
-      (if $index != null and ($user | type) == "string" and ($a | type) == "object"
+      (if $nogroups and ($user | type) == "string" then
+         [ ($index.user[$user] // empty)[] | $all[.] | select(covers) | .binding ]
+       elif $index != null and ($user | type) == "string" and ($a | type) == "object"
           and ($groups | type) == "array" and all($groups[]; type == "string") then
          [ (($index.user[$user] // []) + ([$groups[] | $index.group[.] // []] | add // []) | unique[])
            | $all[.] | select(covers) | .binding ]
