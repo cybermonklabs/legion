@@ -2,6 +2,7 @@ import type {
   BlockInvalidEventPayload,
   CommentDeliveryEventPayload,
   IssueEventPayload,
+  IssuePullRequestClosedEventPayload,
   MessageDeliveryEventPayload,
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
@@ -67,6 +68,18 @@ export function blockInvalidDescription(payload: BlockInvalidEventPayload): stri
   }
   // The reason is the server's own words for what is malformed in the block.
   return `marked decision ${payload.block_id} malformed: ${payload.reason}`;
+}
+
+/** Why Dispatch closed the pull request, in the pinned event and the Activity tab. */
+export function pullRequestCloseLine(
+  { repo, number, rule, since }: IssuePullRequestClosedEventPayload,
+  verb: "Closed" | "closed"
+): string {
+  const pullRequest = `${verb} pull request ${repo}#${number}`;
+  if (rule === "idle") {
+    return `${pullRequest}: nobody changed it for 7 days`;
+  }
+  return `${pullRequest}: its issue had been ${rule === "done" ? "done" : "in backlog"} since ${since}`;
 }
 
 /** Who recorded a `result.recorded` whose role is empty, in the issue log and the Activity tab
@@ -300,6 +313,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
     case "issue.pull_request_attribution_changed":
       return `Pull request ${event.payload.repo}#${event.payload.number} moved from ${event.payload.from ?? "no issue"} to ${event.payload.to ?? "no issue"}, decided by ${event.payload.source}`;
+    case "issue.pull_request_closed":
+      return pullRequestCloseLine(event.payload, "Closed");
     // Dispatch's outbox writes it, as a system actor, when an event's copy for a role reached no
     // session: each keep of the copy ended its hour untaken, or Envoy no longer held the copy to
     // keep it again.

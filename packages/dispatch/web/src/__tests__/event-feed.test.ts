@@ -1915,6 +1915,17 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
   ]);
 });
 
+test("closing a pull request refreshes only the receiving issue's verification results", () => {
+  const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
+  expect(targets.map((target) => target.queryKey)).toEqual([
+    ["issue", "CORE-1"],
+    ["events", "CORE-1"],
+    ["issues", "project", "CORE"],
+    ["issue", "CORE-1", "results"],
+  ]);
+  expect(targets[3]?.exact).toBe(true);
+});
+
 // A retraction moves exactly the two reads a record moves, for the same reason: the result
 // stays in both listings and stops counting as evidence there. A tab that did not refetch would
 // keep showing a retracted result as proof.
@@ -2187,6 +2198,16 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     from: "CORE-1",
     to: "CORE-2",
     source: "branch",
+  }),
+  "issue.pull_request_closed": event("issue.pull_request_closed", {
+    repo: "acme/widgets",
+    number: 42,
+    url: "https://github.com/acme/widgets/pull/42",
+    rule: "done",
+    status: "done",
+    since: "2026-10-25T00:00:00Z",
+    comment_id: 123,
+    comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
   }),
   "role.undelivered": roleUndelivered(),
   "settings.architecture_source.updated": event(

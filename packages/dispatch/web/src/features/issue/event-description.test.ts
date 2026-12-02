@@ -108,6 +108,37 @@ test("a recorded deploy names its program and build without claiming a check pas
   ]);
 });
 
+test("both event views name the closed pull request and why Dispatch closed it", () => {
+  const since = "2026-09-10T12:00:00Z";
+  for (const [rule, status, reason] of [
+    ["done", "done", `its issue had been done since ${since}`],
+    ["backlog", "backlog", `its issue had been in backlog since ${since}`],
+    ["idle", "in_progress", "nobody changed it for 7 days"],
+  ] as const) {
+    const closed: DispatchEvent = {
+      actor: { id: "pull-request-close", kind: "system" },
+      created_at: "2026-09-19T00:00:00Z",
+      id: 91,
+      issue_key: "CORE-1",
+      notify: false,
+      payload: {
+        repo: "acme/widgets",
+        number: 42,
+        url: "https://github.com/acme/widgets/pull/42",
+        rule,
+        status,
+        since,
+        comment_id: 123,
+        comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
+      },
+      seq: 4,
+      type: "issue.pull_request_closed",
+    };
+    expect(eventDescription(closed)).toEqual([`Closed pull request acme/widgets#42: ${reason}`]);
+    expect(activityDescription(closed)).toEqual([`closed pull request acme/widgets#42: ${reason}`]);
+  }
+});
+
 // A result's role is the one the recording session holds on the issue it recorded on, and empty
 // where it holds none there. The line names that issue in place of a role named "", and a
 // person, who holds no role, reads as a person. The Activity tab's line: activity-model.test.ts.
