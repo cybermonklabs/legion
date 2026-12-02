@@ -203,7 +203,7 @@ func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own)"
+const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--all-heads] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own)"
 
 // newWorkspaceReadCommand is `legion launcher workspace-read`, the launcher's third hidden
 // subcommand: the launcher's read of the issue's workspace, in a user, mount, PID and IPC
@@ -212,7 +212,9 @@ const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <d
 // the volume's reviews directory beside the workspace are each an empty filesystem of its own and
 // each jj runs in the role's own user namespace nested in it, so no program a configuration names
 // that jj runs reads what no role may or writes the reviewer's clone. It writes its answer, one
-// JSON object, on its standard output (launcher.WorkspaceRead).
+// JSON object, on its standard output (launcher.WorkspaceRead). With --all-heads it makes the read
+// of every head of a disk a project's pause holds unused in place of the read a role's shim makes,
+// and says in its answer which of the two it made.
 //
 // Run by hand in the container it refuses before it reads anything: it is not the init of a PID
 // namespace of its own. It takes no word, so a word is a usage error. Its own lines pass the URL
@@ -229,8 +231,9 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	cover := launcher.RoleCoverFlags(cmd.Flags())
 	dir := cmd.Flags().String("workspace", "", "the issue's workspace to read, an absolute path")
 	budget := cmd.Flags().Int64("budget-ms", 0, "the read's budget in milliseconds, which its jj commands hold")
+	allHeads := cmd.Flags().Bool("all-heads", false, "read every head of the disk, as a pod a project's pause holds unused needs, in place of the read a role's shim makes")
 	cmd.RunE = runs(func(context.Context, []string) int {
-		if err := launcher.WorkspaceRead(cover(), *dir, time.Duration(*budget)*time.Millisecond, stdout); err != nil {
+		if err := launcher.WorkspaceRead(cover(), *dir, time.Duration(*budget)*time.Millisecond, *allHeads, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}

@@ -23,14 +23,15 @@ import (
 const (
 	ScopePerson  = "person"
 	ScopeApprove = "approve"
-	// ScopeP0 is the right to make work P0. A write that names a priority of 0 on an issue whose
-	// own priority is not 0 needs it. A move under another parent, and a clear of an issue's own
-	// priority, need it where they make the issue, or an issue under it that takes its priority
-	// from it, go to P0 by the priority it takes from an issue above it (api's
-	// refuseResolvedP0WithoutScope). A new issue with no priority of its own under a parent that
-	// reads P0 needs it too, unless the writer's session is that parent's architect (api's
-	// refuseNewChildP0WithoutScope). A move that sets no parent needs none, since a detach makes
-	// no issue P0. A person's own sign-in holds it. A personal token holds it only where its maker
+	// ScopeP0 is the right to make work P0. Setting an issue's own priority to 0 needs it unless
+	// that priority is already 0. A move under another parent or a clear of the issue's own
+	// priority needs it if the issue, or a descendant that inherits its priority, goes to P0
+	// (api's decidePatchP0). A detach never makes an issue P0.
+	// A new issue with no priority of its own under a parent that reads P0 needs the scope too,
+	// unless the writer's session is that parent's architect (api's refuseNewChildP0WithoutScope).
+	// A broker credential that proves the controller session of the written issue's project can
+	// make these P0 writes without the scope, subject to the credential's project restriction.
+	// A person's own sign-in holds it. A personal token holds it only where its maker
 	// gave it, and a Dispatch sign-in's broker token only where its person ticked it.
 	ScopeP0 = "p0"
 )
@@ -845,20 +846,6 @@ type PriorityIssue struct {
 	Advances  []IssueAdvance `json:"advances"`
 	MovedAt   *time.Time     `json:"moved_at"`
 	MovedBy   *Actor         `json:"moved_by"`
-}
-
-// RepoProject is one row of repo_projects. GET /api/v1/settings/repo-projects answers the rows
-// as the last release left them, and nothing writes them now. Default marks the row that was its
-// project's default repository. This release's migration copied it to the project's
-// default_repo. RenamedTo is the full `owner/name` this repository is called today, null for one
-// that was never renamed: the boot reads these pairs once (store.ReadRepoRenames).
-type RepoProject struct {
-	Repo      string    `json:"repo"`
-	Project   string    `json:"project"`
-	Default   bool      `json:"default"`
-	RenamedTo *string   `json:"renamed_to"`
-	CreatedBy Actor     `json:"created_by"`
-	CreatedAt time.Time `json:"created_at"`
 }
 
 // ArchitectureSource names a repository and branch a project's architecture
@@ -2284,7 +2271,7 @@ type CheckCI struct {
 // IssueCoverage is what each requirement of an issue's spec lacks: the requirements the spec
 // marks, in document order, and one Gaps line per gap, which `dispatch read --issue` prints
 // after `Coverage: `. HasPlan says whether the issue has a plan document; before it has one, a
-// requirement with no plan task is no gap, since the plan comes after the spec's approval.
+// requirement with no plan task is no gap.
 // Nothing is ever refused for a gap.
 type IssueCoverage struct {
 	Issue          string                `json:"issue"`
@@ -2898,6 +2885,8 @@ type IssueEventPayload struct {
 	Ancestors    []string      `json:"ancestors,omitzero"`
 	ThreadLogins []string      `json:"thread_logins,omitzero"`
 	Forced       *ForcedCreate `json:"forced,omitempty"`
+	// P0Role is present only on the main event of a write that needed the controller's authority.
+	P0Role string `json:"p0_role,omitempty"`
 }
 
 // ForcedCreate is IssueEventPayload.Forced: what the near-copy refusal named when a create went
@@ -3443,7 +3432,15 @@ var MentionSweepWindowInterval = fmt.Sprintf("interval '%d seconds'", int64(Ment
 // DeliveryClaimFreeSQL is true of a delivery attempt no sender holds: never claimed, or claimed
 // more than DeliveryClaimLapse ago. The API's claim transactions take a pending attempt that reads
 // so, a comment mention's and a targeted message's alike.
-var DeliveryClaimFreeSQL = `(claimed_at is null or claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
+var DeliveryClaimFreeSQL = DeliveryClaimFreeAfterSQL(DeliveryClaimLapseInterval)
+
+// DeliveryClaimFreeAfterSQL is DeliveryClaimFreeSQL under lapse, a Postgres interval literal in
+// whole seconds as DeliveryClaimLapseInterval is: never claimed, or claimed more than lapse ago.
+// Every deployment reads DeliveryClaimFreeSQL; the API passes a lapse of its own only where a test
+// replaced a targeted message's claim lapse (messageClaimLapse in internal/dispatch/api).
+func DeliveryClaimFreeAfterSQL(lapse string) string {
+	return `(claimed_at is null or claimed_at < now() - ` + lapse + `)`
+}
 
 // DeliveryClaimSinceSQL is true of a delivery attempt whose claim was written by the holder of the
 // claim param names: the row was claimed no earlier than param and less than DeliveryClaimLapse
@@ -4777,9 +4774,27 @@ type ReferenceTarget struct {
 	// post keeps its place, and its name is "", the body the delete cleared; a member naming a
 	// block of it is gone, with no name and no tree, since the delete removed every block, and
 	// the mark says why. Both are absent on a post that stands and on every other kind.
-	DeletedAt *time.Time  `json:"deleted_at,omitempty"`
-	DeletedBy *Actor      `json:"deleted_by,omitempty"`
-	TextTree  DisplayTree `json:"text_tree,omitempty"`
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
+	DeletedBy *Actor     `json:"deleted_by,omitempty"`
+	// Author is the actor that made the target, on a member naming a comment, a message or an
+	// ask, a block of a comment or a message, or a part of an ask, as the target's graph node
+	// carries its first maker (GraphNode.MadeBy): a comment's or a message's author, and so a
+	// block of one's, an ask's asker, and for a part of an ask the one that made that part, the
+	// asker for the question and an option and the answerer for the answer. A deleted post's
+	// member carries it, since the post keeps its place. Absent on a member of any other kind,
+	// on a gone member, a block of a deleted post among them, and where no maker is recorded.
+	Author *Actor `json:"author,omitempty"`
+	// AskPart is the type of a part of an ask, on a member naming that part: question, option
+	// or answer (refs.AskParts). Absent on a gone member and on every other kind, a block of a
+	// comment or a message included.
+	AskPart string `json:"ask_part,omitempty" enum:"question,option,answer"`
+	// DocumentName is the name of the project document an ask or a comment is written on, as
+	// every read of that document names it (Artifact.Name), on a member naming the ask or the
+	// comment, a part of the ask or a block of the comment: the owner such a reference names
+	// in place of an issue. Absent on a member naming an item of an issue, an item of that
+	// issue's documents included, on a gone member and on every other kind.
+	DocumentName string      `json:"document_name,omitempty"`
+	TextTree     DisplayTree `json:"text_tree,omitempty"`
 }
 
 // ReferenceTargets is GET /api/v1/reference-targets: one member per ?ref= the request named, in

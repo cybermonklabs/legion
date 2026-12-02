@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -33,9 +34,10 @@ import (
 // the two-key form, pg_advisory_xact_lock(int, int): Postgres keeps the two-key space apart from
 // the one-key space, where every other advisory lock of the daemon lives (ClaimRow's
 // 'legion.outbox.lifecycle:' and 'legion.outbox.catch-up:' keys, record's countIntakeGiveUp's
-// 'legion.intake_give_up_notice:' key, treelifecycle.Serialize, the migrations' lock), so this
-// lock can never be mistaken for one of those whatever the hashes give. The first key names the
-// lock and the second the issue; two issues whose keys hash alike only serialize their pod holds.
+// 'legion.intake_give_up_notice:' key, treelifecycle.Serialize, the migrations' lock, and the
+// project's hold's 'legion.daemon:' key (TakeProject)), so this lock can never be mistaken for one
+// of those whatever the hashes give. The first key names the lock and the second the issue; two
+// issues whose keys hash alike only serialize their pod holds.
 //
 // A key that is no issue key is refused before the lock, as the store's own refusal of a pause
 // stop's records (supervise.RulePauseStop), which the claim write a pause's stop makes reads as
@@ -68,34 +70,58 @@ const (
 type PausePodHold struct {
 	ID    int64
 	Pause int64
+	// UnusedSince is, as PausePodHoldsSince reads it, the end of the latest pause of the project
+	// since the hold's own (holdEnded) where the hold still stands and its pod is unused
+	// (unusedPausePod), and zero otherwise. PausePodHoldsSince fills it, and internal/daemon's
+	// podHolds.awaited sets it on the daemon's copy of a hold only launches waiting on the pod's
+	// own round keep (from ClaimsOnlySince); every other read of a hold leaves it zero. An update
+	// round counts such a hold as keeping its pod up to that moment alone (internal/daemon's
+	// heldUntil), and replaces the pod only over a read of every head of its disk that found it
+	// clean (internal/daemon's podHolds.unused).
+	UnusedSince time.Time
 	// Project is the pause's project, the Dispatch key.
 	Project string
 	Issue   string
 	HeldAt  time.Time
 	EndedAt time.Time
 	End     PausePodHoldEnd
-	// LetOut is, as PausePodHoldsSince reads it, the latest let-out of a launch the hold's pause
-	// held for a role of the pod: the greatest stuck clock (pod_resumes.clock_at) of the issue's
-	// resumes that pause held (pod_resumes.pause_id), which the resume starts at its own moment
-	// (SetProjectResumeClocksTx) and the let-out of each launch moves to the moment the wake
-	// pacing lets that launch out (SetResumeClock). A launch that still waits in the pacing's queue
-	// has no let-out yet, and its clock is stopped (pod_resumes.queued), so its let-out is read as
-	// the read's own now: not before it. It is zero where the pause held no launch of the pod, and
-	// every other read of a hold leaves it zero. An update round's bound is its one reader
-	// (internal/daemon's heldUntil). Whether the pause still keeps the pod for one role is never
-	// read from it.
+	// LetOut is, as PausePodHoldsSince reads it, the latest let-out of a launch the hold's pauses
+	// held for a role of the pod (holdsPauses): the greatest stuck clock (pod_resumes.clock_at) of
+	// the issue's resumes those pauses held (pod_resumes.pause_id), which the resume starts at its
+	// own moment (SetProjectResumeClocksTx) and the let-out of each launch moves to the moment the
+	// wake pacing lets that launch out (SetResumeClock). A launch that still waits in the pacing's
+	// queue has no let-out yet, and its clock is stopped (pod_resumes.queued), so its let-out is
+	// read as the read's own now: not before it. It is zero where the pauses held no launch of the
+	// pod, and every other read of a hold leaves it zero. An update round's bound is its one reader
+	// (internal/daemon's heldUntil). Whether a pause still keeps the pod for one role is never read
+	// from it.
 	LetOut time.Time
-	// Owed is, as PausePodHoldsSince reads it, each role of the pod that the hold's pause still
-	// owes a launch: the role has a resume of that pause for the issue that no first turn stamped,
-	// nothing closed, and whose pod no ready stamped (pod_resumes.first_turn_at, closed_at and
-	// pod_ready_at). A role that became ready has run in the pod again since the pause stopped it,
-	// so the pause owes it nothing more, even where its resume stays open because the daemon
-	// suspended it, or it failed or retired, before its first turn. A role whose held launch failed
-	// before it became ready has not run since the pause stopped it, so it stays owed. A role has
-	// one open resume at most (pod_resumes_one_open_per_role), so it is named once, and the roles
-	// are in order. Every other read of a hold leaves Owed nil. The daemon reads it for the one
-	// exception of an update round (internal/daemon's podHolds.owes).
+	// Owed is, as PausePodHoldsSince reads it, each role of the pod that the hold's pauses still
+	// owe a launch (holdsPauses): the role has a resume of one of them for the issue that no first
+	// turn stamped, nothing closed, and whose pod no ready stamped (pod_resumes.first_turn_at,
+	// closed_at and pod_ready_at). A role that became ready has run in the pod again since the
+	// pause stopped it, so the pause owes it nothing more, even where its resume stays open because
+	// the daemon suspended it, or it failed or retired, before its first turn. A role whose held
+	// launch failed before it became ready has not run since the pause stopped it, so it stays
+	// owed. A role has one open resume at most (pod_resumes_one_open_per_role), so it is named
+	// once, and the roles are in order. Every other read of a hold leaves Owed nil. The daemon reads
+	// it for the one exception of an update round (internal/daemon's podHolds.owes).
 	Owed []claim.Role
+	// ClaimsOnlySince is the end of the latest pause since this hold opened, when the hold
+	// still stands, pausePodNeededOnlyByClaims is true, and at least one claim may run or
+	// is owed a launch (claimMayRun, pauseOwesLaunch). Otherwise it is zero.
+	// ClaimsOnly lists the tokens of those claims. Only PausePodHoldsSince fills these
+	// fields. A round can treat the hold as unused when all those claims await that round.
+	// Decline is the issue's decline on record (idle_release_declines, as the
+	// idle view reads it) beside such a hold, and the zero pods.IdleDecline otherwise; ControllerTold
+	// is whether that row is the controller's: its role is the controller, and the controller was
+	// told of its pod (recordDecline). The sweep opens no round over the pod again while a read of
+	// its disk since the pause keeps it and the controller was told (internal/daemon's
+	// podHolds.keptForWaitingLaunch), so no silent keep holds the round back unannounced.
+	ClaimsOnlySince time.Time
+	ClaimsOnly      []claim.Token
+	Decline         pods.IdleDecline
+	ControllerTold  bool
 }
 
 const pausePodHoldColumns = `id, pause_id, project, issue, held_at, ended_at, coalesce(ended_why, '')`
@@ -206,40 +232,121 @@ func (s *Store) OpenPausePodHolds(ctx context.Context, project string) ([]PauseP
 	return holds, nil
 }
 
+// unusedPausePod is the predicate, over project (the claim token's spelling) and issue as SQL
+// expressions, of a pod a pause's hold keeps for nothing more:
+//
+//   - no pause of the project stands;
+//   - no claim of the issue may still run in the pod (claimMayRun, the store's one statement of
+//     such a claim: a state outside suspended, failed and retired, or a locator still recorded);
+//   - no outbox row of the issue that a pause held is still queued (outbox.held_by_pause), of any
+//     kind. For a held row that the idle rules' waiting rows (idleWaitingRow) leave out — a start
+//     for news alone or one that waits for its slot, a hook prompt or a phase-ended message whose
+//     role no claim answers, and a row of a kind outside idleWaitingKinds, a role message among
+//     them — this is the one rule that keeps the pod; a held notice or a plain held start keeps it
+//     by both;
+//   - no resume of any pause still owes a role of the issue a launch (pauseOwesLaunch).
+//
+// The unowned release reads it (pods.IdleView.PauseUnused, readIdleView), and so does the update
+// round's clock (PausePodHold.UnusedSince, PausePodHoldsSince).
+func unusedPausePod(project, issue string) string {
+	return pausePodNeededOnlyByClaims(project, issue, "false") + `
+		and not exists (select 1 from claims c where c.project = ` + project + ` and c.issue = ` + issue + ` and ` + claimMayRun + `)
+		and not exists (` + pauseOwesLaunch(project, issue) + `)`
+}
+
+// pausePodNeededOnlyByClaims requires an ended pause, no queued held work, and a claim for
+// every owed launch. If the issue's reviewer awaits the floor round (reviewerWaiting, a SQL
+// boolean), it ignores only merge_forward rows for the reviewer and role_message rows to
+// the token of that issue's reviewer claim.
+func pausePodNeededOnlyByClaims(project, issue, reviewerWaiting string) string {
+	return `not exists (select 1 from project_pauses active where lower(active.project) = ` + project + ` and active.ended_at is null)
+		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null
+			and ((` + reviewerWaiting + `) and (
+				(o.kind = 'merge_forward' and o.payload->>'role' = '` + string(claim.RoleReviewer) + `')
+				or (o.kind = 'role_message' and exists (select 1 from claims reviewer
+					where reviewer.project = ` + project + ` and reviewer.issue = ` + issue + `
+					and reviewer.role = '` + string(claim.RoleReviewer) + `'
+					and reviewer.token = o.payload->>'role'))
+			)) is not true)
+		and not exists (` + pauseOwesLaunch(project, issue) + ` and not exists (select 1 from claims oc
+			where oc.project = ` + project + ` and oc.issue = ` + issue + ` and oc.role = owed.role))`
+}
+
+// pauseOwesLaunch is the query, over project (the claim token's spelling) and issue as SQL
+// expressions, of each resume of any pause that still owes a role of the issue a launch, as
+// `owed`: no first turn, close or ready stamped it (pod_resumes.first_turn_at, closed_at,
+// pod_ready_at). It reads the resumes of every pause, not only those of the pause whose hold
+// stands, since a later pause opens no second hold over a hold that stands (OpenPausePodHoldTx)
+// and can still owe the pod a launch.
+func pauseOwesLaunch(project, issue string) string {
+	return `select 1 from pod_resumes owed where owed.project = ` + project + ` and owed.issue = ` + issue + `
+			and owed.pause_id is not null and owed.first_turn_at is null and owed.closed_at is null and owed.pod_ready_at is null`
+}
+
 // PausePodHoldsSince is every hold of project's pods that stands, that ended after since, whose
 // pause let out a launch of the pod after since, or whose pause still owes a role of the pod a
-// launch, by issue and then by when it began, each with its latest let-out (PausePodHold.LetOut)
-// and each role its pause still owes a launch (PausePodHold.Owed), read in the one statement:
-// what one sweep of the update rounds reads (decision 12 of dispatch://INFRA-3759). A round waits
-// over a pod a hold stands on, and its bound moves by the time a hold kept its pod after the round
-// opened, which runs on to the let-out of the last launch its pause held for a role of the pod,
-// so since is the opening of the oldest round the sweep reads.
+// launch, by issue and then by when it began, each with its latest let-out (PausePodHold.LetOut),
+// each role its pause still owes a launch (PausePodHold.Owed), for a hold that stands over an
+// unused pod, the latest pause's end (PausePodHold.UnusedSince), and, for one that stands over a
+// pod only claims of the issue still need, the latest pause's end and those claims (PausePodHold.ClaimsOnlySince,
+// ClaimsOnly), read in the one statement: what one
+// sweep of the update rounds reads (decision 12 of dispatch://INFRA-3759). A round waits over a pod
+// a hold stands on, unless the pod is unused, and its bound moves by the time a hold kept its pod
+// after the round opened, which runs on to the let-out of the last launch its pause held for a role
+// of the pod, or, for an unused pod, to the latest pause's end. So since is the opening of the oldest
+// round the sweep reads.
 //
 // now is the sweep's own reading of the clock, and it is the let-out of a launch that still waits
 // in the wake pacing's queue: a place in the queue has no moment until the pacer lets it out, so
 // the open resume of such a launch has its clock stopped (pod_resumes.queued), and the hold counts
 // on to now while it waits (dispatch://INFRA-5682 R1).
 //
-// A launch the pause still owes a role is a resume of that pause for the issue and that role that
+// A launch a pause still owes a role is a resume of that pause for the issue and that role that
 // no first turn stamped, nothing closed (OpenPodResume), and whose pod no ready stamped
 // (MarkPodResumeReady). It is read for each role. The stuck clock of such a resume can be before
 // since: a round can open after the hold ended and before the wake pacing lets the launch out
 // (SetResumeClock). The pause keeps the pod for that role's work until the role runs in the pod
 // again, so the read returns such a hold whatever since. A resume that a ready stamped and that
 // stays open owes nothing, so it brings no hold into the read. project is the Dispatch key.
-func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time) ([]PausePodHold, error) {
+//
+// A hold's pauses (holdsPauses) are its own pause and, while it stands, each later pause of the
+// project that opened no hold of its own over the issue's pod: a later pause opens no second hold
+// over a hold that stands (OpenPausePodHoldTx), so the standing hold reads what that later pause
+// owes the pod's roles. A later pause that opened a hold of its own belongs to that hold instead.
+// A standing hold can first become unused at the end of the latest pause (holdEnded).
+//
+// floorWaits names issues whose reviewer awaits the live pod's round at the contract floor.
+// Only ClaimsOnlySince uses it. UnusedSince still counts every queued held row.
+func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time, floorWaits []string) ([]PausePodHold, error) {
 	var holds []PausePodHold
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select h.id, h.pause_id, h.project, h.issue, h.held_at, h.ended_at, coalesce(h.ended_why, ''),
-				l.let_out, l.owed_roles
+				l.let_out, l.owed_roles,
+				case when h.ended_at is null and p.ended_at is not null
+					and `+unusedPausePod("lower(h.project)", "h.issue")+`
+					then `+holdEnded+` end,
+				case when h.ended_at is null and p.ended_at is not null and k.kept is not null
+					and `+pausePodNeededOnlyByClaims("lower(h.project)", "h.issue", "h.issue = any($4::text[])")+`
+					then `+holdEnded+` end,
+				k.kept,
+				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
+				d.role = '`+string(claim.RoleController)+`' and d.told_pod is not null
+					and (d.told_pod = '' or d.pod_uid = '' or d.told_pod = d.pod_uid)
 			from project_pause_pod_holds h
+			join project_pauses p on p.id = h.pause_id
 			left join lateral (select max(case when r.queued and r.first_turn_at is null and r.closed_at is null
 						then $3::timestamptz else r.clock_at end) as let_out,
-					coalesce(array_agg(r.role order by r.role) filter (where r.first_turn_at is null and r.closed_at is null and r.pod_ready_at is null), '{}') as owed_roles
+					coalesce(array_agg(distinct r.role order by r.role) filter (where r.first_turn_at is null and r.closed_at is null and r.pod_ready_at is null), '{}') as owed_roles
 				from pod_resumes r
-				where r.project = lower(h.project) and r.issue = h.issue and r.pause_id = h.pause_id) l on true
+				where r.project = lower(h.project) and r.issue = h.issue and `+holdsPauses+`) l on true
+			left join lateral (select array_agg(c.token order by c.token) as kept
+				from claims c
+				where c.project = lower(h.project) and c.issue = h.issue
+					and (`+claimMayRun+` or exists (`+pauseOwesLaunch("lower(h.project)", "h.issue")+` and owed.role = c.role))) k on true
+			left join idle_release_declines d on d.project = lower(h.project) and d.issue = h.issue
+				and h.ended_at is null and k.kept is not null
 			where h.project = $1 and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(l.owed_roles) > 0)
-			order by h.issue, h.held_at`, project, since, now)
+			order by h.issue, h.held_at`, project, since, now, floorWaits)
 		if err != nil {
 			return err
 		}
@@ -247,16 +354,33 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 		for rows.Next() {
 			var h PausePodHold
 			var end string
-			var ended, letOut *time.Time
-			var owedRoles []string
-			if err := rows.Scan(&h.ID, &h.Pause, &h.Project, &h.Issue, &h.HeldAt, &ended, &end, &letOut, &owedRoles); err != nil {
+			var ended, letOut, unused, claimsOnly, declinedAt, checkedAt *time.Time
+			var owedRoles, kept []string
+			var reason, declinePod *string
+			var startedRow *int64
+			var work, controllerTold *bool
+			if err := rows.Scan(&h.ID, &h.Pause, &h.Project, &h.Issue, &h.HeldAt, &ended, &end, &letOut, &owedRoles, &unused,
+				&claimsOnly, &kept, &declinedAt, &checkedAt, &reason, &startedRow, &declinePod, &work, &controllerTold); err != nil {
 				return err
 			}
 			h.End, h.EndedAt, h.LetOut = PausePodHoldEnd(end), orZero(ended), orZero(letOut)
+			h.UnusedSince = orZero(unused)
 			if len(owedRoles) > 0 {
 				h.Owed = make([]claim.Role, len(owedRoles))
 				for i, role := range owedRoles {
 					h.Owed[i] = claim.Role(role)
+				}
+			}
+			if claimsOnly != nil {
+				h.ClaimsOnlySince = *claimsOnly
+				h.ClaimsOnly = make([]claim.Token, len(kept))
+				for i, token := range kept {
+					h.ClaimsOnly[i] = claim.Token(token)
+				}
+				if declinedAt != nil {
+					h.Decline = pods.IdleDecline{At: *declinedAt, CheckedAt: orZero(checkedAt), Reason: *reason,
+						StartedRow: *startedRow, PodUID: *declinePod, Work: *work}
+					h.ControllerTold = *controllerTold
 				}
 			}
 			holds = append(holds, h)
@@ -268,6 +392,17 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 	}
 	return holds, nil
 }
+
+// holdsPauses is the predicate, over a resume `r` and a hold `h`, of a resume one of the hold's
+// pauses holds: the hold's own pause, or, while the hold stands, a later pause of the project that
+// opened no hold of its own over the issue's pod (PausePodHoldsSince says why).
+const holdsPauses = `(r.pause_id = h.pause_id or (h.ended_at is null and r.pause_id > h.pause_id
+	and not exists (select 1 from project_pause_pod_holds own where own.pause_id = r.pause_id and own.issue = h.issue)))`
+
+// holdEnded is the end of the latest pause of a hold `h`'s project since its own pause: a hold
+// that stands keeps its pod at least until no pause of the project stands (unusedPausePod), so it
+// counts on to that moment, whichever pause ended last.
+const holdEnded = `(select max(latest.ended_at) from project_pauses latest where latest.project = h.project and latest.id >= h.pause_id)`
 
 func scanPausePodHolds(rows pgx.Rows) ([]PausePodHold, error) {
 	defer rows.Close()

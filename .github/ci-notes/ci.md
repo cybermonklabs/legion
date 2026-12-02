@@ -1290,35 +1290,44 @@ bodies and its prose go instead, is the rule .github/ci-notes/README.md writes d
 `changes` output that hands on a filter's verdict reads `steps.filter.outputs.<name>`, and
 rule 19 of `check-ci-filters.sh` holds `<name>` to a filter a file of `.github/ci-gates` declares.
 
-A new job joins the router in eight places: a gate in `.github/ci-gates/<job id>.py` that names
-the go commands the job runs and every other file it reads, from which its filter is computed, an output of
-`changes` for that filter, the job's `needs: changes` and an `if:` on that
+A new job joins the router in these places: a gate in `.github/ci-gates/<job id>.py` that names
+the go commands the job runs and every other file it reads, from which its filter is computed,
+with every name only that gate uses (a step's name, a script, a list of tests, a `TAG_RUNS` entry
+for a step its filter gates that runs a tag with -run) written in that file rather than in
+.github/scripts/ci_job_reads.py, which keeps what two or more gates share; an output of
+`changes` for that filter; the job's `needs: changes` and an `if:` on that
 output carrying the term that skips it on a re-run attempt of a merge-group run
 (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
-says why every job needs its own), the job's steps in a reusable workflow of
+says why every job needs its own); the job's steps in a reusable workflow of
 its own, `.github/workflows/ci-job-<id>.yaml`, which the job here calls with `uses:` and hands
 `ci-ok-changes: ${{ toJSON(needs.changes) }}` in its `with:`, under a `permissions:` block of
 its own (a calling job that declares none hands the called workflow the default GITHUB_TOKEN
-permissions rather than this file's block, and the report step's ci-ok needs `checks: write`),
-an entry in CI_OK_SELECTED_BY (this file's env) mapping the job to that output (and in
-CI_OK_PULL_REQUEST_ONLY when its `if:` admits only pull_request), the ci-ok-report step as the
+permissions rather than this file's block, and the report step's ci-ok needs `checks: write`);
+the ci-ok-report step as the
 job's last step (a job that calls a workflow passes `ci-ok-changes` to it, and that workflow's
-job ends with the step, as docs-site.yaml's and worker-image.yaml's do), the job's id in the
+job ends with the step, as docs-site.yaml's and worker-image.yaml's do); the job's id in the
 ci-ok job's `needs:`, without which the verdict is reached before that job ends and says
-nothing about it, and `//ci:` lines at the top of each test file the job compiles that reads a
-file outside its package. An output an event must force is written in `changes`' outputs
+nothing about it; and `//ci:` lines at the top of each test file the job compiles that reads a
+file outside its package. Its `if:` is also what puts it in ci-ok's classes: no list beside the
+jobs names it (.github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if). Each of those
+lines of this file but one is the job's own: the ci-ok job's `needs:` lists every job. Each pull
+request puts its output, its block and its `needs:` line beside the job it belongs with, so two
+that each add a job beside a different one edit no line in common, and two that add one beside
+the same job still conflict there.
+An output an event must force is written in `changes`' outputs
 rather than left to its filter, as every output's every-job case is
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
 and so is one an event must hold back, as a slow suite's pull-request case is
 (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
-The ci-filters job's .github/scripts/check-ci-filters.sh holds the filter to that gate,
-CI_OK_SELECTED_BY to the `if:`s, the report step to every job, the ci-ok job's `needs:` to
-every job of the file but the exempt ones, and the re-run term to every job but `ci-ok` and
-`pr-title`: each of those two is named for a check main's ruleset requires, where a skip is a
-passing required check, so each refuses such an attempt in a step of its own instead.
+The ci-filters job's .github/scripts/check-ci-filters.sh holds the filter to that gate, refuses a
+job whose `if:` leaves it in none of ci-ok's classes, and holds the report step to every job, the
+ci-ok job's `needs:` to every job of the file but the exempt ones, and the re-run term to every job but
+`ci-ok` and `pr-title`: each of those two is named for a check main's ruleset requires, where a
+skip is a passing required check, so each refuses such an attempt in a step of its own instead.
 A job split off another keeps its steps in that job's file instead: its caller passes
 `job: <its id>` and its steps' job carries `if: inputs.job == '<its id>'`
-(.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+(.github/ci-notes/ci.md#two-jobs-that-call-one-file), and its gate finds them there through the
+caller's `uses:`.
 docs/solutions/github/join-a-job-to-the-ci-router.md walks through it.
 
 Caches: no step of the jobs this workflow calls saves an Actions cache entry itself; three
@@ -1752,32 +1761,45 @@ priority-conflicts (its read of the priority pull requests beside the ci-ok-repo
 ci-images (the ghcr.io push its copy makes) and worker-image (the image
 push and its attestation's scopes). docs-pages.yaml publishes the site to GitHub Pages.
 
-## What CI_OK_SELECTED_BY holds, and which programs read it
+## ci-ok's classes are read off each job's if
 
-ci-ok's map of every job but those CI_OK_ALWAYS_RUN names to the `changes` output its `if:`
-tests, and
-the list of those jobs whose `if:` also admits only pull_request (ci-ok.sh and ci-ok.jq say how
-they decide a job's selection). The ci-ok job's step takes both from this env; ci-ok-report.sh,
-which runs from a composite action this file hands its job's own inputs alone, reads both out
-of this file at the commit the run checked out. `.github/scripts/ci_router_outputs.py#held_back`
-reads both out of this file too: a job the pull-request-only list names holds nothing back, though
-its output may read the labels, so the outputs of those jobs are left out of the slow suites it
-lists. lane-verdicts.py, which prints a line for each of those suites, reads the map to name each
-one's job (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
-check-ci-filters.sh holds both to the jobs' `if:`s.
+ci-ok judges each job by one of three classes, and no list beside the jobs names them: each
+job's own `if:` says which (.github/scripts/ci-ok-classes.jq). A job CI_OK_EXEMPT does not
+name is selected by the one output of `changes` its `if:` tests for 'true', on a pull request
+only when its `if:` also holds `github.event_name == 'pull_request'`; a job whose `if:` tests no
+output runs on every change. A test that an output is not 'true' counts as a test of that output:
+it skips the job on a run that selects that output, where ci-ok, judging the job by one output,
+would fail the skip, so a job carrying one is in no class and belongs in CI_OK_EXEMPT, as
+dispatch-references does. The list of matched
+filters gates steps, never a job. ci-ok.sh and
+ci-ok.jq say how a class decides a job's verdict.
+The ci-ok job's "Read ci-ok's classes off each job's condition" step reads them out of this file
+(.github/scripts/ci-ok-classes.sh) and hands them to its verdict; ci-ok-report.sh, which runs from
+a composite action this file hands its job's own inputs alone, reads them the same way out of
+this file at the commit the run checked out. `.github/scripts/ci_router_outputs.py#held_back`
+reads them through the same program (.github/scripts/ci_ok_classes.py): a job ci-ok reads as pull
+request only holds nothing back, though its output may read the labels, so the outputs of those
+jobs are left out of the slow suites it lists. lane-verdicts.py, which prints a line for each of
+those suites, reads the classes through it too, to name each one's job
+(.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
+No reader works a job's class out a second way: check-ci-filters.sh refuses each job the program
+leaves in no class, one whose `if:` tests two outputs or one for not 'true', and
+ci-ok-report.test.sh holds the program to each shape of `if:`. This file's env carries no list of
+the classes: check-ci-filters.sh refuses an env that still binds CI_OK_SELECTED_BY,
+CI_OK_PULL_REQUEST_ONLY or CI_OK_ALWAYS_RUN, the lists every pull request that added a job once
+edited beside every other one, and .github/scripts/ci-router-carry takes them out of a branch
+made before.
 
 ## The jobs that run on every change
 
-The jobs that run on every change: no `changes` output gates one, so CI_OK_SELECTED_BY maps
-none of them, and ci-ok passes only when each of them succeeded — a skipped, cancelled or
+The jobs that run on every change: no `changes` output gates one, so ci-ok-classes.jq reads each
+as always run, and ci-ok passes only when each of them succeeded — a skipped, cancelled or
 absent one fails the verdict, since nothing else says the job ran. `changes` is here because
 it selects every other job, `lint` because every change is linted, and `priority-conflicts`
 because any change can conflict with a priority pull request
 (.github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails). ci-ok.sh
-reads this list rather than knowing those names, and check-ci-filters.sh holds every job of ci.yaml to
-exactly one of ci-ok's three classes: mapped by CI_OK_SELECTED_BY, named by ci.yaml's
-CI_OK_ALWAYS_RUN, or named by ci.yaml's CI_OK_EXEMPT. The list is a JSON array written over
-lines rather than one long one, as ci.yaml's CI_OK_SELECTED_BY, a JSON object, is.
+reads this class rather than knowing those names, and every job of ci.yaml but those CI_OK_EXEMPT
+names is in exactly one of the three classes.
 
 ## The jobs outside ci-ok's accounting
 
@@ -1806,9 +1828,9 @@ the group's `private-names` check run, so it carries no report step, and the ver
 nothing of it (the next section says why the job exists). On the daily run it runs as
 `private-names (schedule)`, and a failure of it shows in the run's conclusion.
 That check asks none of the ci-ok rules of a job named here, and refuses
-one that carries the ci-ok-report step: ci-ok.sh fails a result for a job CI_OK_SELECTED_BY
-cannot map. The list is a JSON array written over lines rather than one long one, as ci.yaml's
-CI_OK_SELECTED_BY, a JSON object, is.
+one that carries the ci-ok-report step: ci-ok.sh fails a result for a job in none of its
+classes. The list is a JSON array written over lines rather than one long one, and it is the one
+list of ci-ok's this file keeps: a job outside the accounting is a decision, which no `if:` says.
 
 ## The private-names job on a merge group
 
@@ -1828,7 +1850,7 @@ nothing else.
 ## Why changes, pr-title, cancel-started and ci-ok run on arm64
 
 changes, pr-title, cancel-started and ci-ok run on arm64: each runs JavaScript actions and
-shell scripts over the image's own gh, jq, git and coreutils, and builds or fetches no binary,
+shell scripts over the image's own gh, jq, yq, git and coreutils, and builds or fetches no binary,
 so the architecture reaches nothing they compute; at busy hours the x64 pool queues a job for
 about 15 minutes where the arm64 pool starts one in seconds (INFRA-4222). priority-conflicts
 runs there for the same reason: git, jq and gh are all it runs.
@@ -1838,7 +1860,7 @@ runs there for the same reason: git, jq and gh are all it runs.
 A pull request labelled `priority` merges first. No other change may land ahead of it a conflict
 with it, which would leave the priority pull request, once approved or queued, to resolve a
 conflict it did not make. The priority-conflicts job runs .github/scripts/priority-conflicts.sh on
-every pull request that is not a draft and on every merge group, and CI_OK_ALWAYS_RUN names it, so
+every pull request that is not a draft and on every merge group, and no output of changes gates it, so
 ci-ok fails with it and the check is required without a change to main's ruleset. A person
 asked for exactly that: a blocking check that holds every other change to the priority pull
 requests all the time. The script's header says what it reads, what counts as a change's
@@ -1956,8 +1978,9 @@ Its step joins `-tags e2e` with `-run`, so it runs those two tests and none of i
 untagged tests. Its untagged companion is `daemon-go-race`. The one run of the package untagged
 is the step "Test the concurrent packages under the race detector" of `daemon-go-race-legs`, the
 matrix that job passes only when every leg passed.
-`.github/scripts/ci_job_reads.py#TAG_RUNS` holds `daemon_go_tests` to every file this job's step
-reads. That entry selects no job: ci.yaml's own label terms turn each output on. So a pull
+The `TAG_RUNS` entry of `.github/ci-gates/step-models-chain.py` holds `daemon_go_tests` to every
+file this job's step reads. That entry selects no job: ci.yaml's own label terms turn each
+output on. So a pull
 request that needs this job's result at its head carries `lane:step_models_chain` and
 `lane:daemon_go_tests` together, or `full-ci`. `lane:step_models_chain` alone runs the tagged
 job while its companion stays off. Such a run is not the paired result
@@ -2030,9 +2053,9 @@ condition but the payload's `!= ''`, which asks only whether ci.yaml is the call
 `run:`, `env:` or `with:` but ci.yaml's own `with:` to a called workflow, the ci-ok report
 action's `changes:` and the ci-ok job itself. A step that read one of them for a filter
 (`case '${{ inputs.matched-filters }}' in *apx*)`) would be gated on a filter no rule reads. No
-job is gated on the list: ci-ok's CI_OK_SELECTED_BY maps a job to the output that is `'true'`
-when changes selects it, and the list is never `'true'`, so each job
-keeps an output of its own and that map needs no change.
+job is gated on the list: ci-ok reads a job as selected by the output that is `'true'`
+when changes selects it (ci-ok-classes.jq), and the list is never `'true'`, so each job
+keeps an output of its own.
 .github/scripts/ci-router-outputs.test.sh evaluates each gated step's `if:` through the `with:`
 that ci.yaml's calling job passes, as GitHub would (`ci_router_outputs.py --steps`): with each
 filter matched alone, the steps that run are exactly the steps naming that filter, a dispatch of a
@@ -2115,9 +2138,9 @@ A job whose numbers cross the line moves class by the same rule. dispatch-refere
 neither class: it is outside ci-ok, runs on a pull request alone and never in the queue, whose
 full lane already runs every row of it
 (.github/ci-notes/ci.md#the-reference-rows-preview-job). dispatch-browser-pr and worker-image,
-the two jobs CI_OK_PULL_REQUEST_ONLY names, run on a pull request alone too, and ci-ok accepts
+the two jobs ci-ok reads as pull request only, run on a pull request alone too, and ci-ok accepts
 their skip in the queue
-(.github/ci-notes/ci.md#what-ci_ok_selected_by-holds-and-which-programs-read-it).
+(.github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if).
 
 What this accepts: a slow test that would have failed the pull request now fails first in the
 queue, where the failure takes the entry out and the queue rebuilds the groups behind it. Every
@@ -2932,7 +2955,7 @@ The npm half takes ~/.bun/bin away before its install all the same, so no Bun th
 half left behind satisfies it.
 The `tool_fallback` filter selects this job, as it selects that one: both drive the same
 action over the same manifest through the same helper, so one filter decides both and
-neither can drift from the other. CI_OK_SELECTED_BY maps this job to that filter, and
+neither can drift from the other. ci-ok reads this job as selected by that filter, and
 .github/scripts/ci_job_reads.py holds a gate of its own on it for what this job reads.
 After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
 changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its
@@ -3005,9 +3028,10 @@ ci.yaml jobs call holds a job named for any of its callers, each caller must hav
 named for itself, which must carry that `if:`, and must pass its own id, since a job that ran
 under a second caller would read files that caller's filter is never held to, and a caller with
 no job of its own there runs nothing its filter is held to.
-`.github/scripts/ci_job_reads.py#SHARED_FILE` maps each new half, envoy-refill and
-step-models-chain to the file it shares, so its gates find their steps there. Each job keeps a
-filter of its own, and both name the shared file, so a change to it selects both.
+Each new half, envoy-refill and step-models-chain names the file it shares in its own `uses:`,
+and `.github/scripts/ci_job_reads.py#job_file` reads it there, so its gates find their steps
+there. Each job keeps a filter of its own, and both name the shared file, so a change to it
+selects both.
 dispatch-browser.yaml has three callers,
 dispatch-browser, dispatch-browser-pr and dispatch-references, but every job of it runs under
 any of them: it takes the caller's id as `job` for its artifact names, its read of its own jobs
@@ -3336,8 +3360,7 @@ new job: an EXCLUDED file in .github/ci-gates, dispatch-references.py, where a g
 which holds its filter's patterns by hand, an output in `changes` for that filter, its `needs:
 changes` and an `if:` on that output with the re-run term and the full-lane term below, and its
 name in CI_OK_EXEMPT. It has
-no CI_OK_SELECTED_BY or
-CI_OK_PULL_REQUEST_ONLY entry, no report step and no place in the ci-ok job's `needs:`,
+no class of ci-ok's, no report step and no place in the ci-ok job's `needs:`,
 each of which check-ci-filters.sh refuses for a job CI_OK_EXEMPT names. Its steps are
 dispatch-browser.yaml's, as the dispatch-browser and dispatch-browser-pr jobs' are, rather than
 a ci-job-dispatch-references.yaml of its own: they are the jobs of the one suite under another
@@ -3431,8 +3454,9 @@ step runs in legs by area, beside a job of the other steps
 ## Why envoy-go leg 5 installs Quint
 
 Leg 5 runs `modelreplay`, which checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
+It also runs `modelreplay/fixturelock`, which checks that the fixture's Go lock agrees with traces from its Quint model.
 The install step runs only in leg 5 and does not install Java.
-If the package moves to another leg without the install step, the test fails when it cannot find Quint.
+If either package moves to another leg without the install step, its test fails when it cannot find Quint.
 
 ## Why envoy's Go tests run in legs
 
@@ -3570,8 +3594,9 @@ percentile as the one job it was), held back behind its `envoy_infra_go` output
 the tests the tag adds, one call per package: envoy-infra-build's "Unit test envoy-infra" step
 runs every untagged test of core, seed and gcp, so each call takes its -run from
 .github/scripts/go-tagged-tests.sh, which reads the names off the source at run time, and
-ci_job_reads.py's TAG_RUNS holds envoy-infra-build's filter to every file the natslive step
-reads, so a change that starts the tagged run starts the untagged one with it. The step runs
+the TAG_RUNS entry of .github/ci-gates/envoy-infra-go.py holds envoy-infra-build's filter to every
+file the natslive step reads, so a change that starts the tagged run starts the untagged one with
+it. The step runs
 packages/envoy/infra/scripts/natslive.sh with those three packages as its arguments, and it runs
 them at once: each waits on real servers rather than computing (core 0.44 of one core, gcp 0.66
 of one, of the runner's four), so in series they took 239, 1 and 400 seconds with three cores
@@ -4291,9 +4316,10 @@ the reconcile step reads this head's ci-ok check runs and PATCHes them with that
 a public repository's git data to any valid token — and the hold step's `git ls-remote` of the
 queue's refs needs no token at all.
 
-## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-reconcile.sh and
+## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh and
 
-The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-hold.sh, ci-ok-reconcile.sh and
+The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq,
+ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), and
 the gh-read.sh and runner-shutdown.sh they source, so the .github cone is the whole checkout
 it needs.
 
