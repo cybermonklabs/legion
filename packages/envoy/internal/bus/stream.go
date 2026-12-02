@@ -36,7 +36,8 @@ const StreamIDMetadataKey = "envoy_stream_id"
 // The JetStream KV buckets Envoy's stores keep, each named for what it holds.
 const (
 	// InterestBucket holds each session's interests, the topics it subscribes to, keyed by session
-	// id (internal/store).
+	// id (internal/store). A stopped row keeps its topics for the next registration, but
+	// names no listener and does not route delivery.
 	InterestBucket = "envoy_interests"
 	// RoleClaimBucket holds each role lane's claim, its holder session, keyed by role
 	// (internal/store).
@@ -46,12 +47,13 @@ const (
 	SessionBucket = "envoy_sessions"
 	// KnownSessionBucket holds one record per session that registered in the last 30 days, keyed
 	// by session id (internal/session). A record says the session was known in the last 30 days,
-	// never that it is registered now: it outlives both stores that answer for a session that
-	// runs, the session entry (SessionBucket) and the interest row (InterestBucket), so a send to
-	// a stopped session is queued rather than refused and a publish counts that session as a
-	// recipient. The code that needs a live session or a role holder therefore never reads it:
-	// role resolution (roleHolderSessions.Holder in cmd/listener/role_holder.go) and the reapers
-	// each ask the stores whose records end when the session is gone.
+	// never that it is registered now: it outlives the session entry (SessionBucket), so a send
+	// to a stopped session is queued rather than refused and a publish counts that session as a
+	// recipient. A stopped interest row (InterestBucket) is kept for the same retention interval
+	// and names no listener. The code that needs a live session or a role holder therefore never
+	// reads the known-session record: role resolution (roleHolderSessions.Holder in
+	// cmd/listener/role_holder.go) and the reapers each ask the session store, whose records
+	// end when the session is gone.
 	KnownSessionBucket = "envoy_known_sessions"
 	// CIStateBucket holds the CI state of each commit of a pull request (internal/cistore).
 	CIStateBucket = "envoy_ci_state"
@@ -209,11 +211,11 @@ const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // LegionWakeTopic is the one topic the listener reports a wake of a released Legion issue pod
 // on: a message published to a role topic with no live holder, a message sent to the agent
-// subject of a session that is gone, and the listener's own `listener_ready`. It is a new leaf
-// under notifications.legion.>, which the stream already carries, so it is retained with no
-// stream change and no new grant. Only the listener sees these, and it does not know which
-// daemon owns a session: every Legion daemon consumes the topic on a durable of its own and acts
-// only on a released claim of its own project.
+// subject of a session that is gone, a message published on a topic a gone session follows, and
+// the listener's own `listener_ready`. It is a new leaf under notifications.legion.>, which the
+// stream already carries, so it is retained with no stream change and no new grant. Only the
+// listener sees these, and it does not know which daemon owns a session: every Legion daemon
+// consumes the topic on a durable of its own and acts only on a released claim of its own project.
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
@@ -559,6 +561,11 @@ var privateStreamSubjects = []string{
 	// previous holder's role messages has read (TakeoverSubject): the listener alone reads the
 	// lane, and no session may register a topic under it.
 	TakeoverSubjectPrefix + ">",
+}
+
+// PrivateStreamSubjects returns a copy of the stream's private subject patterns.
+func PrivateStreamSubjects() []string {
+	return slices.Clone(privateStreamSubjects)
 }
 
 // ControllerNoticeRole reports the Legion role token whose holder topic's notices are for, and

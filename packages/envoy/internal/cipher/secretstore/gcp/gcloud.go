@@ -16,6 +16,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // gcloudTokenLife is how long this command takes an access token `gcloud auth print-access-token`
@@ -32,18 +33,20 @@ type gcloudCommand struct {
 	// deadline bounds each gcloud call that decides the sign-in, and the token's refresh: the
 	// writer's call deadline (secretstore.WriterOptions.CallDeadline).
 	deadline secretstore.CallDeadline
-	// settingsDeadline bounds readGcloudSettings (Options.GcloudSettingsDeadline).
+	// settingsDeadline bounds readGcloudSettings (Options.GcloudSettingsDeadline), on clock
+	// (Options.Clock).
 	settingsDeadline time.Duration
+	clock            clock.Clock
 }
 
 // findGcloud is the gcloud o finds (Options.FindGcloud, the first on PATH by default), run through
-// run, its calls bounded by deadline and o's GcloudSettingsDeadline.
+// run, its calls bounded by deadline and o's GcloudSettingsDeadline on o's Clock.
 func findGcloud(o Options, run secretstore.RunChild, deadline secretstore.CallDeadline) (gcloudCommand, error) {
 	path, err := o.FindGcloud()
 	if err != nil {
 		return gcloudCommand{}, err
 	}
-	return gcloudCommand{path: path, run: run, deadline: deadline, settingsDeadline: o.GcloudSettingsDeadline}, nil
+	return gcloudCommand{path: path, run: run, deadline: deadline, settingsDeadline: o.GcloudSettingsDeadline, clock: o.Clock}, nil
 }
 
 // lookPathGcloud is the path of the first gcloud on PATH. It is Options.FindGcloud's production
@@ -110,11 +113,11 @@ type gcloudSettings struct {
 // time against it.
 const DefaultGcloudSettingsDeadline = 5 * time.Second
 
-// readGcloudSettings runs `gcloud config list` under gcloud's settingsDeadline. Its error is never
-// the command's (signInWithGcloud).
+// readGcloudSettings runs `gcloud config list` under gcloud's settingsDeadline, on gcloud's clock.
+// Its error is never the command's (signInWithGcloud).
 func readGcloudSettings(ctx context.Context, gcloud gcloudCommand) (gcloudSettings, error) {
 	var settings gcloudSettings
-	ctx, cancel := context.WithTimeout(ctx, gcloud.settingsDeadline)
+	ctx, cancel := gcloud.clock.WithTimeout(ctx, gcloud.settingsDeadline)
 	defer cancel()
 	out, err := runGcloud(ctx, gcloud, "config", "list", "--format=json")
 	if err != nil {

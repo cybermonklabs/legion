@@ -58,6 +58,9 @@ func documentSubscriberBase(project, slug string) string {
 	return "notifications.dispatch.document." + project + "." + slug
 }
 
+// subscriberSubjectSuffix makes a representative event subject from the base for both list filters.
+const subscriberSubjectSuffix = ".marker"
+
 // matchingTopics returns the subset of topics that would actually deliver an
 // event published under base, using the listener's own wildcard semantics
 // (routing.Match): a bare subject alone (no ".>") never matches, since NATS
@@ -68,7 +71,7 @@ func documentSubscriberBase(project, slug string) string {
 // session following an issue in the form naming its project receives that
 // issue's events and is its subscriber, as one following the old form is.
 func matchingTopics(topics []string, base string) []string {
-	candidate := base + ".marker"
+	candidate := base + subscriberSubjectSuffix
 	matched := make([]string, 0, len(topics))
 	for _, topic := range topics {
 		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, candidate) }) {
@@ -145,7 +148,7 @@ func (s *server) loadSubscribers(ctx context.Context, base string) ([]subscriber
 	if s.deps.Envoy == nil {
 		return nil, errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 	}
-	interests, err := s.deps.Envoy.ListInterests(ctx)
+	interests, err := s.deps.Envoy.ListInterests(ctx, base+subscriberSubjectSuffix)
 	if err != nil {
 		return nil, err
 	}

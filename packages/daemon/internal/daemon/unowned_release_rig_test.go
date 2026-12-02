@@ -30,7 +30,7 @@ const idleRigGateTooOld = "idle release: the Envoy listener's newest report is t
 
 // idleRigUnownedTeardown is what the daemon logs once the teardown of a pod no role can use has
 // taken that pod (outbox.releaseIssue).
-const idleRigUnownedTeardown = "outbox: released the pod of an issue no role can use; the release suspended no role, so no session is waiting for a wake"
+const idleRigUnownedTeardown = "outbox: released the pod of an issue no role can use; the release suspended no role, and a role that a pause or an earlier release stopped comes back at its own next wake, in a new pod"
 
 // idleRigUnownedFoundNothing is what the daemon logs in its place when the runtime found no
 // Sandbox of the issue to release, and the teardown took nothing (outbox.releaseIssue).

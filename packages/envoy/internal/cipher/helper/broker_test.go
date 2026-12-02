@@ -703,7 +703,9 @@ func machineFilePath(t *testing.T) string {
 // loggedInBroker builds a Broker against f, logs it in against the fake's default "issued"
 // outcome, and waits for the credential to install, so a test can exercise Enroll/Renew/Revoke
 // without exercising Login itself. Each tune runs on the Broker before it logs in, so a field
-// it sets — a clock of the row's own, say — is set before any goroutine of the broker reads it.
+// it sets — a clock of the row's own, say — is set before any goroutine of the broker reads it;
+// where that clock is a fake, the login's first poll waits on it, and this moves it there
+// (fireFirstPoll).
 func loggedInBroker(t *testing.T, f *fakeBroker, operator string, tune ...func(*Broker)) *Broker {
 	t.Helper()
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, operator), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
@@ -714,6 +716,7 @@ func loggedInBroker(t *testing.T, f *fakeBroker, operator string, tune ...func(*
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatalf("login: %v", err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
 	return b
 }
@@ -723,7 +726,8 @@ func loggedInBroker(t *testing.T, f *fakeBroker, operator string, tune ...func(*
 // fixed span is not a failure: with a span of 5 s, a test process frozen 12 s at a time failed
 // TestASecondLapseWaitsAgainAndRevokesBothLapsedIDs here, though the helper did what the test
 // waited for. A login's first token poll comes a second after its device authorization (the
-// interval the fake names), so a row that waits for an issued login waits for that poll.
+// interval the fake names), on the Broker's clock, so a row that waits for an issued login waits
+// for that poll; where the Broker runs on a fake, the row moves it there first (fireFirstPoll).
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	waitUpTo(t, cond, "the condition the row waits on")
@@ -737,6 +741,24 @@ func fireArmedAt(t *testing.T, fake *clocktest.Fake, at time.Time, what string) 
 	t.Helper()
 	fake.AwaitArmedAt(t, what, at)
 	fake.Set(at)
+}
+
+// fakeBrokerPollInterval is the device authorization's interval the fake broker names
+// ("interval": 1): the wait before each token poll of a login (loginWait).
+const fakeBrokerPollInterval = time.Second
+
+// fireFirstPoll moves b's own clock (Broker.Clock), where it is a fake, to the first token poll of
+// the login b has just begun against the fake broker, which loginWait arms on that clock the
+// interval after the moment the fake stands at, and so lets that poll run. A row calls it after
+// Login, since nothing else moves that wait on a fake; where b's clock is not a fake, the wait
+// runs out by itself and this returns at once.
+func fireFirstPoll(t *testing.T, b *Broker) {
+	t.Helper()
+	fake, ok := b.Clock.(*clocktest.Fake)
+	if !ok {
+		return
+	}
+	fireArmedAt(t, fake, fake.Now().Add(fakeBrokerPollInterval), "the login's first token poll, the interval the fake broker names")
 }
 
 func TestLoginHoldsTheKeyAndEnrollSignsLauncherProofs(t *testing.T) {

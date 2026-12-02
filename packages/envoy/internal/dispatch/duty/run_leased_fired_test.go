@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// startLeasedLoop runs the loop and waits for it to stop at cleanup.
 func startLeasedLoop(t *testing.T, fake *clocktest.Fake, logger *slog.Logger, leases duty.Leases, name string, interval time.Duration, pass func(context.Context)) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
@@ -32,7 +31,6 @@ func startLeasedLoop(t *testing.T, fake *clocktest.Fake, logger *slog.Logger, le
 	})
 }
 
-// startLoggedLeasedLoop starts a process with its own log and waits for it to stop at cleanup.
 func startLoggedLeasedLoop(t *testing.T, fake *clocktest.Fake, leases duty.Leases, name string, interval time.Duration, pass func(context.Context)) *logtest.Buffer {
 	t.Helper()
 	logs := &logtest.Buffer{}
@@ -41,7 +39,6 @@ func startLoggedLeasedLoop(t *testing.T, fake *clocktest.Fake, leases duty.Lease
 	return logs
 }
 
-// leasedTick is what one gate logs: the due it received, its period, and whether it ran the pass.
 type leasedTick struct {
 	due, period time.Time
 	ran         bool
@@ -49,7 +46,6 @@ type leasedTick struct {
 
 var leasedTickLine = regexp.MustCompile(`msg="dispatch duty: leased pass (ran|skipped)" lease=\S+ due=(\S+) period=(\S+)`)
 
-// nextLeasedTick reads the next line of this lease and requires that the gate reached its period read.
 func nextLeasedTick(t *testing.T, logs *logtest.Buffer, name, what string) leasedTick {
 	t.Helper()
 	line := testwait.Next(t, "the Exclusive log line for "+what, logs.Stream(), func(line string) bool {
@@ -70,7 +66,6 @@ func nextLeasedTick(t *testing.T, logs *logtest.Buffer, name, what string) lease
 	return leasedTick{due: due, period: period, ran: fields[1] == "ran"}
 }
 
-// lateLeases holds the second process before it takes the lease, after it has taken its first tick.
 type lateLeases struct {
 	duty.Leases
 	entered chan<- struct{}
