@@ -82,16 +82,68 @@ type statesRig struct {
 	logged *bytes.Buffer
 }
 
+// newStatesRig is the rig on a run with no plan rows, which walks today's line and takes no fix,
+// since only a plan row holds the mark (record.Store.RunFixesCI): its testing move reads every
+// check of the tested head's set, the ones a CI job runs among them (judgeStates).
 func newStatesRig(t *testing.T, at phase.Phase) *statesRig {
+	t.Helper()
+	return statesRigAt(t, at, false)
+}
+
+// newMarkedStatesRig is the rig on a run that takes a fix: the plan rows of today's own steps,
+// so the walk is today's line step for step, with its one task running where the issue stands,
+// and the run marked as one that takes a fix (markRunFixesCI). Its testing move leaves out each
+// check a CI job runs (decideTesting), which the end of its task waits for instead (retroHold).
+func newMarkedStatesRig(t *testing.T, at phase.Phase) *statesRig {
+	t.Helper()
+	return statesRigAt(t, at, true)
+}
+
+// statesRigAt is the rig with LEGION-208 standing at at, on a run that takes a fix where marked.
+func statesRigAt(t *testing.T, at phase.Phase, marked bool) *statesRig {
 	t.Helper()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo, Tree: "LEGION-208", Project: "LEGION",
 		Title: "root", Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U"})
+	if marked {
+		place, ok := todaysWalk().PlaceOf(at)
+		if !ok {
+			t.Fatalf("today's line %v holds no phase %s for the marked rig to stand its task at", todaysWalk().Line, at)
+		}
+		seedPlanTask(t, pool, record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 2,
+			BlockText: "Build the widget.", State: record.TaskRunning, Place: place}, todaysPlanSteps("LEGION-208", 1))
+		markRunFixesCI(t, pool, "LEGION-208", 1)
+	}
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208",
 		HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
 	logged := &bytes.Buffer{}
 	return &statesRig{t: t, pool: pool, engine: testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil))), logged: logged}
+}
+
+// todaysPlanSteps is today's own steps (todaysSteps) as the plan rows of task a of key's run
+// generation, so a plan written from them walks today's line, phase.Order, step for step.
+func todaysPlanSteps(key string, generation uint64) []record.PlanStep {
+	steps := make([]record.PlanStep, len(todaysSteps))
+	for i, step := range todaysSteps {
+		step.Issue, step.Generation, step.Task = key, generation, "a"
+		steps[i] = step
+	}
+	return steps
+}
+
+// seedPlanTask writes the plan its issue's owner gave for the run of task, as seedStepsPlan does
+// for a task that waits: version 2 of the generation task names, whose one task is task and
+// whose steps are steps. A caller that stands its task where the issue already is, rather than
+// letting the run's own moves take it there, gives the task its state and its place
+// (newMarkedStatesRig).
+func seedPlanTask(t *testing.T, pool *pgxpool.Pool, task record.PlanTask, steps []record.PlanStep) {
+	t.Helper()
+	v := record.PlanVersion{Issue: task.Issue, Generation: task.Generation, Version: 2, ArtifactID: "plan-artifact",
+		Source: record.PlanSourceOwner, GivenBy: claim.Token(treeRoleToken(t, task.Issue, claim.RoleArchitect)), GivenAt: stepClock}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+	})
 }
 
 // lines is each line of the engine's log whose message is msg, in the order written, with its
@@ -315,5 +367,43 @@ func (r *statesRig) taskNames(named []string, unnamed ...string) {
 		if slices.Contains(words, check) {
 			r.t.Fatalf("the implementer's task %q names %s, want it not named", task, check)
 		}
+	}
+}
+
+// waitsForItsFix fails unless LEGION-208 stands held from testing for the one fix that the
+// failure of check at headOne opened (fixRule), with no implementer started and no
+// phase-finished notice of the tester: a move of a task beside its fix waits for the fix's way
+// (besideFix), so the move the tester's completion decided is not made here.
+func (r *statesRig) waitsForItsFix(check string) {
+	r.t.Helper()
+	issue := issueOf(r.t, r.pool, r.engine, "LEGION-208")
+	want := record.Hold{From: phase.Testing, Reason: record.HoldForFix}
+	if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != want {
+		r.t.Fatalf("LEGION-208 stands in %s with hold %+v, want held from testing for its fix", issue.Phase, issue.Hold)
+	}
+	var fixes []string
+	rows, err := r.pool.Query(r.t.Context(), `select fix || ' ' || state || ' ' || check_id || '@' || head
+		from task_fixes where issue = 'LEGION-208' order by fix`)
+	if err != nil {
+		r.t.Fatalf("read the task's fixes: %v", err)
+	}
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			r.t.Fatalf("read a fix of the task: %v", err)
+		}
+		fixes = append(fixes, line)
+	}
+	if rows.Err() != nil {
+		r.t.Fatalf("read the task's fixes: %v", rows.Err())
+	}
+	if want := []string{"1 reading " + check + "@" + headOne}; !slices.Equal(fixes, want) {
+		r.t.Fatalf("the task's fixes = %q, want %q", fixes, want)
+	}
+	if starts := roleStarts(r.t, r.pool, claim.RoleImplementer); starts != 0 {
+		r.t.Fatalf("the move the fix took started the implementer %d times, want none", starts)
+	}
+	if notices := r.finishedNotices(); len(notices) != 0 {
+		r.t.Fatalf("the move the fix took wrote the phase-finished notices %+v, want none", notices)
 	}
 }
