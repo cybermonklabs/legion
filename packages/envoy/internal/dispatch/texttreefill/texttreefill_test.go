@@ -4,17 +4,22 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -23,11 +28,44 @@ func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 func openFill(t *testing.T) (*store.Store, *store.Pool) {
 	t.Helper()
 	database := storetest.Open(t)
+	return database, fillPool(t, database)
+}
+
+func fillPool(t *testing.T, database *store.Store) *store.Pool {
+	t.Helper()
 	fill, err := database.Pool.TextTrees()
 	if err != nil {
 		t.Fatalf("open the display tree fill's pool: %v", err)
 	}
-	return database, fill
+	return fill
+}
+
+const beforeTextTreeRule = 20261201075933
+
+// openBeforeRule gives the test the schema of the release before this rule.
+func openBeforeRule(t *testing.T) *store.Store {
+	t.Helper()
+	return storetest.OpenFrom(t, "before the text tree rule", func(databaseURL string) error {
+		ctx := testwait.Context(t)
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		defer database.Pool.Close()
+		return database.MigrateThrough(ctx, beforeTextTreeRule)
+	})
+}
+
+func fillNow(ctx context.Context, fill *store.Pool, version int) (filled, error) {
+	started := time.Now()
+	return fillVersion(ctx, fill, version, started, started.Add(-treeRetention))
+}
+
+func mustExec(t *testing.T, database *store.Store, query string, args ...any) {
+	t.Helper()
+	if _, err := database.Pool.Exec(testwait.Context(t), query, args...); err != nil {
+		t.Fatalf("execute %s: %v", query, err)
+	}
 }
 
 // seed runs each statement against the database, failing the test on the first that will not run.
@@ -81,52 +119,68 @@ const (
 	componentProse    = "The **front door** terminates TLS and routes by host."
 )
 
-// seedOneOfEveryKind writes one row of every kind of row that holds a stored text, by direct SQL
-// and not through a write path, which is what a text written before this table existed is.
-func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
+// seedOneOfEveryKind writes the texts the fill reads, without storing trees. A different
+// project gives a second set of independent rows and distinct texts.
+func seedOneOfEveryKind(t *testing.T, database *store.Store, project string) []string {
+	t.Helper()
+	texts := []string{
+		commentBody, messageBody, broadcastBody, askQuestion, askOptionLabel, askOptionDetail,
+		askAnswerText, withdrawnQuestion, resolutionReason, reviewReason, resultObserved, componentProse,
+	}
+	const artifactID = "11111111-1111-4111-8111-111111111111"
+	const missingArtifact = "22222222-2222-4222-8222-222222222222"
+	if project != "TEST" {
+		replacements := []string{"TEST", project, artifactID, missingArtifact}
+		for i, text := range texts {
+			texts[i] = project + ": " + text
+			replacements = append(replacements, text, texts[i])
+		}
+		replace := strings.NewReplacer(replacements...)
+		return seedStoredKinds(t, database, texts, replace.Replace)
+	}
+	return seedStoredKinds(t, database, texts, func(sql string) string { return sql })
+}
+
+func seedStoredKinds(t *testing.T, database *store.Store, texts []string, rewrite func(string) string) []string {
 	t.Helper()
 	const artifactID = "11111111-1111-4111-8111-111111111111"
 	const author = `'{"kind":"user","id":"alice"}'`
-	seed(t, database,
+	statements := []string{
 		`insert into projects (key, name, default_assignee) values ('TEST', 'Test', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank)
-			values ('TEST-1', 'TEST', 1, 'Test issue', `+author+`, 'U')`,
-		`insert into comments (issue_key, author, body) values ('TEST-1', `+author+`, '`+commentBody+`')`,
-		`insert into messages (issue_key, author, body) values ('TEST-1', `+author+`, '`+messageBody+`')`,
-		`insert into broadcasts (author, body, delivery) values (`+author+`, '`+broadcastBody+`', 'all')`,
+			values ('TEST-1', 'TEST', 1, 'Test issue', ` + author + `, 'U')`,
+		`insert into comments (issue_key, author, body) values ('TEST-1', ` + author + `, '` + commentBody + `')`,
+		`insert into messages (issue_key, author, body) values ('TEST-1', ` + author + `, '` + messageBody + `')`,
+		`insert into broadcasts (author, body, delivery) values (` + author + `, '` + broadcastBody + `', 'all')`,
 		`insert into asks (issue_key, author, question, options, state, answer) values (
-			'TEST-1', `+author+`, '`+askQuestion+`',
-			'[{"id":"o1","label":"`+askOptionLabel+`","description":"`+askOptionDetail+`"}]',
+			'TEST-1', ` + author + `, '` + askQuestion + `',
+			'[{"id":"o1","label":"` + askOptionLabel + `","description":"` + askOptionDetail + `"}]',
 			'answered',
-			'{"user":"alice","selected":["o1"],"text":"`+askAnswerText+`","at":"2026-11-01T00:00:00Z"}')`,
+			'{"user":"alice","selected":["o1"],"text":"` + askAnswerText + `","at":"2026-11-01T00:00:00Z"}')`,
 		`insert into asks (issue_key, author, question, state, resolution) values (
-			'TEST-1', `+author+`, '`+withdrawnQuestion+`', 'resolved',
-			'{"kind":"withdrawn","reason":"`+resolutionReason+`","actor":{"kind":"user","id":"alice"},"at":"2026-11-01T00:00:00Z"}')`,
+			'TEST-1', ` + author + `, '` + withdrawnQuestion + `', 'resolved',
+			'{"kind":"withdrawn","reason":"` + resolutionReason + `","actor":{"kind":"user","id":"alice"},"at":"2026-11-01T00:00:00Z"}')`,
 		`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
-			values ('`+artifactID+`', 'TEST-1', 'TEST', 'plan', 'Plan', 'doc', `+author+`)`,
-		`insert into artifact_versions (artifact_id, number, markdown)
-			values ('`+artifactID+`', 1, '`+versionMarkdown+`')`,
+			values ('` + artifactID + `', 'TEST-1', 'TEST', 'plan', 'Plan', 'doc', ` + author + `)`,
 		`insert into artifact_reviews (artifact_id, version, state, actor, reason)
-			values ('`+artifactID+`', 1, 'changes_requested', `+author+`, '`+reviewReason+`')`,
+			values ('` + artifactID + `', 1, 'changes_requested', ` + author + `, '` + reviewReason + `')`,
 		`insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id,
 			check_version, check_sha256, role, observed, commit_sha, verdict, actor)
-			values ('TEST-1', 'TEST-1', '`+artifactID+`', 'k1', 1, 'sum', 'tester', '`+resultObserved+`',
-			'`+strings.Repeat("a", 40)+`', 'pass', `+author+`)`,
+			values ('TEST-1', 'TEST-1', '` + artifactID + `', 'k1', 1, 'sum', 'tester', '` + resultObserved + `',
+			'` + strings.Repeat("a", 40) + `', 'pass', ` + author + `)`,
 		`insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
-			values ('TEST', 'acme/repo', 'main', 1, `+author+`)`,
+			values ('TEST', 'acme/repo', 'main', 1, ` + author + `)`,
 		`insert into architecture_snapshots (project_key, commit, files)
 			values ('TEST', 'deadbeef', '{}')`,
 		`insert into components (project_key, id, title, prose, snapshot_id, source_id)
-			select 'TEST', 'front-door', 'Front door', '`+componentProse+`', snapshot.id, source.id
+			select 'TEST', 'front-door', 'Front door', '` + componentProse + `', snapshot.id, source.id
 			  from architecture_snapshots snapshot, architecture_sources source
 			 where snapshot.project_key = 'TEST' and source.project_key = 'TEST'`,
-	)
-	return []string{
-		commentBody, messageBody, broadcastBody,
-		askQuestion, askOptionLabel, askOptionDetail, askAnswerText,
-		withdrawnQuestion, resolutionReason,
-		versionMarkdown, reviewReason, resultObserved, componentProse,
 	}
+	for _, statement := range statements {
+		seed(t, database, rewrite(statement))
+	}
+	return texts
 }
 
 // Every kind of row that holds a stored text is one the pass reaches, the two the API's census
@@ -135,9 +189,9 @@ func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
 func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
-	texts := seedOneOfEveryKind(t, database)
+	texts := seedOneOfEveryKind(t, database, "TEST")
 
-	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow())
+	done, err := fillNow(ctx, fill, pmdoc.DisplayTreeVersionNow())
 	if err != nil {
 		t.Fatalf("fill the seeded texts: %v", err)
 	}
@@ -191,11 +245,12 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 	version := pmdoc.DisplayTreeVersionNow()
 
 	// One batch, as far as a process that is stopped right after its first batch commits gets.
-	through, _, err := openCursor(ctx, fill, version)
+	started := time.Now()
+	through, _, err := openCursor(ctx, fill, version, started)
 	if err != nil {
 		t.Fatalf("open the cursor: %v", err)
 	}
-	first, err := fillOneBatch(ctx, fill, texttrees.New(fill), version, through)
+	first, err := fillOneBatch(ctx, fill, texttrees.New(fill), version, through, started.Add(-treeRetention))
 	if err != nil {
 		t.Fatalf("take the first batch: %v", err)
 	}
@@ -204,7 +259,7 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 	}
 
 	// The process that comes back reads the cursor, not the clock.
-	done, err := fillVersion(ctx, fill, version)
+	done, err := fillNow(ctx, fill, version)
 	if err != nil {
 		t.Fatalf("fill after the restart: %v", err)
 	}
@@ -226,7 +281,7 @@ func TestTheFillEndsDoneAndTakesNoFurtherBatch(t *testing.T) {
 	seedBroadcasts(t, database, 3)
 	version := pmdoc.DisplayTreeVersionNow()
 
-	done, err := fillVersion(ctx, fill, version)
+	done, err := fillNow(ctx, fill, version)
 	if err != nil {
 		t.Fatalf("fill the seeded texts: %v", err)
 	}
@@ -242,7 +297,7 @@ func TestTheFillEndsDoneAndTakesNoFurtherBatch(t *testing.T) {
 		t.Error("the cursor row of the finished version does not say done")
 	}
 
-	again, err := fillVersion(ctx, fill, version)
+	again, err := fillNow(ctx, fill, version)
 	if err != nil {
 		t.Fatalf("run the finished pass again: %v", err)
 	}
@@ -262,12 +317,12 @@ func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 	bodies := seedBroadcasts(t, database, 3)
 	was := pmdoc.DisplayTreeVersionNow()
 
-	if _, err := fillVersion(ctx, fill, was); err != nil {
+	if _, err := fillNow(ctx, fill, was); err != nil {
 		t.Fatalf("fill at this version: %v", err)
 	}
 	restore := pmdoc.SetDisplayTreeVersionForTest(was + 1)
 	defer restore()
-	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow())
+	done, err := fillNow(ctx, fill, pmdoc.DisplayTreeVersionNow())
 	if err != nil {
 		t.Fatalf("fill at the next version: %v", err)
 	}
@@ -310,82 +365,293 @@ func versionCounts(t *testing.T, database *store.Store) map[int]int {
 	return counts
 }
 
-// The retention keeps the two newest versions and deletes only what is older, with the cursor of
-// every version it drops. Two, because a rolling deploy runs two builds at once: the rows of the
-// build beside this one are rows it would otherwise miss on and store again.
-func TestTheRetentionKeepsTheTwoNewestVersionsAndTheirCursors(t *testing.T) {
-	ctx := context.Background()
-	database, fill := openFill(t)
-	now := pmdoc.DisplayTreeVersionNow()
-	table := texttrees.New(fill)
-	for _, version := range []int{now - 2, now - 1, now} {
-		restore := pmdoc.SetDisplayTreeVersionForTest(version)
-		if err := table.Store(ctx, pmdoc.DisplayLatest, fmt.Sprintf("A text stored at version %d.", version)); err != nil {
-			t.Fatalf("store a tree at version %d: %v", version, err)
-		}
-		if _, err := database.Pool.Exec(ctx,
-			`insert into text_tree_rebuild (version, through, done) values ($1, now(), true)`, version); err != nil {
-			t.Fatalf("write the cursor of version %d: %v", version, err)
-		}
-		restore()
-	}
+func TestTheRetentionDropsEveryVersionBelowTheNewestFinishedOne(t *testing.T) {
+	database, _ := openFill(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	seedVersions(t, database, version-3, version+1, true)
+	RunOnce(testwait.Context(t), database.Pool)
+	requireVersions(t, database, map[int]int{version: 1, version + 1: 1})
+	requireCursors(t, database, version-1, version, version+1)
+}
 
-	trees, cursors, err := retain(ctx, fill, now)
-	if err != nil {
-		t.Fatalf("run the retention: %v", err)
-	}
-	if trees != 1 || cursors != 1 {
-		t.Errorf("the retention deleted %d trees and %d cursors, want one of each", trees, cursors)
-	}
-	counts := versionCounts(t, database)
-	if len(counts) != 2 || counts[now] != 1 || counts[now-1] != 1 {
-		t.Errorf("the table holds %v, want one row at each of versions %d and %d", counts, now-1, now)
-	}
-	var left int
-	if err := database.Pool.QueryRow(ctx,
-		`select count(*)::int from text_tree_rebuild where version = $1`, now-2).Scan(&left); err != nil {
-		t.Fatalf("count the dropped version's cursor: %v", err)
-	}
-	if left != 0 {
-		t.Errorf("the cursor of version %d survived the retention", now-2)
-	}
+func TestTheRetentionNeverDeletesThisBuildsVersionOrANewerOne(t *testing.T) {
+	database, _ := openFill(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	seedVersions(t, database, version-2, version+2, true)
+	mustExec(t, database, `update text_tree_rebuild set done_at = now() where version = $1`, version)
+	RunOnce(testwait.Context(t), database.Pool)
+	requireVersions(t, database, map[int]int{version - 1: 1, version: 1, version + 1: 1, version + 2: 1})
+	requireCursors(t, database, version-2, version-1, version, version+1, version+2)
+}
 
-	// Nothing is deleted twice, and a second pass of the retention finds nothing to do.
-	if trees, cursors, err = retain(ctx, fill, now); err != nil {
-		t.Fatalf("run the retention again: %v", err)
+func TestTheRetentionDeletesNothingWhileNoFillHasFinished(t *testing.T) {
+	database, _ := openFill(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	seedVersions(t, database, version-2, version, false)
+	RunOnce(testwait.Context(t), database.Pool)
+	requireVersions(t, database, map[int]int{version - 2: 1, version - 1: 1, version: 1})
+	requireCursors(t, database, version-2, version-1, version)
+}
+
+func TestTheRetentionWaitsADayAfterTheNewerFillFinished(t *testing.T) {
+	database, _ := openFill(t)
+	ctx := testwait.Context(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	seedVersions(t, database, version-1, version, true)
+	mustExec(t, database, `update text_tree_rebuild set done_at = now() where version = $1`, version)
+	// Allow the fill to proceed independently at the running build's next version.
+	restore := pmdoc.SetDisplayTreeVersionForTest(version + 1)
+	t.Cleanup(restore)
+	body := seedBroadcasts(t, database, 1)[0]
+	mustExec(t, database, `insert into text_trees (sum, mode, version, tree, created_at)
+		values ('old', 0, $1, '{}', now() - interval '31 days')`, version+1)
+	RunOnce(ctx, database.Pool)
+	requireVersions(t, database, map[int]int{version - 1: 1, version: 1, version + 1: 1})
+	if _, held := storedTreeOf(t, fillPool(t, database), body); !held {
+		t.Error("the grace period stopped the fill")
 	}
-	if trees != 0 || cursors != 0 {
-		t.Errorf("the second retention deleted %d trees and %d cursors, want none", trees, cursors)
+	mustExec(t, database, `update text_tree_rebuild set done_at = now() - interval '25 hours' where version = $1`, version)
+	RunOnce(ctx, database.Pool)
+	requireVersions(t, database, map[int]int{version: 1, version + 1: 1})
+}
+
+func TestARollbackFindsItsVersionFilledAfterTheRetention(t *testing.T) {
+	database, _ := openFill(t)
+	ctx := testwait.Context(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	seedVersions(t, database, version-1, version+1, true)
+	seedBroadcasts(t, database, 1)
+	mustExec(t, database, `update text_tree_rebuild set through = now() - interval '10 seconds' where version = $1`, version-1)
+	RunOnce(ctx, database.Pool)
+	requireVersions(t, database, map[int]int{version: 1, version + 1: 1})
+	// These are the two statements of openCursor at e4cb76f8. Its fill takes no batch when done.
+	mustExec(t, database, previousOpenCursor, version-1)
+	var through time.Time
+	var done bool
+	if err := database.Pool.QueryRow(ctx, previousReadCursor, version-1).Scan(&through, &done); err != nil || !done {
+		t.Fatalf("the rollback reads cursor (%s, done=%t): %v; want its finished cursor", through, done, err)
 	}
 }
 
-// A build whose version is older than the two newest rows in the table keeps its own rows: the
-// bound never rises above the version this build runs at. Deleting them would cost this build's
-// readers a markdown read apiece and its pass would write every one of them straight back, which
-// is a pass that never ends.
-func TestTheRetentionNeverDeletesTheVersionThisBuildRunsAt(t *testing.T) {
-	ctx := context.Background()
-	database, fill := openFill(t)
-	now := pmdoc.DisplayTreeVersionNow()
-	table := texttrees.New(fill)
-	for _, version := range []int{now, now + 1, now + 2} {
-		restore := pmdoc.SetDisplayTreeVersionForTest(version)
-		if err := table.Store(ctx, pmdoc.DisplayLatest, fmt.Sprintf("A text stored at version %d.", version)); err != nil {
-			t.Fatalf("store a tree at version %d: %v", version, err)
-		}
-		restore()
-	}
+const (
+	previousOpenCursor   = `insert into text_tree_rebuild (version, through) values ($1, now()) on conflict do nothing`
+	previousReadCursor   = `select through, done from text_tree_rebuild where version = $1`
+	previousFinishCursor = `update text_tree_rebuild set done = true where version = $1`
+)
 
-	trees, _, err := retain(ctx, fill, now)
+func TestTheFillRecordsWhenItFinished(t *testing.T) {
+	database, _ := openFill(t)
+	ctx := testwait.Context(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	seedVersions(t, database, version-2, version-1, false)
+	mustExec(t, database, previousFinishCursor, version-1)
+	var before time.Time
+	if err := database.Pool.QueryRow(ctx, `select now()`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	RunOnce(ctx, database.Pool)
+	requireVersions(t, database, map[int]int{version - 1: 1})
+	var done, recorded bool
+	var doneAt *time.Time
+	if err := database.Pool.QueryRow(ctx, `select done, done_at from text_tree_rebuild where version = $1`,
+		version-1).Scan(&done, &doneAt); err != nil || !done || doneAt != nil {
+		t.Fatalf("previous release set done=%t and done_at=%v: %v; want done with no timestamp", done, doneAt, err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select done, coalesce(done_at between $2 and now(), false)
+		from text_tree_rebuild where version = $1`, version, before).Scan(&done, &recorded); err != nil || !done || !recorded {
+		t.Fatalf("new fill set done=%t and a timestamp within the pass=%t: %v", done, recorded, err)
+	}
+}
+
+func TestTheAgeBoundDeletesTheTreesStoredBeforeTheHorizonInBatches(t *testing.T) {
+	database, _ := openFill(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	seedVersions(t, database, version, version, true)
+	withRetentionBatches(t, 7, 1024)
+	watchTreeDeletes(t, database)
+	mustExec(t, database, `
+		insert into text_trees (sum, mode, version, tree, created_at)
+		select int4send(-i), 0, $1, case when i = 1 then decode(repeat('ab', 1500), 'hex') else '\x00' end,
+			now() - interval '32 days' + make_interval(secs => i)
+		from generate_series(1, 20) i`, version)
+	RunOnce(testwait.Context(t), database.Pool)
+	requireVersions(t, database, map[int]int{version: 1})
+	batches := treeDeletes(t, database)
+	var counts []int
+	for _, batch := range batches {
+		counts = append(counts, batch.rows)
+	}
+	if !slices.Equal(counts, []int{1, 7, 7, 5}) || batches[0].bytes <= int64(retainBatchBytes) {
+		t.Fatalf("age deletion statements = %+v, want the oversized row alone, then 7, 7 and 5 rows", batches)
+	}
+}
+
+func TestTheFillStoresNoDocumentVersion(t *testing.T) {
+	database, fill := openFill(t)
+	seedOneOfEveryKind(t, database, "TEST")
+	mustExec(t, database, `insert into artifact_versions (artifact_id, number, markdown)
+		select id, 1, $1 from artifacts where slug = 'plan'`, versionMarkdown)
+	RunOnce(testwait.Context(t), database.Pool)
+	if _, held := storedTreeOf(t, fill, versionMarkdown); held {
+		t.Error("the fill stored a document version's tree")
+	}
+	if _, held := storedTreeOf(t, fill, commentBody); !held {
+		t.Error("the fill did not store the comment's tree")
+	}
+}
+
+func TestTheFillStopsAtTheHorizonAndEndsDone(t *testing.T) {
+	database, fill := openFill(t)
+	bodies := seedBroadcasts(t, database, 3)
+	ctx := testwait.Context(t)
+	started := time.Now().Truncate(time.Microsecond)
+	horizon := started.Add(-treeRetention)
+	mustExec(t, database, `update broadcasts set created_at = $2 where body = $1`, bodies[1], horizon)
+	mustExec(t, database, `update broadcasts set created_at = $2 where body = $1`, bodies[2], horizon.Add(-time.Microsecond))
+	withFillBatch(t, 1)
+	version := pmdoc.DisplayTreeVersionNow()
+	done, err := fillVersion(ctx, fill, version, started, horizon)
+	if err != nil || !done.finished || done.texts != 2 {
+		t.Fatalf("fill at the horizon = %+v: %v; want the two recent texts and done", done, err)
+	}
+	for i, body := range bodies {
+		if _, held := storedTreeOf(t, fill, body); held != (i < 2) {
+			t.Errorf("tree of %q held=%t, want %t", body, held, i < 2)
+		}
+	}
+	requireDone(t, database, version)
+}
+
+func TestAFillDoneBeforeTheDeployIsNotRunAgain(t *testing.T) {
+	database := openBeforeRule(t)
+	ctx := testwait.Context(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	seedBroadcasts(t, database, 2)
+	seedVersions(t, database, version-1, version, true)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	RunOnce(ctx, database.Pool)
+	requireVersions(t, database, map[int]int{})
+	// Neither this release nor a rollback should refill a parser version already marked done.
+	requireDone(t, database, version-1)
+	requireDone(t, database, version)
+}
+
+func TestAFillPartWayAtTheDeployStartsAgain(t *testing.T) {
+	database := openBeforeRule(t)
+	ctx := testwait.Context(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	older := seedOneOfEveryKind(t, database, "TEST")
+	placeStoredKinds(t, database, 2)
+	newer := seedOneOfEveryKind(t, database, "NEXT")
+	stale := seedBroadcasts(t, database, 1)[0]
+	mustExec(t, database, `update broadcasts set created_at = now() - interval '31 days' where body = $1`, stale)
+	seedVersions(t, database, version-1, version, false)
+	mustExec(t, database, previousFinishCursor, version-1)
+	mustExec(t, database, `update text_tree_rebuild set through = now() - interval '1 day' where version = $1`, version)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	RunOnce(ctx, database.Pool)
+	fill := fillPool(t, database)
+	for _, body := range append(older, newer...) {
+		if _, held := storedTreeOf(t, fill, body); !held {
+			t.Errorf("no tree for %q after restarting the interrupted fill", body)
+		}
+	}
+	if _, held := storedTreeOf(t, fill, stale); held {
+		t.Error("the restarted fill stored a text older than the horizon")
+	}
+	requireDone(t, database, version-1)
+	requireDone(t, database, version)
+}
+
+func placeStoredKinds(t *testing.T, database *store.Store, days int) {
+	t.Helper()
+	for _, table := range []string{"comments", "messages", "broadcasts", "asks", "artifact_reviews", "check_results"} {
+		mustExec(t, database, "update "+table+" set created_at = now() - make_interval(days => $1)", days)
+	}
+	mustExec(t, database, "update architecture_snapshots set imported_at = now() - make_interval(days => $1)", days)
+}
+
+func seedVersions(t *testing.T, database *store.Store, first, last int, done bool) {
+	t.Helper()
+	mustExec(t, database, `insert into text_tree_rebuild (version, through, done)
+		select n, now(), $3 from generate_series($1::int, $2::int) n`, first, last, done)
+	mustExec(t, database, `insert into text_trees (sum, mode, version, tree)
+		select int4send(n), 0, n, '{}' from generate_series($1::int, $2::int) n`, first, last)
+}
+
+func requireVersions(t *testing.T, database *store.Store, want map[int]int) {
+	t.Helper()
+	if got := versionCounts(t, database); !maps.Equal(got, want) {
+		t.Errorf("text_trees rows by version = %v, want %v", got, want)
+	}
+}
+
+func requireCursors(t *testing.T, database *store.Store, want ...int) {
+	t.Helper()
+	rows, err := database.Pool.Query(testwait.Context(t), `select version from text_tree_rebuild order by version`)
 	if err != nil {
-		t.Fatalf("run the retention: %v", err)
+		t.Fatal(err)
 	}
-	if trees != 0 {
-		t.Errorf("the retention deleted %d rows, want none: the two newest versions are above this build's", trees)
+	got, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("cursors = %v: %v; want %v", got, err, want)
 	}
-	if counts := versionCounts(t, database); counts[now] != 1 {
-		t.Errorf("the table holds %v, want the row at this build's version %d", counts, now)
+}
+
+func requireDone(t *testing.T, database *store.Store, version int) {
+	t.Helper()
+	var done bool
+	if err := database.Pool.QueryRow(testwait.Context(t), previousReadCursor, version).Scan(new(time.Time), &done); err != nil || !done {
+		t.Errorf("cursor %d done=%t: %v; want done", version, done, err)
 	}
+}
+
+func withRetentionBatches(t *testing.T, rows, bytes int) {
+	t.Helper()
+	wasRows, wasBytes := retainBatch, retainBatchBytes
+	retainBatch, retainBatchBytes = rows, bytes
+	t.Cleanup(func() { retainBatch, retainBatchBytes = wasRows, wasBytes })
+}
+
+// watchTreeDeletes records each nonempty DELETE statement, including tree sizes before removal.
+func watchTreeDeletes(t *testing.T, database *store.Store) {
+	t.Helper()
+	seed(t, database, `
+		create table tree_deletes (id serial, rows integer, bytes bigint);
+		create function record_tree_delete() returns trigger language plpgsql as $$
+		begin
+			insert into tree_deletes (rows, bytes)
+			select count(*), sum(pg_column_size(tree)) from deleted having count(*) > 0;
+			return null;
+		end;
+		$$;
+		create trigger record_tree_delete after delete on text_trees
+		referencing old table as deleted for each statement execute function record_tree_delete()`)
+}
+
+type treeDelete struct {
+	rows  int
+	bytes int64
+}
+
+func treeDeletes(t *testing.T, database *store.Store) []treeDelete {
+	t.Helper()
+	rows, err := database.Pool.Query(testwait.Context(t), `select rows, bytes from tree_deletes order by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batches, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (treeDelete, error) {
+		var d treeDelete
+		return d, row.Scan(&d.rows, &d.bytes)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return batches
 }
 
 // The shape of the corpus this change shipped against: 140,622 stored texts holding 5.8 GB of
@@ -427,11 +693,14 @@ const (
 // here.
 func TestTheFillGetsThroughTheCorpusWellWithinADayAtTwoWorkers(t *testing.T) {
 	ctx := context.Background()
+	was := fillWorkers
+	fillWorkers = 2
+	t.Cleanup(func() { fillWorkers = was })
 	database, fill := openFill(t)
 	texts, bytes := seedCorpus(t, database)
 
 	started := time.Now()
-	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow())
+	done, err := fillNow(ctx, fill, pmdoc.DisplayTreeVersionNow())
 	elapsed := time.Since(started)
 	if err != nil {
 		t.Fatalf("fill the seeded corpus: %v", err)
@@ -444,7 +713,7 @@ func TestTheFillGetsThroughTheCorpusWellWithinADayAtTwoWorkers(t *testing.T) {
 	// One round of every kind's head over the seeded corpus, which is the cost a batch pays
 	// twice - once to choose its cut and once to take its range - however few texts it takes.
 	scanned := time.Now()
-	if _, err := headMoments(ctx, fill, time.Now()); err != nil {
+	if _, err := headMoments(ctx, fill, scanned, scanned.Add(-treeRetention)); err != nil {
 		t.Fatalf("time a candidate scan: %v", err)
 	}
 	scan := time.Since(scanned)
@@ -485,7 +754,7 @@ func seedCorpus(t *testing.T, database *store.Store) (texts, written int) {
 	ctx := context.Background()
 	// A fixed seed, so two runs of this test measure the same corpus.
 	random := rand.New(rand.NewPCG(1, 2))
-	minute := 0
+	second := 0
 	rounds := corpusRounds(t)
 	for round := 0; round < rounds; round++ {
 		for _, bucket := range corpusMix {
@@ -494,12 +763,12 @@ func seedCorpus(t *testing.T, database *store.Store) (texts, written int) {
 				ages := make([]int32, 0, corpusSeedBatch)
 				for range min(corpusSeedBatch, bucket.texts-taken) {
 					bodies = append(bodies, markdownOfSize(random, bucket.size))
-					minute++
-					ages = append(ages, int32(minute))
+					second++
+					ages = append(ages, int32(second))
 				}
 				if _, err := database.Pool.Exec(ctx, `
 				insert into broadcasts (author, body, delivery, created_at)
-				select '{"kind":"user","id":"alice"}', body, 'all', now() - make_interval(mins => age)
+				select '{"kind":"user","id":"alice"}', body, 'all', now() - make_interval(secs => age)
 				  from unnest($1::text[], $2::int[]) as seeded (body, age)
 			`, bodies, ages); err != nil {
 					t.Fatalf("seed %d texts of %d bytes: %v", len(bodies), bucket.size, err)

@@ -847,8 +847,8 @@ func main() {
 	//     minute, which joinRegistry starts below), the keyed writes' maintenance sweep
 	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
 	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS)
-	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
-	//     first pass of a display parser version runs until every stored text has a tree at it),
+	//     and display tree retention and fill (texttreefill.Run, every hour from a tick at start,
+	//     deleting old trees and filling the last 30 days of non-document texts),
 	//     each recording its passes in duty_passes like the timers above; each tick sends its
 	//     statements whether or not anything is owed.
 	//
@@ -1239,10 +1239,8 @@ func main() {
 	// dropped from one - fold within an hour of coming due, whether or not NATS is configured
 	// (INFRA-593).
 	go documentService.RunCompactionSweep(ctx, documentCompactionLeases)
-	// Every stored text written before INFRA-635 stored display trees, and every stored text at
-	// all after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a
-	// reader to open it; the same pass drops the trees of every version before the two newest,
-	// which is what lets a rolling deploy and a rollback read each other's rows.
+	// Drop trees below the parser version whose fill has been done for a day and trees stored
+	// more than 30 days ago. Fill recent non-document texts at this build's parser version.
 	go texttreefill.Run(ctx, database.Pool, textTreeFillLeases)
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
