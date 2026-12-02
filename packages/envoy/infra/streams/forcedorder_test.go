@@ -158,7 +158,8 @@ func (f *forcedCensus) census(t *testing.T, barrier bool) censusRun {
 			}
 			return holdrecord.Barrier(ctx, js, bucket, barrierHoldID)
 		},
-		Consumers: streams.DeclaredConsumers(streams.ConsumerSet{}),
+		MetaBarrier: func(ctx context.Context, listing func(context.Context) error) error { return listing(ctx) },
+		Consumers:   streams.DeclaredConsumers(streams.ConsumerSet{}),
 		RecordedSessionConsumers: func(ctx context.Context) ([]streams.ConsumerShape, error) {
 			shapes, err := recordedSessionConsumers(ctx, f.operator)
 			run.read <- shapes

@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -53,5 +54,5 @@ func TestReadBucketOnALeaderlessStreamIsUnknownNamingTheLeaderStep(t *testing.T)
 	requireUnknown(t, err, StepBarrier, stream+"'s leader before the barrier (attempt 1 of 3)", "did not answer within", "answers no leader")
 	require.False(t, read, "ReadBucket read a leaderless stream")
 	require.GreaterOrEqual(t, took, barrierWithin, "ReadBucket did not wait for a leader")
-	require.Less(t, took, barrierWithin+jsRequest, "ReadBucket waited past its bound")
+	require.Less(t, took, barrierWithin+streams.RequestWait, "ReadBucket waited past its bound")
 }

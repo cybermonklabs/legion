@@ -74,7 +74,7 @@ func TestThePostcheckReadsTheCensusAgainWhileItIsNotWhole(t *testing.T) {
 	for _, name := range ProtectedStreams() {
 		reading := StreamReading{Name: name, Absent: true}
 		if name == sessions {
-			reading = readingOf(&info)
+			reading = StreamReading{Name: sessions, Created: created, LastSeq: info.State.LastSeq, Messages: info.State.Msgs}
 		}
 		step1 = append(step1, reading)
 	}

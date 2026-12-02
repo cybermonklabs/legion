@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -73,13 +74,14 @@ const streamNotFound = `{"type":"io.nats.jetstream.api.v1.stream_info_response",
 // until its info names a leader and every copy current (awaitStreamLed): nats-server answers a
 // clustered stream's info from the group's leader alone, and a member whose JetStream started
 // under 10 s ago answers nothing while its group has no leader (isGroupLeaderless), so the held
-// command's first read after the set's last restart once drew no answer for jsRequest's 10 s
-// (TestHoldTheRestoresOneRerun at a load average near 1,100). Scripted on a plain server: two reads
-// unanswered, then no leader, then a copy behind, then a copy offline, then led with every copy
-// current, where the wait returns, at the sixth read. The control is the held command's one read of
-// a stream whose group answers nothing: UNKNOWN when its wait ends. A group that never names a
-// leader is UNKNOWN at the limit, naming the stream and why. Before the first eviction an absent
-// stream is absent and not waited for; after a restart the same answer is waited on.
+// command's first read after the set's last restart once drew no answer for the 10 s of
+// streams.RequestWait (TestHoldTheRestoresOneRerun at a load average near 1,100). Scripted on a
+// plain server: two reads unanswered, then no leader, then a copy behind, then a copy offline,
+// then led with every copy current, where the wait returns, at the sixth read. The control is the
+// held command's one read of a stream whose group answers nothing: UNKNOWN when its wait ends. A
+// group that never names a leader is UNKNOWN at the limit, naming the stream and why. Before the
+// first eviction an absent stream is absent and not waited for; after a restart the same answer is
+// waited on.
 func TestHoldTheRestartWaitsForEachStreamsGroup(t *testing.T) {
 	_, url := testnats.StartConfig(t, "", nil, true)
 	nc, err := testnats.ConnectSeed(t, url, "", nats.CustomInboxPrefix(natsgrant.OperatorInbox))
@@ -106,7 +108,7 @@ func TestHoldTheRestartWaitsForEachStreamsGroup(t *testing.T) {
 	newLedResponder(t, url, interests, "")
 	once, cancelOnce := context.WithTimeout(ctx, time.Second)
 	defer cancelOnce()
-	_, _, err = streamInfoOnce(once, nc, interests)
+	_, _, err = streams.StreamInfo(once, nc, interests)
 	require.ErrorIs(t, err, context.DeadlineExceeded, "control: the one read of a group that answers nothing")
 	t.Logf("control, the one read: %v", err)
 

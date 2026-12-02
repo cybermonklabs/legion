@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -110,8 +111,7 @@ func (f *forcedHub) consumerNames(t *testing.T, stream, holdID string) []string 
 	barrier := MetaBarrier{Hub: f.hub, Declared: f.declared, HoldID: holdID}
 	require.NoError(t, barrier.Run(rowContext(t), f.operator, func(ctx context.Context) error {
 		var err error
-		names, _, err = listAll(ctx, f.operator, StepBarrier, fmt.Sprintf(natsserver.JSApiConsumersT, stream),
-			func(page *listPage[string]) []string { return page.Consumers }, func(name string) string { return name }, nil)
+		names, err = streams.ListConsumerNames(ctx, f.operator, stream)
 		return err
 	}))
 	return names

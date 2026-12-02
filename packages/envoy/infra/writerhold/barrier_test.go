@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -205,16 +206,12 @@ func TestTheBucketReadTakesTheBarrierUnderTheHeldGrant(t *testing.T) {
 // leader alone answers, under the held grant.
 func lastBySubject(ctx context.Context, nc *natsgo.Conn, bucket, key string) (string, error) {
 	var answer struct {
-		Error   *jetstream.APIError `json:"error,omitempty"`
 		Message *struct {
 			Data []byte `json:"data"`
 		} `json:"message,omitempty"`
 	}
-	if err := apiRequest(ctx, nc, fmt.Sprintf(natsserver.JSApiMsgGetT, kvStreamPrefix+bucket), map[string]string{"last_by_subj": "$KV." + bucket + "." + key}, &answer); err != nil {
+	if err := streams.Request(ctx, nc, fmt.Sprintf(natsserver.JSApiMsgGetT, kvStreamPrefix+bucket), map[string]string{"last_by_subj": "$KV." + bucket + "." + key}, &answer); err != nil {
 		return "", err
-	}
-	if answer.Error != nil {
-		return "", answer.Error
 	}
 	if answer.Message == nil {
 		return "", fmt.Errorf("STREAM.MSG.GET of %s answered no message", key)

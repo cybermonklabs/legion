@@ -15,6 +15,9 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
+
+	"github.com/sjawhar/envoy/infra/streams"
+	"github.com/sjawhar/envoy/internal/streamset"
 )
 
 // PodRestartLimit is how long one hub pod's restart may take, from its eviction until it has
@@ -35,7 +38,7 @@ const restartPoll = 250 * time.Millisecond
 // alone, and a member whose JetStream started under 10 s ago answers nothing while its group has no
 // leader (isGroupLeaderless, jetstream_cluster.go), so a read during the group's election after a
 // restart draws no answer at all. A read with no answer within streamRead is sent again, rather
-// than waited on for jsRequest's 10 s, which an election under load outlasts.
+// than waited on for streams.RequestWait's 10 s, which an election under load outlasts.
 const streamRead = 2 * time.Second
 
 // Restart is step 3, the restart of every declared server, one at a time, each proved by step 4
@@ -176,7 +179,7 @@ func awaitStreamLed(ctx context.Context, nc *nats.Conn, after, name string, read
 	behind := "no read of it answered"
 	for {
 		attempt, cancel := context.WithTimeout(ctx, read)
-		info, found, err := streamInfoOnce(attempt, nc, name)
+		info, found, err := streams.StreamInfo(attempt, nc, name)
 		cancel()
 		switch {
 		case err != nil:
@@ -201,7 +204,7 @@ func awaitStreamLed(ctx context.Context, nc *nats.Conn, after, name string, read
 // unled is what keeps info's group from serving and from keeping its quorum through the next
 // eviction: no leader, or a copy offline or not current, named; empty when the group is led with
 // every copy current. A stream of one copy needs no election.
-func unled(info *jetstream.StreamInfo) string {
+func unled(info streamset.Info) string {
 	if info.Config.Replicas <= 1 {
 		return ""
 	}
@@ -474,7 +477,7 @@ func (r Restart) proveOnce(ctx context.Context, server DeclaredServer, before ma
 // awaitJetStream waits for $JS.API.INFO to answer on the operator's connection after pod's restart.
 func awaitJetStream(ctx context.Context, js jetstream.JetStream, pod string, limit time.Duration) error {
 	for {
-		attempt, cancel := context.WithTimeout(ctx, jsRequest)
+		attempt, cancel := context.WithTimeout(ctx, streams.RequestWait)
 		_, err := js.AccountInfo(attempt)
 		cancel()
 		if err == nil {

@@ -451,16 +451,16 @@ func (c *Client) DeleteCohort(ctx context.Context, holdID string) error {
 	// The route deletes a record only at the gen its delete is signed over, so each cohort record
 	// is read and verified first, and its delete signed over the gen read: a write between the two
 	// answers gen_mismatch, and the operator runs the abort again.
-	records, err := c.Records(ctx, holdID, cohortKind)
+	records, err := c.Records(ctx, holdID, CohortKind)
 	if err != nil {
 		return err
 	}
 	for _, record := range records {
-		sig, err := signedrecord.Sign(c.cfg.SigningKey, signedrecord.RecordDelete(holdID, cohortKind, record.Key, record.Gen))
+		sig, err := signedrecord.Sign(c.cfg.SigningKey, signedrecord.RecordDelete(holdID, CohortKind, record.Key, record.Gen))
 		if err != nil {
 			return fmt.Errorf("holdrecord: sign the delete of hold %s's cohort record %s: %w", holdID, record.Key, err)
 		}
-		query := url.Values{"hold_id": {holdID}, "kind": {cohortKind}, "key": {record.Key}, "gen": {strconv.FormatUint(record.Gen, 10)}, "sig": {sig}}
+		query := url.Values{"hold_id": {holdID}, "kind": {CohortKind}, "key": {record.Key}, "gen": {strconv.FormatUint(record.Gen, 10)}, "sig": {sig}}
 		if err := c.call(ctx, http.MethodDelete, recordsPath, query, nil, nil); err != nil {
 			return err
 		}
@@ -518,16 +518,22 @@ func (c *Client) PutCutover(ctx context.Context, family, state, holdID string) (
 	return row, nil
 }
 
-// The routes, the journal's record and how many times a journal write is tried against writes
-// that come between its read and its write.
+// The kinds of the hold's records a caller lists (Records): JournalKind, whose one record, key
+// journalKey, is the hold's journal (Journal), so a hold with none of it has no journal; and
+// CohortKind, the records `hold abort` deletes (DeleteCohort).
+const (
+	JournalKind = "done"
+	CohortKind  = "cohort"
+)
+
+// The routes, the journal's record key and how many times a journal write is tried against
+// writes that come between its read and its write.
 const (
 	holdPath         = "/v1/nats-hold"
 	restorePath      = "/v1/nats-hold/restore"
 	recordsPath      = "/v1/nats-hold/records"
 	cutoverPath      = "/v1/nats-hold/cutover"
-	journalKind      = "done"
 	journalKey       = "hold"
-	cohortKind       = "cohort"
 	codeGenMismatch  = "gen_mismatch"
 	codeBelowFloor   = "below_floor"
 	maxJournalWrites = 16

@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -190,14 +191,10 @@ func requireUnknown(t *testing.T, err error, step string, names ...string) *Unkn
 func holdBarrier(t *testing.T, held *nats.Conn, bucket string) {
 	t.Helper()
 	holdID := strings.TrimPrefix(nats.NewInbox(), nats.InboxPrefix)
-	answer, err := held.Request("$KV."+bucket+".hold.barrier."+holdID, nil, jsRequest)
-	require.NoError(t, err, "the barrier write into %s", bucket)
 	var ack struct {
-		Error  *jetstream.APIError `json:"error,omitempty"`
-		Stream string              `json:"stream"`
+		Stream string `json:"stream"`
 	}
-	require.NoError(t, json.Unmarshal(answer.Data, &ack))
-	require.Nil(t, ack.Error, "the barrier write into %s", bucket)
+	require.NoError(t, streams.Request(t.Context(), held, "$KV."+bucket+".hold.barrier."+holdID, nil, &ack), "the barrier write into %s", bucket)
 	require.Equal(t, kvStreamPrefix+bucket, ack.Stream)
 }
 

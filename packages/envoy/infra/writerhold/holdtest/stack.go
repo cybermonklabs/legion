@@ -159,6 +159,11 @@ type Options struct {
 	// no hold row and decides every client as if the row held released, the control that shows
 	// what the hold rule refuses.
 	NoHoldRead bool
+	// StreamsNotOperatorMade starts the auth service as a broker whose
+	// BROKER_NATS_STREAMS_OPERATOR_MADE is false: it answers each client's grant whole, its
+	// stream creates and updates included, as a hub does before every program reads its streams
+	// made, so a listener's own grant can change a protected bucket's stream before a hold.
+	StreamsNotOperatorMade bool
 }
 
 // Start runs the stack, stopped when t ends.
@@ -202,13 +207,13 @@ func StartWith(t testing.TB, opts Options) *Stack {
 	// The auth service's hold view reads the broker's tables and shares the first broker process's
 	// floor of the row with its routes, as cmd/cipherd wires one process (holdrecordtest's
 	// HoldView); with the hold read off it reads nothing. Its broker is one a hold runs beside, whose
-	// BROKER_NATS_STREAMS_OPERATOR_MADE is on: it answers every client but the operator without a
-	// stream create, update, delete or restore.
+	// BROKER_NATS_STREAMS_OPERATOR_MADE is on unless opts turn it off: on, it answers every client
+	// but the operator without a stream create, update, delete or restore.
 	var hold *natscallout.HoldView
 	if !opts.NoHoldRead {
 		hold = broker.HoldView(false)
 	}
-	s.Auth = s.startAuth(t, "the auth service", natscallout.Deps{ServiceToken: tokens.verify, Hold: hold, StreamsOperatorMade: true})
+	s.Auth = s.startAuth(t, "the auth service", natscallout.Deps{ServiceToken: tokens.verify, Hold: hold, StreamsOperatorMade: !opts.StreamsNotOperatorMade})
 
 	s.Records = broker.Client(t)
 	if err := s.Records.Bootstrap(context.Background()); err != nil {

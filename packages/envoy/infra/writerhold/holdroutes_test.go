@@ -22,6 +22,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
@@ -588,12 +589,10 @@ type holdKeyRecord struct {
 func readHoldKey(t *testing.T, nc *nats.Conn, subject string) holdKeyRecord {
 	t.Helper()
 	var answer struct {
-		Error   *jetstream.APIError `json:"error,omitempty"`
-		Message holdKeyRecord       `json:"message"`
+		Message holdKeyRecord `json:"message"`
 	}
 	stream := kvStreamPrefix + bus.SessionConsumersBucket
-	require.NoError(t, apiRequest(t.Context(), nc, fmt.Sprintf(natsserver.JSApiMsgGetT, stream), map[string]string{"last_by_subj": subject}, &answer))
-	require.Nil(t, answer.Error, "read %s", subject)
+	require.NoError(t, streams.Request(t.Context(), nc, fmt.Sprintf(natsserver.JSApiMsgGetT, stream), map[string]string{"last_by_subj": subject}, &answer), "read %s", subject)
 	return answer.Message
 }
 

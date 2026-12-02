@@ -14,7 +14,10 @@ body: |-
   client runs again. `0` or unset keeps today's behaviour, and any other value refuses startup. The
   new `envoy-infra streams check` reads every declared stream and writes nothing. Its package also
   holds `Update`, which makes and raises the protected streams and `ENVOY_MEASURE` by a start's own
-  rules, and `Census`, which removes every undeclared stream and consumer. The writer hold runs
+  rules, and `Census`, which removes every undeclared stream and consumer, takes every listing it
+  relies on inside the hold's meta barrier, and updates `ENVOY_MEASURE` back to the build's
+  configuration when the server writes it with no client; it updates no protected stream, which
+  `hold set` refuses before any held command runs. The writer hold runs
   these two as its held commands `streams update` and `streams census`. In this release every
   `streams census` ends UNKNOWN (exit 2), before it sets a hold, and a hub-restore `hold abort` with
   daemon stores to reconcile ends UNKNOWN too: the census's readers of the recorded session

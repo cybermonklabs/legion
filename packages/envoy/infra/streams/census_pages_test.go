@@ -104,7 +104,8 @@ func (a *pagedAPI) writes() []string {
 }
 
 // pagedCensus is a census's input with nothing beside the hub to read: held, its one family
-// converted, the barrier taken and no recorded consumer or fresh name.
+// converted, the barrier taken, a meta barrier that answers one meta leader, and no recorded
+// consumer or fresh name.
 func pagedCensus() streams.CensusInput {
 	return streams.CensusInput{
 		Phase:    phase(natsgrant.OperatorPhaseHeld),
@@ -113,6 +114,7 @@ func pagedCensus() streams.CensusInput {
 			return map[string]string{"session": streams.CutoverDone}, nil
 		},
 		Barrier:                  func(context.Context, string) error { return nil },
+		MetaBarrier:              oneMetaLeader,
 		Consumers:                streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: []string{"hub"}}),
 		RecordedSessionConsumers: func(context.Context) ([]streams.ConsumerShape, error) { return nil, nil },
 		RecordedFreshNames: func(context.Context) (map[string][]string, map[string]string, error) {
@@ -121,14 +123,14 @@ func pagedCensus() streams.CensusInput {
 	}
 }
 
-// A listing whose pages do not add up to one list is UNKNOWN, as the writer hold's census reads
-// its lists (writerhold's listAll), and the command writes nothing: a consumer deleted between two
-// pages of CONSUMER.LIST shifts the offsets, so the second page skips one consumer and answers a
-// smaller total that the consumers listed still match; a page that repeats an entry of the one
-// before it answers a total the repeat makes up; and STREAM.NAMES repeating a name makes check
-// report a stream it never listed as missing. Control: the offsets asked at len(seen) with only the
-// last total compared, which took each of these lists as complete, and removed the consumers the
-// census found.
+// A listing whose pages do not add up to one list is UNKNOWN, by the rules the census and the
+// writer hold's census both list by (ListStreams, ListConsumers), and the command writes nothing:
+// a consumer deleted between two pages of CONSUMER.LIST shifts the offsets, so the second page
+// skips one consumer and answers a smaller total that the consumers listed still match; a page
+// that repeats an entry of the one before it answers a total the repeat makes up; and STREAM.NAMES
+// repeating a name makes check report a stream it never listed as missing. Control: the offsets
+// asked at len(seen) with only the last total compared, which took each of these lists as
+// complete, and removed the consumers the census found.
 func TestAListingThatShiftsBetweenPagesIsUnknown(t *testing.T) {
 	notifications := map[int]page{0: {total: 1, names: []string{bus.Stream}}}
 	for name, consumers := range map[string]map[int]page{

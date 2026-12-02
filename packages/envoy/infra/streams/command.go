@@ -17,10 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
-
-// measureInbox is the inbox prefix the measurement job's grant subscribes (natsgrant.Measure).
-const measureInbox = "_INBOX_envoy_measure"
 
 // commandUsage is `envoy-infra streams`' usage.
 const commandUsage = `usage:
@@ -82,7 +80,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case *tokenFile != "" && *seedFile != "":
 		return usage("name --token-file or --nkey-seed-file, not both")
 	}
-	conn, err := connect(*natsURLs, *tokenFile, *seedFile, measureInbox, "envoy-infra streams check")
+	conn, err := connect(*natsURLs, *tokenFile, *seedFile, natsgrant.MeasureInbox, "envoy-infra streams check")
 	if err != nil {
 		fmt.Fprintf(stderr, "envoy-infra streams check: connect: %v\n", err)
 		return 2

@@ -423,12 +423,11 @@ func holdEnded(d holdrecord.Done) bool {
 }
 
 // hasJournal reports whether hold holdID has a journal: false when the broker lists no record of
-// the journal's kind, "done", for it, which startHold leaves when its journal insert after the
-// row's move did not land. A journal the broker has seen and that is gone outside its routes reads
-// below its floor, holdrecord.ErrUnknown, never as none. The kind's literal goes when holdrecord's
-// Journal answers a hold with no journal with an error of its own.
+// the journal's kind (holdrecord.JournalKind) for it, which startHold leaves when its journal
+// insert after the row's move did not land. A journal the broker has seen and that is gone outside
+// its routes reads below its floor, holdrecord.ErrUnknown, never as none.
 func hasJournal(ctx context.Context, records *holdrecord.Client, holdID string) (bool, error) {
-	found, err := records.Records(ctx, holdID, "done")
+	found, err := records.Records(ctx, holdID, holdrecord.JournalKind)
 	if err != nil {
 		return false, err
 	}

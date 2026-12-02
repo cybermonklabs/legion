@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -37,13 +38,11 @@ func snapshotStream(t *testing.T, nc *nats.Conn, stream string) archive {
 	require.NoError(t, err)
 	defer func() { _ = chunks.Unsubscribe() }()
 	var answer struct {
-		Error  *jetstream.APIError `json:"error,omitempty"`
-		Config json.RawMessage     `json:"config"`
-		State  json.RawMessage     `json:"state"`
+		Config json.RawMessage `json:"config"`
+		State  json.RawMessage `json:"state"`
 	}
 	request := map[string]any{"deliver_subject": inbox, "no_consumers": true}
-	require.NoError(t, apiRequest(t.Context(), nc, fmt.Sprintf(natsserver.JSApiStreamSnapshotT, stream), request, &answer))
-	require.Nil(t, answer.Error, "the snapshot of %s", stream)
+	require.NoError(t, streams.Request(t.Context(), nc, fmt.Sprintf(natsserver.JSApiStreamSnapshotT, stream), request, &answer), "the snapshot of %s", stream)
 	backup := archive{config: answer.Config, state: answer.State}
 	var state struct {
 		LastSeq  uint64 `json:"last_seq"`
@@ -77,12 +76,10 @@ func snapshotStream(t *testing.T, nc *nats.Conn, stream string) archive {
 func restoreStream(t *testing.T, nc *nats.Conn, stream string, backup archive) {
 	t.Helper()
 	var answer struct {
-		Error          *jetstream.APIError `json:"error,omitempty"`
-		DeliverSubject string              `json:"deliver_subject"`
+		DeliverSubject string `json:"deliver_subject"`
 	}
 	request := map[string]json.RawMessage{"config": backup.config, "state": backup.state}
-	require.NoError(t, apiRequest(t.Context(), nc, fmt.Sprintf(natsserver.JSApiStreamRestoreT, stream), request, &answer))
-	require.Nil(t, answer.Error, "the restore of %s", stream)
+	require.NoError(t, streams.Request(t.Context(), nc, fmt.Sprintf(natsserver.JSApiStreamRestoreT, stream), request, &answer), "the restore of %s", stream)
 	for _, chunk := range backup.chunks {
 		reply, err := nc.Request(answer.DeliverSubject, chunk, 30*time.Second)
 		require.NoError(t, err, "send a chunk of %s", stream)
@@ -101,11 +98,9 @@ func restoreStream(t *testing.T, nc *nats.Conn, stream string, backup archive) {
 func deleteStream(t *testing.T, nc *nats.Conn, stream string) {
 	t.Helper()
 	var answer struct {
-		Error   *jetstream.APIError `json:"error,omitempty"`
-		Success bool                `json:"success"`
+		Success bool `json:"success"`
 	}
-	require.NoError(t, apiRequest(t.Context(), nc, fmt.Sprintf(natsserver.JSApiStreamDeleteT, stream), nil, &answer))
-	require.Nil(t, answer.Error, "delete %s", stream)
+	require.NoError(t, streams.Request(t.Context(), nc, fmt.Sprintf(natsserver.JSApiStreamDeleteT, stream), nil, &answer), "delete %s", stream)
 	require.True(t, answer.Success, "delete %s", stream)
 }
 
@@ -120,11 +115,7 @@ func createStream(t *testing.T, nc *nats.Conn, config jetstream.StreamConfig) {
 		}
 	}
 	config.Metadata = metadata
-	var answer struct {
-		Error *jetstream.APIError `json:"error,omitempty"`
-	}
-	require.NoError(t, apiRequest(t.Context(), nc, fmt.Sprintf(natsserver.JSApiStreamCreateT, config.Name), config, &answer))
-	require.Nil(t, answer.Error, "create %s", config.Name)
+	require.NoError(t, streams.Request(t.Context(), nc, fmt.Sprintf(natsserver.JSApiStreamCreateT, config.Name), config, nil), "create %s", config.Name)
 }
 
 // TestHoldThePostcheck shows the postcheck per stream incarnation and per operation (§3a, red
@@ -189,16 +180,14 @@ func TestHoldThePostcheck(t *testing.T) {
 	cas.Data = []byte("v2")
 	require.NoError(t, held.PublishMsg(cas))
 	var readBack struct {
-		Error   *jetstream.APIError `json:"error,omitempty"`
 		Message struct {
 			Sequence uint64 `json:"seq"`
 			Data     []byte `json:"data"`
 		} `json:"message"`
 	}
 	testwait.Eventually(t, "the CAS write's record to read back", func() bool {
-		readBack.Error = nil
-		err := apiRequest(ctx, held, fmt.Sprintf(natsserver.JSApiMsgGetT, selection), map[string]string{"last_by_subj": record}, &readBack)
-		return err == nil && readBack.Error == nil && string(readBack.Message.Data) == "v2"
+		err := streams.Request(ctx, held, fmt.Sprintf(natsserver.JSApiMsgGetT, selection), map[string]string{"last_by_subj": record}, &readBack)
+		return err == nil && string(readBack.Message.Data) == "v2"
 	})
 	require.Greater(t, readBack.Message.Sequence, expected)
 	// The interests bucket recreated with its configuration, and its barrier record written.
@@ -209,7 +198,7 @@ func TestHoldThePostcheck(t *testing.T) {
 	// its barrier record written.
 	deleteStream(t, held, roles)
 	restoreStream(t, held, roles, backup)
-	restoredInfo, found, err := streamInfoOnce(ctx, held, roles)
+	restoredInfo, found, err := streams.StreamInfo(ctx, held, roles)
 	require.NoError(t, err)
 	require.True(t, found, "%s after its restore", roles)
 	restored := ArchiveState{LastSeq: restoredInfo.State.LastSeq, Messages: restoredInfo.State.Msgs}
@@ -326,17 +315,14 @@ func TestHoldTheResidualByRawClients(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, admin.Flush())
 	var answer struct {
-		Error  *jetstream.APIError `json:"error,omitempty"`
 		Config *struct {
 			Name string `json:"name"`
 		} `json:"config"`
 	}
-	require.NoError(t, apiRequest(ctx, old, snapshot, request, &answer))
-	require.Nil(t, answer.Error, "control: the old grant's snapshot with deliver_subject %s", redirect)
+	require.NoError(t, streams.Request(ctx, old, snapshot, request, &answer), "control: the old grant's snapshot with deliver_subject %s", redirect)
 	require.NotNil(t, answer.Config)
 	require.Equal(t, sessions, answer.Config.Name)
 	var landed struct {
-		Error   *jetstream.APIError `json:"error,omitempty"`
 		Message struct {
 			Sequence uint64 `json:"seq"`
 			Header   []byte `json:"hdrs"`
@@ -346,9 +332,8 @@ func TestHoldTheResidualByRawClients(t *testing.T) {
 	require.NoError(t, err, "control: the snapshot's first message onto %s", redirect)
 	require.NotEmpty(t, chunk.Data, "control: the snapshot's first message onto %s is a chunk of the archive", redirect)
 	testwait.Eventually(t, "the control snapshot's chunk and its end to land in "+sessions+" as the record of redirect", func() bool {
-		landed.Error = nil
-		err := apiRequest(ctx, admin, fmt.Sprintf(natsserver.JSApiMsgGetT, sessions), map[string]string{"last_by_subj": redirect}, &landed)
-		return err == nil && landed.Error == nil && landed.Message.Sequence >= before+2
+		err := streams.Request(ctx, admin, fmt.Sprintf(natsserver.JSApiMsgGetT, sessions), map[string]string{"last_by_subj": redirect}, &landed)
+		return err == nil && landed.Message.Sequence >= before+2
 	})
 	t.Logf("control: the old released grant's snapshot with deliver_subject %s wrote a %d-byte chunk there, and %s stored the record of redirect at sequence %d (last_seq before %d)", redirect, len(chunk.Data), sessions, landed.Message.Sequence, before)
 }

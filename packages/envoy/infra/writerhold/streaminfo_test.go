@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -21,7 +22,7 @@ import (
 // drew no answer at a load average near 800, and stopped UNKNOWN ("read KV_envoy_roles: context
 // deadline exceeded"). Scripted on a plain server: the first read unanswered, the second answered,
 // so StreamInfo returns the stream at its second read. The control is the one read
-// (streamInfoOnce) of the same unanswered group, which fails. A group that never answers is the
+// (streams.StreamInfo) of the same unanswered group, which fails. A group that never answers is the
 // error at the bound.
 func TestStreamInfoIsSentAgainUntilAnswered(t *testing.T) {
 	_, url := testnats.StartConfig(t, "", nil, true)
@@ -36,7 +37,7 @@ func TestStreamInfoIsSentAgainUntilAnswered(t *testing.T) {
 	newLedResponder(t, url, interests, "")
 	once, cancelOnce := context.WithTimeout(ctx, time.Second)
 	defer cancelOnce()
-	_, _, err = streamInfoOnce(once, nc, interests)
+	_, _, err = streams.StreamInfo(once, nc, interests)
 	require.ErrorIs(t, err, context.DeadlineExceeded, "control: the one read of a group that answers nothing")
 
 	sessions := kvStreamPrefix + bus.SessionBucket
@@ -89,5 +90,5 @@ func TestTheRepliesWindowEndsCleanlyOnlyAtItsDeadline(t *testing.T) {
 	start := time.Now()
 	err = absentAssignments(t.Context(), nc, StepCensus, []string{leftover}, []string{leftover})
 	requireUnknown(t, err, StepCensus, leftover)
-	require.Less(t, time.Since(start), jsRequest, "the reading waited the whole window after its connection closed")
+	require.Less(t, time.Since(start), streams.RequestWait, "the reading waited the whole window after its connection closed")
 }

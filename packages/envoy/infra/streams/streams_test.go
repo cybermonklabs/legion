@@ -196,7 +196,7 @@ func phase(p natsgrant.OperatorPhase) streams.Phase {
 // measureInbox and operatorInbox are the inbox prefixes the measurement job's and the operator's
 // grants subscribe.
 const (
-	measureInbox  = "_INBOX_envoy_measure"
+	measureInbox  = natsgrant.MeasureInbox
 	operatorInbox = natsgrant.OperatorInbox
 )
 

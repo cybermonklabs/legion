@@ -3,7 +3,6 @@ package streams
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -112,6 +111,15 @@ type CensusInput struct {
 	// Barrier takes the hold's bucket barrier on bucket (holdrecord.Barrier with this hold's id),
 	// so a record committed before it whose apply the leader still holds is read.
 	Barrier func(ctx context.Context, bucket string) error
+	// MetaBarrier runs listing, the census's listing of every stream and of each kept stream's
+	// consumers, inside the hold's meta barrier on the census's connection (writerhold's
+	// MetaBarrier.Run with this hold's id): it answers nil only when one meta leader answered the
+	// barrier and the listing, every declared server's /raftz?group=_meta_ answering the same term
+	// and leader before the barrier and after the listing, and it returns listing's own error as
+	// listing returned it. The census decides and changes nothing until it answers nil, and a census
+	// given none is UNKNOWN: a meta leader that has not applied its log can list a stream or a
+	// consumer short.
+	MetaBarrier func(ctx context.Context, listing func(context.Context) error) error
 	// Consumers are the declared consumer shapes but the recorded session consumers
 	// (DeclaredConsumers).
 	Consumers []ConsumerShape
@@ -138,22 +146,29 @@ type CensusInput struct {
 // ErrNotConverted is a census asked for before every family's cutover row is done.
 var ErrNotConverted = errors.New("the census runs only after convert")
 
-// Census lists every stream of the account on conn and every consumer of each, and removes what the
-// declared set does not name: a stream outside it, removed with STREAM.DELETE; a consumer whose
-// name matches no shape, or whose configuration differs from its shape's, removed with
-// CONSUMER.DELETE; and a declared stream with a source, a mirror, a republish or a subject
-// transform, through which a stream reads another, updated back to the build's configuration with
-// STREAM.UPDATE and never deleted. A declared stream that is sealed, or allows a per-message TTL or
-// message schedules, settings nats-server cannot turn off, fails the census naming the setting, and
-// it stops: the hold's window restores that stream from its backup. A listing is complete only
-// when STREAM.LIST's own total equals the streams it returned, its missing list is empty and
-// STREAM.NAMES agrees; otherwise the census is UNKNOWN and changes nothing. A consumer in a shape's
-// fresh form, <base>~<nuid>, is kept only when in.RecordedFreshNames names it: under a hold no
-// creator runs, so an unrecorded one is a crashed create's orphan, removed and named. A consumer of
-// a family whose store is gone (the gone names in.RecordedFreshNames reads) is left as it is and
-// named, neither a change nor a failure. The census writes, so it runs only as the operator inside
-// a hold (held; check is the read-only word), only once every family is converted, and reads the
-// recorded session consumers and fresh names only after its barrier on their bucket.
+// Census lists every stream of the account on conn and every consumer of each stream it keeps, and
+// removes what the declared set does not name: a stream outside it, removed with STREAM.DELETE; a
+// consumer whose name matches no shape, or whose configuration differs from its shape's, removed
+// with CONSUMER.DELETE. A declared stream that the server writes with no client
+// (streamset.ServerWrites: a source, a mirror, a republish or a subject transform) it fails naming
+// the setting, and the one that is not protected, ENVOY_MEASURE, it updates back to the build's
+// configuration with STREAM.UPDATE, never deleted. A protected one it updates nowhere: the hold's
+// preflight refuses such a stream before any held command runs (the writer hold's
+// ReadProtectedStreams), naming how to remove the setting before the hold, so under a hold the
+// census never meets one. A declared stream that is sealed, or allows a per-message TTL or message
+// schedules, settings nats-server cannot turn off, fails the census naming the setting, and it
+// stops: the hold's window restores that stream from its backup. Every listing it relies on runs
+// inside in.MetaBarrier, and the census decides and changes nothing until that barrier and its
+// listings were answered by one meta leader; a listing is complete only when STREAM.LIST's own
+// total equals the streams it returned, its missing list is empty and STREAM.NAMES agrees
+// (ListStreams), and each kept stream's CONSUMER.LIST is whole (ListConsumers); otherwise the
+// census is UNKNOWN and changes nothing. A consumer in a shape's fresh form, <base>~<nuid>, is kept
+// only when in.RecordedFreshNames names it: under a hold no creator runs, so an unrecorded one is a
+// crashed create's orphan, removed and named. A consumer of a family whose store is gone (the gone
+// names in.RecordedFreshNames reads) is left as it is and named, neither a change nor a failure.
+// The census writes, so it runs only as the operator inside a hold (held; check is the read-only
+// word), only once every family is converted, and reads the recorded session consumers and fresh
+// names only after its barrier on their bucket.
 func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error) {
 	if err := requirePhase(ctx, "streams census", in.Phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return Report{}, err
@@ -163,6 +178,9 @@ func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error
 	}
 	if in.Barrier == nil || in.RecordedSessionConsumers == nil || in.RecordedFreshNames == nil {
 		return Report{Unknown: []string{"no barrier or no reader of the recorded session consumers or fresh names: their consumers cannot be told from planted ones"}}, nil
+	}
+	if in.MetaBarrier == nil {
+		return Report{Unknown: []string{"no meta barrier: a listing that no one meta leader answered with its barrier can miss a stream or a consumer"}}, nil
 	}
 	if err := in.Barrier(ctx, bus.SessionConsumersBucket); err != nil {
 		return Report{Unknown: []string{"the barrier on " + bus.SessionConsumersBucket + ": " + err.Error()}}, nil
@@ -184,22 +202,36 @@ func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error
 	}
 	declared := streamset.Declared(in.Settings)
 
-	streams, unknown := listStreams(ctx, conn)
-	if unknown != "" {
-		return Report{Unknown: []string{unknown}}, nil
+	var streams []streamset.Info
+	var consumers map[string][]*nats.ConsumerInfo
+	err = in.MetaBarrier(ctx, func(ctx context.Context) error {
+		listed, _, err := ListStreams(ctx, conn, nil)
+		if err != nil {
+			return err
+		}
+		listedConsumers := map[string][]*nats.ConsumerInfo{}
+		for _, info := range listed {
+			name := info.Config.Name
+			if _, ok := keptStream(declared, name); !ok {
+				continue
+			}
+			if listedConsumers[name], err = ListConsumers(ctx, conn, name); err != nil {
+				return err
+			}
+		}
+		streams, consumers = listed, listedConsumers
+		return nil
+	})
+	if err != nil {
+		return Report{Unknown: []string{"the listing inside the meta barrier: " + err.Error()}}, nil
 	}
 	var report Report
 	var kept []string
 	for _, info := range streams {
 		name := info.Config.Name
-		stream, ok := streamset.Find(declared, name)
-		if name == recordsStream {
-			// The records bucket is not the build's to configure (the writer hold's create-bucket step makes it),
-			// so it is kept, and only read for what reads another stream.
-			stream, ok = streamset.Stream{Name: name, Protected: true}, true
-		}
+		stream, ok := keptStream(declared, name)
 		if !ok {
-			if _, err := request(ctx, conn, "$JS.API.STREAM.DELETE."+name, nil); err != nil {
+			if err := Request(ctx, conn, "$JS.API.STREAM.DELETE."+name, nil, nil); err != nil {
 				report.Failures = append(report.Failures, Finding{Stream: name, What: "undeclared, and its delete failed: " + err.Error()})
 				return report, nil
 			}
@@ -215,32 +247,36 @@ func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error
 			report.Failures = append(report.Failures, Finding{Stream: name, What: stop + ", which nats-server cannot turn off: the census stops; restore the stream from its backup under the hold"})
 			return report, nil
 		}
-		reads := readsAnotherStream(info.Config)
-		if len(reads) == 0 {
+		writes := streamset.ServerWrites(info)
+		if len(writes) == 0 {
+			continue
+		}
+		settings := make([]string, len(writes))
+		for index, write := range writes {
+			settings[index] = write.Setting
+		}
+		named := strings.Join(settings, ", ")
+		if stream.Protected {
+			report.Failures = append(report.Failures, Finding{Stream: name, What: named + ": the census updates no protected stream; `hold set`'s preflight refuses it, naming how to remove it before the hold"})
 			continue
 		}
 		restored := info.Config
 		restored.Sources, restored.Mirror, restored.RePublish, restored.SubjectTransform = nil, nil, nil, nil
-		report.Failures = append(report.Failures, Finding{Stream: name, What: strings.Join(reads, ", ")})
-		if _, err := request(ctx, conn, "$JS.API.STREAM.UPDATE."+name, restored); err != nil {
+		report.Failures = append(report.Failures, Finding{Stream: name, What: named})
+		if err := Request(ctx, conn, "$JS.API.STREAM.UPDATE."+name, restored, nil); err != nil {
 			report.Failures = append(report.Failures, Finding{Stream: name, What: "its update back to the build's configuration failed: " + err.Error()})
 			return report, nil
 		}
-		report.Changes = append(report.Changes, Finding{Stream: name, What: "updated back to the build's configuration, without " + strings.Join(reads, ", ")})
+		report.Changes = append(report.Changes, Finding{Stream: name, What: "updated back to the build's configuration, without " + named})
 	}
 	for _, name := range kept {
-		consumers, unknown := listConsumers(ctx, conn, name)
-		if unknown != "" {
-			report.Unknown = append(report.Unknown, unknown)
-			return report, nil
-		}
-		for _, consumer := range consumers {
+		for _, consumer := range consumers[name] {
 			if why, ok := goneName(gone, name, consumer.Name); ok {
 				report.Left = append(report.Left, Finding{Stream: name, Consumer: consumer.Name, What: why})
 				continue
 			}
 			if reason := shapeMismatch(shapes, fresh, name, consumer); reason != "" {
-				if _, err := request(ctx, conn, "$JS.API.CONSUMER.DELETE."+name+"."+consumer.Name, nil); err != nil {
+				if err := Request(ctx, conn, "$JS.API.CONSUMER.DELETE."+name+"."+consumer.Name, nil, nil); err != nil {
 					report.Failures = append(report.Failures, Finding{Stream: name, Consumer: consumer.Name, What: reason + ", and its delete failed: " + err.Error()})
 					return report, nil
 				}
@@ -250,6 +286,17 @@ func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error
 		}
 	}
 	return report, nil
+}
+
+// keptStream is the declared stream of declared named name, which the census keeps: one the build
+// declares, or the records bucket, which is not the build's to configure (the writer hold's
+// create-bucket step makes it), so it is kept as a protected stream with no configuration of the
+// build's; false for any other.
+func keptStream(declared []streamset.Stream, name string) (streamset.Stream, bool) {
+	if name == recordsStream {
+		return streamset.Stream{Name: name, Protected: true}, true
+	}
+	return streamset.Find(declared, name)
 }
 
 // requireConverted refuses a census, naming convert, until every family in.Families names has a
@@ -286,25 +333,6 @@ func unswitchable(info streamset.Info) string {
 		return "allow_msg_schedules"
 	}
 	return ""
-}
-
-// readsAnotherStream names each setting of config through which a stream reads another or hands
-// its messages elsewhere: sources, a mirror, a republish and a subject transform.
-func readsAnotherStream(config nats.StreamConfig) []string {
-	var reads []string
-	if len(config.Sources) > 0 {
-		reads = append(reads, "sources")
-	}
-	if config.Mirror != nil {
-		reads = append(reads, "mirror")
-	}
-	if config.RePublish != nil {
-		reads = append(reads, "republish")
-	}
-	if config.SubjectTransform != nil {
-		reads = append(reads, "subject_transform")
-	}
-	return reads
 }
 
 // shapeMismatch is why consumer, of stream, matches no shape, and empty when one takes it: no shape
@@ -444,123 +472,4 @@ func filterSubjects(config nats.ConsumerConfig) []string {
 		return []string{config.FilterSubject}
 	}
 	return slices.Clone(config.FilterSubjects)
-}
-
-// listPage is one page of a JetStream list answer: its paging, the entries it lists under whichever
-// key its subject's answer names them, and the names it says it could not read.
-type listPage[E any] struct {
-	Total     int      `json:"total"`
-	Offset    int      `json:"offset"`
-	Limit     int      `json:"limit"`
-	Streams   []E      `json:"streams"`
-	Consumers []E      `json:"consumers"`
-	Missing   []string `json:"missing"`
-}
-
-// listAll reads every page of the JetStream list at subject, what in its messages, each page's
-// entries read by entries and each named by key, and returns them once they reach the total, with
-// a non-empty unknown naming why the listing is not complete otherwise: a page that drew no answer
-// or an error, or whose entries do not decode; a missing list; an offset other than the one asked
-// for; a total that changes between pages; an entry listed twice; more entries than the total; and
-// a page that adds none before the total is reached. These are the rules the writer hold's census
-// reads its lists by (packages/envoy/infra/writerhold, listAll): each page is asked at the count
-// listed so far, so an entry deleted between two pages shifts the offsets, and the next page skips
-// one and answers a smaller total that the entries listed still match, and an entry created
-// between them can be listed again.
-func listAll[E, T any](ctx context.Context, conn *nats.Conn, subject, what string, entries func(*listPage[E]) ([]T, error), key func(T) string) ([]T, string) {
-	var all []T
-	seen := map[string]bool{}
-	total := -1
-	for {
-		offset := len(all)
-		raw, err := request(ctx, conn, subject, map[string]int{"offset": offset})
-		if err != nil {
-			return nil, "read " + what + ": " + err.Error()
-		}
-		var page listPage[E]
-		if err := json.Unmarshal(raw, &page); err != nil {
-			return nil, "read " + what + ": " + err.Error()
-		}
-		switch {
-		case len(page.Missing) > 0:
-			return nil, what + " names entries it could not read: " + strings.Join(page.Missing, ", ")
-		case page.Offset != offset:
-			return nil, fmt.Sprintf("%s answered offset %d to a request at offset %d", what, page.Offset, offset)
-		case total >= 0 && page.Total != total:
-			return nil, fmt.Sprintf("%s's total changed from %d to %d between pages", what, total, page.Total)
-		}
-		total = page.Total
-		added, err := entries(&page)
-		if err != nil {
-			return nil, "read " + what + ": " + err.Error()
-		}
-		for _, entry := range added {
-			name := key(entry)
-			if seen[name] {
-				return nil, fmt.Sprintf("%s listed %q twice", what, name)
-			}
-			seen[name] = true
-			all = append(all, entry)
-		}
-		switch {
-		case len(all) == total:
-			return all, ""
-		case len(all) > total:
-			return nil, fmt.Sprintf("%s listed %d entries of a total of %d", what, len(all), total)
-		case len(added) == 0:
-			return nil, fmt.Sprintf("%s returned %d entries of the %d it counts", what, len(all), total)
-		}
-	}
-}
-
-// listStreams is every stream of the account, from STREAM.LIST, page by page, each read as
-// streamset.DecodeInfo reads a STREAM.INFO answer, and a non-empty unknown naming why the listing
-// is not complete: listAll's rules, or STREAM.NAMES naming other streams.
-func listStreams(ctx context.Context, conn *nats.Conn) ([]streamset.Info, string) {
-	streams, unknown := listAll(ctx, conn, "$JS.API.STREAM.LIST", "the stream list",
-		func(page *listPage[json.RawMessage]) ([]streamset.Info, error) {
-			infos := make([]streamset.Info, len(page.Streams))
-			for index, item := range page.Streams {
-				info, err := streamset.DecodeInfo(item)
-				if err != nil {
-					return nil, err
-				}
-				infos[index] = info
-			}
-			return infos, nil
-		},
-		func(info streamset.Info) string { return info.Config.Name })
-	if unknown != "" {
-		return nil, unknown
-	}
-	names, unknown := listStreamNames(ctx, conn)
-	if unknown != "" {
-		return nil, unknown
-	}
-	listed := make([]string, len(streams))
-	for index, info := range streams {
-		listed[index] = info.Config.Name
-	}
-	slices.Sort(listed)
-	slices.Sort(names)
-	if !slices.Equal(listed, names) {
-		return nil, fmt.Sprintf("STREAM.LIST names %v and STREAM.NAMES %v", listed, names)
-	}
-	return streams, ""
-}
-
-// listStreamNames is every stream name STREAM.NAMES gives, page by page, and why the listing is not
-// complete (listAll).
-func listStreamNames(ctx context.Context, conn *nats.Conn) ([]string, string) {
-	return listAll(ctx, conn, "$JS.API.STREAM.NAMES", "the stream names",
-		func(page *listPage[string]) ([]string, error) { return page.Streams, nil },
-		func(name string) string { return name })
-}
-
-// listConsumers is every consumer of stream, from CONSUMER.LIST, page by page, and why the listing
-// is not complete (listAll).
-func listConsumers(ctx context.Context, conn *nats.Conn, stream string) ([]*nats.ConsumerInfo, string) {
-	return listAll(ctx, conn, "$JS.API.CONSUMER.LIST."+stream, stream+"'s consumer list",
-		func(page *listPage[*nats.ConsumerInfo]) ([]*nats.ConsumerInfo, error) { return page.Consumers, nil },
-		func(consumer *nats.ConsumerInfo) string { return consumer.Name })
 }

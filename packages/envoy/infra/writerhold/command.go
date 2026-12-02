@@ -396,7 +396,7 @@ func restore(ctx context.Context, records *holdrecord.Client, o options, stdout 
 			}
 		}
 		if holdID != "" {
-			cohort, err := records.Records(ctx, o.holdID, "cohort")
+			cohort, err := records.Records(ctx, o.holdID, holdrecord.CohortKind)
 			if err != nil {
 				return err
 			}

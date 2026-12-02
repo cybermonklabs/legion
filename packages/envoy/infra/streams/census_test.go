@@ -2,6 +2,7 @@ package streams_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -56,8 +57,9 @@ func startCensus(t *testing.T, grant natsgrant.Permissions) *census {
 }
 
 // input is the census's input on c: held, every family converted, the barrier and the records' and
-// fresh names' reads each counted in the order they came, the listener machine ids hub and x, and
-// the listener's fresh durable recorded under the session family.
+// fresh names' reads each counted in the order they came, a meta barrier that runs the listing and
+// answers one meta leader, the listener machine ids hub and x, and the listener's fresh durable
+// recorded under the session family.
 func (c *census) input() streams.CensusInput {
 	return streams.CensusInput{
 		Phase:    phase(natsgrant.OperatorPhaseHeld),
@@ -71,7 +73,8 @@ func (c *census) input() streams.CensusInput {
 			}
 			return nil
 		},
-		Consumers: streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: []string{"hub", "x"}}),
+		MetaBarrier: oneMetaLeader,
+		Consumers:   streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: []string{"hub", "x"}}),
 		RecordedFreshNames: func(context.Context) (map[string][]string, map[string]string, error) {
 			c.freshAt.Store(c.calls.Add(1))
 			return map[string][]string{"session": {c.listenerFresh}}, nil, nil
@@ -95,13 +98,23 @@ func (c *census) consumers(t *testing.T, stream string) []string {
 	return names
 }
 
+// oneMetaLeader is a census's meta barrier that runs the listing and answers that one meta leader
+// answered the barrier and the listing.
+func oneMetaLeader(ctx context.Context, listing func(context.Context) error) error {
+	return listing(ctx)
+}
+
 // The census, under exactly the held operator's grant, fails naming and removes a stream PLANT
 // that sources ENVOY_NOTIFICATIONS, a durable filtered to every private issue event that delivers to
-// _INBOX.plant, and a consumer named for listener x whose filter is a private project's, and puts a
-// declared bucket that republishes back to the build's configuration; a second run is clean. The
-// listener's own durable, its convert form <name>~<nuid>, the recorded session consumer and the
-// barrier stream survive, and the census read the records only after its barrier on their bucket.
+// _INBOX.plant, and a consumer named for listener x whose filter is a private project's, and puts
+// ENVOY_MEASURE, which republishes, back to the build's configuration. A protected stream that
+// republishes, the declared interest bucket, it fails naming and leaves as it is: the hold's
+// preflight refuses such a stream before any held command runs, so the census updates no protected
+// stream. A second run fails on that bucket alone. The listener's own durable, its convert form
+// <name>~<nuid>, the recorded session consumer and the barrier stream survive, and the census read
+// the records only after its barrier on their bucket.
 func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
+	t.Parallel()
 	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
 	_, err := c.js.AddStream(&natsgo.StreamConfig{Name: "PLANT", Sources: []*natsgo.StreamSource{{Name: bus.Stream}}, Storage: natsgo.MemoryStorage})
 	require.NoError(t, err)
@@ -120,6 +133,12 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	republishing.RePublish = &natsgo.RePublish{Source: ">", Destination: "_INBOX.plant.>"}
 	_, err = c.js.UpdateStream(&republishing)
 	require.NoError(t, err)
+	measure, ok := streamset.Find(streamset.Declared(streamset.Settings{}), streamset.MeasureStream)
+	require.True(t, ok)
+	measureConfig := measure.Config
+	measureConfig.RePublish = &natsgo.RePublish{Source: ">", Destination: "plant.measure.>"}
+	_, err = c.js.AddStream(&measureConfig)
+	require.NoError(t, err)
 
 	conn := c.connect(t, operatorInbox, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -132,6 +151,11 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	requireConsumerFailure(t, report, bus.Stream, "plant", "matches no declared consumer")
 	requireConsumerFailure(t, report, bus.Stream, bus.ListenerDurable("x"), "filter subjects")
 	requireFailureNaming(t, report, interests, "republish")
+	requireFailureNaming(t, report, streamset.MeasureStream, "republish")
+	require.Contains(t, report.Lines(), "CHANGED "+streamset.MeasureStream+": updated back to the build's configuration, without republish")
+	for _, change := range report.Changes {
+		require.NotEqual(t, interests, change.Stream, "the census changed the protected stream %s: %v", interests, report.Lines())
+	}
 	require.Less(t, c.barrierAt.Load(), c.recordsAt.Load(), "the census read the records before its barrier")
 	require.Less(t, c.barrierAt.Load(), c.freshAt.Load(), "the census read the fresh names before its barrier")
 
@@ -151,13 +175,65 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	require.Equal(t, 1, converted, "the convert form of the listener's durable did not survive: %v", left)
 	info, err = c.js.StreamInfo(interests)
 	require.NoError(t, err)
-	require.Nil(t, info.Config.RePublish, "the census left the bucket's republish")
+	require.NotNil(t, info.Config.RePublish, "the census updated the protected stream %s", interests)
+	info, err = c.js.StreamInfo(streamset.MeasureStream)
+	require.NoError(t, err)
+	require.Nil(t, info.Config.RePublish, "the census left %s's republish", streamset.MeasureStream)
 	_, err = c.js.StreamInfo(natsgrant.HoldBarrierStream)
 	require.NoError(t, err, "the census removed the hold's barrier")
 
 	report, err = streams.Census(ctx, conn, c.input())
 	require.NoError(t, err)
-	require.Equal(t, 0, report.ExitCode(), "the second census was not clean: %v", report.Lines())
+	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+	require.Empty(t, report.Changes, "the second census changed something: %v", report.Lines())
+	require.Len(t, report.Failures, 1, "the second census: %v", report.Lines())
+	requireFailureNaming(t, report, interests, "republish")
+}
+
+// The census takes its listings inside the meta barrier, and decides and changes nothing until the
+// barrier answers that one meta leader answered it and the listings: with a barrier that runs the
+// listings and then answers that the meta group moved to another term, the census is UNKNOWN,
+// naming that, and PLANT, an undeclared stream, stays. A census given no meta barrier is UNKNOWN
+// too, and PLANT stays. The control is the same census with a barrier that answers one meta
+// leader, which removes PLANT.
+func TestStreamsCensusListsInsideTheMetaBarrier(t *testing.T) {
+	t.Parallel()
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	_, err := c.js.AddStream(&natsgo.StreamConfig{Name: "PLANT", Subjects: []string{"plant.>"}, Storage: natsgo.MemoryStorage})
+	require.NoError(t, err)
+	conn := c.connect(t, operatorInbox, nil)
+
+	in := c.input()
+	listed := false
+	in.MetaBarrier = func(ctx context.Context, listing func(context.Context) error) error {
+		if err := listing(ctx); err != nil {
+			return err
+		}
+		listed = true
+		return errors.New("the meta group was at term 4, leader n1, before the barrier, and at term 5, leader n2, after the listing")
+	}
+	report, err := streams.Census(t.Context(), conn, in)
+	require.NoError(t, err)
+	require.True(t, listed, "the census gave its barrier no listing: %v", report.Lines())
+	require.Equal(t, 2, report.ExitCode(), "%v", report.Lines())
+	require.Contains(t, strings.Join(report.Unknown, "\n"), "term 5, leader n2")
+	require.Empty(t, report.Changes, "a census whose barrier answered another term changed something")
+	_, err = c.js.StreamInfo("PLANT")
+	require.NoError(t, err, "a census whose barrier answered another term removed PLANT")
+
+	in.MetaBarrier = nil
+	report, err = streams.Census(t.Context(), conn, in)
+	require.NoError(t, err)
+	require.Equal(t, 2, report.ExitCode(), "%v", report.Lines())
+	require.Empty(t, report.Changes, "a census with no meta barrier changed something")
+	_, err = c.js.StreamInfo("PLANT")
+	require.NoError(t, err, "a census with no meta barrier removed PLANT")
+
+	report, err = streams.Census(t.Context(), conn, c.input())
+	require.NoError(t, err)
+	requireFailureNaming(t, report, "PLANT", "undeclared")
+	_, err = c.js.StreamInfo("PLANT")
+	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "control: the census with one meta leader left PLANT")
 }
 
 // With nothing planted the census is clean and removes nothing.

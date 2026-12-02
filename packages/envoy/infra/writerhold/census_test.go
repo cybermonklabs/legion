@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -133,16 +134,12 @@ func TestHoldASubstitutionIsNotLiteral(t *testing.T) {
 
 	// Control: the destination's spelling overlaps no protected subject, so a check of the
 	// spelling would pass it, and the republish writes K's record into KV_envoy_sessions.
-	lister := js.ListStreams(ctx)
-	var listed []jetstream.StreamInfo
-	for info := range lister.Info() {
-		listed = append(listed, *info)
-	}
-	require.NoError(t, lister.Err())
+	listed, _, err := streams.ListStreams(ctx, held, nil)
+	require.NoError(t, err)
 	_, overlaps := overlapping("$1.$2.$3", protectedSubjects(listed))
 	require.False(t, overlaps, "the spelling $1.$2.$3 overlaps a protected subject")
 	retained := "in.$KV." + bus.SessionBucket + ".K"
-	_, err := js.Publish(ctx, retained, []byte("substituted"))
+	_, err = js.Publish(ctx, retained, []byte("substituted"))
 	require.NoError(t, err)
 	stream, err := js.Stream(ctx, "IN")
 	require.NoError(t, err)
@@ -185,7 +182,9 @@ func newListResponder(t *testing.T, url string) *listResponder {
 }
 
 func (r *listResponder) answer(msg *nats.Msg) {
-	var request pageRequest
+	var request struct {
+		Offset int `json:"offset"`
+	}
 	if len(msg.Data) > 0 {
 		if err := json.Unmarshal(msg.Data, &request); err != nil {
 			panic(err)
@@ -242,7 +241,7 @@ func (r *listResponder) set(edit func(subject string, offset int, page map[strin
 // consumer the incomplete answers leave out delivers onto $KV.envoy_sessions.x, which the complete
 // answer shows and refuses; and the pages of each incomplete answer, read as a whole list
 // (consumersTakenAsWhole), lack that writer. The row fails if the census takes a partial list as
-// the whole (shown red by a go test -overlay copy of census.go's listAll that accepts it).
+// the whole (shown red by a go test -overlay copy of streams' listAll that accepts it).
 func TestHoldIncompleteLists(t *testing.T) {
 	ctx := t.Context()
 	_, url := testnats.StartConfig(t, "", nil, true)
@@ -384,8 +383,13 @@ func consumersTakenAsWhole(ctx context.Context, t *testing.T, nc *nats.Conn, sub
 	t.Helper()
 	var names []string
 	for {
-		var page listPage[jetstream.ConsumerInfo]
-		require.NoError(t, apiRequest(ctx, nc, subject, pageRequest{Offset: len(names)}, &page))
+		var page struct {
+			Total     int `json:"total"`
+			Consumers []struct {
+				Name string `json:"name"`
+			} `json:"consumers"`
+		}
+		require.NoError(t, streams.Request(ctx, nc, subject, map[string]int{"offset": len(names)}, &page))
 		for _, info := range page.Consumers {
 			names = append(names, info.Name)
 		}

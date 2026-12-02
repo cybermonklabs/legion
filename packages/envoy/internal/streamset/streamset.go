@@ -174,8 +174,9 @@ func BucketStreamConfig(kv *nats.KeyValueConfig) nats.StreamConfig {
 	}
 }
 
-// Info is a stream's info as STREAM.INFO answers it, read whole: nats.go's StreamInfo, and the
-// settings of a nats-server newer than nats.go v1.55.0 decodes, which a census must still see.
+// Info is a stream's info as STREAM.INFO and STREAM.LIST answer it, read whole: nats.go's
+// StreamInfo, and the settings of a nats-server newer than nats.go v1.55.0 decodes, which a census
+// must still see. It decodes from that JSON (UnmarshalJSON).
 type Info struct {
 	nats.StreamInfo
 	// AllowMsgSchedules is config.allow_msg_schedules: messages the server publishes later, on a
@@ -183,38 +184,87 @@ type Info struct {
 	AllowMsgSchedules bool
 }
 
-// ErrStreamNotFound is a STREAM.INFO answer naming no stream (JetStream's err_code 10059,
-// nats.JSErrCodeStreamNotFound).
-var ErrStreamNotFound = errors.New("stream not found")
-
-// DecodeInfo reads raw, the body of a $JS.API.STREAM.INFO.<name> answer: the stream's info, or the
-// error the answer carries, ErrStreamNotFound for a stream that does not exist.
-func DecodeInfo(raw []byte) (Info, error) {
-	var answer struct {
-		Error *struct {
-			Code        int            `json:"code"`
-			ErrCode     nats.ErrorCode `json:"err_code"`
-			Description string         `json:"description"`
-		} `json:"error"`
+// UnmarshalJSON reads raw, one stream's info as nats-server sends it: nats.go's StreamInfo, and
+// config.allow_msg_schedules beside it.
+func (i *Info) UnmarshalJSON(raw []byte) error {
+	var newer struct {
 		Config struct {
 			AllowMsgSchedules bool `json:"allow_msg_schedules"`
 		} `json:"config"`
 	}
-	if err := json.Unmarshal(raw, &answer); err != nil {
-		return Info{}, fmt.Errorf("read a stream's info: %w", err)
+	if err := json.Unmarshal(raw, &newer); err != nil {
+		return err
 	}
-	if answer.Error != nil {
-		if answer.Error.ErrCode == nats.JSErrCodeStreamNotFound {
-			return Info{}, ErrStreamNotFound
-		}
-		return Info{}, fmt.Errorf("stream info refused: %s (%d, err_code %d)", answer.Error.Description, answer.Error.Code, answer.Error.ErrCode)
+	if err := json.Unmarshal(raw, &i.StreamInfo); err != nil {
+		return err
 	}
-	var info Info
-	if err := json.Unmarshal(raw, &info.StreamInfo); err != nil {
-		return Info{}, fmt.Errorf("read a stream's info: %w", err)
+	i.AllowMsgSchedules = newer.Config.AllowMsgSchedules
+	return nil
+}
+
+// The settings of a stream's configuration through which the server writes with no client
+// (ServerWrites), by their names in nats-server's stream configuration.
+const (
+	SettingSources          = "sources"
+	SettingMirror           = "mirror"
+	SettingRePublish        = "republish"
+	SettingSubjectTransform = "subject_transform"
+	SettingMsgSchedules     = "allow_msg_schedules"
+)
+
+// ServerWrite is one setting of a stream's configuration through which the server writes with no
+// client: it reads another stream into this one (sources, mirror), hands each message it stores to
+// another subject (republish), stores it under another subject (subject_transform), or publishes a
+// message later on a subject the message names (allow_msg_schedules).
+type ServerWrite struct {
+	// Setting is the setting's name in nats-server's stream configuration (SettingSources and the
+	// rest).
+	Setting string
+	// Value is what the setting holds, as a person reads it: the sources' names, the mirror's name,
+	// a republish's or a subject transform's source -> destination, or true.
+	Value string
+	// Off is what the setting holds when it is off, as a person reads it: none, or false.
+	Off string
+}
+
+// String is w as a finding names it: sources from <names>, mirror of <name>, republish or
+// subject_transform <source> -> <destination>, or allow_msg_schedules.
+func (w ServerWrite) String() string {
+	switch w.Setting {
+	case SettingSources:
+		return "sources from " + w.Value
+	case SettingMirror:
+		return "mirror of " + w.Value
+	case SettingMsgSchedules:
+		return w.Setting
 	}
-	info.AllowMsgSchedules = answer.Config.AllowMsgSchedules
-	return info, nil
+	return w.Setting + " " + w.Value
+}
+
+// ServerWrites names each setting of info's configuration through which the server writes with no
+// client, in this order: sources, mirror, republish, subject_transform and allow_msg_schedules. It
+// is the one reading of them: the writer hold's preflight, census and postcheck refuse a protected
+// stream by it, the census updates a declared stream back without them, and Drift names each as a
+// difference.
+func ServerWrites(info Info) []ServerWrite {
+	config := info.Config
+	var writes []ServerWrite
+	if len(config.Sources) > 0 {
+		writes = append(writes, ServerWrite{Setting: SettingSources, Value: strings.Join(sourceNames(config.Sources), ", "), Off: "none"})
+	}
+	if config.Mirror != nil {
+		writes = append(writes, ServerWrite{Setting: SettingMirror, Value: config.Mirror.Name, Off: "none"})
+	}
+	if config.RePublish != nil {
+		writes = append(writes, ServerWrite{Setting: SettingRePublish, Value: config.RePublish.Source + " -> " + config.RePublish.Destination, Off: "none"})
+	}
+	if config.SubjectTransform != nil {
+		writes = append(writes, ServerWrite{Setting: SettingSubjectTransform, Value: config.SubjectTransform.Source + " -> " + config.SubjectTransform.Destination, Off: "none"})
+	}
+	if info.AllowMsgSchedules {
+		writes = append(writes, ServerWrite{Setting: SettingMsgSchedules, Value: "true", Off: "false"})
+	}
+	return writes
 }
 
 // Difference is one setting in which a deployed stream differs from the build's configuration.
@@ -238,11 +288,12 @@ func (d Difference) String() string {
 
 // Drift is every setting in which info, the deployed stream's info, differs from s, its
 // declared stream: the copies against the deployment's count (s.Config.Replicas), for every
-// stream; any source, mirror, republish or subject transform, through which a stream reads another;
-// a sealed stream, and a per-message TTL or message schedule, which nats-server cannot turn off; the
-// storage and retention; and the settings the build fixes for its kind. A deployed setting above the
-// build's where the build only raises (copies, the notification stream's subjects, byte limit and
-// consumer cap) is no difference. A transient stream has no configuration to drift from.
+// stream; each setting through which the server writes with no client (ServerWrites: a source, a
+// mirror, a republish, a subject transform, a message schedule); a sealed stream and a per-message
+// TTL, which nats-server cannot turn off, as it cannot message schedules; the storage and
+// retention; and the settings the build fixes for its kind. A deployed setting above the build's
+// where the build only raises (copies, the notification stream's subjects, byte limit and consumer
+// cap) is no difference. A transient stream has no configuration to drift from.
 func Drift(s Stream, info Info) []Difference {
 	if s.Transient {
 		return nil
@@ -255,26 +306,14 @@ func Drift(s Stream, info Info) []Difference {
 	if got.Replicas < want.Replicas {
 		add("num_replicas", true, want.Replicas, got.Replicas)
 	}
-	if len(got.Sources) > 0 {
-		add("sources", false, "none", sourceNames(got.Sources))
-	}
-	if got.Mirror != nil {
-		add("mirror", false, "none", got.Mirror.Name)
-	}
-	if got.RePublish != nil {
-		add("republish", false, "none", got.RePublish.Source+" -> "+got.RePublish.Destination)
-	}
-	if got.SubjectTransform != nil {
-		add("subject_transform", false, "none", got.SubjectTransform.Source+" -> "+got.SubjectTransform.Destination)
+	for _, write := range ServerWrites(info) {
+		add(write.Setting, false, write.Off, write.Value)
 	}
 	if got.Sealed {
 		add("sealed", false, false, true)
 	}
 	if got.AllowMsgTTL {
 		add("allow_msg_ttl", false, false, true)
-	}
-	if info.AllowMsgSchedules {
-		add("allow_msg_schedules", false, false, true)
 	}
 	if got.Storage != want.Storage {
 		add("storage", false, want.Storage, got.Storage)
@@ -368,10 +407,13 @@ func bucketDrift(s Stream, want, got nats.StreamConfig) []Difference {
 	return drift
 }
 
+// sourceNames are the names of sources, in their order, passing over an entry that holds none.
 func sourceNames(sources []*nats.StreamSource) []string {
-	names := make([]string, len(sources))
-	for index, source := range sources {
-		names[index] = source.Name
+	names := make([]string, 0, len(sources))
+	for _, source := range sources {
+		if source != nil {
+			names = append(names, source.Name)
+		}
 	}
 	return names
 }

@@ -101,10 +101,23 @@ func (h *heldStack) streamReplicas(stream string) int {
 	return s.CachedInfo().Config.Replicas
 }
 
-// setReplicas updates stream to replicas copies as the operator under a hold of no steps: once
-// every protected stream's group has a leader, through updateReplicas, which sends the update again
-// until it is answered and then reads the stream back at that count.
+// setReplicas updates stream to replicas copies as the operator under a hold of no steps
+// (asOperatorWithoutTheSteps), through updateReplicas, which sends the update again until it is
+// answered and then reads the stream back at that count.
 func (h *heldStack) setReplicas(stream string, replicas int) {
+	h.t.Helper()
+	h.asOperatorWithoutTheSteps(func(ctx context.Context, nc *nats.Conn) {
+		js, err := jetstream.New(nc)
+		require.NoError(h.t, err)
+		require.NoError(h.t, updateReplicas(ctx, js, stream, replicas, replicasUpdateTry), "set %s to %d copies", stream, replicas)
+	})
+}
+
+// asOperatorWithoutTheSteps runs change on the operator's connection under a streams-update hold
+// of no steps (holdtest's HoldWithoutTheSteps), once every protected stream's group has a leader,
+// within three minutes, and then writes the update's intent and done entry and releases the hold,
+// and waits for every leader again.
+func (h *heldStack) asOperatorWithoutTheSteps(change func(ctx context.Context, nc *nats.Conn)) {
 	h.t.Helper()
 	ctx := context.Background()
 	h.awaitStreamLeaders()
@@ -112,11 +125,9 @@ func (h *heldStack) setReplicas(stream string, replicas int) {
 	h.s.HoldWithoutTheSteps(h.t, id)
 	nc, err := h.s.ConnectOperator(ctx)
 	require.NoError(h.t, err)
-	js, err := jetstream.New(nc)
-	require.NoError(h.t, err)
 	within, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	require.NoError(h.t, updateReplicas(within, js, stream, replicas, replicasUpdateTry), "set %s to %d copies", stream, replicas)
+	change(within, nc)
 	nc.Close()
 	_, err = h.s.Records.Admit(ctx, id, holdrecord.Request{Command: CommandStreamsUpdate}, nil)
 	require.NoError(h.t, err)
@@ -225,7 +236,7 @@ func TestHoldTheStreamsCommands(t *testing.T) {
 	}
 	released.Close()
 
-	measure, err := nats.Connect(h.s.Cluster.URL(), nats.UserInfo("service", holdtest.MeasureToken), nats.CustomInboxPrefix("_INBOX_envoy_measure"), nats.Timeout(10*time.Second))
+	measure, err := nats.Connect(h.s.Cluster.URL(), nats.UserInfo("service", holdtest.MeasureToken), nats.CustomInboxPrefix(natsgrant.MeasureInbox), nats.Timeout(10*time.Second))
 	require.NoError(t, err, "the measure entry was refused")
 	checked := streams.Check(ctx, measure, settings)
 	measure.Close()

@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -194,10 +194,9 @@ func (b MetaBarrier) barrier(ctx context.Context, nc *nats.Conn, js jetstream.Je
 	listed, cancel := context.WithTimeout(ctx, barrierWithin)
 	defer cancel()
 	for {
-		names, _, err := listAll(listed, nc, StepBarrier, natsserver.JSApiStreams,
-			func(page *listPage[string]) []string { return page.Streams }, func(name string) string { return name }, nil)
+		names, err := streams.ListStreamNames(listed, nc)
 		if err != nil {
-			return err
+			return unknownf(StepBarrier, err, "STREAM.NAMES after the barrier stream %s's create", name)
 		}
 		if slices.Contains(names, name) {
 			break
@@ -214,9 +213,9 @@ func (b MetaBarrier) barrier(ctx context.Context, nc *nats.Conn, js jetstream.Je
 	return nil
 }
 
-// jsCall runs one JetStream request within jsRequest.
+// jsCall runs one JetStream request within streams.RequestWait.
 func jsCall(ctx context.Context, call func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(ctx, jsRequest)
+	ctx, cancel := context.WithTimeout(ctx, streams.RequestWait)
 	defer cancel()
 	return call(ctx)
 }
@@ -313,7 +312,7 @@ func streamLeader(ctx context.Context, nc *nats.Conn, stream, which string) (str
 	within, cancel := context.WithTimeout(ctx, barrierWithin)
 	defer cancel()
 	for {
-		info, found, err := streamInfoOnce(within, nc, stream)
+		info, found, err := streams.StreamInfo(within, nc, stream)
 		switch {
 		case err == nil && !found:
 			return "", unknownf(StepBarrier, nil, "stream %s is not found, read %s", stream, which)

@@ -13,8 +13,9 @@
 //     ENVOY_MEASURE, with the build's configuration and raises one by today's reconcile rules, and
 //     stops on any other difference.
 //   - Census, as the operator inside a hold: it lists every stream and consumer and removes what the
-//     declared set does not name, and puts back the configuration of a declared stream a read
-//     through another stream could use (Census).
+//     declared set does not name, and updates ENVOY_MEASURE back to the build's configuration when
+//     the server writes it with no client; a protected stream that the server writes it updates
+//     nowhere, since the hold's preflight refuses one before any held command runs (Census).
 //
 // Each operator command reads the hold's phase first and refuses, naming it, any phase but its own
 // (ErrWrongPhase), so a deploy during a hold changes nothing.
@@ -22,11 +23,9 @@ package streams
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -130,61 +129,6 @@ func (r Report) Lines() []string {
 	return append(lines, "CLEAN")
 }
 
-// requestWait bounds each JetStream API request a command sends.
-const requestWait = 10 * time.Second
-
-// streamInfo reads name's info on conn: STREAM.INFO with no body, so it never asks for the
-// stream's stored subjects (subjects_filter), where a private issue key appears on
-// ENVOY_NOTIFICATIONS. A stream that does not exist is streamset.ErrStreamNotFound.
-func streamInfo(ctx context.Context, conn *nats.Conn, name string) (streamset.Info, error) {
-	ctx, cancel := context.WithTimeout(ctx, requestWait)
-	defer cancel()
-	answer, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+name, nil)
-	if err != nil {
-		return streamset.Info{}, fmt.Errorf("STREAM.INFO %s: %w", name, err)
-	}
-	return streamset.DecodeInfo(answer.Data)
-}
-
-// apiError is the error a JetStream API answer carries, nil for none.
-type apiError struct {
-	Code        int    `json:"code"`
-	ErrCode     int    `json:"err_code"`
-	Description string `json:"description"`
-}
-
-func (e *apiError) Error() string {
-	return fmt.Sprintf("%s (%d, err_code %d)", e.Description, e.Code, e.ErrCode)
-}
-
-// request sends body, JSON, on the JetStream API subject subject and returns the answer's body, or
-// the error the answer carries.
-func request(ctx context.Context, conn *nats.Conn, subject string, body any) ([]byte, error) {
-	var raw []byte
-	if body != nil {
-		var err error
-		if raw, err = json.Marshal(body); err != nil {
-			return nil, err
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, requestWait)
-	defer cancel()
-	answer, err := conn.RequestWithContext(ctx, subject, raw)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", strings.TrimPrefix(subject, "$JS.API."), err)
-	}
-	var carried struct {
-		Error *apiError `json:"error"`
-	}
-	if err := json.Unmarshal(answer.Data, &carried); err != nil {
-		return nil, fmt.Errorf("%s: read the answer: %w", strings.TrimPrefix(subject, "$JS.API."), err)
-	}
-	if carried.Error != nil {
-		return nil, fmt.Errorf("%s: %w", strings.TrimPrefix(subject, "$JS.API."), carried.Error)
-	}
-	return answer.Data, nil
-}
-
 // copiedMissing is the finding of a missing copied bucket (streamset.Stream.Copied), which no
 // command here makes.
 const copiedMissing = "missing: a copied bucket, which only `envoy-infra buckets create` makes; update makes none"
@@ -197,21 +141,34 @@ func missingFinding(stream streamset.Stream) Finding {
 	return Finding{Stream: stream.Name, What: "missing"}
 }
 
-// presentStreams is the set of the account's stream names, from STREAM.NAMES, and a non-empty
-// unknown naming why the listing is not complete. A command reads it first and asks the info only
-// of a stream it names: in a cluster only the meta leader answers an info of a stream that does not
-// exist, so during a meta election that ask draws no answer until its wait ends, while a missing
-// stream read from the names is a fast, named result.
+// presentStreams is the set of the account's stream names, from STREAM.NAMES (ListStreamNames),
+// and a non-empty unknown naming why the listing is not complete. A command reads it first and asks
+// the info only of a stream it names: in a cluster only the meta leader answers an info of a stream
+// that does not exist, so during a meta election that ask draws no answer until its wait ends,
+// while a missing stream read from the names is a fast, named result.
 func presentStreams(ctx context.Context, conn *nats.Conn) (map[string]bool, string) {
-	names, unknown := listStreamNames(ctx, conn)
-	if unknown != "" {
-		return nil, unknown
+	names, err := ListStreamNames(ctx, conn)
+	if err != nil {
+		return nil, err.Error()
 	}
 	present := make(map[string]bool, len(names))
 	for _, name := range names {
 		present[name] = true
 	}
 	return present, ""
+}
+
+// presentInfo is stream name's info (StreamInfo), which STREAM.NAMES listed, and a non-empty unknown
+// for a read that failed, or that answers the stream absent.
+func presentInfo(ctx context.Context, conn *nats.Conn, name string) (streamset.Info, string) {
+	info, found, err := StreamInfo(ctx, conn, name)
+	switch {
+	case err != nil:
+		return streamset.Info{}, err.Error()
+	case !found:
+		return streamset.Info{}, "STREAM.INFO of " + name + " answers stream not found, while STREAM.NAMES lists it"
+	}
+	return info, ""
 }
 
 // Check reads each declared stream under settings on conn and reports, naming the stream, one that
@@ -236,9 +193,9 @@ func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Re
 			report.Failures = append(report.Failures, missingFinding(stream))
 			continue
 		}
-		info, err := streamInfo(ctx, conn, stream.Name)
-		if err != nil {
-			report.Unknown = append(report.Unknown, err.Error())
+		info, unknown := presentInfo(ctx, conn, stream.Name)
+		if unknown != "" {
+			report.Unknown = append(report.Unknown, unknown)
 			continue
 		}
 		for _, difference := range streamset.Drift(stream, info) {
@@ -266,7 +223,7 @@ func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, p
 	if err := requirePhase(ctx, "streams update", phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return Report{}, err
 	}
-	js, err := conn.JetStream(nats.MaxWait(requestWait))
+	js, err := conn.JetStream(nats.MaxWait(RequestWait))
 	if err != nil {
 		return Report{}, err
 	}
@@ -286,9 +243,9 @@ func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, p
 		}
 		var raise []streamset.Difference
 		if !missing {
-			info, err := streamInfo(ctx, conn, stream.Name)
-			if err != nil {
-				report.Unknown = append(report.Unknown, err.Error())
+			info, unknown := presentInfo(ctx, conn, stream.Name)
+			if unknown != "" {
+				report.Unknown = append(report.Unknown, unknown)
 				return report, nil
 			}
 			for _, difference := range streamset.Drift(stream, info) {

@@ -452,6 +452,18 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 			// readers of the daemon stores check each store's address against, are read with the
 			// hold's own Kubernetes client.
 			deployments := KubeDaemonDeployments(op.Hub.Client)
+			// The census's listings run inside the hold's meta barrier on the declared servers, the
+			// StatefulSet's pods as they stand now, on the census's own connection: it decides
+			// nothing on a listing that no one meta leader answered with its barrier.
+			pods, err := op.Hub.Pods(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			declared := make(Declared, len(pods))
+			for index, pod := range pods {
+				declared[index] = DeclaredServer{Pod: pod}
+			}
+			metaBarrier := MetaBarrier{Hub: op.Hub, Declared: declared, HoldID: holdID}
 			barriers := map[string]uint64{}
 			r, err := streams.Census(ctx, nc, streams.CensusInput{
 				Settings: settings,
@@ -475,6 +487,9 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 					// the census before its postcheck, so the postcheck counts only acknowledged puts.
 					barriers[bucket]++
 					return holdrecord.Barrier(ctx, js, bucket, holdID)
+				},
+				MetaBarrier: func(ctx context.Context, listing func(context.Context) error) error {
+					return metaBarrier.Run(ctx, nc, listing)
 				},
 				Consumers: streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: o.machineIDs, Daemons: shapes}),
 				RecordedSessionConsumers: func(ctx context.Context) ([]streams.ConsumerShape, error) {

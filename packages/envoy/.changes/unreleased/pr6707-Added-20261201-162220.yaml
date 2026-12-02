@@ -8,7 +8,13 @@ body: |-
   `release`, `restore`, `prove`, `keygen` and `broker-check`. `hold prepare` and `hold set` take
   `--minters-job <name>`: they run the minter auditor Job from its CronJob, check its one pod
   against the pinned form, and read its log as the minter report. `hold set` reads the serving
-  broker's pods and refuses one at another digest than `--broker-digest`. `envoy-infra buckets`
+  broker's pods and refuses one at another digest than `--broker-digest`. `hold set` refuses a
+  protected stream that the server writes with no client (sources, a mirror, a republish, a
+  subject transform or message schedules), naming the stream, the setting and how to remove it
+  before the hold: `nats stream edit <stream> --no-republish --force` (natscli 0.5.0 or later;
+  `--no-transform`, `--no-mirror`) with the token of a client whose grant holds the stream's
+  update, while `BROKER_NATS_STREAMS_OPERATOR_MADE` is false; only a person removes sources or
+  message schedules, or any of them once that setting is true. `envoy-infra buckets`
   (`create`, `recreate`, `backup`, `restore --from`) and `envoy-infra streams update|census`
   change the hub's protected streams only inside a hold of their workflow, and every word
   refuses a `--nats` URL it cannot read before any dial. With `BROKER_NATS_HOLD_READ` false,
