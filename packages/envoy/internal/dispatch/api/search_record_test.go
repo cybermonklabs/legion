@@ -1360,13 +1360,32 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 // answers 503 SEARCH_TIMEOUT, and the record's status is timed_out. Each search runs while
 // embeddings is held (holdMeaningStatements) under a shortened bound (endSearchStatementsAt), so
 // its meaning statement is ended rather than answered, and the keyword read, which reads no
-// embedding, answers.
+// embedding, answers. A server that hedges (Deps.SearchHedgeAfter) starts that read beside the
+// meaning statement (runHedgedMeaningSearch), and its record lists the same steps.
 func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testing.T) {
 	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
-	issue := createInteractionIssue(t, handler, "TIMED", "Celestial navigation device maintenance", "Routine upkeep notes.")
 	const bound = 100 * time.Millisecond
 	endSearchStatementsAt(t, bound)
+	for _, server := range []struct {
+		name       string
+		hedgeAfter time.Duration
+	}{
+		{name: "on a server with no hedge"},
+		// The hedge starts the keyword read a quarter of the way into the held meaning statement.
+		{name: "on a server that hedges", hedgeAfter: bound / 4},
+	} {
+		t.Run(server.name, func(t *testing.T) {
+			requireTheKeywordFallbackRecorded(t, bound, server.hedgeAfter)
+		})
+	}
+}
+
+// requireTheKeywordFallbackRecorded is TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback
+// on a server whose Deps.SearchHedgeAfter is hedgeAfter, zero for none, under bound.
+func requireTheKeywordFallbackRecorded(t *testing.T, bound, hedgeAfter time.Duration) {
+	t.Helper()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, searchHedgeAfter: hedgeAfter})
+	issue := createInteractionIssue(t, handler, "TIMED", "Celestial navigation device maintenance", "Routine upkeep notes.")
 	search := func(t *testing.T, words, agent string) (*httptest.ResponseRecorder, storedSearchRecord) {
 		t.Helper()
 		release := holdMeaningStatements(t, database)
