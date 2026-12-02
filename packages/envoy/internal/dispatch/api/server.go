@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 // issueKeyShape is a Dispatch issue key, `INFRA-431`, unanchored. Go's regular expressions and
@@ -133,6 +134,12 @@ type Deps struct {
 	Answerer Answerer
 	Envoy    *envoy.Client
 	Events   *events.Broker
+	// Notices is the process's one shared LISTEN connection (the pglisten.Hub cmd/dispatch
+	// builds), the one a message create's and a Retry's wait for the relay's outcome hears on: the
+	// relay's settle notice (dispatch_delivery_settled) for the attempt it waits on, and the hub's
+	// redial, after which a notice sent while it had no connection is read again. Its handlers are
+	// registered before the hub runs. Nil is a server that hears none.
+	Notices *pglisten.Hub
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
@@ -609,13 +616,21 @@ type server struct {
 	// holds that one leg of the related-item check past its grace, holding its slot as a read
 	// still running does, or makes it fail, while every other leg runs as it runs in production.
 	beforeCrossProjectRead func(ctx context.Context) error
-	// beforeCommentCommit runs on a comment write's own request, once the comment, its node and
-	// every event it appended are written and before its transaction commits, with those events;
-	// its error stands in for the commit failing, so the route answers it and rolls the write
-	// back. Only a test sets it: it is how a case holds a write open after its events are
-	// appended, to read whether any of them reaches a subscriber before the commit, and how it
-	// ends one in a rollback.
-	beforeCommentCommit func(ctx context.Context, events []model.Event) error
+	// beforeDeliveryCommit is the seam of a write that makes a delivery: such a write runs it once
+	// its write batch has run and before its transaction commits - a write through the document
+	// ledger as a step registered to follow its writes (docs.Ledger.AfterWrites), one through
+	// store.RunWrite after RunWrite returns and before tx.Commit - with that transaction, which
+	// it may query, and the write (deliveryWrite). Its error stands in for the commit failing, so
+	// the route answers it and rolls the write back. Only a test sets it: it is how a case reads
+	// what a write holds in its transaction before the commit (its events, its delivery
+	// intents), holds the write open there, ends it in a rollback, or kills the process there.
+	beforeDeliveryCommit func(ctx context.Context, tx pgx.Tx, write deliveryWrite) error
+	// afterDeliveryCommit is the seam of a write whose request waits for the relay's outcome of
+	// the attempt it opened (a message's create to a target, a Retry of a mention or of a
+	// message): such a write runs it once its transaction has committed and before its wait
+	// begins, with the write. Only a test sets it: it is how a case has the relay settle the
+	// attempt before the request first reads it.
+	afterDeliveryCommit func(ctx context.Context, write deliveryWrite)
 	// betweenPersonPageReads runs on a person page's read once it has decided the page is shown
 	// and before it lists the rows (readPersonNodes, which GET /api/v1/people/{login}/nodes and
 	// GET /api/v2/nodes both run), inside the transaction both reads share; nil, which every
@@ -846,6 +861,16 @@ type server struct {
 	commitPulls delivery.CommitPullReads
 }
 
+// deliveryWrite is a write that makes a delivery, as its seams name it (server.beforeDeliveryCommit,
+// server.afterDeliveryCommit): the kind of its post (model.IntentPostComment and its kin), the
+// post it wrote - the comment, the message, the broadcast - and the delivery intents it committed
+// in its transaction, by id.
+type deliveryWrite struct {
+	PostKind  string
+	PostID    string
+	IntentIDs []string
+}
+
 // warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of
 // production job names and optional apply step.
 type warnedProductionRun struct {
@@ -925,7 +950,12 @@ type RouteMux interface {
 // built the server, and the returned wait would block for ever once an events subscription had
 // started the relay, or at once under the test hooks.
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
-	s := register(mux, lifetime, deps)
+	return register(mux, lifetime, deps).background()
+}
+
+// background is the Background of a registered server, which Register answers and a test of a
+// server register built reads.
+func (s *server) background() Background {
 	return Background{Wait: s.waitBackground, ResumeDeliveries: s.resumeOwedDeliveries, EventHead: s.eventFeedHead, EventHorizon: s.horizon,
 		PostSystemMessage: s.postSystemMessage}
 }
@@ -956,6 +986,12 @@ type Background struct {
 	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
+	// committed: it sends the intent's post to its addressee through the Envoy listener, and
+	// settles the intent and its attempt on the answer in a transaction that calls fence, the
+	// outbox's lock of its publisher hold, before it writes. The outbox calls it for each intent
+	// it relays (outbox.Deps.Intents, through outbox.IntentRelayFunc). Nil relays nothing.
+	RelayIntent func(ctx context.Context, intent model.DeliveryIntent, fence func(context.Context, pgx.Tx) error) (model.IntentOutcome, error)
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past

@@ -120,6 +120,10 @@ type Deps struct {
 	// issue message (api.Background.PostSystemMessage). A nil one posts nothing, and the windows
 	// wait.
 	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// Intents is the relay of the delivery intents the API's writers commit (IntentRelay), the API
+	// server's own (api.Background.RelayIntent): the one function that sends a mention, a direct
+	// message or a broadcast's copy and settles its attempt.
+	Intents IntentRelay
 	// PublishFailures counts a destination of a publish attempt that did not reach it, by
 	// reason (countPublishFailure), and RoleForwardsHeld a role forward its holder's resolution
 	// held pending, by that holder's state (countRoleForwardHeld). cmd/dispatch registers both

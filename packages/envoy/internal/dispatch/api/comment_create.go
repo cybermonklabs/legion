@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -1193,16 +1192,14 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	events = append(events, event)
-	// The test seam: a case holds the write here, with every event it appended and nothing
-	// committed, or ends it in a rollback (server beforeCommentCommit). It is the write phase's
-	// last statement, whose result is read once every statement before it has run and before the
-	// commit. Nothing but a test sets it.
-	if s.beforeCommentCommit != nil {
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			b.Queue("", `select 1`).Exec(func(pgconn.CommandTag) error {
-				return s.beforeCommentCommit(r.Context(), appendedEvents(events...))
-			})
-			return nil
+	// The test seam (server.beforeDeliveryCommit): a case reads the write's transaction here,
+	// with every event it appended and nothing committed, holds it, or ends it in a rollback. It
+	// is a step registered to follow the write phase's batch, so it runs once every statement of
+	// the write has run and before the commit, on a transaction it may query. Nothing but a test
+	// sets it.
+	if s.beforeDeliveryCommit != nil {
+		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
+			return s.beforeDeliveryCommit(r.Context(), tx, deliveryWrite{PostKind: model.IntentPostComment, PostID: comment.ID})
 		}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

@@ -125,6 +125,7 @@
   - TestAMentionQueuedPastALeaseHoldsItsCopyAndSettlesItWhenTheSendLands  # 2.9 s
   - TestAMentionSendWhoseClaimADeleteSettledDuringItsCopyRuleSendsNothing  # 1.1 s
   - TestAMessageAndACommentBodyAreStoredWithLineFeeds  # 3.2 s
+  - TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled  # ~20 s
   - TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage  # 0.9 s
   - TestAMessageReplyNamesTheBlockItAnswers  # 1.5 s
   - TestANamedBrokerTokenLimitsWritesToItsProject  # 1.7 s
@@ -161,6 +162,7 @@
   - TestAPullRequestThatLeftTheWindowIsRemoved  # 0.0 s
   - TestARatingReasonHoldingANulIsRefused  # 0.9 s
   - TestARatingWriteRefusesItsBadValues  # 1.3 s
+  - TestAReadAtACutBeforeAnEditShowsNoMentionTheEditAdded  # ~3 s
   - TestAReadInsideAReadOnlyTransactionStoresNoTree  # 0.2 s
   - TestAReadMarkDeletesTheRowsOfRepliesItPasses  # 0.6 s
   - TestAReadOfATreeStoredAtAnotherVersionBuildsItsOwn  # 0.2 s
@@ -332,6 +334,7 @@
   - TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState  # 0.7 s
   - TestAnIssuesLegionRead  # 1.0 s
   - TestAnIssuesLegionReadCountsTheRunsRevision  # 0.3 s
+  - TestAnOldBuildSendsNoIntentOfANewBuildAgain  # ~5 s
   - TestAnOldConversationAnsweredNowIsInsideTheWindow  # 0.4 s
   - TestAnOlderBrokersNamedAnswerWritesNothing  # 0.8 s
   - TestAnOlderListenerAnswerNeverReplacesANewerOne  # 0.4 s
@@ -1983,6 +1986,7 @@
   - TestAKeyedPostBegunPastItsBoundEndsAtOnce  # 0.0 s
   - TestAKeyedTokenMintKeepsNoPlaintextAndMintsOnce  # 0.2 s
   - TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed  # 0.3 s
+  - TestAKillBetweenTheIntentAndTheCommitDeliversNothing  # ~8 s
   - TestALabelTheDatabaseLowersToLegionFreesNoLegionIssue  # 0.7 s
   - TestALateReportWithNoWaitOnItsLaneNamesTheSendsOwnWait  # 0.0 s
   - TestALegionBoardsSnapshotAndDeltasLandOnItsGET  # 1.1 s
@@ -2483,6 +2487,7 @@
   - TestEveryStatusFallsInOneGroup  # 0.0 s
   - TestEveryUploadStoresItsDocumentsNode  # 0.8 s
   - TestEveryVersionAWriteOrAReferenceReadAnswersCarriesItsStoredSize  # 1.0 s
+  - TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction  # ~20 s
   - TestEveryWrittenEmbeddingRowCarriesItsProject  # 1.4 s
   - TestEveryoneWhoWritesToAnAskFollowsIt  # 1.2 s
   - TestExternalIssueRejectsAMissingProject  # 0.3 s

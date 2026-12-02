@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -323,6 +324,10 @@ type testServerOptions struct {
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
+	// notices is Deps.Notices, the shared LISTEN hub the server's waits for the relay's outcome
+	// hear its settle notices on; the test runs the hub (pglisten.Hub.Run) once the server is
+	// registered. Nil is a server that hears none, which every test that drives no such wait is.
+	notices *pglisten.Hub
 }
 
 // testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
@@ -528,6 +533,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.Notices = options.notices
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
