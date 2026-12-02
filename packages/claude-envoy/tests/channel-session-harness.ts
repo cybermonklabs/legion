@@ -424,9 +424,12 @@ export function settled(): Promise<void> {
  * only once every wait before it has had its time. The longest is eleven, counting the waits of
  * `boot` and `reconnect` (envoy-channel-replay.test.ts, "a stored frame the channel never takes is
  * named in one notice…"): 11 × 5 s, and 5 s more covers startup and shutdown. A test that chains
- * more raises it, and so does one that gives a wait a longer deadline (a whole server process,
- * which a loaded machine starts slowly). Under bun's default of 5 s its own timeout fired first,
- * and a stuck wait never said which step it was.
+ * more, or gives a wait a longer deadline (a whole server process, which a loaded machine starts
+ * slowly), must still end before the command's wait deadline, the guard less 7.5 s: 142.5 s. The
+ * guard is the claude-envoy job's room for one hang (the package's `"//"` note), so it is not
+ * raised: a test that needs more takes a guard of its own (`useRowGuard`, docs/testing.md) only
+ * where that guard also fits that room, and otherwise it runs where a room has space for it. Under
+ * bun's default of 5 s its own timeout fired first, and a stuck wait never said which step it was.
  */
 export async function waitFor(
   condition: () => Promise<boolean>,
