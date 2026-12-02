@@ -725,27 +725,29 @@ type Config struct {
 	// legion-daemon=legion-worker. A token login of service E (BROKER_SERVICE_LOGINS) enrols a pod
 	// whose account BROKER_SERVICES binds to service S where S is E, as with the setting unset, or
 	// where an entry lists E=S (enroll.Service.launches). The login that made the enrollment of
-	// such a pod that does not run as the login's own account ends it at any time, whatever the
-	// settings say. On this release one ServiceAccount holds one live login credential (migration
-	// 0015's launcher_credentials_live_subject, which migration 0029 keeps for one release), so
-	// each later login of the launcher's account, from a restarted or a replaced pod, is that
-	// login, and its end reads no setting. From the release that drops that index, each pod's
-	// login has a credential of its own, and another token login of the same ServiceAccount and
-	// service ends the enrollment only while BROKER_SERVICES binds the pod's account to that
-	// service or to one this setting lists for it (enroll.Service.sameLauncher), so this setting
-	// decides that end as it decides an enrollment. A login of another account or service is
-	// refused NOT_ENROLLING_CREDENTIAL, and a person's login OPERATOR_MISMATCH. Such a pod asks
-	// for secrets as S, never as E (enroll.PodService, read by requests.Machine.requester). Keyed
-	// by the enroller service, each answering the pod services its entries list, in the order
-	// given. Refused at start, naming the entry: one not of that form, an E that no
-	// BROKER_SERVICE_LOGINS entry logs in as, and an S that no BROKER_SERVICES entry binds an
-	// account to. E is read from the logins and not from BROKER_SERVICES, since a launcher's
-	// service need own no pod account: a deployment may bind its workers' accounts to
+	// such a pod that does not run as the login's own account ends it while its credential
+	// authenticates, whatever BROKER_SERVICES and this setting say. A credential authenticates
+	// only while BROKER_SERVICE_LOGINS names its account (enroll.Service.tokenLoginListed). On
+	// this release one ServiceAccount holds one live login credential (migration 0015's
+	// launcher_credentials_live_subject, which migration 0029 keeps for one release), so each
+	// later login of the launcher's account, from a restarted or a replaced pod, is that login,
+	// and its end reads neither BROKER_SERVICES nor this setting. From the release that drops that
+	// index, each pod's login has a credential of its own, and another token login of the same
+	// ServiceAccount and service ends the enrollment only while BROKER_SERVICES binds the pod's
+	// account to that service or to one this setting lists for it (enroll.Service.sameLauncher),
+	// so this setting decides that end as it decides an enrollment. A login of another account or
+	// service is refused NOT_ENROLLING_CREDENTIAL, and a person's login OPERATOR_MISMATCH. Such a
+	// pod asks for secrets as S, never as E (enroll.PodService, read by
+	// requests.Machine.requester). Keyed by the enroller service, each answering the pod services
+	// its entries list, in the order given. Refused at start, naming the entry: one not of that
+	// form, an E that no BROKER_SERVICE_LOGINS entry logs in as, and an S that no BROKER_SERVICES
+	// entry binds an account to. E is read from the logins and not from BROKER_SERVICES, since a
+	// launcher's service need own no pod account: a deployment may bind its workers' accounts to
 	// legion-worker and no account to legion-daemon, the service its daemon logs in as. An entry
 	// given twice is one pair. A person's pod login (BROKER_POD_OPERATORS) enrols its own pod
 	// alone, whatever this lists. Unset or empty, each login enrols, beside its own pod, only the
 	// pods of its own service; the login that made an enrollment under the setting still ends it
-	// after the setting is removed.
+	// after the setting is removed, while its credential authenticates.
 	ServiceEnrollers map[string][]string
 	// BROKER_POD_REGISTRARS: who may register which pods at POST /v1/oauth/exchange/pod-sessions,
 	// whitespace-separated <registrar account>=<pod account> entries, such as

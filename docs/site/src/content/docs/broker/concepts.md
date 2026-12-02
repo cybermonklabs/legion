@@ -168,14 +168,15 @@ An enrollment has **ended** once its launcher revokes it (the helper does
 as soon as a registered session's process exits), whoever may revoke its machine login revokes that
 login
 ([end a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login)), or its
-lease lapses. The login that made a `pod` enrollment of another account's pod ends it at any time,
-whatever the settings say. On this release one ServiceAccount holds one live login credential, so
-each later login of a Legion daemon's account, after a restart, after its login reached its expiry,
-or from a replaced daemon pod, is that login. From the release that drops that one-credential
-index, each pod's login holds a credential of its own, and another token login of the same
-ServiceAccount and service ends the enrollment only while `BROKER_SERVICES` binds the pod's account
-to that service or to one `BROKER_SERVICE_ENROLLERS` lists for it
-([Operate](/legion/broker/operate/#what-to-run)). Every other service login is refused
+lease lapses. The login that made a `pod` enrollment of another account's pod ends it while its
+credential authenticates, whatever `BROKER_SERVICES` and `BROKER_SERVICE_ENROLLERS` say. A
+credential authenticates only while `BROKER_SERVICE_LOGINS` names its account. On this release one
+ServiceAccount holds one live login credential, so each later login of a Legion daemon's account,
+after a restart, after its login reached its expiry, or from a replaced daemon pod, is that login.
+From the release that drops that one-credential index, each pod's login holds a credential of its
+own, and another token login of the same ServiceAccount and service ends the enrollment only while
+`BROKER_SERVICES` binds the pod's account to that service or to one `BROKER_SERVICE_ENROLLERS`
+lists for it ([Operate](/legion/broker/operate/#what-to-run)). Every other service login is refused
 `NOT_ENROLLING_CREDENTIAL` — a login of another account or service, a service's login that a person
 approved, which carries no subject, and, from that release, another login of the same account and
 service once its service no longer launches the pod's account — and a person's login is refused

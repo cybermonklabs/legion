@@ -370,16 +370,19 @@ type Service struct {
 	// ServiceEnrollers is BROKER_SERVICE_ENROLLERS: each service a token login logs in as,
 	// answering the services whose pods (BROKER_SERVICES) that login may enrol beside its own
 	// (launches). The login that made the enrollment of such a pod that does not run as the
-	// login's own account ends it at any time, whatever the settings say. On this release
-	// legacySubjectIndex stands, so one subject holds one live credential, and each later login
-	// of the launcher's account, from a restarted or a replaced pod, is that login: its end reads
-	// no setting. From the release that drops that index, each pod's login has a credential of
-	// its own, and another token login of the same ServiceAccount and service ends the enrollment
-	// only while launches holds for that service and the pod's account (sameLauncher), so this
-	// setting decides that end as it decides an enrollment. A login of another account or service
-	// is refused ErrNotEnrollingCredential, and a person's login ErrOperatorMismatch (authorized).
-	// Unset, a login launches only the pods of its own service; the login that made an enrollment
-	// under the setting still ends it after the setting is removed (Revoke).
+	// login's own account ends it while its credential authenticates, whatever ServicesByAccount
+	// and ServiceEnrollers say; a credential authenticates only while BROKER_SERVICE_LOGINS names
+	// its account (tokenLoginListed). On this release legacySubjectIndex stands, so one subject
+	// holds one live credential, and each later login of the launcher's account, from a restarted
+	// or a replaced pod, is that login: its end reads neither ServicesByAccount nor
+	// ServiceEnrollers. From the release that drops that index, each pod's login has a credential
+	// of its own, and another token login of the same ServiceAccount and service ends the
+	// enrollment only while launches holds for that service and the pod's account (sameLauncher),
+	// so this setting decides that end as it decides an enrollment. A login of another account or
+	// service is refused ErrNotEnrollingCredential, and a person's login ErrOperatorMismatch
+	// (authorized). Unset, a login launches only the pods of its own service; the login that made
+	// an enrollment under the setting still ends it after the setting is removed, while its
+	// credential authenticates (Revoke).
 	ServiceEnrollers map[string][]string
 	// VMServicesByAccount is BROKER_VM_SERVICES, keyed by a Google service account's email: the
 	// service the machines of that account are listed as. AuthenticateLauncher reads it for
