@@ -164,8 +164,8 @@ func newFixRig(t *testing.T, issues ...fixRigIssue) *fixRig {
 		r.worker(claim.RoleArchitect)
 	}
 	r.on(r.issues[0].key)
-	// Until ON's hunk in takeFirstPlan marks a run started in this release, each rig marks its own
-	// runs, so the daemon's end-to-end tests of the fix stand below ON while main, where nothing is
+	// While takeFirstPlan marks no run, each rig marks its own runs, so the daemon's end-to-end
+	// tests of the fix run the fix's code while main, where nothing is
 	// marked, opens no fix (fix_beside_review_test.go's control-no-fix-flag writes the mark the
 	// other way for one issue of its run).
 	for _, issue := range r.issues {
