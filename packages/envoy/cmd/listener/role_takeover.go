@@ -1360,17 +1360,6 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 	if err != nil {
 		return giveBack("its recovery claim could not be read", err)
 	}
-	if !deadline.IsZero() && !recoveryFrameEligible(deadline.Add(-takeoverRecoveryWindow), msg.StoredAt) {
-		if err := msg.Ack(); err != nil {
-			return giveBack("its post-hour role message could not be acknowledged", err)
-		}
-		m.logger.Info("listener session relay ended a role message stored after the claim hour",
-			slog.String("session_id", sessionID),
-			slog.String("role", role),
-			slog.String("event_id", eventID),
-			slog.Uint64("stream_seq", msg.StreamSeq))
-		return true
-	}
 	item := frame.envelope()
 	if err := relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, deadline); err != nil {
 		return giveBack("its copy to the role's kept lane did not store", err)
