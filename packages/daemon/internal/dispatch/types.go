@@ -192,8 +192,7 @@ type StepExperiment struct {
 // is of, which only a run of kind step names. Each is "" where the write names none, and left out
 // of the body then, which Dispatch takes as stating nothing. It mirrors the record's own
 // StepRecord's three fields of the same names, because this package imports no record of the
-// daemon's; internal/daemon's TestARecordWithCommitsWritesThemAfterTheRecord holds the two to the
-// same fields.
+// daemon's.
 type StepCommits struct {
 	StartCommit string `json:"start_commit,omitempty"`
 	EndCommit   string `json:"end_commit,omitempty"`
