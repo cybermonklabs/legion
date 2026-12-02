@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydb"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -259,19 +260,18 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	if tag.RowsAffected() == 1 {
 		return true, tx.Commit(ctx)
 	}
-	var raw []byte
-	var unread bool
-	if err := tx.QueryRow(ctx, `
-		select settlement, unread from pull_request_window_checks
-		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread); err != nil {
+	row, err := deliverydb.New(tx).RecordWindowObservation(ctx, deliverydb.RecordWindowObservationParams{
+		Repo: repo, Number: number, HeadSha: head,
+	})
+	if err != nil {
 		return false, err
 	}
-	var held cistore.Summary
-	if err := json.Unmarshal(raw, &held); err != nil {
+	held, err := windowObservationFromRow(row)
+	if err != nil {
 		return false, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
 	}
 	view := reduceWindowChecks(&held, in)
-	if !unread && windowViewsEqual(held, view) {
+	if !row.Unread && windowViewsEqual(held, view) {
 		return false, tx.Commit(ctx)
 	}
 	if encoded, err = json.Marshal(view); err != nil {

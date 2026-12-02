@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydb"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -203,10 +204,9 @@ func (a HoldAnswer) String() string {
 func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) HoldAnswer {
-	var holds bool
-	err := pool.QueryRow(ctx, `
-		select holds from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3
-	`, repoFull, commit, merge).Scan(&holds)
+	holds, err := deliverydb.New(trialDB{Queryer: pool}).CommitHolds(ctx, deliverydb.CommitHoldsParams{
+		Lower: repoFull, CommitSha: commit, MergeSha: merge,
+	})
 	switch {
 	case err == nil:
 		return holdAnswerOf(holds)

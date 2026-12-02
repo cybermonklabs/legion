@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydb"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -680,18 +681,16 @@ func cannotSeeRepository(err error) bool {
 // The branch is not lowercased with it. Git's branch names are case-sensitive, so `Release`
 // and `release` are two branches and a compare read of one says nothing about the other.
 func readBranchCommit(ctx context.Context, pool *store.Pool, repoFull, branch, sha string) (BranchCommit, bool, error) {
-	var answer BranchCommit
-	err := pool.QueryRow(ctx, `
-		select on_branch, checked_at from branch_commits
-		where repo = lower($1) and branch = $2 and sha = $3
-	`, repoFull, branch, sha).Scan(&answer.OnBranch, &answer.CheckedAt)
+	row, err := deliverydb.New(trialDB{Queryer: pool}).ReadBranchCommit(ctx, deliverydb.ReadBranchCommitParams{
+		Lower: repoFull, Branch: branch, Sha: sha,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return BranchCommit{}, false, nil
 	}
 	if err != nil {
 		return BranchCommit{}, false, fmt.Errorf("read whether %s@%s is on %s: %w", repoFull, sha, branch, err)
 	}
-	return answer, true, nil
+	return branchCommitFromRow(row), true, nil
 }
 
 // writeBranchCommit records GitHub's answer about one commit of one branch, under the

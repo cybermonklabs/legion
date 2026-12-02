@@ -38,6 +38,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydb"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -403,8 +404,8 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if err != nil {
 		return err
 	}
-	var prior string
-	if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = $1`, full).Scan(&prior); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	prior, err := deliverydb.New(r.pool).Repository(ctx, full)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	queue, err := r.readQueue(ctx, repo, cost)
@@ -519,9 +520,15 @@ func windowGraphQLRefusal(e windowGraphQLError) error {
 // windowClock is the database's clock now: the clock every event write stamps updated_at on,
 // so a fence compares two readings of one clock.
 func (r *WindowReconcile) windowClock(ctx context.Context) (time.Time, error) {
-	var now time.Time
-	err := r.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now)
-	return now, err
+	value, err := deliverydb.New(r.pool).WindowClock(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	now, ok := value.(time.Time)
+	if !ok {
+		return time.Time{}, fmt.Errorf("decode window clock: want timestamptz, got %T", value)
+	}
+	return now, nil
 }
 
 // readRules reads the default branch's rules, at most windowRulePages pages, and answers the
@@ -906,10 +913,10 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		return false, err
 	}
 	// A row this read inserted is its own; an existing one must predate the read.
-	var older bool
-	if err := tx.QueryRow(ctx, `
-		select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update`,
-		repo.full, p.Number, started).Scan(&older); err != nil {
+	older, err := deliverydb.New(tx).WritePull(ctx, deliverydb.WritePullParams{
+		Repo: repo.full, Number: p.Number, UpdatedAt: started,
+	})
+	if err != nil {
 		return false, err
 	}
 	if !older && inserted.RowsAffected() == 0 {
@@ -970,13 +977,11 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 // no holder. A rate limit ends the pass; any other failure is logged, and the next pass tries
 // again.
 func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, number int, cost *windowPassCost) error {
-	var open bool
-	if err := r.pool.QueryRow(ctx, `
-		select exists (select 1 from pull_request_heads where lower(repo) = lower($1) and number = $2 and state = 'open')`,
-		repo.full, number).Scan(&open); err != nil || open {
+	open, err := deliverydb.New(r.pool).HeadRow(ctx, deliverydb.HeadRowParams{Lower: repo.full, Number: number})
+	if err != nil || open {
 		return err
 	}
-	err := r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.broker, repo.gitHubName(), number, time.Now())
+	err = r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.broker, repo.gitHubName(), number, time.Now())
 	if _, limited := githubapp.AsRateLimit(err); limited {
 		return err
 	}
@@ -1038,10 +1043,10 @@ func (r *WindowReconcile) markUnread(ctx context.Context, repo windowRepo, numbe
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	var older bool
-	switch err := tx.QueryRow(ctx, `
-		select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update`,
-		repo.full, number, started).Scan(&older); {
+	older, err := deliverydb.New(tx).MarkUnread(ctx, deliverydb.MarkUnreadParams{
+		Repo: repo.full, Number: number, UpdatedAt: started,
+	})
+	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
 	case err != nil:

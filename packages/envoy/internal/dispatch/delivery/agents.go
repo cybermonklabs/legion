@@ -2,7 +2,9 @@ package delivery
 
 import (
 	"context"
+	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydb"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -63,18 +65,17 @@ func SessionTitle(titles map[string]string, session string) string {
 }
 
 func ListPopulationSessionIDs(ctx context.Context, q store.Queryer) ([]string, error) {
-	rows, err := q.Query(ctx, `select distinct unnest(sessions) from delivery_pull_requests order by 1`)
+	rows, err := deliverydb.New(trialDB{Queryer: q}).ListPopulationSessionIDs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	ids := []string{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		id, ok := row.(string)
+		if !ok {
+			return nil, fmt.Errorf("decode population session ID: want text, got %T", row)
 		}
-		ids = append(ids, id)
+		ids[i] = id
 	}
-	return ids, rows.Err()
+	return ids, nil
 }

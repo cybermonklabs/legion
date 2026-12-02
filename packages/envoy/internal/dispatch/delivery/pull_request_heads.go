@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydb"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -405,10 +406,7 @@ func appendAttributionChange(
 // update so that no other writer moves it between this read and the write that follows: the
 // "from" of the move, and nil where no row is stored yet or the row credits nobody.
 func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (*string, error) {
-	var issue *string
-	err := tx.QueryRow(ctx, `
-		select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update
-	`, repoFull, number).Scan(&issue)
+	issue, err := deliverydb.New(tx).HeadIssueBefore(ctx, deliverydb.HeadIssueBeforeParams{Repo: repoFull, Number: number})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -1493,31 +1491,29 @@ const PullRequestHeadBatch = 200
 // an open row's head decides a live result and was stamped recently by its own events, so ordered
 // by its read time alone it would wait behind the whole merged backlog, about a day of passes.
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
-	heads, err := listStaleHeads(ctx, pool, `
-		select repo, number from pull_request_heads
-		where (state = 'open' and checked_at is null)
-		   or (state = 'merged' and checked_at is null)
-		order by repo, number
-		limit $1
-	`, limit)
+	rows, err := deliverydb.New(trialDB{Queryer: pool, lastArg: limit}).ListStalePullRequestHeadsUnchecked(ctx, int32(limit))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list the stale pull request heads: %w", err)
+	}
+	heads := slices.Grow([]PullRequestHead(nil), len(rows))
+	for _, row := range rows {
+		heads = append(heads, staleHeadFromRow(row))
 	}
 	rejudge := min(RejudgedHeadsPerPass, limit-len(heads))
 	if rejudge <= 0 {
 		return heads, nil
 	}
-	rejudged, err := listStaleHeads(ctx, pool, `
-		select repo, number from pull_request_heads
-		where (state = 'open' and attribution_rule < $1 and checked_at is not null)
-		   or (state = 'merged' and attribution_rule < $1 and checked_at is not null)
-		order by state <> 'open', checked_at, repo, number
-		limit $2
-	`, AttributionRuleVersion, rejudge)
+	rejudged, err := deliverydb.New(pool).ListStalePullRequestHeadsRejudge(ctx, deliverydb.ListStalePullRequestHeadsRejudgeParams{
+		AttributionRule: AttributionRuleVersion, Limit: int32(rejudge),
+	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list the stale pull request heads: %w", err)
 	}
-	return append(heads, rejudged...), nil
+	heads = slices.Grow(heads, len(rejudged))
+	for _, row := range rejudged {
+		heads = append(heads, staleHeadFromRow(deliverydb.ListStalePullRequestHeadsUncheckedRow(row)))
+	}
+	return heads, nil
 }
 
 // RejudgedHeadsPerPass is how many rows one reconcile pass offers under the rule-version clause

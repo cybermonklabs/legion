@@ -9,13 +9,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydb"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-const deployColumns = `id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by`
 
 func scanDeploy(row pgx.Row) (model.Deploy, error) {
 	var deploy model.Deploy
@@ -31,30 +30,30 @@ func scanDeploy(row pgx.Row) (model.Deploy, error) {
 }
 
 func CurrentDeploys(ctx context.Context, q store.Queryer, repo string) ([]model.Deploy, error) {
-	rows, err := q.Query(ctx, `select distinct on (program) `+deployColumns+` from deploys
-		where repo = $1 order by program, deployed_at desc, id desc`, repo)
+	rows, err := deliverydb.New(trialDB{Queryer: q}).CurrentDeploys(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	deploys := []model.Deploy{}
-	for rows.Next() {
-		deploy, err := scanDeploy(rows)
+	deploys := make([]model.Deploy, len(rows))
+	for i, row := range rows {
+		deploy, err := deployFromRow(deliverydb.CurrentDeployRow(row))
 		if err != nil {
 			return nil, err
 		}
-		deploys = append(deploys, deploy)
+		deploys[i] = deploy
 	}
-	return deploys, rows.Err()
+	return deploys, nil
 }
 
 func currentDeploy(ctx context.Context, q store.Queryer, repo, program string) (model.Deploy, error) {
-	deploy, err := scanDeploy(q.QueryRow(ctx, `select `+deployColumns+` from deploys
-		where repo = $1 and program = $2 order by deployed_at desc, id desc limit 1`, repo, program))
+	row, err := deliverydb.New(trialDB{Queryer: q}).CurrentDeploy(ctx, deliverydb.CurrentDeployParams{Repo: repo, Program: program})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Deploy{}, nil
 	}
-	return deploy, err
+	if err != nil {
+		return model.Deploy{}, err
+	}
+	return deployFromRow(row)
 }
 
 type DeployNotNewest struct{ Current model.Deploy }
@@ -171,9 +170,13 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 	if err != nil {
 		return model.Deploy{}, false, err
 	}
-	deploy, err = scanDeploy(tx.QueryRow(ctx, `insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by)
-		values ($1, $2, $3, $4, 'route', $5, $6) returning `+deployColumns,
-		deploy.Repo, deploy.Program, deploy.Commit, deploy.DeployedAt, deploy.URL, actor))
+	row, err := deliverydb.New(tx).RecordDeploy(ctx, deliverydb.RecordDeployParams{
+		Repo: deploy.Repo, Program: deploy.Program, CommitSha: deploy.Commit, DeployedAt: deploy.DeployedAt, Url: deploy.URL, RecordedBy: actor,
+	})
+	if err != nil {
+		return model.Deploy{}, false, err
+	}
+	deploy, err = deployFromRow(deliverydb.CurrentDeployRow(row))
 	if err != nil {
 		return model.Deploy{}, false, err
 	}
@@ -202,8 +205,9 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings Del
 	if err := lockDeployRepository(ctx, tx, settings.DeployRepo); err != nil {
 		return 0, err
 	}
-	var boot bool
-	if err := tx.QueryRow(ctx, `select not exists(select 1 from deploys where repo = $1 and source = 'delivery_run')`, settings.DeployRepo).Scan(&boot); err != nil {
+	queries := deliverydb.New(tx)
+	boot, err := queries.RecordProductionDeploysBootstrap(ctx, settings.DeployRepo)
+	if err != nil {
 		return 0, err
 	}
 	production := settings.Production()
@@ -263,13 +267,14 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings Del
 		if same {
 			deploy.DeployedAt = current.DeployedAt
 		}
-		deploy, err = scanDeploy(tx.QueryRow(ctx, `insert into deploys
-			(repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_by, run_completed_at)
-			values ($1, 'delivery', $2, $3, 'delivery_run', $4, $5, $6, $7, $8)
-			on conflict (source, run_id) where run_id is not null do update set
-				commit_sha = excluded.commit_sha, deployed_at = excluded.deployed_at,
-				run_attempt = excluded.run_attempt, url = excluded.url, run_completed_at = excluded.run_completed_at
-			returning `+deployColumns, deploy.Repo, deploy.Commit, deploy.DeployedAt, deploy.RunID, deploy.RunAttempt, deploy.URL, actor, completed))
+		row, err := queries.RecordProductionDeploysUpsert(ctx, deliverydb.RecordProductionDeploysUpsertParams{
+			Repo: deploy.Repo, CommitSha: deploy.Commit, DeployedAt: deploy.DeployedAt, RunID: deploy.RunID,
+			RunAttempt: deploy.RunAttempt, Url: deploy.URL, RecordedBy: actor, RunCompletedAt: &completed,
+		})
+		if err != nil {
+			return 0, err
+		}
+		deploy, err = deployFromRow(deliverydb.CurrentDeployRow(row))
 		if err != nil {
 			return 0, err
 		}

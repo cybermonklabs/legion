@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydb"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -484,13 +485,11 @@ func windowReviewer(login string) string {
 // works on a transaction too.
 func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
 	var read WindowRead
-	var repository WindowRepository
-	err := q.QueryRow(ctx, `
-		select repo, default_branch, base_sha, required_checks, read_at
-		from merge_window_repositories where repo = $1`, repo).
-		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &repository.RequiredChecks, &repository.ReadAt)
+	queries := deliverydb.New(trialDB{Queryer: q})
+	row, err := queries.ReadWindowRepository(ctx, repo)
 	switch {
 	case err == nil:
+		repository := windowRepositoryFromRow(row)
 		read.Repository = &repository
 	case !errors.Is(err, pgx.ErrNoRows):
 		return read, err
@@ -525,14 +524,15 @@ func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, 
 			read.PullRequests = append(read.PullRequests, p)
 		}
 	}
-	rows, err := q.Query(ctx, `
-		select head_sha from merge_window_merge_groups
-		where repo = $1 and destroyed_at is null order by head_sha`, repo)
+	groups, err := queries.ReadWindowMergeGroups(ctx, repo)
 	if err != nil {
 		return read, err
 	}
-	read.MergeGroups, err = pgx.CollectRows(rows, pgx.RowTo[string])
-	return read, err
+	if groups == nil {
+		groups = []string{}
+	}
+	read.MergeGroups = groups
+	return read, nil
 }
 
 // windowLayers indexes the open pull requests a chain can step onto by their head branch, one for
@@ -579,73 +579,25 @@ func windowSubject(p WindowPullRequest, repository *WindowRepository) bool {
 // with a snapshot of its own, so a review of a pull request that opened between them is left out
 // with that pull request, never filed under another: the next read finds both.
 func readWindowPullRequests(ctx context.Context, q store.Queryer, repo string) ([]WindowPullRequest, error) {
-	rows, err := q.Query(ctx, `
-		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
-			h.checked_at, f.head_sha, f.draft, coalesce(f.queued, false),
-			f.queue_request is not null or coalesce(f.queued and f.queue_head <> h.head_sha, false),
-			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.cross_repository,
-			c.head_sha, c.failed_checks, coalesce(c.unread, true)
-		from pull_request_heads h
-		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
-		left join pull_request_window_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
-		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`, repo)
+	queries := deliverydb.New(trialDB{Queryer: q})
+	rows, err := queries.ReadWindowPullRequestsHeads(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	all, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (WindowPullRequest, error) {
-		var p WindowPullRequest
-		var f WindowFacts
-		var factsHead, checksHead *string
-		var queueWaits, checksUnread bool
-		var failed []string
-		if err := row.Scan(&p.Head.Repo, &p.Head.Number, &p.Head.HeadSHA, &p.Head.HeadRef, &p.Head.BaseRef, &p.Head.State,
-			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
-			&p.Head.CheckedAt, &factsHead, &f.Draft, &f.Queued, &queueWaits,
-			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross,
-			&checksHead, &failed, &checksUnread); err != nil {
-			return p, err
-		}
-		if factsHead == nil {
-			return p, nil
-		}
-		f.HeadSHA = *factsHead
-		if checksHead != nil {
-			f.ChecksHead, f.FailedChecks = *checksHead, failed
-		}
-		if checksUnread {
-			f.Unread = append(f.Unread, mergewindow.UnreadChecks)
-		}
-		if queueWaits {
-			f.Unread = append(f.Unread, mergewindow.UnreadQueue)
-		}
-		slices.Sort(f.Unread)
-		f.Unread = slices.Compact(f.Unread)
-		p.Facts = &f
-		return p, nil
-	})
-	if err != nil {
-		return nil, err
+	all := make([]WindowPullRequest, len(rows))
+	for i, row := range rows {
+		all[i] = windowPullRequestFromRow(row)
 	}
 	byNumber := make(map[int]int, len(all))
 	for i, p := range all {
 		byNumber[p.Head.Number] = i
 	}
-	rows, err = q.Query(ctx, `
-		select r.number, r.reviewer, r.review_id, r.state, r.commit_sha, r.submitted_at
-		from pull_request_reviews r join pull_request_heads h on lower(h.repo) = lower(r.repo) and h.number = r.number
-		where r.repo = $1 and h.state = 'open' and (r.state <> 'APPROVED' or r.write_access)
-		order by r.number, r.reviewer`, repo)
+	reviews, err := queries.ReadWindowPullRequestsReviews(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	reviews, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PullRequestReview, error) {
-		r := PullRequestReview{Repo: repo}
-		return r, row.Scan(&r.Number, &r.Reviewer, &r.ReviewID, &r.State, &r.CommitSHA, &r.SubmittedAt)
-	})
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range reviews {
+	for _, row := range reviews {
+		r := windowReviewFromRow(repo, row)
 		if i, ok := byNumber[r.Number]; ok {
 			all[i].Reviews = append(all[i].Reviews, r)
 		}

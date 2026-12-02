@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydb"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -277,9 +278,9 @@ func ReadPullRequestsMergedBefore(ctx context.Context, pool *store.Pool, to time
 // deployRepos and names (each repository's deploy runs on main, and the jobs named names of each
 // run), read another way: each repository's runs listed on a connection of its own, and the jobs of
 // those runs read by their ids (ListRunJobsForRuns), runsPerRead runs a statement, by readers
-// readers side by side, each taking the next runsPerRead runs as the lists read them, so the jobs
-// of a list's first runs are read while it reads on. A read of the jobs of every deploy run on main
-// by a subselect (what ReadHistoryRows does) passed, through delivery_run_jobs' primary key (repo,
+// side by side. A repository's job reads start when its run list is available. The jobs of every
+// deploy run on main could instead be read by a subselect (what ReadHistoryRows does) through
+// delivery_run_jobs' primary key (repo,
 // run_id, name), over every run of the repository, PR-checks runs among them, whose 24,000 jobs a
 // day at ten times the stated run rate it read for the few it kept: 190 to 500 ms of the 2.2 s of
 // a settings rewrite there (dispatch://INFRA-2916). Read by the ids, the jobs are an index-only
@@ -296,9 +297,8 @@ func ReadDeployHistory(ctx context.Context, pool *store.Pool, deployRepos, names
 	deploys := make([]RunsWithJobs, len(deployRepos))
 	listsTook := make([]time.Duration, len(deployRepos))
 	// queue is the runs the lists have read whose jobs no reader has taken yet, runsPerRead runs a
-	// read, and lists how many lists have not ended. A list hands its runs on and never waits for a
-	// reader, so it holds its connection only while it reads, and a reader waits for a list holding
-	// none: no read waits on a connection another read holds while it waits.
+	// read, and lists how many lists have not ended. A list hands its runs on and never waits for
+	// a reader. The query releases its connection before the list hands off any jobs.
 	var queued sync.Mutex
 	ready := sync.NewCond(&queued)
 	var queue []read
@@ -321,24 +321,19 @@ func ReadDeployHistory(ctx context.Context, pool *store.Pool, deployRepos, names
 				ready.Signal()
 				ids = nil
 			}
-			rows, err := pool.Query(ctx, `select `+RunColumns+` `+deployRunsOnMain+` order by started_at, run_id`, repo)
+			rows, err := deliverydb.New(pool).ReadDeployHistory(ctx, repo)
 			if err != nil {
 				return err
 			}
-			defer rows.Close()
-			for rows.Next() {
-				run, err := ScanRun(rows)
-				if err != nil {
-					return err
-				}
-				deploys[i].Runs = append(deploys[i].Runs, run)
+			runs := make([]DeliveryRun, len(rows))
+			for j, row := range rows {
+				run := runFromRow(deliverydb.ListDeployRunsOnMainRow(row))
+				runs[j] = run
 				if ids = append(ids, run.RunID); len(ids) == max(runsPerRead, 1) {
 					hand()
 				}
 			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
+			deploys[i].Runs = runs
 			listsTook[i] = time.Since(began)
 			if len(ids) > 0 {
 				hand()

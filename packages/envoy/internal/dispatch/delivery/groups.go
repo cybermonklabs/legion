@@ -11,7 +11,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydb"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -78,13 +80,6 @@ func (e *SessionGroupNameIsTitleError) Error() string {
 	return fmt.Sprintf("the group name %q is the title of session %s, which is not in the group; add that session to it or choose another name", e.Name, e.Session)
 }
 
-const sessionGroupColumns = `g.id::text, g.name,
-	coalesce(array_agg(m.session_id order by m.session_id) filter (where m.session_id is not null), '{}'),
-	g.created_by, g.created_at, g.updated_by, g.updated_at`
-
-const sessionGroupFrom = `from delivery_session_groups g
-	left join delivery_session_group_members m on m.group_id = g.id`
-
 func scanSessionGroup(row pgx.Row) (SessionGroup, error) {
 	var group SessionGroup
 	var createdBy, updatedBy []byte
@@ -101,32 +96,30 @@ func scanSessionGroup(row pgx.Row) (SessionGroup, error) {
 }
 
 func ListSessionGroups(ctx context.Context, q store.Queryer) ([]SessionGroup, error) {
-	rows, err := q.Query(ctx, `select `+sessionGroupColumns+` `+sessionGroupFrom+`
-		group by g.id order by lower(g.name), g.id`)
+	rows, err := deliverydb.New(trialDB{Queryer: q}).ListSessionGroups(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	groups := []SessionGroup{}
-	for rows.Next() {
-		group, err := scanSessionGroup(rows)
+	groups := make([]SessionGroup, len(rows))
+	for i, row := range rows {
+		group, err := sessionGroupFromRow(deliverydb.GetSessionGroupRow(row))
 		if err != nil {
 			return nil, err
 		}
-		groups = append(groups, group)
+		groups[i] = group
 	}
-	return groups, rows.Err()
+	return groups, nil
 }
 
-// sessionGroupByID reads one group, by its id, with its sessions (scanSessionGroup).
-const sessionGroupByID = `select ` + sessionGroupColumns + ` ` + sessionGroupFrom + ` where g.id = $1::uuid group by g.id`
-
 func getSessionGroup(ctx context.Context, q store.Queryer, id string) (SessionGroup, error) {
-	group, err := scanSessionGroup(q.QueryRow(ctx, sessionGroupByID, id))
+	row, err := deliverydb.New(trialDB{Queryer: q, lastArg: id}).GetSessionGroup(ctx, pgtype.UUID{})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SessionGroup{}, ErrSessionGroupNotFound
 	}
-	return group, err
+	if err != nil {
+		return SessionGroup{}, err
+	}
+	return sessionGroupFromRow(row)
 }
 
 // lockSessionGroups serialises every group write. The members' primary key and the name index
@@ -145,29 +138,27 @@ func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// writeSessionGroup sends, in one round trip, the change log's lock (lockChangesStatement), then
-// the statements queue adds, then the read of group id as those statements leave it, and answers that
-// group. The write's group and member statements each log a change, so the first of them would
+// writeSessionGroup sends the change log's lock (lockChangesStatement) and the
+// statements queue adds as a batch, then reads the group in the same transaction.
+// The write's group and member statements each log a change, so the first of them would
 // take the change log's lock after its row, in the middle of the transaction: the lock is taken
 // first, before any row of the group tables, their one position for it. And it is taken last of
 // all the write's work, after the reads that decide it (the title rule's read of every pull
 // request's sessions, the members it checks), each of which ran under the session groups' own lock
-// (lockSessionGroups) before it, so the write holds the change log's lock for its writes, one round
-// trip, and its commit alone.
+// (lockSessionGroups) before it, so the write holds the change log's lock only for
+// its writes, the read of its result and its commit.
 func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pgx.Batch)) (SessionGroup, error) {
 	batch := &pgx.Batch{}
 	queueLockChanges(batch)
 	queue(batch)
-	var group SessionGroup
-	batch.Queue(sessionGroupByID, id).QueryRow(func(row pgx.Row) error {
-		var err error
-		group, err = scanSessionGroup(row)
-		return err
-	})
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return SessionGroup{}, err
 	}
-	return group, nil
+	row, err := deliverydb.New(trialDB{Queryer: tx, lastArg: id}).WriteSessionGroup(ctx, pgtype.UUID{})
+	if err != nil {
+		return SessionGroup{}, err
+	}
+	return sessionGroupFromRow(deliverydb.GetSessionGroupRow(row))
 }
 
 // refuseHeldSessions refuses the first of sessions another group than groupID holds (any group,
@@ -195,11 +186,7 @@ func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, session
 }
 
 func refuseTakenName(ctx context.Context, tx pgx.Tx, groupID *string, name string) error {
-	var taken string
-	err := tx.QueryRow(ctx, `
-		select name from delivery_session_groups
-		where lower(name) = lower($1) and id is distinct from $2::uuid
-	`, name, groupID).Scan(&taken)
+	taken, err := deliverydb.New(trialDB{Queryer: tx, lastArg: groupID}).RefuseTakenName(ctx, deliverydb.RefuseTakenNameParams{Lower: name})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -251,8 +238,8 @@ func refuseTitleClash(ctx context.Context, tx pgx.Tx, name string, members, remo
 // CreateSessionGroup writes a new group named name holding sessions, in tx, after refusing a
 // session another group holds, a name another group has, and a name that is the title of a
 // session outside the group. name is already trimmed and sessions de-duplicated and non-empty.
-// The group's id is drawn here, a random UUID as the column's default draws one, so its writes and
-// the read of it go in one round trip (writeSessionGroup).
+// The group's id is drawn here, a random UUID as the column's default draws one,
+// so its member writes can use it in the same batch (writeSessionGroup).
 func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []string, actor model.Actor) (SessionGroup, error) {
 	if len(sessions) == 0 {
 		return SessionGroup{}, ErrSessionGroupEmpty
@@ -385,20 +372,20 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 }
 
 // DeleteSessionGroup deletes the group id and its memberships in tx, so its sessions show as
-// themselves again; ErrSessionGroupNotFound when no group has that id. Its delete is sent with the
-// change log's lock before it in one round trip, as writeSessionGroup sends a write's statements.
+// themselves again; ErrSessionGroupNotFound when no group has that id. It takes the
+// change log's lock before deleting, as writeSessionGroup does before writing.
 func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return err
 	}
 	batch := &pgx.Batch{}
 	queueLockChanges(batch)
-	batch.Queue(`delete from delivery_session_groups where id = $1::uuid returning id::text`, id).QueryRow(func(row pgx.Row) error {
-		err := row.Scan(new(string))
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrSessionGroupNotFound
-		}
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return err
-	})
-	return tx.SendBatch(ctx, batch).Close()
+	}
+	_, err := deliverydb.New(trialDB{Queryer: tx, lastArg: id}).DeleteSessionGroup(ctx, pgtype.UUID{})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrSessionGroupNotFound
+	}
+	return err
 }

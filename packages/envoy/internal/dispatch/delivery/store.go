@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydb"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -50,14 +51,14 @@ var ErrNoSettings = errors.New("delivery settings are not configured")
 // GetSettings reads the one delivery_settings row in q (the pool, or a transaction a read of
 // several statements holds), or ErrNoSettings when none has been written yet.
 func GetSettings(ctx context.Context, q store.Queryer) (DeliverySettings, error) {
-	settings, err := ScanSettings(q.QueryRow(ctx, `select `+SettingsColumns+` from delivery_settings where singleton`))
+	row, err := deliverydb.New(trialDB{Queryer: q}).GetSettings(ctx)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return DeliverySettings{}, ErrNoSettings
 		}
 		return DeliverySettings{}, err
 	}
-	return settings, nil
+	return settingsFromRow(row)
 }
 
 // PutSettings upserts the one delivery_settings row, clearing the freshness columns and every
@@ -86,35 +87,17 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 	if excludedRepos == nil {
 		excludedRepos = []string{}
 	}
-	return ScanSettings(pool.QueryRow(ctx, `
-		with cleared as (delete from delivery_reconcile_progress)
-		insert into delivery_settings (
-			singleton, deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name,
-			pr_checks_workflow_path, population_authors, excluded_repos,
-			staging_e2e_job_name, staging_apply_job_name, pr_checks_rollup_job_name, updated_by
-		)
-		values (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		on conflict (singleton) do update set
-			deploy_repo = excluded.deploy_repo,
-			deploy_workflow_path = excluded.deploy_workflow_path,
-			production_job_names = excluded.production_job_names,
-			production_apply_step_name = excluded.production_apply_step_name,
-			pr_checks_workflow_path = excluded.pr_checks_workflow_path,
-			population_authors = excluded.population_authors,
-			excluded_repos = excluded.excluded_repos,
-			staging_e2e_job_name = excluded.staging_e2e_job_name,
-			staging_apply_job_name = excluded.staging_apply_job_name,
-			pr_checks_rollup_job_name = excluded.pr_checks_rollup_job_name,
-			last_event_at = null,
-			last_reconcile_at = null,
-			last_error = null,
-			updated_by = excluded.updated_by,
-			updated_at = now()
-		returning `+SettingsColumns,
-		settings.DeployRepo, settings.DeployWorkflowPath, settings.ProductionJobNames, settings.ProductionApplyStepName,
-		settings.PRChecksWorkflowPath, populationAuthors, excludedRepos,
-		settings.StagingE2EJobName, settings.StagingApplyJobName, settings.PRChecksRollupJobName, actorJSON,
-	))
+	row, err := deliverydb.New(pool).PutSettings(ctx, deliverydb.PutSettingsParams{
+		DeployRepo: settings.DeployRepo, DeployWorkflowPath: settings.DeployWorkflowPath,
+		ProductionJobNames: settings.ProductionJobNames, ProductionApplyStepName: settings.ProductionApplyStepName,
+		PrChecksWorkflowPath: settings.PRChecksWorkflowPath, PopulationAuthors: populationAuthors, ExcludedRepos: excludedRepos,
+		StagingE2eJobName: settings.StagingE2EJobName, StagingApplyJobName: settings.StagingApplyJobName,
+		PrChecksRollupJobName: settings.PRChecksRollupJobName, UpdatedBy: actorJSON,
+	})
+	if err != nil {
+		return DeliverySettings{}, err
+	}
+	return settingsFromRow(deliverydb.GetSettingsRow(row))
 }
 
 // RecordEventAt advances delivery_settings.last_event_at to the database's now(): called after
@@ -153,8 +136,7 @@ func RecordReconcileError(ctx context.Context, pool *store.Pool, message string)
 // ReconcileProgressThrough reads one step's recorded progress under scope, or a zero time when
 // the step has none (no row, or a row recorded against another scope).
 func ReconcileProgressThrough(ctx context.Context, pool *store.Pool, step, scope string) (time.Time, error) {
-	var through time.Time
-	err := pool.QueryRow(ctx, `select through from delivery_reconcile_progress where step = $1 and scope = $2`, step, scope).Scan(&through)
+	through, err := deliverydb.New(pool).ReconcileProgressThrough(ctx, deliverydb.ReconcileProgressThroughParams{Step: step, Scope: scope})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil
 	}
@@ -191,19 +173,14 @@ type backfillProgress struct {
 }
 
 func readBackfillProgress(ctx context.Context, pool *store.Pool, step, scope string) (backfillProgress, error) {
-	var row backfillProgress
-	err := pool.QueryRow(ctx, `
-		select through, began_at from delivery_reconcile_progress
-		where step = $1 and scope = $2 and began_at is not null
-	`, step, scope).Scan(&row.through, &row.beganAt)
+	row, err := deliverydb.New(pool).ReadBackfillProgress(ctx, deliverydb.ReadBackfillProgressParams{Step: step, Scope: scope})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return backfillProgress{}, nil
 	}
 	if err != nil {
 		return backfillProgress{}, err
 	}
-	row.found = true
-	return row, nil
+	return backfillProgressFromRow(row), nil
 }
 
 // StartBackfillProgress begins a backfill step over [through, beganAt] under scope. A row already
@@ -605,9 +582,8 @@ func MarkPullRequestUnfetchable(ctx context.Context, pool *store.Pool, repo stri
 // CountUnfetchablePullRequests counts every row MarkPullRequestUnfetchable has marked, for the
 // freshness row's "N pull requests can no longer be fetched from GitHub".
 func CountUnfetchablePullRequests(ctx context.Context, pool *store.Pool) (int, error) {
-	var count int
-	err := pool.QueryRow(ctx, `select count(*) from delivery_pull_requests where unfetchable_at is not null`).Scan(&count)
-	return count, err
+	count, err := deliverydb.New(pool).CountUnfetchablePullRequests(ctx)
+	return int(count), err
 }
 
 // ListPartialPullRequests lists every partial=true row, oldest merge first: the reconcile's cheap
@@ -616,12 +592,11 @@ func CountUnfetchablePullRequests(ctx context.Context, pool *store.Pool) (int, e
 // partial row) can be in any repository the population authors merge into, not just the
 // configured deploy repository.
 func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryPullRequest, error) {
-	return listPullRequests(ctx, pool, `
-		select `+PullRequestColumns+`
-		from delivery_pull_requests
-		where partial and unfetchable_at is null
-		order by repo, number
-	`)
+	rows, err := deliverydb.New(pool).ListPartialPullRequests(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return pullRequestsFromRows(rows), nil
 }
 
 // attributionInputsUnread is the condition on a delivery_pull_requests row whose attribution
@@ -641,13 +616,11 @@ const attributionInputsUnread = `(attribution_title_keys is null or attribution_
 // the backfill reads (attributionInputsUnread), newest merge first: the reconcile's backfill of
 // them, through delivery_pull_requests_attribution_unread.
 func ListUnreadAttributionPullRequests(ctx context.Context, pool *store.Pool, limit int) ([]DeliveryPullRequest, error) {
-	return listPullRequests(ctx, pool, `
-		select `+PullRequestColumns+`
-		from delivery_pull_requests
-		where `+attributionInputsUnread+` and not partial and unfetchable_at is null
-		order by merged_at desc nulls last, repo, number
-		limit $1
-	`, limit)
+	rows, err := deliverydb.New(trialDB{Queryer: pool, lastArg: limit}).ListUnreadAttributionPullRequests(ctx, int32(limit))
+	if err != nil {
+		return nil, err
+	}
+	return pullRequestsFromRows(rows), nil
 }
 
 func listPullRequests(ctx context.Context, pool *store.Pool, query string, args ...any) ([]DeliveryPullRequest, error) {
@@ -887,9 +860,7 @@ func jobUnfinished(job DeliveryRunJob) bool {
 // RunTracked reports whether repo's run runID is stored: the job consumer reads GitHub only for a
 // run Dispatch already tracks, so a job event of any other run costs this one indexed read.
 func RunTracked(ctx context.Context, q store.Queryer, repo string, runID int64) (bool, error) {
-	var tracked bool
-	err := q.QueryRow(ctx, `select exists(select 1 from delivery_runs where repo = $1 and run_id = $2)`, repo, runID).Scan(&tracked)
-	return tracked, err
+	return deliverydb.New(trialDB{Queryer: q}).RunTracked(ctx, deliverydb.RunTrackedParams{Repo: repo, RunID: runID})
 }
 
 // MarkRunJobsUnfetchable records that repo's run_id's job listing answered a permanent 404
@@ -914,10 +885,7 @@ func MarkRunJobsUnfetchable(ctx context.Context, pool *store.Pool, repo string, 
 // installation are permanently gone, rather than repeating the same failing call on every further
 // pass within the reconcile overlap window.
 func RunJobsUnfetchable(ctx context.Context, pool *store.Pool, repo string, runID int64) (bool, error) {
-	var unfetchableAt *time.Time
-	err := pool.QueryRow(ctx, `
-		select jobs_unfetchable_at from delivery_runs where repo = $1 and run_id = $2
-	`, repo, runID).Scan(&unfetchableAt)
+	unfetchableAt, err := deliverydb.New(pool).RunJobsUnfetchable(ctx, deliverydb.RunJobsUnfetchableParams{Repo: repo, RunID: runID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
@@ -991,21 +959,13 @@ func ListRunIDsSkippingJobs(ctx context.Context, pool *store.Pool, repo string, 
 // order, whatever order GitHub listed them in or the table's scan answers them in, so a run the
 // live Delivery hub already sent is not sent again only because its jobs came back reordered.
 func ListRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64) ([]DeliveryRunJob, error) {
-	rows, err := pool.Query(ctx, `select `+JobColumns+` from delivery_run_jobs where repo = $1 and run_id = $2`, repo, runID)
+	rows, err := deliverydb.New(pool).ListRunJobs(ctx, deliverydb.ListRunJobsParams{Repo: repo, RunID: runID})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	jobs := []DeliveryRunJob{}
-	for rows.Next() {
-		job, err := ScanJob(rows)
-		if err != nil {
-			return nil, err
-		}
-		jobs = append(jobs, job)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	jobs := make([]DeliveryRunJob, len(rows))
+	for i, row := range rows {
+		jobs[i] = jobFromRow(row)
 	}
 	slices.SortFunc(jobs, compareRunJobs)
 	return jobs, nil
@@ -1282,18 +1242,14 @@ type windowRuns struct {
 // `event=pull_request` listings. Bounded by maxRunsPerWindow, as listRuns is;
 // delivery_runs_kind_started_at serves the filter and order.
 func listRunsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) ([]DeliveryRun, error) {
-	rows, err := q.Query(ctx, `
-		select `+RunColumns+`
-		from delivery_runs
-		where repo = $1 and kind = $2 and started_at >= $3 and started_at < $4
-			and ($5 = '' or head_branch = $5) and ($6 = '' or event = $6)
-		order by started_at, run_id
-		limit $7
-	`, repo, string(kind), from, to, branch, event, maxRunsPerWindow)
+	rows, err := deliverydb.New(trialDB{Queryer: q}).ListRunsStartedIn(ctx, deliverydb.ListRunsStartedInParams{
+		Repo: repo, Kind: string(kind), StartedAt: from, StartedAt_2: to,
+		Column5: branch, Column6: event, Limit: maxRunsPerWindow,
+	})
 	if err != nil {
 		return nil, err
 	}
-	return collectRuns(rows)
+	return runsFromRows(rows), nil
 }
 
 // deployRunsOnMain is the deploy runs on main of a repository ($1), whatever their event: the
@@ -1304,11 +1260,11 @@ const deployRunsOnMain = `from delivery_runs where repo = $1 and kind = 'deploy'
 // listDeployRunsOnMain lists every deploy run on main of repo, in listRunsStartedIn's order and
 // with no limit: HistoryRows' runs.
 func listDeployRunsOnMain(ctx context.Context, pool *store.Pool, repo string) ([]DeliveryRun, error) {
-	rows, err := pool.Query(ctx, `select `+RunColumns+` `+deployRunsOnMain+` order by started_at, run_id`, repo)
+	rows, err := deliverydb.New(pool).ListDeployRunsOnMain(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	return collectRuns(rows)
+	return runsFromRows(rows), nil
 }
 
 // listDeployRunJobsOnMain lists the jobs named names of every deploy run on main of repo, keyed by
@@ -1394,14 +1350,13 @@ const maxPullRequestsPerWindow = 50_000
 // null) is never in range and so never appears here — exactly right, since its lead time and
 // shipped status are not yet knowable.
 func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to time.Time) ([]DeliveryPullRequest, error) {
-	rows, err := q.Query(ctx, `
-		select `+PullRequestColumns+`
-		from delivery_pull_requests
-		where merged_at >= $1 and merged_at < $2
-		order by merged_at, (repo || '#' || number) collate "C"
-		limit $3
-	`, from, to, maxPullRequestsPerWindow)
-	return scanPullRequests(rows, err)
+	rows, err := deliverydb.New(trialDB{Queryer: q}).ListPullRequestsInWindow(ctx, deliverydb.ListPullRequestsInWindowParams{
+		MergedAt: &from, MergedAt_2: &to, Limit: maxPullRequestsPerWindow,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return pullRequestsFromRows(rows), nil
 }
 
 // listRepoPullRequestsInWindow lists every population pull request of repo merged in [from, to),
@@ -1409,14 +1364,13 @@ func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to tim
 // Deploys.Earlier, which Containment restricts to the deploy repository so pull requests of other
 // repositories neither enter Earlier nor consume its row limit before a repository's first deploy.
 func listRepoPullRequestsInWindow(ctx context.Context, q store.Queryer, repo string, from, to time.Time) ([]DeliveryPullRequest, error) {
-	rows, err := q.Query(ctx, `
-		select `+PullRequestColumns+`
-		from delivery_pull_requests
-		where repo = $1 and merged_at >= $2 and merged_at < $3
-		order by merged_at, (repo || '#' || number) collate "C"
-		limit $4
-	`, repo, from, to, maxPullRequestsPerWindow)
-	return scanPullRequests(rows, err)
+	rows, err := deliverydb.New(trialDB{Queryer: q}).ListRepoPullRequestsInWindow(ctx, deliverydb.ListRepoPullRequestsInWindowParams{
+		Repo: repo, MergedAt: &from, MergedAt_2: &to, Limit: maxPullRequestsPerWindow,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return pullRequestsFromRows(rows), nil
 }
 
 func scanPullRequests(rows pgx.Rows, err error) ([]DeliveryPullRequest, error) {
@@ -1429,16 +1383,11 @@ func scanPullRequests(rows pgx.Rows, err error) ([]DeliveryPullRequest, error) {
 // listPullRequestsMergedBefore lists every population pull request merged before to, in
 // ListPullRequestsInWindow's order and with no limit: HistoryRows' pull requests.
 func listPullRequestsMergedBefore(ctx context.Context, pool *store.Pool, to time.Time) ([]DeliveryPullRequest, error) {
-	rows, err := pool.Query(ctx, `
-		select `+PullRequestColumns+`
-		from delivery_pull_requests
-		where merged_at < $1
-		order by merged_at, (repo || '#' || number) collate "C"
-	`, to)
+	rows, err := deliverydb.New(pool).ListPullRequestsMergedBefore(ctx, &to)
 	if err != nil {
 		return nil, err
 	}
-	return collectPullRequests(rows)
+	return pullRequestsFromRows(rows), nil
 }
 
 func collectPullRequests(rows pgx.Rows) ([]DeliveryPullRequest, error) {
