@@ -8,10 +8,8 @@ package routes
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -449,16 +447,10 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 		signInUnconfigured(w)
 		return
 	}
-	state, err := randomToken()
-	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "state", codeSigninStartFailed)
-		return
-	}
-	nonce, err := randomToken()
-	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "state", codeSigninStartFailed)
-		return
-	}
+	// Two separate draws of 24 bytes: 192 bits make a state or a nonce nobody can guess, and
+	// nothing reads their length (verifyOAuthState checks only that each is not empty).
+	state := auth.RandomToken("", 24)
+	nonce := auth.RandomToken("", 24)
 	authURL, err := r.ctx.SignIn.AuthURL(req.Context(), r.ctx.hosts.callbackURL(req), state, nonce)
 	if err != nil {
 		// AuthURL fails only while the issuer is not discovered (oidc.ErrIssuerUnavailable).
@@ -1430,12 +1422,4 @@ func writeSignInRefusedPage(w http.ResponseWriter, email string, reason error) {
 <p><a href="/auth/start">Sign in with a different account</a></p>
 </body></html>
 `, message)
-}
-
-func randomToken() (string, error) {
-	buf := make([]byte, 24)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
 }

@@ -2285,11 +2285,7 @@ func sessionSigningKey(boot bootConfig, dataDir string) (auth.SigningKeys, error
 		if boot.DevSignInSharedKey != "" {
 			return auth.SingleSigningKey(devSignInSharedSigningKey(boot.DevSignInSharedKey)), nil
 		}
-		key, err := auth.NewSigningKey()
-		if err != nil {
-			return auth.SigningKeys{}, err
-		}
-		return auth.SingleSigningKey(key), nil
+		return auth.SingleSigningKey(auth.NewSigningKey()), nil
 	}
 	if !boot.SigningKey.Empty() {
 		return boot.SigningKey, nil

@@ -1041,11 +1041,8 @@ func TestNoMintHoldsLegionStatus(t *testing.T) {
 	}
 	t.Run("a row written straight into the table", func(t *testing.T) {
 		for _, scopes := range [][]string{{model.ScopeLegionStatus}, {model.ScopePerson, model.ScopeLegionStatus}} {
-			plaintext, hash, err := newAgentToken()
-			if err != nil {
-				t.Fatalf("make a token: %v", err)
-			}
-			_, err = rig.database.Pool.Exec(context.Background(), `
+			plaintext, hash := newAgentToken()
+			_, err := rig.database.Pool.Exec(context.Background(), `
 				insert into agent_tokens (owner, name, token_hash, prefix, scopes)
 				values ($1, $2, $3, $4, $5)
 			`, brokerTestPerson, "straight", hash[:], plaintext[len("dsp_"):len("dsp_")+agentTokenPrefixLength], scopes)

@@ -384,6 +384,28 @@ func (r *signInRig) startOn(t *testing.T, handler http.Handler, keys auth.Signin
 	return location, cookie
 }
 
+func TestAuthStartDrawsAStateAndANonceOfTwentyFourBytesEach(t *testing.T) {
+	t.Parallel()
+	rig := newSignInRig(t, "")
+	started := time.Now()
+	_, cookie := rig.start(t, "http://dispatch.test/auth/start")
+	signed, ok := verifyOAuthState(rig.ctx.SigningKey, cookie.Value, started)
+	if !ok {
+		t.Fatal("could not verify the signed state cookie")
+	}
+	for _, part := range []struct {
+		name, value string
+	}{{"state", signed.State}, {"nonce", signed.Nonce}} {
+		decoded, err := base64.RawURLEncoding.DecodeString(part.value)
+		if err != nil || len(decoded) != 24 {
+			t.Errorf("%s decodes to %d bytes (err %v), want 24 bytes of base64url", part.name, len(decoded), err)
+		}
+	}
+	if signed.State == signed.Nonce {
+		t.Error("state and nonce are equal, want separate draws")
+	}
+}
+
 // callbackOn delivers the issuer's redirect, code and state, to handler from a browser holding
 // cookie (none when nil).
 func callbackOn(handler http.Handler, code, state string, cookie *http.Cookie) *httptest.ResponseRecorder {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/hkdf"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -108,10 +107,7 @@ func LoadOrCreateSigningKey(path string) (SigningKeys, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return SigningKeys{}, err
 	}
-	key, err := NewSigningKey()
-	if err != nil {
-		return SigningKeys{}, err
-	}
+	key := NewSigningKey()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return SigningKeys{}, fmt.Errorf("create signing key dir: %w", err)
 	}
@@ -123,12 +119,9 @@ func LoadOrCreateSigningKey(path string) (SigningKeys, error) {
 
 // NewSigningKey returns a fresh 32-byte base64url key: the key of a process that must not share
 // cookies with any other (cmd/dispatch's dev sign-in).
-func NewSigningKey() (string, error) {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("random: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
+func NewSigningKey() string {
+	// Draw 256 bits for HMAC-SHA256, which uses the base64url text as the key.
+	return RandomToken("", 32)
 }
 
 func mac(payload, key string) []byte {
