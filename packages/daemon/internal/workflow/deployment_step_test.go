@@ -284,41 +284,60 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 	})
 }
 
-// A move back to step does not say which step where two earlier steps run as step, so it is
-// refused naming the two nearest and the report that names one, and nothing moves; with one
-// earlier step that runs as step, the move goes there and starts its role.
+// A move back to step does not say which step where more than one earlier step runs as step, so
+// it is refused naming the two nearest and the report that names one, and nothing moves; with one
+// earlier step that runs as step, the move goes there and starts its role. The earlier steps are
+// counted before where the task stands in the issue's phase (Walk.placeIn): a task at no act whose
+// issue already stands in accepting stands at the place of the acceptance, and is refused the same
+// way, while the task of a held issue stands at no place of held, so no backward row of held
+// serves the move, which is the refusal it gets.
 func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 	t.Parallel()
-	const refusal = "task a of LEGION-208 has two earlier steps that run as step, %s and %s, so a move back to step does not say which one the " +
-		"task returns to; this move changed nothing. The agent of a step names the place with handoff_complete, the verdict fail and returnTo."
+	const refusal = "task a of LEGION-208 has more than one earlier step that runs as step; the two nearest are %s and %s, so a move back to " +
+		"step does not say which one the task returns to; this move changed nothing. The agent of a step names the place with handoff_complete, " +
+		"the verdict fail and returnTo."
+	const noRow = "a backward move reaches an earlier phase, and no backward row of held serves step; the architect's move of LEGION-208 changed nothing"
 	const reason = "the check missed a case"
+	twoEarlier := []string{"implementer", "checker", "linter", "acceptance:owner"}
 	for _, tc := range []struct {
 		name     string
 		words    []string
+		noAct    bool
+		held     bool
 		two      []record.TaskPlace
-		named    [2]string
 		returnTo record.TaskPlace
+		refused  string
 	}{
-		{"two earlier steps", []string{"implementer", "checker", "linter", "acceptance:owner"}, []record.TaskPlace{stepPlace(2), stepPlace(3)},
-			[2]string{"2 (checker)", "3 (linter)"}, record.TaskPlace{}},
-		{"three earlier steps, the two nearest named", []string{"implementer", "checker", "critic", "linter", "acceptance:owner"},
-			[]record.TaskPlace{stepPlace(3), stepPlace(4)}, [2]string{"3 (critic)", "4 (linter)"}, record.TaskPlace{}},
-		{"one earlier step", []string{"implementer", "checker", "acceptance:owner"}, nil, [2]string{}, stepPlace(2)},
+		{name: "two earlier steps", words: twoEarlier, two: []record.TaskPlace{stepPlace(2), stepPlace(3)},
+			refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)")},
+		{name: "three earlier steps, the two nearest named", words: []string{"implementer", "checker", "critic", "linter", "acceptance:owner"},
+			two: []record.TaskPlace{stepPlace(3), stepPlace(4)}, refused: fmt.Sprintf(refusal, "3 (critic)", "4 (linter)")},
+		{name: "a task at no place in accepting", words: twoEarlier, noAct: true, two: []record.TaskPlace{stepPlace(2), stepPlace(3)},
+			refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)")},
+		{name: "a held issue", words: twoEarlier, held: true, refused: noRow},
+		{name: "one earlier step", words: []string{"implementer", "checker", "acceptance:owner"}, returnTo: stepPlace(2)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Accepting)
-			seedStepsAt(t, pool, root.Key, root.Generation, len(tc.words), map[string]string{"checker": "testing", "critic": "review", "linter": "testing"}, tc.words...)
+			if tc.noAct {
+				seedStepsPlan(t, pool, root.Key, root.Generation, tc.words...)
+			} else {
+				seedStepsAt(t, pool, root.Key, root.Generation, len(tc.words), map[string]string{"checker": "testing", "critic": "review", "linter": "testing"}, tc.words...)
+			}
+			if tc.held {
+				holdFrom(t, pool, root.Key, phase.Accepting)
+			}
 
-			_, w := issueAndWalkOf(t, pool, engine, root.Key)
-			place, found, two := w.backwardPlace(phase.Step)
-			if place != tc.returnTo || found != (tc.two == nil) || !slices.Equal(two, tc.two) {
-				t.Fatalf("backwardPlace(step) = %+v, %t, %+v; want %+v, %t, %+v", place, found, two, tc.returnTo, tc.two == nil, tc.two)
+			issue, w := issueAndWalkOf(t, pool, engine, root.Key)
+			place, found, two := w.backwardPlace(issue.Phase, phase.Step)
+			if want := tc.returnTo != (record.TaskPlace{}); place != tc.returnTo || found != want || !slices.Equal(two, tc.two) {
+				t.Fatalf("backwardPlace(%s, step) = %+v, %t, %+v; want %+v, %t, %+v", issue.Phase, place, found, two, tc.returnTo, want, tc.two)
 			}
 
 			result := applyFacts(t, pool, engine)("move-back", rootsMoveBack(t, pool, engine, root.Key, phase.Step, reason))
-			if tc.two == nil {
+			if tc.refused == "" {
 				if result.Refusal != nil {
 					t.Fatalf("the move back to the one earlier step was refused: %+v", result.Refusal)
 				}
@@ -328,12 +347,11 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 				}
 				return
 			}
-			want := fmt.Sprintf(refusal, tc.named[0], tc.named[1])
-			if result.Refusal == nil || result.Refusal.Code != "BACKWARD_REFUSED" || result.Refusal.Message != want {
-				t.Fatalf("the move back to step = %+v, want BACKWARD_REFUSED %q", result.Refusal, want)
+			if result.Refusal == nil || result.Refusal.Code != "BACKWARD_REFUSED" || result.Refusal.Message != tc.refused {
+				t.Fatalf("the move back to step = %+v, want BACKWARD_REFUSED %q", result.Refusal, tc.refused)
 			}
-			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Accepting {
-				t.Fatalf("after the refused move %s stands in %s, want accepting", root.Key, issue.Phase)
+			if after := issueOf(t, pool, engine, root.Key); after.Phase != issue.Phase {
+				t.Fatalf("after the refused move %s stands in %s, want %s", root.Key, after.Phase, issue.Phase)
 			}
 		})
 	}

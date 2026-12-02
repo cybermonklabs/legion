@@ -2635,10 +2635,10 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 
 // backwardRefusal is why the guard refuses fact, and "" where it does not: the one sentence that
 // names which of the guard's readings failed. served is whether the table holds a backward row of
-// the issue's phase for the move's target. two is the two earlier places of w's task that run as
-// step, nearest first in the task's order (Walk.backwardPlace), where the move names step and
-// more than one serves it: the move does not say which, and the refusal names both and the report
-// that names one.
+// the issue's phase for the move's target. two is, where the move names step and more than one
+// earlier place of w's task runs as step, the two of them nearest where the task stands, the lower
+// first (Walk.backwardPlace): the move does not say which, and the refusal names those two and the
+// report that names one.
 //
 // It is a function of the issue, its walk and the fact alone and reads no pull request, so the
 // rule that a merged change never moves back is none of its readings: backward, which holds the
@@ -2649,9 +2649,9 @@ func backwardRefusal(issue record.Issue, w Walk, fact intake.BackwardMove, serve
 		return fmt.Sprintf("a backward move names the phase it moves to; the %s's move of %s named none, so it changed nothing",
 			fact.Requester, issue.Key)
 	case len(two) == 2:
-		return fmt.Sprintf("task %s of %s has two earlier steps that run as step, %d (%s) and %d (%s), so a move back to step does not say "+
-			"which one the task returns to; this move changed nothing. The agent of a step names the place with handoff_complete, "+
-			"the verdict fail and returnTo.",
+		return fmt.Sprintf("task %s of %s has more than one earlier step that runs as step; the two nearest are %d (%s) and %d (%s), "+
+			"so a move back to step does not say which one the task returns to; this move changed nothing. The agent of a step names "+
+			"the place with handoff_complete, the verdict fail and returnTo.",
 			w.Task, issue.Key, two[0].Position, w.Steps[two[0].Position-1].Role, two[1].Position, w.Steps[two[1].Position-1].Role)
 	case !served:
 		return fmt.Sprintf("a backward move reaches an earlier phase, and no backward row of %s serves %s; the %s's move of %s changed nothing",
@@ -2710,9 +2710,10 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// role acting on a phase that is not its own.
 	//
 	// The table is the one of the issue's walk, so a move back to a phase its task's line does not
-	// hold is served by no row. The move reaches the one earlier place of its task that runs as its
-	// target (backwardPlace); where none or more than one does, no row serves it.
-	target, found, two := w.backwardPlace(fact.To)
+	// hold is served by no row. The move reaches the one place of its task that runs as its target
+	// before where the task stands in the issue's phase (backwardPlace); where the task stands at no
+	// place of that phase, or no earlier place or more than one runs as the target, no row serves it.
+	target, found, two := w.backwardPlace(issue.Phase, fact.To)
 	served := false
 	if found {
 		_, served = w.row(issue.Phase, TriggerBackward, target, Snapshot{Phase: issue.Phase})

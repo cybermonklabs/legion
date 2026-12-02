@@ -98,19 +98,14 @@ func readWalk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 		Place: task.Place, StoppedReason: task.StoppedReason, Version: stored.Version}, nil
 }
 
-// PlaceOf is the first place of w's line that runs as p: the step of the line that runs as p, at
-// its place from 1, or the retro or the merge at place 0. A phase the line does not hold has no
-// place. Two steps that run as step are two places, so a reader of where the task stands reads
-// placeIn, and PlaceOf serves a phase that stands once in its line.
+// PlaceOf is the first place of w's line that runs as p, the place of the first position of the
+// line that holds p (placeAt): the step of the line that runs as p, at its place from 1, or the
+// retro or the merge at place 0. A phase the line does not hold has no place. Two steps that run as
+// step are two places, so a reader of where the task stands reads placeIn, and PlaceOf serves a
+// phase that stands once in its line.
 func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
-	switch p {
-	case phase.Retro:
-		return record.TaskPlace{Kind: record.PlaceRetro}, true
-	case phase.Merging:
-		return record.TaskPlace{Kind: record.PlaceMerge}, true
-	}
-	if at := slices.Index(w.steps(), p); at >= 0 {
-		return record.TaskPlace{Kind: record.PlaceStep, Position: at + 1}, true
+	if at := slices.Index(w.Line, p); at >= 0 {
+		return placeAt(w.Line, at), true
 	}
 	return record.TaskPlace{}, false
 }
@@ -137,18 +132,15 @@ func (w Walk) steps() []phase.Phase {
 	return record.LineSteps(w.Line)
 }
 
-// MovesBack says whether row moves w's task back by the task's own order. A stored walk compares
-// the row's two places (record.TaskPlace.Rank): an earlier step by its place, every step before
-// the retro, the retro before the merge, so a move from step 3 back to step 2 goes back though both
-// run as step.
-// A run with no plan rows walks today's line, so this is phase.MovesBack of the row's two phases
-// for it. A task in another order than today's so counts its move back from testing to reviewing
-// (the steps `implementer reviewer tester`), and not the review's approval from reviewing to
-// testing, which moves it on.
+// MovesBack says whether row moves w's task back by the task's own order: whether the row's
+// ToPlace ranks below its FromPlace (record.TaskPlace.Rank), an earlier step by its place, every
+// step before the retro, the retro before the merge. So a move from step 3 back to step 2 goes back
+// though both run as step, and a task in another order than today's counts its move back from
+// testing to reviewing (the steps `implementer reviewer tester`), and not the review's approval
+// from reviewing to testing, which moves it on. A walk with no plan rows walks today's line,
+// phase.Order, whose places rank its phases in that order, so its answer for each row of its
+// table is phase.MovesBack's of the row's two phases.
 func (w Walk) MovesBack(row Row) bool {
-	if !w.Stored {
-		return phase.MovesBack(row.From, row.To)
-	}
 	return row.ToPlace.Kind != "" && row.ToPlace.Rank() < row.FromPlace.Rank()
 }
 
@@ -229,13 +221,13 @@ func (e *Engine) writeIssueOn(ctx context.Context, tx pgx.Tx, issue record.Issue
 }
 
 // row is the row of w's table that moves an issue standing in from on trigger, into target where
-// a target is named (the zero place names none), whose guard admits snapshot. A stored walk takes
-// the row out of the place its task stands at in from (Row.FromPlace, Walk.placeIn) and into
-// target (Row.ToPlace), so two steps that run as one phase take their own rows; its table holds a
-// return from each step to each step before it (StoredTableOf), so a failed step returns its work
-// to the step its plan reads (returnTarget, or the step a completion names), which is an earlier
-// step of the task's line but not always implementing. A walk with no plan rows reads no place of
-// a row: its target is the phase that place derives on today's line.
+// a target is named (the zero place names none), whose guard admits snapshot: the row out of the
+// place w's task stands at in from (Row.FromPlace, Walk.placeIn) and into target (Row.ToPlace),
+// so two steps that run as one phase take their own rows. A walk with no plan rows walks today's
+// line, where each phase stands at one place, so its rows are today's by their phases alone. A
+// stored walk's table holds a return from each step to each step before it (StoredTableOf), so a
+// failed step returns its work to the step its plan reads (returnTarget, or the step a completion
+// names), which is an earlier step of the task's line but not always implementing.
 func (w Walk) row(from phase.Phase, trigger TriggerKind, target record.TaskPlace, snapshot Snapshot) (Row, bool) {
 	named := target != (record.TaskPlace{})
 	at, _ := w.placeIn(from)
@@ -243,10 +235,7 @@ func (w Walk) row(from phase.Phase, trigger TriggerKind, target record.TaskPlace
 		if row.From != from || row.Trigger != trigger || (row.Guard != nil && !row.Guard(snapshot)) {
 			continue
 		}
-		if w.Stored && (row.FromPlace != at || named && row.ToPlace != target) {
-			continue
-		}
-		if !w.Stored && named && row.To != record.PhaseAt(w.Line, target, record.TaskRunning) {
+		if row.FromPlace != at || named && row.ToPlace != target {
 			continue
 		}
 		return row, true
@@ -377,22 +366,25 @@ func (w Walk) placeOfRole(role claim.Role) (record.TaskPlace, bool) {
 	return record.TaskPlace{}, false
 }
 
-// backwardPlace is the place a move back of w's task to the phase to reaches, ok false where none
-// serves it: for a walk with no plan rows, and for a stored task at no act (Walk.placeIn), the
-// place of to on the line, whose phases each stand once there (PlaceOf); for a stored walk the
-// one place before w.Place whose step, retro or merge runs as to. Where no earlier place runs as
-// to, or more than one does (two steps that run as step), no backward row serves the move. Where
-// to is step and two or more places before w.Place run as step, its third answer is the two of
-// them nearest w.Place, the lower first, which the move's refusal names (backwardRefusal); it is
-// nil in every other case.
-func (w Walk) backwardPlace(to phase.Phase) (record.TaskPlace, bool, []record.TaskPlace) {
-	if !w.Stored || w.Place.Kind == "" {
-		place, ok := w.PlaceOf(to)
-		return place, ok, nil
+// backwardPlace is the place a move back of w's task, whose issue stands in from, to the phase to
+// reaches, ok false where none serves it: the one place of w's line that runs as to and ranks
+// below where the task stands in from (Walk.placeIn, record.TaskPlace.Rank). A walk with no plan
+// rows walks today's line, where each phase stands once, so that is the place of to where to
+// stands before from. A stored walk counts the places before the one its task stands at, or,
+// for a task at no act whose issue already stands in a step, before the first place of from.
+// Where the task stands at no place of from, as for an issue held or done, no place serves the
+// move, and none does where no earlier place runs as to, or more than one does (two steps that run
+// as step). Where to is step and more than one earlier place runs as step, its third answer is the
+// two of them nearest where the task stands, the lower first, which the move's refusal names; it
+// is nil in every other case.
+func (w Walk) backwardPlace(from, to phase.Phase) (record.TaskPlace, bool, []record.TaskPlace) {
+	at, standing := w.placeIn(from)
+	if !standing {
+		return record.TaskPlace{}, false, nil
 	}
 	var found []record.TaskPlace
-	for at, p := range w.Line {
-		if place := placeAt(w.Line, at); p == to && place.Rank() < w.Place.Rank() {
+	for i, p := range w.Line {
+		if place := placeAt(w.Line, i); p == to && place.Rank() < at.Rank() {
 			found = append(found, place)
 		}
 	}

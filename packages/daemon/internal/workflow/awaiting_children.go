@@ -635,12 +635,12 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 		return w.noPlaceOfStart(issue.Key, held.Start)
 	}
 	if rebuilt {
-		place, back.Phase, _ = w.returnPlace(held.Start)
+		place, back.Phase = w.returnPlace(held.Start)
 	}
 	if err := e.moveTask(ctx, tx, &back, &w, back.Phase, place, record.TaskRunning); err != nil {
 		return err
 	}
-	role := RoleFor(back.Phase)
+	role := back.RoleAt(back.Phase)
 	starts := role != "" && role != claim.RoleArchitect
 	// The owner's acceptance starts no worker, and its owner is told it with the whole task the
 	// agent of the step would get, as a worker's start is given its own (start,
@@ -698,7 +698,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 // decorates it once (start). rebuilt is a held testing, reviewing or accepting that comes back on
 // an open pull request as the first step of the walk after the implementer's (record.ReturnStep):
 // its task is built as a transition builds one (task) over the implementer's phases row, so it
-// carries the Handoff line of the implementer's last handoff, which the tester or the reviewer
+// carries the Handoff line of the implementer's last handoff, which the worker of that step
 // reads, with a reason that names the step it starts, the held start and its reason. Every other
 // start goes back on the task it held, which carries the reason its transition wrote. Either task
 // names the children of held that merged during the wait (mergedChildren).
@@ -839,28 +839,26 @@ func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 		issue.Key, openChildNames(open), act, back, ending)), nil
 }
 
-// returnPlace is where the return out of awaiting_children takes a start held at start
-// (ReturnFromChildren), on w, the walk of the issue's run, whose task stood at the held start's
-// place through the wait (awaitChildren): the place it starts, the phase that place runs as, and
-// whether the held start comes back past the implementer's step (record.ReturnsPastImplementing).
-// A held testing, reviewing or accepting whose place stands after the implementer's step comes
-// back as the first step after it, read by its place, so a step of a role the deployment defines
-// there is the one at that place and not the first that runs as step. Every other held start
-// comes back at its own place. A walk that holds no place of start answers the zero place and
-// start itself; ReturnFromChildren refuses that miss on a walk with plan rows before it asks
-// (noPlaceOfStart), so the miss reaches returnPlace only on a walk with none, which moves no task
-// (moveTask).
-func (w Walk) returnPlace(start phase.Phase) (record.TaskPlace, phase.Phase, bool) {
+// returnPlace is where the return out of awaiting_children takes a start held at start, on w, the
+// walk of the issue's run, whose task stood at the held start's place through the wait
+// (awaitChildren): the place it starts and the phase that place runs as. A held testing,
+// reviewing or accepting whose place stands after the implementer's step comes back as the first
+// step after it, read by its place, so a step of a role the deployment defines there is the one at
+// that place and not the first that runs as step. Every other held start comes back at its own
+// place. A walk that holds no place of start answers the zero place and start itself: a walk with
+// no plan rows moves no task (moveTask), and the return of a walk with plan rows whose task stands
+// at no place of start is refused before it asks (noPlaceOfStart).
+func (w Walk) returnPlace(start phase.Phase) (record.TaskPlace, phase.Phase) {
 	held, ok := w.placeIn(start)
 	if !ok || !record.ReturnsPastImplementing(start) || held.Kind != record.PlaceStep {
-		return held, start, false
+		return held, start
 	}
 	steps := w.steps()
 	implementing := slices.Index(steps, phase.Implementing)
 	if implementing < 0 || held.Position-1 <= implementing {
-		return held, start, false
+		return held, start
 	}
-	return placeAt(w.Line, implementing+1), steps[implementing+1], true
+	return placeAt(w.Line, implementing+1), steps[implementing+1]
 }
 
 // noPlaceOfStart is the error that refuses the return out of awaiting_children of w's task, the
