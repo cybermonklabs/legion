@@ -32,6 +32,12 @@ import (
 // owed it, so the window cannot fail a correct relay; it can only miss a frame sent later.
 const backlinkQuiet = 300 * time.Millisecond
 
+// backlinkQuietWhy is the why of each quiet span (testwait.Span) here: a frame the relay did not
+// send leaves no state on the server to read, the row names no later frame to wait for, and the
+// socket's server does real network I/O, which synctest cannot wait on.
+const backlinkQuietWhy = "a frame the relay did not send leaves no state on the server to read, the row names no later frame to wait for, " +
+	"and the socket's server does real network I/O, which synctest cannot wait on"
+
 // backlinkRelayRig is a live socket server over a database of its own, with this build's count
 // definition registered and a worker of it the test passes itself, as no test server runs the mark
 // loop. Its relay redials within milliseconds, reads again within milliseconds of a failed read, and
@@ -325,12 +331,12 @@ func TestBacklinkCountView(t *testing.T) {
 		client := rig.dial(t, asUser("alice"))
 		client.subscribeBacklink(t, "counted", counted)
 		client.subscribeBacklink(t, "uncounted", uncounted)
-		client.quiet(t, backlinkQuiet, quietWhy, "two subscriptions that each had their one frame")
+		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "two subscriptions that each had their one frame")
 		rig.listening(t)
 		rig.cite(t, host, counted)
 		rig.settle(t)
 		client.backlinkCount(t, "counted", counted)
-		client.quiet(t, backlinkQuiet, quietWhy, "the frame of the one count stored")
+		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "the frame of the one count stored")
 	})
 
 	// An issue the caller may not read is refused as one that does not exist, and starts nothing.
@@ -360,7 +366,7 @@ func TestBacklinkCountView(t *testing.T) {
 				t.Fatal("the relay holds a subscription it refused, or dialed for it")
 			}
 			rig.recount(t, key)
-			client.quiet(t, backlinkQuiet, quietWhy, "a refused subscription's issue counted")
+			client.quiet(t, backlinkQuiet, backlinkQuietWhy, "a refused subscription's issue counted")
 			if row.name == "denied-issue" {
 				// The project's owner may read it, and is answered.
 				owner := rig.dial(t, asUser("bob"))
@@ -388,8 +394,8 @@ func TestBacklinkCountView(t *testing.T) {
 		rig.settle(t)
 		here.backlinkCount(t, "here", target)
 		there.backlinkCount(t, "there", target)
-		here.quiet(t, backlinkQuiet, quietWhy, "the one count, on the first process")
-		there.quiet(t, backlinkQuiet, quietWhy, "the one count, on the second process")
+		here.quiet(t, backlinkQuiet, backlinkQuietWhy, "the one count, on the first process")
+		there.quiet(t, backlinkQuiet, backlinkQuietWhy, "the one count, on the second process")
 	})
 
 	// A reader who loses the right between the subscribe and a count is sent nothing for it.
@@ -406,7 +412,7 @@ func TestBacklinkCountView(t *testing.T) {
 		rig.makePrivate(t, "ACME", "bob")
 		rig.recount(t, target)
 		kept.backlinkCount(t, "b", target)
-		revoked.quiet(t, backlinkQuiet, quietWhy, "a count of an issue the reader may no longer read")
+		revoked.quiet(t, backlinkQuiet, backlinkQuietWhy, "a count of an issue the reader may no longer read")
 	})
 
 	// A socket whose credential expires closes, and its subscription leaves the relay with it.
@@ -470,7 +476,7 @@ func TestBacklinkCountView(t *testing.T) {
 		rig.listening(t)
 		rig.recount(t, target)
 		client.backlinkCount(t, "kept", target)
-		client.quiet(t, backlinkQuiet, quietWhy, "a count after one of the socket's two views was unsubscribed")
+		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "a count after one of the socket's two views was unsubscribed")
 	})
 
 	// The relay keeps its listener while any subscription holds it and lets it go with the last;
@@ -500,8 +506,8 @@ func TestBacklinkCountView(t *testing.T) {
 		})
 		dialed := len(rig.dials.dialed())
 		rig.recount(t, target)
-		first.quiet(t, backlinkQuiet, quietWhy, "a count with no subscription held")
-		second.quiet(t, backlinkQuiet, quietWhy, "a count with no subscription held")
+		first.quiet(t, backlinkQuiet, backlinkQuietWhy, "a count with no subscription held")
+		second.quiet(t, backlinkQuiet, backlinkQuietWhy, "a count with no subscription held")
 		first.subscribeBacklink(t, "again", target)
 		rig.listening(t)
 		if got := len(rig.dials.dialed()); got != dialed+1 {
@@ -549,10 +555,10 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		client := rig.dial(t, asUser("alice"))
 		client.subscribeBacklink(t, "b", target)
 		rig.recount(t, target)
-		client.quiet(t, backlinkQuiet, quietWhy, "a count stored before the relay's first LISTEN, while it cannot listen")
+		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "a count stored before the relay's first LISTEN, while it cannot listen")
 		rig.mendListener()
 		client.backlinkCount(t, "b", target)
-		client.quiet(t, backlinkQuiet, quietWhy, "the one count the LISTEN's scan found")
+		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "the one count the LISTEN's scan found")
 	})
 
 	// A count that commits after the LISTEN and before the scan's read: the listener hears it, the
@@ -568,10 +574,10 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		rig.mendListener()
 		testwait.Receive(t, "the scan after the relay's LISTEN to stand at the hold", hold.standing)
 		rig.recount(t, target)
-		client.quiet(t, backlinkQuiet, quietWhy, "a count while the relay's scan stands held")
+		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "a count while the relay's scan stands held")
 		rig.relay.releaseScans()
 		client.backlinkCount(t, "b", target)
-		client.quiet(t, backlinkQuiet, quietWhy, "a count both the listener and the scan saw")
+		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "a count both the listener and the scan saw")
 	})
 
 	// A count that commits after the scan's read: the read missed it, and the listener hears it.
@@ -597,7 +603,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		rig.recount(t, target)
 		close(proceed)
 		client.backlinkCount(t, "b", target)
-		client.quiet(t, backlinkQuiet, quietWhy, "a count the scan's read missed")
+		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "a count the scan's read missed")
 	})
 
 	// A scan whose read fails reads again after a wait, and sends nothing before a read succeeds.
@@ -621,10 +627,10 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		rig.recount(t, target)
 		rig.mendListener()
 		testwait.Receive(t, "the scan's second read, after its first failed", retrying)
-		client.quiet(t, backlinkQuiet, quietWhy, "a scan whose only read so far failed")
+		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "a scan whose only read so far failed")
 		close(proceed)
 		client.backlinkCount(t, "b", target)
-		client.quiet(t, backlinkQuiet, quietWhy, "the one count the scan's second read found")
+		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "the one count the scan's second read found")
 		rig.retries.Lock()
 		attempts := rig.retries.attempts
 		rig.retries.Unlock()
@@ -668,7 +674,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		}
 		rig.mendListener()
 		client.backlinkCount(t, "b", target)
-		client.quiet(t, backlinkQuiet, quietWhy, "the one count of an author's part")
+		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "the one count of an author's part")
 	})
 
 	// The fill's first count of an issue makes a pair the subscription's position holds none of.
@@ -699,7 +705,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		}
 		rig.mendListener()
 		client.backlinkCount(t, "b", target)
-		client.quiet(t, backlinkQuiet, quietWhy, "the fill's one count of the issue")
+		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "the fill's one count of the issue")
 	})
 
 	// Another build's definition counts an issue this process's definition holds no count of.
@@ -726,7 +732,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		}
 		rig.mendListener()
 		client.backlinkCount(t, "b", target)
-		client.quiet(t, backlinkQuiet, quietWhy, "the other definition's count")
+		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "the other definition's count")
 	})
 
 	// A subscription made during the break reads its own position and moves no earlier one's.
@@ -750,11 +756,11 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		}
 		later := rig.dial(t, asUser("bob"))
 		later.subscribeBacklink(t, "b", target)
-		earlier.quiet(t, backlinkQuiet, quietWhy, "a count during the break, before the LISTEN")
+		earlier.quiet(t, backlinkQuiet, backlinkQuietWhy, "a count during the break, before the LISTEN")
 		rig.mendListener()
 		earlier.backlinkCount(t, "a", target)
-		earlier.quiet(t, backlinkQuiet, quietWhy, "the one count the earlier subscription missed")
-		later.quiet(t, backlinkQuiet, quietWhy, "a count the later subscription read at its subscribe")
+		earlier.quiet(t, backlinkQuiet, backlinkQuietWhy, "the one count the earlier subscription missed")
+		later.quiet(t, backlinkQuiet, backlinkQuietWhy, "a count the later subscription read at its subscribe")
 	})
 
 	// A reader who lost the right during the break is sent nothing; one who kept it is.
@@ -768,7 +774,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		rig.makePrivate(t, "ACME", "bob")
 		rig.mendListener()
 		kept.backlinkCount(t, "b", target)
-		revoked.quiet(t, backlinkQuiet, quietWhy, "a count of an issue the reader may no longer read")
+		revoked.quiet(t, backlinkQuiet, backlinkQuietWhy, "a count of an issue the reader may no longer read")
 	})
 }
 
@@ -802,7 +808,7 @@ func TestTheNoticeIsNoEvent(t *testing.T) {
 	rig.listening(t)
 	rig.settle(t)
 	client.backlinkCount(t, "b", target)
-	client.quiet(t, backlinkQuiet, quietWhy, "the event feed beside a stored count's frame")
+	client.quiet(t, backlinkQuiet, backlinkQuietWhy, "the event feed beside a stored count's frame")
 	if got := eventHead(t, rig.database); got != head {
 		t.Fatalf("the event log's head moved from %d to %d with the count", head, got)
 	}
