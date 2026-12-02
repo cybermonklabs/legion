@@ -45,8 +45,8 @@ func newStepFixture() *stepFixture {
 		cloudsql: map[string]any{"limit_cores": 16.0, "cores_mean": 6.2, "cores_peak_60s": 9.1, "utilization_mean": 0.3875, "memory_bytes_mean": 21.0 * (1 << 30)},
 		statements: map[string]any{
 			"statements": []any{
-				map[string]any{"query": "select * from comments where issue_id = $1", "calls": 412_000, "mean_ms": 18.4, "total_ms": 7_580_800},
-				map[string]any{"query": "insert into comments ...", "calls": 190_000, "mean_ms": 9.1, "total_ms": 1_729_000},
+				map[string]any{"queryid": 101, "query": "select * from comments where issue_id = $1", "calls_increase": 412_000, "total_exec_time_increase": 7_580_800, "rows_increase": 412_000, "shared_blks_read_increase": 1_200, "shared_blks_hit_increase": 9_000_000},
+				map[string]any{"queryid": 102, "query": "insert into comments ...", "calls_increase": 190_000, "total_exec_time_increase": 1_729_000, "rows_increase": 190_000, "shared_blks_read_increase": 50, "shared_blks_hit_increase": 400_000},
 			},
 			"lock_waits": []any{
 				map[string]any{"lock_type": "transactionid", "target": "xid 912", "mode": "ShareLock",

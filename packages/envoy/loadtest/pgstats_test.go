@@ -14,56 +14,33 @@ import (
 	"time"
 )
 
-// The columns pg_stat_statements offers, by version: 1.8 and later renamed total_time and
-// mean_time to total_exec_time and mean_exec_time, and a build of the extension that is older
-// than 1.8 still answers the old names (pg_stat_statements' own history).
-var (
-	pgCols18 = []string{"userid", "dbid", "queryid", "query", "calls", "total_exec_time", "min_exec_time",
-		"mean_exec_time", "rows", "shared_blks_hit", "shared_blks_read"}
-	pgColsOld = []string{"userid", "dbid", "queryid", "query", "calls", "total_time", "mean_time", "rows",
-		"shared_blks_hit", "shared_blks_read"}
-)
-
-// pgResetVoid and pgResetTimestamp are the two shapes of pg_stat_statements_reset the catalogue
-// holds: the one every version since 1.5 offers, whose three arguments all have defaults and
-// which returns void, and 1.11's, which returns the time of the reset.
-var (
-	pgResetVoid = pgResetFunc{
-		Name: "pg_stat_statements_reset", Signature: "pg_stat_statements_reset(oid,oid,bigint)",
-		NArgs: 3, NDefaults: 3, Result: "void",
-	}
-	pgResetTimestamp = pgResetFunc{
-		Name: "pg_stat_statements_reset", Signature: "pg_stat_statements_reset(oid,oid,bigint,boolean)",
-		NArgs: 4, NDefaults: 4, Result: "timestamp with time zone",
-	}
-)
-
 // fakePGStats is a Postgres these collectors can be run whole against: it answers the catalogue
-// reads from its fields, hands out one lock-wait answer per sample, and records what was called.
+// reads from its fields, hands out the window's two edge reads in order, one lock-wait answer per
+// sample, and records what was called.
 type fakePGStats struct {
 	mu sync.Mutex
 
 	name, version, extension string
-	statementCols, lockCols  []string
-	resets                   []pgResetFunc
-	statements               []pgStatementRow
+	lockCols                 []string
+	// startStatements and endStatements are the window's two edge reads of pg_stat_statements,
+	// handed out in that order; startDealloc and endDealloc the dealloc counter at each edge.
+	startStatements, endStatements []pgStatementReading
+	startDealloc, endDealloc       int64
 	// lockSamples are handed out in order; the last one repeats once they run out.
 	lockSamples [][]pgLockObservation
 	// sizes are handed out in order, one per databaseSize call.
 	sizes []int64
 
 	// The failures a test asks for.
-	resetErr, statementsErr, lockErr, sizeErr error
+	startReadErr, endReadErr, deallocErr, lockErr, sizeErr error
 
 	// What the collector did.
-	resetCall   string
-	resetCalls  int
-	lockReads   int
-	sizeReads   int
-	topAsked    int
-	colsAsked   pgStatementColumns
-	closed      bool
-	waitstartOn bool
+	windowReads  int
+	deallocReads int
+	lockReads    int
+	sizeReads    int
+	closed       bool
+	waitstartOn  bool
 }
 
 func (f *fakePGStats) database(context.Context) (string, error)      { return f.name, nil }
@@ -77,39 +54,45 @@ func (f *fakePGStats) extensionVersion(_ context.Context, name string) (string, 
 }
 
 func (f *fakePGStats) relationColumns(_ context.Context, relation string) ([]string, error) {
-	switch relation {
-	case pgStatementsExtension:
-		return f.statementCols, nil
-	case "pg_locks":
+	if relation == "pg_locks" {
 		return f.lockCols, nil
 	}
 	return nil, fmt.Errorf("the fake holds no relation %s", relation)
 }
 
-func (f *fakePGStats) resetFunctions(context.Context) ([]pgResetFunc, error) { return f.resets, nil }
-
-func (f *fakePGStats) callReset(_ context.Context, fn pgResetFunc) (string, error) {
+// windowStatements hands out the start edge on its first call and the end edge after, so one run
+// reads both edges of the window from the fake's two seeded reads.
+func (f *fakePGStats) windowStatements(context.Context) ([]pgStatementReading, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.resetCalls++
-	f.resetCall = pgResetCall(fn)
-	if f.resetErr != nil {
-		return "", f.resetErr
+	i := f.windowReads
+	f.windowReads++
+	if i == 0 {
+		if f.startReadErr != nil {
+			return nil, f.startReadErr
+		}
+		return f.startStatements, nil
 	}
-	if strings.EqualFold(fn.Result, "void") {
-		return "", nil
+	if f.endReadErr != nil {
+		return nil, f.endReadErr
 	}
-	return "2026-11-06T09:00:00Z", nil
+	return f.endStatements, nil
 }
 
-func (f *fakePGStats) topStatements(_ context.Context, cols pgStatementColumns, top int) ([]pgStatementRow, error) {
+// statementsDealloc hands out the start counter first and the end counter after, so a test that
+// raises the end above the start makes the ranked list partial.
+func (f *fakePGStats) statementsDealloc(context.Context) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.colsAsked, f.topAsked = cols, top
-	if f.statementsErr != nil {
-		return nil, f.statementsErr
+	i := f.deallocReads
+	f.deallocReads++
+	if f.deallocErr != nil {
+		return 0, f.deallocErr
 	}
-	return f.statements, nil
+	if i == 0 {
+		return f.startDealloc, nil
+	}
+	return f.endDealloc, nil
 }
 
 func (f *fakePGStats) lockWaits(_ context.Context, waitstart bool) ([]pgLockObservation, error) {
@@ -149,17 +132,21 @@ func (f *fakePGStats) close() { f.closed = true }
 // The lock waits' ages below are pointers: pg_locks.waitstart gives one, and a server with no
 // such column gives none.
 
-// newFakePGStats is a seeded load-test database: the extension of a current server, two slow
-// statements and two lock waits.
+// newFakePGStats is a seeded load-test database: the extension of a current server, two statements
+// that grew over the window and two lock waits.
 func newFakePGStats() *fakePGStats {
 	return &fakePGStats{
 		name: "dispatch", version: "16.4", extension: "1.10",
-		statementCols: pgCols18,
-		lockCols:      []string{"locktype", "database", "relation", "pid", "mode", "granted", "waitstart"},
-		resets:        []pgResetFunc{pgResetVoid},
-		statements: []pgStatementRow{
-			{Query: "insert into events ($1)", Calls: 1200, TotalMs: 9000, MeanMs: 7.5},
-			{Query: "select * from documents where id = $1", Calls: 40000, TotalMs: 4000, MeanMs: 0.1},
+		lockCols: []string{"locktype", "database", "relation", "pid", "mode", "granted", "waitstart"},
+		// queryid 1 (events) grew 9000 ms over the window and queryid 2 (documents) 4000 ms, so
+		// the ranked list is the two in that order; the increase is the end read minus the start.
+		startStatements: []pgStatementReading{
+			{QueryID: 1, Calls: 100, TotalExecTime: 1000, Rows: 100, SharedBlksRead: 10, SharedBlksHit: 900, Query: "insert into events ($1)"},
+			{QueryID: 2, Calls: 5000, TotalExecTime: 500, Rows: 5000, SharedBlksRead: 0, SharedBlksHit: 5000, Query: "select * from documents where id = $1"},
+		},
+		endStatements: []pgStatementReading{
+			{QueryID: 1, Calls: 1300, TotalExecTime: 10000, Rows: 1300, SharedBlksRead: 60, SharedBlksHit: 9000, Query: "insert into events ($1)"},
+			{QueryID: 2, Calls: 45000, TotalExecTime: 4500, Rows: 45000, SharedBlksRead: 0, SharedBlksHit: 45000, Query: "select * from documents where id = $1"},
 		},
 		lockSamples: [][]pgLockObservation{{
 			{LockType: "advisory", Target: "commit_order_lock", Mode: "ExclusiveLock",
@@ -204,31 +191,30 @@ func withFakePGStats(t *testing.T, db pgStatsDB) {
 	t.Cleanup(func() { openPGStats = was })
 }
 
-// TestPGStatementsWritesTheStepsStatementsAndItsLockWaits: the file holds the reset that makes
-// the statements this step's own, the statements themselves, and the lock waits the samples saw,
-// each with the statement at both ends and how long it had waited.
+// TestPGStatementsWritesTheStepsStatementsAndItsLockWaits: the file holds the window's statements
+// ranked by their increase between the two edge reads, and the lock waits the samples saw, each
+// with the statement at both ends and how long it had waited.
 func TestPGStatementsWritesTheStepsStatementsAndItsLockWaits(t *testing.T) {
 	db := newFakePGStats()
-	out, f, _, err := runPGStatementsAgainst(t, db)
+	_, f, _, err := runPGStatementsAgainst(t, db)
 	if err != nil {
 		t.Fatalf("pg-statements: %v", err)
 	}
-	if !f.Reset.OK || f.Reset.Call != "pg_stat_statements_reset()" || f.Reset.At.IsZero() {
-		t.Errorf("%s records the reset as %+v, want a reset that worked, with its call and its time", out, f.Reset)
-	}
-	if db.resetCalls != 1 {
-		t.Errorf("the watcher reset the statistics %d times, want once, at the step's start", db.resetCalls)
+	if db.windowReads != 2 || db.deallocReads != 2 {
+		t.Errorf("the watcher read the window %d times and dealloc %d times, want each edge read once", db.windowReads, db.deallocReads)
 	}
 	if f.Database != "dispatch" || f.ServerVersion != "16.4" || f.ExtensionVersion != "1.10" {
 		t.Errorf("the file says %s on %s with %s %s; want the fake's database, server and extension",
 			f.Database, f.ServerVersion, f.Extension, f.ExtensionVersion)
 	}
-	if len(f.Statements) != 2 || f.Statements[0].Query != "insert into events ($1)" || f.Statements[0].TotalMs != 9000 {
-		t.Fatalf("the file holds %+v, want the two statements the view answered", f.Statements)
+	if len(f.Statements) != 2 || f.Statements[0].QueryID != 1 || f.Statements[0].TotalExecTimeIncrease != 9000 {
+		t.Fatalf("the file holds %+v, want the two statements ranked by their window increase, events first at 9000 ms", f.Statements)
 	}
-	if db.topAsked != pgTopStatements || db.colsAsked.Total != "total_exec_time" || db.colsAsked.Mean != "mean_exec_time" {
-		t.Errorf("the read asked for %d rows of %s/%s; want %d of the 1.8 column names",
-			db.topAsked, db.colsAsked.Total, db.colsAsked.Mean, pgTopStatements)
+	if f.Statements[0].CallsIncrease != 1200 || f.Statements[1].QueryID != 2 || f.Statements[1].TotalExecTimeIncrease != 4000 {
+		t.Errorf("the ranked increases are %+v, want events' 1200 calls and documents' 4000 ms second", f.Statements)
+	}
+	if f.StatementsPartial {
+		t.Error("no dealloc rise between the two reads: the list is not partial")
 	}
 	if f.LockSamples < 2 || f.LockSampleFailures != 0 {
 		t.Fatalf("the watcher took %d lock samples and %d failed; want several over the window and none failed",
@@ -277,60 +263,51 @@ func TestPGStatementsRefusesADatabaseWithNoExtension(t *testing.T) {
 	if _, statErr := os.Stat(out); statErr == nil {
 		t.Errorf("a refused watcher wrote %s; a collector that never ran leaves no file", out)
 	}
-	if db.resetCalls != 0 {
-		t.Errorf("the watcher reset the statistics %d times on a database with no extension", db.resetCalls)
-	}
 }
 
-// TestPGStatementsRefusesAViewItCannotRead: a pg_stat_statements with no total-time column of
-// either name is refused by the columns it does offer, before the step runs.
-func TestPGStatementsRefusesAViewItCannotRead(t *testing.T) {
+// TestPGStatementsRefusesAFailedStartRead: the window's start read is the baseline every increase
+// is measured from, so a step whose start read failed has no window to rank and writes no file.
+func TestPGStatementsRefusesAFailedStartRead(t *testing.T) {
 	db := newFakePGStats()
-	db.statementCols = []string{"userid", "dbid", "query", "calls"}
+	db.startReadErr = errors.New("canceling statement due to statement timeout")
 	out, _, _, err := runPGStatementsAgainst(t, db)
-	if err == nil || !strings.Contains(err.Error(), "total time") {
-		t.Fatalf("want a refusal naming the missing total time, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "statement timeout") {
+		t.Fatalf("a failed start read was not reported: %v", err)
 	}
 	if _, statErr := os.Stat(out); statErr == nil {
-		t.Errorf("a refused watcher wrote %s", out)
+		t.Errorf("a watcher whose start read failed wrote %s; it has no window to rank", out)
 	}
 }
 
-// TestPGStatementsRecordsAFailedReset: a reset the server refused is recorded as a failed reset
-// beside the statements the window read, so a step whose statistics still hold older steps is
-// not read as a step with few statements.
-func TestPGStatementsRecordsAFailedReset(t *testing.T) {
+// TestPGStatementsRefusesAFailedEndRead: the window's end read is the other edge of every
+// increase, so a step whose end read failed writes no file either.
+func TestPGStatementsRefusesAFailedEndRead(t *testing.T) {
 	db := newFakePGStats()
-	db.resetErr = errors.New("permission denied for function pg_stat_statements_reset")
-	out, f, _, err := runPGStatementsAgainst(t, db)
-	if err != nil {
-		t.Fatalf("a failed reset stopped the watcher: %v", err)
+	db.endReadErr = errors.New("server closed the connection unexpectedly")
+	out, _, _, err := runPGStatementsAgainst(t, db)
+	if err == nil || !strings.Contains(err.Error(), "server closed the connection") {
+		t.Fatalf("a failed end read was not reported: %v", err)
 	}
-	if f.Reset.OK {
-		t.Fatalf("%s records the failed reset as one that worked: %+v", out, f.Reset)
-	}
-	if !strings.Contains(f.Reset.Error, "permission denied") || f.Reset.Call != "pg_stat_statements_reset()" {
-		t.Errorf("the record of the failed reset is %+v, want the call and the server's reason", f.Reset)
-	}
-	if len(f.Statements) != 2 {
-		t.Errorf("a failed reset left %d statements, want the ones the view did hold", len(f.Statements))
+	if _, statErr := os.Stat(out); statErr == nil {
+		t.Errorf("a watcher whose end read failed wrote %s", out)
 	}
 }
 
-// TestPGStatementsRecordsAServerWithNoResetFunction: a server whose catalogue holds no
-// pg_stat_statements_reset that can be called records that, rather than a reset that worked.
-func TestPGStatementsRecordsAServerWithNoResetFunction(t *testing.T) {
+// TestPGStatementsMarksTheListPartialOnADeallocRise: pg_stat_statements evicts its least-used
+// statements under load, and a statement it evicted between the two reads lost its start figures;
+// a rise in pg_stat_statements_info.dealloc between the reads marks the ranked list partial.
+func TestPGStatementsMarksTheListPartialOnADeallocRise(t *testing.T) {
 	db := newFakePGStats()
-	db.resets = nil
+	db.startDealloc, db.endDealloc = 3, 9
 	_, f, _, err := runPGStatementsAgainst(t, db)
 	if err != nil {
 		t.Fatalf("pg-statements: %v", err)
 	}
-	if f.Reset.OK || !strings.Contains(f.Reset.Error, "no pg_stat_statements_reset") {
-		t.Errorf("the reset record is %+v, want the missing function named", f.Reset)
+	if !f.StatementsPartial {
+		t.Errorf("the list is not marked partial though dealloc rose from %d to %d", db.startDealloc, db.endDealloc)
 	}
-	if db.resetCalls != 0 {
-		t.Errorf("the watcher called a reset function the catalogue does not hold")
+	if len(f.Statements) != 2 {
+		t.Errorf("a dealloc rise cost the step its statements: %d", len(f.Statements))
 	}
 }
 
@@ -340,7 +317,7 @@ func TestPGStatementsRecordsAServerWithNoResetFunction(t *testing.T) {
 // null.
 func TestPGStatementsWritesEmptyArraysWhenItFindsNothing(t *testing.T) {
 	db := newFakePGStats()
-	db.statements, db.lockSamples = nil, nil
+	db.startStatements, db.endStatements, db.lockSamples = nil, nil, nil
 	out, f, raw, err := runPGStatementsAgainst(t, db)
 	if err != nil {
 		t.Fatalf("pg-statements: %v", err)
@@ -394,66 +371,6 @@ func TestPGStatementsRefusesBadFlags(t *testing.T) {
 		if err := runPGStatements(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("runPGStatements(%v): want an error naming %q, got %v", tc.args, tc.want, err)
 		}
-	}
-}
-
-// TestPGStatementColumnsFromTheCatalogue: the read uses the column names this server's extension
-// offers, and a view it cannot be built from is refused by the columns it does offer.
-func TestPGStatementColumnsFromTheCatalogue(t *testing.T) {
-	c, err := pgStatementColumnsFrom(pgCols18)
-	if err != nil {
-		t.Fatalf("the 1.8 columns were refused: %v", err)
-	}
-	if c.Total != "total_exec_time" || c.Mean != "mean_exec_time" || !c.HasRows || !c.HasSharedRead || !c.HasSharedHit || !c.HasQueryID || !c.HasDB {
-		t.Errorf("the 1.8 columns read as %+v", c)
-	}
-	if q := pgStatementsQuery(c); !strings.Contains(q, "order by total_exec_time desc") ||
-		!strings.Contains(q, "where dbid = (select oid from pg_database where datname = current_database())") {
-		t.Errorf("the query of the 1.8 columns is\n%s", q)
-	}
-	old, err := pgStatementColumnsFrom(pgColsOld)
-	if err != nil {
-		t.Fatalf("the pre-1.8 columns were refused: %v", err)
-	}
-	if old.Total != "total_time" || old.Mean != "mean_time" {
-		t.Errorf("the pre-1.8 columns read as %+v, want the names that version offers", old)
-	}
-	if _, err := pgStatementColumnsFrom([]string{"query", "calls", "rows"}); err == nil {
-		t.Error("a view with no total time at all was taken for one that can be read")
-	} else if !strings.Contains(err.Error(), "query, calls, rows") {
-		t.Errorf("the refusal %q does not name the columns the view does offer", err)
-	}
-}
-
-// TestPGResetCallFromTheCatalogue: the call is the one this server supports -- no argument where
-// every argument has a default, the three zeroes where they do not -- and a server with no reset
-// function at all is refused by name.
-func TestPGResetCallFromTheCatalogue(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		fs   []pgResetFunc
-		want string
-	}{
-		{"defaulted arguments", []pgResetFunc{pgResetVoid}, "pg_stat_statements_reset()"},
-		{"a reset that returns its time", []pgResetFunc{pgResetTimestamp}, "pg_stat_statements_reset()"},
-		{"arguments with no default", []pgResetFunc{{Name: "pg_stat_statements_reset", NArgs: 3, Result: "void"}}, "pg_stat_statements_reset(0, 0, 0)"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, err := pgResetFuncFor(tc.fs)
-			if err != nil {
-				t.Fatalf("pgResetFuncFor: %v", err)
-			}
-			if got := pgResetCall(f); got != tc.want {
-				t.Errorf("the call is %q, want %q", got, tc.want)
-			}
-		})
-	}
-	if _, err := pgResetFuncFor(nil); err == nil || !strings.Contains(err.Error(), "no pg_stat_statements_reset") {
-		t.Errorf("a server with no reset function gave %v", err)
-	}
-	if _, err := pgResetFuncFor([]pgResetFunc{{Name: "pg_stat_statements_reset", Signature: "pg_stat_statements_reset(text)", NArgs: 1}}); err == nil ||
-		!strings.Contains(err.Error(), "pg_stat_statements_reset(text)") {
-		t.Errorf("a reset that cannot be called with no argument gave %v", err)
 	}
 }
 

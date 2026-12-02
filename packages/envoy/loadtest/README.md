@@ -2384,7 +2384,7 @@ Every percentile in the harness is the lower nearest rank: the value at index
 | `envelope-agent.<type>.json` | The same for an agent topic. `envelope-agent.send.json` is a listener send there, which carries no event type: a mention under `--mention-frac`. |
 | `relay-frames.csv` | Under consumer delivery, one row per relay frame: the session, the stored subject, the stream sequence, `Envoy-Delivered`, the store time and the receipt time (Unix ns), the event id, whether it was a duplicate, the frame's dedupe identity (the envelope's `event_id`, else its `dedupe_key`) and whether the session answered it `done`. |
 | `lost-pairs.json` | Only in a step whose accounting found a `lost` (write, session) pair (`events.by_class.<class>.lost`, Sessions, above): one record per pair, by commit time, earliest first. `lost` counts every lost pair of the step, `written` those below, `limit` the bound of 1,000, and `truncated` says the bound was reached and the later `lost - written` pairs were left out. Each pair carries `event_id`, `kind` and `marker` (the write's counter in the run; with `config.marker_nonce` it is the marker the write carried), the `issue` whose topic it was owed on, `commit_ns`, the `session` and its `class`, the session's own `sub_sent_ns`, `sub_ack_ns`, `unsub_sent_ns` and `unsub_ack_ns` (so a reader sees for itself that the commit fell inside the session's life and on neither edge of it), the write's `write_status` and `write_error`, `event_receipts` and `event_relay_frames` (the receipts of that event any session took, and those of them that came as a relay frame: both 0 says the event reached no session at all, above 0 says this session alone missed it), and `session_received` with `session_last_recv_ns` (what this session did take, and when it last took anything). A step that lost no pair writes no such file. |
-| `pg-statements.json` | Postgres's slowest statements over the step's window and the lock waits beside them, which R6 of dispatch://INFRA-988 asks for; `loadgen pg-statements` writes it (The step's Postgres readings, below). `statements` is the slowest by total time first, each with `query` (normalized by `pg_stat_statements`), `queryid`, `calls`, `total_ms`, `mean_ms`, `rows`, `shared_blks_read` and `shared_blks_hit`, a column the installed extension does not offer being null. `lock_waits` is one entry per (lock, waiter, blocker) its samples of `pg_locks` saw, each with `lock_type`, `target`, `mode`, `waiter_query`, `blocker_query`, `observations`, `first_seen`, `last_seen`, `seen_for_s` and, where the server has `pg_locks.waitstart`, `wait_ms_max` and `wait_ms_mean`, longest wait first. `reset` records the reset at the window's start — its `call`, `result_type`, `ok`, `at`, `returned` and `error` — so a step whose reset failed is not read as a step with few statements, and `lock_samples`, `lock_sample_failures`, `lock_interval_s` and `lock_wait_source` say how the waits were sampled. `loadgen step-check` reads it: the file must be there with at least one statement, and `lock_waits` must be there and may be empty, which is a step where nothing waited. |
+| `pg-statements.json` | Postgres's statements over the step's window and the lock waits beside them, which R6 of dispatch://INFRA-988 asks for; `loadgen pg-statements` writes it (The step's Postgres readings, below). `statements` is the window's statements ranked by the increase of their total execution time, greatest first, each with `queryid`, `query` (normalized by `pg_stat_statements`), `calls_increase`, `total_exec_time_increase`, `rows_increase`, `shared_blks_read_increase` and `shared_blks_hit_increase` — the figures at the window's end minus those at its start, by `queryid`, so a statement's runs before the step are subtracted out. `statements_partial` is true when `pg_stat_statements_info.dealloc` rose between the two reads, so the server evicted a statement and a start figure was lost. `lock_waits` is one entry per (lock, waiter, blocker) its samples of `pg_locks` saw, each with `lock_type`, `target`, `mode`, `waiter_query`, `blocker_query`, `observations`, `first_seen`, `last_seen`, `seen_for_s` and, where the server has `pg_locks.waitstart`, `wait_ms_max` and `wait_ms_mean`, longest wait first. `lock_samples`, `lock_sample_failures`, `lock_interval_s` and `lock_wait_source` say how the waits were sampled. `loadgen step-check` reads it: the file must be there with at least one statement, and `lock_waits` must be there and may be empty, which is a step where nothing waited. |
 | `pg-size.json` | The database's size in bytes at the step's start and at its end (`start_bytes`, `end_bytes`, with `start_at` and `end_at`), which R6 asks for; the two phases of `loadgen pg-size` write it. `end_bytes` is null until the end phase has run. `loadgen step-check` takes both above 0 and the end at or above the start: a step adds rows and drops no table. |
 | `dispatch.log` | Dispatch's log for the step. |
 | `listener.log`, `nats.log` | The listener's and NATS's logs since their restart in the reset. |
@@ -2470,26 +2470,28 @@ kill -TERM "$!"
 ```
 
 `pg-statements` runs for the length of the step. At its start it reads the catalogue — the
-installed `pg_stat_statements`, the columns its version of the view offers, the
-`pg_stat_statements_reset` the server has and what that call returns, and whether `pg_locks`
-carries the `waitstart` Postgres 14 added — and resets the statistics, so the statements it
-reads at the end are this step's own. A database with no `pg_stat_statements`, or a view it
-cannot read a total time from, is refused there and then, with no file written.
+installed `pg_stat_statements` and whether `pg_locks` carries the `waitstart` Postgres 14
+added — and reads every row of `pg_stat_statements` for the step's database and
+`pg_stat_statements_info.dealloc`: the measured window's start edge. A database with no
+`pg_stat_statements` is refused there and then, with no file written.
 `pg_stat_statements.track` and `.max` are flags of the instance, and they carry no view: the
-extension belongs to the database it was created in, and every reset makes the step's database
-again from the template, so `vm/vm.sh` runs `create extension if not exists
-pg_stat_statements` in the step's database after the reset and before these collectors
-(`pg_collect_start`). A reset the server refused does not stop the step; it is recorded in
-the file's `reset`, so a window whose statistics still hold older steps is not read as a step
-with few statements.
+extension belongs to the database it was created in, and every reset of the deployment makes the
+step's database again from the template, so `vm/vm.sh` runs `create extension if not exists
+pg_stat_statements` in the step's database after that reset and before these collectors
+(`pg_collect_start`). It never resets `pg_stat_statements`: the window's statements are the
+increase of each row between the two edge reads, by `queryid`, so a statement's figures from
+before the step are subtracted out, and no step reads another's.
 
 Over the window it reads `pg_locks` every `-interval` (2 s), naming each waiter's blocker from
 the same scan as the run's own sampler does and never calling `pg_blocking_pids`. A lock wait
 that is over leaves no row, so the waits are sampled rather than read once, and each entry says
 how many samples saw it and how long it was in view beside the length `pg_locks.waitstart`
-gives. On SIGTERM or SIGINT it reads the window's `-top` (50) slowest statements, writes
-`pg-statements.json` and exits 0; a run killed before that leaves no file, which is how
-`loadgen step-check` tells a collector that never ran from one that ran and found nothing.
+gives. On SIGTERM or SIGINT it reads every row of `pg_stat_statements` and
+`pg_stat_statements_info.dealloc` again — the window's end edge, before the drain — ranks the
+`-top` (50) statements by the increase of their total execution time (greatest first), marks the
+list partial when `dealloc` rose between the two reads, writes `pg-statements.json` and exits 0; a
+run killed before that leaves no file, which is how `loadgen step-check` tells a collector that
+never ran from one that ran and found nothing.
 
 `pg-size -phase start` writes the size before the load and `-phase end` adds the size after it
 to that same file. An end phase with no start file is refused rather than writing a start size
@@ -4503,12 +4505,14 @@ Postgres readings, above; when the step runs them is here:
 | When | What runs | What it writes |
 | --- | --- | --- |
 | after the reset of the deployment, before any load | `loadgen pg-size -phase start` | `<step>/pg-size.json`, `start_bytes` |
-| the same moment, for the length of the step | `loadgen pg-statements` | `<step>/pg-statements.json` when the step stops it: `statements`, slowest first, and `lock_waits` |
+| the same moment, for the length of the step | `loadgen pg-statements` | `<step>/pg-statements.json` when the step stops it: `statements`, ranked by their increase in the window, and `lock_waits` |
 | when the load has ended | `loadgen pg-size -phase end` | `end_bytes` in the same file |
 
-Both run **after** the reset, so what a step's statements show is the step's own writes and not
-the reset's: `pg-statements` resets `pg_stat_statements` at its start, then samples `pg_locks`
-while the load runs. A collector that ran and found nothing writes its file with an empty array;
+Both run **after** the reset of the deployment, so what a step's statements show is its own
+load: `pg-statements` reads every row of `pg_stat_statements` at the window's start, samples
+`pg_locks` while the load runs, reads every row again at the window's end, and ranks each
+statement by the increase of its total time between the two reads — never a reset. A collector
+that ran and found nothing writes its file with an empty array;
 one that never ran leaves no file, and `loadgen step-check` reads the difference, so neither file
 is written to be tidy. Each one failing is a note and never a step failure, as `cgroup-merge` and
 `cloudsql-cpu` are: what the step measured stands without it.

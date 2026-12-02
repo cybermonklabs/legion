@@ -231,11 +231,11 @@
 # instance directly, as cloudsql-cpu does, with the database's URL in a file of mode 600 under the
 # run's directory here that is removed when the step ends (pg_step_secret): `loadgen pg-size`
 # reads the size after the reset of the deployment and before any load, and again once the load
-# has ended, into <step>/pg-size.json; `loadgen pg-statements` starts with that first read, resets
-# pg_stat_statements so the statements the step shows are the step's own writes and not the
-# reset's, samples the lock waits for the length of the step, and writes <step>/pg-statements.json
-# when the step stops it. Each one failing is a note and never a step failure, as cgroup-merge and
-# cloudsql-cpu are: what the step measured stands without them.
+# has ended, into <step>/pg-size.json; `loadgen pg-statements` reads every row of pg_stat_statements
+# at the window's start, samples the lock waits for the length of the step, reads every row again at
+# its end, and ranks each statement by its increase between the two reads -- never a reset -- writing
+# <step>/pg-statements.json when the step stops it. Each one failing is a note and never a step
+# failure, as cgroup-merge and cloudsql-cpu are: what the step measured stands without them.
 #
 # A step's stop takes its remote work with it. ssh carries no signal to the command it runs, so a
 # series stopped on this pod with a TERM left `loadgen run` loading the deployment from the load
@@ -2377,7 +2377,7 @@ pg_step_secret_remove() {
 
 # pg_collect_start NAME DIR: the database's size before any load, and the collector that reads the
 # statements and the lock waits over the step. Both run after the reset of the deployment, so the
-# size the step starts from is the size the reset left and the statements are the step's own.
+# size the step starts from is the size the reset left and the window's statements are the step's own.
 #
 # The extension comes first. pg_stat_statements.track and .max are flags of the instance, but the
 # view itself lives in the database the extension was created in, and the reset makes the step's
@@ -2397,8 +2397,9 @@ pg_collect_start() {
 }
 
 # pg_watch_start NAME DIR: loadgen pg-statements for the length of the step, its pid in
-# PG_WATCH_PID. It resets pg_stat_statements at its start, reads pg_locks while the load runs and
-# writes DIR/pg-statements.json when it is stopped.
+# PG_WATCH_PID. It reads every row of pg_stat_statements at the window's start, reads pg_locks while
+# the load runs, reads every row again at its end, and writes the ranked increases to
+# DIR/pg-statements.json when it is stopped.
 #
 # The binary is started here rather than through loadgen_local for the reason sampler_start gives:
 # a shell function backgrounded with & runs in a subshell of its own, $! is that subshell's pid and
