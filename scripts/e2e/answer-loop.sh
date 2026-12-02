@@ -1448,6 +1448,17 @@ await_turn() {
   note "$name: session ${agent[$store:$name.session]}, conversation ${agent[$store:$name.file]}"
 }
 
+# resume_fresh_session TOKEN OLD LABEL starts a new session of an already suspended claim.
+resume_fresh_session() {
+  local token=$1 old=$2 label=$3
+  claims_cmd forget-session --claim "$token" --session "$old" >/dev/null
+  until_true 120 "the $label's claim to forget session $old" claim_is "$token" '.session == ""'
+  note "the $label's claim forgets session $old (legion claims forget-session)"
+  claims_cmd resume --claim "$token" >/dev/null
+  until_true 600 "the $label to register a new session" claim_is "$token" \
+    "(.state | IN(\"ready\", \"idle\")) and .session != \"\" and .session != \"$old\""
+}
+
 
 # ---- the issues' workspaces ------------------------------------------------------------------------
 # With the workflow on, an operator's spawn spec carries the repository Dispatch resolves the issue
@@ -1549,11 +1560,11 @@ open_tree_lifecycle() {
 }
 
 # The base daemon runs and suspends a real reviewer before the branch daemon starts.
-# The branch must answer from that session, not from a replacement or an imported fixture.
+# The branch must answer from the base session that held signed thinking, not an imported fixture.
 produce_pre_change() {
-  local token architect task turns=1 tree=${agent[$store:pre_change.tree]} base_omp=$omp_bin
+  local token architect task attempt old tree=${agent[$store:pre_change.tree]} base_omp=$omp_bin
+  local -a rejected=()
   write_legion_config "$work/base-$store.yaml" base
-  token=$(claim_token "${agent[$store:pre_change.issue]}" reviewer)
   architect=$(claim_token "$tree" architect)
   if [ "$store" = postgres ]; then base_omp=$work/base-omp-postgres; fi
   start_daemon "$work/base/legion" "$work/base-$store.yaml" "$evidence/logs/base-daemon-$store.log" "$base_home" "$base_profile" "$base_omp"
@@ -1561,16 +1572,25 @@ produce_pre_change() {
   claims_cmd spawn --json --tree "$tree" --issue "$tree" --role architect --prompt-file "$(write_prompt architect "$tree")" >/dev/null
   task=$(jq -r .agents.pre_change.task "$questions_file")
   spawn_agent pre_change reviewer "$tree" "${agent[$store:pre_change.issue]}" "$task"
-  await_turn pre_change
-  while ! conversation_holds_signed_thinking pre_change; do
-    if [ "$turns" -eq 3 ]; then
-      fail "pre-change reviewer session ${agent[$store:pre_change.session]}: none of its $turns turns held a signed thinking block"
-    fi
-    deliver_task "$token" "$task"
+  token=${agent[$store:pre_change.token]}
+  # Adaptive thinking can skip a turn. A fresh session does not see the earlier reply.
+  for attempt in 1 2 3; do
     await_turn pre_change
-    turns=$((turns + 1))
+    old=${agent[$store:pre_change.session]}
+    if conversation_holds_signed_thinking pre_change; then
+      note "pre-change reviewer session $old holds signed thinking (attempt $attempt of 3)"
+      break
+    fi
+    rejected+=("$old")
+    if [ "$attempt" = 3 ]; then
+      note "pre-change reviewer session $old holds no signed thinking"
+      fail "none of the 3 pre-change reviewer sessions held a signed thinking block: ${rejected[*]}"
+    fi
+    claims_cmd suspend --claim "$token" >/dev/null
+    until_true 120 "the pre-change reviewer to be suspended" claim_is "$token" '.state == "suspended"'
+    resume_fresh_session "$token" "$old" "pre-change reviewer"
+    deliver_task "$token" "$task"
   done
-  note "pre-change reviewer session ${agent[$store:pre_change.session]} holds signed thinking (turns: $turns)"
   claims_cmd suspend --claim "$token" >/dev/null
   until_true 120 "the pre-change reviewer to be suspended" claim_is "$token" '.state == "suspended"'
   claims_cmd suspend --claim "$architect" >/dev/null
@@ -1655,12 +1675,7 @@ produce_agents() {
   agent[$store:tester_old.session]=$old
   agent[$store:tester_old.issue]=${agent[$store:tester.issue]}
   agent[$store:tester_old.file]=${agent[$store:tester.file]}
-  claims_cmd forget-session --claim "$tester" --session "$old" >/dev/null
-  until_true 120 "the tester's claim to forget session $old" claim_is "$tester" '.session == ""'
-  note "the tester's claim forgets session $old (legion claims forget-session)"
-  claims_cmd resume --claim "$tester" >/dev/null
-  until_true 600 "the tester to register a new session" claim_is "$tester" \
-    "(.state | IN(\"ready\", \"idle\")) and .session != \"\" and .session != \"$old\""
+  resume_fresh_session "$tester" "$old" tester
   deliver_task "$tester" "$replacement"
   await_turn tester
   claims_cmd suspend --claim "$tester" >/dev/null

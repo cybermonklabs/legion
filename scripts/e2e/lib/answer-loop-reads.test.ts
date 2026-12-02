@@ -1744,53 +1744,132 @@ describe("the stopped agents' conversations", () => {
     expect(run("conversation_holds_signed_thinking gone").code).toBe(1);
   });
 
-  test("bring-up repeats the reviewer's task at most twice and only suspends with signed thinking", () => {
-    const bringUp = (signedAt: number) =>
-      run(`${rig("fail")}
+  for (const { name, signedAt, rejected } of [
+    { name: "keeps the first signed session without retrying", signedAt: 1, rejected: [] },
+    { name: "keeps the signed second session after a retry", signedAt: 2, rejected: [1] },
+    { name: "fails with all three unsigned session IDs", signedAt: 0, rejected: [1, 2, 3] },
+  ]) {
+    test(`pre-change reviewer bring-up ${name}`, () => {
+      const files = ["", ...[1, 2, 3].map((id) => join(dir, `reviewer-${signedAt}-${id}.jsonl`))];
+      for (const id of [1, 2, 3]) {
+        if (id === signedAt) {
+          cpSync(conversations.reviewer, files[id]);
+        } else {
+          writeFileSync(
+            files[id],
+            '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"SBOM-ZINC-512"}]}}\n'
+          );
+        }
+      }
+      const result = run(`${rig("fail")}
+${rig("claim_is")}
+${rig("await_turn")}
+${rig("resume_fresh_session")}
 ${rig("produce_pre_change")}
 check=bring-up
 questions_file=${shq(liveQuestions)}
 work=$fixtures; omp_bin=omp; base_home=home; base_profile=base
 agent[files:pre_change.tree]=tree
 agent[files:pre_change.issue]=child
+files=(${files.map(shq).join(" ")})
+session_number=1
+session=reviewer-1
+reviewer_state=idle
+architect_state=ready
+expected_task=$(jq -er .agents.pre_change.task "$questions_file")
 write_legion_config() { :; }
-claim_token() { printf '%s\\n' "$2"; }
+claim_token() { printf '%s-%s\\n' "$1" "$2"; }
 start_daemon() { :; }
 provision_workspace() { :; }
 write_prompt() { :; }
-claims_cmd() { [ "$1" != suspend ] || printf 'suspend %s\\n' "$3" >&2; }
-expected_task=$(jq -er .agents.pre_change.task "$questions_file")
-spawn_agent() { [ "$5" = "$expected_task" ]; }
+spawn_agent() {
+  [[ "$1 $2 $3 $4" = 'pre_change reviewer tree child' && "$5" = "$expected_task" ]]
+  agent[files:pre_change.token]=child-reviewer
+  agent[files:pre_change.issue]=$4
+  agent[files:pre_change.role]=$2
+}
+claim_json() {
+  case "$1" in
+    child-reviewer)
+      jq -cn --arg state "$reviewer_state" --arg session "$session" --arg file "\${files[$session_number]}" \
+        '{state: $state, session: $session, sessionFile: $file, pending: null}' ;;
+    tree-architect) jq -cn --arg state "$architect_state" '{state: $state}' ;;
+    *) return 1 ;;
+  esac
+}
+claims_cmd() {
+  case "$*" in
+    'spawn --json --tree tree --issue tree --role architect --prompt-file ') return 0 ;;
+    'suspend --claim child-reviewer')
+      [ "$reviewer_state" = idle ]
+      reviewer_state=suspended ;;
+    'suspend --claim tree-architect') architect_state=suspended ;;
+    "forget-session --claim child-reviewer --session $session")
+      [[ "$reviewer_state" = suspended && -n "$session" ]]
+      session= ;;
+    'resume --claim child-reviewer')
+      [[ "$reviewer_state" = suspended && -z "$session" ]]
+      session_number=$((session_number + 1))
+      session=reviewer-$session_number
+      reviewer_state=ready ;;
+    *) return 1 ;;
+  esac
+  printf 'claims %s\\n' "$*" >&2
+}
 deliver_task() {
-  [ "$1" = reviewer ] && [ "$2" = "$expected_task" ] || return 1
-  printf 'redeliver\\n'
+  [[ "$1" = child-reviewer && "$2" = "$expected_task" && "$reviewer_state" = ready ]]
+  printf 'deliver %s\\n' "$session" >&2
+  reviewer_state=idle
 }
-turn=0
-await_turn() {
-  turn=$((turn + 1))
-  agent[files:pre_change.session]=session-reviewer
-  agent[files:pre_change.file]=${shq(emptyConversation)}
-  if [ "$turn" = ${signedAt} ]; then
-    agent[files:pre_change.file]=${shq(conversations.reviewer)}
-  fi
+until_true() {
+  shift 2
+  "$@"
 }
-until_true() { :; }
 stop_daemon() { :; }
-carry_pre_change_session() { :; }
+carry_pre_change_session() {
+  printf '%s\\n' "\${agent[files:pre_change.session]}" "\${agent[files:pre_change.file]}"
+}
 produce_pre_change`);
-    for (const turns of [1, 2, 3]) {
-      expect(bringUp(turns)).toEqual({
-        code: 0,
-        out: "redeliver\n".repeat(turns - 1),
-        err: `NOTE pre-change reviewer session session-reviewer holds signed thinking (turns: ${turns})\nsuspend reviewer\nsuspend architect\nNOTE the base daemon ran the Oh My Pi reviewer session-reviewer and stopped\n`,
-      });
-    }
-    expect(bringUp(0)).toEqual({
-      code: 1,
-      out: "redeliver\nredeliver\n",
-      err: "FAIL bring-up: pre-change reviewer session session-reviewer: none of its 3 turns held a signed thinking block\n",
+
+      const forgotten = rejected.slice(0, 2);
+      const events = forgotten.flatMap((id) => [
+        "claims suspend --claim child-reviewer",
+        `claims forget-session --claim child-reviewer --session reviewer-${id}`,
+        "claims resume --claim child-reviewer",
+        `deliver reviewer-${id + 1}`,
+      ]);
+      if (signedAt) {
+        events.push(
+          "claims suspend --claim child-reviewer",
+          "claims suspend --claim tree-architect"
+        );
+      }
+      expect(result.err.split("\n").filter((line) => /^(claims|deliver) /.test(line))).toEqual(
+        events
+      );
+      for (const id of forgotten) {
+        expect(result.err).toContain(
+          `NOTE the pre-change reviewer's claim forgets session reviewer-${id} `
+        );
+      }
+      if (signedAt) {
+        expect(result.code).toBe(0);
+        expect(result.out).toBe(`reviewer-${signedAt}\n${files[signedAt]}\n`);
+        expect(result.err).toContain(
+          `NOTE pre-change reviewer session reviewer-${signedAt} holds signed thinking (attempt ${signedAt} of 3)`
+        );
+      } else {
+        expect(result.code).toBe(1);
+        expect(result.out).toBe("");
+        expect(result.err).toContain(
+          "NOTE pre-change reviewer session reviewer-3 holds no signed thinking"
+        );
+        expect(result.err).toContain(
+          "FAIL bring-up: none of the 3 pre-change reviewer sessions held a signed thinking block: reviewer-1 reviewer-2 reviewer-3\n"
+        );
+      }
     });
-  });
+  }
 
   test("omp_thinking_level reads the level a conversation last ran at, off where none is named", () => {
     expect(read('omp_thinking_level "$(conversation_text gpt)"')).toEqual({

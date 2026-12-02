@@ -1742,8 +1742,12 @@ Every workflow row must pass.
 A6 reads the inbox of a separate controller stand-in for each store, so a daemon outbox row number can repeat across stores without losing a notice.
 A10 reports each of its five legs in one row.
 A route refusal fails that leg.
-Before suspending the pre-change reviewer, the rig checks its conversation for an assistant thinking block with a non-empty signature and records how many turns it took.
-It resends the same task if necessary and fails bring-up if none of the three turns produces a signed thinking block.
+The rig asks the pre-change reviewer to reason through the release gates before it replies.
+The rig checks up to three sessions for an assistant thinking block with a non-empty signature.
+Before each retry, it suspends the claim and clears its recorded session.
+The rig then resumes the same claim and sends the task to the new session.
+A10 uses the first session with signed thinking.
+If none of the three sessions has signed thinking, bring-up fails with all three session IDs.
 On the GPT-6.1 leg, the rig checks that the requests carry each stored or earlier-returned reasoning item's encrypted content byte for byte.
 The requests must include the stored id only for reasoning linked to a later `computer_call` with an id in the same response.
 A26 checks each request's tool names and checks that an extra tool prevents a model request and answer.
