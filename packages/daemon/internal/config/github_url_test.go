@@ -15,7 +15,7 @@ func TestGitHubURLTakesABase(t *testing.T) {
 		"":                                 {},
 		"github_url: https://github.com\n": {},
 		"github_url: HTTPS://GitHub.com\n": {},
-		"github_url: http://github.com\n":  workspace.HTTPGitHub,
+		"github_url: http://github.com\n":  workspace.HTTPGitHub(),
 		"github_url:\n":                    {},
 	} {
 		cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+line), noEnv)

@@ -168,7 +168,7 @@ var runtimeOwned = func() map[string]bool {
 	// taken under both GitHub bases, since http://github.com's pairs are one more than GitHub's own
 	// (GitConfigPairs): a name a pod under one base is not told is owned there all the same, so an
 	// operator's pod env cannot hold a pair that a change of github_url would set over.
-	for _, github := range []workspace.GitHubBase{{}, workspace.HTTPGitHub} {
+	for _, github := range []workspace.GitHubBase{{}, workspace.HTTPGitHub()} {
 		for _, entry := range slices.Concat(GitConfigEnv(github), gitConfigEnvFor(claim.RoleReviewer, github)) {
 			owned[entry.Name] = true
 		}

@@ -1492,7 +1492,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
 			opts.AgentSecrets = agentSecrets
 			opts.TestPostgres = true
-			opts.GitHubURL = workspace.HTTPGitHub
+			opts.GitHubURL = workspace.HTTPGitHub()
 			opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 			r, err := configure(opts)
 			if err != nil {
@@ -2218,7 +2218,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	opts.TestPostgres = true
 	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 	opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
-	opts.GitHubURL = workspace.HTTPGitHub
+	opts.GitHubURL = workspace.HTTPGitHub()
 	for name, agentSecrets := range map[string]*AgentSecrets{
 		"the exchange identity on":  exchangeEnrolled(),
 		"the exchange identity off": rootEnrolled(),

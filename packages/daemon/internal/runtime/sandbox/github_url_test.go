@@ -26,7 +26,7 @@ func TestTheGitHubBaseReachesEveryProcessOfAPodThatReachesGitHub(t *testing.T) {
 		told string
 	}{
 		{name: "no base", base: workspace.GitHubBase{}, told: ""},
-		{name: "a base", base: workspace.HTTPGitHub, told: "http://github.com"},
+		{name: "a base", base: workspace.HTTPGitHub(), told: "http://github.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -108,8 +108,8 @@ func TestAKeptPodsRoleIsToldTheGitHubBaseThePodWasMadeUnder(t *testing.T) {
 		name      string
 		made, now workspace.GitHubBase
 	}{
-		{name: "made under http://github.com, restarted under GitHub's own", made: workspace.HTTPGitHub},
-		{name: "made under GitHub's own, restarted under http://github.com", now: workspace.HTTPGitHub},
+		{name: "made under http://github.com, restarted under GitHub's own", made: workspace.HTTPGitHub()},
+		{name: "made under GitHub's own, restarted under http://github.com", now: workspace.HTTPGitHub()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

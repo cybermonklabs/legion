@@ -54,8 +54,8 @@ func facetCases() map[string]facetCase {
 		"an operator mount added":  {before: withOperatorVolume, now: withOperatorMount, kind: runtime.DriftMounts},
 		"another disk size":        {now: func(o *Options) { o.IssueVolume = resource.MustParse("40Gi") }, kind: runtime.DriftDisk},
 		"another sandbox":          {now: sandboxBlock(SandboxMicroVM), kind: runtime.DriftSandbox},
-		"another GitHub base":      {now: func(o *Options) { o.GitHubURL = workspace.HTTPGitHub }, kind: runtime.DriftGitHubBase},
-		"GitHub's own base after another": {before: func(o *Options) { o.GitHubURL = workspace.HTTPGitHub },
+		"another GitHub base":      {now: func(o *Options) { o.GitHubURL = workspace.HTTPGitHub() }, kind: runtime.DriftGitHubBase},
+		"GitHub's own base after another": {before: func(o *Options) { o.GitHubURL = workspace.HTTPGitHub() },
 			now: func(o *Options) { o.GitHubURL = workspace.GitHubBase{} }, kind: runtime.DriftGitHubBase},
 		"a shape it cannot read": {edit: func(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) {
 			holdPodShape(t, g, r, loc.Sandbox.Name, "{not a shape")

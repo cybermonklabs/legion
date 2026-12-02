@@ -1261,7 +1261,7 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		Namespace: r.env.namespace, Project: r.env.project, Image: r.env.kind.Image, StorageClass: r.env.storageClass, IssueVolume: liveIssueVolume,
 		// The rig's github_url: workspace-init and each cache pod, which take no operator mount and
 		// so none of the rig's trust, reach the fake GitHub's plain-HTTP listener under github.com.
-		GitHubURL: kindtest.GitHubURL,
+		GitHubURL: kindtest.GitHubURL(),
 		Resources: r.liveResources(),
 		StreamURL: address,
 		Tools: Tools{
@@ -1274,7 +1274,7 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		Pod:                   r.pod,
 		ProviderKeys:          map[string]string{liveProviderKey: liveProvidersSecretKey},
 		Agent:                 stubAgent,
-		Setup:                 liveSetup(kindtest.GitHubURL, r.env.repo),
+		Setup:                 liveSetup(kindtest.GitHubURL(), r.env.repo),
 		BootTimeout:           liveBootTimeout,
 		RegistrationIntervals: 3,
 		BusyBackoff:           250 * time.Millisecond,

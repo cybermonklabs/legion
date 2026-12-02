@@ -34,16 +34,20 @@ const GitHubURLFlag = "--github-url"
 // Legion makes, every clone's credential helper scope and every role's git settings
 // (internal/runtime/sandbox's GitConfigPairs) reach GitHub. It holds one of two values: its zero
 // value, GitHub's own, DefaultGitHubURL, which a deployment that sets no github_url, and one that
-// sets that URL, both hold; and HTTPGitHub. ParseGitHubURL reads either from text, and no other
+// sets that URL, both hold; and HTTPGitHub's. ParseGitHubURL reads either from text, and no other
 // value can be held, so a holder never reads one again.
 type GitHubBase struct {
 	// url is the base's URL, empty for GitHub's own.
 	url string
 }
 
+// httpGitHubURL is the URL of the one GitHub base other than GitHub's own.
+const httpGitHubURL = "http://github.com"
+
 // HTTPGitHub is the base http://github.com, the one a cluster whose stand-in answers github.com
-// over plain HTTP names.
-var HTTPGitHub = GitHubBase{url: "http://github.com"}
+// over plain HTTP names. It is a function, so no package can assign the base ParseGitHubURL
+// answers.
+func HTTPGitHub() GitHubBase { return GitHubBase{url: httpGitHubURL} }
 
 // ParseGitHubURL reads value as a GitHub base URL, what naming where it came from (a key, a flag or
 // a variable): an absolute http or https URL whose host is github.com, with no port, user info,
@@ -90,7 +94,7 @@ func ParseGitHubURL(what, value string) (GitHubBase, error) {
 	if parsed.Scheme == "https" {
 		return GitHubBase{}, nil
 	}
-	return HTTPGitHub, nil
+	return HTTPGitHub(), nil
 }
 
 // ParseOptionalGitHubURL is ParseGitHubURL for an input whose absence is GitHub's own base: the

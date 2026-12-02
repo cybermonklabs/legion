@@ -709,9 +709,11 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 // record says what the start said.
 //
 // It reads the Sandbox's stored pod template, the build of the pod the controller made from it,
-// and not the pod-shape annotation (podShapeAnnotation), which records the configuration the pod
-// was built from rather than what its container holds, and which a pod created before the
-// annotation existed does not carry. readable is false when the template
+// for what the pod's container holds, and not the pod-shape annotation (podShapeAnnotation), which
+// records the configuration the pod was built from and which a pod created before the annotation
+// existed does not carry. The one value it takes from that annotation is the GitHub base the pod
+// was made under (recordedGitHubBase), which no container of the template holds: the base its
+// clones name, which its role is told. readable is false when the template
 // holds no container for the role — a template of another shape, or one this daemon cannot read:
 // the daemon then cannot tell what the pod carries, and relaunch replaces the pod.
 //

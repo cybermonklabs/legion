@@ -91,7 +91,7 @@ func TestLiveSetupCarriesTheRepositoryAsAnArgument(t *testing.T) {
 		wantURL string
 	}{
 		"GitHub's own base":   {base: workspace.GitHubBase{}, wantURL: "https://github.com/sjawhar/legion-smoke"},
-		"the rig's http base": {base: kindtest.GitHubURL, wantURL: "http://github.com/sjawhar/legion-smoke"},
+		"the rig's http base": {base: kindtest.GitHubURL(), wantURL: "http://github.com/sjawhar/legion-smoke"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -112,7 +112,7 @@ func TestLiveSetupCarriesTheRepositoryAsAnArgument(t *testing.T) {
 // base, and the rig's http one.
 var setupBases = map[string]workspace.GitHubBase{
 	"GitHub's own base":   {},
-	"the rig's http base": kindtest.GitHubURL,
+	"the rig's http base": kindtest.GitHubURL(),
 }
 
 // The setup runs before the agent, in its directory and as its uid, and every git it runs gets the
@@ -1133,7 +1133,7 @@ func newSetupRigWithBase(t *testing.T, network setupNetwork, base workspace.GitH
 // and GitHub's own (https://github.com) for the rig's http base.
 func otherGitHubBase(base workspace.GitHubBase) workspace.GitHubBase {
 	if base.IsZero() {
-		return kindtest.GitHubURL
+		return kindtest.GitHubURL()
 	}
 	return workspace.GitHubBase{}
 }
@@ -1206,7 +1206,7 @@ func (r *setupRig) poisons() map[string]map[string]string {
 func (r *setupRig) configuredClone() string {
 	r.t.Helper()
 	clone := r.plainClone()
-	if _, err := workspace.ConfigureRepositoryCredential(context.Background(), workspace.NewRunner(time.Minute, map[string]string{"git": r.realGit}), clone, r.base); err != nil {
+	if err := workspace.ConfigureCloneCredential(context.Background(), workspace.NewRunner(time.Minute, map[string]string{"git": r.realGit}), clone, workspace.GitHubCredentialHelper, r.base); err != nil {
 		r.t.Fatalf("configure repository credential: %v", err)
 	}
 	return clone

@@ -174,7 +174,7 @@ func TestTheGitHubBaseReachesEveryGitHubURLOfProvisioning(t *testing.T) {
 			}
 
 			clone := &githubAnswers{}
-			if err := configureRepositoryCredential(context.Background(), clone, t.TempDir(), GitHubCredentialHelper, base); err != nil {
+			if err := ConfigureCloneCredential(context.Background(), clone, t.TempDir(), GitHubCredentialHelper, base); err != nil {
 				t.Fatal(err)
 			}
 			if set := clone.argvWith(scope); len(set) != 2 {
@@ -226,7 +226,7 @@ func TestATransferUnderAnHTTPBaseReachesItsRemoteThroughTheRunner(t *testing.T) 
 		defer mu.Unlock()
 		return result, slices.Clone(asked)
 	}
-	if result, got := read(HTTPGitHub); !slices.Contains(got, "/acme/widgets/info/refs") {
+	if result, got := read(HTTPGitHub()); !slices.Contains(got, "/acme/widgets/info/refs") {
 		t.Errorf("git under the http base's credential asked the stand-in %q, want its read of /acme/widgets/info/refs; git said %q", got, result.Stderr)
 	}
 	if result, got := read(GitHubBase{}); len(got) != 0 || !strings.Contains(result.Stderr, "transport 'http' not allowed") {

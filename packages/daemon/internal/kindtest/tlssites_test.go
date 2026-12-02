@@ -21,11 +21,8 @@ import (
 // webSearchRequest is the one request the pinned Oh My Pi's keyless web_search sends Parallel's
 // MCP endpoint (oh-my-pi's packages/coding-agent/src/web/search/providers/parallel.ts at the
 // .omp-pin tag): a JSON-RPC 2.0 tools/call of web_search whose id is a random base-36 string and
-// whose arguments carry the capability check's query. testdata/parallel-mcp-request.json is the
-// first such request the stand-in received in the kind / tree-stage4b-controller leg of a
-// workflow_dispatch run of ci.yaml, the body of its line of tls-sites-requests.txt in that leg's
-// kind-tree-stage4b-controller-logs artifact
-// (`grep -m1 '^POST search.parallel.ai/mcp ' tls-sites-requests.txt`), laid out by biome.
+// whose arguments carry the capability check's query. testdata/parallel-mcp-request.json is such a
+// request, as the web-search stand-in receives it, laid out by biome.
 const webSearchRequest = "testdata/parallel-mcp-request.json"
 
 // A pod's web_search reaches the rig's stand-in for Parallel's MCP endpoint over TLS, under its

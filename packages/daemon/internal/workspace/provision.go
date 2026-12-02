@@ -167,7 +167,7 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err := lockGitWorktree(workspace.Clone, workspace.Dir); err != nil {
 		return Workspace{}, err
 	}
-	if err := configureRepositoryCredential(ctx, run, workspace.Clone, request.CredentialHelper, source.github); err != nil {
+	if err := ConfigureCloneCredential(ctx, run, workspace.Clone, request.CredentialHelper, source.github); err != nil {
 		return Workspace{}, err
 	}
 	// Every provision runs these, so a clone made before a setting existed takes it at its next

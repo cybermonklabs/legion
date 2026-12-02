@@ -1001,21 +1001,21 @@ func (b GitHubBase) CredentialPairs() [][2]string {
 }
 
 // ConfigureRepositoryCredential brings the shared clone's helper to GitHubCredentialHelper and its
-// credential.useHttpPath to true (configureRepositoryCredential) and reports whether it wrote
-// anything: the daemon runs it at every boot over a clone an earlier daemon provisioned, whose
-// helper may still name that daemon's (`legion credential`, or `gh auth git-credential`, which
-// answers every repository from one owner's files), so a pane's git answers from the owner's gh
-// files as a clone provisioned now does. github is the GitHub base the helper is scoped to: the
-// boot gives GitHub's own, the one base the tmux runtime takes (internal/config's github_url). A
-// clone whose two helper keys already end in GitHubCredentialHelper and whose useHttpPath is true
-// is left as it is, so the ordinary boot runs one read per key rather than six writes, and logs no
+// credential.useHttpPath to true (ConfigureCloneCredential) and reports whether it wrote anything:
+// the daemon runs it at every boot over a clone an earlier daemon provisioned, whose helper may
+// still name that daemon's (`legion credential`, or `gh auth git-credential`, which answers every
+// repository from one owner's files), so a pane's git answers from the owner's gh files as a clone
+// provisioned now does. Only a tmux daemon has shared clones, and the tmux runtime takes GitHub's
+// own base alone (internal/config's github_url), so the helper is scoped to that base. A clone
+// whose two helper keys already end in GitHubCredentialHelper and whose useHttpPath is true is
+// left as it is, so the ordinary boot runs one read per key rather than six writes, and logs no
 // rewrite.
-func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir string, github GitHubBase) (bool, error) {
+func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir string) (bool, error) {
 	gitDir := cloneDir + "/.git"
 	current := true
 	for _, check := range []struct{ key, want string }{
 		{"credential.helper", GitHubCredentialHelper},
-		{github.CredentialKey("helper"), GitHubCredentialHelper},
+		{GitHubBase{}.CredentialKey("helper"), GitHubCredentialHelper},
 		{"credential.useHttpPath", "true"},
 	} {
 		// `git config --get-all` exits 1 for a key the clone never set, which is as stale as an old
@@ -1035,17 +1035,17 @@ func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir str
 	if current {
 		return false, nil
 	}
-	return true, configureRepositoryCredential(ctx, run, cloneDir, GitHubCredentialHelper, github)
+	return true, ConfigureCloneCredential(ctx, run, cloneDir, GitHubCredentialHelper, GitHubBase{})
 }
 
-// configureRepositoryCredential keeps the clone's persisted helper for worker panes after the
-// one-shot clone/fetch environment has been removed: the clone's own credential.helper, and the
-// one for the GitHub base github (GitHubBase.CredentialKey), each reset and then set to
-// credentialHelper, with credential.interactive off so a helper that answers nothing fails rather
-// than prompts, and credential.useHttpPath on so git tells the helper which repository it asks
-// for, whose owner picks the token. This ports the helper writes in workspace.ts's
-// provisionIssueWorkspace.
-func configureRepositoryCredential(ctx context.Context, run Runner, cloneDir, credentialHelper string, github GitHubBase) error {
+// ConfigureCloneCredential is the credential every provision writes into the clone it fills
+// (Provision), kept for the clone's roles after the one-shot clone/fetch environment has been
+// removed: the clone's own credential.helper, and the one for the GitHub base github
+// (GitHubBase.CredentialKey), each reset and then set to credentialHelper, with
+// credential.interactive off so a helper that answers nothing fails rather than prompts, and
+// credential.useHttpPath on so git tells the helper which repository it asks for, whose owner
+// picks the token. This ports the helper writes in workspace.ts's provisionIssueWorkspace.
+func ConfigureCloneCredential(ctx context.Context, run Runner, cloneDir, credentialHelper string, github GitHubBase) error {
 	gitDir := cloneDir + "/.git"
 	scoped := github.CredentialKey("helper")
 	for _, argv := range [][]string{
