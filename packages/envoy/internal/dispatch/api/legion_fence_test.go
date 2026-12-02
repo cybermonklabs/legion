@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -1566,4 +1568,119 @@ func TestTheFenceStepRefusesAnotherIsolationLevel(t *testing.T) {
 		t.Errorf("the PATCH at READ COMMITTED left %s %q (%v), want in_progress", issue, status, err)
 	}
 	rig.requireChecksCounted(t, "the write at READ COMMITTED", checks, map[string]int64{"request/passed": 1, "transaction/passed": 1})
+}
+
+// TestARefusedDocumentWriteLeavesItsRoom (c-transaction, row 7): a document of FENCEA's issue whose
+// room is live, with a browser connected to it (connectBrowserPeer) whose typed paragraph the room
+// has stored and no settlement has versioned (the settle delay is an hour). An upload of the
+// document by FENCEA's daemon at FENCEA/2 passes the first check and is held there
+// (afterFenceCheck), the fence is raised to 3, and released, the upload writes the document on its
+// room's own fork, its commit advances the room's cursor through the versions it appended (docs'
+// Ledger.takeRoomCursors), and its transaction is refused at its step before its COMMIT: the upload
+// answers 409 STALE_EPOCH, and the room is as it was, the text it and the browser hold, its stored
+// updates and its owed settlements, and no room failed (the document service logs each failure,
+// failRoomLocked). A paragraph the browser types next is stored, which the append gate admits only
+// from a room whose cursor stands at the durable head, and an upload at FENCEA/3 is applied: the room
+// and the browser show it, and still no room failed.
+func TestARefusedDocumentWriteLeavesItsRoom(t *testing.T) {
+	t.Parallel()
+	// The document service's line for each room that fails (docs' failRoomLocked), which it writes
+	// before the failing call returns.
+	const roomFailed = "dispatch: a document room failed"
+	logs := &storetest.LockedLog{}
+	// An hour, so no settlement versions the document while the test reads it.
+	rig := newFenceRigOn(t, testServerOptions{settle: time.Hour, documentSocket: true, documentLogger: slog.New(slog.NewTextHandler(logs, nil))})
+	documents, ok := rig.deps.Docs.(*docs.Service)
+	if !ok {
+		t.Fatalf("the rig's document service is %T, which holds no rooms to read", rig.deps.Docs)
+	}
+	requireFenceAnswer(t, "the raise to 2", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
+	issuePath := "/api/v1/issues/" + rig.issues[fenceTestProject]
+	notes := uploadDocument(t, rig.handler, issuePath, "notes.md", "Written before the refusal.\n").Artifact.ID
+	upload := func(t *testing.T, epoch int64, content string) *http.Request {
+		t.Helper()
+		return rig.daemonWrite(t, http.MethodPost, issuePath+"/artifacts", epoch, map[string]any{
+			"name": "notes.md", "content": content, "actor": daemonSessionOf(fenceTestProject),
+		})
+	}
+	// storedHistory is what the store holds of the document beside its versions: its stored updates,
+	// by count and head, and the settlements it owes.
+	type storedHistory struct{ updates, head, owed int64 }
+	stored := func() storedHistory {
+		t.Helper()
+		var history storedHistory
+		if err := rig.database.Pool.QueryRow(context.Background(), `
+			select count(*), coalesce(max(version), 0), (select count(*) from doc_settlements_pending where artifact_id = $1)
+			from doc_updates where artifact_id = $1`, notes).Scan(&history.updates, &history.head, &history.owed); err != nil {
+			t.Fatalf("read the stored history of %s: %v", notes, err)
+		}
+		return history
+	}
+	liveText := func() string {
+		t.Helper()
+		text, err := documents.Text(context.Background(), notes)
+		if err != nil {
+			t.Fatalf("read the live document %s: %v", notes, err)
+		}
+		return text
+	}
+	requireNoRoomFailed := func(when string) {
+		t.Helper()
+		if failed := logs.Lines(roomFailed); failed != "" {
+			t.Fatalf("%s, a document room failed:\n%s", when, failed)
+		}
+	}
+
+	peer := connectBrowserPeer(t, documents, notes)
+	seeded := stored()
+	peer.appendParagraph(t, "Typed before the refusal.")
+	before := testwait.Until(t, "the room to store the browser's paragraph (the stored history last read)", func() (storedHistory, bool) {
+		history := stored()
+		return history, history.head > seeded.head
+	})
+	text := liveText()
+	if !strings.Contains(text, "Typed before the refusal.") {
+		t.Fatalf("the live document reads %q, want the browser's paragraph in it", text)
+	}
+	peer.barrier(t)
+	browserText := renderDocument(t, peer.doc)
+
+	awaitBackgroundWrites(t, rig.served)
+	checks := rig.checkCounts(t)
+	reached, release := rig.check.arm(t)
+	refused := rig.sent(upload(t, 2, "Uploaded by a deposed daemon.\n"))
+	testwait.Receive(t, "the upload to pass the first check", reached)
+	requireFenceAnswer(t, "the raise to 3 while the upload is held", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
+	release()
+	requireFenceRefusal(t, "the upload once the fence stands at 3", testwait.Receive(t, "the held upload", refused),
+		http.StatusConflict, contracts.StaleEpochCode, "")
+	requireNoRoomFailed("once the upload was refused at its step")
+	if got := liveText(); got != text {
+		t.Errorf("the refused upload left the live document %q, want %q as before it", got, text)
+	}
+	if got := stored(); got != before {
+		t.Errorf("the refused upload left the stored history %+v, want %+v as before it", got, before)
+	}
+	peer.barrier(t)
+	if got := renderDocument(t, peer.doc); got != browserText {
+		t.Errorf("the refused upload left the browser's document %q, want %q as before it", got, browserText)
+	}
+	awaitBackgroundWrites(t, rig.served)
+	rig.requireChecksCounted(t, "the refused upload", checks, map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
+
+	peer.appendParagraph(t, "Typed after the refusal.")
+	testwait.Until(t, "the room to store the paragraph typed after the refusal, or to fail (the stored history last read)", func() (storedHistory, bool) {
+		history := stored()
+		return history, history.head > before.head || logs.Lines(roomFailed) != ""
+	})
+	requireNoRoomFailed("once the browser typed after the refusal")
+
+	const uploaded = "Uploaded at the raised fence."
+	requireStatus(t, "the upload at FENCEA/3", rig.serve(upload(t, 3, uploaded+"\n")), http.StatusCreated)
+	waitForLiveText(t, documents, notes, uploaded)
+	peer.barrier(t)
+	if got := renderDocument(t, peer.doc); !strings.Contains(got, uploaded) {
+		t.Errorf("the browser's document reads %q after the upload at FENCEA/3, want %q in it", got, uploaded)
+	}
+	requireNoRoomFailed("once the upload at FENCEA/3 was applied")
 }

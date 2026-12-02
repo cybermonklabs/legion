@@ -1162,14 +1162,17 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 // (WithFenceStep), which the transaction takes first, and the keyed layer's commit mark
 // (WithBeforeCommit), which it takes second. An error from either rolls the transaction back
 // before any COMMIT is sent, no step after it runs, and Commit returns it wrapped in a
-// *RolledBackBeforeCommit.
+// *RolledBackBeforeCommit; a caller that set a call with WithStepRefused is handed the error first,
+// before the rollback.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
-// beforeCommitKey holds the commit mark's slot (WithBeforeCommit), and fenceStepKey the Legion
-// fence's (WithFenceStep).
+// beforeCommitKey holds the commit mark's slot (WithBeforeCommit), fenceStepKey the Legion
+// fence's (WithFenceStep), and stepRefusedKey the call a step's refusal makes before the rollback
+// (WithStepRefused).
 type (
 	beforeCommitKey struct{}
 	fenceStepKey    struct{}
+	stepRefusedKey  struct{}
 )
 
 // WithBeforeCommit returns ctx carrying step in the commit mark's slot, which every transaction
@@ -1204,6 +1207,18 @@ func WithFenceStep(ctx context.Context, step BeforeCommit) context.Context {
 	return context.WithValue(ctx, fenceStepKey{}, step)
 }
 
+// WithStepRefused returns ctx carrying refused, which Commit called with ctx, or a context derived
+// from it, calls with a BeforeCommit step's error once that step has refused the transaction and
+// before it rolls the transaction back, so while the transaction still holds every lock it took.
+// A caller that moved state of its own in memory on the commit's behalf before calling Commit sets
+// it back there, where no writer waiting on one of those locks can read it yet: the document
+// ledger sets back the room cursors it advanced for the commit (docs' roomCursorMarks). Commit then
+// rolls back and returns the refusal as a *RolledBackBeforeCommit, as it does without refused. It
+// is read from Commit's own context, not from the one the transaction was opened with.
+func WithStepRefused(ctx context.Context, refused func(error)) context.Context {
+	return context.WithValue(ctx, stepRefusedKey{}, refused)
+}
+
 // RolledBackBeforeCommit is what Commit returns when a BeforeCommit step refused the transaction:
 // the transaction was rolled back and no COMMIT was sent, so nothing it wrote committed, and the
 // caller knows that, as it does not for a COMMIT that failed. Err is the step's own error, and
@@ -1231,8 +1246,9 @@ type trackedTx struct {
 }
 
 // Commit takes the fence's step and then the commit mark, while the transaction is in its block
-// and not failed (TxStatus 'T'), and then commits. A step's error rolls the transaction back,
-// stops the steps after it, and is returned as a *RolledBackBeforeCommit.
+// and not failed (TxStatus 'T'), and then commits. A step's error is handed to the call ctx carries
+// (WithStepRefused), then rolls the transaction back, stops the steps after it, and is returned as
+// a *RolledBackBeforeCommit.
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
 	if (t.fence != nil || t.commitMark != nil) && t.Tx.Conn().PgConn().TxStatus() == 'T' {
@@ -1241,6 +1257,9 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 				continue
 			}
 			if err := step(ctx, t.Tx); err != nil {
+				if refused, _ := ctx.Value(stepRefusedKey{}).(func(error)); refused != nil {
+					refused(err)
+				}
 				_ = t.Tx.Rollback(ctx)
 				return &RolledBackBeforeCommit{Err: err}
 			}

@@ -439,6 +439,12 @@ type Service struct {
 	// holder takes - the window the commit's cursors must already stand at the head for
 	// (Ledger.takeRoomCursors).
 	afterLiveCommit func(room string)
+	// afterRefusedCommit runs once a step refused a transaction's commit to a document before its
+	// COMMIT and the transaction has rolled back, the document's advisory lock gone with it, before
+	// the write's slot is released (Ledger.Discard). Nil outside tests; tests use it to append from
+	// the room in the window the lock's next holder takes - the window the commit's cursors must
+	// already be set back for (roomCursorMarks.setBack).
+	afterRefusedCommit func(room string)
 	// beforeFlushMeasure runs once a flush has copied the room's shadow window and the classes it
 	// is to store under the state's lock and released that lock, and before it measures them on
 	// the shadow (Service.flushThrough, storedClasses). Nil outside tests; tests use it to drop
@@ -2219,15 +2225,20 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 // live write's commit takes in its own (Ledger.takeRoomCursors): a writer queued on that lock
 // takes it the instant the commit drops it, and must find the cursor at the head. advanced
 // reports whether it took any in, for a caller whose commit fails to fail the room, which cannot
-// tell then whether it holds what its cursor says (Ledger.fail). Once the commit has released the
-// room's state, the last version it appended is noted to the compaction queue
-// (noteStoredUpdates).
+// tell then whether it holds what its cursor says (Ledger.fail). A commit that a step refused
+// before its COMMIT (store.RolledBackBeforeCommit) is known to have rolled back: the step's
+// refusal sets the cursor back to where it stood (roomCursorMarks.setBack) before the transaction
+// rolls back and drops that lock (store.WithStepRefused), and advanced reports false, so the
+// caller ends the settlement as one that failed before its commit (settlement.commitFailed). Once
+// the commit has released the room's state, the last version it appended is noted to the
+// compaction queue (noteStoredUpdates).
 func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledger, room string, committed authorCapture, ended func(error)) (advanced bool, err error) {
 	captures := []roomCapture{{room: room, capture: committed}}
 	var appended []persistence.Version
+	var marks roomCursorMarks
 	if flush := ledger.flushFor(room); flush != nil {
 		appended = flush.appended(nil)
-		advanceRoomCursorThrough(flush.cursor, appended)
+		marks.advance(flush.cursor, appended)
 		advanced = len(appended) > 0
 		captures = append(captures, flushCapture(flush))
 	}
@@ -2235,7 +2246,14 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if s.beforeSettleCommit != nil {
 		s.beforeSettleCommit(room)
 	}
-	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
+	commitCtx := ctx
+	if marks.moved() {
+		commitCtx = store.WithStepRefused(ctx, func(error) { marks.setBack() })
+	}
+	if err := s.commitConsuming(commitCtx, tx, captures, ended); err != nil {
+		if errors.As(err, new(*store.RolledBackBeforeCommit)) {
+			return false, err
+		}
 		return advanced, err
 	}
 	// The settlement's own transaction commits here rather than through Ledger.Commit, so the
