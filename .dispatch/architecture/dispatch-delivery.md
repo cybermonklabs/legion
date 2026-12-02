@@ -26,3 +26,8 @@ A failed or absent read of the CI record marks the head's checks unread.
 A failed search or rules read does not advance the repository's last complete read time.
 `ReadWindow` returns facts for each selected current head and the layer on each head branch.
 It reads `pull_request_heads` without writing to it. `mergewindow` holds the readiness rule `Ready` and imports no Dispatch package.
+
+Dispatch's three held durables, the two intakes' `delivery-events` and `delivery-jobs` and the Legion state intake's `legion-state-events` (`HeldDurable`), name their consumers by `ENVOY_CONSUMER_NAMES`, read once at start (`IntakeNaming`, `fresh_names.go`).
+In the fixed mode, the default, a take-over deletes and creates the durable's one fixed name as before, and reads Dispatch's cutover row `envoy.sentinel/dispatch` of `intake_consumers` at start, under each take-over's consumer lease and after each reconnect, refusing a converted store.
+In the fresh mode each take-over creates a generation `<durable>~<generation>` that nothing creates again, through `consumernames.Names` over the durable's row `dispatch/<durable>` (`consumernames/pgstore`), on a NATS connection named for that generation (`dispatch-intake/<durable>/<generation>[/<old generation>]`, `dispatch-cleanup/<durable>/<generation>`), which the auth service grants that generation's calls alone.
+Its check writes the current's ack floor to the row, deletes retired generations under the consumer lease, and says at ERROR when the current is gone, with the start the next generation takes; `envoy_dispatch_durable_names_total` counts each step.

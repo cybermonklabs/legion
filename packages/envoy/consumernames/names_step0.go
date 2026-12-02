@@ -18,7 +18,9 @@ import (
 // been confirmed: its delete is retried first, before anything else (finishFixedDelete). A replace
 // reserved with its start pending (Op.StartPending) or with no start at all has destroyed nothing,
 // so its candidate is retired, a fresh one reserved, and the start read from the predecessor then;
-// a call that creates nothing closes it instead (abandon), keeping the record's saved start.
+// a call that creates nothing closes it instead (abandon), keeping the record's saved start. A
+// create relaunched by start sequence at the saved start starts at it moved inside the stream
+// (saveStartWithin).
 func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, waited func(string) bool) (Selection, error) {
 	op := sel.Record.Op
 	if op.Kind == OpReplace && op.Candidate != "" && op.Candidate == sel.Record.Current && op.Old == n.fixed(sel.Logical) {
@@ -53,7 +55,13 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 	if create == nil {
 		return n.abandon(ctx, sel)
 	}
-	next, err := n.rereserve(ctx, sel, retryNative(sel))
+	native := retryNative(sel)
+	if native == "" {
+		if sel, err = n.saveStartWithin(ctx, sel); err != nil {
+			return sel, err
+		}
+	}
+	next, err := n.rereserve(ctx, sel, native)
 	if err != nil {
 		return next, err
 	}
@@ -93,8 +101,9 @@ func (n *Names) abandon(ctx context.Context, sel Selection) (Selection, error) {
 }
 
 // saveReplaceStart writes the start of a replace reserved with no start: the sequence after the
-// predecessor's floor, which ends its pending start (Op.StartPending). A predecessor the server
-// does not hold leaves the operation open with an error.
+// predecessor's floor, moved inside the stream (startWithin), which ends its pending start
+// (Op.StartPending). A predecessor the server does not hold leaves the operation open with an
+// error, as does a move whose read fails.
 func (n *Names) saveReplaceStart(ctx context.Context, sel Selection) (Selection, error) {
 	op := sel.Record.Op
 	info, err := n.info(ctx, sel.Logical, op.Old)
@@ -104,10 +113,37 @@ func (n *Names) saveReplaceStart(ctx context.Context, sel Selection) (Selection,
 	if err != nil {
 		return sel, stepError(sel.Logical, OperationReplace, op.Old, err)
 	}
+	read := n.cfg.Floor(info) + 1
+	start, err := n.startWithin(ctx, sel.Logical, read)
+	if err != nil {
+		return sel, err
+	}
 	record := sel.Record.clone()
-	record.Start = n.cfg.Floor(info) + 1
+	record.Start = start
 	record.Op.StartPending = false
-	return n.write(ctx, sel, record)
+	next, err := n.write(ctx, sel, record)
+	if err == nil {
+		n.startSaved(sel.Logical, read, start)
+	}
+	return next, err
+}
+
+// saveStartWithin moves sel's saved start inside the stream (startWithin) before Step 0 relaunches
+// a create at it, and writes the record with the moved start when it moved, so that create, and
+// each later one of the operation, starts there.
+func (n *Names) saveStartWithin(ctx context.Context, sel Selection) (Selection, error) {
+	read := sel.Record.Start
+	start, err := n.startWithin(ctx, sel.Logical, read)
+	if err != nil || start == read {
+		return sel, err
+	}
+	record := sel.Record.clone()
+	record.Start = start
+	next, err := n.write(ctx, sel, record)
+	if err == nil {
+		n.startSaved(sel.Logical, read, start)
+	}
+	return next, err
 }
 
 // finishFixedDelete ends sel's published replace of the fixed name: it deletes that name, the
@@ -130,7 +166,7 @@ func (n *Names) finishFixedDelete(ctx context.Context, sel Selection) (Selection
 func (n *Names) settleDelete(ctx context.Context, sel Selection) (Selection, error) {
 	op := sel.Record.Op
 	if !op.FloorRecorded {
-		next, err := n.recordDeleteFloor(ctx, sel, nil)
+		next, _, err := n.recordDeleteFloor(ctx, sel, nil)
 		if err != nil {
 			return next, err
 		}
@@ -145,36 +181,53 @@ func (n *Names) settleDelete(ctx context.Context, sel Selection) (Selection, err
 }
 
 // recordDeleteFloor reads the floor of the open delete's predecessor (from info when the caller
-// holds it), records it (Config.RecordFloor) and writes the start after it with FloorRecorded, in
-// one conditional write. A predecessor the server does not hold has no floor to read: the start
-// is then the sequence after the record's last floor of it on this stream, else the saved start,
-// and never a floor of 0. Any other failed read stops the call.
-func (n *Names) recordDeleteFloor(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo) (Selection, error) {
+// holds it), records it (Config.RecordFloor) and writes the start after it, moved inside the
+// stream (startWithin), with FloorRecorded, in one conditional write. A predecessor the server
+// does not hold has no floor to read: the start is then the sequence after the record's last floor
+// of it on this stream, else the saved start, and never a floor of 0. Any other failed read stops
+// the call, as does a move whose read fails. It answers the start it read, before any move, and 0
+// when it read none, the saved start standing.
+func (n *Names) recordDeleteFloor(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo) (Selection, uint64, error) {
 	op := sel.Record.Op
 	record := sel.Record.clone()
 	if info == nil {
-		read, err := n.info(ctx, sel.Logical, op.Old)
+		held, err := n.info(ctx, sel.Logical, op.Old)
 		switch {
 		case err == nil:
-			info = read
+			info = held
 		case errors.Is(err, ErrNotFound):
 		default:
-			return sel, stepError(sel.Logical, OperationDelete, op.Old, err)
+			return sel, 0, stepError(sel.Logical, OperationDelete, op.Old, err)
 		}
 	}
+	var read uint64
 	if info != nil {
 		floor, err := n.recordFloor(ctx, sel.Logical, n.cfg.Floor(info))
 		if err != nil {
-			return sel, stepError(sel.Logical, OperationDelete, op.Old, err)
+			return sel, 0, stepError(sel.Logical, OperationDelete, op.Old, err)
 		}
-		record.Start = floor + 1
+		read = floor + 1
 	} else if start, ok, err := n.lastFloorStart(ctx, record, op.Old); err != nil {
-		return sel, err
+		return sel, 0, err
 	} else if ok {
+		read = start
+	}
+	if read > 0 {
+		start, err := n.startWithin(ctx, sel.Logical, read)
+		if err != nil {
+			return sel, 0, err
+		}
 		record.Start = start
 	}
 	record.Op.FloorRecorded = true
-	return n.write(ctx, sel, record)
+	next, err := n.write(ctx, sel, record)
+	if err != nil {
+		return next, 0, err
+	}
+	if read > 0 {
+		n.startSaved(sel.Logical, read, record.Start)
+	}
+	return next, read, nil
 }
 
 func (n *Names) recordFloor(ctx context.Context, logical string, floor uint64) (uint64, error) {

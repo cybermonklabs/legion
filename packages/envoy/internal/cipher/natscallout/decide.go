@@ -84,6 +84,10 @@ type Request struct {
 	// natscred.ServiceUser, or natscred.StepDownUser to ask for its account's stepdown entry,
 	// and its platform identity token.
 	User, Password string
+	// Name is the CONNECT's connection name. Dispatch's grant reads the fresh generations it names
+	// (natsgrant.ParseDispatchConnection); no other kind's grant reads it. A reconnect sends it
+	// again and is decided again.
+	Name string
 	// Host is the client's address, for the log.
 	Host string
 }
@@ -167,24 +171,24 @@ func credentialKind(req Request) string {
 	return credentialNone
 }
 
-// serviceGrant is entry's kind's grant, before it is held to the entry's projects. A listener's
-// grant denies GitHub's lane, and only the webhook listener's publishes it. An edge listener's
-// grant denies both lanes, as a listener's does. An edge listener's machine id and projects were
-// read by config.ParseNATSServices, by the rules natsgrant.Edge holds them to
-// (natsgrant.MachineIDToken, bus.CheckListenerMachineID, oauthwire.ValidProjects), so Edge
-// refuses none of them; a list it did refuse answers its zero Permissions, no grant, which the
-// guard refuses as every empty grant is (guard, natsgrant.OpenDirection). The JetStream reader's
-// is natsgrant.JSRead, which reads every stream's and consumer's names and infos and no message,
-// and is held to no project: config.ParseNATSServices takes a jsread entry only with *, so
-// scopeGrant passes it whole. The leader step-down service's is natsgrant.StepDown, which asks
-// the leader of the notification stream or of one of its consumers to step down and reads
-// nothing, and is held to no project: config.ParseNATSServices takes a stepdown entry only with
-// *, so scopeGrant passes it whole. The operator's is the hold row's phase's, which
-// decideOperator reads, and is none of this function's.
-func serviceGrant(entry config.NATSService) natsgrant.Permissions {
+// serviceGrant is entry's kind's grant for a connection named name, before it is held to the
+// entry's projects: Dispatch's adds the fresh generations name asks for. A listener's grant denies
+// GitHub's lane, and only the webhook listener's publishes it. An edge listener's grant denies
+// both lanes, as a listener's does. An edge listener's machine id and projects were read by
+// config.ParseNATSServices, by the rules natsgrant.Edge holds them to (natsgrant.MachineIDToken,
+// bus.CheckListenerMachineID, oauthwire.ValidProjects), so Edge refuses none of them; a list it did
+// refuse answers its zero Permissions, no grant, which the guard refuses as every empty grant is
+// (guard, natsgrant.OpenDirection). The JetStream reader's is natsgrant.JSRead, which reads every
+// stream's and consumer's names and infos and no message, and is held to no project:
+// config.ParseNATSServices takes a jsread entry only with *, so scopeGrant passes it whole. The
+// leader step-down service's is natsgrant.StepDown, which asks the leader of the notification
+// stream or of one of its consumers to step down and reads nothing, and is held to no project:
+// config.ParseNATSServices takes a stepdown entry only with *, so scopeGrant passes it whole. The
+// operator's is the hold row's phase's, which decideOperator reads, and is none of this function's.
+func serviceGrant(entry config.NATSService, name string) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
-		return natsgrant.Dispatch(entry.MachineID)
+		return natsgrant.Dispatch(entry.MachineID, natsgrant.ParseDispatchConnection(name))
 	case config.NATSListener:
 		return natsgrant.Listener(entry.MachineID)
 	case config.NATSWebhookListener:
@@ -413,7 +417,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if entry.Kind == config.NATSOperator {
 		return decideOperator(ctx, deps, *entry, caller.Expiry)
 	}
-	grant, err := scopeGrant(*entry, serviceGrant(*entry))
+	grant, err := scopeGrant(*entry, serviceGrant(*entry, req.Name))
 	if err != nil {
 		return Decision{}, err
 	}

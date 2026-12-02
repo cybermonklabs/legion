@@ -25,12 +25,24 @@ import (
 // the start's check and bind, as the JetStream handle's own wait bounds each of today's reads.
 const durableNamesTimeout = 10 * time.Second
 
-// durableServer is the listener's durables on the stream as consumernames.Server, through the
-// client's JetStream handle, so a read the grant refuses is bus.ErrPublishDenied as today's is.
-type durableServer struct{ client *bus.Client }
+// durableServer is the listener's durables on the stream as consumernames.Server. A call on a
+// generation of the durable goes on a connection named for that generation (durableConns): its
+// intake connection where the listener holds one, else a cleanup connection opened for the call. A
+// call on the durable's fixed name, which Step 0 reads and deletes when it settles a convert's open
+// replace of it, goes on the listener's own client, which the call leaves open. A call on any other
+// name is refused (durableConns.cleanup). A read the grant refuses is bus.ErrPublishDenied as
+// today's is.
+type durableServer struct {
+	conns *durableConns
+}
 
-func (s durableServer) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	info, err := s.client.JS().ConsumerInfo(bus.Stream, name, nats.Context(ctx))
+func (s *durableServer) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	conn, done, err := s.conn(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	info, err := conn.JS().ConsumerInfo(bus.Stream, name, nats.Context(ctx))
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		return nil, fmt.Errorf("%w: %w", consumernames.ErrNotFound, err)
 	}
@@ -40,12 +52,40 @@ func (s durableServer) Info(ctx context.Context, name string) (*jetstream.Consum
 	return protocolInfo(info), nil
 }
 
-func (s durableServer) Delete(ctx context.Context, name string) error {
-	err := s.client.JS().DeleteConsumer(bus.Stream, name, nats.Context(ctx))
+func (s *durableServer) Delete(ctx context.Context, name string) error {
+	conn, done, err := s.deleteConn(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer done()
+	err = conn.JS().DeleteConsumer(bus.Stream, name, nats.Context(ctx))
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		return nil
 	}
 	return err
+}
+
+// conn is the connection for name's info, and what to call once the call is done: the intake
+// connection the listener holds for name, else deleteConn's.
+func (s *durableServer) conn(ctx context.Context, name string) (*bus.Client, func(), error) {
+	if held := s.conns.held(name); held != nil {
+		return held, func() {}, nil
+	}
+	return s.deleteConn(ctx, name)
+}
+
+// deleteConn is the connection for name's info and delete, and what to call once the call is done:
+// the listener's own client for the durable's fixed name, left open, else a cleanup connection of
+// name's generation (durableConns.cleanup), closed when done.
+func (s *durableServer) deleteConn(ctx context.Context, name string) (*bus.Client, func(), error) {
+	if name == s.conns.durable {
+		return s.conns.client, func() {}, nil
+	}
+	conn, err := s.conns.cleanup(ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	return conn, conn.Close, nil
 }
 
 // protocolInfo is the part of info the protocol reads (consumernames.Names): the name, the start
@@ -61,16 +101,20 @@ func protocolInfo(info *nats.ConsumerInfo) *jetstream.ConsumerInfo {
 	return out
 }
 
-// durableNames is the protocol over the listener's durable named durable, on client. Its naming,
-// metadata and key rule are the family table's for a durable's key (consumernames.DurableNaming),
-// the ones an operator's reader judges the key, the record and the consumer by
-// (consumernames.CheckFamily, consumernames.OwnsFamily): Prefix(DurableKey(durable)) is durable.
-func durableNames(client *bus.Client, durable string) *consumernames.Names {
+// durableNames is the protocol over the listener's durable named durable, on client: its record in
+// the client's selection store, each generation's calls on its own connection (durableConns), and
+// the adapter that serves it. Its naming, metadata and key rule are the family table's for a
+// durable's key (consumernames.DurableNaming), the ones an operator's reader judges the key, the
+// record and the consumer by (consumernames.CheckFamily, consumernames.OwnsFamily):
+// Prefix(DurableKey(durable)) is durable.
+func durableNames(client *bus.Client, durable string) (*consumernames.Names, *durableServer) {
 	host, _ := os.Hostname()
+	conns := connsOf(client, durable)
+	server := &durableServer{conns: conns}
 	naming := consumernames.DurableNaming()
 	return consumernames.New(consumernames.Config{
 		Store:  client.SelectionStore(),
-		Server: durableServer{client},
+		Server: server,
 		Prefix: naming.Prefix,
 		Fixed:  naming.Fixed,
 		Floor:  func(info *jetstream.ConsumerInfo) uint64 { return info.AckFloor.Stream },
@@ -87,6 +131,7 @@ func durableNames(client *bus.Client, durable string) *consumernames.Names {
 		CreateBound: durableNamesTimeout,
 		Metadata:    naming.Metadata,
 		Owner:       fmt.Sprintf("%s/%s/%d", durable, host, os.Getpid()),
+		Reserved:    conns.reserved,
 		// The candidate as the server answers it, against the whole configuration the durable's
 		// create gives (durableCreateConfig, bus.Client.ConsumerAdoptable): one that differs in a
 		// setting no update changes, a push consumer delivering to a reply inbox under this
@@ -95,13 +140,17 @@ func durableNames(client *bus.Client, durable string) *consumernames.Names {
 		// every setting an update changes is corrected in place before the bind
 		// (ensureFreshDurable). A refusal is the listener's refusal of the durable
 		// (errListenerDurableRefused), since no retry gets past a candidate only an operator can
-		// repair.
-		Adopt: func(ctx context.Context, _ string, adopted *jetstream.ConsumerInfo) error {
+		// repair. It reads on the candidate's own connection, the one its generation is granted on.
+		Adopt: func(ctx context.Context, _ string, _ consumernames.Op, adopted *jetstream.ConsumerInfo) error {
+			conn, err := conns.intake(ctx, adopted.Name)
+			if err != nil {
+				return err
+			}
 			create, err := jetstreamConfig(durableCreateConfig(client, adopted.Name, durable, nil))
 			if err != nil {
 				return err
 			}
-			err = client.ConsumerAdoptable(ctx, adopted.Name, create)
+			err = conn.ConsumerAdoptable(ctx, adopted.Name, create)
 			if errors.Is(err, consumernames.ErrUnexpectedConsumer) {
 				return fmt.Errorf("%w: %w", errListenerDurableRefused, err)
 			}
@@ -112,7 +161,7 @@ func durableNames(client *bus.Client, durable string) *consumernames.Names {
 		// turn it into a create by start sequence at B, which hands the new durable every message
 		// stored since the cutover. A saved start and replay_from still win.
 		NativeFirstCreate: true,
-	})
+	}), server
 }
 
 // durableMetadata is the metadata every fresh-mode consumer of the listener's durable named durable
@@ -168,23 +217,23 @@ func boundedContext(ctx context.Context) (context.Context, context.CancelFunc) {
 func durableInfo(ctx context.Context, client *bus.Client, durable string) (*nats.ConsumerInfo, error) {
 	ctx, cancel := boundedContext(ctx)
 	defer cancel()
-	if client.ConsumerNames() == consumernames.ModeFresh {
-		names := durableNames(client, durable)
-		key := consumernames.DurableKey(durable)
-		sel, err := names.Resolve(ctx, key)
-		if err != nil {
-			return nil, err
-		}
-		if sel.Record.Current == "" {
-			return nil, fmt.Errorf("%w: the selection of %s names no current", nats.ErrConsumerNotFound, durable)
-		}
-		info, err := ownedDurable(ctx, client, names, key, sel.Record.Current)
-		if err != nil {
-			return nil, err
-		}
-		return natsInfo(info)
+	if client.ConsumerNames() != consumernames.ModeFresh {
+		return client.JS().ConsumerInfo(bus.Stream, durable, nats.Context(ctx))
 	}
-	return client.JS().ConsumerInfo(bus.Stream, durable, nats.Context(ctx))
+	names, server := durableNames(client, durable)
+	key := consumernames.DurableKey(durable)
+	sel, err := names.Resolve(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if sel.Record.Current == "" {
+		return nil, fmt.Errorf("%w: the selection of %s names no current", nats.ErrConsumerNotFound, durable)
+	}
+	info, err := ownedDurable(ctx, names, server, key, sel.Record.Current)
+	if err != nil {
+		return nil, err
+	}
+	return natsInfo(info)
 }
 
 // ownedDurable reads the listener's durable consumer name, which key's record names, as the server
@@ -193,9 +242,16 @@ func durableInfo(ctx context.Context, client *bus.Client, durable string) (*nats
 // (Names.Owns): a read of the durable that a reader then acts on, to report, correct or bind it, is
 // never another owner's consumer. Both of the durable's readers through its record use it
 // (durableInfo, ensureFreshDurable); Names reads the protocol's part of it itself (protocolInfo).
-// A consumer the server does not hold is nats.ErrConsumerNotFound, as today's read answers it.
-func ownedDurable(ctx context.Context, client *bus.Client, names *consumernames.Names, key, name string) (*jetstream.ConsumerInfo, error) {
-	info, err := client.ConsumerInfo(ctx, name)
+// The read goes on the connection the listener holds for name, or one opened for this read alone,
+// so none outlives a rebind that replaced its generation. A consumer the server does not hold is
+// nats.ErrConsumerNotFound, as today's read answers it.
+func ownedDurable(ctx context.Context, names *consumernames.Names, server *durableServer, key, name string) (*jetstream.ConsumerInfo, error) {
+	conn, done, err := server.conn(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	info, err := conn.ConsumerInfo(ctx, name)
 	var refused *jetstream.APIError
 	if errors.As(err, &refused) && refused.ErrorCode == jetstream.JSErrCodeConsumerNotFound {
 		return nil, fmt.Errorf("%w: %w", nats.ErrConsumerNotFound, err)
@@ -235,11 +291,13 @@ func natsInfo(info *jetstream.ConsumerInfo) (*nats.ConsumerInfo, error) {
 // start its record proves. A current Names adopted rather than this call created (Step 0, a create
 // whose outcome was unknown) is corrected in place like any other before it is bound
 // (bus.CorrectedConfig): so one adopted with headers only, or updated so since, delivers only as
-// the listener creates it. It answers the physical name to bind.
-func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string, subjects []string) (string, error) {
+// the listener creates it. It answers the physical name to bind and the connection its generation
+// is granted on, on which every call on it is made.
+func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string, subjects []string) (string, *bus.Client, error) {
 	ctx, cancel := boundedContext(ctx)
 	defer cancel()
-	names := durableNames(client, durable)
+	names, server := durableNames(client, durable)
+	conns := server.conns
 	key := consumernames.DurableKey(durable)
 	var createdHere string
 	sel, created, err := names.Ensure(ctx, key, consumernames.CreateRequest{
@@ -253,7 +311,11 @@ func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string,
 			default:
 				config.DeliverPolicy, config.OptStartSeq = nats.DeliverByStartSequencePolicy, start.Seq
 			}
-			info, err := client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
+			conn := conns.held(name)
+			if conn == nil {
+				return nil, fmt.Errorf("consumer names: no connection is reserved for %s", name)
+			}
+			info, err := conn.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
 			var api *nats.APIError
 			switch {
 			case err == nil:
@@ -276,24 +338,28 @@ func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string,
 		},
 	})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	current := sel.Record.Current
-	if created && current == createdHere {
-		return current, nil
-	}
-	info, err := ownedDurable(ctx, client, names, key, current)
+	conn, err := conns.intake(ctx, current)
 	if err != nil {
-		return "", err
+		return "", nil, err
+	}
+	if created && current == createdHere {
+		return current, conn, nil
+	}
+	info, err := ownedDurable(ctx, names, server, key, current)
+	if err != nil {
+		return "", nil, err
 	}
 	create, err := jetstreamConfig(durableCreateConfig(client, current, durable, subjects))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if corrected, changed := bus.CorrectedConfig(info.Config, create); changed {
-		if err := client.UpdateConsumer(ctx, corrected); err != nil {
-			return "", err
+		if err := conn.UpdateConsumer(ctx, corrected); err != nil {
+			return "", nil, err
 		}
 	}
-	return current, nil
+	return current, conn, nil
 }

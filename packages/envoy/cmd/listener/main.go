@@ -747,7 +747,7 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], starting *atomic.Pointer
 			writeHealth(w, http.StatusServiceUnavailable, map[string]any{"status": "unhealthy", "error": "nats unavailable"}, issuers)
 			return
 		}
-		if !d.client.SubOK() {
+		if !durableSubOK(d.client, d.consumer) {
 			writeHealth(w, http.StatusServiceUnavailable, map[string]any{"status": "unhealthy", "error": "subscription inactive"}, issuers)
 			return
 		}
@@ -784,7 +784,7 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], starting *atomic.Pointer
 		// One read and no confirming second one, unlike durableProbe's: the endpoint reports the
 		// fault the moment a request finds it, and a request landing in a rebuild's own gap simply
 		// answers 503 until the next one.
-		if durableUnbound(consumerInfo, d.client) {
+		if durableUnbound(consumerInfo, d.client, d.consumer) {
 			writeDependencyHealth(w, "durable consumer", errDurableUnbound, true, issuers)
 			return
 		}
@@ -2390,9 +2390,16 @@ const (
 	// the handed-over forwards, which is roleForwardTimeout (role_lane.go). Every pod's grace is
 	// rendered from stopBudget, so a change to either wait moves the rendered grace with it.
 	stopLaneGrace = stopLaneDrain + roleForwardTimeout
-	// stopClientDrain bounds the main client's drain: 10 s for the deliveries in their handlers,
-	// as before the drain hooks, and the hooks' 3 s on top (bus's drainHookReserve).
-	stopClientDrain = 13 * time.Second
+	// stopDeliveriesDrain is the deliveries' share of stopClientDrain: their handlers' 10 s, as
+	// before the drain hooks.
+	stopDeliveriesDrain = 10 * time.Second
+	// stopClientDrain bounds the listener's NATS drains together: the deliveries' share, and the
+	// drain hooks' 3 s on top (bus's drainHookReserve, which each Drain keeps from the deliveries).
+	// In the fixed consumer naming mode the main client carries the deliveries and drains in all of
+	// it; in the fresh mode each generation's own connection carries them and drains first, by the
+	// same end, and the main client drains in what remains (drainListenerClients), so stopBudget
+	// counts both.
+	stopClientDrain = stopDeliveriesDrain + 3*time.Second
 	// stopBudget is the whole stop, the three deadlines added, and is inside every runtime's
 	// 30 s after the pre-stop wait.
 	stopBudget = stopHTTPGrace + stopLaneGrace + stopClientDrain
@@ -2478,10 +2485,30 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 		c.cache.StopWatch()
 	}
 	parts.known.StopWatch()
-	if err := parts.client.Drain(stopClientDrain); err != nil {
-		logger.Warn("nats drain error", slog.String("error", err.Error()))
-	}
-
+	drainListenerClients(logger, parts.client, time.Now())
 	logger.Info("envoy-listener shutdown complete")
 	os.Exit(1)
+}
+
+// drainListenerClients drains the listener's NATS clients in the one stopClientDrain from started,
+// which stopBudget counts. In the fresh naming mode the durable's deliveries arrive on its
+// generation's own connection: it drains first, while the main client still carries the publishes
+// its handlers make, by the end of the whole stopClientDrain, since bus.Client.Drain keeps
+// drainHookReserve of its time from the deliveries, which leaves them stopDeliveriesDrain; the main
+// client then drains in what remains, its hooks' share when the deliveries took all of theirs, and
+// is closed if nothing remains. In the fixed mode there is no such connection, and the main client
+// drains in all of it.
+func drainListenerClients(logger *logging.Logger, client *bus.Client, started time.Time) {
+	drainsEnd := started.Add(stopClientDrain)
+	for _, err := range drainAll(client, drainsEnd) {
+		logger.Warn("nats drain error", slog.String("connection", "durable generation"), slog.String("error", err.Error()))
+	}
+	remaining := time.Until(drainsEnd)
+	if remaining <= 0 {
+		client.Close()
+		return
+	}
+	if err := client.Drain(remaining); err != nil {
+		logger.Warn("nats drain error", slog.String("error", err.Error()))
+	}
 }

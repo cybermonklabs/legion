@@ -139,7 +139,7 @@ func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.Opera
 	if kind == config.NATSEdgeListener {
 		entry.AllProjects, entry.Projects = false, []string{"PRIV"}
 	}
-	grants := []natsgrant.Permissions{serviceGrant(entry)}
+	grants := []natsgrant.Permissions{serviceGrant(entry, "")}
 	if kind == config.NATSOperator {
 		grants = nil
 		for _, phase := range phases {

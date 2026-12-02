@@ -5176,7 +5176,13 @@ daemon code that writes the bucket brings the daemon's grant.
 filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
 on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
-publication of every session's agent-stream control subject; and subscription to every session's
+publication of every session's agent-stream control subject; for the listener beside it, the two
+calls its selection store makes (`consumernames.KVStore`, no stream info): the bucket's message get
+(`$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers`, which reads the bucket's
+sentinel and that listener's record, and, taking the key in its body, any other key: that listener
+holds Dispatch's credential, which already reaches every delivery) and the write of that one
+listener's record alone, `$KV.envoy_session_consumers.durable.<listener-<machine id>>`
+(`consumernames.DurableKey`), never the bucket's wildcard; and subscription to every session's
 agent-stream frames. A `gcp:NatsHub` user with `dispatchMachineId` holds it. No session shares the
 user, so it holds none of `SessionPermissions`: it is a direct publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, taken
@@ -5202,6 +5208,19 @@ client on the server gets, other listeners' durable push deliveries included. Th
 `envoy-dispatch` runs under that grant against nats-server 2.10 and 2.15.1 in
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
 publish to a session's frames.
+
+The auth service grants a Dispatch connection more by the connection's own name
+(`natsgrant.ParseDispatchConnection`), for the fresh consumer names (`ENVOY_CONSUMER_NAMES=fresh`):
+`dispatch-intake/<durable>/<generation>[/<old generation>]` the create, info and acknowledgements
+of `<durable>~<generation>` and the info and delete of `<durable>~<old generation>`, for a durable
+`core.DispatchDurables()` names (the delivery intakes' `delivery-events` and `delivery-jobs` and the
+Legion state intake's `legion-state-events` open such connections);
+`dispatch-cleanup/<durable>/<generation>` the info and delete of that one generation; and
+`listener-intake/<machine id>/<generation>[/<old generation>]` and
+`listener-cleanup/<machine id>/<generation>` the same calls on the generations of its own
+listener's durable, `listener-<machine id>~<generation>`, but only when the name's machine id is the
+one the auth service's entry grants: a name never chooses the machine. Every other name, and a
+hub's static user, holds the set above alone.
 
 Four grants have no static set, since no hub renders a user for them: the auth service alone
 answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe`, `jsread` and

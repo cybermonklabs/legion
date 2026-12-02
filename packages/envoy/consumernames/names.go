@@ -75,12 +75,13 @@ type Config struct {
 	// Adopt, when set, checks a candidate the server holds that this call did not see created
 	// (Step 0, or a create whose outcome was unknown) before it is published, beside the start
 	// the operation reserved (adoptable): every setting the family's create gives that no
-	// correction in place reaches, the settings nats-server refuses to update among them. An error
-	// wrapping ErrUnexpectedConsumer, naming the candidate, refuses it; any other error is a read
-	// that failed, which the call returns as it is. Either leaves the operation open. The settings
-	// an update can change, the filters among them, are the caller's to correct in place before it
-	// delivers from the consumer.
-	Adopt func(ctx context.Context, logical string, info *jetstream.ConsumerInfo) error
+	// correction in place reaches, the settings nats-server refuses to update among them. op is
+	// the open operation being settled, whose Old names any predecessor the candidate replaces.
+	// An error wrapping ErrUnexpectedConsumer, naming the candidate, refuses it; any other error
+	// is a read that failed, which the call returns as it is. Either leaves the operation open.
+	// The settings an update can change, the filters among them, are the caller's to correct in
+	// place before it delivers from the consumer.
+	Adopt func(ctx context.Context, logical string, op Op, info *jetstream.ConsumerInfo) error
 	// Floor is the family's ack floor of a consumer's info.
 	Floor func(*jetstream.ConsumerInfo) uint64
 	// StreamID reads the stream's identity, which a last floor must carry to count.
@@ -90,7 +91,7 @@ type Config struct {
 	// then set after.
 	RecordFloor func(ctx context.Context, logical string, floor uint64) (uint64, error)
 	// MissingRecord, when set, decides a key never written: an error refuses the call (Dispatch's
-	// two durables, a daemon checkpoint with no selection row); nil makes it a new name.
+	// three durables, a daemon checkpoint with no selection row); nil makes it a new name.
 	MissingRecord func(ctx context.Context, logical string) error
 	// Owner names this process in each operation it reserves.
 	Owner string
@@ -117,7 +118,7 @@ type Config struct {
 	CreateBound time.Duration
 	// CheckKey refuses a logical name before anything is written: CheckKey when nil. A
 	// creator takes it from its family's Naming (FamilyNaming), whose rule is the family's own:
-	// CheckDurableKey for a family keyed by DurableKey, Dispatch's two durables, a daemon's
+	// CheckDurableKey for a family keyed by DurableKey, Dispatch's three durables, a daemon's
 	// legion-go-<project>-<kind>.
 	CheckKey func(logical string) error
 	// NativeFirstCreate keeps a family's native first create (CreateRequest.First answering a
@@ -138,6 +139,24 @@ type Config struct {
 	// operation, with the operation as written. An error ends the call with the operation open
 	// and nothing destroyed: Dispatch opens the connection its generations are granted on here.
 	Reserved func(ctx context.Context, logical string, op Op) error
+	// StartWithin, when set, moves a start by sequence inside the stream before the protocol saves
+	// it in the record: a create's (reserve: the saved start, a replay start, a first-create rule's
+	// start by sequence, a missing current's safe start), the start Replace is given, a replace's
+	// predecessor's floor + 1 (saveReplaceStart), a delete's floor + 1 (recordDeleteFloor), and the
+	// saved start Step 0 relaunches a create at, which it writes again when it moved
+	// (saveStartWithin). Every create of the operation reads the saved start, a retry's, the create
+	// after a delete at the stream's max_consumers and the next holder's recover among them, so
+	// none starts past the messages a stream that lost its tail stored after the loss once the
+	// stream has grown back past the old start. An error stops the call before that start is
+	// written, and so before anything is created or deleted: a replace reserved with its start
+	// pending stays open with it pending, for Step 0. Dispatch's durables read the stream's ends
+	// here; with none set, each start is saved as the protocol reads it.
+	StartWithin func(ctx context.Context, logical string, start uint64) (uint64, error)
+	// StartMoved, when set, hears each start StartWithin moved, once the write that saves it has
+	// succeeded: read is the start the protocol read, saved the one the record saves. Dispatch's
+	// durables say the move at ERROR here, so the line is written where the move is saved, whichever
+	// process later creates or adopts the candidate.
+	StartMoved func(logical string, read, saved uint64)
 }
 
 // StepError is a step of the protocol that failed on one physical name: a create, a delete, or the
@@ -173,6 +192,27 @@ func (n *Names) reserved(ctx context.Context, sel Selection) error {
 		return nil
 	}
 	return n.cfg.Reserved(ctx, sel.Logical, *sel.Record.Op)
+}
+
+// startWithin is start as the record saves it: moved inside the stream by Config.StartWithin, or
+// start itself for a family that sets none and for a start of 0, which names no sequence.
+func (n *Names) startWithin(ctx context.Context, logical string, start uint64) (uint64, error) {
+	if n.cfg.StartWithin == nil || start == 0 {
+		return start, nil
+	}
+	saved, err := n.cfg.StartWithin(ctx, logical, start)
+	if err != nil {
+		return 0, fmt.Errorf("consumer names: move %s's start %d inside the stream before it is saved: %w", logical, start, err)
+	}
+	return saved, nil
+}
+
+// startSaved runs Config.StartMoved for a start startWithin moved from read to saved, once the
+// write that saves it has succeeded.
+func (n *Names) startSaved(logical string, read, saved uint64) {
+	if read != saved && n.cfg.StartMoved != nil {
+		n.cfg.StartMoved(logical, read, saved)
+	}
 }
 
 // Names runs the protocol for one family.
@@ -486,8 +526,18 @@ func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) 
 	return start, nil
 }
 
-// reserve writes a create of a fresh candidate at start, then creates and publishes it.
+// reserve writes a create of a fresh candidate at start, a start by sequence moved inside the
+// stream first (startWithin), then creates and publishes it.
 func (n *Names) reserve(ctx context.Context, sel Selection, start Start, create CreateFunc, operation Operation) (Selection, error) {
+	read := start.Seq
+	if start.Native == "" {
+		seq, err := n.startWithin(ctx, sel.Logical, read)
+		if err != nil {
+			n.observeErr(operation, err)
+			return sel, err
+		}
+		start.Seq = seq
+	}
 	record := sel.Record.clone()
 	record.Op = &Op{Kind: OpCreate, Owner: n.cfg.Owner, Candidate: FreshName(n.cfg.Prefix(sel.Logical)), Native: start.Native, CreateWithin: n.cfg.CreateBound, ReservedAt: n.cfg.Now()}
 	record.Start = start.Seq
@@ -496,6 +546,7 @@ func (n *Names) reserve(ctx context.Context, sel Selection, start Start, create 
 		n.observeErr(operation, err)
 		return next, err
 	}
+	n.startSaved(sel.Logical, read, start.Seq)
 	if err := n.reserved(ctx, next); err != nil {
 		return next, err
 	}
@@ -503,13 +554,14 @@ func (n *Names) reserve(ctx context.Context, sel Selection, start Start, create 
 }
 
 // Replace replaces sel's current with a fresh consumer at start: it reserves the replace with the
-// start, creates the candidate, publishes it and retires the predecessor, then deletes the
-// predecessor. A start of 0 reserves the replace with its start pending (Op.StartPending), keeping
-// the record's saved start, and the start is read from the predecessor's floor after the
-// reservation: such a replace has destroyed nothing, so a call that closes it without creating
-// leaves the saved start as it was (plan §2, Step 0's replace with no start yet). At the stream's
-// max_consumers it deletes the retired names the server holds and tries again, and then deletes the
-// predecessor, whose start is saved, and creates the candidate: the cap is never updated.
+// start, moved inside the stream first (startWithin), creates the candidate, publishes it and
+// retires the predecessor, then deletes the predecessor. A start of 0 reserves the replace with its
+// start pending (Op.StartPending), keeping the record's saved start, and the start is read from
+// the predecessor's floor after the reservation (saveReplaceStart): such a replace has destroyed
+// nothing, so a call that closes it without creating leaves the saved start as it was (plan §2,
+// Step 0's replace with no start yet). At the stream's max_consumers it deletes the retired names
+// the server holds and tries again, and then deletes the predecessor, whose start is saved, and
+// creates the candidate: the cap is never updated.
 func (n *Names) Replace(ctx context.Context, sel Selection, start uint64, create CreateFunc) (Selection, error) {
 	if sel.Record.Current == "" {
 		return sel, fmt.Errorf("consumer names: %s has no current to replace: %w", sel.Logical, ErrNotFound)
@@ -517,12 +569,20 @@ func (n *Names) Replace(ctx context.Context, sel Selection, start uint64, create
 	record := sel.Record.clone()
 	record.Op = &Op{Kind: OpReplace, Owner: n.cfg.Owner, Old: sel.Record.Current, Candidate: FreshName(n.cfg.Prefix(sel.Logical)), StartPending: start == 0, CreateWithin: n.cfg.CreateBound, ReservedAt: n.cfg.Now()}
 	if start > 0 {
-		record.Start = start
+		saved, err := n.startWithin(ctx, sel.Logical, start)
+		if err != nil {
+			n.observeErr(OperationReplace, err)
+			return sel, err
+		}
+		record.Start = saved
 	}
 	next, err := n.write(ctx, sel, record)
 	if err != nil {
 		n.observeErr(OperationReplace, err)
 		return next, err
+	}
+	if start > 0 {
+		n.startSaved(sel.Logical, start, record.Start)
 	}
 	if err := n.reserved(ctx, next); err != nil {
 		return next, err
@@ -791,9 +851,10 @@ func (n *Names) settleRetired(ctx context.Context, logical string, record Record
 
 // Delete deletes logical's current consumer: it reserves the delete, reads the consumer's floor
 // (from listed when that is the current's info), records it (Config.RecordFloor) and writes the
-// start after it, deletes the consumer, and clears the current. The record and its start stay.
-// A floor that cannot be read stops the call, and is never taken as 0. It answers the floor it
-// recorded, 0 when it recorded none (no current, or a current the server no longer held).
+// start after it, moved inside the stream (startWithin), deletes the consumer, and clears the
+// current. The record and its start stay. A floor that cannot be read stops the call, and is never
+// taken as 0. It answers the floor it recorded, 0 when it recorded none (no current, or a current
+// the server no longer held).
 func (n *Names) Delete(ctx context.Context, logical string, listed *jetstream.ConsumerInfo) (uint64, error) {
 	for conflicts := 0; ; {
 		floor, err := n.deleteOnce(ctx, logical, listed)
@@ -835,12 +896,13 @@ func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstrea
 		info = listed
 	}
 	before := sel.Record.Start
-	if sel, err = n.recordDeleteFloor(ctx, sel, info); err != nil {
+	var read uint64
+	if sel, read, err = n.recordDeleteFloor(ctx, sel, info); err != nil {
 		return 0, err
 	}
 	var floor uint64
-	if sel.Record.Start != before || info != nil {
-		floor = sel.Record.Start - 1
+	if read > 0 && (read != before || info != nil) {
+		floor = read - 1
 	}
 	if err := n.cfg.Server.Delete(ctx, current); err != nil {
 		return floor, stepError(logical, OperationDelete, current, err)
@@ -881,6 +943,23 @@ func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor
 		n.observeErr(OperationLastFloor, err)
 		return err
 	}
+}
+
+// MissingStart is the start the record gives logical's current once the server no longer holds it
+// (safeStart): the sequence after the record's last floor read from the current on this stream,
+// else the saved start. Ensure's create saves it, moved inside the stream first where the family
+// moves starts (Config.StartWithin), and creates the current there. A creator that finds its
+// current gone says so with it before its next take-over. A record with no safe start is
+// ErrNoSafeStart, as Ensure's create would be.
+func (n *Names) MissingStart(ctx context.Context, logical string) (uint64, error) {
+	if err := n.checkKey(logical); err != nil {
+		return 0, err
+	}
+	sel, err := n.read(ctx, logical)
+	if err != nil {
+		return 0, err
+	}
+	return n.safeStart(ctx, sel)
 }
 
 // Cleanup deletes logical's retired names that the server holds, and drops from the record each

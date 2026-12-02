@@ -12,7 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// The table takes only its family's keys: Dispatch's store only Dispatch's two durables, a
+// The table takes only its family's keys: Dispatch's store only Dispatch's three durables, a
 // daemon's store only legion-go-<project>-<kind> of its own project, and the session store a key
 // CheckKey passes or the DurableKey of a listener's own durable (listener-<machine id>). So
 // FamilyNaming, CheckFamily and OwnsFamily refuse any other key as ErrInvalidKey, naming it, before
@@ -20,9 +20,7 @@ import (
 // fixed name, so a record of daemon/p keyed by the listener's durable, an open replace of that
 // durable, passed both, and so did the durable itself; and a session-store key DurableKey made of a
 // daemon's or Dispatch's durable did the same for that durable. The control is each family's own
-// keys, which pass. Before, FamilyNaming took any key for Dispatch's and the daemons' stores and any
-// key without DurableKey's prefix for the session store, and an empty Dispatch key got an empty
-// prefix; at ef39a215be the session store still took DurableKey of any durable.
+// keys, which pass.
 func TestTheFamilyTableTakesOnlyItsFamilysKeys(t *testing.T) {
 	consumer := func(name, logical string) *jetstream.ConsumerInfo {
 		return &jetstream.ConsumerInfo{Name: name, Config: jetstream.ConsumerConfig{Durable: name, Metadata: map[string]string{LogicalMetadataKey: logical}}}
@@ -64,6 +62,7 @@ func TestTheFamilyTableTakesOnlyItsFamilysKeys(t *testing.T) {
 	for _, c := range []struct{ family, logical string }{
 		{DispatchFamily, "delivery-events"},
 		{DispatchFamily, "delivery-jobs"},
+		{DispatchFamily, "legion-state-events"},
 		{"daemon/p", "legion-go-p-dispatch"},
 		{"daemon/p", "legion-go-p-github"},
 		{"daemon/p", "legion-go-p-wake"},

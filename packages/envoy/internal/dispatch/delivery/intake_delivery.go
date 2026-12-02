@@ -110,9 +110,21 @@ type intakeMessage struct {
 // otherwise, and its callback, its handling given up, would hand back every message until the
 // intake's next subscribe replaced it.
 func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, error) {
+	delivery, err := d.subscribeOn(d.nats, d.name, deliverSubject)
+	if err != nil {
+		return nil, err
+	}
+	return delivery.sub, nil
+}
+
+// subscribeOn is subscribe on client to durable's deliveries: the fixed mode's one client and fixed
+// name (subscribe), or, in the fresh mode, the connection a generation's create is granted on and
+// that generation's physical name (createFresh). It answers the delivery it made, which is
+// StopDelivering's from then on.
+func (d *heldDurable) subscribeOn(client *bus.Client, durable, deliverSubject string) (*intakeDelivery, error) {
 	handling, abandon := context.WithCancel(context.Background())
 	delivery := &intakeDelivery{
-		nats: d.nats, key: d.key, hold: d.hold, settled: d.settled, subject: deliverSubject,
+		nats: client, key: d.key, hold: d.hold, settled: d.settled, subject: deliverSubject,
 		handling: handling, abandon: abandon, sealedSignal: make(chan struct{}), tuning: d.tuning,
 	}
 	delivery.keys = newKeyedRunner(func(message intakeMessage) {
@@ -123,13 +135,14 @@ func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, er
 		d.handle(delivery, message)
 	})
 	wanted := d.config(d.tuning)
+	wanted.Durable = durable
 	if d.subscribing != nil {
 		d.subscribing()
 	}
-	sub, err := subscribeDurable(d.nats, wanted, deliverSubject, delivery.receive)
+	sub, err := subscribeDurable(client, wanted, deliverSubject, delivery.receive)
 	if err != nil {
 		abandon()
-		d.nats.ReleaseFailed(wanted.FilterSubject)
+		client.ReleaseFailed(wanted.FilterSubject)
 		return nil, err
 	}
 	delivery.sub = sub
@@ -139,7 +152,7 @@ func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, er
 	if delivery.hold != nil {
 		go d.watchLoss(delivery, delivery.hold)
 	}
-	return sub, nil
+	return delivery, nil
 }
 
 // markSettled records that the hold this delivery delivers under is being released with every

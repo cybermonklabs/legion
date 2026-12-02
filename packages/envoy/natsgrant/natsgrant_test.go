@@ -106,12 +106,13 @@ func sinceMergeBase(t *testing.T, base set, name string) set {
 // the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
 // are the listener state and last-seen buckets' subjects (withStateBuckets) and the
 // known-session bucket's purge (sinceMergeBase), each added to every set built on listenerGrant,
-// the one grant Dispatch gained (withLegionStateDurable), added to the Dispatch set alone, the
-// Legion daemons' task bucket, and the selection bucket. The listener's two sets end their
+// the Legion daemons' task bucket, and the selection bucket. The listener's two sets end their
 // publish list with the task bucket's reads (listenerTaskBucketReads) and then the selection
-// bucket's reads and writes (withSelectionBucket), which the fresh consumer naming mode needs,
-// while Host, Dispatch, the session's set and the daemon's gain nothing of either. So every row
-// compares the full list.
+// bucket's reads and writes (withSelectionBucket), which the fresh consumer naming mode needs.
+// The Dispatch set alone gains two grants: the Legion state intake's durable
+// (withLegionStateDurable) and, at its end, its listener's leader read of the selection bucket and
+// the write of that listener's own key (withListenerSelectionKey). Host, the session's set and the
+// daemon's gain nothing of either bucket. So every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -123,7 +124,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withSelectionBucket(withPublish(withStateBuckets(t, base.Listener[id], id), listenerTaskBucketReads)), natsgrant.Listener(id)},
 			"ListenerHost": {withSelectionBucket(withPublish(withStateBuckets(t, base.ListenerHost[id], id), listenerTaskBucketReads)), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)), natsgrant.Dispatch(id)},
+			"Dispatch":     {withListenerSelectionKey(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)), id), natsgrant.Dispatch(id, natsgrant.DispatchIntake{})},
 			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -169,6 +170,19 @@ func withSelectionBucket(s set) set {
 	return s
 }
 
+// withListenerSelectionKey is s with what Dispatch's grant adds for the listener beside it: the
+// selection bucket's leader-answered get (its sentinel and its own key) and the write of its own
+// listener durable's key alone, the machine id's: the two calls consumernames.KVStore makes, the
+// write held to one key.
+func withListenerSelectionKey(s set, machineID string) set {
+	stream := "KV_" + consumernames.SessionBucket
+	s.Publish = append(slices.Clone(s.Publish),
+		"$JS.API.STREAM.MSG.GET."+stream,
+		selectionKey(machineID),
+	)
+	return s
+}
+
 // The selection bucket's grant is the two calls the listener makes on it, through
 // consumernames.KVStore: the leader read of a key's last message and the writes to its keys. It
 // can neither create the bucket's stream nor update it, so a listener never makes a lost bucket
@@ -197,13 +211,13 @@ func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 		for name, grant := range map[string]natsgrant.Permissions{
 			"Listener":     natsgrant.Listener("example-host-a"),
 			"ListenerHost": natsgrant.ListenerHost("example-host-a"),
-			"Dispatch":     natsgrant.Dispatch("example-host-a"),
+			"Dispatch":     natsgrant.Dispatch("example-host-a", natsgrant.DispatchIntake{}),
 			"Host":         natsgrant.Host("example-host-a"),
 		} {
 			require.NotContains(t, grant.Publish, refused, "%s may create or update the selection bucket", name)
 		}
 	}
-	require.NotContains(t, natsgrant.Dispatch("example-host-a").Publish, "$KV."+consumernames.SessionBucket+".>")
+	require.NotContains(t, natsgrant.Dispatch("example-host-a", natsgrant.DispatchIntake{}).Publish, "$KV."+consumernames.SessionBucket+".>")
 	require.NotContains(t, natsgrant.Host("example-host-a").Publish, "$KV."+consumernames.SessionBucket+".>")
 }
 
@@ -579,7 +593,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	}{
 		{"listener", natsgrant.Listener("m"), "", []string{"_INBOX.>"}},
 		{"listener host", natsgrant.ListenerHost("m"), "", []string{"_INBOX.>"}},
-		{"dispatch", natsgrant.Dispatch("m"), "", []string{"_INBOX.>"}},
+		{"dispatch", natsgrant.Dispatch("m", natsgrant.DispatchIntake{}), "", []string{"_INBOX.>"}},
 		{"host", natsgrant.Host("m"), "", []string{"_INBOX.>"}},
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
 		{"session pattern", natsgrant.SessionPattern(), "", nil},
@@ -857,7 +871,7 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 	for _, id := range []string{"m", "example-hub"} {
 		require.Len(t, natsgrant.ListenerState(id), 9, "ListenerState(%q)", id)
 		for name, grant := range map[string]natsgrant.Permissions{
-			"Listener": natsgrant.Listener(id), "ListenerHost": natsgrant.ListenerHost(id), "Dispatch": natsgrant.Dispatch(id), "Host": natsgrant.Host(id),
+			"Listener": natsgrant.Listener(id), "ListenerHost": natsgrant.ListenerHost(id), "Dispatch": natsgrant.Dispatch(id, natsgrant.DispatchIntake{}), "Host": natsgrant.Host(id),
 		} {
 			for _, subject := range []string{
 				"$JS.API.STREAM.INFO.KV_envoy_last_seen",
@@ -1017,7 +1031,9 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		grants["WebhookListener("+id+")"] = natsgrant.WebhookListener(id)
 		grants["WebhookListenerHost("+id+")"] = natsgrant.WebhookListenerHost(id)
 		grants["ListenerHost("+id+")"] = natsgrant.ListenerHost(id)
-		grants["Dispatch("+id+")"] = natsgrant.Dispatch(id)
+		grants["Dispatch("+id+")"] = natsgrant.Dispatch(id, natsgrant.DispatchIntake{})
+		grants["Dispatch("+id+", intake)"] = natsgrant.Dispatch(id, natsgrant.ParseDispatchConnection("dispatch-intake/delivery-events/new/old"))
+		grants["Dispatch("+id+", cleanup)"] = natsgrant.Dispatch(id, natsgrant.ParseDispatchConnection("dispatch-cleanup/delivery-jobs/old"))
 		grants["Host("+id+")"] = natsgrant.Host(id)
 		grants["Edge("+id+", PRIV)"] = edge(t, id, "PRIV")
 	}

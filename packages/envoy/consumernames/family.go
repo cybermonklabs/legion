@@ -32,10 +32,12 @@ const (
 	// SessionIDMetadataKey is the metadata every session consumer of the fresh mode carries, naming
 	// its session, beside LogicalMetadataKey.
 	SessionIDMetadataKey = "envoy.session_id"
-	// DispatchDeliveryDurable and DispatchJobDurable are Dispatch's two durables (its delivery
-	// intake's and its job intake's), the only keys of Dispatch's store.
-	DispatchDeliveryDurable = "delivery-events"
-	DispatchJobDurable      = "delivery-jobs"
+	// DispatchDeliveryDurable, DispatchJobDurable and DispatchLegionStateDurable are Dispatch's three
+	// durables (its delivery intake's, its job intake's and its Legion state intake's), the only
+	// keys of Dispatch's store.
+	DispatchDeliveryDurable    = "delivery-events"
+	DispatchJobDurable         = "delivery-jobs"
+	DispatchLegionStateDurable = "legion-state-events"
 	// daemonDurablePrefix begins every durable of a Legion daemon: legion-go-<project>-<kind>.
 	daemonDurablePrefix = "legion-go-"
 	// ListenerDurablePrefix begins the name of every listener's own durable,
@@ -92,7 +94,7 @@ func checkListenerDurableKey(key string) error {
 // LogicalNaming is the naming of a durable whose logical name is its own, Dispatch's and the
 // daemons': its fresh names are <logical>~<random>, its fixed name the logical name, each of its
 // consumers carries the logical name under LogicalMetadataKey, and its keys are the ones CheckKey
-// passes. FamilyNaming narrows the keys to the family's own: Dispatch's two durables, or a
+// passes. FamilyNaming narrows the keys to the family's own: Dispatch's three durables, or a
 // daemon's legion-go-<project>-<kind>.
 func LogicalNaming() Naming {
 	logical := func(logical string) string { return logical }
@@ -105,11 +107,12 @@ func LogicalNaming() Naming {
 // legion-go-<project>-<kind>: its intake's dispatch, github, wake and ready consumers.
 var daemonKinds = []string{"dispatch", "github", "wake", "ready"}
 
-// checkDispatchKey refuses, as ErrInvalidKey naming it, a key of Dispatch's store that is neither of
+// checkDispatchKey refuses, as ErrInvalidKey naming it, a key of Dispatch's store that is none of
 // Dispatch's durables.
 func checkDispatchKey(logical string) error {
-	if logical != DispatchDeliveryDurable && logical != DispatchJobDurable {
-		return fmt.Errorf("%w: %q is no key of the store of %s, whose keys are %s and %s", ErrInvalidKey, logical, DispatchFamily, DispatchDeliveryDurable, DispatchJobDurable)
+	if logical != DispatchDeliveryDurable && logical != DispatchJobDurable && logical != DispatchLegionStateDurable {
+		return fmt.Errorf("%w: %q is no key of the store of %s, whose keys are %s, %s and %s",
+			ErrInvalidKey, logical, DispatchFamily, DispatchDeliveryDurable, DispatchJobDurable, DispatchLegionStateDurable)
 	}
 	return nil
 }
@@ -131,12 +134,12 @@ func daemonKey(project string) func(logical string) error {
 
 // FamilyNaming is the naming of logical's consumers in the store of family: in the session family's
 // store, DurableNaming for a key with DurableKey's prefix, over a listener's durable alone, and
-// SessionNaming for any other; in Dispatch's, LogicalNaming over Dispatch's two durables alone; in a
-// daemon's (DaemonFamily), LogicalNaming over legion-go-<project>-<kind> of its own project alone. A
-// family no store keeps is ErrInvalidFamily, and a key the family's CheckKey refuses ErrInvalidKey,
-// each naming it: a key of another family's (the listener's durable, another project's daemon, the
-// DurableKey of a daemon's or Dispatch's durable) or no key at all is no key of family's store,
-// however its record reads.
+// SessionNaming for any other; in Dispatch's, LogicalNaming over Dispatch's three durables alone;
+// in a daemon's (DaemonFamily), LogicalNaming over legion-go-<project>-<kind> of its own project
+// alone. A family no store keeps is ErrInvalidFamily, and a key the family's CheckKey refuses
+// ErrInvalidKey, each naming it: a key of another family's (the listener's durable, another
+// project's daemon, the DurableKey of a daemon's or Dispatch's durable) or no key at all is no key
+// of family's store, however its record reads.
 func FamilyNaming(family, logical string) (Naming, error) {
 	if err := CheckStoreFamily(family); err != nil {
 		return Naming{}, err

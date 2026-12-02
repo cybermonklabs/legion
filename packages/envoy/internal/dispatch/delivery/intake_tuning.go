@@ -32,7 +32,8 @@ type intakeTuning struct {
 	// gets before deliver acknowledges it (headWriteDeliveriesSpent): headWriteMaxDeliveries.
 	headWriteMaxDeliveries uint64
 	// createDurable creates the durable a take-over configured on the notification stream
-	// (heldDurable.finishTakeOver): addDurable, unless a test fails the create after its delete.
+	// (heldDurable.finishTakeOver, and a fresh generation's create, createFresh): addDurable,
+	// unless a test fails the create after its delete.
 	createDurable func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
 	// callWait is how long callNATS waits for a call's answer, in nanoseconds: bus.ConnLockWait.
 	// A test sets it to 0, so the timer is ready at once and a call may outlive the wait, to show

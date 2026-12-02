@@ -933,6 +933,10 @@ ENVOY_FORCED_ORDER_PKGS = {
 # The daemon steps: one on the linked version and one on 2.15.3, which the clustered hub runs; the
 # daemon refuses 2.10.29 (natsversion.Refusal).
 DAEMON_FORCED_ORDER_PKGS = {"": ["./internal/testnats/"], "2.15.3": ["./internal/testnats/"]}
+# Delivery's held-write test runs in a step of its own on each of envoy-go-race's servers, after
+# that server's forced-order step: it names one test by -run, so its own step holds its time, and
+# internal/dispatch/delivery runs in no other forced-order step.
+ENVOY_HELD_WRITE_PKGS = ["./internal/dispatch/delivery/"]
 # The harness runs ten cases before envoy-go-race's forced-order steps: six refusals, a summary
 # case, and three interleaved streams. The summary case runs go test -race in a temporary module
 # against hooked nats-server v2.15.1 and checks that the log has no gotestsum summary.
@@ -942,10 +946,22 @@ ENVOY_FORCED_ORDER_TEST_STEP = "Test forced-order.sh's refusals"
 ENVOY_FORCED_ORDER_TEST_PKGS = ["./internal/testnats/hooktest/skiponly/"]
 
 
+def hooked_server(server):
+    """The words a forced-order step's name ends with: nats-server `server`, or, for "", the version
+    the workspace links."""
+    return "on the hooked nats-server " + (f"v{server}" if server else "the module links")
+
+
 def forced_order_step(server, of=""):
     """The step that runs the forced-order tests on nats-server `server`, or, for "", on the
     version the workspace links: envoy-go-race's, or daemon-go's with `of` "of the daemon "."""
-    return f"Forced-order tests {of}on the hooked nats-server " + (f"v{server}" if server else "the module links")
+    return f"Forced-order tests {of}{hooked_server(server)}"
+
+
+def held_write_step(server):
+    """The envoy-go-race step that runs delivery's held-write forced-order test on nats-server
+    `server`, or, for "", on the version the workspace links."""
+    return f"Delivery's held-write forced-order test {hooked_server(server)}"
 
 
 def forced_order_run(job, step, workdir, pkgs, workflow=""):

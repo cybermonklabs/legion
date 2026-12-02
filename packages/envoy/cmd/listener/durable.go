@@ -141,10 +141,12 @@ func listenerDurable(client *bus.Client, consumer string) (*nats.ConsumerInfo, e
 // consumers created before the threshold existed.
 //
 // In the fresh consumer naming mode the durable is created and corrected through its selection
-// record (ensureFreshDurable), and the physical name it names is bound. In the fixed mode a client
-// whose marker gate is shut (bus.Client.GateOnMarker) creates, corrects and binds nothing:
-// bus.ErrMarkerUnread until a read of the cutover marker on its connection says the store is not
-// converted.
+// record (ensureFreshDurable), and the physical name it names is bound on the connection its
+// generation is granted on (durableConns), the only one of the listener's that the generation's
+// grant lets acknowledge its messages; every other generation's connection is closed. In the fixed
+// mode a client whose marker gate is shut (bus.Client.GateOnMarker) creates, corrects and binds
+// nothing: bus.ErrMarkerUnread until a read of the cutover marker on its connection says the store
+// is not converted.
 //
 // Its requests through the client's JetStream context wait for no connection, so one made while
 // nats.go reconnects fails at once as bus.ErrReconnecting (bus.Client.JS), and the bind or the
@@ -152,12 +154,22 @@ func listenerDurable(client *bus.Client, consumer string) (*nats.ConsumerInfo, e
 func startListenerSubscription(client *bus.Client, consumer string, handler nats.MsgHandler) (*nats.Subscription, error) {
 	subjects := bus.StreamSubjects()
 	if client.ConsumerNames() == consumernames.ModeFresh {
-		physical, err := ensureFreshDurable(context.Background(), client, consumer, subjects)
+		physical, conn, err := ensureFreshDurable(context.Background(), client, consumer, subjects)
 		if err != nil {
 			return nil, err
 		}
-		consumer = physical
-	} else if err := ensureFixedDurable(client, consumer, subjects); err != nil {
+		conns := connsOf(client, consumer)
+		// Recorded before the subscribe, as the fixed mode's client records its own: a failed bind
+		// that the connection's reconnect binds later is the bind loop's to see (durableSubOK).
+		conns.subscribed(conn)
+		sub, err := conn.Subscribe("", handler, nats.Bind(bus.Stream, physical), nats.ManualAck())
+		if err != nil {
+			return nil, err
+		}
+		conns.keepOnly(physical)
+		return sub, nil
+	}
+	if err := ensureFixedDurable(client, consumer, subjects); err != nil {
 		return nil, err
 	} else if err := client.MarkerUnread(); err != nil {
 		return nil, err
@@ -348,7 +360,7 @@ func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Clien
 		// context), which binds it once the durable is free. Another attempt would replace that
 		// handle with a bind racing the server's release of it, which can be refused with "consumer
 		// is already bound to a subscription".
-		if client.SubOK() {
+		if durableSubOK(client, consumer) {
 			bind.waited = clk.Now().Sub(start)
 			return bound(true)
 		}
@@ -367,8 +379,25 @@ var errDurableUnbound = errors.New("not bound to this listener's subscription")
 // taken by the replacement reads PushBound == true on the task that is receiving nothing at all.
 // The deliver subject is what tells the two apart: a recreated durable delivers to a fresh inbox,
 // while this listener's subscription still holds the old one.
-func durableUnbound(info *nats.ConsumerInfo, client *bus.Client) bool {
-	return info == nil || !info.PushBound || info.Config.DeliverSubject != client.SubSubject()
+func durableUnbound(info *nats.ConsumerInfo, client *bus.Client, consumer string) bool {
+	if info == nil || !info.PushBound {
+		return true
+	}
+	if client.ConsumerNames() != consumernames.ModeFresh {
+		return info.Config.DeliverSubject != client.SubSubject()
+	}
+	// The fresh mode binds each generation on its own connection (startListenerSubscription).
+	held := connsOf(client, consumer).held(info.Name)
+	return held == nil || info.Config.DeliverSubject != held.SubSubject()
+}
+
+// durableSubOK reports whether the listener's durable subscription is live: the client's own in
+// the fixed mode, and in the fresh mode that of the connection its generation is bound on.
+func durableSubOK(client *bus.Client, consumer string) bool {
+	if client.ConsumerNames() != consumernames.ModeFresh {
+		return client.SubOK()
+	}
+	return connsOf(client, consumer).subscriberOK()
 }
 
 // durableProbeConfirm is how long durableProbe waits before its confirming read.
@@ -406,7 +435,7 @@ func durableProbe(ctx context.Context, client *bus.Client, consumer string) erro
 			}
 			return nil
 		}
-		if !durableUnbound(info, client) {
+		if !durableUnbound(info, client, consumer) {
 			return nil
 		}
 	}
@@ -452,7 +481,7 @@ func awaitDurableBound(ctx context.Context, clk clock.Clock, client *bus.Client,
 		if errors.Is(err, bus.ErrPublishDenied) {
 			return fmt.Errorf("read durable %s: %w", consumer, err)
 		}
-		if err == nil && !durableUnbound(info, client) {
+		if err == nil && !durableUnbound(info, client, consumer) {
 			return nil
 		}
 		if err := clk.Sleep(ctx, min(interval, deadline-clk.Now().Sub(start))); err != nil {

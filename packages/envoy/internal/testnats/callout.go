@@ -84,6 +84,12 @@ type StaticUser struct {
 // no curve key, so the server sends its requests in the clear: the control a test of the sealing
 // starts.
 func CalloutConfig(keys CalloutKeys, static ...StaticUser) string {
+	return "jetstream {}\n" + calloutAuthorization(keys, static)
+}
+
+// calloutAuthorization is CalloutConfig's authorization block, with every user in the global
+// account: a cluster's members (StartClusterWithCallout) take it beside their own JetStream block.
+func calloutAuthorization(keys CalloutKeys, static []StaticUser) string {
 	return calloutConfig(keys, nil, static)
 }
 
@@ -108,15 +114,9 @@ func CalloutAccountsConfig(keys CalloutKeys, accounts CalloutAccounts, static ..
 	return calloutConfig(keys, &accounts, static)
 }
 
-// calloutAuthorization is CalloutConfig's authorization block alone, every user in the global
-// account, which a cluster member's configuration takes after its own JetStream and cluster blocks
-// (StartClusterWithCallout).
-func calloutAuthorization(keys CalloutKeys, static ...StaticUser) string {
-	return strings.TrimPrefix(calloutConfig(keys, nil, static), "jetstream {}\n")
-}
-
-// calloutConfig is CalloutConfig, with every user in the global account when accounts is nil, and
-// in accounts' layout otherwise.
+// calloutConfig is CalloutConfig's authorization block alone (calloutAuthorization), with every
+// user in the global account, when accounts is nil, and the whole configuration in accounts'
+// layout otherwise.
 func calloutConfig(keys CalloutKeys, accounts *CalloutAccounts, static []StaticUser) string {
 	users := []string{
 		userEntry(keys.ServicePublic, []string{"$SYS._INBOX.>"}, []string{"$SYS.REQ.USER.AUTH"}),
@@ -136,8 +136,7 @@ func calloutConfig(keys CalloutKeys, accounts *CalloutAccounts, static []StaticU
 			keys.IssuerPublic, account, strings.Join(authUsers, ", "), xkey)
 	}
 	if accounts == nil {
-		return fmt.Sprintf(`jetstream {}
-authorization {
+		return fmt.Sprintf(`authorization {
   timeout: %d
   users = [
     %s
@@ -263,12 +262,14 @@ func StartWithCalloutServer(t testing.TB, keys CalloutKeys, static ...StaticUser
 // authorization timeout, waiting for a service that answers nothing yet. So the configuration
 // lists one more static user, the fixture's own, which may ask JetStream for the account's info
 // and nothing else, and AwaitReady asks each member's JetStream as that user. A test reaches
-// JetStream through a static user of its own, or through a client the service it starts admits.
+// JetStream through a static user of its own, or through a client the service it starts admits:
+// Cluster.CreateStream and Cluster.JetStream connect with no credential, so on such a cluster a test
+// creates a stream with CreateStreamOn on its static user's connection.
 func StartClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
 	t.Helper()
 	readySeed, readyKey := User(t)
 	ready := StaticUser{NKey: readyKey, Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"}}
-	cluster := startCluster(t, n, calloutAuthorization(keys, append(slices.Clone(static), ready)...))
+	cluster := startCluster(t, n, calloutAuthorization(keys, append(slices.Clone(static), ready)))
 	cluster.readySeed = readySeed
 	cluster.AwaitReady(t)
 	for _, server := range cluster.Servers {

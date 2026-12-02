@@ -109,7 +109,7 @@ func newFreshSessions(s *SessionConsumers) *freshSessions {
 		// consumer's create gives (freshConfig, ConsumerAdoptable): one that differs in a setting no
 		// update changes is refused. Its start Names checks, and every setting an update changes is
 		// corrected in place by the call that adopted it (published, updated) before it delivers.
-		Adopt: func(ctx context.Context, sessionID string, info *jetstream.ConsumerInfo) error {
+		Adopt: func(ctx context.Context, sessionID string, _ consumernames.Op, info *jetstream.ConsumerInfo) error {
 			return s.client.ConsumerAdoptable(ctx, info.Name, s.freshConfig(info.Name, sessionID, info.Config.OptStartSeq, nil))
 		},
 	})

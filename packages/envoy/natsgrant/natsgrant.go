@@ -677,6 +677,208 @@ func DispatchDurables() []string {
 	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
 }
 
+// The first segment of the names Dispatch gives the connections a take-over and a cleanup of its
+// durables' fresh generations open (DispatchIntakeConnection, DispatchCleanupConnection), and the
+// listener beside it those of its own durable's (ListenerIntakeConnection,
+// ListenerCleanupConnection).
+const (
+	dispatchIntakeConnection  = "dispatch-intake"
+	dispatchCleanupConnection = "dispatch-cleanup"
+	listenerIntakeConnection  = "listener-intake"
+	listenerCleanupConnection = "listener-cleanup"
+)
+
+// maxGenerationLen bounds a generation token's length. A fresh name's generation is 22 characters
+// (consumernames.FreshName).
+const maxGenerationLen = 64
+
+// DispatchIntake is what a Dispatch connection asks of its grant by its own name, beside the fixed
+// grant every Dispatch connection holds: the fresh generations of one of Dispatch's durables
+// (DispatchDurables), or of the listener beside it, that one take-over or one cleanup acts on.
+// Each generation's consumer is named <durable>~<generation>. The zero value asks for nothing.
+type DispatchIntake struct {
+	// Logical is the durable's logical name, one of DispatchDurables, or "" for a listener intake.
+	Logical string
+	// ListenerMachine is the machine id a listener intake connection names, whose listener
+	// durable's (bus.ListenerDurable) generations it asks for; "" for Dispatch's own durables. Only
+	// the grant's own machine id is granted any (Dispatch): the name never chooses the machine.
+	ListenerMachine string
+	// Generation is the generation an intake connection creates, reads and acknowledges, or the one
+	// a cleanup connection reads and deletes.
+	Generation string
+	// Old is the generation an intake connection's take-over reads and deletes, or "".
+	Old string
+	// Cleanup is set for a cleanup connection.
+	Cleanup bool
+}
+
+// DispatchIntakeConnection is the name of the connection a take-over of logical's durable opens to
+// create generation and deliver from it, after it reads and deletes old ("" when it replaces
+// none): dispatch-intake/<logical>/<generation>[/<old>].
+func DispatchIntakeConnection(logical, generation, old string) string {
+	name := dispatchIntakeConnection + "/" + logical + "/" + generation
+	if old != "" {
+		name += "/" + old
+	}
+	return name
+}
+
+// DispatchCleanupConnection is the name of the connection that reads and deletes one retired
+// generation of logical's durable: dispatch-cleanup/<logical>/<generation>.
+func DispatchCleanupConnection(logical, generation string) string {
+	return dispatchCleanupConnection + "/" + logical + "/" + generation
+}
+
+// ListenerIntakeConnection is the name of the connection the listener beside Dispatch opens to
+// create generation of its own durable and deliver from it, after it reads and deletes old (""
+// when it replaces none): listener-intake/<machine>/<generation>[/<old>], machine being its
+// machine id in its durable's spelling (bus.ListenerSpelling), the token after listener- in
+// bus.ListenerDurable.
+func ListenerIntakeConnection(machineID, generation, old string) string {
+	name := listenerIntakeConnection + "/" + machineID + "/" + generation
+	if old != "" {
+		name += "/" + old
+	}
+	return name
+}
+
+// ListenerCleanupConnection is the name of the connection that reads and deletes one retired
+// generation of the durable of the listener beside Dispatch, machine spelled as in
+// ListenerIntakeConnection: listener-cleanup/<machine>/<generation>.
+func ListenerCleanupConnection(machineID, generation string) string {
+	return listenerCleanupConnection + "/" + machineID + "/" + generation
+}
+
+// ParseDispatchConnection is the intake a connection's name asks for: DispatchIntakeConnection's
+// and DispatchCleanupConnection's shapes, for a logical name of DispatchDurables, and
+// ListenerIntakeConnection's and ListenerCleanupConnection's, with each generation one to
+// maxGenerationLen letters and digits and
+// an old generation other than the new one. The name is read as the client gave it to bus
+// (bus.ClientName), without what bus writes into every connection's name: a deployed build's
+// ` legion@<commit>`, and a private listener's ` privacy-required` after it. Any other name,
+// Dispatch's publisher's and the fixed mode's intakes' included, asks for nothing (the zero
+// DispatchIntake), so no name reaches past Dispatch's own durables (DispatchDurables) and its own
+// listener's or holds a wildcard, a dot or another word.
+func ParseDispatchConnection(name string) DispatchIntake {
+	name, ok := bus.ClientName(name)
+	if !ok {
+		return DispatchIntake{}
+	}
+	parts := strings.Split(name, "/")
+	if len(parts) < 3 || len(parts) > 4 || !generationToken(parts[2]) {
+		return DispatchIntake{}
+	}
+	old := ""
+	if len(parts) == 4 {
+		old = parts[3]
+		if !generationToken(old) || old == parts[2] {
+			return DispatchIntake{}
+		}
+	}
+	switch {
+	case parts[0] == listenerIntakeConnection && parts[1] != "":
+		return DispatchIntake{ListenerMachine: parts[1], Generation: parts[2], Old: old}
+	case parts[0] == listenerCleanupConnection && parts[1] != "" && old == "":
+		return DispatchIntake{ListenerMachine: parts[1], Generation: parts[2], Cleanup: true}
+	case !slices.Contains(DispatchDurables(), parts[1]):
+		return DispatchIntake{}
+	case parts[0] == dispatchCleanupConnection && old == "":
+		return DispatchIntake{Logical: parts[1], Generation: parts[2], Cleanup: true}
+	case parts[0] == dispatchIntakeConnection:
+		return DispatchIntake{Logical: parts[1], Generation: parts[2], Old: old}
+	}
+	return DispatchIntake{}
+}
+
+// generationToken reports whether token can be a generation: one to maxGenerationLen ASCII letters
+// and digits.
+func generationToken(token string) bool {
+	if token == "" || len(token) > maxGenerationLen {
+		return false
+	}
+	return !strings.ContainsFunc(token, func(r rune) bool {
+		return (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z')
+	})
+}
+
+// entries are the literal-named consumer calls intake asks for of machineID's grant, each naming
+// one generation's consumer, <durable>~<generation>, as a whole subject token: an intake
+// connection's create, info and acknowledgements of its own generation, then the info and delete
+// of the old one; a cleanup connection's info and delete of its one generation. A Dispatch durable's
+// create is nats.go's form with the filter subject after the name; a listener generation's is the
+// one form the listener's fixed durable is granted (listenerGrant), without it. The listener
+// names its connections by its durable's spelling of its machine id (bus.ListenerSpelling, which
+// escapes a dot, `host%2Eexample%2Einternal`), so that spelling is what the name's machine must be.
+//
+// None for the zero DispatchIntake, nor for a listener intake naming another machine than
+// machineID, nor for any intake ParseDispatchConnection never answers, since Dispatch takes a
+// DispatchIntake from any caller: a listener intake that names a durable too; a Dispatch intake
+// whose durable is none of DispatchDurables; a generation, or an old generation, that is no
+// generation token, so no entry holds a wildcard, a dot or an empty token; an old generation that
+// is the new one; and a cleanup that names an old generation.
+func (intake DispatchIntake) entries(machineID string) []string {
+	durable, create := intake.Logical, ".>"
+	switch {
+	case intake.ListenerMachine == "" && slices.Contains(DispatchDurables(), intake.Logical):
+	case intake.ListenerMachine != "" && intake.ListenerMachine == bus.ListenerSpelling(machineID) && intake.Logical == "":
+		durable, create = bus.ListenerDurable(machineID), ""
+	default:
+		return nil
+	}
+	if !generationToken(intake.Generation) {
+		return nil
+	}
+	if intake.Old != "" && (intake.Cleanup || !generationToken(intake.Old) || intake.Old == intake.Generation) {
+		return nil
+	}
+	consumer := func(generation string) string { return bus.Stream + "." + durable + "~" + generation }
+	own := consumer(intake.Generation)
+	if intake.Cleanup {
+		return []string{jsAPI + "CONSUMER.INFO." + own, jsAPI + "CONSUMER.DELETE." + own}
+	}
+	entries := []string{
+		jsAPI + "CONSUMER.INFO." + own,
+		jsAPI + "CONSUMER.CREATE." + own + create,
+		jsAck + own + ".>",
+	}
+	if intake.Old != "" {
+		old := consumer(intake.Old)
+		entries = append(entries, jsAPI+"CONSUMER.INFO."+old, jsAPI+"CONSUMER.DELETE."+old)
+	}
+	return entries
+}
+
+// listenerSelection is what the listener beside Dispatch, as machine machineID, needs of the
+// session consumers' selection bucket (consumernames.SessionBucket): the two calls its store
+// makes (consumernames.KVStore, as KVRecordStore grants them to the listener), the stream's
+// leader-answered message get, which reads the bucket's sentinel and the listener's own record,
+// and the write of that one record's key alone (consumernames.DurableKey of its durable), never
+// the bucket's wildcard. No other call of the bucket's stream is granted, its info included, so
+// it writes no other key, creates no bucket, and binds no nats.go KV handle. A write to its one
+// key, $KV.envoy_session_consumers.durable.listener-<machine id>, may still carry the header
+// Nats-Rollup: all, which the bucket's stream takes, since nats.go creates every bucket with
+// AllowRollup set and DenyPurge unset (nats.go's CreateKeyValue, which consumernames' createBucket
+// calls), and answers by purging every key of the bucket (nats-server v2.15.1 server/stream.go,
+// processJetStreamMsgWithRollup): every session's record, every other durable's and the sentinel
+// (consumernames.SentinelKey). Every fresh-mode listener then refuses its consumer calls, since
+// the bucket holds no sentinel (consumernames.ErrNoSentinel), until an operator recovers the
+// bucket. The holders of Dispatch's credential are trusted with that, as they are with that
+// credential's STREAM.UPDATE of ENVOY_NOTIFICATIONS (listenerGrant) and its _INBOX.>
+// subscription, which receives every reply any client gets.
+//
+// The get takes the key in its body, so it reads any key of the bucket, and that is kept on
+// purpose: the listener runs with Dispatch's credential, which already reaches every delivery
+// (Dispatch), so reading other sessions' records, which hold session ids and physical consumer
+// names, gives it nothing it does not hold. A per-key direct get could be scoped by subject, but
+// a follower may answer it, and a stale selection record could name a retired generation.
+func listenerSelection(machineID string) []string {
+	stream := kvStream + consumernames.SessionBucket
+	return []string{
+		jsAPI + "STREAM.MSG.GET." + stream,
+		kvSubjects + consumernames.SessionBucket + "." + consumernames.DurableKey(bus.ListenerDurable(machineID)),
+	}
+}
+
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
 // beside it share: the listener grant (listenerGrant) of the listener's machine id, then what
 // Dispatch itself needs. It holds no session-consumer call (sessionConsumerCalls), so the listener
@@ -689,9 +891,13 @@ func DispatchDurables() []string {
 // delivery-events lets it create that durable on any filter, so it can read any retained
 // notification; and a consumer it creates can deliver any payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
-// acknowledgements of each durable Dispatch binds, the KV calls for its webhook-redelivery bucket,
-// and every session's agent stream control subject. Subscribe: every session's agent stream
-// frames.
+// acknowledgements of each fixed durable Dispatch binds, the KV calls for its webhook-redelivery
+// bucket, every session's agent stream control subject, the listener's own selection record
+// (listenerSelection), and then the literal-named calls of the fresh generations intake names
+// (DispatchIntake): the auth service reads intake from the connection's own name
+// (ParseDispatchConnection) and answers again at each reconnect, and a hub's static user, which no
+// name changes, passes the zero DispatchIntake. The fixed durables' entries stay beside them.
+// Subscribe: every session's agent stream frames.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) taken off, so this
 // set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It
@@ -709,7 +915,7 @@ func DispatchDurables() []string {
 // listener_ready on the wake topic (cmd/listener/wake.go). It keeps every session's agent subject
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
 // session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
-func Dispatch(machineID string) Permissions {
+func Dispatch(machineID string, intake DispatchIntake) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane)
 	publish := listener.Publish
 	for _, durable := range DispatchDurables() {
@@ -722,6 +928,8 @@ func Dispatch(machineID string) Permissions {
 	}
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"))
+	publish = append(publish, listenerSelection(machineID)...)
+	publish = append(publish, intake.entries(machineID)...)
 	return Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*")),

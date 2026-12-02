@@ -287,17 +287,31 @@ func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) 
 // leases is the intake's reservation of the lease pool (ReserveLeases), settingsWake the wake
 // NewIntake reads the settings again on.
 //
+// naming is the process's ENVOY_CONSUMER_NAMES, the one delivery.StartIntakes takes, and the
+// durable takes its names by the same rule (delivery.HeldDurable.ApplyNaming): in the fixed mode,
+// the default, it delivers from bus.DispatchLegionStateDurable on that client, and each take-over
+// reads the cutover marker before it deletes or creates anything, refusing a store the cutover
+// converted and telling naming.Converted; in the fresh mode that client only reads the stream, the
+// durable's selection record is the row dispatch/legion-state-events of pool's intake_consumers,
+// and each take-over connects its generation's connection through connect. A naming that fails
+// (delivery.HeldDurable.ApplyNaming's error) closes the client and is returned with nothing
+// started.
+//
 // The returned stop, called once ctx is cancelled, waits for Run, which returns once the intake has
-// stopped delivering under the intakes' stop budget from ctx's end. Then it closes the client and
-// waits for each hand-back finalizer Run left behind to release the hold
+// stopped delivering under the intakes' stop budget from ctx's end. Then it closes the intake's
+// clients and waits for each hand-back finalizer Run left behind to release the hold
 // (delivery.HeldDurable.Stop). A caller that closes the database pool after stop returns
 // closes it under none of the intake's writes. A second call returns once the first has.
-func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}) (stop func(), err error) {
+func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, naming delivery.IntakeNaming) (stop func(), err error) {
 	client, err := connect(intakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the Legion state intake: %w", err)
 	}
 	intake := NewIntake(client, pool, leases, settingsWake)
+	if err := intake.durable.ApplyNaming(pool, connect, naming); err != nil {
+		client.Close()
+		return nil, fmt.Errorf("name the Legion state intake's durable: %w", err)
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

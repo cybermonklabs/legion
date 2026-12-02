@@ -29,7 +29,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -192,6 +194,14 @@ type bootConfig struct {
 	NATSReplicas     int
 	StreamMaxBytes   int64
 	TestHooksEnabled bool
+	// ConsumerNames is ENVOY_CONSUMER_NAMES (consumernames.ParseMode), how Dispatch's held durables
+	// (the delivery intakes' two and the Legion state intake's) name their consumers: the fixed
+	// names by default, or a fresh name at each creation behind a selection record
+	// (delivery.IntakeNaming). Read once here; only a restart changes it.
+	ConsumerNames consumernames.Mode
+	// StreamsOperatorMade is ENVOY_STREAMS_OPERATOR_MADE exactly as the process was given it, ""
+	// when unset: the consumer names line carries it (logConsumerNames).
+	StreamsOperatorMade string
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
 	SettleDelay time.Duration
@@ -491,6 +501,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	// The consumer names line goes out before anything connects to NATS, so a deploy's mode check
+	// reads the mode and ENVOY_STREAMS_OPERATOR_MADE even from a process whose bus never answers.
+	logConsumerNames(slog.Default(), boot)
+
 	// INFRA-555: every NATS client of the server connects in the background (serverBus), so a bus
 	// that is down or refuses the credential at boot leaves the process serving everything that
 	// does not need the bus, and connected once the bus answers; only a configuration error (an
@@ -553,6 +567,12 @@ func main() {
 	}
 	if err := database.Migrate(ctx); err != nil {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
+		os.Exit(1)
+	}
+	// The held durables' consumer naming mode, read once at boot (ENVOY_CONSUMER_NAMES): a fixed
+	// process refuses a selection table the cutover converted (delivery.CheckNamingMode).
+	if err := delivery.CheckNamingMode(ctx, database.Pool, boot.ConsumerNames); err != nil {
+		slog.Error("dispatch: consumer names", "error", err)
 		os.Exit(1)
 	}
 
@@ -1199,6 +1219,35 @@ func main() {
 	if len(boot.MergeWindowRepos) != 0 && appCtx.GitHub() != nil {
 		windowRefreshWake = listenerHub.Wake(delivery.MergeWindowRefreshChannel)
 	}
+	// A fixed process reads its cutover row before each take-over of a durable
+	// (IntakeNaming.Converted) and again each time its database or NATS connection comes back
+	// (delivery.WatchFixedMarker, started once the intakes are), and exits once either reads done: a
+	// store another process converted while this one ran must not keep running the fixed names.
+	// Both tell storeConverted, which never blocks, and one goroutine exits the process.
+	var markerReconnected chan struct{}
+	converted := make(chan error, 1)
+	storeConverted := func(err error) {
+		select {
+		case converted <- err:
+		default:
+		}
+	}
+	if boot.ConsumerNames != consumernames.ModeFresh {
+		markerReconnected = make(chan struct{}, 1)
+		reconnected := func() {
+			select {
+			case markerReconnected <- struct{}{}:
+			default:
+			}
+		}
+		listenerHub.OnConnected(reconnected)
+		if natsClient != nil {
+			natsClient.AddReconnectHook(func(context.Context, *nats.Conn) error {
+				reconnected()
+				return nil
+			})
+		}
+	}
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
 	// channel of its own with one buffered signal, which one reader takes, so the fill registers
@@ -1477,6 +1526,12 @@ func main() {
 	// hold its durable before this process serves anything. With no NATS client there is nothing
 	// to wait for.
 	waitIntakes := func() {}
+	// Each step of the fresh consumer names' protocol (ENVOY_CONSUMER_NAMES=fresh), by durable,
+	// operation and outcome; registered in every mode, so the series' absence says no step ran.
+	durableNameSteps := met.NewCounter(
+		"envoy_dispatch_durable_names_total",
+		"Steps of the fresh consumer names of Dispatch's held durables (ENVOY_CONSUMER_NAMES=fresh), by durable (delivery-events, delivery-jobs, legion-state-events), op (select, create, replace, recover, missing_current, last_floor, cleanup) and outcome (ok, adopted, retired, refused, conflict, limit, error); refused is a call stopped before anything changed: the cutover not run, a missing selection table, sentinel or row, or no safe start",
+	)
 	if natsClient != nil {
 		// The intake and the job intake (LEGION-690) each bind a durable, and the Legion state
 		// intake a third, so each takes a client of its own (delivery.StartIntakes,
@@ -1498,7 +1553,12 @@ func main() {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
 		}
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos)
+		// The delivery intakes and the Legion state intake name their durables by the one naming:
+		// each durable's take-over is guarded in the fixed mode and takes a fresh generation in the
+		// fresh one (delivery.IntakeNaming).
+		intakeNaming := delivery.IntakeNaming{Mode: boot.ConsumerNames, Steps: durableNameSteps, Converted: storeConverted}
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos,
+			intakeNaming)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)
@@ -1510,7 +1570,7 @@ func main() {
 		// name, a project's reads at least legion.ReadRetryAfter apart, and no recurring timer
 		// reads one. A connect that fails stops the delivery intakes before the exit, since they
 		// may hold their durables already.
-		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake)
+		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, intakeNaming)
 		if err != nil {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 			cancel()
@@ -1630,6 +1690,17 @@ func main() {
 		waitCounts()
 		os.Exit(1)
 	}
+	if markerReconnected != nil {
+		go delivery.WatchFixedMarker(ctx, database.Pool, markerReconnected, storeConverted)
+		go func() {
+			select {
+			case err := <-converted:
+				slog.Error("dispatch: consumer names", "error", err)
+				exitAfterIntakes()
+			case <-ctx.Done():
+			}
+		}()
+	}
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
 	// since its last pass, woken by every event commit whichever process made it. It reads the log
 	// only up to the safe horizon of the API server's one events.Horizon, as the live event feed
@@ -1678,7 +1749,7 @@ func main() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads, boot.ConsumerNames)
 	server := newHTTPServer(handler, time.Now)
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
@@ -2021,6 +2092,10 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.StreamMaxBytes, err = bus.ParseStreamMaxBytes(env.get(bus.StreamMaxBytesEnvVar)); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.ConsumerNames, err = consumernames.ParseMode(strings.TrimSpace(env.get(consumernames.ModeEnvVar))); err != nil {
+		return bootConfig{}, err
+	}
+	boot.StreamsOperatorMade = env.get(streamsOperatorMadeEnvVar)
 	if boot.RoleHolderWindows, err = roleHolderWindows(env); err != nil {
 		return bootConfig{}, err
 	}
@@ -2809,6 +2884,17 @@ func serverBus() []bus.DialOption {
 	return []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection()}
 }
 
+// streamsOperatorMadeEnvVar names the setting the consumer names line carries the value of.
+const streamsOperatorMadeEnvVar = "ENVOY_STREAMS_OPERATOR_MADE"
+
+// logConsumerNames writes the process's consumer names line on logger: the consumer naming mode
+// (ENVOY_CONSUMER_NAMES) and ENVOY_STREAMS_OPERATOR_MADE exactly as given, "" when unset. The
+// server writes it once, before its first NATS connect, and a deploy's mode check reads the two
+// keys, `mode` and `streams_operator_made`, from it.
+func logConsumerNames(logger *slog.Logger, boot bootConfig) {
+	logger.Info("dispatch: consumer names", "mode", boot.ConsumerNames, "streams_operator_made", boot.StreamsOperatorMade)
+}
+
 // serverClient is the options a NATS client of the server connects with: extra, then serverBus's.
 func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 	for _, option := range serverBus() {
@@ -2828,9 +2914,9 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 //
 // The handler it returns is the server's root handler, so refuseContentSniffing around it holds
 // every answer the process writes.
-func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.Handler {
+func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads, consumerNames consumernames.Mode) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", healthzHandler(database, natsClient, publisher, fileStore, commit, announcer, issuers, reads))
+	mux.Handle("GET /healthz", healthzHandler(database, natsClient, publisher, fileStore, commit, announcer, issuers, reads, consumerNames))
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.Handle("GET /metrics", registry.Handler())
 	mux.Handle("/", handler)
@@ -3167,7 +3253,10 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 // api/request_keys.go): the deploy check reads it (scripts/e2e/lib/dispatch-keyed-comment.ts), since
 // an earlier Dispatch ignores the header and would run a retried write again. It is a fact of the
 // binary, never of the probe, so it is true whatever the database or NATS answer.
-func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.HandlerFunc {
+//
+// `consumer_names` is the held durables' consumer naming mode, ENVOY_CONSUMER_NAMES as the
+// process read it at its boot (`fixed` or `fresh`): a fact of the process, never of the probe.
+func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads, consumerNames consumernames.Mode) http.HandlerFunc {
 	var reportedCommit *string
 	if commit != "" {
 		reportedCommit = &commit
@@ -3238,10 +3327,11 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 			SchemaVersion   *int               `json:"schema_version"`
 			OutboxPublisher bool               `json:"outbox_publisher"`
 			IdempotencyKeys bool               `json:"idempotency_keys"`
+			ConsumerNames   consumernames.Mode `json:"consumer_names"`
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
-			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
+			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true, ConsumerNames: consumerNames,
 		})
 	}
 }

@@ -22,7 +22,7 @@ import (
 func TestTheDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
 	t.Parallel()
 	r := newDurableRig(t, consumernames.ModeFresh)
-	names := durableNames(r.client, r.durable)
+	names, _ := durableNames(r.client, r.durable)
 	key := consumernames.DurableKey(r.durable)
 	creator, table := names.Naming(), consumernames.DurableNaming()
 	if got, want := creator.Prefix(key), table.Prefix(key); got != want || got != r.durable {

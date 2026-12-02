@@ -858,8 +858,9 @@ func (s *SessionConsumers) setPendingStart(name string, start uint64) {
 }
 
 // ConsumerPosition is what the floor rule reads of a consumer, as both NATS client APIs report it:
-// the jetstream package's ConsumerInfo, which the session consumers read (ackFloor), and nats.go's
-// legacy one, which Dispatch's delivery intakes read (internal/dispatch/delivery, takeOverStart).
+// the jetstream package's ConsumerInfo, which the session consumers read (ackFloor) and Dispatch's
+// fresh take-over reads (internal/dispatch/delivery, freshFloor), and nats.go's legacy one, which
+// Dispatch's fixed take-over reads (internal/dispatch/delivery, takeOverStart).
 // One rule over the plain fields, so the two cannot come to read one consumer differently.
 type ConsumerPosition struct {
 	AckFloorStream   uint64

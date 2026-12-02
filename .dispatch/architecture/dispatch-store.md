@@ -102,6 +102,8 @@ A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EX
 `events_repo_project` (`20261120140005`) serves no read in this release.
 The index stays with the table `repo_projects`, which this release still holds: the release that drops the table can drop the index too.
 `internal/dispatch/store/README.md` lists the indexes and the reads they serve.
+Migration `20261201112218_intake_consumers` adds `intake_consumers (logical, record, revision)`, the rows of Dispatch's family of consumer names (`consumernames/pgstore`): one row per held durable, `dispatch/<durable>`, and the sentinel `envoy.sentinel/dispatch`.
+The migration writes no row, every write is conditional on the revision it read, and no row is deleted.
 
 Migration `20261130120828_issues_due_date` adds nullable `issues.due_date date` with no default and no check (catalog-only `ALTER TABLE`, `select 0` census), leaving earlier builds able to read and write the schema unchanged.
 `issuesShadow` (`asof/shadows_issues.go`) answers `(s.payload->>'due_date')::date as due_date` in the table's column order, with no `asof.AbsentFields` entry.

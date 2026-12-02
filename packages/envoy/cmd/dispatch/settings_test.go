@@ -29,6 +29,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -900,6 +901,30 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			// whose ten seconds of the bus's tries run beside the package's other tests.
 			if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": "socks5://127.0.0.1:1055"}, localNATS); err == nil || errors.Is(err, bus.ErrRemoteNATS) || !strings.Contains(err.Error(), "ENVOY_NATS_SOCKS5_PROXY") || !strings.Contains(err.Error(), "is a URL") {
 				t.Errorf("ENVOY_NATS_SOCKS5_PROXY=socks5://127.0.0.1:1055: err = %v, want the address refused as a URL, naming the setting", err)
+			}
+		},
+		"ENVOY_CONSUMER_NAMES": func(t *testing.T) {
+			if boot := resolveWith(t, nil); boot.ConsumerNames != consumernames.ModeFixed {
+				t.Errorf("unset: ConsumerNames = %q, want the default %q", boot.ConsumerNames, consumernames.ModeFixed)
+			}
+			for value, want := range map[string]consumernames.Mode{"fixed": consumernames.ModeFixed, " fresh ": consumernames.ModeFresh} {
+				if boot := resolveWith(t, map[string]string{"ENVOY_CONSUMER_NAMES": value}); boot.ConsumerNames != want {
+					t.Errorf("%q: ConsumerNames = %q, want %q", value, boot.ConsumerNames, want)
+				}
+			}
+			for _, value := range []string{"x", "FRESH", "fixed,fresh"} {
+				refusedWith(t, map[string]string{"ENVOY_CONSUMER_NAMES": value}, fmt.Sprintf("ENVOY_CONSUMER_NAMES=%q", value))
+			}
+		},
+		"ENVOY_STREAMS_OPERATOR_MADE": func(t *testing.T) {
+			for value, want := range map[string]string{"": "", "1": "1", " 0 ": " 0 "} {
+				env := map[string]string{}
+				if value != "" {
+					env["ENVOY_STREAMS_OPERATOR_MADE"] = value
+				}
+				if boot := resolveWith(t, env); boot.StreamsOperatorMade != want {
+					t.Errorf("%q: StreamsOperatorMade = %q, want the value as given, %q", value, boot.StreamsOperatorMade, want)
+				}
 			}
 		},
 		"ENVOY_NATS_REPLICAS": func(t *testing.T) {

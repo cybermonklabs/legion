@@ -10,9 +10,12 @@ import (
 
 // A take-over's start: where an intake creates its durable, the rules that decide it
 // (takeOverStart for a durable that exists, createStart for one that does not, withinStream for
-// both) and the one read of the stream they need (readStreamEnds). The rules are pure functions of
-// what the server reported, so TestATakeOverStartsAtTheFloorRuleOrTheTip holds each row of them
-// without a server, and the read is the one place a take-over learns the stream's ends, so
+// both, for every start by sequence the fresh take-over saves in its record, startWithin, and for
+// the create of a generation it sends, createFresh) and the one read of the stream they need
+// (readStreamEnds; the fresh take-over reads the ends on the intake's own connection,
+// freshNaming.streamEnds). The rules are pure functions of what the server reported, so
+// TestATakeOverStartsAtTheFloorRuleOrTheTip holds each row of them without a server, and the read
+// is the one place a fixed take-over learns the stream's ends, so
 // TestATakeOverOfADurableThatDeliveredNothingStartsAfterTheStreamsLastMessage fails when that read
 // answers nothing.
 
@@ -40,27 +43,53 @@ func (d *heldDurable) readStreamEnds(ctx context.Context) (streamEnds, bool) {
 
 // startPlan is the stream sequence a take-over creates the durable at, and pastEnd the start the
 // rules first read when that one lay past the stream's end and was moved back (withinStream), 0
-// when none was. finishTakeOver logs that move at ERROR once the create has succeeded.
+// when none was. finishTakeOver, and createFresh in the fresh mode, log that move at ERROR
+// (startMovedBackLine) once the create has succeeded.
 type startPlan struct {
 	start, pastEnd uint64
 }
 
+// startMovedBackLine is the ERROR line of a start the rules moved back from past the stream's end
+// to the first message the stream holds, written once the create at the moved start has
+// succeeded, with the durable's name, the start the rules read (start_seq) and the start the
+// durable is created at (created_at): the fixed take-over's (finishTakeOver, startPlan's pastEnd)
+// and the fresh create's for a start it moves itself (createFresh). The fresh take-over's move of
+// a start its record saves, before any create, is savedStartMovedBackLine.
+const startMovedBackLine = "dispatch delivery: a NATS consumer's start lay past the stream's end; it was created at the first message the stream holds"
+
+// savedStartMovedBackLine is the ERROR line of a start the fresh take-over's protocol moved back
+// from past the stream's end to the first message the stream holds (startWithin), written once its
+// record saves the moved start, before any create of the operation, each of which is sent at that
+// start (startMoved), with the durable's name, the start the protocol read (start_seq) and the
+// start the record saves (saved_start). It is written where the move is saved, so a generation
+// another holder adopts, or one whose create's answer was lost, has it too, and it does not say the
+// consumer was created, since a take-over that fails before its create, or whose create the server
+// refuses, creates nothing.
+const savedStartMovedBackLine = "dispatch delivery: a NATS consumer's start lay past the stream's end; the take-over saved its start at the first message the stream holds, and creates the generation there"
+
 // takeOverConfig is the config a take-over recreates the durable deployed describes with: the
-// deployed config when a newer build stamped it with a higher generation, this build's (wanted)
-// otherwise, on a fresh deliver subject, starting at start (takeOverStart). The take-over records
-// that start in its hold's token before it deletes the durable, and finishTakeOver says what a
-// create that fails after the delete leaves behind. The deployed metadata keeps its own keys and
-// drops the ones nats-server sets itself (the `_nats.` prefix), which the server sets again on
-// create.
+// newest of deployed's and this build's (wanted, newestConfig), starting at start (takeOverStart).
+// The take-over records that start in its hold's token before it deletes the durable, and
+// finishTakeOver says what a create that fails after the delete leaves behind.
 func takeOverConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig, start uint64) natsgo.ConsumerConfig {
-	config := wanted
-	if bus.MetadataGeneration(deployed.Config.Metadata, consumerGenerationKey) > consumerConfigGeneration {
-		config = deployed.Config
-		config.DeliverSubject = natsgo.NewInbox()
-		config.OptStartTime = nil
-		config.Metadata = bus.OwnMetadata(deployed.Config.Metadata, 0)
+	return startingAt(newestConfig(deployed, wanted), start)
+}
+
+// newestConfig is wanted, or deployed's config when a newer build stamped it with a higher
+// configuration generation than this build's, on a fresh deliver subject and with no start time.
+// The deployed metadata keeps its own keys and drops the ones nats-server sets itself (the `_nats.`
+// prefix), which the server sets again on create. It is the one rule by which both modes keep a
+// newer build's config: the fixed take-over's (takeOverConfig) and the fresh take-over's create of
+// a candidate from its predecessor (createConfig).
+func newestConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig) natsgo.ConsumerConfig {
+	if bus.MetadataGeneration(deployed.Config.Metadata, consumerGenerationKey) <= consumerConfigGeneration {
+		return wanted
 	}
-	return startingAt(config, start)
+	config := deployed.Config
+	config.DeliverSubject = natsgo.NewInbox()
+	config.OptStartTime = nil
+	config.Metadata = bus.OwnMetadata(deployed.Config.Metadata, 0)
+	return config
 }
 
 // takeOverStart is where a take-over starts the durable deployed, ends being the stream's. With
@@ -68,7 +97,8 @@ func takeOverConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig,
 // written.
 //
 // A durable with an ack floor starts right after it, the floor the session consumers read
-// (bus.AckFloor, over consumerPosition): the recreated durable redelivers at once every message
+// (bus.AckFloor, over consumerPosition), and the fresh take-over and its check read too
+// (freshFloor, lastFloor): the recreated durable redelivers at once every message
 // the durable had not acknowledged -- what a dead holder had been handed, what a stopped one
 // handed back, what a handler handed back with a delay (intakeDelivery.handBackOwn) -- and skips
 // nothing (TestAnAbandonedHoldersMessagesReachTheStandbyWithinTheHoldsLapse, and
@@ -146,7 +176,8 @@ func startsAtTheTip(deployed *natsgo.ConsumerInfo) bool {
 
 // deliveredNothing reports whether, by the durable's own consumer counts, which start at 0 at
 // every create, it has been delivered nothing and acknowledged nothing. Its stream sequences cannot
-// say so: the server reports the sequence before its start for both (takeOverStart).
+// say so: the server reports the sequence before its start for both (takeOverStart). The fixed
+// check (check) and the fresh one (lastFloor) record no floor of such a durable.
 func deliveredNothing(info *natsgo.ConsumerInfo) bool {
 	return info.Delivered.Consumer == 0 && info.AckFloor.Consumer == 0
 }

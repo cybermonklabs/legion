@@ -448,18 +448,20 @@ are in [`consumernames/README.md`](consumernames/README.md).
   which the durable is created and bound, each make no consumer call and no durable create,
   correction or bind until a read of the selection bucket's cutover marker (`envoy.bucket`) on that
   very connection says the cutover did not convert the bucket. A missing bucket counts as no
-  marker, and so does a read the connection's grant refuses (the listener beside Dispatch holds no
-  such read).
+  marker, and so does a read the connection's grant refuses (a hub never given the window's
+  grants; the listener beside Dispatch reads the bucket on Dispatch's grant).
   - Every disconnect shuts the gate, and each reconnect reads the marker again.
   - A converted bucket stops the process, naming `ENVOY_CONSUMER_NAMES`.
   - A read that fails keeps the gate shut and is read again. Meanwhile a registration is answered
     `503 consumer_error` naming the marker.
   - At the start, a marker the listener cannot read makes the start wait rather than run fixed
     names unread.
-  - A read the listener's user may not make is no marker, so the gate opens: the listener beside
-    Dispatch holds no read of the bucket in this build. So the session family's convert, which
-    replaces that listener's `listener-<machine id>` too, runs only once that listener's grant
-    reads the bucket; until then a fixed listener there would create the converted name again.
+  - A read the listener's user may not make is no marker, so the gate opens. The listener beside
+    Dispatch is not such a user: Dispatch's grant holds the bucket's message get
+    (`natsgrant.Dispatch`), so after the session family's convert, which replaces that listener's
+    `listener-<machine id>` too, its read says `done` and it stops rather than create the converted
+    name again. The convert therefore runs only once the NATS auth service's release that carries
+    that grant is deployed; on an older grant the refused read would open the gate.
 - **The fresh mode** refuses every session-consumer call until the bucket's sentinel says the
   cutover is done. A registration over lost or unproven selection state is answered
   `503 consumer_error`. A key holding no record of its own is answered naming the key and the

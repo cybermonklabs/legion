@@ -160,6 +160,19 @@ func connectionName(name string) string {
 	return name + " " + build
 }
 
+// ClientName is connectionName's inverse: the name a client gave, read from presented, the name
+// its connection presents, without the build connectionName writes after it
+// (buildversion.IsConnectionBuild) and without a trailing PrivacyRequiredSuffix; and false when
+// what is left still holds a space, since connectionName writes no other word. The auth service
+// reads the intake a connection asks for from this name (natsgrant.ParseDispatchConnection).
+func ClientName(presented string) (string, bool) {
+	name := strings.TrimSuffix(presented, PrivacyRequiredSuffix)
+	if space := strings.LastIndexByte(name, ' '); space >= 0 && buildversion.IsConnectionBuild(name[space+1:]) {
+		name = name[:space]
+	}
+	return name, !strings.Contains(name, " ")
+}
+
 // streamConfig is the stream ConnectOwningStream ensures: streamCfg at the deployment's replica
 // count and byte limit.
 func (o connectOpts) streamConfig() nats.StreamConfig {
@@ -755,6 +768,8 @@ type Client struct {
 	// slowConsumers counts the slow-consumer errors the client's connections reported
 	// (SlowConsumers).
 	slowConsumers atomic.Uint64
+	// opts are the options the client was connected with, which Sibling connects another with.
+	opts connectOpts
 	// marker is the fixed mode's gate on the selection bucket's cutover marker (GateOnMarker), nil
 	// on a client that has none: every client of the fresh mode, and one a test or a host's
 	// listener connects.
@@ -899,6 +914,52 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 	return newClient(urls, true, parseConnectOptions(options))
 }
 
+// siblingDrainWithin bounds the drain of a sibling (Sibling) once its parent stops.
+const siblingDrainWithin = 10 * time.Second
+
+// Sibling connects another client the way c connects -- its servers, its credential, its dialer and
+// its consumer naming mode -- named name, in the background, and owning no stream: a connection
+// whose name asks the hub's auth service for a grant of its own (natsgrant.ParseDispatchConnection)
+// beside the grant c holds. It drains once c stops, so a subscription on it outlives c by no more
+// than siblingDrainWithin.
+func (c *Client) Sibling(name string) (*Client, error) {
+	opts := c.opts
+	opts.name, opts.background = name, true
+	sibling, err := newClient(c.urls, false, opts)
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		select {
+		case <-c.stopCh:
+			_ = sibling.Drain(siblingDrainWithin)
+		case <-sibling.stopCh:
+		}
+	}()
+	return sibling, nil
+}
+
+// AwaitAdmitted waits, up to within or ctx's end, for c's first connection to be admitted, as a
+// client connecting in the background (WithConnectInBackground) is answered before the hub admits
+// it. A client not admitted by then is closed, and its error names name.
+func (c *Client) AwaitAdmitted(ctx context.Context, name string, within time.Duration) error {
+	admitted, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	for {
+		changed := c.ConnectionChanged()
+		if c.Connected() {
+			return nil
+		}
+		select {
+		case <-changed:
+		case <-time.After(50 * time.Millisecond):
+		case <-admitted.Done():
+			c.Close()
+			return fmt.Errorf("connect %s: not admitted within %s: %w", name, within, admitted.Err())
+		}
+	}
+}
+
 // newClient makes the client Connect and ConnectOwningStream return, from what every try of its
 // start shares: the servers it may reach (refuseRemoteNATS), and the credential and the proxy the
 // environment names, each refused before any dial. A start in the foreground (credentialStart)
@@ -1024,6 +1085,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		reconnectWaitTick:           opts.reconnectWaitTick,
 		beforeRequestFlush:          opts.beforeRequestFlush,
 		consumerNames:               opts.consumerNames,
+		opts:                        opts,
 		beforeCoreSendFlush:         opts.beforeCoreSendFlush,
 		afterCoreSendFlush:          opts.afterCoreSendFlush,
 		streamMessageReads:          opts.streamMessageReads,
@@ -2260,6 +2322,10 @@ var ErrSubscriptionHeld = errors.New("bus: client already holds a subscription o
 // errStopped is what a client refuses once Drain or Close stopped it: dialling or installing a
 // connection, or re-subscribing.
 var errStopped = errors.New("bus: client is stopped")
+
+// Stopped is closed once the client stops (Close or Drain), so a caller keeping state for the
+// client can drop it then.
+func (c *Client) Stopped() <-chan struct{} { return c.stopCh }
 
 // stop stops the client: recovery ends, and nothing dials, installs a connection or re-subscribes.
 func (c *Client) stop() {

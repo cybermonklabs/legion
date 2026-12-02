@@ -15,7 +15,7 @@ consumer reads.
 | --- | --- | --- | --- |
 | Session consumer | the session id | `s-<session id>` | `session~<random>` |
 | The listener's own durable | `listener-<machine id>` | the logical name | `listener-<machine id>~<random>` |
-| Dispatch's durables | `delivery-events`, `delivery-jobs` | the logical name | `<logical>~<random>` |
+| Dispatch's durables | `delivery-events`, `delivery-jobs`, `legion-state-events` | the logical name | `<logical>~<random>` |
 | A Legion daemon's durables | `legion-go-<project>-<kind>` | the logical name | `<logical>~<random>` |
 
 - `FreshName(prefix)` is `<prefix>~<random>`, where `<random>` is 22 characters of `[0-9A-Za-z]`,
@@ -43,7 +43,7 @@ revision:
 | `key` | the key the record is stored under (below); a read refuses a record carrying any other |
 | `current` | the selected physical name, or empty |
 | `op` | the operation in flight: `create`, `replace` or `delete`, with its owner, candidate, old name, reservation time, `floor_recorded`, `create_within` (the bound the reserving process's create of the candidate runs under, `Config.CreateBound`), and `start_pending` for a replace whose start is read from its old name after the reservation (the record's saved start stands until then, and stays if the replace closes without a create) |
-| `start` | the saved start, written before any destructive step |
+| `start` | the saved start, written before any destructive step; where the family moves starts inside the stream (`Config.StartWithin`), a start by sequence is moved before it is written |
 | `last_floor` | the current consumer's last ack floor, with the name and the stream identity it was read on |
 | `retired` | names never selected again; only these are ever deleted by a cleanup |
 | `abandoned` | the retired candidates whose create may still have been in flight when Step 0 or a retry retired them, each with the time until which its client still waits for it: the retirement and the operation's `create_within`, no longer than the retirer's own `Config.CreateBound` |
@@ -137,7 +137,8 @@ revision:
   `envoy.logical` the logical name). Every creator builds its `Config.Prefix`, `Config.Fixed`,
   `Config.Metadata` and `Config.CheckKey` from it.
   `FamilyNaming(family, logical)` takes only the family's own keys: Dispatch's store only
-  `delivery-events` and `delivery-jobs` (`DispatchDeliveryDurable`, `DispatchJobDurable`), a
+  `delivery-events`, `delivery-jobs` and `legion-state-events` (`DispatchDeliveryDurable`,
+  `DispatchJobDurable`, `DispatchLegionStateDurable`), a
   daemon's store only `legion-go-<project>-<kind>` of its own project for the kinds `dispatch`,
   `github`, `wake` and `ready`, and the session store a key `CheckKey` passes or the `DurableKey` of
   a listener's durable (`ListenerDurablePrefix`, the prefix `bus.ListenerDurable` names it by). Any
@@ -218,6 +219,16 @@ revision:
   `last_floor` plus one when that floor was read from that consumer on this stream, else at its
   saved start. With neither, the call is refused (`ErrNoSafeStart`). It never searches the
   server's other consumers and never uses a first-create rule.
+- **A start inside the stream:** a family that sets `Config.StartWithin` (Dispatch's durables,
+  which read the stream's ends there) has every start by sequence moved inside the stream before
+  the record saves it: a create's (the saved start, a replay start, a first-create rule's start by
+  sequence, a missing current's), the start `Replace` is given, a replace's predecessor's floor
+  plus one, a delete's floor plus one, and the saved start Step 0 relaunches a create at, which it
+  writes again when it moved. So every create of the operation reads the moved start: a retry's,
+  the one after the predecessor's delete at a full cap, and the next holder's recover. A read that
+  fails stops the call before the start is written, so before anything is created or deleted.
+  `Config.StartMoved` hears each move once the write that saves it has succeeded. A family that
+  sets neither, the session family and the listener's durable, saves each start as it reads it.
 - **Ambiguous answers:** an unanswered create is checked with an info: present means adopt (as
   above), missing means retire. No name is sent to the server's create twice.
 - **A bounded record:** each retirement of a candidate (Step 0's, in a call that creates or in one
@@ -255,9 +266,10 @@ missing marker cannot tell a store before its cutover from one whose state was l
 | a key whose last message is a KV delete or purge marker | `ErrRecordDeleted` |
 | a key holding something other than its own record | `ErrMalformedRecord` |
 | a missing current with no safe start | `ErrNoSafeStart` |
-| an open create's candidate that another principal made first, with the key's own metadata and a setting the family's create never gives and no update changes | `ErrUnexpectedConsumer`, naming the candidate and the setting. A session's registrations are refused for that session alone. The listener's own durable stops the listener at every start (`subscribe refused, shutting down`, as a refused durable does today). An accepted residual: it fails closed. For a session the remedy is the operator's replay of the key (`envoy-infra consumer-names replay`). For a shared listener's durable it is the operator's `envoy-infra consumer-names replace --listener`. That command does not repair an edge listener's durable until it names its candidate under the edge's inbox prefix: its candidate delivers to `_INBOX.<random>`, and an edge listener may subscribe only `_INBOX_envoy_edge_<machine id>.>`, so a replace that completes leaves a current whose subscription the server refuses, and the edge's sessions get nothing, and one that stops midway leaves an `_INBOX.` candidate the edge's adoption refuses at every start. An edge listener's durable is repaired by a replay of its key (`consumer-names replay --key` with the durable's `DurableKey`, `--from` the record's saved start): the replay retires every name the record held, the planted candidate among them, so the edge's next start creates a fresh candidate under its own connection's inbox prefix |
+| an open create's candidate that another principal made first, with the key's own metadata and a setting the family's create never gives and no update changes | `ErrUnexpectedConsumer`, naming the candidate and the setting. A session's registrations are refused for that session alone. The listener's own durable stops the listener at every start (`subscribe refused, shutting down`, as a refused durable does today). A Dispatch durable's intake delivers nothing, every take-over refusing again at ERROR naming the candidate. An accepted residual: it fails closed. For a session the remedy is the operator's replay of the key (`envoy-infra consumer-names replay`). For a shared listener's durable it is the operator's `envoy-infra consumer-names replace --listener`. That command does not repair an edge listener's durable until it names its candidate under the edge's inbox prefix: its candidate delivers to `_INBOX.<random>`, and an edge listener may subscribe only `_INBOX_envoy_edge_<machine id>.>`, so a replace that completes leaves a current whose subscription the server refuses, and the edge's sessions get nothing, and one that stops midway leaves an `_INBOX.` candidate the edge's adoption refuses at every start. An edge listener's durable is repaired by a replay of its key (`consumer-names replay --key` with the durable's `DurableKey`, `--from` the record's saved start): the replay retires every name the record held, the planted candidate among them, so the edge's next start creates a fresh candidate under its own connection's inbox prefix. For a Dispatch durable it is a delete of the named candidate from `ENVOY_NOTIFICATIONS`: the next take-over's Step 0 finds it gone, retires it once the operation is `Config.SettleAge` old, and creates a fresh generation at the saved start (`names_step0.go`, `settleOp`) |
+| a convert's replace of a Dispatch durable's fixed name left open | Dispatch's take-over cannot settle it: its connections are granted the fixed names' info and delete, but it sends a consumer call only on a generation's connection (`delivery/fresh_names.go`, `grantedFor`), so `finishFixedDelete` and `abandon` fail at each attempt and the intake refuses every take-over. A stated limit: the convert runs inside the writer hold, and the hold is not released until the conversion is marked complete, so no take-over meets such a replace; running the convert again settles it |
 | in the fixed mode, a cutover marker read answered "stream not found" (10059) by a cluster member that has not yet applied the bucket's create | read as no bucket, so no marker. A stated limit: the session bucket is created, recreated and restored only inside a writer hold, while every creator is held, and the hold's restart round waits for the stream before it releases them, so no fixed-mode reader meets that answer outside a hold |
-| in the fixed mode, the listener beside Dispatch, whose user holds no read of the bucket at this build | its refused read is no marker, so the gate opens, and after the session family's convert deletes its `listener-<machine id>` it creates that name again: a create of the same name. An ordering requirement: the convert runs only once that listener's grant reads the bucket (Dispatch's fresh-names change adds the read), so its read says `done` and it stops. In the fresh mode its start's durable check is refused and it exits |
+| in the fixed mode, the listener beside Dispatch | Dispatch's grant holds the bucket's message get (`natsgrant.Dispatch`), so after the session family's convert deletes its `listener-<machine id>` its marker read says `done` and it stops rather than create that name again. An ordering requirement: the convert runs only once the NATS auth service's release that carries that grant is deployed; on an older grant its refused read is no marker, the gate opens, and it would create the converted name again: a create of the same name. In the fresh mode it binds a fresh generation of its durable on the same grant |
 
 Two more stated limits. A hub whose JetStream limits set `max_request_batch` has the server fill
 `max_batch` on every pull consumer again after each correction, so the listener would send an
@@ -281,7 +293,7 @@ a shared listener's sweep ends it (Recovery, below), so every key with no record
 operator rewrites the sentinel.
 
 A key never written, while the sentinel is present, is a new name, and the family's first-create
-rule applies. A family can refuse that too (`Config.MissingRecord`): Dispatch's two durables, and a
+rule applies. A family can refuse that too (`Config.MissingRecord`): Dispatch's three durables, and a
 daemon's checkpoint with no record. `IsSelectionStateLost` reports the lost-state errors together.
 
 **What this does not stop.** A NATS user that receives every reply on the account (`_INBOX.>`, as

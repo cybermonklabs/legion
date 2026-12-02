@@ -152,7 +152,7 @@ func newEdgeLiveRigWithBuckets(t *testing.T, edge natsgrant.Permissions, buckets
 	rig := &edgeLiveRig{binary: cmdtest.Build(t, "envoy-listener")}
 	rig.edgeLiveHub = startEdgeLiveHub(t, map[string]natsgrant.Permissions{
 		"edge":             edge,
-		"example-dispatch": natsgrant.Dispatch("example-dispatch"),
+		"example-dispatch": natsgrant.Dispatch("example-dispatch", natsgrant.DispatchIntake{}),
 		"shared":           natsgrant.ListenerHost("example-shared"),
 		// The observer stands in for the relay socket's serving replica: it reads the session's
 		// relay subject and answers on whatever reply subject a frame names. An edge listener's

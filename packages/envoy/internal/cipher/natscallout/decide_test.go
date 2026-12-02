@@ -228,7 +228,7 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 	}
 	deps := Deps{ServiceToken: serviceTokens(tokens)}
 	for raw, want := range map[string]Decision{
-		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.Dispatch("example-dispatch"), Expires: now.Add(time.Hour)},
+		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.Dispatch("example-dispatch", natsgrant.DispatchIntake{}), Expires: now.Add(time.Hour)},
 		"listener-token":         {Name: "listener/example-hub", Grant: natsgrant.Listener("example-hub"), Expires: now.Add(time.Hour)},
 		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: natsgrant.WebhookListener("example-webhook"), Expires: now.Add(time.Hour)},
 		"daemon-token":           {Name: "daemon/" + daemonAccount, Grant: natsgrant.Daemon(), Expires: now.Add(30 * time.Minute)},
@@ -401,7 +401,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, []config.NATSService{{Kind: kind, MachineID: machineID, Account: inCluster(listenerAccount), AllProjects: true, Text: text}}, services)
 			require.Equal(t, string(kind)+"/"+machineID, services[0].Name())
-			grant := serviceGrant(services[0])
+			grant := serviceGrant(services[0], "")
 			durable, queue := bus.ListenerDurable(machineID), bus.ListenerQueue(machineID)
 			require.False(t, strings.ContainsAny(durable, ".*> "), "the durable %q is not one token", durable)
 			require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
@@ -411,6 +411,47 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 			require.False(t, found)
 		})
 	}
+}
+
+// A Dispatch connection's own name decides which fresh generations its grant adds: an intake's
+// name its generation and the one it replaces, a cleanup's name its one generation, and every
+// other name nothing, so Dispatch's publisher and the fixed mode's intakes keep the fixed grant.
+// The name is the connection's, read from the CONNECT and so read again at each reconnect. The
+// same name under another kind's credential adds nothing: only Dispatch's grant reads it.
+func TestADispatchConnectionsNameAddsTheGenerationsItNames(t *testing.T) {
+	now := time.Now()
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"dispatch-token": {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
+		"listener-token": {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
+	})}
+	intake := natsgrant.DispatchIntakeConnection("delivery-events", "Gen1", "Gen0")
+	cleanup := natsgrant.DispatchCleanupConnection("delivery-jobs", "Gen0")
+	for _, row := range []struct {
+		token, name string
+		want        natsgrant.Permissions
+	}{
+		{"dispatch-token", intake, natsgrant.Dispatch("example-dispatch", natsgrant.ParseDispatchConnection(intake))},
+		{"dispatch-token", cleanup, natsgrant.Dispatch("example-dispatch", natsgrant.ParseDispatchConnection(cleanup))},
+		// A deployed build appends its commit to every connection's name (bus.connectionName), and
+		// the name the CONNECT carries is that whole name.
+		{"dispatch-token", intake + " legion@" + strings.Repeat("ab", 20), natsgrant.Dispatch("example-dispatch", natsgrant.ParseDispatchConnection(intake))},
+		{"dispatch-token", "dispatch-intake", natsgrant.Dispatch("example-dispatch", natsgrant.DispatchIntake{})},
+		{"dispatch-token", "dispatch", natsgrant.Dispatch("example-dispatch", natsgrant.DispatchIntake{})},
+		{"dispatch-token", "dispatch-intake/listener-m2/Gen1", natsgrant.Dispatch("example-dispatch", natsgrant.DispatchIntake{})},
+		// The listener beside Dispatch: its own machine's generation, and none for a name naming another.
+		{"dispatch-token", natsgrant.ListenerIntakeConnection("example-dispatch", "Gen1", "Gen0"),
+			natsgrant.Dispatch("example-dispatch", natsgrant.DispatchIntake{ListenerMachine: "example-dispatch", Generation: "Gen1", Old: "Gen0"})},
+		{"dispatch-token", natsgrant.ListenerIntakeConnection("m2", "Gen1", ""), natsgrant.Dispatch("example-dispatch", natsgrant.DispatchIntake{})},
+		{"listener-token", intake, natsgrant.Listener("example-hub")},
+	} {
+		req := serviceRequest(row.token)
+		req.Name = row.name
+		decision, err := Decide(t.Context(), deps, exampleServices, req)
+		require.NoError(t, err, "%s named %q", row.token, row.name)
+		require.Equal(t, row.want, decision.Grant, "%s named %q", row.token, row.name)
+	}
+	require.NotEqual(t, natsgrant.Dispatch("example-dispatch", natsgrant.DispatchIntake{}), natsgrant.Dispatch("example-dispatch", natsgrant.ParseDispatchConnection(intake)),
+		"control: an intake's grant differs from the fixed one, so the rows above can tell them apart")
 }
 
 // An edge listener's entry, read as BROKER_NATS_SERVICES writes it, is answered with the edge's
@@ -466,7 +507,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), Projects: []string{"PRIV"}, Text: text}}, services)
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
-	grant := serviceGrant(services[0])
+	grant := serviceGrant(services[0], "")
 	require.Equal(t, []string{
 		"_INBOX_envoy_edge_host%2Eexample%2Einternal.>",
 		"notifications.envoy.deliver.*",
@@ -484,7 +525,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 // have read, a wildcard among them - is answered with no grant, which the guard refuses as an open
 // direction, and never with a grant built of that list.
 func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {
-	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Projects: []string{"*"}})
+	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Projects: []string{"*"}}, "")
 	require.Equal(t, natsgrant.Permissions{}, grant)
 	refused := guard(grant)
 	require.NotNil(t, refused)
