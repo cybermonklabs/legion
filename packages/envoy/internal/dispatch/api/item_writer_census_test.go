@@ -230,6 +230,14 @@ var itemRowWriters = map[string]map[string]string{
 		"CheckVersionsOfAnEarlierRunner": versionTableException,
 		"RunIdentityChecks":              versionTableException,
 	},
+	"loadtest/copy_multiply.go": {
+		"replicaInsertSQL": copyScratchException,
+		"shiftTimes":       copyScratchException,
+		"writeDeferred":    copyScratchException,
+	},
+	"loadtest/copy_scrub.go": {
+		"scrubTableTextCols": copyScratchException,
+	},
 }
 
 // seedLoaderException is why the seed's three loaders are on the census with no lock, written so
@@ -278,6 +286,23 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 	"hold tables (nats_hold, nats_hold_log, nats_hold_records, nats_hold_record_deletes, " +
 	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
 	"in the broker's database, which no item's owner lock reaches"
+
+// copyScratchException is why the load test's copy writers are on the census with no lock. The
+// copy writes item rows - a replica's comment, ask and message, their shifted times, the
+// foreign keys deferred past a cycle, and the scrubbed text of private and author-visibility
+// rows - into a scratch database no Dispatch process serves, so there is no second writer for an
+// owner lock to serialise them against. cluster.sh copy keeps the copy's Dispatch at 0 replicas
+// through the multiply (loadgen copy -multiple -private-projects, cmd_copy's step 3) and scales
+// it up only afterwards (step 4); loadgen copy's own order migrates with no server loop, scrubs,
+// then multiplies (copy_cmd.go's copyDatabase), so every one of these writers runs before any
+// server does, and the rows they write are the scratch copy's own.
+const copyScratchException = "none, and none to take: the load test's copy writes these item " +
+	"rows into a scratch database no Dispatch process serves. cluster.sh copy keeps the copy's " +
+	"Dispatch at 0 replicas through the multiply (loadgen copy -multiple -private-projects, " +
+	"cmd_copy step 3) and scales it up only after (step 4), and loadgen copy migrates with no " +
+	"server loop, scrubs, then multiplies (copy_cmd.go copyDatabase), so no second writer exists " +
+	"for an owner lock to serialise these against; run against a database a server serves, they " +
+	"would take the owner lock like every serving writer"
 
 // TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus holds the names half of the invariant the
 // advisory owner lock rests on: every writer of a comment, a message, an ask or one of their
@@ -480,6 +505,14 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"collisions": itemRowNoOwnerLock,
 		"nameWrite":  itemRowNoOwnerLock,
 		"urlWrite":   itemRowNoOwnerLock,
+	},
+	"loadtest/copy_multiply.go": {
+		"replicaInsertSQL": itemRowNoOwnerLock,
+		"shiftTimes":       itemRowNoOwnerLock,
+		"writeDeferred":    itemRowNoOwnerLock,
+	},
+	"loadtest/copy_scrub.go": {
+		"scrubTableTextCols": itemRowNoOwnerLock,
 	},
 }
 

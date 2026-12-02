@@ -630,11 +630,65 @@ func TestAReplicaDocumentOpensWithItsVersionsText(t *testing.T) {
 	}
 }
 
+// writeResumeCopySource writes a small but complete copy source through an in-process server that
+// stops before the test copies (newCopyTestServer shuts its workers down on cleanup), so no server
+// writes while the copy runs. It is the fixture of TestCopyResumesWhereItStopped and
+// TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt, standing in for the scale-0.05 seed
+// (openCopyFixture) so each runs in seconds: a project with four issues, each carrying a spec
+// document and its version, a comment, an ask and a message, a check result recorded against a
+// verification document, and two stored sessions, so every kind of R1 (copyTestKinds) and every
+// searchable kind search_items holds (issue, document, comment, ask, message) has rows the copy
+// multiplies. The number of replicate steps the copy takes
+// is set by the schema (one per replicate table per replica, run even over an empty table), not by
+// the row counts, so StopAfterSteps still stops the copy partway through here.
+func writeResumeCopySource(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	t.Run("write resume source", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		copyTestPost(t, handler, "/api/v1/projects", `{"key":"RES","name":"Resume source"}`)
+		for i := 1; i <= 4; i++ {
+			key := "RES-" + strconv.Itoa(i)
+			copyTestPost(t, handler, "/api/v1/issues", `{"project":"RES","title":"`+copySmallTitles[i-1]+`","spec":"# Spec\n\nCopied text.\n"}`)
+			copyTestPost(t, handler, "/api/v1/issues/"+key+"/comments", `{"body":"A comment on the copied issue."}`)
+			copyTestPost(t, handler, "/api/v1/issues/"+key+"/messages", `{"body":"A message on the copied issue."}`)
+			copyTestPost(t, handler, "/api/v1/issues/"+key+"/asks", `{"question":"Ship `+key+`?","urgency":"low","options":[{"label":"Yes","description":"Ship"}]}`)
+			checkID := "k" + strconv.Itoa(i)
+			verification := ":::check{#" + checkID + " surface=\"cli\" run=\"go test ./...\" negative_control=\"Break the fixture check.\"}\nResume verification check.\n:::\n"
+			artifactBody, err := json.Marshal(map[string]any{"name": "verification.md", "content": verification})
+			if err != nil {
+				t.Fatal(err)
+			}
+			copyTestPost(t, handler, "/api/v1/issues/"+key+"/artifacts", string(artifactBody))
+			resultBody, err := json.Marshal(map[string]any{
+				"check": checkID, "surface": "cli", "run": "go test ./...",
+				"observed":         "fixture check " + checkID + " passed",
+				"commit":           fmt.Sprintf("%040x", i),
+				"negative_control": "fails when broken", "verdict": "pass",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			copyTestPost(t, handler, "/api/v1/issues/"+key+"/results", string(resultBody))
+		}
+	})
+	for i := 1; i <= 2; i++ {
+		sid := "resume-session-" + strconv.Itoa(i)
+		if _, err := database.Pool.Exec(ctx, `insert into session_titles (session_id, title, titled_at) values ($1, $2, now()) on conflict (session_id) do nothing`, sid, fmt.Sprintf("Resume session %d", i)); err != nil {
+			t.Fatalf("insert session_titles: %v", err)
+		}
+		if _, err := database.Pool.Exec(ctx, `insert into session_owners (session_id, login, first_at) values ($1, 'alice', now())`, sid); err != nil {
+			t.Fatalf("insert session_owners: %v", err)
+		}
+	}
+}
+
 // TestCopyResumesWhereItStopped stops a copy after a few of its replicate steps, runs it again
 // under the same copy id, and finds each kind exactly three times, the census the first run
 // counted, and every step of public.loadtest_copy_progress written once.
 func TestCopyResumesWhereItStopped(t *testing.T) {
-	database := openCopyFixture(t)
+	database := storetest.Open(t)
+	writeResumeCopySource(t, database)
 	ctx := context.Background()
 	before := map[string]int64{}
 	for _, kind := range copyTestKinds {

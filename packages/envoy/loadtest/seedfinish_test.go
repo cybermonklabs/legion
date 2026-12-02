@@ -28,10 +28,11 @@ import (
 // again once they run out), the block-index table check `indexed`, the request_keys table check
 // `keyed`. ran is every statement in order.
 type fakeSeedDB struct {
-	counts  map[string][]int64
-	indexed bool
-	keyed   bool
-	ran     []string
+	counts      map[string][]int64
+	indexed     bool
+	keyed       bool
+	searchItems bool
+	ran         []string
 }
 
 type fakeRow struct{ v any }
@@ -55,6 +56,8 @@ func (db *fakeSeedDB) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row 
 		return fakeRow{db.indexed}
 	case sqlRequestKeysTable:
 		return fakeRow{db.keyed}
+	case sqlSearchItemsTables:
+		return fakeRow{db.searchItems}
 	}
 	seq := db.counts[sql]
 	if len(seq) > 1 {
@@ -97,12 +100,12 @@ func TestSeedFinishWaitsForTheOutboxAndTheBackfillThenVacuumsAndInstallsTheTrigg
 	var logged bytes.Buffer
 	f, clock := fakeFinisher(15*time.Minute, &logged)
 	start := *clock
-	db := &fakeSeedDB{indexed: true, keyed: true, counts: map[string][]int64{sqlUnpublishedEvents: {5, 3, 0}, sqlBlockIndexOwed: {7, 0}, sqlRequestKeysCount: {0}}}
+	db := &fakeSeedDB{indexed: true, keyed: true, searchItems: true, counts: map[string][]int64{sqlUnpublishedEvents: {5, 3, 0}, sqlBlockIndexOwed: {7, 0}, sqlSearchItemsOwed: {0}, sqlRequestKeysCount: {0}}}
 	if err := f.finish(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{sqlUnpublishedEvents, sqlUnpublishedEvents, sqlUnpublishedEvents, sqlBlockIndexTables, sqlBlockIndexOwed, sqlBlockIndexOwed,
-		sqlRequestKeysTable, sqlRequestKeysDel, sqlRequestKeysCount, sqlVacuumAnalyze, commitTriggerSQL}
+		sqlSearchItemsTables, sqlSearchItemsOwed, sqlRequestKeysTable, sqlRequestKeysDel, sqlRequestKeysCount, sqlVacuumAnalyze, commitTriggerSQL}
 	if !slices.Equal(db.ran, want) {
 		t.Fatalf("statements run %q, want %q", db.ran, want)
 	}
@@ -174,6 +177,66 @@ func TestSeedFinishFailsAfterTheTimeoutNamingWhatIsPending(t *testing.T) {
 		if count(db.ran, sqlVacuumAnalyze)+count(db.ran, commitTriggerSQL) != 0 {
 			t.Errorf("%s: vacuum or the trigger ran after the wait failed: %q", c.want, db.ran)
 		}
+	}
+}
+
+// TestSeedFinishWaitsForTheSearchItemsFillThenPasses: the search-items wait polls its owed count
+// every 2 s until the fill is done and the queue drained (0), then returns.
+func TestSeedFinishWaitsForTheSearchItemsFillThenPasses(t *testing.T) {
+	var logged bytes.Buffer
+	f, clock := fakeFinisher(15*time.Minute, &logged)
+	start := *clock
+	db := &fakeSeedDB{searchItems: true, counts: map[string][]int64{sqlSearchItemsOwed: {2, 0}}}
+	if err := f.waitSearchItems(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{sqlSearchItemsTables, sqlSearchItemsOwed, sqlSearchItemsOwed}
+	if !slices.Equal(db.ran, want) {
+		t.Fatalf("statements run %q, want %q", db.ran, want)
+	}
+	if waited := clock.Sub(start); waited != seedFinishPoll {
+		t.Errorf("waited %s, want one poll of 2 s", waited)
+	}
+	if !strings.Contains(logged.String(), "search-items fill to write every searchable item") {
+		t.Errorf("the log lacks the search-items wait line:\n%s", logged.String())
+	}
+}
+
+// TestSeedFinishSkipsTheSearchItemsWaitOnABuildWithoutItsTables: a build older than migration
+// 20261201082431 has no search-items tables, so seed-finish reads the existence check and nothing
+// else.
+func TestSeedFinishSkipsTheSearchItemsWaitOnABuildWithoutItsTables(t *testing.T) {
+	var logged bytes.Buffer
+	f, _ := fakeFinisher(15*time.Minute, &logged)
+	db := &fakeSeedDB{counts: map[string][]int64{}}
+	if err := f.waitSearchItems(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(db.ran, []string{sqlSearchItemsTables}) {
+		t.Fatalf("statements run %q, want only the table check", db.ran)
+	}
+	if !strings.Contains(logged.String(), "no search-items tables") {
+		t.Errorf("the log lacks the skip line:\n%s", logged.String())
+	}
+}
+
+// TestSeedFinishFailsWhenTheSearchItemsFillDoesNotFinish: once it has waited -timeout and the fill
+// is still unfinished or its queue still holds writes, it fails by name and nothing after it runs.
+func TestSeedFinishFailsWhenTheSearchItemsFillDoesNotFinish(t *testing.T) {
+	var logged bytes.Buffer
+	f, clock := fakeFinisher(10*time.Second, &logged)
+	start := *clock
+	db := &fakeSeedDB{searchItems: true, counts: map[string][]int64{sqlSearchItemsOwed: {3}}}
+	err := f.waitSearchItems(context.Background(), db)
+	const want = "Dispatch's search-items fill is unfinished or its queue holds 3 owed writes after 10 s"
+	if err == nil || err.Error() != want {
+		t.Fatalf("error %v, want %q", err, want)
+	}
+	if waited := clock.Sub(start); waited < 10*time.Second || waited > 10*time.Second+seedFinishPoll {
+		t.Errorf("failed after %s of waiting, want 10 s", waited)
+	}
+	if n := count(db.ran, sqlSearchItemsOwed); n != 6 {
+		t.Errorf("read the owed count %d times, want 6", n)
 	}
 }
 
@@ -453,12 +516,12 @@ func TestSeedFinishRunsTheEmbeddingGateAfterTheBackfillAndBeforeTheVacuum(t *tes
 		{body: coverageBody(model.SearchCoverageKinds{Issue: kindCounts(5, 0, 2, 0)})},
 	}}
 	f, _ := fakeEmbedFinisher(8*time.Hour, cov, "", &logged)
-	db := &fakeSeedDB{indexed: true, keyed: true, counts: map[string][]int64{sqlUnpublishedEvents: {0}, sqlBlockIndexOwed: {0}, sqlRequestKeysCount: {0}}}
+	db := &fakeSeedDB{indexed: true, keyed: true, searchItems: true, counts: map[string][]int64{sqlUnpublishedEvents: {0}, sqlBlockIndexOwed: {0}, sqlSearchItemsOwed: {0}, sqlRequestKeysCount: {0}}}
 	err := f.finish(context.Background(), db)
 	if err == nil || !strings.Contains(err.Error(), "issue 2") {
 		t.Fatalf("error %v, want the 2 issue rows the queue gave up on named", err)
 	}
-	want := []string{sqlUnpublishedEvents, sqlBlockIndexTables, sqlBlockIndexOwed}
+	want := []string{sqlUnpublishedEvents, sqlBlockIndexTables, sqlBlockIndexOwed, sqlSearchItemsTables, sqlSearchItemsOwed}
 	if !slices.Equal(db.ran, want) {
 		t.Fatalf("statements run %q, want %q: nothing after the gate", db.ran, want)
 	}

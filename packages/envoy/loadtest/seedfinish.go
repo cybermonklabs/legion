@@ -66,6 +66,14 @@ const (
 	sqlRequestKeysTable = "select to_regclass('public.request_keys') is not null"
 	sqlRequestKeysDel   = "delete from public.request_keys"
 	sqlRequestKeysCount = "select count(*) from public.request_keys"
+	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every searchable
+	// item, rebuilt by the server's background fill (store.FillSearchItems) and queue worker
+	// (store.DrainSearchItemsQueue). A build older than those migrations has neither table.
+	sqlSearchItemsTables = "select to_regclass('public.search_items_fill') is not null and to_regclass('public.search_items_queue') is not null"
+	// Owed counts the queue rows still to write plus one while the fill has not recorded itself done
+	// (a missing or null done counts as not done, so the wait keeps waiting). It is 0 only once the
+	// fill is finished and the queue is drained, which is when every searchable item has its row.
+	sqlSearchItemsOwed = "select (select count(*) from public.search_items_queue) + (case when (select done from public.search_items_fill) then 0 else 1 end)"
 )
 
 // pgSession is what seed-finish uses of a Postgres connection; *pgx.Conn is one.
@@ -242,6 +250,9 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	} else {
 		f.lg.Print("no block-index tables (a build older than migration 0121): no backfill to wait for")
 	}
+	if err := f.waitSearchItems(ctx, db); err != nil {
+		return err
+	}
 	if err := f.waitEmbedded(ctx); err != nil {
 		return err
 	}
@@ -295,6 +306,24 @@ func (f seedFinisher) waitZero(ctx context.Context, db pgSession, query, pending
 			return ctx.Err()
 		}
 	}
+}
+
+// waitSearchItems waits until Dispatch's search-items fill has written a row for every searchable
+// item: its fill records itself done and its queue is drained (sqlSearchItemsOwed). A build older
+// than the fill's migrations has neither table and nothing to wait for (sqlSearchItemsTables). It
+// is bounded by f.timeout and refuses by name, like the outbox and block-index waits, because it
+// waits on a Postgres count the running server settles, not on the deployment the embed gate reads.
+func (f seedFinisher) waitSearchItems(ctx context.Context, db pgSession) error {
+	var present bool
+	if err := db.QueryRow(ctx, sqlSearchItemsTables).Scan(&present); err != nil {
+		return fmt.Errorf("%s: %w", sqlSearchItemsTables, err)
+	}
+	if !present {
+		f.lg.Print("no search-items tables (a build older than migration 20261201082431): no fill to wait for")
+		return nil
+	}
+	f.lg.Print("waiting for Dispatch's search-items fill to write every searchable item")
+	return f.waitZero(ctx, db, sqlSearchItemsOwed, "Dispatch's search-items fill is unfinished or its queue holds %d owed writes")
 }
 
 // seconds is d as whole seconds, "900 s".

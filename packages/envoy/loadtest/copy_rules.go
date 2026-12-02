@@ -203,6 +203,16 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleGlobal,
 		Why:   "the keyword fill's single cursor row; kept and moved to the copy's newest event after multiplying search_text_versions so the server's fill resumes past the copied log",
 	},
+	"search_items_fill": {
+		Table: copyRuleGlobal,
+		Why: "the search-items fill's single cursor row (migration 20261201082431); kept, not emptied, " +
+			"because truncating it removes the one row the fill records its place in and the server then " +
+			"reads store.ErrSearchItemsFillGone and never fills. The migration leaves it at the start of a " +
+			"pass (done false, no kind or id) whenever the clone holds a searchable item, so the server's " +
+			"background fill (store.FillSearchItems) runs again from the first item over the multiplied live " +
+			"tables; a copy whose source already recorded the pass done must reset this row to done false so " +
+			"the fill runs again (see search_items)",
+	},
 
 	// -------------------------------------------------------------------------
 	// Omit tables (emptied by the copy): credentials, request keys, leases and
@@ -336,6 +346,25 @@ var copyRules = map[string]copyTableRule{
 	"request_keys": {
 		Table: copyRuleOmit,
 		Why:   "request keys: idempotency responses holding raw HTTP bodies",
+	},
+	"search_items": {
+		Table: copyRuleOmit,
+		Why: "one row per item today's five keyword arms search (migration 20261201082431), which no " +
+			"release reads yet; emptied by the copy and rebuilt, item by item, by the server's background " +
+			"fill (store.FillSearchItems) and queue worker (store.DrainSearchItemsQueue) when a server next " +
+			"boots. Both read each item's current row from the multiplied live tables, which the copy has " +
+			"already scrubbed of private and author-visibility text, so no stale or private text is carried " +
+			"here; the copy writes no row of it and keeps none. Its fill cursor (search_items_fill) must be " +
+			"set to run a pass again so the fill walks every multiplied item, and the copy's own replica " +
+			"inserts, made with triggers on, also queue every copied item in search_items_queue",
+	},
+	"search_items_queue": {
+		Table: copyRuleOmit,
+		Why: "queue of items owed a search_items write, filled by 20261201082432's six triggers inside " +
+			"each write; the copy writes with triggers on, so its own inserts queue every copied item here, " +
+			"and the copy empties the queue in its rebuild step as it empties every queue. The server's fill " +
+			"(store.FillSearchItems) rebuilds search_items from the first item over the multiplied live " +
+			"tables, and the triggers on later live writes fill the queue again for the worker",
 	},
 	"search_term_queue": {
 		Table: copyRuleOmit,

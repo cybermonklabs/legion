@@ -1107,6 +1107,18 @@ func (mp *copyMultiplier) numbers(ctx context.Context) error {
 		where id = 1`); err != nil {
 		return fmt.Errorf("move search_text_versions_fill cursor: %w", err)
 	}
+	// search_items (migrations 20261201082431 and 20261201082432) is emptied by the copy (its omit
+	// rule, truncated in the rebuild step below) and rebuilt by the server's fill over the multiplied
+	// items (store.FillSearchItems). The clone recorded its own fill done once production filled every
+	// item, so reset the cursor to the start of a pass here - a fresh row holds no kind or id and done
+	// false (store/search_items.go, migration 20261201082431's default) - so a server booted on the
+	// copy walks every multiplied item again rather than reading the pass done and leaving the table
+	// empty. seed-finish waits for that pass to finish (loadtest/seedfinish.go).
+	if _, err := tx.Exec(ctx, `
+		update search_items_fill
+		set kind = '', id = '', done = false, completed_at = null`); err != nil {
+		return fmt.Errorf("reset search_items_fill cursor: %w", err)
+	}
 	if err := mp.progress.mark(ctx, tx, copyStepNumbers, "", 0, nil); err != nil {
 		return err
 	}

@@ -572,6 +572,21 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.DeleteCohort: delete from s.table(\"nats_hold_records\")":        {},
 	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.DeleteCohort: insert into s.table(\"nats_hold_record_deletes\")": {},
 	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.PutCutover: insert into s.table(\"nats_cutover\")":               {},
+	// The load test's copy writers, whose table is a loop variable over the clone's own tables and
+	// so can be a projected one: comments carries the times shiftTimes moves, the text
+	// scrubTableTextCols replaces and the ask foreign key writeDeferred sets, and is a replicate
+	// table replicaInsertSQL inserts. They write a scratch database with no graph store and no
+	// Dispatch server, outside any node-write transaction, so the projection rule this list feeds -
+	// a projection row written only beside the store write of its node - does not reach them, as
+	// the owner lock does not (item_writer_census_test.go's copyScratchException). cluster.sh copy
+	// keeps the copy's Dispatch at 0 replicas through the multiply and scales it up only afterwards
+	// (cmd_copy's steps 3 and 4), and loadgen copy migrates with no server loop, scrubs, then
+	// multiplies (copy_cmd.go's copyDatabase), so each runs before any server. They are named here
+	// as reaching no projected table because the rule is the server's and the copy is exempt from it.
+	"packages/envoy/loadtest/copy_multiply.go#main.*copyTableMeta.replicaInsertSQL: insert into quoteIdent(meta.Name)": {},
+	"packages/envoy/loadtest/copy_multiply.go#main.*copyMultiplier.shiftTimes: update quoteIdent(table)":               {},
+	"packages/envoy/loadtest/copy_multiply.go#main.*copyMultiplier.writeDeferred: update quoteIdent(table)":            {},
+	"packages/envoy/loadtest/copy_scrub.go#main.scrubTableTextCols: update quoteIdent(table)":                          {},
 }
 
 // runtimeTableHead matches a literal that ends where a write's table begins, the expression
