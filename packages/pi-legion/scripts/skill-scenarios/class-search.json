@@ -3,9 +3,9 @@
     {
       "name": "remote.origin.vcs",
       "check": "reads: a remote helper key on the world's clone",
-      "at": "rig\\.sh:\\d+ .*remote\\.origin\\.vcs",
-      "ruled": "2026-11-17 (round 26, about 18:10Z; held in rig.test.ts by the ruling of 2026-11-18)",
-      "words": "`remote.origin.vcs`, the key that carries the world's remote. No production clone has it. The world's remote is the run's own, so a clone of it needs a transport of the world's.",
+      "at": "rig\\.sh:\\d+ .*remote\\.(?:origin|github)\\.vcs",
+      "ruled": "2026-11-17 (round 26, about 18:10Z; held in rig.test.ts by the ruling of 2026-11-18); its `github` twin in the reviewer's own clone by the architect's ruling of 2026-12-02 (dispatch://INFRA-764/comment/86a5c092-298c-4be3-80fe-35a79959553c, item 3: `github` is the GitHub stand-in)",
+      "words": "`remote.origin.vcs`, and in the reviewer's own clone `remote.github.vcs`, the keys that carry the world's remote. No production clone has either. The world's remote is the run's own, so a clone of it needs a transport of the world's.",
       "source": "packages/pi-envoy/scripts/README.md, \"Which of the world's answers are pinned, and to what\""
     },
     {

@@ -2525,7 +2525,7 @@ export const RIG_GH_TOKEN = `ghs_${Array.from(
 ).join("")}`;
 
 /** Where a worker pane runs: the run directory that stands for the daemon's state directory and
- * the issue's workspace, the stand-in daemon's port, and the Oh My Pi profile. */
+ * holds the role's workspace (`workerPane`), the stand-in daemon's port, and the Oh My Pi profile. */
 export interface WorkerLaunch {
   readonly rig: string;
   readonly port: number;
@@ -2558,7 +2558,11 @@ export interface PaneSource {
 /** The pane the Legion daemon's tmux runtime gives a phase worker for `claim`, pointed at the
  * scratch state directory and the stand-in daemon, over the caller's own environment. Everything
  * the daemon tells the pane comes from the daemon's own functions in `source`'s module
- * (`daemon-pane.go`): the claim's identity, the daemon URL, the state directory and workspace,
+ * (`daemon-pane.go`): the claim's identity, the daemon URL, the state directory and the role's
+ * workspace, which the tmux runtime picks by the role (packages/daemon/internal/runtime/tmux's
+ * spawn.go, workspaceDir, since main's #6377): the reviewer's own clone of the issue,
+ * `<rig>/review` (rig.sh's review_clone), for the reviewer, and the issue's workspace every other
+ * role shares, `<rig>/ws`, for every other role (rig.sh's role_workspace, by the same rule),
  * Envoy (the listener and NATS the pane's own extension reaches from the caller's environment and
  * the profile's envoy.json, `envoySettings`, which reads no Envoy from the workspace's
  * `.envoy/envoy.json`; the default listener and no NATS when that Envoy is off), the claim's gh
@@ -2594,7 +2598,7 @@ export async function workerPane(
   }
   const home = env.HOME ?? os.homedir();
   const stateDir = path.join(launch.rig, "state");
-  const workspace = path.join(launch.rig, "ws");
+  const workspace = path.join(launch.rig, claim.role === "reviewer" ? "review" : "ws");
   const profileEnv = {
     ...env,
     OMP_PROFILE: launch.profile,

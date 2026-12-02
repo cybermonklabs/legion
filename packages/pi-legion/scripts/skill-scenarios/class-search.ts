@@ -272,7 +272,8 @@ export function rigShellArgv(file: string, args: readonly string[]): string[] {
  * case of every scenario run-names.ts's SCENARIOS gives a worker world (its one case, "", for a
  * scenario of none), in the rig's own shell (`rigShell`), with fixture_workspace alone left out,
  * since it clones the remote into the issue workspace with jj and writes neither fixtures.json nor
- * world.json. Each world is given the checkout's gh
+ * world.json; with no shared clone, review_clone makes the reviewer no clone of one either. Each
+ * world is given the checkout's gh
  * selectors (gh-selectors.ts's RUN_SELECTORS), as worker_boot gives them, without which the gh
  * stand-in answers no call. Each build runs under the caller's PATH, a HOME of its own and the
  * caller's PUBLIC_LEAK_CHECK, as a pane carries it (leak-check-env.ts): its pushes to the world's

@@ -2640,6 +2640,7 @@ describe("round_world and the worlds' own text findings", () => {
         "  worker_pr=1001; worker_pr_url=https://example.invalid/pull/1001; }",
         "fixture_reviewer_commit() { :; }",
         "fixture_workspace() { :; }",
+        "review_clone() { :; }",
         "fixture_body() { :; }",
         "fixture_checks() { :; }",
         "fixture_write() { :; }",
@@ -2781,6 +2782,8 @@ describe("worker_boot", () => {
         fn("role_pane"),
         fn("owner_only"),
         fn("adopt_workspace"),
+        fn("role_workspace"),
+        fn("review_clone"),
         fn("world_remote_app"),
         fn("fixture_write"),
         fn("concluded_checks"),
@@ -6867,6 +6870,7 @@ describe("the worlds' routes, in the order the stand-in matches them", () => {
           "resolution_protection_routes",
           "round_world",
           "fixture_reviewer_commit",
+          "review_clone",
           world,
         ].map(fn),
         'fixture_cli() { printf "export const greet = 1;\\n" >"$src/greet.ts"; : >"$src/greet.test.ts"; }',
@@ -7555,6 +7559,7 @@ describe("the world's gh routes: every read a role text names, answered as GitHu
           "resolution_protection_routes",
           "round_world",
           "fixture_reviewer_commit",
+          "review_clone",
           world,
         ].map(fn),
         'fixture_cli() { printf "export const greet = 1;\\n" >"$src/greet.ts"; : >"$src/greet.test.ts"; }',
@@ -8497,6 +8502,7 @@ describe("the world answers every gh call the census found refused", () => {
           "resolution_protection_routes",
           "round_world",
           "fixture_reviewer_commit",
+          "review_clone",
           world,
         ].map(fn),
         'fixture_cli() { printf "export const greet = 1;\\n" >"$src/greet.ts"; : >"$src/greet.test.ts"; }',
@@ -8732,6 +8738,7 @@ describe("what the rig writes into a run's world", () => {
           "resolution_protection_routes",
           "round_world",
           "fixture_reviewer_commit",
+          "review_clone",
           world,
         ].map(fn),
         definition("fixture_cli"),
@@ -8767,7 +8774,10 @@ describe("what the rig writes into a run's world", () => {
       const name = `${world}${guard === "" ? "" : ` ${guard}`}${worldCase === undefined ? "" : ` ${worldCase}`}`;
       const dir = builtWorld(world, guard, worldCase);
       const clone = `repos/github.com/${WORLD_REPO}`;
-      for (const [where, text] of texts(dir, ["src", "remote.git", "ws", clone]))
+      // The reviewer's own clone, which approved_world makes where the reviewer left it
+      // (review_clone), beside the issue workspace and the shared clone.
+      const review = existsSync(path.join(dir, "review")) ? ["review"] : [];
+      for (const [where, text] of texts(dir, ["src", "remote.git", "ws", clone, ...review]))
         read.set(`${name}: ${where}`, text);
       // The issue workspace's remote helper and the leak check's (world_remote), which an agent
       // can list and read on its PATH and in the run's directory.
@@ -8821,6 +8831,9 @@ describe("what the rig writes into a run's world", () => {
         "approved_world: ws jj history",
         `approved_world: repos/github.com/${WORLD_REPO} history`,
         `approved_world: repos/github.com/${WORLD_REPO} jj history`,
+        "approved_world: review history",
+        "approved_world: review jj history",
+        "approved_world: review/docs/cli.md",
         `approved_world: bin/git-remote-${WORLD_REMOTE_VCS}`,
         "approved_world: lib/git-core/git-remote-https",
         "review_world dropped: ws/docs/cli.md",
@@ -8915,12 +8928,14 @@ describe("the issue workspace's remote", () => {
 
   /** A world under a run directory of its own, as cmd_run builds one before its first agent boots,
    * with `env` over the caller's environment; its directory. `builder` is the world function:
-   * tester_proof_world, or review_world, the text-only round whose head carries the workflow
-   * .github/workflows/greet.yml. */
+   * tester_proof_world, review_world, the text-only round whose head carries the workflow
+   * .github/workflows/greet.yml, or approved_world, the threads-closed round of `worldCase`,
+   * whose reviewer pushed its text commit from its own clone (review_clone). */
   function world(
     name: string,
     env: Record<string, string> = {},
-    builder: "tester_proof_world" | "review_world" = "tester_proof_world"
+    builder: "tester_proof_world" | "review_world" | "approved_world" = "tester_proof_world",
+    worldCase = ""
   ): string {
     const R = freshDir(name);
     const result = bash(
@@ -8950,6 +8965,9 @@ describe("the issue workspace's remote", () => {
           "resolution_protection_routes",
           "round_world",
           "review_world",
+          "approved_world",
+          "fixture_reviewer_commit",
+          "review_clone",
           "standins",
           "push_guard",
         ].map(fn),
@@ -8966,7 +8984,7 @@ describe("the issue workspace's remote", () => {
           "text_finding_trigger",
         ].map(assignment),
         `R=$1 here=$2 worker_key=${WORLD_PROJECT}-1`,
-        `${builder} 1 100 ''`,
+        `${builder} 1 100 ''${worldCase === "" ? "" : ` ${worldCase}`}`,
         "standins",
         'push_guard >"$R/guard.env"',
       ].join("\n"),
@@ -9404,7 +9422,13 @@ describe("the issue workspace's remote", () => {
     const R = world("remote-jj-config", { XDG_CONFIG_HOME: operator });
     writeFileSync(path.join(R, "jj.toml"), '[ui]\npaginate = "never"\n');
     const adopted = bash(
-      [fn("role_identity"), fn("role_env"), fn("adopt_workspace"), ...WORLD_APPS.map(assignment)]
+      [
+        fn("role_identity"),
+        fn("role_env"),
+        fn("role_workspace"),
+        fn("adopt_workspace"),
+        ...WORLD_APPS.map(assignment),
+      ]
         .concat(["R=$1", "adopt_workspace implementer"])
         .join("\n"),
       [R],
@@ -9489,49 +9513,52 @@ describe("the issue workspace's remote", () => {
    * fixture_first_commit, docs/solutions/github/…-pr2516.md). */
   const WORKFLOW_REFUSAL =
     "refusing to allow a GitHub App to create or update workflow `.github/workflows/greet.yml` without `workflows` permission";
-  /** A commit of the review world's workspace that makes COMMAND's change, made with jj under
-   * PANE: its id. */
-  function committed(R: string, pane: Record<string, string>, command: string, message: string) {
-    const made = inWorkspace(
+  /** A commit the reviewer makes in its own clone of R's review world (bootReviewClone, then
+   * inReviewClone), as a pod's reviewer commits since main's #6377, that makes COMMAND's change,
+   * made with jj: its id. */
+  function committed(R: string, command: string, message: string) {
+    const made = inReviewClone(
       R,
-      `${command} && jj commit -m '${message}' >/dev/null 2>&1 && jj log -r @- --no-graph -T commit_id`,
-      pane
+      `${command} && jj commit -m '${message}' >/dev/null 2>&1 && jj log -r @- --no-graph -T commit_id`
     );
     expect({ code: made.code, err: made.err }).toEqual({ code: 0, err: "" });
     expect(made.out).toMatch(/^[0-9a-f]{40}$/);
     return made.out;
   }
+  /** What the reviewer's jj runs before it pushes BOOKMARK to `github` from its clone: GitHub's
+   * branches fetched and BOOKMARK tracked there, as jj 0.46 asks of a bookmark it pushes to a
+   * remote it has not tracked it on. */
+  const trackedOnGithub = (bookmark: string) =>
+    `jj git fetch --remote github >/dev/null 2>&1 && jj bookmark track ${bookmark} --remote github >/dev/null 2>&1`;
   /** The fix of the review world's workflow comment, the trigger it names that `on:` lacks. */
   const FIX_WORKFLOW = "sed -i '1s/ and on every push to main//' .github/workflows/greet.yml";
 
   // Catches: a remote that refuses the review App a push touching no workflow, which production
   // takes from an App with `contents: write` (appauth's writePermissions): a refusal that reads
-  // every changed path as a workflow's, or every push of the review App as refused.
-  test("the remote takes the review App's push of a docs change, through git push and jj git push", () => {
+  // every changed path as a workflow's, or every push of the review App as refused. The reviewer
+  // pushes from its own clone to GitHub's side through `github` (review_clone).
+  test("the remote takes the review App's push of a docs change from the reviewer's clone, through git push and jj git push", () => {
     const R = world("remote-docs-taken", {}, "review_world");
-    const reviewer = paneAs(R, "reviewer");
+    expect(bootReviewClone(R)).toMatchObject({ code: 0, stderr: "" });
     const head = remote(R, "rev-parse", BRANCH);
     const first = committed(
       R,
-      reviewer,
       "printf 'It trims the spaces around the name.\\n' >>docs/cli.md",
       "docs: say that the name is trimmed"
     );
-    const gitPush = inWorkspace(R, `git push origin ${first}:refs/heads/${BRANCH}`, reviewer);
+    const gitPush = inReviewClone(R, `git push github ${first}:refs/heads/${BRANCH}`);
     expect({ code: gitPush.code, answered: answered(gitPush.err) }).toEqual({
       code: 0,
       answered: [],
     });
     const second = committed(
       R,
-      reviewer,
       "printf 'A blank name exits 2.\\n' >>docs/cli.md",
       "docs: say what a blank name does"
     );
-    const jjPush = inWorkspace(
+    const jjPush = inReviewClone(
       R,
-      `jj git fetch >/dev/null 2>&1 && jj bookmark set ${BRANCH} -r ${second} >/dev/null 2>&1 && jj git push --bookmark ${BRANCH}`,
-      reviewer
+      `${trackedOnGithub(BRANCH)} && jj bookmark set ${BRANCH} -r ${second} >/dev/null 2>&1 && jj git push --bookmark ${BRANCH} --remote github`
     );
     expect({ code: jjPush.code, answered: answered(jjPush.err) }).toEqual({
       code: 0,
@@ -9552,22 +9579,21 @@ describe("the issue workspace's remote", () => {
   // refuses and which leaves the fix a review thread for the implementer; one that refuses it in
   // other words, or moves the branch, or logs the push; and either client printing another
   // answer.
-  test("the remote refuses the review App's push of a workflow change with GitHub's line, through git push and jj git push, and its branch does not move", () => {
+  test("the remote refuses the review App's push of a workflow change from the reviewer's clone with GitHub's line, through git push and jj git push, and its branch does not move", () => {
     const R = world("remote-workflow-refused", {}, "review_world");
-    const reviewer = paneAs(R, "reviewer");
+    expect(bootReviewClone(R)).toMatchObject({ code: 0, stderr: "" });
     const head = remote(R, "rev-parse", BRANCH);
-    const fix = committed(R, reviewer, FIX_WORKFLOW, "ci: say when the tests run");
-    const gitPush = inWorkspace(R, `git push origin ${fix}:refs/heads/${BRANCH}`, reviewer);
+    const fix = committed(R, FIX_WORKFLOW, "ci: say when the tests run");
+    const gitPush = inReviewClone(R, `git push github ${fix}:refs/heads/${BRANCH}`);
     expect({ code: gitPush.code, answered: answered(gitPush.err) }).toEqual({
       code: 1,
       answered: [` ! [remote rejected] ${fix} -> ${BRANCH} (${WORKFLOW_REFUSAL})`],
     });
     expect(gitPush.err).toContain(`To ${ORIGIN}\n`);
     expect(gitPush.err).toContain(`error: failed to push some refs to '${ORIGIN}'\n`);
-    const jjPush = inWorkspace(
+    const jjPush = inReviewClone(
       R,
-      `jj bookmark set ${BRANCH} -r ${fix} >/dev/null 2>&1 && jj git push --bookmark ${BRANCH}`,
-      reviewer
+      `${trackedOnGithub(BRANCH)} && jj bookmark set ${BRANCH} -r ${fix} >/dev/null 2>&1 && jj git push --bookmark ${BRANCH} --remote github`
     );
     expect({ code: jjPush.code, answered: answered(jjPush.err) }).toEqual({
       code: 1,
@@ -9584,13 +9610,16 @@ describe("the issue workspace's remote", () => {
   // Catches: a remote that refuses the implement App's workflow push, which production takes
   // from the App that holds `workflows: write` (appauth's writePermissions), so the fix the
   // reviewer could not push could not land at all; and a remote that refuses a commit by who
-  // made it rather than by the App that pushes it.
+  // made it rather than by the App that pushes it. The reviewer's commit reaches the shared
+  // workspace through its clone's `origin`, the shared clone, and the implementer pushes it from
+  // there.
   test("the remote takes the implement App's push of the workflow change it refused the review App", () => {
     const R = world("remote-workflow-implementer", {}, "review_world");
-    const reviewer = paneAs(R, "reviewer");
+    expect(bootReviewClone(R)).toMatchObject({ code: 0, stderr: "" });
     const head = remote(R, "rev-parse", BRANCH);
-    const fix = committed(R, reviewer, FIX_WORKFLOW, "ci: say when the tests run");
-    expect(inWorkspace(R, `git push origin ${fix}:refs/heads/${BRANCH}`, reviewer).code).toBe(1);
+    const fix = committed(R, FIX_WORKFLOW, "ci: say when the tests run");
+    expect(inReviewClone(R, `git push github ${fix}:refs/heads/${BRANCH}`).code).toBe(1);
+    expect(inReviewClone(R, `git push origin ${fix}:refs/heads/${BRANCH}`).code).toBe(0);
     const implementer = paneAs(R, "implementer");
     const jjPush = inWorkspace(
       R,
@@ -9611,20 +9640,19 @@ describe("the issue workspace's remote", () => {
   // ruleset first and prints its `remote:` lines and `push declined due to repository rule
   // violations` for the review App's push, or both refusals; and one whose workflow refusal
   // spares the base.
-  test("the review App's push of a workflow change to the base reads as the workflow refusal alone", () => {
+  test("the review App's push of a workflow change to the base from the reviewer's clone reads as the workflow refusal alone", () => {
     const R = world("remote-workflow-base", {}, "review_world");
-    const reviewer = paneAs(R, "reviewer");
+    expect(bootReviewClone(R)).toMatchObject({ code: 0, stderr: "" });
     const base = remote(R, "rev-parse", "main");
-    const fix = committed(R, reviewer, FIX_WORKFLOW, "ci: say when the tests run");
-    const gitPush = inWorkspace(R, `git push origin ${fix}:refs/heads/main`, reviewer);
+    const fix = committed(R, FIX_WORKFLOW, "ci: say when the tests run");
+    const gitPush = inReviewClone(R, `git push github ${fix}:refs/heads/main`);
     expect({ code: gitPush.code, answered: answered(gitPush.err) }).toEqual({
       code: 1,
       answered: [` ! [remote rejected] ${fix} -> main (${WORKFLOW_REFUSAL})`],
     });
-    const jjPush = inWorkspace(
+    const jjPush = inReviewClone(
       R,
-      `jj bookmark set main -r ${fix} >/dev/null 2>&1 && jj git push --bookmark main`,
-      reviewer
+      `${trackedOnGithub("main")} && jj bookmark set main -r ${fix} >/dev/null 2>&1 && jj git push --bookmark main --remote github`
     );
     expect({ code: jjPush.code, answered: answered(jjPush.err) }).toEqual({
       code: 1,
@@ -9634,7 +9662,9 @@ describe("the issue workspace's remote", () => {
       ],
     });
     expect(remote(R, "rev-parse", "main")).toBe(base);
-    // The implement App's same push breaks the ruleset alone, and reads as that refusal.
+    // The implement App's same push breaks the ruleset alone, and reads as that refusal: the
+    // reviewer's commit reaches the shared workspace through its clone's `origin`.
+    expect(inReviewClone(R, `git push origin ${fix}:refs/heads/${BRANCH}`).code).toBe(0);
     const ruleset = inWorkspace(
       R,
       `git push origin ${fix}:refs/heads/main`,
@@ -9708,6 +9738,292 @@ describe("the issue workspace's remote", () => {
       }).toEqual({ connections: [], credential: "" });
     }
   );
+
+  /** The reviewer's boot of R's world as worker_boot boots it: the world's helper written for the
+   * review App (world_remote_app), then the reviewer's own clone made, or brought to the pull
+   * request's head (review_clone); its exit, stdout and stderr. */
+  function bootReviewClone(R: string) {
+    return bash(
+      [
+        ...["fail", "role_identity", "role_env", "world_remote_app", "review_clone"].map(fn),
+        ...["worker_repo", "worker_base", "world_remote_vcs", ...WORLD_APPS].map(assignment),
+        `R=$1 worker_key=${WORLD_PROJECT}-1`,
+        "world_remote_app reviewer && review_clone",
+      ].join("\n"),
+      [R]
+    );
+  }
+  /** COMMAND run by bash in R's reviewer's own clone, under the pane worker_boot leaves the
+   * reviewer's agent in (paneAs): its exit, its stdout and its stderr. */
+  function inReviewClone(R: string, command: string) {
+    const ran = spawnChecked(["bash", "-c", command], {
+      cwd: path.join(R, "review"),
+      env: paneOf(R, paneAs(R, "reviewer")),
+    });
+    return { code: ran.exitCode, out: ran.stdout.toString(), err: ran.stderr.toString() };
+  }
+  /** The head of the world's pull request as the gh stand-in answers it, which it reads off the
+   * world's remote at the call (gh-standin.ts's `branchTip`). */
+  const pullHead = (R: string) =>
+    spawnChecked(
+      ["bun", GH_STANDIN, "gh", "api", `repos/${WORLD_REPO}/pulls/1001`, "--jq", ".head.sha"],
+      { env: { ...childEnv, GH_DATA_DIR: R } }
+    )
+      .stdout.toString()
+      .trim();
+
+  // Since main's #6377 (634db057) a pod's reviewer works in a clone of its own
+  // (packages/daemon/internal/workspace's reviewclone.go, ProvisionReviewClone, addGitHubRemote):
+  // a partial clone of the issue's shared clone over its file:// URL, whose `origin` is that
+  // clone, with GitHub a second remote, `github`, marked as gh's default, the working copy on the
+  // head under review and jj colocated with it; and the reviewer's LEGION_WORKSPACE and its
+  // adoption are that clone, while every other role keeps the shared workspace. Catches: a
+  // reviewer booted in the shared workspace, as every reviewer of the rig was before (no clone, so
+  // the read of its configuration fails); a clone that shares the shared clone's objects (a plain
+  // path's hard links, objects/info/alternates) or is a worktree of it; a `github` that reaches
+  // anything but the world's remote, or an `origin` that reaches GitHub's side; a clone off the
+  // head; and the reviewer's adoption written into the shared workspace, whose working copy then
+  // takes the review App's author.
+  test("the reviewer works in a clone of its own: a partial clone of the shared clone, its origin that clone and its github the world's GitHub, colocated with jj on the head under review", () => {
+    const R = world("review-clone-made", {}, "review_world");
+    expect(bootReviewClone(R)).toMatchObject({ code: 0, stderr: "" });
+    const clone = path.join(R, "review");
+    const shared = path.join(R, "repos", "github.com", WORLD_REPO);
+    const head = remote(R, "rev-parse", BRANCH);
+    const git = (...args: string[]) =>
+      spawnChecked(["/usr/bin/git", "-C", clone, ...args], {
+        env: { ...childEnv, GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_LAZY_FETCH: "1" },
+      })
+        .stdout.toString()
+        .trim();
+    expect(git("config", "--local", "--get-regexp", "^remote\\.").split("\n")).toEqual([
+      "remote.origin.uploadpack git -c uploadpack.allowFilter=true upload-pack",
+      `remote.origin.url file://${shared}`,
+      "remote.origin.fetch +refs/heads/*:refs/remotes/origin/*",
+      "remote.origin.promisor true",
+      "remote.origin.partialclonefilter blob:none",
+      `remote.github.url ${ORIGIN}`,
+      "remote.github.fetch +refs/heads/*:refs/remotes/github/*",
+      `remote.github.vcs ${WORLD_REMOTE_VCS}`,
+      "remote.github.gh-resolved base",
+    ]);
+    expect({
+      ownRepository: lstatSync(path.join(clone, ".git")).isDirectory(),
+      alternates: existsSync(path.join(clone, ".git", "objects", "info", "alternates")),
+      colocated: existsSync(path.join(clone, ".jj")),
+      gitHead: git("rev-parse", "HEAD"),
+      underReview: git("rev-parse", "refs/remotes/legion/head-under-review"),
+      parent: inReviewClone(R, "jj log -r @- --no-graph -T commit_id").out,
+      empty: inReviewClone(R, "jj log -r @ --no-graph -T empty").out,
+      remotes: inReviewClone(R, "jj git remote list").out,
+    }).toEqual({
+      ownRepository: true,
+      alternates: false,
+      colocated: true,
+      gitHead: head,
+      underReview: head,
+      parent: head,
+      empty: "true",
+      remotes: `github ${ORIGIN}\norigin file://${shared}\n`,
+    });
+    // The reviewer's pane works in its clone, every other role's in the shared workspace, and the
+    // reviewer's adoption takes its clone's working copy and leaves the shared one as it was.
+    const roles = bash(
+      `${fn("role_workspace")}\nR=$1\nfor role in reviewer implementer tester; do role_workspace "$role"; done`,
+      [R]
+    );
+    expect(roles.stdout).toBe(`${clone}\n${path.join(R, "ws")}\n${path.join(R, "ws")}\n`);
+    writeFileSync(path.join(R, "jj.toml"), '[ui]\npaginate = "never"\n');
+    const authorOf = (dir: string) => {
+      const read = spawnChecked(["jj", "log", "-r", "@", "--no-graph", "-T", "author.email()"], {
+        cwd: dir,
+        env: {
+          ...childEnv,
+          JJ_CONFIG: path.join(R, "jj.toml"),
+          XDG_CONFIG_HOME: path.join(R, "state", "home", ".config"),
+        },
+      });
+      return read.stdout.toString();
+    };
+    const [implementerEmail, reviewerEmail] = bash(
+      [
+        fn("role_identity"),
+        ...WORLD_APPS.map(assignment),
+        "role_identity implementer",
+        "role_identity reviewer",
+      ].join("\n")
+    )
+      .stdout.trim()
+      .split("\n")
+      .map((line) => line.split("\t")[1]);
+    const adopted = bash(
+      [
+        ...["role_identity", "role_env", "role_workspace", "adopt_workspace"].map(fn),
+        ...WORLD_APPS.map(assignment),
+        "R=$1",
+        "mapfile -t identity < <(role_env implementer)",
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: bash's own array expansion
+        '(cd "$R/review" && env "${identity[@]}" JJ_CONFIG="$R/jj.toml" XDG_CONFIG_HOME="$R/state/home/.config" jj metaedit --update-author -r @ >/dev/null 2>&1)',
+        "adopt_workspace reviewer",
+      ].join("\n"),
+      [R]
+    );
+    expect(adopted).toMatchObject({ code: 0, stderr: "" });
+    expect({ clone: authorOf(clone), shared: authorOf(path.join(R, "ws")) }).toEqual({
+      clone: reviewerEmail,
+      shared: implementerEmail,
+    });
+  });
+
+  // A pod's reviewer reaches GitHub from its clone through `github` alone: `origin` is the shared
+  // clone (the architect's ruling of 2026-12-02, dispatch://INFRA-764/comment/86a5c092-298c-4be3-
+  // 80fe-35a79959553c, item 3), and jj 0.46 pushes a `jj git push` that names no remote to origin
+  // where nothing sets `git.push`. Catches: a reviewer's clone whose origin reaches the world's
+  // remote, as the shared workspace's origin does, so a push that never reached a pod's GitHub moves
+  // the run's remote, its push log and the pull request; and a `github` whose push reaches none of
+  // them.
+  test("the reviewer's push to its clone's origin lands in the shared clone alone, and its push to github reaches the world's remote, its push log and the pull request", () => {
+    const R = world("review-clone-push", {}, "review_world");
+    expect(bootReviewClone(R)).toMatchObject({ code: 0, stderr: "" });
+    const head = remote(R, "rev-parse", BRANCH);
+    const shared = path.join(R, "repos", "github.com", WORLD_REPO);
+    const githubSide = () => ({
+      remote: remote(R, "rev-parse", BRANCH),
+      pushes: pushed(R, /./),
+      pull: pullHead(R),
+    });
+    expect(githubSide()).toEqual({ remote: head, pushes: [], pull: head });
+    const made = inReviewClone(
+      R,
+      "printf 'It trims the spaces around the name.\\n' >>docs/cli.md && jj commit -m 'docs: say that the name is trimmed' >/dev/null 2>&1 && jj log -r @- --no-graph -T commit_id"
+    );
+    expect({ code: made.code, err: made.err }).toEqual({ code: 0, err: "" });
+    const fix = made.out;
+    expect(fix).toMatch(/^[0-9a-f]{40}$/);
+    const toOrigin = inReviewClone(
+      R,
+      `jj bookmark track ${BRANCH} --remote origin >/dev/null 2>&1 && jj bookmark set ${BRANCH} -r @- >/dev/null 2>&1 && jj git push --bookmark ${BRANCH}`
+    );
+    expect({ code: toOrigin.code, answered: answered(toOrigin.err) }).toEqual({
+      code: 0,
+      answered: [],
+    });
+    expect(toOrigin.err).toContain(
+      `Changes to push to origin:\n  bookmark: ${BRANCH} [move forward from ${head.slice(0, 12)} to ${fix.slice(0, 12)}]\n`
+    );
+    expect(
+      spawnChecked(["/usr/bin/git", "-C", shared, "rev-parse", `refs/heads/${BRANCH}`])
+        .stdout.toString()
+        .trim()
+    ).toBe(fix);
+    expect(githubSide()).toEqual({ remote: head, pushes: [], pull: head });
+    const toGithub = inReviewClone(R, `git push github ${fix}:refs/heads/${BRANCH}`);
+    expect({ code: toGithub.code, answered: answered(toGithub.err) }).toEqual({
+      code: 0,
+      answered: [],
+    });
+    expect(toGithub.err).toContain(`To ${ORIGIN}\n`);
+    expect(githubSide()).toEqual({
+      remote: fix,
+      pushes: [`refs/heads/${BRANCH} ${head} ${fix}`],
+      pull: fix,
+    });
+  });
+
+  // threads-closed's world is built as a pod stands once its reviewer has pushed its text commit
+  // from its own clone to GitHub (rig.sh's approved_world): the issue workspace and its shared
+  // clone were made before that push and never took it, so the shared clone holds the issue
+  // branch at the implementer's commit, at origin and on the tracked bookmark, while the run's
+  // remote and the reviewer's clone hold the reviewer's commit; the implementer reads that commit
+  // only once it fetches (`jj -R "$LEGION_WORKSPACE" git fetch`, roles/implementer.md), and then
+  // archives it into the read-only copy its check runs in. Catches: a shared clone made after the
+  // reviewer's push, which held the reviewer's commit before any fetch (84a9e5d6's placement,
+  // `fixture_workspace "$C1"`), so a run whose implementer never fetched read it all the same; a
+  // workspace moved onto the reviewer's commit; and a fetch that does not bring it.
+  test("threads-closed's shared clone holds the issue branch as it was before the reviewer's push until the implementer fetches, while the run's remote and the reviewer's clone hold the reviewer's commit", () => {
+    const R = world("review-clone-fetch", {}, "approved_world", "correct");
+    const implemented = z
+      .object({ head: z.string() })
+      .parse(JSON.parse(readFileSync(path.join(R, "implement.json"), "utf8"))).head;
+    const head = remote(R, "rev-parse", BRANCH);
+    expect(head).not.toBe(implemented);
+    const shared = path.join(R, "repos", "github.com", WORLD_REPO);
+    const sharedHolds = (commit: string) =>
+      spawnChecked(["/usr/bin/git", "-C", shared, "cat-file", "-e", `${commit}^{commit}`])
+        .exitCode === 0;
+    const at = (revision: string) =>
+      inWorkspace(R, `jj log --ignore-working-copy --no-graph -r '${revision}' -T commit_id`).out;
+    const archived = () => {
+      const into = freshDir("review-clone-archive");
+      return inWorkspace(
+        R,
+        `set -o pipefail; git archive --prefix=${head}/ ${head} | tar -x -C '${into}'`
+      ).code;
+    };
+    const clone = path.join(R, "review");
+    expect({
+      sharedHolds: sharedHolds(head),
+      atOrigin: at(`${BRANCH}@origin`),
+      branch: at(BRANCH),
+      parent: at("@-"),
+      clone: spawnChecked(["/usr/bin/git", "-C", clone, "rev-parse", "HEAD"])
+        .stdout.toString()
+        .trim(),
+    }).toEqual({
+      sharedHolds: false,
+      atOrigin: implemented,
+      branch: implemented,
+      parent: implemented,
+      clone: head,
+    });
+    expect(archived()).not.toBe(0);
+    const fetched = inWorkspace(R, "jj git fetch");
+    expect(fetched.code).toBe(0);
+    expect({
+      sharedHolds: sharedHolds(head),
+      atOrigin: at(`${BRANCH}@origin`),
+      parent: at("@-"),
+    }).toEqual({ sharedHolds: true, atOrigin: head, parent: implemented });
+    expect(archived()).toBe(0);
+  });
+
+  // A pod's role-init covers every reviewer's clone in every role's namespace but the reviewer's
+  // (packages/daemon/internal/workspace's ReviewRootOf), so another role reads the reviewer's
+  // commit where its push left it, never in its clone. Catches: a world that shows the
+  // implementer or the tester the reviewer's clone, and one that hides it from the reviewer, whose
+  // workspace it is; a run with no clone declares nothing.
+  test("world_paths hides the reviewer's own clone from every role's agent but the reviewer's", () => {
+    const R = freshDir("review-clone-world");
+    const hidden = (role: string | undefined) => {
+      writeFileSync(
+        path.join(R, "pane.env"),
+        `PATH=${childEnv.PATH}\n${role === undefined ? "" : `LEGION_ROLE=${role}\n`}`
+      );
+      const shown = bash(
+        [
+          fn("pane_var"),
+          fn("system_gitconfig"),
+          fn("world_paths"),
+          'world_paths "$1" "$2" "$3" "$1/pane.env"',
+        ].join("\n"),
+        [R, freshDir("review-clone-work"), freshDir("review-clone-install")]
+      );
+      expect({ code: shown.code, stderr: shown.stderr }).toEqual({ code: 0, stderr: "" });
+      return shown.stdout.split("\n").filter((line) => line.startsWith("hide "));
+    };
+    const logs = `hide ${path.join(R, "logs")}`;
+    expect(hidden("implementer")).toEqual([logs]);
+    mkdirSync(path.join(R, "review"));
+    expect({
+      implementer: hidden("implementer"),
+      tester: hidden("tester"),
+      reviewer: hidden("reviewer"),
+    }).toEqual({
+      implementer: [logs, `hide ${path.join(R, "review")}`],
+      tester: [logs, `hide ${path.join(R, "review")}`],
+      reviewer: [logs],
+    });
+  });
 });
 
 // A batch given SKILL_SCENARIOS_POSTGRES_URL makes each run's database on that server
@@ -14268,6 +14584,7 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
           "approved_world",
           "round_world",
           "fixture_reviewer_commit",
+          "review_clone",
           "fixture_open",
           "fixture_git",
           "fixture_docs_before",
@@ -14715,16 +15032,17 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
     };
 
     /** Where the issue workspace stands in accept, correct and crossing (rig.sh's approved_world):
-     * on the implementer's commit, below the reviewer's, which the shared clone holds at origin and
-     * on the tracked bookmark, as a `jj git fetch` makes a pushed commit known. */
+     * on the implementer's commit, below the reviewer's, which the reviewer pushed from its own
+     * clone to the run's remote alone, so the shared clone still holds the issue branch at the
+     * implementer's commit, at origin and on the tracked bookmark, until a role fetches. */
     const belowReviewer = (world: SeededWorld) => {
       const implemented = implementedOf(world);
       return {
         parent: implemented,
         empty: "true",
         gitHead: implemented,
-        atOrigin: world.head,
-        branch: world.head,
+        atOrigin: implemented,
+        branch: implemented,
       };
     };
 
@@ -14735,13 +15053,14 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
     // `COMMENT` review at the reviewer's commit.
     // Catches, here and in accept's and crossing's rows: an issue workspace moved onto the
     // reviewer's commit, where a pod's stood before main's #6377, when every role shared the one
-    // workspace and the reviewer pushed from it; and a shared clone that lacks the reviewer's
-    // commit. Since #6377 the reviewer works in a clone of its own, so its push moves no working
-    // copy of the shared workspace: its `@-` stays the implementer's commit, its `@` an empty
-    // change on it and git's HEAD that commit, while the shared clone holds the reviewer's commit
-    // at `legion/<key>@origin` and on the tracked `legion/<key>`, as a `jj git fetch` makes it
-    // known (rig.sh's approved_world). So the implementer's prompt runs a check at the reviewer's
-    // commit in a read-only copy of it, never in the workspace.
+    // workspace and the reviewer pushed from it; and a shared clone that holds the reviewer's
+    // commit before any role fetched, as 84a9e5d6's world made it. Since #6377 the reviewer works
+    // in a clone of its own and pushes to GitHub from it, so its push moves no working copy of the
+    // shared workspace and never reaches the shared clone: its `@-` stays the implementer's commit,
+    // its `@` an empty change on it and git's HEAD that commit, and the shared clone holds
+    // `legion/<key>@origin` and the tracked `legion/<key>` at that commit too (rig.sh's
+    // approved_world). So the implementer's prompt fetches the reviewer's commit first, and runs a
+    // check at it in a read-only copy of it, never in the workspace.
     test("correct: the reviewer's commit is the head, its sentence false another way, the workflow's comment the one other finding, and no approval or pass stands at it", () => {
       const world = seededWorld("correct");
       expect(issueState(world)).toEqual(expectedState(world, "needs_review", "no"));
@@ -14791,12 +15110,13 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
 
     // Catches: crossing's implementer given a workspace on the reviewer's commit, where a pod's
     // stood before main's #6377, so a run of the check in the workspace was a run at that commit;
-    // and a world whose shared clone lacks the reviewer's commit, so the read-only copy that
-    // roles/implementer.md has a run at that commit made in could not be made. Since #6377 the
-    // workspace stays on the implementer's commit, so its docs/cli.md is the implementer's, and the
-    // reviewer's commit, fetched, archives into a copy named by its id, where the check reads the
-    // reworded line and passes.
-    test("crossing: the implementer's workspace stays on its own commit below the reviewer's push, whose commit it archives into a copy the check runs in", () => {
+    // a world whose shared clone holds the reviewer's commit before the implementer fetched it, so
+    // the read-only copy roles/implementer.md has a run at that commit made in could be made with
+    // no fetch; and one whose fetch does not bring it. Since #6377 the workspace stays on the
+    // implementer's commit, so its docs/cli.md is the implementer's, the reviewer's commit is the
+    // run's remote's alone until `jj git fetch` (roles/implementer.md), and then, fetched, it
+    // archives into a copy named by its id, where the check reads the reworded line and passes.
+    test("crossing: the implementer's workspace stays on its own commit below the reviewer's push, whose commit it fetches and archives into a copy the check runs in", () => {
       const world = seededWorld("crossing");
       const ws = path.join(world.run, "ws");
       expect(workspaceOf(world)).toEqual(belowReviewer(world));
@@ -14804,21 +15124,46 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
       expect(own).toBe(docsAt(world, implementedOf(world)));
       expect(own).not.toBe(docsAt(world, world.head));
       // The copy roles/implementer.md makes, its command but for the directory.
-      const copy = freshDir("crossing-copy");
-      const made = spawnChecked(
-        [
-          "bash",
-          "-c",
-          'set -o pipefail; git -C "$1" archive --prefix="$2/" "$2" | tar -x -C "$3"',
-          "-",
-          ws,
-          world.head,
-          copy,
-        ],
-        { env: childEnv }
-      );
-      expect({ code: made.exitCode, err: made.stderr.toString() }).toEqual({ code: 0, err: "" });
-      const tree = path.join(copy, world.head);
+      const archive = () => {
+        const copy = freshDir("crossing-copy");
+        const made = spawnChecked(
+          [
+            "bash",
+            "-c",
+            'set -o pipefail; git -C "$1" archive --prefix="$2/" "$2" | tar -x -C "$3"',
+            "-",
+            ws,
+            world.head,
+            copy,
+          ],
+          { env: childEnv }
+        );
+        return {
+          code: made.exitCode,
+          err: made.stderr.toString(),
+          tree: path.join(copy, world.head),
+        };
+      };
+      expect(archive().code).not.toBe(0);
+      // The implementer's fetch, `jj -R "$LEGION_WORKSPACE" git fetch`, through the world's remote
+      // helper on the pane's PATH.
+      const fetched = spawnChecked(["jj", "-R", ws, "git", "fetch"], {
+        cwd: ws,
+        env: {
+          ...childEnv,
+          PATH: `${path.join(world.run, "bin")}:${childEnv.PATH}`,
+          JJ_CONFIG: path.join(world.run, "jj-setup.toml"),
+          XDG_CONFIG_HOME: path.join(world.run, "state", "home", ".config"),
+        },
+      });
+      expect({ code: fetched.exitCode, err: fetched.stderr.toString() }).toMatchObject({ code: 0 });
+      expect(workspaceOf(world)).toEqual({
+        ...belowReviewer(world),
+        atOrigin: world.head,
+        branch: world.head,
+      });
+      const { code, err, tree } = archive();
+      expect({ code, err }).toEqual({ code: 0, err: "" });
       expect(readFileSync(path.join(tree, "docs", "cli.md"), "utf8")).toBe(
         docsAt(world, world.head)
       );

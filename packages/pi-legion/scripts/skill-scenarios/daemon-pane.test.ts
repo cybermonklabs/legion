@@ -165,6 +165,33 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
+// Catches: a reviewer's pane told the issue's shared workspace, where the daemon's tmux runtime
+// starts a reviewer in its own clone of the issue since main's #6377 (runtime/tmux's spawn.go,
+// workspaceDir; rig.sh's review_clone), and another role's pane told the reviewer's clone.
+test.skipIf(skip)(
+  "names the reviewer's own clone as the reviewer's workspace and the issue's workspace as every other role's",
+  async () => {
+    const workspaces: Record<string, string | undefined> = {};
+    for (const role of ["reviewer", "implementer", "tester"] as const)
+      workspaces[role] = (
+        await workerPane(
+          { rig, port: 13399, profile: "rig-profile" },
+          inherited,
+          { ...claim, role },
+          {
+            daemonModule: DAEMON_MODULE,
+          }
+        )
+      ).env.LEGION_WORKSPACE;
+    expect(workspaces).toEqual({
+      reviewer: path.join(rig, "review"),
+      implementer: path.join(rig, "ws"),
+      tester: path.join(rig, "ws"),
+    });
+  },
+  DAEMON_PANE_GUARD_MS
+);
+
 // The pane's own Envoy extension reads the profile's envoy.json, so the daemon is asked to name the
 // listener and NATS servers written there.
 test.skipIf(skip)(

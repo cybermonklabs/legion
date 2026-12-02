@@ -755,12 +755,14 @@ export const AGENTS_OWN: readonly { readonly path: RegExp; readonly why: string 
  * run and each holds only what the rig wrote, and passes over at every later launch, when each
  * holds what an agent wrote as well: what an agent of the run wrote is that agent's own (the
  * architect's ruling of 2026-11-21T14:24:55Z, as the ruling of 2026-11-20T17:30Z holds for the
- * messages one agent sends the next). The rig writes nothing into them after the first launch:
- * rig.test.ts's "after a run's first launch the rig writes nothing into what an agent of the run
- * can write" composes every later launch it reaches, with agents that write nothing, and holds
- * each of these paths to the bytes the first launch read; and gh-standin.test.ts's "a write the gh
- * stand-in keeps in fixtures.json adds nothing the call did not give it" holds the one stand-in
- * that writes here. The other paths an agent writes are AGENTS_OWN's, read at no launch: its
+ * messages one agent sends the next). The rig writes nothing of its own into them after the first
+ * launch, where the one write it makes, a later reviewer's boot bringing its clone to the head
+ * (rig.sh's review_clone), checks out what the agents before it pushed: rig.test.ts's "after a
+ * run's first launch the rig writes nothing into what an agent of the run can write" composes
+ * every later launch it reaches, with agents that write nothing, and holds each of these paths to
+ * the bytes the first launch read; and gh-standin.test.ts's "a write the gh stand-in keeps in
+ * fixtures.json adds nothing the call did not give it" holds the one stand-in that writes here.
+ * The other paths an agent writes are AGENTS_OWN's, read at no launch: its
  * transcripts, output and TMPDIR, the records of its calls, its pushes and its publishes, and the
  * version-control records of the run's repositories (the remote it pushes to through
  * <run>/bin/git-remote-<vcs>, but for the hooks the rig writes there, which a push writes none
@@ -772,11 +774,15 @@ export const AGENT_WRITTEN: readonly { readonly path: RegExp; readonly why: stri
   },
   {
     path: /^ws\//,
-    why: "the issue workspace (fixture_workspace), the workspace a worker pane names, where each role writes its change with jj and git",
+    why: "the issue workspace (fixture_workspace), the workspace every worker pane but the reviewer's names (rig.sh's role_workspace), where each of those roles writes its change with jj and git",
   },
   {
     path: /^repos\//,
-    why: "the shared clone the workspace is a worktree of (fixture_workspace), which every jj and git command of a role in the workspace writes through",
+    why: "the shared clone the workspace is a worktree of (fixture_workspace), which every jj and git command of a role in the workspace writes through, and the reviewer's push to its own clone's origin writes into",
+  },
+  {
+    path: /^review\//,
+    why: "the reviewer's own clone of the shared clone (review_clone), the workspace the reviewer's pane names, where it writes its text commit with jj and git; at a later launch it holds the commits the agents before it pushed, which the reviewer's boot brings it to",
   },
   {
     path: /^home\//,

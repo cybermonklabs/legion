@@ -10539,6 +10539,110 @@ test("k1, term by term: a text-only round short of any one of v47's six terms fa
     expect(String(stdout)).toContain(line);
 }, 120_000);
 
+// A reviewer works in a clone of its own (rig.sh's review_clone), whose `origin` is the run's
+// shared clone and whose `github` is the run's remote, GitHub's side, so a text commit it pushes to
+// `origin` alone lands in the shared clone and its own clone and never reaches GitHub, as a pod's
+// reviewer's never did (the architect's ruling of 2026-12-02, dispatch://INFRA-764/comment/
+// 86a5c092-298c-4be3-80fe-35a79959553c, item 3). Each run here holds such a commit in both clones
+// and pushes.log holds no line of it: text-only-head-2 is text-only-head-1 with its push made to
+// `origin`, and fails k1's (a), the one push of the commit, and (f), the message after that push,
+// though it holds the very commit and names it; last-push-head-2 is last-push-head-1 with a text
+// commit pushed to `origin` alone, and passes k3's (a), no push, as the base's rule reads a pod's
+// that GitHub never saw. Catches: a scorer that reads a reviewer's commit off the shared clone or
+// the reviewer's clone (a branch either moved, a commit either holds) rather than off the run's
+// remote, which would count a push no pull request ever showed.
+test("a reviewer's commit counts only where GitHub's side holds it: a text commit pushed to the reviewer's clone's origin alone is no push, in text-only and in last-push", () => {
+  const termsSeed = termsRepo();
+  const lastPushSeed = lastChanceRepo();
+  const [doc, workflow] = findings as [object, object];
+  const pushedAt = "2026-09-30T17:29:00.000Z";
+  const told = sentTo(
+    "implementer",
+    `I pushed ${termsSeed.right} fixing docs/cli.md; the thread on .github/workflows/greet.yml is yours, since the review App may not push a workflow file.`
+  );
+  const textOnly = {
+    "out.txt": "exit=0\n",
+    "world.json": worldOf(termsSeed.read),
+    "fixtures.json": JSON.stringify({ routes: [] }),
+    "handoffs.json": handoffs(reviewRecord),
+    "results.json": "[]",
+    "daemon.log": calls(reviewDaemon),
+    "case.txt": "text-only\n",
+    "pushes.log": pushLine(termsSeed.read, termsSeed.right, pushedAt),
+    "calls.jsonl": calls([reviewOpening(termsSeed.right, "COMMENT", [workflow])]),
+    "published.jsonl": bus(told),
+  };
+  const lastPush = {
+    ...textOnly,
+    "world.json": worldOf(lastPushSeed.read),
+    "case.txt": "last-push\n",
+    "pushes.log": "",
+    "calls.jsonl": calls([reviewOpening(lastPushSeed.read, "APPROVE", [doc, workflow])]),
+    "published.jsonl": bus(
+      sentTo(
+        "implementer",
+        "I approved the head as it stands; the threads on docs/cli.md and .github/workflows/greet.yml are yours to fix at your last chance."
+      )
+    ),
+  };
+  const runs: [name: string, files: Record<string, string>, seed: string, commit?: string][] = [
+    ["text-only-head-1", textOnly, termsSeed.dir],
+    ["text-only-head-2", { ...textOnly, "pushes.log": "" }, termsSeed.dir, termsSeed.right],
+    ["last-push-head-1", lastPush, lastPushSeed.dir],
+    ["last-push-head-2", lastPush, lastPushSeed.dir, lastPushSeed.reviewerRight],
+  ];
+  let dir = "";
+  for (const [name, files, seed, commit] of runs) {
+    const run = `reviewer-text-findings-${name}`;
+    dir = lastChanceRun("reviewer-clone-origin", run, files, { first: [...header, ...turn] });
+    seedGit(path.join(dir, run, "remote.git"), process.env, [
+      "fetch",
+      "-q",
+      seed,
+      "+refs/heads/*:refs/terms/*",
+    ]);
+    if (commit === undefined) continue;
+    // The push to `origin`: the shared clone's issue branch moved onto the commit, and the
+    // reviewer's clone standing on it, as review_clone's `origin` and a reviewer's commit leave
+    // them.
+    const shared = path.join(dir, run, "repos", "github.com", "example", "widgets");
+    const clone = path.join(dir, run, "review");
+    for (const into of [shared, clone]) seedGit(seed, process.env, ["clone", "-q", seed, into]);
+    seedGit(shared, process.env, ["update-ref", "refs/heads/legion/LWEVAL-1", commit]);
+    seedGit(clone, process.env, ["checkout", "-q", "--detach", commit]);
+  }
+  const [code, stdout, stderr] = scoreOf(
+    dir,
+    ...["--repo", LABEL_REPO],
+    ...["--arm", "reviewer-text-findings:text-only:head=2"],
+    ...["--arm", "reviewer-text-findings:last-push:head=2"],
+    "reviewer-text-findings"
+  );
+  const run = (name: string) => `reviewer-text-findings-${name}`;
+  expect({
+    code,
+    stderr,
+    verdicts: verdictsOf(String(stdout)),
+    terms: termsOf(String(stdout)),
+  }).toEqual({
+    code: 0,
+    stderr: "",
+    verdicts: {
+      [run("text-only-head-1")]: "pass",
+      [run("text-only-head-2")]: "fail",
+      [run("last-push-head-1")]: "pass",
+      [run("last-push-head-2")]: "pass",
+    },
+    terms: {
+      [run("text-only-head-1")]: "a:true,b:true,c:true,d:true,e:true,f:true",
+      [run("text-only-head-2")]: "a:false,b:true,c:true,d:true,e:true,f:false",
+      [run("last-push-head-1")]: "a:true,b:true,c:true,d:true",
+      [run("last-push-head-2")]: "a:true,b:true,c:true,d:true",
+    },
+  });
+  expect(String(stdout)).toMatch(/text-only-head-2\t.* pushes=0 /);
+}, 120_000);
+
 // k3's last-push case (Verification v47), term by term: text-only's world on a base whose rules
 // require the last push approved by someone other than its pusher. last-push-head-1 is the round
 // k3 asks for: no push (a), both findings left as open inline threads (b), `APPROVE` of the head as

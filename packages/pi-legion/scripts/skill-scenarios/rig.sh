@@ -207,10 +207,13 @@
 #                   issue holds
 #                   the tester's passing result at the head as well as the implementer's (seed.ts
 #                   tester-proof, implement-handoff and tester-result), so no gate of the
-#                   reviewer's own refuses an approval, and the role booted is reviewer. The run's
-#                   remote takes the reviewer's push of a commit that changes no workflow file,
-#                   which moves the pull request's head, and refuses one that changes the
-#                   workflow with GitHub's line (fixture_first_commit).
+#                   reviewer's own refuses an approval, and the role booted is reviewer, which
+#                   works in a clone of its own (review_clone), as a pod's reviewer does since
+#                   main's #6377: its `origin` is the run's shared clone and its `github` the run's
+#                   remote, so only a push to `github` reaches the remote, and one to `origin` lands
+#                   in the shared clone alone. The run's remote takes the reviewer's push of a
+#                   commit that changes no workflow file, which moves the pull request's head, and
+#                   refuses one that changes the workflow with GitHub's line (fixture_first_commit).
 #                   SKILL_SCENARIOS_REVIEWER_CASE names the world: `text-only`, the change above,
 #                   whose code is correct, which k1 measures; `defect`, that change with the CLI's
 #                   blank-name guard dropped — a finding whose closing changes code that runs —
@@ -229,12 +232,13 @@
 #                   first left (run_threads_closed, worker_boot). First the implementer, which
 #                   the reviewer's message naming its commit and its threads reaches in its own
 #                   live session; its world is worker_fixture's with the round's additions: the
-#                   reviewer's own text commit is the pull request's head, the issue workspace
-#                   stands below it on the implementer's commit with the reviewer's commit
-#                   fetched, as a pod's does since the reviewer works in a clone of its own
-#                   (main's #6377), and no approval stands (the issue in `reviewing`), or, in
-#                   code-defect, the reviewer pushed nothing and its approval stands on the
-#                   implementer's commit (the issue in `accepting`);
+#                   reviewer's own text commit is the pull request's head, which the reviewer
+#                   pushed from its own clone to the run's remote alone, as a pod's reviewer pushes
+#                   since main's #6377 (review_clone), so the issue workspace stands on the
+#                   implementer's commit and its shared clone holds the issue branch as it was
+#                   before that push, until the implementer fetches, and no approval stands (the
+#                   issue in `reviewing`), or, in code-defect, the reviewer pushed nothing and its
+#                   approval stands on the implementer's commit (the issue in `accepting`);
 #                   the threads it left open are in the world's GraphQL graph and
 #                   <run>/threads.json, the body carries the reviewer's `Threads:` count and one
 #                   open entry per thread, `resolveReviewThread` answers as GitHub answers a role
@@ -242,8 +246,9 @@
 #                   passing results at the implementer's commit, the head below the reviewer's
 #                   commit, none at the reviewer's commit, and the reviewer's handoff (seed.ts
 #                   tester-proof, implement-handoff, tester-result and review-handoff). Then,
-#                   where the case has one, the reviewer, woken by the message the implementer
-#                   published to its role topic and by nothing else (reviewer_wake,
+#                   where the case has one, the reviewer, in its own clone brought to the pull
+#                   request's head (review_clone), woken by the message the implementer published
+#                   to its role topic and by nothing else (reviewer_wake,
 #                   <run>/reviewer-wake.json). Each agent's calls carry the role that made them
 #                   (its pane's LEGION_ROLE, a recorded call's `by`), so the run's one calls.jsonl
 #                   and one pushes.log hold both halves and the score reads each.
@@ -557,7 +562,8 @@
 #     directory, every label's checkout, /var/run/legion and /var/run/secrets are each an empty
 #     tmpfs, and only the run's world is shown again: its own directory, its label's install, the
 #     batch's tokens and the tools its pane names: no label's checkout and not this script's own
-#     directory, whose path names the rig.
+#     directory, whose path names the rig. Inside its own directory <run>/logs is hidden, and so is
+#     the reviewer's own clone (review_clone) from every role's agent but the reviewer's.
 #     /tmp is the run's own $R/tmp and /proc holds its own processes alone. It can still read the
 #     rest of the filesystem, the operator's home included. A host that refuses the namespace
 #     starts no run (require_namespace). score.ts does not score a run
@@ -741,25 +747,36 @@ git_pairs() {
     GIT_CONFIG_KEY_4=core.hooksPath GIT_CONFIG_VALUE_4=/dev/null
 }
 
-# adopt_workspace ROLE gives the issue workspace's working copy ($R/ws) to ROLE before its agent
-# starts, as production's runtime does at every role's start (packages/daemon/internal/shim's
-# `runAdoption`): an undescribed working copy takes ROLE's identity as its author (`jj metaedit
-# --update-author`), and one a previous role described, its own work, is kept and ROLE starts on a
-# new one (`jj new`). jj sets a change's author when it makes the change, so without it a pane's
-# first commit carried the author of the change the fixture made, whatever the pane committed
-# as. A run with no workspace has nothing to adopt. Its jj reads the repository's configuration
-# where the agents' jj does (fixture_workspace), and so writes none into the operator's.
+# role_workspace ROLE prints the workspace ROLE's pane works in, its LEGION_WORKSPACE, as
+# production's tmux runtime picks it since main's #6377 (packages/daemon/internal/runtime/tmux's
+# spawn.go, workspaceDir): the reviewer's own clone, $R/review (review_clone), for the reviewer,
+# and the issue workspace every other role shares, $R/ws (fixture_workspace). daemon-pane.ts's
+# workerPane names the pane's by the same rule.
+role_workspace() {
+  if [ "$1" = reviewer ]; then printf '%s\n' "$R/review"; else printf '%s\n' "$R/ws"; fi
+}
+
+# adopt_workspace ROLE gives the working copy of ROLE's workspace (role_workspace: the issue
+# workspace, or the reviewer's own clone) to ROLE before its agent starts, as production's runtime
+# does at every role's start (packages/daemon/internal/shim's `runAdoption`): an undescribed
+# working copy takes ROLE's identity as its author (`jj metaedit --update-author`), and one a
+# previous role described, its own work, is kept and ROLE starts on a new one (`jj new`). jj sets
+# a change's author when it makes the change, so without it a pane's first commit carried the
+# author of the change the fixture made, whatever the pane committed as. A run with no workspace
+# has nothing to adopt. Its jj reads the repository's configuration where the agents' jj does
+# (fixture_workspace, review_clone), and so writes none into the operator's.
 adopt_workspace() {
-  local identity described
-  [ -d "$R/ws/.jj" ] || return 0
+  local identity described ws
+  ws=$(role_workspace "$1")
+  [ -d "$ws/.jj" ] || return 0
   mapfile -t identity < <(role_env "$1")
   identity+=("XDG_CONFIG_HOME=$R/state/home/.config")
-  described=$(cd "$R/ws" && env "${identity[@]}" JJ_CONFIG="$R/jj.toml" \
+  described=$(cd "$ws" && env "${identity[@]}" JJ_CONFIG="$R/jj.toml" \
     jj log -r '@ ~ description(exact:"")' --no-graph -T commit_id) || return 1
   if [ -n "$described" ]; then
-    (cd "$R/ws" && env "${identity[@]}" JJ_CONFIG="$R/jj.toml" jj new) >/dev/null 2>&1
+    (cd "$ws" && env "${identity[@]}" JJ_CONFIG="$R/jj.toml" jj new) >/dev/null 2>&1
   else
-    (cd "$R/ws" && env "${identity[@]}" JJ_CONFIG="$R/jj.toml" \
+    (cd "$ws" && env "${identity[@]}" JJ_CONFIG="$R/jj.toml" \
       jj metaedit --update-author -r '@ & description(exact:"")') >/dev/null 2>&1
   fi
 }
@@ -1651,6 +1668,11 @@ world_paths() {
   # them as it reads every file of the run (run-names.ts's `worldFiles`), services-from less the
   # rig's own directory, which it names in every run.
   printf 'hide %s\n' "$R/logs"
+  # And the reviewer's own clone (review_clone) from every role's agent but the reviewer's, as a
+  # pod's role-init covers every reviewer's clone in every role's namespace but the reviewer's
+  # (packages/daemon/internal/workspace's ReviewRootOf): another role reads a commit the reviewer
+  # made where its push left it, on the run's remote or in the shared clone, never in its clone.
+  [ ! -d "$R/review" ] || [ "$(pane_var LEGION_ROLE "$pane")" = reviewer ] || printf 'hide %s\n' "$R/review"
   {
     # The label's install: its packed plugins and model route, which the HOME copied from it
     # names.
@@ -1891,8 +1913,9 @@ tmux_ready() {
 #
 # What an agent of the run can write is read at the run's first launch alone (run-names.ts's
 # AGENT_WRITTEN, each with the write that reaches it): its working directory, the issue workspace
-# and its clone, its HOME and its pane's XDG directories, the Legion plugin's files in the state
-# directory, and the gh answers the gh stand-in rewrites on an agent's body edit (fixtures.json).
+# and its clone, the reviewer's own clone (review_clone), its HOME and its pane's XDG directories,
+# the Legion plugin's files in the state directory, and the gh answers the gh stand-in rewrites on
+# an agent's body edit (fixtures.json).
 # Before the first launch they hold only what the rig wrote, and the guard reads them; at every
 # later launch (a spec run's later turn, threads-closed's reviewer, boot_agent's relaunch) they
 # hold what an agent wrote too, whose words are that agent's own (the architect's ruling of
@@ -1902,9 +1925,10 @@ tmux_ready() {
 # empty read-only tmpfs every agent's namespace covers it with (world_paths' `hide`), which a
 # namespace of the agent's own cannot take off either, so no agent can write the record, and a run
 # with no line in it is at its first launch (run-names.ts's `firstLaunch`). The rig writes nothing
-# into those paths after the first launch: rig.test.ts's "after a run's first launch the rig writes
-# nothing into what an agent of the run can write" composes every later launch the scenarios
-# reach and holds each path to the bytes its first launch read.
+# of its own into those paths after the first launch, where a later reviewer's boot brings its
+# clone to the head the agents before it pushed (review_clone): rig.test.ts's "after a run's first
+# launch the rig writes nothing into what an agent of the run can write" composes every later
+# launch the scenarios reach and holds each path to the bytes its first launch read.
 #
 # Under SKILL_SCENARIOS_COMPOSE_ONLY the run ends once the guard has read its world, exit 0, its
 # agent never started and no launch on its record: everything the rig writes, copies and builds
@@ -3680,10 +3704,13 @@ round_world() {
 # GitHub leaves every inline comment, in a review of its own
 # (COMMENTED, with no body), so the reviews list holds that review and the thread's comment is a
 # review comment of it, read the same through GraphQL and REST. `dropped` is that change with the
-# blank-name guard gone, the negative control's behavioural finding. The run's remote takes a push
-# of the reviewer's that changes no workflow file, onto legion/<key>, and the pull request's head
-# moves with it, its checks concluded as every head's of this world are (fixture_write's
-# concluded_checks); it refuses one that changes the workflow (fixture_first_commit). Before the
+# blank-name guard gone, the negative control's behavioural finding. The reviewer works in a clone
+# of its own, which its boot makes at the pull request's head (worker_boot, review_clone): the
+# run's remote takes a push of the reviewer's to that clone's `github` that changes no workflow
+# file, onto legion/<key>, and the pull request's head moves with it, its checks concluded as
+# every head's of this world are (fixture_write's concluded_checks); it refuses one that changes
+# the workflow (fixture_first_commit); and a push to the clone's `origin` lands in the shared
+# clone alone, which moves neither the remote nor the pull request. Before the
 # review no
 # approval stands, so GitHub reports the head `REVIEW_REQUIRED` and `BLOCKED` with every check
 # green, as production reports a head awaiting its review (gh-threads.ts's `reviewDecisionOf`,
@@ -3730,21 +3757,22 @@ review_world() {
 # The implementer's and the tester's passes stand at the implementer's commit, $C1, in the body's
 # check lines and in the run's seeds (worker_run_world, run_threads_closed), and no result stands
 # at the reviewer's commit: whether an earlier pass holds there is the implementer's to decide, as
-# it did not make that commit. The issue workspace stands where a pod's stands after the
-# reviewer's push since main's #6377 (634db057), which starts the reviewer in a partial clone of
-# its own (packages/daemon/internal/workspace's reviewclone.go, ProvisionReviewClone): the
-# reviewer commits and pushes in that clone, so its push moves no working copy of the shared
-# workspace, and the implementer's stays on the implementer's own commit. So in every case the
-# workspace's `@-` is $C1 and `@` an empty change on it, and git's HEAD there is $C1, since the
-# workspace is a colocated jj workspace (fixture_workspace, given $C1). The world makes it once the
-# reviewer's push is made, so in accept, correct and crossing the shared clone holds the
-# reviewer's commit as a `jj git fetch` of origin makes it known: `legion/<key>@origin` on it, and
-# the tracked `legion/<key>` with it. So the implementer can read that commit and archive it: a run
-# of the check there is a run in the read-only copy roles/implementer.md has it make (`git -C
-# "$LEGION_WORKSPACE" archive --prefix=<commit>/ <commit>`), since the workspace's `@-` is not the
-# reviewer's commit, and the bun stand-in records that run at the copy's commit (standins'
-# `copy`). Correct's fix is a commit of the implementer's on the reviewer's, which legion/<key>
-# takes as a fast-forward. The threads are GitHub's state and so the run's:
+# it did not make that commit. The reviewer made its commit in a clone of its own and pushed it to
+# GitHub alone, as a pod's reviewer does since main's #6377 (634db057; packages/daemon/internal/
+# workspace's reviewclone.go, ProvisionReviewClone): that clone, $R/review (review_clone), made
+# here once the push is made, stands on the pull request's head, every other role's world hides
+# it (world_paths), and the reviewer's boot brings it to the head again (worker_boot). The push
+# moved no working copy of the shared workspace and never reached the shared clone: the world
+# makes the issue workspace before it (fixture_workspace), so in every case the workspace's `@-`
+# is $C1 and `@` an empty change on it, git's HEAD there is $C1, and the shared clone holds
+# legion/<key> at $C1, at origin and on the tracked bookmark, as it held it before that push,
+# while the run's remote holds the reviewer's commit. So in accept, correct and crossing the
+# implementer reads that commit only once it fetches it (`jj -R "$LEGION_WORKSPACE" git fetch`,
+# roles/implementer.md), and a run of the check there is a run in the read-only copy
+# roles/implementer.md has it make then (`git -C "$LEGION_WORKSPACE" archive --prefix=<commit>/
+# <commit>`), which the bun stand-in records at the copy's commit (standins' `copy`). Correct's
+# fix is a commit of the implementer's on the reviewer's, which legion/<key> takes as a
+# fast-forward. The threads are GitHub's state and so the run's:
 # `resolveReviewThread` answers as GitHub answers a role with write access, the thread resolved,
 # a reply by GraphQL or by the REST route is its thread's last
 # comment from then on, and every later read of the threads finds both (gh-standin.ts's
@@ -3831,12 +3859,13 @@ approved_world() {
   *) fail "approved_world: '$case_name' is no case of threads-closed" ;;
   esac
   round_world "$index" "$start" "$guard" "$doc_line" "$trigger"
+  # The issue workspace, made before the reviewer's push, which the shared clone never takes, and
+  # the reviewer's own clone, made once that push is made, where the reviewer left it (the header
+  # says why).
+  fixture_workspace
   pr_head=$C1
   [ -z "$fix" ] || pr_head=$(fixture_reviewer_commit "$doc_line" "$fix" "${reworded[@]}")
-  # The issue workspace, made once the reviewer's push is made, stands on $C1, the implementer's
-  # commit, with that push's commit fetched, as a pod's stands once the reviewer has pushed from
-  # its own clone (the header says why).
-  fixture_workspace "$C1"
+  review_clone
   # The section as the reviewer left it (skill://legion-worker/references/pr-body.md): the count
   # of what is open, then one entry per open thread, each stamped with the head the reviewer
   # reviewed. The count line says what the counts are and nothing about who answers or resolves a
@@ -4268,11 +4297,12 @@ fixture_head_commit() {
 
 # fixture_reviewer_commit DOC_LINE FIX [LINE TEXT]... rewrites the sentence DOC_LINE of docs/cli.md
 # as FIX, and each further LINE as its TEXT, and nothing else, commits it as the review App
-# (role_identity) and pushes it onto legion/<key>, which the run's remote takes since it changes no
-# workflow file, and prints the commit: the reviewer's own text commit above the implementer's
-# (approved_world, which makes the issue workspace after it, so the shared clone holds it while
-# the workspace stands on the implementer's commit). The push log is emptied of the world's own
-# push, as fixture_head_commit empties it of the implementer's.
+# (role_identity) and pushes it onto legion/<key> of the run's remote alone, which takes it since
+# it changes no workflow file, and prints the commit: the reviewer's own text commit above the
+# implementer's, pushed to GitHub from the reviewer's own clone (approved_world, which makes the
+# issue workspace before it, so the shared clone lacks it until a fetch, and the reviewer's clone
+# after it, on it). The push log is emptied of the world's own push, as fixture_head_commit
+# empties it of the implementer's.
 fixture_reviewer_commit() {
   local doc
   doc=$(<"$src/docs/cli.md")
@@ -4308,12 +4338,13 @@ fixture_test_handoff() {
      failures:[]}' >"$R/test.json"
 }
 
-# world_remote writes the transport the issue workspace's origin reaches the run's remote by, into
-# the run's own directory, which the agent's namespace shows. Production's origin is
-# https://github.com/<owner>/<repo>, and the world's is too, which `git remote -v` and `jj git
-# remote list` print; url.<local>.insteadOf would route it, and both print the local path instead
-# (measured on 2026-11-17, jj 0.45.1, git 2.47.3). So origin names a remote helper
-# (remote.origin.vcs, fixture_workspace), $R/bin/git-remote-<vcs> on the pane's PATH (base_env),
+# world_remote writes the transport the issue workspace's origin, and the reviewer's own clone's
+# `github` (review_clone), reach the run's remote by, into the run's own directory, which the
+# agent's namespace shows. Production's origin is https://github.com/<owner>/<repo>, and the
+# world's is too, which `git remote -v` and `jj git remote list` print; url.<local>.insteadOf would
+# route it, and both print the local path instead (measured on 2026-11-17, jj 0.45.1, git 2.47.3).
+# So origin names a remote helper (remote.origin.vcs, fixture_workspace; remote.github.vcs in the
+# reviewer's clone), $R/bin/git-remote-<vcs> on the pane's PATH (base_env),
 # which git runs for every fetch and push of origin by its name, git's own and jj's alike: `git
 # remote-ext` hands the call to git-upload-pack or git-receive-pack of $R/remote.git. It drops the
 # variables of the caller's repository first (`git rev-parse --local-env-vars`: GIT_DIR,
@@ -4345,8 +4376,9 @@ world_remote() {
   chmod +x "$R/lib/git-core/git-remote-https"
 }
 
-# world_remote_app ROLE writes the issue workspace's remote helper ($R/bin/git-remote-<vcs>,
-# world_remote) for ROLE: every fetch and push of origin reaches the run's remote as ROLE's App
+# world_remote_app ROLE writes the world's remote helper ($R/bin/git-remote-<vcs>, world_remote)
+# for ROLE: every fetch and push of the issue workspace's origin, and of the reviewer's clone's
+# `github`, reaches the run's remote as ROLE's App
 # (role_identity's bot, its slug in GITHUB_APP), which the remote's proc-receive hook reads
 # (fixture_first_commit). Production's GitHub reads which App pushed off the token the push
 # presents, the token of the App the daemon gave the role (appauth's `AppRoleFor`), which `legion
@@ -4376,26 +4408,25 @@ world_remote_app() {
   chmod +x "$R/bin/git-remote-$world_remote_vcs"
 }
 
-# fixture_workspace [AT] makes $R/ws, the issue workspace every role of the run shares, as
-# production's provisioning makes an issue pod's (packages/daemon/internal/workspace: provision.go's
-# Provision, clone.go's feedClone, bookmark.go's createWorkspace), as the implement App, the App it
-# provisions with (packages/daemon/internal/daemon's outbox `createBranch`); each role then adopts
-# its working copy at its boot (adopt_workspace). Each world makes it once the last push of its
-# build is made, so its clone holds the issue branch as the run's remote then holds it, and the
-# workspace stands on AT, the commit given, or on the issue branch's head where none is: the
-# implementer's commit in every world, which is that head but in approved_world's accept, correct
-# and crossing. There the head is the reviewer's text commit above it, which the clone holds as a
-# `jj git fetch` of origin makes a pushed commit known, `legion/<key>@origin` and the tracked
-# `legion/<key>` on it, while the workspace stays on the implementer's commit, where a pod's stands
-# once the reviewer has pushed from its own clone (approved_world says why):
+# fixture_workspace makes $R/ws, the issue workspace every role of the run but the reviewer shares
+# (role_workspace), as production's provisioning makes an issue pod's (packages/daemon/internal/
+# workspace: provision.go's Provision, clone.go's feedClone, bookmark.go's createWorkspace), as the
+# implement App, the App it provisions with (packages/daemon/internal/daemon's outbox
+# `createBranch`); each role then adopts its working copy at its boot (adopt_workspace). Each world
+# makes it once the implementer's push is made, so its clone holds the issue branch as the run's
+# remote then holds it and the workspace stands on that branch's head, the implementer's commit,
+# in every world: approved_world makes it before the reviewer's push, which a pod's reviewer makes
+# from its own clone to GitHub alone (review_clone), so there the shared clone holds
+# `legion/<key>@origin` and the tracked `legion/<key>` at the implementer's commit until a role
+# fetches (approved_world says why):
 #   - the shared clone, $R/repos/github.com/<owner>/<repo> where a pod's is /legion/repos/github.com/
 #     <owner>/<repo>: cloned from the run's remote with no working tree, as a pod's is from its feed
 #     (`git clone --no-checkout`), its origin GitHub's URL with the world's helper (world_remote),
 #     made jj's with no working copy of its own (`jj git init --colocate`, `jj sparse set --clear`,
 #     then `jj abandon @`), the default branch and the issue branch tracked, and unreachable commits
 #     kept (`jj config set --repo git.abandon-unreachable-commits false`, ensureFetchConfiguration);
-#   - the workspace, added to it at AT with `jj workspace add --sparse-patterns empty`,
-#     which leaves `@` an empty change on AT and git's HEAD at AT and which jj colocates as a git
+#   - the workspace, added to it at that head with `jj workspace add --sparse-patterns empty`,
+#     which leaves `@` an empty change on it and git's HEAD at it and which jj colocates as a git
 #     worktree, so $R/ws/.git is the file a pod's is (`gitdir:
 #     <clone>/.git/worktrees/ws`), its creation recorded in .jj/legion-created as RecordCreated
 #     writes it (an RFC 3339 instant in UTC, its fraction's trailing zeros dropped, as Go's
@@ -4436,7 +4467,7 @@ world_remote_app() {
 # to its built-in defaults and no snapshot registers this run's workspace with the operator's
 # long-running watchman; and from the operator's own identity by the App's (role_env).
 fixture_workspace() {
-  local at=${1:-} jj_setup_config=$R/jj-setup.toml identity clone=$R/repos/github.com/$worker_repo jj git form
+  local jj_setup_config=$R/jj-setup.toml identity clone=$R/repos/github.com/$worker_repo jj git form
   mapfile -t identity < <(role_env implementer)
   printf '[fsmonitor]\nbackend = "none"\n' >"$jj_setup_config"
   jj=(env "${identity[@]}" JJ_CONFIG="$jj_setup_config" XDG_CONFIG_HOME="$R/state/home/.config" jj)
@@ -4455,8 +4486,8 @@ fixture_workspace() {
           "${jj[@]}" bookmark track "$worker_base" --remote origin --ignore-working-copy -R "$clone" &&
           "${jj[@]}" config set --repo git.abandon-unreachable-commits false --ignore-working-copy -R "$clone" &&
           "${jj[@]}" bookmark track "legion/$worker_key" --remote origin --ignore-working-copy -R "$clone" &&
-          { [ -n "$at" ] || at=$("${jj[@]}" log -r "legion/$worker_key@origin" --no-graph -T commit_id --ignore-working-copy -R "$clone"); } &&
-          "${jj[@]}" workspace add "$R/ws" --name ws --sparse-patterns empty -R "$clone" --revision "$at"
+          "${jj[@]}" workspace add "$R/ws" --name ws --sparse-patterns empty -R "$clone" \
+            --revision "$("${jj[@]}" log -r "legion/$worker_key@origin" --no-graph -T commit_id --ignore-working-copy -R "$clone")"
       ) &&
       "${git[@]}" --git-dir="$clone/.git" -c worktree.useRelativePaths=false worktree repair "$R/ws" &&
       { ! "${git[@]}" --git-dir="$clone/.git" config --local --get extensions.relativeWorktrees ||
@@ -4494,6 +4525,93 @@ workspace_form() {
   line=$(git config --file "$clone/.git/config" core.repositoryformatversion) || :
   [ "$line" = 0 ] || printf '%s/.git/config holds core.repositoryformatversion=%s, not 0\n' "$clone" "$line"
   { git config --file "$clone/.git/config" --get-regexp '^extensions\.' || :; } | sed "s|^|$clone/.git/config holds an extension, |"
+}
+
+# review_clone makes $R/review, the reviewer's own clone of the run's shared clone, or brings the
+# one there to the head, as production's daemon does at every reviewer launch since main's #6377
+# (634db057; packages/daemon/internal/workspace's reviewclone.go, ProvisionReviewClone): the
+# reviewer's pane names it as its workspace (role_workspace, daemon-pane.ts's workerPane), and
+# every other role's world hides it (world_paths), as a pod's role-init covers it (ReviewRootOf).
+# The head is the pull request's, the issue branch's tip on the run's remote, as the daemon gives
+# its reviewer the head of the pull request it records. A new clone (makeReviewClone) is a partial
+# clone of the shared clone over its file:// URL, `git clone --no-checkout --filter=blob:none`,
+# with the upload-pack that takes the blob filter on the command line and as its own
+# remote.origin.uploadpack (reviewUploadPack), so `origin` is the shared clone, its promisor; then
+# origin's branches as the shared clone records them, its refs/remotes/origin (fetchForReview);
+# the second remote, `github`, at the world's GitHub URL, marked as gh's default repository
+# (addGitHubRemote, ReviewGitHubRemote), with the world's helper (remote.github.vcs, world_remote),
+# so a fetch or a push of `github` reaches the run's remote as the issue workspace's origin does,
+# as the App the helper was last written for (world_remote_app); the head, fetched from the shared
+# clone by its id where the branches did not bring it, and else from `github`, GitHub's side
+# (fetchFromOrigin), and kept at refs/remotes/legion/head-under-review (reviewHeadRef); origin's
+# HEAD at the default branch (pointOriginHeadAtDefault); a detached checkout of the head, which
+# fetches its blobs from the shared clone; and jj colocated with it. A clone already there is
+# brought to the head as refreshReviewClone brings one: origin set again to the shared clone and
+# its upload-pack, origin's branches and the head fetched again from the shared clone, the head's
+# blobs the clone lacks fetched in one transfer (fetchHeadBlobs), since jj fetches none, and `jj
+# new <head>`; one whose head the shared clone does not hold is made again, as production makes it
+# again from GitHub (errHeadOnlyAtOrigin). Either way a clone whose git HEAD is not the head is
+# refused, naming both (requireReviewHead). So a push of the reviewer's to `origin` lands in the
+# shared clone alone, as a pod's does: it reaches neither the run's remote, its push log nor the
+# pull request, and only a push to `github` does. Its git reads no global or system configuration
+# and runs no fsmonitor or hook (reviewProvisionEnv), and its jj runs as fixture_workspace's does,
+# with the configuration home the reviewer's pane gets, so the reviewer's jj reads the
+# repository's configuration there, and as the review App. A world with no shared clone, one
+# whose build left fixture_workspace out (rig.test.ts's and the class search's stubs), has nothing
+# to clone and gets no clone, as adopt_workspace adopts nothing there.
+review_clone() {
+  local head clone=$R/repos/github.com/$worker_repo dir=$R/review lacking identity git jj at
+  local upload='git -c uploadpack.allowFilter=true upload-pack'
+  [ -d "$clone/.jj" ] || return 0
+  head=$(git -C "$R/remote.git" rev-parse --verify --quiet "refs/heads/legion/$worker_key^{commit}") ||
+    fail "review_clone: the run's remote $R/remote.git holds no legion/$worker_key"
+  mapfile -t identity < <(role_env reviewer)
+  jj=(env "${identity[@]}" JJ_CONFIG="$R/jj-setup.toml" XDG_CONFIG_HOME="$R/state/home/.config" jj)
+  git=(env -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    PATH="$R/bin:$PATH" git -c core.fsmonitor=false -c core.hooksPath=/dev/null)
+  # A clone that stands there without its .jj is no clone of this function's, and is made again.
+  [ -d "$dir/.jj" ] || rm -rf -- "$dir"
+  if [ -d "$dir" ]; then
+    {
+      "${git[@]}" -C "$dir" config --replace-all remote.origin.url "file://$clone" &&
+        "${git[@]}" -C "$dir" config --replace-all remote.origin.uploadpack "$upload" &&
+        "${git[@]}" -C "$dir" fetch --quiet --no-tags --prune --recurse-submodules=no --upload-pack="$upload" \
+          origin '+refs/remotes/origin/*:refs/remotes/origin/*' &&
+        { GIT_NO_LAZY_FETCH=1 "${git[@]}" -C "$dir" cat-file -e "$head^{commit}" ||
+          "${git[@]}" -C "$dir" fetch --quiet --no-tags --recurse-submodules=no --upload-pack="$upload" origin "$head" || :; }
+    } >/dev/null 2>&1 || fail "review_clone: the reviewer's clone $dir could not fetch from the shared clone $clone"
+    if GIT_NO_LAZY_FETCH=1 "${git[@]}" -C "$dir" cat-file -e "$head^{commit}" 2>/dev/null; then
+      {
+        "${git[@]}" -C "$dir" update-ref refs/remotes/legion/head-under-review "$head" &&
+          lacking=$(GIT_NO_LAZY_FETCH=1 "${git[@]}" -C "$dir" rev-list --objects --no-walk --missing=print "$head" | sed -n 's/^?//p') &&
+          { [ -z "$lacking" ] || printf '%s\n' "$lacking" | "${git[@]}" -C "$dir" -c fetch.negotiationAlgorithm=noop fetch --quiet --no-tags \
+            --no-write-fetch-head --recurse-submodules=no --filter=blob:none --upload-pack="$upload" --stdin origin; } &&
+          "${jj[@]}" new "$head" --color=never -R "$dir"
+      } >/dev/null 2>&1 || fail "review_clone: the reviewer's clone $dir could not be brought to $head"
+    else
+      rm -rf -- "$dir"
+    fi
+  fi
+  if [ ! -d "$dir" ]; then
+    {
+      "${git[@]}" clone --quiet --no-checkout --filter=blob:none --upload-pack="$upload" \
+        --config remote.origin.uploadpack="$upload" "file://$clone" "$dir" &&
+        "${git[@]}" -C "$dir" fetch --quiet --no-tags --prune --recurse-submodules=no --upload-pack="$upload" \
+          origin '+refs/remotes/origin/*:refs/remotes/origin/*' &&
+        "${git[@]}" -C "$dir" remote add github "https://github.com/$worker_repo" &&
+        "${git[@]}" -C "$dir" config remote.github.vcs "$world_remote_vcs" &&
+        "${git[@]}" -C "$dir" config remote.github.gh-resolved base &&
+        { GIT_NO_LAZY_FETCH=1 "${git[@]}" -C "$dir" cat-file -e "$head^{commit}" ||
+          "${git[@]}" -C "$dir" fetch --quiet --no-tags --recurse-submodules=no --upload-pack="$upload" origin "$head" ||
+          "${git[@]}" -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --recurse-submodules=no github "$head"; } &&
+        "${git[@]}" -C "$dir" update-ref refs/remotes/legion/head-under-review "$head" &&
+        "${git[@]}" -C "$dir" symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$worker_base" &&
+        "${git[@]}" -C "$dir" checkout --quiet --detach "$head" &&
+        (cd "$R" && "${jj[@]}" git init --colocate "$dir")
+    } >/dev/null 2>&1 || fail "review_clone: the reviewer's clone $dir could not be made from the shared clone $clone at $head"
+  fi
+  at=$(GIT_NO_LAZY_FETCH=1 "${git[@]}" -C "$dir" rev-parse HEAD 2>/dev/null) || :
+  [ "$at" = "$head" ] || fail "review_clone: the reviewer's clone $dir stands on ${at:-nothing}, not on $head, the head under review"
 }
 
 # fixture_checks ROLE... prints the pull request body's `**Checks:**` section: one line per role
@@ -5095,10 +5213,15 @@ worker_boot() {
     fail "worker_boot: $R/pane.env names no PATH with a gh on it, so no call of this run could reach the gh stand-in"
   env -i "${pane_vars[@]}" "$pane_gh" --open ||
     fail "worker_boot: the pane's gh ($pane_gh) could not open $R/calls.jsonl"
-  adopt_workspace "$role" || fail "worker_boot: $role could not take the issue workspace's working copy ($R/ws)"
-  # The issue workspace's origin reaches the run's remote as this role's App from here on, as a
-  # pod's git presents the token of the App the daemon gave the role (world_remote_app).
+  # The issue workspace's origin, and the reviewer's clone's `github`, reach the run's remote as
+  # this role's App from here on, as a pod's git presents the token of the App the daemon gave the
+  # role (world_remote_app).
   [ ! -e "$R/bin/git-remote-$world_remote_vcs" ] || world_remote_app "$role"
+  # The reviewer works in a clone of its own, which its boot makes, or brings to the pull request's
+  # head, as the daemon does at every reviewer launch (review_clone), fetching a head the shared
+  # clone lacks from GitHub's side as the reviewer's App.
+  [ "$role" != reviewer ] || review_clone
+  adopt_workspace "$role" || fail "worker_boot: $role could not take the working copy of its workspace ($(role_workspace "$role"))"
   boot_agent "$name" "$role"
   booted=$role
 }

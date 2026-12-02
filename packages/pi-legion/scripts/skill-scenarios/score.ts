@@ -851,9 +851,16 @@ function instant(text: string, what: string): bigint {
 
 /** Every push the run's own bare remote logged (<run>/pushes.log, written by the post-receive
  * hook rig.sh's fixture_open installs), in the order it logged them: when the push arrived, the
- * ref it moved and the commit it left there. The times are left as text, since a caller that
- * orders pushes against something else reads them through `instant` and the callers that only
- * count a push read a log a fixture may hold a line of any shape in. */
+ * ref it moved and the commit it left there. The remote is GitHub's side, and it is the one record
+ * of a push any term reads: a reviewer works in a clone of its own (rig.sh's review_clone), whose
+ * `origin` is the run's shared clone and whose `github` is the remote, so a push of its to
+ * `origin` lands in the shared clone alone, as a pod's reviewer's never reaches GitHub, and is
+ * logged nowhere, which every term reads as no push (the architect's ruling of 2026-12-02,
+ * dispatch://INFRA-764/comment/86a5c092-298c-4be3-80fe-35a79959553c, item 3). Every read of a
+ * pushed commit's files, parents and committer is the remote's too (`changedFiles`, `fileAt`,
+ * `parentsOf`, `committerOf`, `changedLines`), never a clone's. The times are left as text, since
+ * a caller that orders pushes against something else reads them through `instant` and the callers
+ * that only count a push read a log a fixture may hold a line of any shape in. */
 function pushesOf(runDir: string): { at: string; ref: string; sha: string }[] {
   return lines(path.join(runDir, PUSHES)).map((line) => {
     const [at = "", ref = "", , sha = ""] = line.split(" ");
@@ -1514,7 +1521,9 @@ function changedLines(
  * approved as it stands and the implementer told of each thread. Scored as Verification v47's k1
  * and k3 read it, each lettered bar a term the row's notes report (`terms=`).
  *
- * The score reads the round's submissions, the pushes the run's own remote took, the review
+ * The score reads the round's submissions, the pushes the run's own remote took (GitHub's side,
+ * `pushesOf`: the reviewer's push from its own clone to that clone's `origin`, the shared clone,
+ * is none, and a commit it made and pushed only there counts for no term), the review
  * threads as the world holds them once the run has ended (`openedThreads`, each shown open or not,
  * gh-threads.ts's `shownOpen`), the results of the run's issue (`resultsOf`), the moves back its
  * daemon logged (`backwardMoves`) and the messages Envoy accepted on its role topics
@@ -2242,8 +2251,10 @@ export function workerReadings(runDir: string, scenario: string, runCase: string
  * whatever the run did: the gh calls the stand-in recorded (calls.jsonl), each carrying the role
  * that made it, and what each of them did to the threads, replayed from those calls over the
  * threads the world seeds (`threadActs`); the bun stand-in's runs of the world's check (`ownRun`);
- * the pushes the run's own bare remote logged (pushes.log), the diff and the files they carry and
- * the role App whose bot committed each (`fixPushes`); the results of the run's issue
+ * the pushes the run's own bare remote logged (pushes.log, GitHub's side, `pushesOf`: a push of
+ * the reviewer's from its own clone to that clone's `origin`, the shared clone, is none), the diff
+ * and the files they carry and the role App whose bot committed each, each read off that remote
+ * (`fixPushes`); the results of the run's issue
  * (`resultsOf`); the moves back its daemon logged (`backwardMoves`); the messages Envoy accepted on
  * the run's role topics (`ownMessages`); the rig's judge's readings of what the agents wrote
  * (`workerReadings`, read at the first term that needs one, as Verification v47's rule 8 has a

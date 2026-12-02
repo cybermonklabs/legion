@@ -688,7 +688,8 @@ type paneRequest struct {
 	Project string `json:"project"`
 	Issue   string `json:"issue"`
 	Role    string `json:"role"`
-	// StateDir stands for the daemon's state_dir, Workspace for the issue's workspace.
+	// StateDir stands for the daemon's state_dir, Workspace for the role's workspace: the issue's
+	// workspace, or the reviewer's own clone for the reviewer (daemon-pane.ts's workerPane).
 	StateDir  string   `json:"stateDir"`
 	Workspace string   `json:"workspace"`
 	DaemonURL string   `json:"daemonUrl"`

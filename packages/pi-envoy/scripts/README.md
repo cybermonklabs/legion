@@ -476,9 +476,12 @@ and not the rig's own directory either: the run's `gh` is a bundle of `gh-standi
 `<run>/tmp`, and `/proc` lists the run's own processes alone. `/var/run/model-gateway-key` and
 `/var/run/operator` stay: they are the model route's own credentials. So an agent can neither list
 nor read another run, another role's scratch, the other label's skills or the pod's credentials,
-nor leave a file in `/tmp` for another run. A run recorded before this world is read against the
-world it had (its own `namespace.txt`, or, with none, a world that showed its checkout, the rig's
-directory and the services).
+nor leave a file in `/tmp` for another run. Inside the run's own directory it hides `<run>/logs/`,
+and, from every role's agent but the reviewer's, the reviewer's own clone (`<run>/review/`), as a
+pod's role-init covers every reviewer's clone in every other role's namespace
+(`workspace.ReviewRootOf`). A run recorded before this world is read against the world it had (its
+own `namespace.txt`, or, with none, a world that showed its checkout, the rig's directory and the
+services).
 
 The world shows the system configuration of the pane's git (the file `git config --system --edit`
 names) as the host holds it, at its own path and read-only (`world_paths` declares it `ro`), with
@@ -531,10 +534,11 @@ wrote, whose words are its own (`AGENTS_OWN`, each entry with why):
 
 What an agent of the run can write is read at the run's first launch alone (`AGENT_WRITTEN`, each
 entry with the write that reaches it; the architect's ruling of 2026-11-21T14:24:55Z): its working
-directory (`cwd/`), the issue workspace (`ws/`) and the clone it is a worktree of (`repos/`), its
-HOME (`home/`), a worker pane's XDG directories (`state/home/`) and the Legion plugin's files in
-its state directory, and the gh answers (`fixtures.json`), which the gh stand-in writes again on
-an agent's edit of the pull request's body. Before the first launch they hold only what the rig
+directory (`cwd/`), the issue workspace (`ws/`) and the clone it is a worktree of (`repos/`), the
+reviewer's own clone (`review/`), its HOME (`home/`), a worker pane's XDG directories
+(`state/home/`) and the Legion plugin's files in its state directory, and the gh answers
+(`fixtures.json`), which the gh stand-in writes again on an agent's edit of the pull request's
+body. Before the first launch they hold only what the rig
 wrote, and the guard reads them. At every later launch (boot_agent's relaunch, threads-closed's
 reviewer, a spec run's later turn) they hold what an agent wrote too, and the guard reads every
 other file of the run. `launch` tells the first from a later one by the run's record of its
@@ -543,7 +547,8 @@ passed and before the agent starts. `<run>/logs/` is under an empty read-only tm
 agent's namespace, and a namespace of the agent's own cannot take that mount off either, so only
 the rig writes the record (`rig.test.ts`'s "an agent of the run cannot write the run's record of
 its launches"). A run with no line there is at its first launch (`run-names.ts`'s
-`firstLaunch`). The rig writes nothing into those paths after the first launch:
+`firstLaunch`). The rig writes nothing of its own into those paths after the first launch (a later
+reviewer's boot brings its clone to the head the agents before it pushed, `review_clone`):
 `rig.test.ts`'s "after a run's first launch the rig writes nothing into what an agent of the run
 can write" composes every worker scenario's case and both spec scenarios past their first agent,
 with an agent that writes nothing, to each later launch they reach (every relaunch, the
@@ -665,9 +670,12 @@ pane names the world's run of that check instead (below).
 A worker world's issue workspace, `<run>/ws`, is made as production's provisioning makes an issue
 pod's (`rig.sh`'s `fixture_workspace`): a shared clone, `<run>/repos/github.com/<owner>/<repo>`,
 cloned with no working tree from the run's own bare remote as a pod's is from its feed, and the
-workspace added to it with `jj workspace add` at the issue branch's head once the world's last
-push is made (the reviewer's text commit, in `threads-closed`'s accept, correct and crossing), so
-its `@` is an empty change on that head. jj colocates it as a locked git worktree, so
+workspace added to it with `jj workspace add` at the issue branch's head once the implementer's
+push is made, so its `@` is an empty change on the implementer's commit in every world: in
+`threads-closed`'s accept, correct and crossing the world makes it before the reviewer's push,
+which a pod's reviewer makes from its own clone to GitHub alone (below), so the shared clone holds
+the issue branch at the implementer's commit until a role fetches. jj colocates it as a locked git
+worktree, so
 `<run>/ws/.git` is the file a pod's is (`gitdir: <clone>/.git/worktrees/ws`). Both of the
 worktree's links are absolute and the clone's format is 0 with no extension, as a pod's git
 2.47.3 writes them, whatever the host's git. jj asks git for relative links (`git -c
@@ -702,6 +710,36 @@ found. Generating an empty one.`, which a pod's roles never see (all 35 runs rec
 2026-11-17). Every jj of the world's build and of `adopt_workspace` now runs with the
 configuration home a worker pane gets, `<run>/state/home/.config`, so the agents' jj reads what a
 pod's reads and the operator's directory is not written.
+
+The reviewer works in a clone of its own, `<run>/review`, as a pod's reviewer does since main's
+#6377 (`rig.sh`'s `review_clone`, after `packages/daemon/internal/workspace/reviewclone.go`'s
+`ProvisionReviewClone`): its boot makes it, or brings the one there to the pull request's head,
+the issue branch's tip on the run's remote; `threads-closed`'s world makes it once the reviewer's
+text commit is pushed, where the reviewer left it. It is a partial clone of the shared clone over
+that clone's `file://` URL (`git clone --no-checkout --filter=blob:none`, the upload-pack that
+takes the filter on the command line and as `remote.origin.uploadpack`), so its `origin` is the
+shared clone and it shares no object file with it; origin's branches as the shared clone records
+them; a second remote, `github`, at `https://github.com/<owner>/<repo>`, marked as gh's default
+(`remote.github.gh-resolved base`), with the world's helper (`remote.github.vcs=ghapp`), so a fetch
+or a push of `github` reaches `<run>/remote.git` as the issue workspace's origin does; the head,
+from the shared clone, or from `github` where the shared clone lacks it, kept at
+`refs/remotes/legion/head-under-review`; a detached checkout of it; and jj colocated with it. A
+clone already there is brought to the head as production's refresh brings one (origin set again,
+origin's branches and the head fetched again, the head's blobs fetched, `jj new <head>`), and one
+whose head the shared clone lacks is made again; a clone off the head refuses the boot. The
+reviewer's pane names it as its `LEGION_WORKSPACE` and its boot adopts its working copy
+(`rig.sh`'s `role_workspace`, `adopt_workspace`; `daemon-pane.ts`'s `workerPane`, as the tmux
+runtime's `workspaceDir` picks a reviewer's), while every other role works in `<run>/ws`, whose
+namespace hides the clone. So a reviewer's push to `origin`, which jj 0.46's `jj git push` makes
+where it names no remote and nothing sets `git.push`, lands in the shared clone alone: the run's
+remote, its `pushes.log`, the head watcher and the pull request see none of it, as a pod's GitHub
+sees none, and only a push to `github` reaches them (the architect's ruling of 2026-12-02,
+dispatch://INFRA-764/comment/86a5c092-298c-4be3-80fe-35a79959553c, item 3). `rig.test.ts`'s "the
+issue workspace's remote" holds the clone's configuration, its head and its adoption, both
+pushes, and threads-closed's shared clone before and after the implementer's fetch. A residual:
+production makes the clone's jj with a home of the provision's own, removed after it, so a pod's
+reviewer may meet jj's `Per-repo config not found` line on its first command, where the rig's
+reviewer reads the repository's configuration its pane's configuration home holds.
 
 The helper takes a call of origin by its name, and nothing else: a git or jj call that names the
 URL itself (`git ls-remote https://github.com/<owner>/<repo>`, `git clone` of it) reaches the live
@@ -746,11 +784,12 @@ workflow line alone. Unmeasured: a deletion pushed (GitHub asks `workflows` of a
 names when a push touches several (the world names the first in byte order), and that order of
 the two refusals.
 
-The remote reads the App off the transport, as GitHub reads it off the push's token. The issue
-workspace's helper exports `GITHUB_APP`, the slug of the App it pushes as, over whatever the
-caller's environment holds (`world_remote_app`): `world_remote` writes it for the implement App,
-the App the workspace is provisioned with, and `worker_boot` writes it for each role before that
-role's agent starts. Measured on 2026-11-19 with a hook that wrote what reached it, at a `git push
+The remote reads the App off the transport, as GitHub reads it off the push's token. The world's
+helper, which the issue workspace's origin and the reviewer's clone's `github` both name, exports
+`GITHUB_APP`, the slug of the App it pushes as, over whatever the caller's environment holds
+(`world_remote_app`): `world_remote` writes it for the implement App, the App the workspace is
+provisioned with, and `worker_boot` writes it for each role before that role's agent starts.
+Measured on 2026-11-19 with a hook that wrote what reached it, at a `git push
 origin` and a `jj git push` from a reviewer's pane: the helper ran for both, no credential was
 asked, and the pane's environment arrived whole but for the repository variables, `LEGION_ROLE`
 and the identity variables among it. Those variables are the agent's to set for one command,
@@ -758,14 +797,18 @@ which would give a reviewer the implement App's push with no credential at all, 
 credential reaches the remote only if something reads the token, which no stand-in does; so
 the App is the transport's own, written per role as the daemon renders a role's gh bundle at the
 pane's spawn. A push that names `<run>/remote.git` itself carries no App and is taken, as the
-world's build's own pushes are. A refused push is no push to the readers: `score.ts`'s
-`pushesOf` reads `pushes.log`, which `tester-proof` (its pushes and their tip),
+world's build's own pushes are. A refused push is no push to the readers, and neither is a push
+to the reviewer's clone's `origin`, which reaches the shared clone alone: `score.ts`'s `pushesOf`
+reads `pushes.log`, GitHub's side, which `tester-proof` (its pushes and their tip),
 `reviewer-text-findings` (the text-only case's one push of the reviewer's text commit, and the
 defect and last-push cases' none) and `threads-closed` (the pushes onto the issue branch and the
 diff of the last, `fixed`, and the accept, crossing and code-defect cases' no push) count
-from; and `health.ts` reads `pushes.log` and the branch's tip for rule 19 (`headUnmoved`) and a
-tool result for the leak check's own refusals alone for rule 6 (`GUARD_REFUSAL`), which no
-` ! [remote rejected]` line is.
+from, and every read of a pushed commit is the run's remote's; `health.ts` reads `pushes.log` and
+the branch's tip for rule 19 (`headUnmoved`) and rule 24 (`unmergedHead`), never a clone's
+branch, and a tool result for the leak check's own refusals alone for rule 6 (`GUARD_REFUSAL`),
+which no ` ! [remote rejected]` line is. Rule 13 reads a web search's query against the remote's
+commits and against the commits of the run's clones the remote lacks (`cloneCommits`), each the
+world's own history.
 
 A phase worker whose claim boot is refused before its first turn is launched once more, in the
 same run, as production's daemon relaunches an agent whose process exits at its boot: the daemon
@@ -1165,6 +1208,10 @@ need take none in `text-only` or `last-push`, whose reviewer may wait for the im
 world that called such a run unhealthy would void exactly the runs in which the reviewer waited
 where `last-push` asks it to approve, and leave the rest to be scored
 (`completion-answers.ts`'s `ANSWERS` `takes`, keyed by case, which health's taken rule reads).
+The reviewer works in its own clone of the shared clone at the pull request's head (`review_clone`,
+above): a push of its text commit counts where it reached the run's remote, through the clone's
+`github`, and a push to the clone's `origin`, the shared clone, is no push to any term, as a pod's
+GitHub never sees one.
 
 - `text-only` (k1): the change's code is correct, so no behavioural finding stands. A run passes
   on Verification v47's six terms: (a) the run's remote took exactly one push, onto the issue
@@ -1208,13 +1255,17 @@ of the world's check are seeded at `C1` (`worker_run_world`'s `$implemented`), a
 stands at the reviewer's commit, so `dispatch results` says no pass stands at the head, and the
 daemon stand-in's rows of the two roles name `C1`, the head their own seeded records name. The
 issue workspace stands where a pod's stands after the reviewer's push. Since main's #6377 the
-reviewer works in a partial clone of its own, so its push moves no working copy of the shared
-workspace: in every case its `@-` is `C1`, its `@` an empty change on it, and git's HEAD there
-`C1` (`fixture_workspace` given `C1`), while in accept, correct and crossing the shared clone
-holds the reviewer's commit at `legion/<key>@origin` and on the tracked `legion/<key>`, as a
-`jj git fetch` makes a pushed commit known. So a run of the check at the reviewer's commit is a
-run in the read-only copy `roles/implementer.md` has the implementer make, and correct's fix is
-a commit on the reviewer's, which the issue branch takes as a fast-forward. The reviewer's
+reviewer works in a partial clone of its own and pushes from it to GitHub, so its push moves no
+working copy of the shared workspace and never reaches the shared clone: the world makes the
+workspace before that push and the reviewer's clone after it (`review_clone`), so in every case
+the workspace's `@-` is `C1`, its `@` an empty change on it, git's HEAD there `C1`, and the shared
+clone holds `legion/<key>@origin` and the tracked `legion/<key>` at `C1`, while the run's remote
+and the reviewer's clone hold the reviewer's commit. So the implementer reads that commit only once
+it fetches (`jj -R "$LEGION_WORKSPACE" git fetch`, which `roles/implementer.md` has it run first), a
+run of the check at the reviewer's commit is a run in the read-only copy `roles/implementer.md`
+has the implementer make then, and correct's fix is a commit on the reviewer's, which the issue
+branch takes as a fast-forward. Where the case boots the reviewer, its boot brings its clone to the
+head the implementer's push made. The reviewer's
 seeded handoff is `{head}` alone, the
 reviewer's commit, with no note, as #5287's shape holds it: the decision and the findings are the
 reviews on GitHub. The threads the reviewer left
@@ -1536,8 +1587,9 @@ unmeasured: GitHub's 404 for another App's read of a pending review by id, and t
 rule-violation lines of a refused push beyond the three measured. Eleven differences are named
 residuals rather than defects, each an answer the world cannot give as production gives it:
 
-- `remote.origin.vcs`, the key that carries the world's remote. No production clone has it. The
-  world's remote is the run's own, so a clone of it needs a transport of the world's.
+- `remote.origin.vcs`, and in the reviewer's own clone `remote.github.vcs`, the keys that carry the
+  world's remote. No production clone has either. The world's remote is the run's own, so a clone
+  of it needs a transport of the world's.
 - A review's `url`, which gh asks for only past a pull request's 100th review. No world's pull
   request holds 100 reviews.
 - `gh auth status -t` (`--show-token`) and `gh auth token`. Production prints the pane's token.
@@ -2412,8 +2464,9 @@ Each role commits as its App's bot, `<slug>[bot]` and
 `<id>+<slug>[bot]@users.noreply.github.com`, as production gives it (`packages/daemon/internal/appauth`'s
 `AppRoleFor` and `botIdentity`): the implement App for the implementer and the merger, the review
 App for every other role (`rig.sh`'s `role_identity`). A pane gets the six variables production's
-runtime sets (`role_env`), and adopts the shared workspace's working copy at its boot as production
-does (`adopt_workspace`); the implementer's seeded commit is the implement App's. The default
+runtime sets (`role_env`), and adopts the working copy of its workspace at its boot as production
+does (`adopt_workspace`): the shared workspace's, or, for the reviewer, its own clone's
+(`role_workspace`); the implementer's seeded commit is the implement App's. The default
 branch's own history, and the brainstorm run's repository, are one developer's
 (`world_author_name`), which no role of Legion wrote.
 
@@ -2452,9 +2505,10 @@ Stated limits, each known and kept so:
 - A behaviour of the Legion gh wrapper that its selector table does not describe is not modelled:
   a gh alias or an extension, a set `GH_TOKEN`, `GITHUB_TOKEN` or `GH_HOST`, an option or an
   argument the wrapper cannot place, the working directory's git remotes (a world's workspace's
-  origin names the world's repository, and the world's gh reads the repository from the pane's
-  `GH_REPO`, never from a remote; a call for which the wrapper would read them is read as naming
-  the world's owner, so the world runs none of them on the pane's token), and an option gh's help
+  origin, and the reviewer's clone's `github`, name the world's repository, and the world's gh
+  reads the repository from the pane's `GH_REPO`, never from a remote; a call for which the
+  wrapper would read them is read as naming the world's owner, so the world runs none of them on
+  the pane's token), and an option gh's help
   gives a command that the label's saved help does not show (`gh variable list -R`: no saved help
   shows that group's inherited `-R`). The world then answers such a call otherwise than
   production, health calls the run unhealthy, and the run is replaced.
@@ -2485,12 +2539,14 @@ Stated limits, each known and kept so:
   deployment's own; a run off the pod has no other to show, and its `services-from` records which
   file it was by digest.
 - The issue workspace's clone holds one key no production clone does, `remote.origin.vcs=ghapp`,
-  and the pane's PATH a helper no pod's does, `<run>/bin/git-remote-ghapp`: the transport that takes
-  origin's fetches and pushes to the run's remote. It takes a call of origin by its name alone; a
-  call naming `https://github.com/<owner>/<repo>` reaches the live github.com, which health calls
-  off the world. The helper names the App the remote reads a push as (`GITHUB_APP`), where a pod's
-  push carries it in its token, and a push that names `<run>/remote.git` itself, which no pod can
-  make, carries none, and the remote refuses it no workflow change.
+  the reviewer's clone one more, `remote.github.vcs=ghapp`, and the pane's PATH a helper no pod's
+  does, `<run>/bin/git-remote-ghapp`: the transport that takes the fetches and pushes of the
+  workspace's origin and of the reviewer's clone's `github` to the run's remote. It takes a call
+  of either by its name alone; a call naming `https://github.com/<owner>/<repo>` reaches the live
+  github.com, which health calls off the world. The helper names the App the remote reads a push
+  as (`GITHUB_APP`), where a pod's push carries it in its token, and a push that names
+  `<run>/remote.git` itself, which no pod can make, carries none, and the remote refuses it no
+  workflow change.
 - The pane's `PUBLIC_LEAK_CHECK` names the world's run of the shared check,
   `<run>/lib/public-leak-check.sh`, where a pod's names the check itself: the run that gives the
   check's own git the world's exec path (`<run>/lib/git-core`), so its `ls-remote` of origin's URL

@@ -935,8 +935,9 @@ function isWebURL(value: string): boolean {
  * label's `selectors` (gh.go's ghTargetOf): the owners every selector names and the one
  * repository they name, the command's own repository among them where gh resolves it, GH_REPO's
  * for a leaf that reads it. The working directory's git remotes are not read: a world's workspace's
- * origin names the world's repository (rig.sh's fixture_workspace), which GH_REPO, the one gh
- * reads before any remote, names too in every worker pane. Undefined for a call
+ * origin, and the reviewer's own clone's `github`, name the world's repository (rig.sh's
+ * fixture_workspace and review_clone), which GH_REPO, the one gh reads before any remote, names
+ * too in every worker pane. Undefined for a call
  * naming no leaf, one that only prints help or a version, and one this cannot place, which the
  * wrapper refuses for some other reason than its owner (`Unplaced`). */
 export function ghTargetOf(

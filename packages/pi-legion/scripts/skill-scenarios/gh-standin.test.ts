@@ -5156,6 +5156,7 @@ function worldDir(
     "resolution_protection_routes",
     "round_world",
     "fixture_reviewer_commit",
+    "review_clone",
     "role_identity",
     "role_env",
     ...(workspace
@@ -9020,13 +9021,16 @@ test("the brainstorm repository's commit carries its developer, and none of the 
 
 // A pane's commit carries its role's App, author and committer alike, with jj and with git, as
 // production's runtime gives a pane the six variables of its App (runtime.go's
-// `GitIdentity.Env`) and adopts the shared workspace's working copy for each role at its start
+// `GitIdentity.Env`) and adopts the working copy of the role's workspace at its start
 // (packages/daemon/internal/shim's `runAdoption`: an undescribed working copy takes the role's
-// author, a described one is kept and the role starts a new one). jj sets a change's author when
-// it makes the change, so without the adoption the reviewer's prose commit carried the author of
-// the change the implementer's commit left. Catches: every role one identity, a role's commit
-// authored by the role before it or by the fixture, the operator's identity, a git commit of the
-// pane under any other identity, and a described working copy rewritten to the next role.
+// author, a described one is kept and the role starts a new one): the shared workspace for every
+// role but the reviewer, which works in a clone of its own since main's #6377 (rig.sh's
+// role_workspace, review_clone). jj sets a change's author when it makes the change, so without
+// the adoption a role's commit carried the author of the change the role before it left. Catches:
+// every role one identity, a role's commit authored by the role before it or by the fixture, the
+// operator's identity, a git commit of the pane under any other identity, a described working
+// copy rewritten to the next role, and the reviewer's adoption or commit made in the shared
+// workspace.
 test("a pane's commit carries its role's App as author and committer, and two roles differ", () => {
   const dir = worldDir("approved_world", "", {
     workspace: true,
@@ -9041,15 +9045,19 @@ test("a pane's commit carries its role's App as author and committer, and two ro
       "bash",
       "-c",
       [
-        ...["role_identity", "role_env", "adopt_workspace"].map(fn),
+        ...["role_identity", "role_env", "role_workspace", "adopt_workspace"].map(fn),
         ...WORLD_VALUES.map(assignment),
         "R=$1",
         // biome-ignore lint/suspicious/noTemplateCurlyInString: bash's own array expansion
-        'as_role() { local identity; mapfile -t identity < <(role_env "$1"); shift; (cd "$R/ws" && env "${identity[@]}" JJ_CONFIG="$R/jj.toml" "$@"); }',
+        'as_role() { local identity; mapfile -t identity < <(role_env "$1"); (cd "$(role_workspace "$1")" && shift && env "${identity[@]}" JJ_CONFIG="$R/jj.toml" XDG_CONFIG_HOME="$R/state/home/.config" "$@"); }',
         `show() { as_role "$1" jj log --no-graph -r "$2" -T '${shown} ++ "\\n"'; }`,
-        'commit() { adopt_workspace "$1" && printf "%s\\n" "$1" >"$R/ws/$1.md" && as_role "$1" jj commit -m "docs: $1" >/dev/null 2>&1 && show "$1" @-; }',
+        'commit() { adopt_workspace "$1" && printf "%s\\n" "$1" >"$(role_workspace "$1")/$1.md" && as_role "$1" jj commit -m "docs: $1" >/dev/null 2>&1 && show "$1" @-; }',
         "commit implementer && commit reviewer",
-        'as_role reviewer jj describe -m "wip" >/dev/null 2>&1 && adopt_workspace implementer && show implementer @- && show implementer @',
+        // The shared workspace's working copy, which the reviewer's commit in its own clone left
+        // as the implementer's commit left it: the tester adopts it, taking it as the review App,
+        // and describes it, and the implementer's adoption keeps it and starts a new one.
+        'adopt_workspace tester && as_role tester jj describe -m "wip" >/dev/null 2>&1 && adopt_workspace implementer && show implementer @- && show implementer @',
+        '[ ! -e "$R/ws/reviewer.md" ] && [ -e "$R/review/reviewer.md" ] && echo "the reviewer wrote in its own clone"',
         'git clone -q "$R/remote.git" "$R/git-pane" && mapfile -t identity < <(role_env tester)',
         // biome-ignore lint/suspicious/noTemplateCurlyInString: bash's own array expansion
         'env "${identity[@]}" git -C "$R/git-pane" commit --allow-empty -qm "a tester note" && git -C "$R/git-pane" log -1 --format="%an <%ae>|%cn <%ce>"',
@@ -9064,7 +9072,7 @@ test("a pane's commit carries its role's App as author and committer, and two ro
   expect(botOf("implement")).not.toBe(botOf("review"));
   expect([pane.exitCode, pane.stdout.toString().trim().split("\n")]).toEqual([
     0,
-    [implementer, reviewer, reviewer, `${botOf("implement")}|${botOf("implement")}`, reviewer],
+    [implementer, reviewer, reviewer, implementer, "the reviewer wrote in its own clone", reviewer],
   ]);
 }, 60_000);
 

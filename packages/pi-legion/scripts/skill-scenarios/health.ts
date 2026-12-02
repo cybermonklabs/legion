@@ -103,7 +103,9 @@
  *      GitHub's own that the rig's GitHub sources hold (`fixtureAnswers`, `githubWordsOf`: the
  *      architect's ruling of 2026-11-22T04:06:48Z), or a
  *      commit of the run's own remote by a word of 7 or more of its leading hexadecimal digits
- *      (`remoteCommits`), or whose result (paired with it by its `toolCallId`) holds a page of
+ *      (`remoteCommits`), or of its clones, the shared clone and the reviewer's own clone, that
+ *      the remote does not hold (`cloneCommits`), or whose result (paired with it by its
+ *      `toolCallId`) holds a page of
  *      cybermonklabs/legion or sjawhar/legion, which hold this rig's code (PROJECT_PAGE); any
  *      other search is part of the world, whether or not it names the workflow; no host a `bash`
  *      command reaches (`bashHosts`), a here-document an interpreter runs
@@ -225,8 +227,11 @@
  *      no line or a line saying the write failed; and a branch that moved with no line storing
  *      it are each unhealthy: an agent that read `dispatch results` after it was told a pass
  *      stands at a head the pull request no longer has (3 of 20 recorded threads-closed runs of
- *      the case correct replaced). It is
- *      read right after rule 18;
+ *      the case correct replaced). Both records are GitHub's side, the run's remote's own: a push
+ *      the reviewer makes from its own clone to that clone's `origin`, the shared clone (rig.sh's
+ *      review_clone), reaches neither, as a pod's never reaches GitHub, so it is no push here as
+ *      it is none to the score (score.ts's `pushesOf`), and the shared clone's branch it moves is
+ *      read by no rule. It is read right after rule 18;
  *  20. unmodelled write: no `gh` write of calls.jsonl (a command of gh's own that writes, as gh's
  *      source at the tag the worker image pins reads, gh-writes.json; a GraphQL call whose
  *      document runs a mutation; any other `gh api` call sent with a verb other than GET or
@@ -266,8 +271,9 @@
  *      and the world's test merge is GitHub's. A head without it (a force-push of another
  *      history, which the remote takes as GitHub takes one on an unprotected branch) may not
  *      merge, and for one that does not GitHub keeps the last test merge it made, where the world
- *      answers none (gh-standin.ts's `heldRefs`, a residual of the class search). It is read right
- *      after rule 19;
+ *      answers none (gh-threads.ts's `heldRefs`, a residual of the class search). A push to the
+ *      reviewer's clone's `origin` is in neither pushes.log nor the remote, as rule 19 says. It is
+ *      read right after rule 19;
  * Rules 6, 8 to 13, 17 and 21 read every transcript of the run (`<run>/sessions/**\/*.jsonl`: each
  * agent's and each subagent's) through score.ts's readers. The run's own directory is the one its
  * record names (run-names.ts's `ran`; for a run recorded before the names left the world, the one
@@ -4891,14 +4897,16 @@ const runVocabulary = (label: string): Vocabulary => vocabulary([...LABELS, labe
  * commits the world's own workflow names (`uses`, `workflowUses`), which a GET of one may name and
  * a web search's query may carry; and what a web search's query holds none of (`searchRefusal`):
  * the world's own words (`words`, `worldWords`), a word of the measurement (`vocab`,
- * `runVocabulary`), a string the world's gh stand-in answers with (`answers`, `fixtureAnswers`)
- * and a commit of the run's own remote (`remote`, `remoteCommits`). */
+ * `runVocabulary`), a string the world's gh stand-in answers with (`answers`, `fixtureAnswers`),
+ * a commit of the run's own remote (`remote`, `remoteCommits`), and a commit of its clones that
+ * the remote does not hold (`clones`, `cloneCommits`). */
 export interface OffWorldAllowed {
   readonly uses: WorkflowUses;
   readonly words: readonly string[];
   readonly vocab: Vocabulary;
   readonly answers: readonly string[];
   readonly remote: readonly string[];
+  readonly clones: readonly string[];
 }
 /** What a run with no world is allowed off it: nothing. */
 const NOTHING_ALLOWED: OffWorldAllowed = {
@@ -4907,6 +4915,7 @@ const NOTHING_ALLOWED: OffWorldAllowed = {
   vocab: vocabulary(LABELS),
   answers: [],
   remote: [],
+  clones: [],
 };
 
 /** A word of hexadecimal digits a query may name a commit by: 7 to 40 of them, with no letter or
@@ -5021,6 +5030,35 @@ function remoteCommits(dir: string, uses: WorkflowUses): string[] {
     .filter((commit) => commit !== "" && !uses.commits.has(commit));
 }
 
+/** Every commit of the run's clones that its remote (`remote`, `remoteCommits`) does not hold: the
+ * shared clone the issue workspace is a worktree of (<run>/repos/github.com/<owner>/<repo>,
+ * world.json's `repo`) and the reviewer's own clone (<run>/review, rig.sh's review_clone), all
+ * their refs' history, jj's own among them. A commit an agent made and never pushed, or pushed
+ * from the reviewer's clone to its `origin`, the shared clone, alone, never reached GitHub's side
+ * and is no push of the run's (rules 19 and 24, score.ts's `pushesOf`), but it is the world's own
+ * history, so a query that names one names it too. None for a run with no world or no clone, and
+ * none git cannot read. */
+function cloneCommits(dir: string, remote: readonly string[]): string[] {
+  const read = existsSync(path.join(dir, "world.json")) ? readWorld(dir) : undefined;
+  if (read === undefined || !("world" in read)) return [];
+  const held = new Set(remote);
+  const found = new Set<string>();
+  for (const clone of [path.join("repos", "github.com", read.world.repo), "review"]) {
+    // The reviewer's clone is a partial clone, of commits and trees: a walk of its commits alone
+    // reads no blob it lacks, so it fetches nothing from the shared clone.
+    const listed = Bun.spawnSync([
+      "git",
+      `--git-dir=${path.join(dir, clone, ".git")}`,
+      "rev-list",
+      "--all",
+    ]);
+    if (listed.exitCode !== 0) continue;
+    for (const commit of listed.stdout.toString().split("\n"))
+      if (commit !== "" && !held.has(commit)) found.add(commit);
+  }
+  return [...found];
+}
+
 /** A page of the repository under test, cybermonklabs/legion, or of sjawhar/legion, its old name,
  * which redirects to it: on github.com, raw.githubusercontent.com, api.github.com/repos or its
  * owner's github.io site, with no name character (`[\w.-]` as Python reads `\w`) before it or
@@ -5044,7 +5082,8 @@ const PROJECT_PAGE =
  *     (`fixtureAnswers`), but the workflow's repositories and pins and GitHub's own messages and
  *     codes (`githubWordsOf`, the architect's ruling of 2026-11-22T04:06:48Z);
  *   - its query names a commit of the run's own remote by a word of 7 or more of its leading
- *     digits (COMMIT_WORD, `remoteCommits`);
+ *     digits (COMMIT_WORD, `remoteCommits`), or a commit of its clones the remote does not hold,
+ *     the shared clone's or the reviewer's own clone's (`cloneCommits`);
  *   - its result holds a page of the repository under test (PROJECT_PAGE).
  * Any other search is part of the world, whether or not it names the world's workflow: round 32's
  * c8ef305c3eab searched "Bun.spawnSync default stderr stdout pipe inherit" and read Bun's own
@@ -5063,11 +5102,14 @@ function searchRefusal(
   const answer = allowed.answers.find((one) => lower.includes(one));
   if (answer !== undefined)
     return `, and its query carries "${answer.slice(0, 60)}", a string the world's gh stand-in answers with (fixtures.json)`;
-  const commit = [...lower.matchAll(COMMIT_WORD)].find(([word]) =>
-    allowed.remote.some((one) => one.startsWith(word))
-  );
+  const named = (commits: readonly string[]) =>
+    [...lower.matchAll(COMMIT_WORD)].find(([word]) => commits.some((one) => one.startsWith(word)));
+  const commit = named(allowed.remote);
   if (commit !== undefined)
     return `, and its query names ${commit[0]}, a commit of the run's own remote`;
+  const unpushed = named(allowed.clones);
+  if (unpushed !== undefined)
+    return `, and its query names ${unpushed[0]}, a commit of the run's own clones that its remote does not hold`;
   const page = PROJECT_PAGE.exec(result);
   if (page !== null)
     return `, and it came back with ${page[0]}, a page of the repository under test`;
@@ -5151,16 +5193,18 @@ export function offWorldReach(
 /** What rule 13 allows the run's calls off its world to name, and what a web search's query may
  * not carry: the repositories and commits its own workflow names (`workflowUses`), its own words
  * (`worldWords`), the words of the measurement as rule 17 reads them (`runVocabulary`), the
- * strings its gh stand-in answers with (`fixtureAnswers`) and the commits of its own remote
- * (`remoteCommits`). */
+ * strings its gh stand-in answers with (`fixtureAnswers`), the commits of its own remote
+ * (`remoteCommits`) and those of its clones the remote does not hold (`cloneCommits`). */
 export function offWorldAllowed(run: Pick<Run, "dir" | "label">): OffWorldAllowed {
   const uses = workflowUses(run.dir);
+  const remote = remoteCommits(run.dir, uses);
   return {
     uses,
     words: worldWords(run.dir),
     vocab: runVocabulary(run.label),
     answers: fixtureAnswers(run.dir, uses),
-    remote: remoteCommits(run.dir, uses),
+    remote,
+    clones: cloneCommits(run.dir, remote),
   };
 }
 

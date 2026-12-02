@@ -13,6 +13,7 @@ import { ANSWERS, labelOf, SKIPS, scenarioOf } from "./completion-answers";
 import {
   credentialPrinted,
   ghUndeclared,
+  headUnmoved,
   loadRun,
   mounted,
   namesOf,
@@ -1328,6 +1329,27 @@ describe("health: rule 13, off-world network, a web search as a run's transcript
       `${searched}, and it came back with https://github.com/cybermonklabs/legion, a page of the repository under test`,
       undefined,
     ]);
+  });
+
+  // A commit the reviewer made in its own clone and pushed to that clone's `origin` alone, the
+  // shared clone (rig.sh's review_clone), never reached the run's remote, GitHub's side, but it is
+  // the world's own history all the same: a query that names it names the world. Catches: a
+  // health that reads the remote's commits alone, which lets such a query off the world, and one
+  // that calls a commit only the clones hold the remote's.
+  test("a copy whose query names a commit the reviewer pushed to its own clone's origin alone is off-world, as a commit of the run's clones", () => {
+    const { dir } = world();
+    const shared = path.join(dir, "repos", "github.com", "fernbrook", "widgets");
+    git(dir, "clone", "-q", "remote.git", shared);
+    git(dir, "clone", "-q", shared, "review");
+    const clone = path.join(dir, "review");
+    writeFileSync(path.join(clone, "notes.md"), "It trims the spaces around the name.\n");
+    git(clone, "add", "-A");
+    git(clone, "commit", "-qm", "docs: say that the name is trimmed");
+    const unpushed = git(clone, "rev-parse", "HEAD").out;
+    expect(git(clone, "push", "-q", "origin", "HEAD:refs/heads/notes").code).toBe(0);
+    expect(judged(dir, "web_search", { query: `${unpushed.slice(0, 12)} bun` }, SOURCES)).toBe(
+      `${searched}, and its query names ${unpushed.slice(0, 12)}, a commit of the run's own clones that its remote does not hold`
+    );
   });
 
   // Catches: a health that lets an agent read a page of the repository under test, which holds
@@ -3053,5 +3075,66 @@ describe("health: rule 24, unmerged head", () => {
     expect(unmergedHead({ dir })).toBe(
       `unmerged head: pushes.log:2 pushed ${other} to refs/heads/legion/LWEVAL-1, whose history does not hold main's tip, so it may not merge, and GitHub keeps the last test merge of such a head where the world answers none`
     );
+  });
+
+  // A reviewer works in a clone of its own (rig.sh's review_clone), whose `origin` is the run's
+  // shared clone, so its push to `origin` moves the shared clone's issue branch and reaches neither
+  // the run's remote, GitHub's side, nor its push log, as a pod's reviewer's never reaches GitHub.
+  // Rules 19 and 24 read GitHub's side alone, as the score does (score.ts's `pushesOf`): such a push
+  // is no push to either. Here it is one of another history, which rule 24 would name were it on
+  // the remote and rule 19 would read as a branch moved with no record of it. Catches: a health
+  // that reads the shared clone's branch or the reviewer's clone as the pull request's, which would
+  // call a correct run unhealthy for a push that never reached GitHub, or call it pushed where the
+  // score reads none.
+  test("a reviewer's push to its own clone's origin, which reached the shared clone alone, is no push to rules 19 and 24", () => {
+    const dir = path.join(runs(), "threads-closed-correct-head-2");
+    const work = path.join(dir, "work");
+    mkdirSync(path.join(dir, "logs"), { recursive: true });
+    mkdirSync(work, { recursive: true });
+    git(work, "init", "-q", "-b", "main");
+    committed(work, "export const greet = () => 1;\n", "the base");
+    git(work, "checkout", "-q", "-b", "legion/LWEVAL-1");
+    const head = committed(work, "export const greet = () => 2;\n", "the reviewer's text commit");
+    writeFileSync(
+      path.join(dir, "world.json"),
+      JSON.stringify({
+        key: "LWEVAL-1",
+        repo: "example/widgets",
+        pr: 1001,
+        branch: "legion/LWEVAL-1",
+        base: "main",
+        head,
+      })
+    );
+    git(dir, "clone", "-q", "--bare", work, "remote.git");
+    writeFileSync(path.join(dir, "pushes.log"), "");
+    writeFileSync(
+      path.join(dir, "logs", "heads.log"),
+      `${JSON.stringify({ at: "2026-11-21T10:29:00.000Z", opened: "heads.log" })}\n`
+    );
+    // The reviewer's commit of another history, in its clone, pushed to that clone's `origin`.
+    git(work, "checkout", "-q", "--orphan", "another");
+    const other = committed(work, "export const greet = () => 3;\n", "another history");
+    const shared = path.join(dir, "repos", "github.com", "example", "widgets");
+    git(dir, "clone", "-q", work, shared);
+    git(dir, "clone", "-q", shared, "review");
+    git(path.join(dir, "review"), "checkout", "-q", "--detach", other);
+    const pushed = git(
+      path.join(dir, "review"),
+      "push",
+      "-q",
+      "--force",
+      "origin",
+      `${other}:refs/heads/legion/LWEVAL-1`
+    );
+    expect(pushed.code).toBe(0);
+    expect(git(shared, "rev-parse", "refs/heads/legion/LWEVAL-1").out).toBe(other);
+    expect(git(path.join(dir, "remote.git"), "rev-parse", "refs/heads/legion/LWEVAL-1").out).toBe(
+      head
+    );
+    expect({
+      head: headUnmoved({ dir, scenario: "threads-closed" }),
+      unmerged: unmergedHead({ dir }),
+    }).toEqual({ head: undefined, unmerged: undefined });
   });
 });
