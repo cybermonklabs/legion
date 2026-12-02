@@ -12,7 +12,7 @@ import (
 )
 
 // The holders below the first issue that waits for a slot are counted in the line's own order
-// (spec R6, BelowFirstWaiting), which is Waiting's: the band of the priority that places each
+// (BelowFirstWaiting), which is Waiting's: the band of the priority that places each
 // comes first, and within one band the Dispatch rank of its tree root and then its own. Each row
 // is read over the line Waiting builds from the records.
 //

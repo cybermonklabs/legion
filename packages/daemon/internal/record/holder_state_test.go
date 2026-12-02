@@ -53,7 +53,7 @@ func holderTimeSaid(at *time.Time) string {
 	return at.Format(time.RFC3339)
 }
 
-// The state of a slot holder and the time it entered it (spec R6), one row for each way a holder
+// The state of a slot holder and the time it entered it, one row for each way a holder
 // enters a state, read in its order of precedence: working, stopped, person, issue, idle.
 // Three rows follow for a state whose start the record holds no time for, which a holder whose
 // state began before the record kept that time is: the state stands and its time is absent.

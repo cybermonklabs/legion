@@ -1,7 +1,7 @@
-// Package signals holds R11's signals as the daemon's code defines them: each signal's value at a
-// moment, and the next moment after it at which the signal would cross a limit if no new event
-// came. It imports the standard library alone, so a reader of the signals takes no package of the
-// daemon with it.
+// Package signals holds the admission signals as the daemon's code defines them: each signal's
+// value at a moment, and the next moment after it at which the signal would cross a limit if no
+// new event came. It imports the standard library alone, so a reader of the signals takes no
+// package of the daemon with it.
 //
 // A caller supplies what it knows as plain values: the moments of its holders, kills and waits,
 // the provider's minutes, and where its record holds each signal (Coverage). Coverage edges,
@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-// The signals of R11 by name. The provider's signal is its headroom alone.
+// The signals by name. The provider's signal is its headroom alone.
 const (
 	Idle      = "idle"
 	Queue     = "queue"
@@ -29,15 +29,15 @@ const (
 	Approvals = "approvals"
 )
 
-// order is every signal a limit can name, in R11's order.
+// order is every signal a limit can name, in the order Names gives them.
 var order = []string{Idle, Queue, Provider, Kills, Approvals}
 
-// Names is every signal a limit can name, in R11's order: the idle share, the merge queue's wait,
-// the provider's headroom, the memory guard's kills and the approvals.
+// Names is every signal a limit can name, in the order the spec lists them: the idle share, the
+// merge queue's wait, the provider's headroom, the memory guard's kills and the approvals.
 func Names() []string { return slices.Clone(order) }
 
 // DefaultIdleAfter is d, how long a slot holder has been idle before the idle signal counts it: an
-// hour, as R11 gives it. The comparison also reads d at 10 minutes and at 4 hours.
+// hour, as the spec gives it. The comparison also reads d at 10 minutes and at 4 hours.
 const DefaultIdleAfter = time.Hour
 
 // The spans a signal counts its events over: the merge queue's exits over the 6 hours before a

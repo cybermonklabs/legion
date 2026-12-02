@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
-// Admission by signals (spec R11, R12): a pass admits an entry below P0 that takes a slot of the cap
+// Admission by signals: a pass admits an entry below P0 that takes a slot of the cap
 // by the rule's own half (record.SlotRule.SignalsLet) from the snapshot its caller supplied
 // (Admission.UseSignals) and the kind of the fact it runs for. The rows below are the table of the
 // slot rule's readers (slotRuleReaders) for the choice Signals and the tests of what holds whatever
@@ -34,16 +34,10 @@ func killsSnapshot(kills, limit float64) signals.Snapshot {
 }
 
 // signalsRule is record.MainRule admitting below P0 by signals with the cap as a ceiling
-// (signals.Ceiling), R10's start of a P0 issue outside the cap kept: the rule the rows below name
+// (signals.Ceiling), the start of a P0 issue outside the cap kept: the rule the rows below name
 // signals.
 func signalsRule() record.SlotRule {
 	return ruleWith("signals", func(rule *record.SlotRule) { rule.StartsNow, rule.Signals = true, signals.Ceiling })
-}
-
-// signalsBackoffRule is signalsRule with an allowance in place of the ceiling (signals.Backoff):
-// the rule the rows below name signals-backoff.
-func signalsBackoffRule() record.SlotRule {
-	return ruleWith("signals-backoff", func(rule *record.SlotRule) { rule.StartsNow, rule.Signals = true, signals.Backoff })
 }
 
 // signalAdmission is an admission of cap over acmeProject judging by rule, which reads each issue's
@@ -84,11 +78,10 @@ func passesOfEveryKind() []aPass {
 }
 
 // signalRuleReaders is the rows of the table of the slot rule's readers (slotRuleReaders) for
-// admission by signals, under the main rule and under signals and signals-backoff: a snapshot with
-// one signal over its limit starts no issue below P0 and a P0 issue still starts; a snapshot under
-// every limit starts the next issue at an event's pass and at a deadline's pass and none below P0 at
-// a tick's pass; and the back-off's allowance holds a start the ceiling lets. Each row's main run
-// gives the cap its answer, the snapshot's mode being off.
+// admission by signals, under the main rule and under signals: a snapshot with one signal over its
+// limit starts no issue below P0 and a P0 issue still starts; and a snapshot under every limit
+// starts the next issue at an event's pass and at a deadline's pass and none below P0 at a tick's
+// pass. Each row's main run gives the cap its answer, the snapshot's mode being off.
 func signalRuleReaders() []slotRuleReader {
 	return []slotRuleReader{
 		{
@@ -132,29 +125,6 @@ func signalRuleReaders() []slotRuleReader {
 				"a tick: the trees open of [ACME-262] are []",
 			why: "the daemon's own rule starts the next issue at a tick as at any pass; under a rule that admits by signals the tick " +
 				"starts none below P0, which an event or a signal's deadline starts",
-		},
-		{
-			reader:  "admit's capHold under signals-backoff: the allowance holds a start the ceiling lets",
-			changes: []string{"Signals"},
-			rule:    signalsBackoffRule(),
-			outcome: func(t *testing.T, rule record.SlotRule) string {
-				t.Helper()
-				pool := migratedPool(t)
-				const first, second, queued = "ACME-265", "ACME-266", "ACME-267"
-				acmeRoot(t, pool, first, phase.Implementing, "in_progress", "a", nil, nil)
-				takeSlot(t, pool, first)
-				acmeRoot(t, pool, second, phase.Implementing, "in_progress", "b", nil, nil)
-				takeSlot(t, pool, second)
-				acmeQueuedRoot(t, pool, queued, "c")
-				snapshot := killsSnapshot(0, 2)
-				snapshot.Setbacks = []signals.Setback{{At: fixedNow.Add(-10 * time.Minute), Count: 1}}
-				applyThrough(t, pool, signalAdmission(t, 3, rule, nil, snapshot), "pause", "project-resumed", intake.ProjectResumed{})
-				return openedWord(t, pool, queued)
-			},
-			main:    "the trees open of [ACME-267] are [ACME-267]",
-			changed: "the trees open of [ACME-267] are []",
-			why: "two holders leave a row of the cap of 3 free; after a kill the back-off's allowance is 2, which the two holders " +
-				"fill",
 		},
 	}
 }
@@ -227,9 +197,9 @@ func TestASignalOverItsLimitTakesNoSlotBack(t *testing.T) {
 }
 
 // A tick's pass under a rule that admits by signals gives back each slot the daemon's own rule gives
-// back and starts each P0 issue that R10 starts, and starts no issue below P0: the holder that waits
-// on an unfinished link gives its slot back, the P0 root starts outside the cap, and the root at P1
-// waits for a pass of an event or of a signal's deadline, which then starts it.
+// back and starts each P0 issue outside the cap that it starts, and starts no issue below P0: the
+// holder that waits on an unfinished link gives its slot back, the P0 root starts outside the cap,
+// and the root at P1 waits for a pass of an event or of a signal's deadline, which then starts it.
 func TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) {
 	pool := migratedPool(t)
 	const waiter, blocker, ranked, urgent = "ACME-280", "ACME-281", "ACME-282", "ACME-283"
@@ -274,46 +244,6 @@ func TestAnUnrecordedSignalOrAnUnsetLimitHoldsNoStart(t *testing.T) {
 			applyThrough(t, pool, signalAdmission(t, 3, signalsRule(), nil, tc.snapshot), "pause", "project-resumed", intake.ProjectResumed{})
 			if got := treeOpenForProject(t, pool, acmeProject, queued); got != tc.starts {
 				t.Errorf("the waiting root's tree is open after the pass of an event: %t, want %t", got, tc.starts)
-			}
-		})
-	}
-}
-
-// The back-off starts an issue below P0 only while the holders below P0 are fewer than its allowance,
-// which falls by 90% rounded down, at least 1, at each kill, and rises by 1 for each hour with none,
-// up to the ceiling of 3.
-func TestTheBackoffRuleStartsWithinItsAllowance(t *testing.T) {
-	kill := func(ago time.Duration, count int64) signals.Setback {
-		return signals.Setback{At: fixedNow.Add(-ago), Count: count}
-	}
-	for _, tc := range []struct {
-		name     string
-		holders  int
-		setbacks []signals.Setback
-		pass     int
-		starts   bool
-	}{
-		{"allowance 2 after a kill, two holders", 2, []signals.Setback{kill(10*time.Minute, 1)}, 0, false},
-		{"allowance 2 after a kill, one holder", 1, []signals.Setback{kill(10*time.Minute, 1)}, 0, true},
-		{"an hour with no kill gives the allowance back at a deadline", 2, []signals.Setback{kill(61*time.Minute, 1)}, 1, true},
-		{"allowance 1 and a third kill stays 1, one holder", 1, []signals.Setback{kill(20*time.Minute, 2), kill(10*time.Minute, 1)}, 0, false},
-		{"allowance 1 and a third kill stays 1, no holder", 0, []signals.Setback{kill(20*time.Minute, 2), kill(10*time.Minute, 1)}, 0, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			for i := range tc.holders {
-				key := fmt.Sprintf("ACME-%d", 290+i)
-				acmeRoot(t, pool, key, phase.Implementing, "in_progress", fmt.Sprintf("a%d", i), nil, nil)
-				takeSlot(t, pool, key)
-			}
-			const queued = "ACME-295"
-			acmeQueuedRoot(t, pool, queued, "z")
-			snapshot := killsSnapshot(0, 2)
-			snapshot.Setbacks = tc.setbacks
-			passes := passesOfEveryKind()
-			passes[tc.pass].apply(t, pool, signalAdmission(t, 3, signalsBackoffRule(), nil, snapshot))
-			if got := treeOpenForProject(t, pool, acmeProject, queued); got != tc.starts {
-				t.Errorf("the waiting root's tree is open after %s: %t, want %t", passes[tc.pass].name, got, tc.starts)
 			}
 		})
 	}

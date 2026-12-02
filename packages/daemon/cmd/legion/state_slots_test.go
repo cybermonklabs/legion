@@ -50,7 +50,7 @@ func (s slotsStateSource) State(ctx context.Context, tx pgx.Tx) (api.State, []su
 		return api.State{}, nil, err
 	}
 	state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: slotsProject, Steps: s.steps,
-		Claims: claims, Now: s.now, Cap: s.cap})
+		Claims: claims, HolderClaims: record.HolderClaimsOf(claims), Now: s.now, Cap: s.cap})
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -65,7 +65,7 @@ func (slotsStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []sup
 	return api.State{}, nil, nil
 }
 
-// slotsLinePattern is the slots line as the spec writes it (R6), with a group for every number
+// slotsLinePattern is the slots line as the spec writes it, with a group for every number
 // and every oldest time it prints, the number of P0 holders after the slots in use included. A
 // count with no known time prints no oldest, and the last sentence names the first issue that
 // waits for a slot or says that none waits.
@@ -98,7 +98,7 @@ func slotsLineMinute(at *time.Time) string {
 	return at.UTC().Format("2006-01-02T15:04Z")
 }
 
-// R6's last clause, through every surface that reads the slots: one project's records, a tick
+// The slots reading is the same through every surface that reads it: one project's records, a tick
 // applied to them through the daemon's own handler chain (intake.ApplyFact over admit.Handlers),
 // and then the state the daemon's own projection reads of the same records, served by the real
 // state route. The text line `legion state` prints, the `admission.slots` of `legion state

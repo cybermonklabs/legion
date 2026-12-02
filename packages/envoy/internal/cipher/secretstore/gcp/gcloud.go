@@ -109,8 +109,7 @@ type gcloudSettings struct {
 // GcloudSettingsDeadline, as main's do not. The read only names whom a login's token acts as,
 // which R2 makes best effort, so a gcloud that has not answered by then leaves the principal
 // unknown (unreadPrincipal) and the command goes on; each gcloud run starts a Python interpreter,
-// which on a loaded machine takes seconds, so the bound leaves room for that. The CLI's own tests
-// time against it.
+// which on a loaded machine takes seconds, so the bound leaves room for that.
 const DefaultGcloudSettingsDeadline = 5 * time.Second
 
 // readGcloudSettings runs `gcloud config list` under gcloud's settingsDeadline, on gcloud's clock.

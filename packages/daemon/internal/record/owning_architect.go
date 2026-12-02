@@ -34,11 +34,11 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 }
 
 // NoticeStartsAtParent is whether the owner walk for a notice of kind, about role's claim, starts
-// at its issue's parent (OwningIssue's fromParent) rather than at the issue itself. Two notices do.
-// A child's close or status change: it tells of the child's own run starting, leaving, coming back
-// or closing, which is not the child's own architect to judge (a leave suspends that architect and
-// a close as done retires it, in workflow's leave), and the architect above it decides what the
-// rest of the tree does. And a worker-died, a worker-stalled, a provider-errors or a
+// at its issue's parent (OwningIssue's fromParent) rather than at the issue itself.
+// A child's close or status change is for the architect above it to act on: that architect
+// decides what the rest of the tree does. A pr-merged-into-base also starts at the parent,
+// because this merge does not close the issue and the architect above the child can end it.
+// A worker-died, a worker-stalled, a provider-errors or a
 // claim-write-refused about an issue's own architect (role is claim.RoleArchitect): the notice is
 // about that architect, so the architect above it must hear it, and the tree root's own
 // architect, which has none above it, hears its own worker-died and worker-stalled (the walk from
@@ -56,7 +56,7 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	aboutItsArchitect := role == claim.RoleArchitect &&
 		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
-	return aboutItsArchitect || kind == "child-closed" || kind == "child-status"
+	return aboutItsArchitect || kind == "child-closed" || kind == "child-status" || kind == PRMergedIntoBaseNotice
 }
 
 // OwningIssue is the key of the issue whose architect owns issue: the nearest issue at or above

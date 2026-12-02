@@ -93,6 +93,8 @@ packages/daemon:
       - internal/bootprobe
       - internal/testtmp
       - internal/redact
+      - internal/fleetalert
+      - internal/timewords
       - internal/runtime
       - internal/registry
       - internal/store/storetext
@@ -356,6 +358,8 @@ packages/envoy:
       - internal/dispatch/testlimits
       - internal/dispatch/model
       - internal/dispatch/accesslog
+      - internal/dispatch/accesslog/accesslogtest
+      - internal/dispatch/searchorigin
       - internal/dispatch/horizontest
       - internal/dispatch/pmdoc/heavybodies
       - internal/dispatch/benchtime
@@ -481,6 +485,9 @@ packages/envoy:
       - internal/shapetest
       - testparallel
       - testpool
+      - testexec
+      - programfile
+      - lockwaittest
       - fileerr
       - githubrate
       - httpoutage

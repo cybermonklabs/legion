@@ -49,7 +49,7 @@ func (f *slotsLine) hold(issue record.Issue) {
 }
 
 // The slots reading counts the holders below the first issue that waits for a slot in the line's
-// own order (spec R6): by the band of the priority that places each first, and within one band by
+// own order: by the band of the priority that places each first, and within one band by
 // its tree root's rank and then its own. The line is the one record.Waiting builds over the
 // records, and the reading is SlotsReading, the one the state and the tick both read.
 //

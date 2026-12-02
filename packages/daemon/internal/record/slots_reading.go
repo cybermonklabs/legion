@@ -58,8 +58,8 @@ type SlotsReading struct {
 	WaitOnlyForSlot StateCount `json:"waitOnlyForSlot"`
 	// StartedWithoutSlot is reading (b): every started issue before its review that holds no slot,
 	// its waits on other issues included: each member of the line's returned part that holds no
-	// slot, and each started parent that waits in awaiting_children holding none
-	// (cybermonklabs/legion#4592), which stands in no line.
+	// slot, and each started parent that waits in awaiting_children holding none, which stands in
+	// no line.
 	StartedWithoutSlot StateCount        `json:"startedWithoutSlot"`
 	BelowFirstWaiting  BelowFirstWaiting `json:"belowFirstWaiting"`
 	// Line is the reading as the one sentence SlotsLine writes, and nothing else writes.
@@ -114,9 +114,8 @@ type SlotHolder struct {
 //
 // A holder is counted below the first issue that waits for a slot where it comes after it in the
 // line's own order (rankedIssue.before): first by the band of the priority that places each, the
-// entry's LineEntry.Priority and the holder's SlotHolder.Priority, which are NoPriority on both
-// sides under a rule that does not band the line; then by the Dispatch rank of its tree root and
-// its own.
+// entry's LineEntry.Priority and the holder's SlotHolder.Priority; then by the Dispatch rank of
+// its tree root and its own.
 func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waitingParents []Issue) SlotsReading {
 	reading := SlotsReading{InUse: len(holders), Cap: cap}
 	counts := map[HolderState]*StateCount{
@@ -188,10 +187,9 @@ type rankedIssue struct {
 }
 
 // before says whether r comes before other in the line's own order: by the band of the priority
-// that places each (Priority.band, P0 first and none after P3), which is one band where the rule
-// does not band the line, since each then carries NoPriority; and within one band in the board's
-// order, by their tree roots (RankLess over each root's rank, and its key, which is the tree's)
-// and within one tree by their own records, as the line's starting part is ordered.
+// that places each (Priority.band, P0 first and none after P3); and within one band in the
+// board's order, by their tree roots (RankLess over each root's rank, and its key, which is the
+// tree's) and within one tree by their own records, as the line's starting part is ordered.
 func (r rankedIssue) before(other rankedIssue) bool {
 	if band, otherBand := r.priority.band(), other.priority.band(); band != otherBand {
 		return band < otherBand

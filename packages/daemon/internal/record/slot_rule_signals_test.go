@@ -7,12 +7,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
-// signalRules is the two rules that admit below P0 by signals, as values of the test's own: the
-// daemon's own rule with R10's start of a P0 issue outside the cap and a mode of admission
-// (Signals), signals with the cap as a ceiling and signals-backoff with an allowance.
-func signalRules() (ceiling, backoff SlotRule) {
-	return ruleWith("signals", func(rule *SlotRule) { rule.StartsNow, rule.Signals = true, signals.Ceiling }),
-		ruleWith("signals-backoff", func(rule *SlotRule) { rule.StartsNow, rule.Signals = true, signals.Backoff })
+// signalsRule is the rule that admits below P0 by signals, as a value of the test's own: the
+// daemon's own rule with the start of a P0 issue outside the cap and a mode of admission
+// (Signals), signals with the cap as a ceiling.
+func signalsRule() SlotRule {
+	return ruleWith("signals", func(rule *SlotRule) { rule.StartsNow, rule.Signals = true, signals.Ceiling })
 }
 
 // The daemon's own rule, and the zero rule that names none, name no mode of admission by signals
@@ -42,14 +41,7 @@ func TestASignalRuleDecidesInItsOwnModeAndTheDaemonsRuleInTheSnapshots(t *testin
 		s.Mode = mode
 		return s
 	}
-	history := func(s signals.Snapshot, at time.Time, setbacks ...signals.Setback) signals.Snapshot {
-		s.At, s.Setbacks = at, setbacks
-		return s
-	}
-	kill := signals.Setback{At: now.Add(-30 * time.Minute), Count: 1}
-	later := signals.Setback{At: now.Add(-25 * time.Minute), Count: 1}
-	twoKills := signals.Setback{At: kill.At, Count: 2}
-	ceilingRule, backoffRule := signalRules()
+	ceilingRule := signalsRule()
 	for _, tc := range []struct {
 		name   string
 		rule   SlotRule
@@ -70,16 +62,6 @@ func TestASignalRuleDecidesInItsOwnModeAndTheDaemonsRuleInTheSnapshots(t *testin
 		{"signals, every signal under, a deadline", ceilingRule, signals.PassDeadline, under, 2, signals.Starts},
 		{"signals, every signal under, a tick", ceilingRule, signals.PassTick, under, 2, signals.HeldByTick},
 		{"signals, the holders at the ceiling", ceilingRule, signals.PassEvent, under, 3, signals.HeldByCap},
-		{"signals in its own mode, whatever mode the snapshot names", ceilingRule, signals.PassEvent,
-			history(moded(under, signals.Backoff), now, twoKills), 2, signals.Starts},
-		{"signals-backoff, allowance 3 and a kill gives 2: the holders at 2", backoffRule, signals.PassEvent, history(under, now, kill), 2, signals.HeldByCap},
-		{"signals-backoff, allowance 2: one holder below it", backoffRule, signals.PassEvent, history(under, now, kill), 1, signals.Starts},
-		{"signals-backoff, allowance 1 and a third kill stays 1: one holder", backoffRule, signals.PassEvent, history(under, now, twoKills, later), 1, signals.HeldByCap},
-		{"signals-backoff, allowance 1 and a third kill stays 1: no holder", backoffRule, signals.PassEvent, history(under, now, twoKills, later), 0, signals.Starts},
-		{"signals-backoff, allowance 2 below a ceiling of 3 with nothing for an hour gives 3", backoffRule, signals.PassDeadline,
-			history(under, kill.At.Add(time.Hour), kill), 2, signals.Starts},
-		{"signals-backoff, a signal at its limit", backoffRule, signals.PassEvent, binding, 0, signals.HeldBySignal},
-		{"signals-backoff, a tick", backoffRule, signals.PassTick, under, 0, signals.HeldByTick},
 	} {
 		if got := tc.rule.SignalsLet(tc.kind, tc.s, tc.capped, 3); got != tc.want {
 			t.Errorf("%s: %q decides %q for an entry below P0 at a pass of kind %q with %d holders, want %q",
