@@ -15,19 +15,22 @@ import (
 // delivery settings or a move of a project's default repository, waits for what the pass is busy
 // with when the write commits. Three works of a pass, each up to seconds on a large database,
 // therefore yield to such a write, which so waits for a cancel alone: a page's work after its
-// settings rewrite (page), each check run of the rebuild before its flip (verifyQueued,
-// checkRun) and the flip's first transaction (flipRebuild, T0 below), which writes every day row,
-// member, serving record and mark the rebuild staged.
+// settings rewrite (page); each batch of the rebuild (rebuildBatch), a batch of its walk of a
+// family's day rows (rebuildWalk), a batch of a project's figures walk (foldRebuild) and a check
+// run before its flip (verifyQueued); and the flip's first transaction (flipRebuild, T0 below),
+// which writes every day row, member, serving record and mark the rebuild staged.
 //
 //   - A write that waits as a pass begins is one that pass's pages serve, since they read every
 //     change committed before them, so the pass takes it from its signal first
 //     (RefresherDeps.Writes). Each page takes a write that waits just before it reads the delivery
 //     settings, which it then reads whatever page of the pass it is, and it reads the projects'
 //     default repositories after them (syncDefaults), so it serves that write too.
-//   - A check run, and the flip before it would begin T0, takes a write that waits first: it
-//     begins nothing, and the pass ends with the rebuild pending and the walks' batch kept
-//     (refreshed.yielded), so the next pass, which the write's own change wakes, serves the
-//     write's page first and begins the work again after it.
+//   - A batch of the rebuild, and the flip before it would begin T0, takes a write that waits
+//     first, whatever the pass has built: it begins nothing, and the pass ends with the rebuild
+//     pending and the walks' batch kept (refreshed.yielded), so the next pass, which the write's
+//     own change wakes, serves the write's page first and begins the work again after it. A pass
+//     that has yielded begins no later walk's day, figures batch or batch of the rebuild
+//     (refresh.yields).
 //   - The work runs under a context of its own (watchWrites), which a write that arrives while it
 //     runs cancels: pgx ends the statement in flight (it sends Postgres a CancelRequest and closes
 //     the connection, so the backend aborts the transaction), and a loop of the work's Go code
@@ -37,13 +40,18 @@ import (
 //     it, and the write waits on the signal for the next take. The pass then ends yielded, and the
 //     work runs again in a later pass, after the write's page.
 //
-// What a cancel loses is safe to do again. T0 and a check run are each one transaction, which rolls
-// back whole: a check run's removal of its days from the rebuild's queue (dropVerified) is among
-// its writes, so the queue and the staged rows stand as they stood before it. A page's watch
-// begins once its settings rewrite (syncSettings) has committed, the person's write's own work,
-// which it never cancels, and covers syncKept, syncDefaults, apply and commitPage: what apply
-// wrote before the cancel, in transactions of its own, the next pass writes again, since it reads
-// the same changes from the cursor the page left, which only the page's commit moves.
+// What a cancel loses is safe to do again. T0 and each batch of the rebuild write in one
+// transaction, which rolls back whole; what a batch reads and builds in Go before it writes
+// nothing. A batch of a walk records the walk's position and the first input days it found
+// (eval_rebuild_walks, eval_rebuild_firsts) with its staged rows, a batch of a figures walk the
+// walk's position with its staged figures, and a check run its removal of its days from the
+// rebuild's queue (dropVerified): so the walks, the queue and the staging stand as they stood
+// before it, and the pass, which spends a batch's days of the walks' batch (gapBatch) only once it
+// has committed, leaves them to the next pass to build again. A page's watch begins once its
+// settings rewrite (syncSettings) has committed, the person's write's own work, which it never
+// cancels, and covers syncKept, syncDefaults, apply and commitPage: what apply wrote before the
+// cancel, in transactions of its own, the next pass writes again, since it reads the same changes
+// from the cursor the page left, which only the page's commit moves.
 //
 // A page never cancels for a write it serves: a write it took before its read of the settings
 // committed before that read. One that committed before the read though its notification reached
@@ -245,10 +253,10 @@ func (w *writeWatch) beforeCommit() error {
 }
 
 // watchLockNamespace is the first key of the watch's lock ("YELD"), the transaction advisory lock
-// (watchLockNamespace, 0) that every transaction of a watched page or check run takes in share
-// mode as its first statement (joinWatch) and holds to its end, so the line a cancel logs can say
-// when Postgres ended the transaction the cancel rolled back (watchEnded). No other family of the
-// module's two-key locks takes this first key (duty.leaseNamespace lists them). No other
+// (watchLockNamespace, 0) that every transaction of a watched page or batch of the rebuild takes
+// in share mode as its first statement (joinWatch) and holds to its end, so the line a cancel logs
+// can say when Postgres ended the transaction the cancel rolled back (watchEnded). No other family
+// of the module's two-key locks takes this first key (duty.leaseNamespace lists them). No other
 // transaction takes the lock, so it is in no step of the eval tables' lock order (defaults.go): a
 // watched transaction waits for it only behind the wait of watchEnded, which holds no other lock,
 // and runs only once the pass's watched work has answered, when the pass has no watched

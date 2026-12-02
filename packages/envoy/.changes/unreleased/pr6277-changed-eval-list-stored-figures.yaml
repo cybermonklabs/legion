@@ -20,13 +20,15 @@ body: |-
   settings or a move of a project's default repository, which now notifies
   `dispatch_default_repository` with the project's key, holds it back while the write waits, and
   cancels it, rolled back whole, when the write arrives while it runs; it begins again in a later
-  pass, and each begin, hold and rollback logs an INFO line. The rebuild's checks of the days and
-  figures written while it ran, each one transaction, and a refresher page's work after its
-  settings rewrite yield to such a write the same way: a check rolls back whole, its days left
-  queued, and a page rolls back what it had not committed, its cursors where it found them, which
-  the next pass reads again; a page never yields to a write it serves, and each hold and rollback
-  logs an INFO line. A batch never writes a kept figure
-  over a day a write moved since the rebuild began, which a new table, `eval_rebuild_moved`,
+  pass, and each begin, hold and rollback logs an INFO line. The rebuild's other batches, each one
+  transaction, yield to such a write the same way: each batch of its walks of the day rows and of
+  its figures walks, and each of its checks of the days and figures written while it ran. A batch
+  rolls back whole, its walk where it stood or its days left queued, and the pass begins no other
+  batch of the rebuild; a refresher page's work after its settings rewrite yields too, and rolls
+  back what it had not committed, its cursors where it found them, which the next pass reads
+  again; a page never yields to a write it serves, and each hold and rollback logs an INFO line.
+  A batch of the kept figures never writes one over a day a write moved since the rebuild began,
+  which a new table, `eval_rebuild_moved`,
   records: it folds that batch's days from the rows instead, and its log line says `fell_back`. A
   project's delete deletes its rows there. A
   move of a project's default repository and a rewrite after a delivery settings change mark

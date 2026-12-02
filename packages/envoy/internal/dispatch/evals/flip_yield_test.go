@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -22,8 +23,9 @@ import (
 )
 
 // flip_yield_test.go holds the checks of the refresher's work that yields to a person's write
-// (flip_yield.go): a rebuild's flip whose first transaction yields, a rebuild's check runs and a
-// page's work after its settings rewrite.
+// (flip_yield.go): a rebuild's flip whose first transaction yields, a rebuild's batches (those of
+// its walks of the day rows and of its figures walks, and its check runs) and a page's work after
+// its settings rewrite.
 
 // The statements the tracers of these checks watch for: the read of the cuts a flip marks, a
 // pass's last before the flip's first transaction (stagedMarks), and that transaction's first
@@ -715,14 +717,15 @@ var rebuildTables = []string{
 }
 
 // The messages of the lines a flip's first transaction logs as it begins, as a person's write rolls
-// it back and as it flips, and those a check run and a page log when they yield to a person's write.
+// it back and as it flips, and those a batch of the rebuild (rebuildBatch) and a page log when they
+// yield to a person's write.
 const (
-	flipBegan          = "dispatch: the eval day-row refresher began a flip's first transaction"
-	flipRolledBack     = "dispatch: the eval day-row refresher rolled back a flip's first transaction for a person's write"
-	flipCommitted      = "dispatch: the eval day-row refresher flipped a rebuild"
-	checkRunHeld       = "dispatch: the eval day-row refresher held a rebuild's check run back for a person's write"
-	checkRunRolledBack = "dispatch: the eval day-row refresher rolled back a rebuild's check run for a person's write"
-	pageRolledBack     = "dispatch: the eval day-row refresher rolled back a page for a person's write"
+	flipBegan       = "dispatch: the eval day-row refresher began a flip's first transaction"
+	flipRolledBack  = "dispatch: the eval day-row refresher rolled back a flip's first transaction for a person's write"
+	flipCommitted   = "dispatch: the eval day-row refresher flipped a rebuild"
+	batchHeld       = "dispatch: the eval day-row refresher held a rebuild's batch back for a person's write"
+	batchRolledBack = "dispatch: the eval day-row refresher rolled back a rebuild's batch for a person's write"
+	pageRolledBack  = "dispatch: the eval day-row refresher rolled back a page for a person's write"
 )
 
 // arriveAfter marks the context of a statement once whose answer writeArrival brings its write in
@@ -1007,11 +1010,11 @@ func TestAPersonsWriteCancelsARebuildsCheckRunInFlight(t *testing.T) {
 // (verifyQueued), before its first run, in a test's pass, where no wake is owed and so no rule of an
 // owed wake stops a run (yields). The first run takes the write and begins nothing: the pass ends
 // yielded with work left and the rebuild building, its record, staging and queue (rebuildTables) as
-// they were, and the pass logs one line that it held the run back, naming the write's channel, the
-// run's family and how long the write had waited, and none that it rolled a run back. The next
-// pass, with no write waiting, runs it. Red where a run takes no write before it begins: the run
-// begins, its watch takes the write and rolls it back, which its line says. Not parallel: it reads
-// the default logger's records.
+// they were, and the pass logs one line that it held a batch of the rebuild back, naming the batch a
+// check run, the write's channel, the run's family and how long the write had waited, and none that
+// it rolled a batch back. The next pass, with no write waiting, runs it. Red where a run takes no
+// write before it begins: the run begins, its watch takes the write and rolls it back, which its
+// line says. Not parallel: it reads the default logger's records.
 func TestAPassesFirstCheckRunTakesAPersonsWriteThatWaits(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
@@ -1036,15 +1039,15 @@ func TestAPassesFirstCheckRunTakesAPersonsWriteThatWaits(t *testing.T) {
 		t.Fatalf("read the rebuild's tables as the write arrived: %v", beforeErr)
 	}
 	records := recorder.Records()[seen:]
-	held, rolledBack := logLines(records, checkRunHeld), logLines(records, checkRunRolledBack)
+	held, rolledBack := logLines(records, batchHeld), logLines(records, batchRolledBack)
 	if len(held) != 1 || len(rolledBack) != 0 {
 		t.Fatalf("the pass whose first check run met a person's write waiting logged %d lines of a run held back and %d of a run rolled back; want 1 and 0",
 			len(held), len(rolledBack))
 	}
 	line := held[0]
-	if line["channel"].String() != delivery.SettingsChannel || line["check_family"].String() != walkDelivery {
-		t.Errorf("the line of the run held back names the channel %q and the run's family %q; want %q and %q",
-			line["channel"], line["check_family"], delivery.SettingsChannel, walkDelivery)
+	if line["batch"].String() != batchCheck || line["channel"].String() != delivery.SettingsChannel || line["check_family"].String() != walkDelivery {
+		t.Errorf("the line of the run held back names the batch %q, the channel %q and the run's family %q; want %q, %q and %q",
+			line["batch"], line["channel"], line["check_family"], batchCheck, delivery.SettingsChannel, walkDelivery)
 	}
 	if known, ok := line["known_ms"]; !ok || known.Kind() != slog.KindFloat64 || known.Float64() < 0 {
 		t.Errorf("the line of the run held back states known_ms %v (held %t), want how long the write had waited", known, ok)
@@ -1124,6 +1127,295 @@ func TestACancelledCheckRunLeavesItsDaysInThePassesBatch(t *testing.T) {
 			t.Errorf("the pass after the cancel, with the cancelled pass's batch, left %q queued, a day of the run the cancel rolled back", line)
 		}
 	}
+}
+
+// readsRebuildFirsts matches a read of the first input days the building rebuild's walks of family
+// found (rebuildFirsts), with which each batch of a rebuild's walk of the family begins
+// (beginBatch, loadWalkFirsts).
+func readsRebuildFirsts(family string) func(pgx.TraceQueryStartData) bool {
+	return func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "from eval_rebuild_firsts where rebuild_id = $1 and family = $2") && len(data.Args) > 1 && data.Args[1] == family
+	}
+}
+
+// nextText is a walk's first day not built, as a date, or "none" for a walk to begin.
+func nextText(next *time.Time) string {
+	if next == nil {
+		return "none"
+	}
+	return next.Format(time.DateOnly)
+}
+
+// movedRebuildOutcome is the outcome of the flip (flipOutcomeOf) of a new build's rebuild over the
+// settled, moved delivery history walked two days a pass (corruptDays), with no person's write in
+// its way: what the same rebuild lands as once a write rolled one of its batches back.
+func movedRebuildOutcome(t *testing.T) flipOutcome {
+	t.Helper()
+	r, deliveries := newSettingsRigByIssue(t, 2)
+	r.corruptDays(t, deliveries.Project)
+	r.release("release-build")
+	r.flipRelease(t, func(int) {})
+	return r.flipOutcomeOf(t, "the rebuild that ran with no write")
+}
+
+// rebuildBatchPoint is one step of a batch of a rebuild's walk a person's write arrives at
+// (writeArrival): once arm has matched a statement, the first statement at matches, or, where
+// after is set, the moment it has answered. statement is the step the line of the rollback names
+// (writeWatch.sending).
+type rebuildBatchPoint struct {
+	name, statement string
+	arm, at         func(pgx.TraceQueryStartData) bool
+	after           bool
+}
+
+// expectBatchRolledBack runs, over the settled, moved delivery history walked two days a pass
+// (corruptDays), a new build's rebuild, each pass with a batch of the gap of its own (gapBatch),
+// until a person's write arrives in a batch of kind of its walk key at point, and checks that the
+// write rolled the batch back: the pass ends yielded with work left and the rebuild building, a
+// watch cancelled the statement the write arrived at, the rebuild's record, staging and queue
+// (rebuildTables) hold what they held as the write arrived, the walk stands where it stood as the
+// pass began, the pass spent none of its batch on the walk, and the pass logs one line of the
+// rollback, naming the batch's kind, family, walk and days, the write's channel and project, the
+// step and the times of the rollback (logRollback). The next pass, given the same batch, as the
+// loop gives the pass after a yielded one (runRefresher), builds the batch again: the walk moves
+// past where it stood, the batch's days spent. The passes after it flip the rebuild, which lands
+// as want, the outcome of the same rebuild that ran with no write (movedRebuildOutcome).
+func expectBatchRolledBack(t *testing.T, recorder *logtest.Recorder, kind string, key walkKey, point rebuildBatchPoint, want flipOutcome) {
+	t.Helper()
+	r, deliveries := newSettingsRigByIssue(t, 2)
+	r.corruptDays(t, deliveries.Project)
+	r.release("release-build")
+	r.writes = NewPersonWrites()
+	var before map[string]string
+	var beforeErr error
+	arrival := &writeArrival{writes: r.writes, arm: point.arm, at: point.at, after: point.after, guard: testwait.Context(t),
+		before: func() { before, beforeErr = tablesText(context.Background(), r.database.Pool, rebuildTables) }}
+	r.registry = r.tracedStore(t, arrival)
+	var batch *gapBatch
+	var stood *time.Time
+	var report refreshed
+	seen := 0
+	for passes := 1; !arrival.fired(); passes++ {
+		if passes > 100 {
+			t.Fatalf("100 passes of the rebuild reached no %s", point.name)
+		}
+		if r.count(t, rebuildsFlipped) != 0 {
+			t.Fatalf("the rebuild flipped before a person's write reached %s", point.name)
+		}
+		batch, seen = &gapBatch{}, len(recorder.Records())
+		stood, _ = r.rebuildNext(t, key.family, key.project)
+		report = r.passOf(t, refresherPage, batch)
+	}
+	if beforeErr != nil || before == nil {
+		t.Fatalf("read the rebuild's tables as the write arrived: %v", beforeErr)
+	}
+	after, err := tablesText(t.Context(), r.database.Pool, rebuildTables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range tablesDiffer(after, before) {
+		t.Errorf("the batch a person's write arrived in at %s ran on: %s", point.name, line)
+	}
+	if !report.yielded || !report.walksLeft || r.count(t, rebuildsBuilding) != 1 || r.count(t, rebuildsFlipped) != 0 {
+		t.Errorf("the pass whose batch a person's write arrived in at %s left yielded %t, work left %t, %d rebuilds building and %d flipped; want true, true, 1 and 0",
+			point.name, report.yielded, report.walksLeft, r.count(t, rebuildsBuilding), r.count(t, rebuildsFlipped))
+	}
+	if cancels, unwatched, stuck := arrival.counts(); cancels != 1 || unwatched != 0 || len(stuck) > 0 {
+		t.Errorf("at %s a watch cancelled %d statements, %d ran under no watch and %q waited for a cancel no watch made; want 1, 0 and none",
+			point.name, cancels, unwatched, stuck)
+	}
+	if at, _ := r.rebuildNext(t, key.family, key.project); !sameMoment(at, stood) {
+		t.Errorf("the batch rolled back at %s left its walk at %s, and it stood at %s", point.name, nextText(at), nextText(stood))
+	}
+	spent := rebuildBatchKey(key)
+	if built := batch.built[spent]; built != 0 {
+		t.Errorf("the pass whose batch a person's write rolled back at %s spent %d days of its batch on the walk, and the batch built none", point.name, built)
+	}
+	lines := logLines(recorder.Records()[seen:], batchRolledBack)
+	if len(lines) != 1 {
+		t.Fatalf("the pass logged %d lines of a rebuild's batch rolled back, want 1", len(lines))
+	}
+	line := lines[0]
+	if line["batch"].String() != kind || line["check_family"].String() != key.family || line["check_walk"].String() != key.project ||
+		line["check_days"].Kind() != slog.KindInt64 || line["check_days"].Int64() != int64(r.batch) || line["channel"].String() != delivery.SettingsChannel ||
+		line["project"].String() != "" || line["statement"].String() != point.statement {
+		t.Errorf("the rollback's line names the batch %q of family %q, walk %q and days %v, the channel %q, project %q and statement %q; want %q, %q, %q, %d, %q, none and %q",
+			line["batch"], line["check_family"], line["check_walk"], line["check_days"], line["channel"], line["project"], line["statement"],
+			kind, key.family, key.project, r.batch, delivery.SettingsChannel, point.statement)
+	}
+	expectRollbackTimes(t, "the batch's rollback", line)
+	if t.Failed() {
+		return
+	}
+
+	r.passOf(t, refresherPage, batch)
+	if next, _ := r.rebuildNext(t, key.family, key.project); next == nil || stood != nil && !next.After(*stood) || batch.built[spent] != r.batch {
+		t.Errorf("the pass after the cancel at %s, with the cancelled pass's batch, left the walk at %s, from %s, and spent %d days of the batch on it; want past it, and %d",
+			point.name, nextText(next), nextText(stood), batch.built[spent], r.batch)
+	}
+	for passes := 1; r.count(t, rebuildsFlipped) == 0; passes++ {
+		if passes > 100 {
+			t.Fatal("100 passes after the cancel left the rebuild unflipped")
+		}
+		r.pass(t)
+	}
+	r.expectFlipOutcome(t, want, "the flip after the cancel at "+point.name, "the rebuild with no write")
+	t.Logf("the rollback's line: %v", line)
+}
+
+// TestAPersonsWriteCancelsABatchOfARebuildsWalkInFlight: over the settled, moved delivery history,
+// walked two days a pass, a new build's rebuild runs its delivery walk, and a person's write
+// arrives in its second batch, a case for each step: a day's read of its pull requests, among the
+// batch's day builds, and a statement of the transaction that stages the batch with the walk's
+// progress. The write cancels the batch, which rolls back whole: the walk, its first input days
+// and the staging stand as they stood, the pass spends none of its batch on the walk, and one line
+// logs the rollback; the pass after it builds the batch again, and the flip lands with the result
+// of the same rebuild that ran with no write (expectBatchRolledBack). Red where the batch runs
+// under no watch: it stages its days and moves the walk before the pass ends. Not parallel: it
+// reads the default logger's records.
+func TestAPersonsWriteCancelsABatchOfARebuildsWalkInFlight(t *testing.T) {
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	want := movedRebuildOutcome(t)
+	for _, point := range []rebuildBatchPoint{
+		{name: "a day's read of its pull requests", statement: "its day builds", arm: nth(2, readsRebuildFirsts(walkDelivery)),
+			at: sqlHolds("from delivery_pull_requests", "merged_at >= d.from_at")},
+		{name: "the batch's transaction", statement: "its staged rows' transaction", arm: nth(2, readsRebuildFirsts(walkDelivery)),
+			at: sqlHolds("delete from eval_rebuild_days where rebuild_id = $1 and ($2 = '' or project_key = $2)")},
+	} {
+		t.Run(point.name, func(t *testing.T) {
+			expectBatchRolledBack(t, recorder, batchWalk, walkKey{family: walkDelivery}, point, want)
+		})
+	}
+}
+
+// TestAPersonsWriteCancelsABatchOfARebuildsFiguresWalkInFlight: over the settled, moved delivery
+// history, walked two days a pass, a new build's rebuild, its walks of the day rows done, folds the
+// main project's figures, and a person's write arrives in the first batch of that figures walk, a
+// case for each step: the batch's read of the stored figures it compares, a statement of the
+// transaction that stages the figures with the walk's progress, and, once that transaction's last
+// statement has answered, its check before the commit. The write cancels the batch, which rolls
+// back whole: the walk is still to begin, the staging stands as it stood, the pass spends none of
+// its batch on the walk, and one line logs the rollback; the pass after it builds the batch again,
+// and the flip lands with the result of the same rebuild that ran with no write
+// (expectBatchRolledBack). Red where the batch runs under no watch: it stages its figures and
+// moves the walk before the pass ends. Not parallel: it reads the default logger's records.
+func TestAPersonsWriteCancelsABatchOfARebuildsFiguresWalkInFlight(t *testing.T) {
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	want := movedRebuildOutcome(t)
+	project := deliveryseed.DefaultProject
+	// The read of the first end day of the main project's figures walk, which begins its walk's
+	// first batch (foldRebuild), and the statement of the batch's transaction that records the
+	// walk's progress, its last.
+	begins := func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "join eval_rebuild_days s on s.project_key = o.owner") && len(data.Args) > 0 && data.Args[0] == project
+	}
+	progress := func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "update eval_rebuild_walks set next_day = $4 where rebuild_id = $1 and family = $2 and project_key = $3") &&
+			len(data.Args) > 2 && data.Args[1] == walkFigures && data.Args[2] == project
+	}
+	for _, point := range []rebuildBatchPoint{
+		{name: "the batch's read of the stored figures", statement: "its reads", arm: begins,
+			at: sqlHolds("deploy_repo, fold_key, figures, oldest_updated_at from eval_range_figures")},
+		{name: "the batch's transaction", statement: "its staged figures' transaction", arm: begins,
+			at: sqlHolds("delete from eval_rebuild_range_figures where rebuild_id = $1 and project_key = $2")},
+		{name: "the batch's check before the commit", statement: "its staged figures' transaction", arm: begins, at: progress, after: true},
+	} {
+		t.Run(point.name, func(t *testing.T) {
+			expectBatchRolledBack(t, recorder, batchFigures, walkKey{family: walkFigures, project: project}, point, want)
+		})
+	}
+}
+
+// TestAPassesFirstWalkBatchTakesAPersonsWriteThatWaits: over the settled delivery and Legion
+// histories (seedHistories), a release's rebuild walks each family two days a pass, and a person's
+// write arrives once the second pass has touched the rebuild (touchRebuild), its delivery walk and
+// LEGION's Legion walk each with days left, in a test's pass, where no wake is owed and the walks
+// in the open have nothing to build, so no rule of an owed wake stops a batch (yields). The pass's
+// first batch, of the rebuild's delivery walk, takes the write and begins nothing, and no batch of
+// the rebuild begins after it: the pass ends yielded with work left, the rebuild building and no day
+// built, its record, staging and queue (rebuildTables) as they were, and it logs one line that it
+// held the batch back, naming the batch, its family, walk and days, the write's channel and how
+// long the write had waited, and none that it rolled a batch back. The next pass, with no write
+// waiting, builds the batch. Red where a batch of the rebuild's walk takes no write and runs under
+// no watch, the yields rule alone: it builds its batch, and the pass logs no line that it held one.
+// Red where a pass that held a batch back goes on with its walks: the Legion walk's batch, which
+// finds no write waiting, builds its days. Not parallel: it reads the default logger's records.
+func TestAPassesFirstWalkBatchTakesAPersonsWriteThatWaits(t *testing.T) {
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	r := newRefresherRig(t)
+	_, legion := r.seedHistories(t)
+	r.settle(t)
+	r.batch = 2
+	r.release("release-build")
+	r.writes = NewPersonWrites()
+	// The rebuild's delivery walk and LEGION's Legion walk, and where each stood as the write arrived.
+	walks := []walkKey{{family: walkDelivery}, {family: walkLegion, project: legion.Project}}
+	stood := make([]*time.Time, len(walks))
+	var before map[string]string
+	var beforeErr error
+	arrival := &writeArrival{writes: r.writes, at: nth(2, sqlHolds("update eval_rebuilds set updated_at = now() where id = $1")), after: true,
+		guard: testwait.Context(t),
+		before: func() {
+			before, beforeErr = tablesText(context.Background(), r.database.Pool, rebuildTables)
+			for i, walk := range walks {
+				stood[i], _ = r.rebuildNext(t, walk.family, walk.project)
+			}
+		}}
+	r.registry = r.tracedStore(t, arrival)
+	var report refreshed
+	seen := 0
+	for passes := 1; !arrival.fired(); passes++ {
+		if passes > 100 {
+			t.Fatal("100 passes of the release touched its rebuild less than twice")
+		}
+		seen = len(recorder.Records())
+		report, _ = r.pass(t)
+	}
+	if beforeErr != nil || before == nil {
+		t.Fatalf("read the rebuild's tables as the write arrived: %v", beforeErr)
+	}
+	for i, walk := range walks {
+		if stood[i] == nil || stood[i].After(refresherToday) {
+			t.Fatalf("as the write arrived the rebuild's %s walk of %q stood at %s, and the check needs it with days left", walk.family, walk.project, nextText(stood[i]))
+		}
+	}
+	records := recorder.Records()[seen:]
+	held, rolledBack := logLines(records, batchHeld), logLines(records, batchRolledBack)
+	if len(held) != 1 || len(rolledBack) != 0 {
+		t.Fatalf("the pass whose first batch met a person's write waiting logged %d lines of a batch held back and %d of a batch rolled back; want 1 and 0",
+			len(held), len(rolledBack))
+	}
+	line := held[0]
+	if line["batch"].String() != batchWalk || line["check_family"].String() != walkDelivery || line["check_walk"].String() != "" ||
+		line["check_days"].Kind() != slog.KindInt64 || line["check_days"].Int64() != int64(r.batch) || line["channel"].String() != delivery.SettingsChannel {
+		t.Errorf("the line of the batch held back names the batch %q of family %q, walk %q and days %v, and the channel %q; want %q, %q, none, %d and %q",
+			line["batch"], line["check_family"], line["check_walk"], line["check_days"], line["channel"], batchWalk, walkDelivery, r.batch, delivery.SettingsChannel)
+	}
+	if known, ok := line["known_ms"]; !ok || known.Kind() != slog.KindFloat64 || known.Float64() < 0 {
+		t.Errorf("the line of the batch held back states known_ms %v (held %t), want how long the write had waited", known, ok)
+	}
+	if cancels, unwatched, _ := arrival.counts(); cancels != 0 || unwatched != 1 {
+		t.Errorf("the write arrived at %d statements a watch cancelled and %d no watch ran; want 0 and 1, the rebuild's touch", cancels, unwatched)
+	}
+	if !report.yielded || !report.walksLeft || r.count(t, rebuildsBuilding) != 1 || len(report.days) != 0 {
+		t.Errorf("the pass that held its first batch back left yielded %t, work left %t and %d rebuilds building, and built the days %v; want true, true, 1 and none",
+			report.yielded, report.walksLeft, r.count(t, rebuildsBuilding), report.sorted())
+	}
+	after, err := tablesText(t.Context(), r.database.Pool, rebuildTables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range tablesDiffer(after, before) {
+		t.Errorf("the pass that held its first batch back moved the rebuild: %s", line)
+	}
+	r.pass(t)
+	if next, _ := r.rebuildNext(t, walkDelivery, ""); next == nil || !next.After(*stood[0]) {
+		t.Errorf("the pass after the one held back left the rebuild's delivery walk at %s, where it stood at %s", nextText(next), nextText(stood[0]))
+	}
+	t.Logf("the line of the batch held back: %v", line)
 }
 
 // pageBacklog logs, behind the changes r has drained, a backlog of three changes that name no day,

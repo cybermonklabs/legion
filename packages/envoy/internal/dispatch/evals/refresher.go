@@ -175,11 +175,11 @@ type RefresherDeps struct {
 	// delivery.ChangesChannel.
 	Deliveries <-chan struct{}
 	// Writes is signalled when a person's write commits that the refresher's work yields to
-	// (flip_yield.go: a page's work after its settings rewrite, a rebuild's check runs and its
-	// flip's first transaction), a save of the delivery settings or a move of a project's default
-	// repository: in the server the hub's handlers of delivery.SettingsChannel and
-	// api.DefaultRepositoryChannel (PersonWrites.Note). nil is no signal, and the work yields to
-	// none.
+	// (flip_yield.go: a page's work after its settings rewrite, a rebuild's batches, those of its
+	// walks, of its figures walks and its check runs, and its flip's first transaction), a save of
+	// the delivery settings or a move of a project's default repository: in the server the hub's
+	// handlers of delivery.SettingsChannel and api.DefaultRepositoryChannel (PersonWrites.Note).
+	// nil is no signal, and the work yields to none.
 	Writes <-chan PersonWrite
 }
 
@@ -391,7 +391,7 @@ func (s *Store) RefreshThrough(ctx context.Context, deps RefresherDeps, now time
 // wake with a mark left (refoldStaleCuts), the rebuild or its cleanup has work left
 // (finishRebuild), or a person's write ended the pass before its batch's work, yielded whether its
 // walks or its refold stopped for an owed wake with work left (refresh.yields) or a page, a
-// rebuild's check run or the flip's first transaction yielded to a person's write (flip_yield.go),
+// rebuild's batch or the flip's first transaction yielded to a person's write (flip_yield.go),
 // heldBack whether its safe horizon held an event back (refresh), and parts how long each part of
 // it took (passParts).
 type refreshed struct {

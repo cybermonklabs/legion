@@ -196,9 +196,9 @@ type refresh struct {
 	walkBuilt int
 	report    refreshed
 	// writes is the loop's signal of a person's write (RefresherDeps.Writes), which the pages, the
-	// rebuild's check runs and the flip's first transaction yield to (flip_yield.go), nil for none;
-	// flips is the loop's count of the flip's first transactions (flipAttempts), which load takes
-	// from the loop's seeding.
+	// rebuild's batches (its walks', its figures walks' and its check runs', rebuildBatch) and the
+	// flip's first transaction yield to (flip_yield.go), nil for none; flips is the loop's count of
+	// the flip's first transactions (flipAttempts), which load takes from the loop's seeding.
 	writes <-chan PersonWrite
 	flips  *flipAttempts
 }
@@ -1664,16 +1664,21 @@ func (r *refresh) walk(ctx context.Context) (bool, bool, error) {
 }
 
 // yields reports whether the pass's walks stop before their next write, a day of a walk, a daily
-// write or a project's batch of the figures walk, and records it in the pass's report: a wake is
-// owed (duty.WakeOwed), so a change waits behind the write being made rather than the whole batch,
-// and the walks have made one write in this pass already, so no run of wakes keeps them from
-// building. A write of the walks commits an eval_days change, which wakes the loop as a change
-// does, and the pass cannot tell that echo from a change: so in the server a pass that walks
-// builds about one write, and what it reads once for the days it builds (beginBatch, the deploy
-// runs of deliveryWalkDay) the pass the echo owes reads again. That pass builds what the batch has
-// left after its own changes' work (gapBatch). A test's pass, which no hub wakes, builds the
-// whole batch from one read.
+// write or a project's batch of the figures walk, and records it in the pass's report. They stop
+// once the pass has yielded: to a person's write (flip_yield.go), whatever they have built, since
+// the write's own change wakes the pass that serves its page, or to an owed wake. They stop too
+// where a wake is owed (duty.WakeOwed) and they have made one write in this pass already: a change
+// then waits behind the write being made rather than the whole batch, and no run of wakes keeps
+// them from building. A write of the walks commits an eval_days change, which wakes the loop as a
+// change does, and the pass cannot tell that echo from a change: so in the server a pass that
+// walks builds about one write, and what it reads once for the days it builds (beginBatch, the
+// deploy runs of deliveryWalkDay) the pass the echo owes reads again. That pass builds what the
+// batch has left after its own changes' work (gapBatch). A test's pass, which no hub wakes, builds
+// the whole batch from one read.
 func (r *refresh) yields(ctx context.Context) bool {
+	if r.report.yielded {
+		return true
+	}
 	if r.walkBuilt == 0 || !duty.WakeOwed(ctx) {
 		return false
 	}
@@ -1690,8 +1695,8 @@ func (r *refresh) yields(ctx context.Context) bool {
 // before their first (beginBatch), and write each project's day of them that holds rows of the
 // walk's family whether or not they build a row of it (heldDays), so a day whose input left holds
 // no row a whole walk would not hold. A rebuild's walk is one too (rebuildWalk): its days are
-// staged where a walk's are written (walkWrite), and its record is the staging of its batch
-// (stageWalk).
+// staged where a walk's are written (walkWrite), its record is the staging of its batch
+// (stageWalk), and the batch yields to a person's write (rebuildBatch, flip_yield.go).
 func (r *refresh) walkDays(ctx context.Context, key walkKey, next *time.Time,
 	begin func(context.Context) (*time.Time, error), build func(context.Context, time.Time) error,
 	record func(context.Context, walkKey, time.Time) error) (bool, error) {
@@ -1720,11 +1725,31 @@ func (r *refresh) walkDays(ctx context.Context, key walkKey, next *time.Time,
 	if !ok {
 		return true, nil
 	}
-	if err := r.beginBatch(ctx, key, *next, last); err != nil {
+	if r.staging == nil {
+		return r.walkBatch(ctx, key, *next, last, build, record)
+	}
+	more := false
+	yielded, err := r.rebuildBatch(ctx, r.staging.rebuild, batchWalk, key, int(last.Sub(*next)/(24*time.Hour))+1,
+		func(ctx context.Context) (err error) {
+			more, err = r.walkBatch(ctx, key, *next, last, build, record)
+			return err
+		})
+	return more || yielded, err
+}
+
+// walkBatch builds the batch of the walk key from from through last with build, stopping between
+// two days for an owed wake (yields), records where the walk stands with record, and then spends
+// the days it built of the pass's batch (gapBatch), so a batch of a rebuild's walk that a person's
+// write rolls back spends none and the next pass builds it again. It answers whether days before
+// today are left.
+func (r *refresh) walkBatch(ctx context.Context, key walkKey, from, last time.Time,
+	build func(context.Context, time.Time) error, record func(context.Context, walkKey, time.Time) error) (bool, error) {
+	if err := r.beginBatch(ctx, key, from, last); err != nil {
 		return false, err
 	}
+	watchOf(ctx).sending("its day builds")
 	built := 0
-	day := *next
+	day := from
 	for ; !day.After(last); day = day.AddDate(0, 0, 1) {
 		if r.yields(ctx) {
 			break
@@ -1738,10 +1763,10 @@ func (r *refresh) walkDays(ctx context.Context, key walkKey, next *time.Time,
 	if built == 0 {
 		return true, nil
 	}
-	r.batched.spend(spent, built)
 	if err := record(ctx, key, day); err != nil {
 		return false, err
 	}
+	r.batched.spend(r.batchKey(key), built)
 	return !day.After(r.today), nil
 }
 
@@ -1884,6 +1909,10 @@ func (r *refresh) deliveryWalkDay(ctx context.Context, day time.Time) error {
 	}
 	var owned []ownerDay
 	for _, project := range r.owners {
+		// A person's write that cancels a batch of a rebuild's walk stops it here (rebuildBatch).
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		one, err := r.buildDelivery(ctx, read, project)
 		if err != nil {
 			return err
