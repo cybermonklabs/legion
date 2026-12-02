@@ -701,26 +701,26 @@ func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
 	}
 }
 
-// TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal: one attempt's jobs and the artifacts
-// are each read whole. An empty page that comes before the listing holds the total GitHub names is
-// an error that names the listing, the page and how many of that total the listing holds, whether
-// the empty page is the first or follows a full one. The latest attempt's jobs, a read of a run
-// that may still be running, answer the same pages with the items the pages before the empty one
-// held.
-func TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal(t *testing.T) {
-	t.Parallel()
+// runListingRead is a read of one of the listings of run 7 of acme/widgets, which the tests of a
+// CI-results run's reads each give the same pages.
+type runListingRead struct {
+	name  string
+	route string           // the listing's route under the run's
+	key   string           // the array of GitHub's answer that holds the listing's items
+	full  []map[string]any // a full page of the listing
+	what  string           // how an error names the listing; empty for the read that takes a short one
+	list  func(*githubapp.Client) (int, error)
+}
+
+// runListingReads is one attempt's jobs and the artifacts of a name, each read whole, and the
+// latest attempt's jobs, a read of a run that may still be running, which takes a short listing as
+// it stands.
+func runListingReads(t *testing.T) []runListingRead {
 	artifactItems := make([]map[string]any, artifactsPageSize)
 	for i := range artifactItems {
 		artifactItems[i] = map[string]any{"id": i + 1, "name": "spec-report--go-checks", "workflow_run": map[string]any{"id": 7}}
 	}
-	for _, read := range []struct {
-		name  string
-		route string           // the listing's route under the run's
-		key   string           // the array of GitHub's answer that holds the listing's items
-		full  []map[string]any // a full page of the listing
-		what  string           // how an error names the listing; empty for the read that takes a short one
-		list  func(*githubapp.Client) (int, error)
-	}{
+	return []runListingRead{
 		{"one attempt's jobs", "/attempts/2/jobs", "jobs", repeatJobItems(runJobsPageSize), "jobs of acme/widgets run 7 attempt 2",
 			func(c *githubapp.Client) (int, error) {
 				jobs, err := ListWorkflowRunAttemptJobs(t.Context(), c, "acme", "widgets", 7, 2)
@@ -736,7 +736,18 @@ func TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal(t *testing.T) {
 				jobs, err := ListWorkflowRunJobs(t.Context(), c, "acme", "widgets", 7)
 				return len(jobs), err
 			}},
-	} {
+	}
+}
+
+// TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal: one attempt's jobs and the artifacts
+// are each read whole. An empty page that comes before the listing holds the total GitHub names is
+// an error that names the listing, the page and how many of that total the listing holds, whether
+// the empty page is the first or follows a full one. The latest attempt's jobs, a read of a run
+// that may still be running, answer the same pages with the items the pages before the empty one
+// held.
+func TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal(t *testing.T) {
+	t.Parallel()
+	for _, read := range runListingReads(t) {
 		for _, short := range []struct {
 			name  string
 			full  int // the full pages before the empty one
@@ -765,6 +776,50 @@ func TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("list %s (page %d): ", read.what, page)) ||
 				!strings.Contains(err.Error(), fmt.Sprintf(" %d of the %d items ", held, short.total)) {
 				t.Errorf("%s, %s: listed %d, %v; want an error naming the %s, page %d and %d of the %d items", read.name, short.name, listed, err, read.what, page, held, short.total)
+			}
+		}
+	}
+}
+
+// TestRunReadsOfACIResultsRunRefuseAListingWhoseTotalChanges: one attempt's jobs and the artifacts
+// are each read whole, and a page whose total differs from the first page's is an error that names
+// the listing, the page and both totals. The first page is full and the second holds one item:
+// where the total shrinks by one between them, as when an item of the first page is gone before
+// the second is read, the items listed add up to the second total, yet the item that moved onto the
+// first page is on neither page read; where it grows by one, they are one short of it. The latest
+// attempt's jobs answer the same pages with the items they hold and no error.
+func TestRunReadsOfACIResultsRunRefuseAListingWhoseTotalChanges(t *testing.T) {
+	t.Parallel()
+	for _, read := range runListingReads(t) {
+		held := len(read.full) + 1
+		for _, change := range []struct {
+			name          string
+			first, second int // the total GitHub names on the first page, and on every later one
+		}{
+			{"a total that shrinks", held + 1, held},
+			{"a total that grows", held, held + 1},
+		} {
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/widgets/actions/runs/7"+read.route, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Query().Get("page") {
+				case "1":
+					mustEncode(t, w, map[string]any{"total_count": change.first, read.key: read.full})
+				case "2":
+					mustEncode(t, w, map[string]any{"total_count": change.second, read.key: read.full[:1]})
+				default:
+					mustEncode(t, w, map[string]any{"total_count": change.second, read.key: []map[string]any{}})
+				}
+			})
+			listed, err := read.list(fake.newTestClient())
+			if read.what == "" {
+				if err != nil || listed != held {
+					t.Errorf("%s, %s: listed %d, %v; want the %d items the pages hold and no error", read.name, change.name, listed, err, held)
+				}
+				continue
+			}
+			want := fmt.Sprintf("list %s (page 2): GitHub counts %d items, and counted %d on page 1", read.what, change.second, change.first)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s, %s: listed %d, %v; want an error that contains %q", read.name, change.name, listed, err, want)
 			}
 		}
 	}
