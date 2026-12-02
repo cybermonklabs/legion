@@ -382,10 +382,10 @@ describe("an artifact.version event with and without its diff", () => {
 
   test("an access group's event validates by its name and its change", () => {
     expect(
-      AccessGroupChangedEventPayloadSchema.safeParse({ name: "reviewers", change: "updated" }).error,
+      AccessGroupChangedEventPayloadSchema.safeParse({ name: "reviewers", change: "updated" }).error
     ).toBeUndefined();
     expect(
-      AccessGroupChangedEventPayloadSchema.safeParse({ name: "reviewers", change: "renamed" }).error,
+      AccessGroupChangedEventPayloadSchema.safeParse({ name: "reviewers", change: "renamed" }).error
     ).toBeDefined();
   });
 });
