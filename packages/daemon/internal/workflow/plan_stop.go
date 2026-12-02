@@ -112,7 +112,7 @@ func stopRefusal(issue record.Issue, task string) *intake.Refusal {
 // pair, round or hook is counted. A failed step stands in the phase of its role, where a hold
 // always stands, so the stop's refusal is an error.
 func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, end StepEnd) error {
-	place, _ := w.PlaceOf(issue.Phase)
+	place, _ := w.placeIn(issue.Phase)
 	why := fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", place.Position, w.Steps[place.Position-1].Role)
 	said := fmt.Sprintf("task %s of %s was stopped: %s", w.Task, issue.Key, why)
 	refusal, err := e.stopTask(ctx, tx, issue, w, why, said, end)

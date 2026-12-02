@@ -1111,13 +1111,14 @@ func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 // returnToOf is the place of the earlier step a failed step's report names as the one its task
 // returns to (fact.ReturnTo), the zero place where it names none, or the refusal of the step it
-// names (returnStep): the place of that step's phase on the walk's line (Walk.PlaceOf), where each
-// phase stands once (oneStepOfStep). It is judged before anything is written, so a refusal moves
-// nothing and leaves the handoff record the report names unused (record.PhaseRow.LastHandoff), and
-// the agent reports again naming it. The workflow keeps the refusal under the report's key
-// (intake.ApplyFact): the same report again is answered HANDOFF_ALREADY_RECORDED, and a report
-// naming another step or none is a new key.
-func (e *Engine) returnToOf(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete, reported phase.Phase) (record.TaskPlace, *intake.Refusal, error) {
+// names (returnStep). It is judged against the place of the step that reports: where the task
+// stands for a current completion, and the place of the role's own step for a role that has left
+// it (Walk.placeOfRole), so of two steps that run as step, the reporting role's own. It is judged
+// before anything is written, so a refusal moves nothing and leaves the handoff record the report
+// names unused (record.PhaseRow.LastHandoff), and the agent reports again naming it. The workflow
+// keeps the refusal under the report's key (intake.ApplyFact): the same report again is answered
+// HANDOFF_ALREADY_RECORDED, and a report naming another step or none is a new key.
+func (e *Engine) returnToOf(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete, reported phase.Phase, current bool) (record.TaskPlace, *intake.Refusal, error) {
 	if fact.ReturnTo <= 0 {
 		return record.TaskPlace{}, nil, nil
 	}
@@ -1125,10 +1126,14 @@ func (e *Engine) returnToOf(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return record.TaskPlace{}, nil, err
 	}
-	target, why := returnStep(issue, w, reported, fact.ReturnTo)
+	site := standingIn(reported)
+	if !current {
+		place, _ := w.placeOfRole(fact.Role)
+		site = placeNamed(place, reported)
+	}
+	target, why := returnStep(issue, w, site, fact.ReturnTo)
 	if why == "" {
-		place, _ := w.PlaceOf(target)
-		return place, nil, nil
+		return target, nil, nil
 	}
 	return record.TaskPlace{}, refused("RETURN_REFUSED", why).Refusal, nil
 }
@@ -1212,7 +1217,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		}
 		return intake.Result{Refusal: late}, nil
 	}
-	returnTo, refusal, err := e.returnToOf(ctx, tx, *issue, fact, reported)
+	returnTo, refusal, err := e.returnToOf(ctx, tx, *issue, fact, reported, current)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
@@ -1278,7 +1283,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return intake.Result{}, err
 	}
 	if !current {
-		return intake.Result{}, e.reportEndedStep(ctx, tx, *issue, reported, fact.HandoffRecord)
+		return intake.Result{}, e.reportEndedStep(ctx, tx, *issue, reported, fact.Role, fact.HandoffRecord)
 	}
 	switch issue.Phase {
 	case phase.Planning:
@@ -2629,17 +2634,25 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // backwardRefusal is why the guard refuses fact, and "" where it does not: the one sentence that
-// names which of the guard's three readings failed. served is whether the table holds a backward
-// row of the issue's phase for the move's target.
+// names which of the guard's readings failed. served is whether the table holds a backward row of
+// the issue's phase for the move's target. two is the two earlier places of w's task that run as
+// step, nearest first in the task's order (Walk.backwardPlace), where the move names step and
+// more than one serves it: the move does not say which, and the refusal names both and the report
+// that names one.
 //
-// It is a function of the issue and the fact alone and reads no pull request, so the rule that a
-// merged change never moves back is none of its readings: backward, which holds the transaction,
-// reads the issue's pull request after this answers "" and refuses that move itself.
-func backwardRefusal(issue record.Issue, fact intake.BackwardMove, served bool) string {
+// It is a function of the issue, its walk and the fact alone and reads no pull request, so the
+// rule that a merged change never moves back is none of its readings: backward, which holds the
+// transaction, reads the issue's pull request after this answers "" and refuses that move itself.
+func backwardRefusal(issue record.Issue, w Walk, fact intake.BackwardMove, served bool, two []record.TaskPlace) string {
 	switch {
 	case fact.To == "":
 		return fmt.Sprintf("a backward move names the phase it moves to; the %s's move of %s named none, so it changed nothing",
 			fact.Requester, issue.Key)
+	case len(two) == 2:
+		return fmt.Sprintf("task %s of %s has two earlier steps that run as step, %d (%s) and %d (%s), so a move back to step does not say "+
+			"which one the task returns to; this move changed nothing. The agent of a step names the place with handoff_complete, "+
+			"the verdict fail and returnTo.",
+			w.Task, issue.Key, two[0].Position, w.Steps[two[0].Position-1].Role, two[1].Position, w.Steps[two[1].Position-1].Role)
 	case !served:
 		return fmt.Sprintf("a backward move reaches an earlier phase, and no backward row of %s serves %s; the %s's move of %s changed nothing",
 			issue.Phase, fact.To, fact.Requester, issue.Key)
@@ -2697,14 +2710,14 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// role acting on a phase that is not its own.
 	//
 	// The table is the one of the issue's walk, so a move back to a phase its task's line does not
-	// hold is served by no row. The move reaches the place of its target on the line (PlaceOf),
-	// where each phase stands once (oneStepOfStep); a target the line does not hold has none.
-	target, found := w.PlaceOf(fact.To)
+	// hold is served by no row. The move reaches the one earlier place of its task that runs as its
+	// target (backwardPlace); where none or more than one does, no row serves it.
+	target, found, two := w.backwardPlace(fact.To)
 	served := false
 	if found {
 		_, served = w.row(issue.Phase, TriggerBackward, target, Snapshot{Phase: issue.Phase})
 	}
-	if why := backwardRefusal(*issue, fact, served); why != "" {
+	if why := backwardRefusal(*issue, w, fact, served, two); why != "" {
 		return refused("BACKWARD_REFUSED", why), nil
 	}
 	// A merged pull request refuses the move in every phase: in merging, where a root's close can
@@ -3089,15 +3102,16 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	ended := issue.RoleAt(issue.Phase)
 	snapshot := Snapshot{Phase: issue.Phase, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
 	row, ok := w.row(issue.Phase, trigger, target, snapshot)
-	if !ok {
+	// A failed step of a task with plan rows that names no step to return to returns its work to
+	// the step its plan reads, or its task stops where no step before it can take the work
+	// (returnOf). A step with no step before it has no row of its fail at all, and stops the same
+	// way (returnsUnnamed).
+	if !ok && !w.returnsUnnamed(issue, trigger, target) {
 		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	// A failed step of a task with plan rows that names no step to return to returns its work to
-	// the step its plan reads, or its task stops where no step before it can take the work
-	// (returnOf).
 	row, stops, err := w.returnOf(issue, trigger, target, row, snapshot)
 	if err != nil {
 		return err
@@ -3128,8 +3142,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// read here and not below because issue.Phase is moved onto row.To a few lines down, which
 	// would leave the start comparing a phase with itself; the start is handed it with the phase
 	// the move left (enter). A move back is one by the order of the walk's task (Walk.MovesBack),
-	// so a task in another order than today's counts its own moves back, and an issue with no plan
-	// rows counts by today's line.
+	// its places for an issue with plan rows, so a task in another order than today's counts its
+	// own moves back, a move from one step that runs as step back to another counts as one, and an
+	// issue with no plan rows counts by today's line.
 	//
 	// A parent with an open Dispatch child starts no phase of planning through accepting
 	// (dispatch://INFRA-3320 R9): the guard reads its open children after the row is chosen
@@ -3144,7 +3159,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	movedBack := w.MovesBack(issue.Phase, row.To)
+	movedBack := w.MovesBack(row)
 	if movedBack {
 		if err := e.recordPass(ctx, tx, issue, w.Task, issue.Phase, row.To, pr, len(open) > 0); err != nil {
 			return err
@@ -3155,15 +3170,12 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 	}
-	// The move takes the task to the place of row.To on the walk (placeOfMove), whichever of the
-	// three below writes it.
-	place := w.placeOfMove(row.To)
 	// A parent the guard holds moves into awaiting_children in place of the start of row.To, on
 	// the walk the row came from: the move names the end of the step the issue stood in as the move
 	// would have, a tester's pass as passed and a fail as failed, since the parent's wait in
 	// awaiting_children is what follows the step, not how it ended (holdForChildren).
 	if len(open) > 0 {
-		return e.holdForChildren(ctx, tx, issue, w, trigger, row.To, place, handoff, pr, reason, open, ended)
+		return e.holdForChildren(ctx, tx, issue, w, trigger, row.To, row.ToPlace, handoff, pr, reason, open, ended)
 	}
 	// A parent whose last step is not the owner's acceptance moves into its retro by that step's
 	// pass or by a move back out of merging, and while any of the three holds on its acceptance
@@ -3175,9 +3187,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	if held.code != "" {
-		return e.holdBeforeRetro(ctx, tx, issue, w, trigger, row.To, place, handoff, pr, reason, held)
+		return e.holdBeforeRetro(ctx, tx, issue, w, trigger, row.To, row.ToPlace, handoff, pr, reason, held)
 	}
-	from, err := e.arrive(ctx, tx, &issue, &w, trigger, row.To, place, PhaseStatus(row.To), nil, handoff, pr, reason)
+	from, err := e.arrive(ctx, tx, &issue, &w, trigger, row.To, row.ToPlace, PhaseStatus(row.To), nil, handoff, pr, reason)
 	if err != nil {
 		return err
 	}

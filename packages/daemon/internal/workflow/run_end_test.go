@@ -39,7 +39,7 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 			Branch: "legion/" + key, HeadSHA: "head", Failing: []string{}})
 		target := record.TaskPlace{}
 		if row.Trigger == TriggerBackward {
-			target, _ = todaysWalk().PlaceOf(row.To)
+			target = row.ToPlace
 		}
 		var named StepEnd
 		var found bool
@@ -106,7 +106,7 @@ func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 		seedMirrorChild(t, pool, child, "todo", key)
 		target := record.TaskPlace{}
 		if row.Trigger == TriggerBackward {
-			target, _ = todaysWalk().PlaceOf(row.To)
+			target = row.ToPlace
 		}
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			pr, err := engine.store.PullRequest(ctx, tx, key)

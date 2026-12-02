@@ -294,11 +294,11 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, issue record.Is
 // holdForChildren moves issue to awaiting_children in place of the start of to that trigger's row
 // of w, the walk of issue's run, chose for it (awaitChildren). The move first names the end of
 // the step the issue stood in as the move would have (nameMoveEnd): the parent's wait is what
-// follows the step, not how it ended. The run's task then moves to place (moveTask), as a move
-// into to moves it, and stands there through the wait, which the issue's write holds it to
-// (writeIssueOn). The hold keeps the task the start would have given its worker, built as
-// transition builds one (task) on a copy of issue standing in to, at the standing of the work
-// there (standingPart), as it was composed, with none of the decorations the start would have
+// follows the step, not how it ended. The run's task then moves to place, the place of the move's
+// row (moveTask), as a move into to moves it, and stands there through the wait, which the issue's
+// write holds it to (writeIssueOn). The hold keeps the task the start would have given its worker,
+// built as transition builds one (task) on a copy of issue standing in to, at the standing of the
+// work there (standingPart), as it was composed, with none of the decorations the start would have
 // added, which the return's start adds once to the task it gives, after the words that name the
 // return and the children that merged (ReturnFromChildren, start). So the testing task the return
 // builds for a held testing that the implementer's completion raised opens with the held task,
@@ -627,13 +627,14 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	back.Phase, back.Hold, back.ChildrenWait = held.Start, nil, nil
 	merged := pr != nil && pr.State == record.PullRequestMerged
 	rebuilt := !merged && record.ReturnsPastImplementing(held.Start)
-	if rebuilt {
-		back.Phase = record.ReturnStep(w.steps(), held.Start)
-	}
 	// The run's task goes where the return goes, as a move into that phase moves it: an issue with
 	// plan rows stood at the place of the held start through the wait (awaitChildren), and a return
-	// to an earlier step moves it to the place of that step (placeOfMove).
-	if err := e.moveTask(ctx, tx, &back, &w, back.Phase, w.placeOfMove(back.Phase), record.TaskRunning); err != nil {
+	// to an earlier step moves it to the place of that step (Walk.returnPlace).
+	place, _ := w.placeIn(held.Start)
+	if rebuilt {
+		place, back.Phase, _ = w.returnPlace(held.Start)
+	}
+	if err := e.moveTask(ctx, tx, &back, &w, back.Phase, place, record.TaskRunning); err != nil {
 		return err
 	}
 	role := RoleFor(back.Phase)
@@ -833,6 +834,28 @@ func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 	return refused(waitingOnChildren, fmt.Sprintf("%[1]s waits in awaiting_children on these open Dispatch children of it: %[2]s. It stands in no phase that %[3]s acts on, so this %[3]s changed nothing; once no child under it is open, %[1]s %[4]s. %[5]s",
 		issue.Key, openChildNames(open), act, back, ending)), nil
+}
+
+// returnPlace is where the return out of awaiting_children takes a start held at start
+// (ReturnFromChildren), on w, the walk of the issue's run, whose task stood at the held start's
+// place through the wait (awaitChildren): the place it starts, the phase that place runs as, and
+// whether the held start comes back past the implementer's step (record.ReturnsPastImplementing).
+// A held testing, reviewing or accepting whose place stands after the implementer's step comes
+// back as the first step after it, read by its place, so a step of a role the deployment defines
+// there is the one at that place and not the first that runs as step. Every other held start
+// comes back at its own place. A walk that holds no place of start answers the zero place and
+// start itself.
+func (w Walk) returnPlace(start phase.Phase) (record.TaskPlace, phase.Phase, bool) {
+	held, ok := w.placeIn(start)
+	if !ok || !record.ReturnsPastImplementing(start) || held.Kind != record.PlaceStep {
+		return held, start, false
+	}
+	steps := w.steps()
+	implementing := slices.Index(steps, phase.Implementing)
+	if implementing < 0 || held.Position-1 <= implementing {
+		return held, start, false
+	}
+	return placeAt(w.Line, implementing+1), steps[implementing+1], true
 }
 
 // goesBack is where the return takes a parent holding the start of held, as the refusals of an

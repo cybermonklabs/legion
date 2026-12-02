@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -214,31 +215,126 @@ func TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
 	assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 }
 
-// This release walks one step of a role the deployment defines in a task: the table of a line
-// moves by phases, so two steps that both run as step would read as one place. The walk of a run
-// whose stored plan rows hold such a task (readWalk, which every reader of a run's walk reads) is
-// refused, naming both steps; a task with one such step beside Legion's own is walked, on its
-// stored line.
-func TestATaskWithTwoStepsOfStepIsNoWalkOfThisRelease(t *testing.T) {
+// stepFailsTo applies the fail of role, a role the deployment defines, of key at its generation 1
+// with summary, naming step returnTo as the one its task returns to, as the route hands it to the
+// engine, and fails the test on a refusal.
+func stepFailsTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, summary string, returnTo int) {
+	t.Helper()
+	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: claim.Token(string(role) + "-claim"), Summary: summary, Commit: stepHead,
+		Verdict: "fail", HandoffVersion: 1, ReturnTo: returnTo}
+	if result := applyFacts(t, pool, engine)(string(role)+"-fail-"+summary, fact); result.Refusal != nil {
+		t.Fatalf("the %s's fail of %s naming step %d was refused: %+v", role, key, returnTo, result.Refusal)
+	}
+}
+
+// Two steps of roles the deployment defines are two places of one phase, and a task walks both:
+// in `implementer checker linter` the checker's pass starts the linter, the issue stays at step
+// with the linter running, a late completion of the checker moves nothing, and the linter's fail
+// naming step 2 starts the checker again. In `implementer checker linter critic`, the critic's
+// fail naming step 3 starts the linter again, and the critic's step ends failed, returned to 3.
+func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 	t.Parallel()
-	// walkOf is the walk of LEGION-208's run whose plan rows hold task a on the steps roles.
-	walkOf := func(t *testing.T, roles ...string) (Walk, error) {
-		t.Helper()
+	types := map[string]string{"checker": "testing", "linter": "testing", "critic": "review"}
+
+	t.Run("implementer checker linter", func(t *testing.T) {
 		pool := migratedPool(t)
-		root := stepRoot(t, pool, phase.Admitted)
-		seedStepsPlan(t, pool, root.Key, root.Generation, roles...)
-		tx, err := pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Step)
+		seedStepsAt(t, pool, root.Key, root.Generation, 2, types, "implementer", "checker", "linter")
+
+		stepVerdict(t, pool, engine, root.Key, "checker", "pass", "Checked.")
+		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
+		if got := issueOf(t, pool, engine, root.Key).StepRole; got != "linter" {
+			t.Fatalf("the running role = %q, want linter", got)
 		}
-		defer tx.Rollback(t.Context())
-		return readWalk(t.Context(), record.NewStore(), tx, root)
-	}
-	if _, err := walkOf(t, "implementer", "checker", "linter"); err == nil || !strings.Contains(err.Error(), "steps 2 (checker) and 3 (linter) of task a both run as step") {
-		t.Fatalf("the walk of `implementer checker linter`: %v, want it refused naming steps 2 and 3", err)
-	}
-	w, err := walkOf(t, "implementer", "checker", "reviewer")
-	if want := []phase.Phase{phase.Implementing, phase.Step, phase.Reviewing, phase.Retro, phase.Merging}; err != nil || !w.Stored || !slices.Equal(w.Line, want) {
-		t.Fatalf("the walk of `implementer checker reviewer` = %+v, %v; want it taken on the stored line %v", w, err, want)
+		if starts := roleStartsOf(t, pool, root.Key, "linter"); len(starts) != 1 {
+			t.Fatalf("the linter's starts = %+v, want one", starts)
+		}
+
+		fact := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "checker", Claim: "checker-claim", Summary: "Checked again.", Commit: stepHead,
+			Verdict: "pass", HandoffVersion: 1}
+		applyFacts(t, pool, engine)("checker-late", fact)
+		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
+		if got := issueOf(t, pool, engine, root.Key).StepRole; got != "linter" {
+			t.Fatalf("after the checker's late completion the running role = %q, want linter", got)
+		}
+
+		checkers := len(roleStartsOf(t, pool, root.Key, "checker"))
+		stepFailsTo(t, pool, engine, root.Key, "linter", "Lint failed.", 2)
+		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+		if got := len(roleStartsOf(t, pool, root.Key, "checker")); got != checkers+1 {
+			t.Fatalf("the checker's starts after the linter's fail = %d, want %d", got, checkers+1)
+		}
+	})
+
+	t.Run("implementer checker linter critic", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Step)
+		seedStepsAt(t, pool, root.Key, root.Generation, 4, types, "implementer", "checker", "linter", "critic")
+
+		stepFailsTo(t, pool, engine, root.Key, "critic", "Lint again.", 3)
+		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
+		if starts := roleStartsOf(t, pool, root.Key, "linter"); len(starts) != 1 {
+			t.Fatalf("the linter's starts = %+v, want one", starts)
+		}
+		if end := lastEndOfStep(t, pool, root.Key, 4); resultOf(end) != "failed" || end.ReturnedTo == nil || *end.ReturnedTo != 3 {
+			t.Fatalf("the end of step 4 = %+v, want failed, returned to 3", end)
+		}
+	})
+}
+
+// A move back to step does not say which step where two earlier steps run as step, so it is
+// refused naming the two nearest and the report that names one, and nothing moves; with one
+// earlier step that runs as step, the move goes there and starts its role.
+func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
+	t.Parallel()
+	const refusal = "task a of LEGION-208 has two earlier steps that run as step, %s and %s, so a move back to step does not say which one the " +
+		"task returns to; this move changed nothing. The agent of a step names the place with handoff_complete, the verdict fail and returnTo."
+	const reason = "the check missed a case"
+	for _, tc := range []struct {
+		name     string
+		words    []string
+		two      []record.TaskPlace
+		named    [2]string
+		returnTo record.TaskPlace
+	}{
+		{"two earlier steps", []string{"implementer", "checker", "linter", "acceptance:owner"}, []record.TaskPlace{stepPlace(2), stepPlace(3)},
+			[2]string{"2 (checker)", "3 (linter)"}, record.TaskPlace{}},
+		{"three earlier steps, the two nearest named", []string{"implementer", "checker", "critic", "linter", "acceptance:owner"},
+			[]record.TaskPlace{stepPlace(3), stepPlace(4)}, [2]string{"3 (critic)", "4 (linter)"}, record.TaskPlace{}},
+		{"one earlier step", []string{"implementer", "checker", "acceptance:owner"}, nil, [2]string{}, stepPlace(2)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Accepting)
+			seedStepsAt(t, pool, root.Key, root.Generation, len(tc.words), map[string]string{"checker": "testing", "critic": "review", "linter": "testing"}, tc.words...)
+
+			_, w := issueAndWalkOf(t, pool, engine, root.Key)
+			place, found, two := w.backwardPlace(phase.Step)
+			if place != tc.returnTo || found != (tc.two == nil) || !slices.Equal(two, tc.two) {
+				t.Fatalf("backwardPlace(step) = %+v, %t, %+v; want %+v, %t, %+v", place, found, two, tc.returnTo, tc.two == nil, tc.two)
+			}
+
+			result := applyFacts(t, pool, engine)("move-back", rootsMoveBack(t, pool, engine, root.Key, phase.Step, reason))
+			if tc.two == nil {
+				if result.Refusal != nil {
+					t.Fatalf("the move back to the one earlier step was refused: %+v", result.Refusal)
+				}
+				assertWalksAt(t, pool, engine, root.Key, phase.Step, tc.returnTo)
+				if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 {
+					t.Fatalf("the checker's starts = %+v, want one", starts)
+				}
+				return
+			}
+			want := fmt.Sprintf(refusal, tc.named[0], tc.named[1])
+			if result.Refusal == nil || result.Refusal.Code != "BACKWARD_REFUSED" || result.Refusal.Message != want {
+				t.Fatalf("the move back to step = %+v, want BACKWARD_REFUSED %q", result.Refusal, want)
+			}
+			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Accepting {
+				t.Fatalf("after the refused move %s stands in %s, want accepting", root.Key, issue.Phase)
+			}
+		})
 	}
 }

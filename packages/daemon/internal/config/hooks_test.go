@@ -115,10 +115,10 @@ func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 // A hook that names a move no task's line makes back would never fire, so the loader refuses it,
 // naming the move: each step phase to retro or to merging, and retro to merging, since the retro
 // and the merge end every line; implementing to testing, reviewing or accepting, since every
-// tester, reviewer and acceptance step comes after the implementer's; and the 14 pairs of step,
-// since no task this release takes holds a step of a role the deployment defines. These 28 are
-// written out here, not read from the code under test. The twin: each of the other 28 pairs of
-// MovePairs loads, a move back of today's line and one of another order alike.
+// tester, reviewer and acceptance step comes after the implementer's; and the 15 pairs of step,
+// step-step among them, since no task this release takes holds a step of a role the deployment
+// defines. These 29 are written out here, not read from the code under test. The twin: each of the
+// other 28 pairs of MovePairs loads, a move back of today's line and one of another order alike.
 func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
@@ -126,6 +126,7 @@ func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 		"retro-merging", "implementing-testing", "implementing-reviewing", "implementing-accepting",
 		"step-planning", "step-implementing", "step-testing", "step-reviewing", "step-accepting", "step-retro", "step-merging",
 		"planning-step", "implementing-step", "testing-step", "reviewing-step", "accepting-step", "retro-step", "merging-step",
+		"step-step",
 	}
 	loaded := 0
 	for _, move := range phase.MovePairs() {
