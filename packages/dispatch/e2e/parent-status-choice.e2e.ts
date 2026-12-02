@@ -1332,6 +1332,72 @@ test("parent-status-choice: a drop between two cards of a column that the childr
   }
 });
 
+// The same drop with the question still open when the change lands: the place made inside the
+// question's check plans from the list as it reads then, with the children Move them with it moved
+// already in Backlog above the two cards the reader dropped the card between. The rank assertion
+// fails where that place plans the drop by its position in the column at the press: the children
+// take the positions, so the card is written above where it was dropped, with nothing said.
+// SLOW(>=2s): a seeded tree of four issues and a lone card, a load of the board, a whole-card
+// drag, the question's dry runs and the held change's landing.
+test("parent-status-choice: a drop between two cards of a column that the children Move them with it moved come into is placed between them once the change lands with the question open", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Between open", "todo");
+  const parent = tree.parent.key;
+  const lone = await createIssue({ project: "CORE", title: "Between open lone card" });
+  await patchIssue(lone.key, { status: "backlog" });
+  const [working, grandchild, waiting, last] = await Promise.all(
+    [tree.working, tree.grandchild, tree.waiting, lone].map(({ key }) => getIssue(key))
+  );
+  expect(
+    working.rank < waiting.rank && grandchild.rank < waiting.rank && waiting.rank < last.rank,
+    "the seed does not rank the moved children before Backlog's two cards"
+  ).toBe(true);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent);
+    await openBoard(page, false);
+    const backlog = page.getByRole("region", { name: "Backlog", exact: true });
+    await expect(backlog.getByRole("article")).toHaveCount(2);
+    // A drop over a card goes above it: over the lone card, between the two Backlog cards.
+    await mouseDrag(
+      page,
+      page.locator(`[data-board-card="${parent}"]`),
+      backlog.getByRole("article", { name: `${lone.key} ${lone.title}` })
+    );
+    const shelving = question(page, parent, "backlog");
+    await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
+    await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+    change.land();
+    await expect(shelving).toHaveCount(0);
+    await expect
+      .poll(
+        async () => {
+          const [card, before, after] = await Promise.all([
+            getIssue(parent),
+            getIssue(tree.waiting.key),
+            getIssue(lone.key),
+          ]);
+          return card.status === "backlog" && before.rank < card.rank && card.rank < after.rank;
+        },
+        {
+          message:
+            "the drop between the two Backlog cards was lost: the place made with the question open wrote the card above where it was dropped",
+          timeout: 15_000,
+        }
+      )
+      .toBe(true);
+    await expect(
+      page.getByRole("region", { name: "Project board" }).getByRole("alert")
+    ).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
 /** Ends `page`'s session and signs the same person in again from another tab, as a lapse does:
  *  `lapse` lets a write the page has out answer 401 while `whoami` answers 401 too, so the page
  *  asks who is signed in, finds no one and empties its cache for the sign-in page (`AuthGate`,
@@ -1388,7 +1454,7 @@ async function placeUnlistedSaid(page: Page, parent: string, missing: string) {
 // A session lapse empties the page's cache, the board's list with it, and keeps the person's
 // writes (`AuthGate`, app.tsx). A late place that waits in the board's scope through one finds no
 // list at its turn, since a read of the list waits for that turn, so it plans no place, and it
-// ends as not kept, which the shell's Pending changes says (`placeUnlisted`, board-moves.ts).
+// ends as not kept, which the shell's Pending changes says (`placeUnplanned`, board-moves.ts).
 // Here the reader drops a parent's card into the P0 lane's Backlog, chooses Move them with it and
 // closes the question while that change is held; moves a lone card within its lane, whose PATCH
 // is held, which holds the board's scope; the change lands, so the late place waits behind that
@@ -1441,7 +1507,7 @@ test("parent-status-choice: a late place whose list a session lapse took while i
 
 // A late place whose list has left the cache by its landing reads it again there, before its
 // turn; where that read fails, it plans no place, and it ends as not kept, which the shell's
-// Pending changes says (`placeUnlisted`, board-moves.ts). Here the reader drops a parent's card
+// Pending changes says (`placeUnplanned`, board-moves.ts). Here the reader drops a parent's card
 // into Backlog, chooses Move them with it and closes the question while that change is held,
 // then leaves the board for the Inbox; the change answers 401 while whoami does too, so the
 // session lapses and the page's cache, the board's list with it, is emptied; every read of the
