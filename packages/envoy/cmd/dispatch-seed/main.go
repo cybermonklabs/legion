@@ -13,8 +13,10 @@
 // and the document_search fill's record (store.FillDocumentSearch, the server's own pass). A
 // Dispatch server started on the seeded database rewrites none of those; a server that rewrote
 // them would make the two sides of a before-and-after measurement two different data sets. A
-// server's first boot still runs four other passes from their start: the embeddings project_key
-// fill, the keyword fill, the text tree fill and the coverage counts fill.
+// server's first boot still runs, from their start, the boot passes the seed does not settle -
+// among them the session_titles fill, the decisions step's first phase, the embeddings
+// project_key fill, the keyword fill, the text tree fill, the refs forms index and the coverage
+// counts fill - and none of them writes a document_search or search table row.
 //
 // Usage:
 //
