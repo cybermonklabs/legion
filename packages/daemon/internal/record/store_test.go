@@ -1407,7 +1407,7 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 			return err
 		}},
 		{name: "a new generation of the tree clears it", key: "LEGION-291", clear: func(tx pgx.Tx, issue Issue) error {
-			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, forgetNothing)
+			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 			return err
 		}},
 	} {
@@ -3417,7 +3417,7 @@ func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
 			return err
 		}},
 		{"ClearTreeGeneration", func(tx pgx.Tx) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, forgetNothing)
+			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 			return err
 		}},
 		{"a PutIssue of a whole new record", func(tx pgx.Tx) error {
@@ -3548,7 +3548,7 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 			return err
 		}},
 		{"ClearTreeGeneration", func(tx pgx.Tx) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, "ACME-1", forgetNothing)
+			_, err := records.ClearTreeGeneration(ctx, tx, "ACME-1", issueFixture("ACME-1").Generation, forgetNothing)
 			return err
 		}},
 		{"a PutPullRequest of a later pull request from the branch", func(tx pgx.Tx) error {
@@ -3648,7 +3648,7 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 			return err
 		}},
 		{name: "ClearTreeGeneration", write: func(tx pgx.Tx, issue Issue) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, forgetNothing)
+			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 			return err
 		}},
 	} {

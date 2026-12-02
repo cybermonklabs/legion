@@ -933,7 +933,9 @@ func scanIssue(row scanner) (*Issue, error) {
 // its time: every clear deletes the rows of the generation it leaves (clearPullRequests), so only
 // the current generation's pull requests have such a row, and an issue of one task, as every plan
 // of this release is (plan.Supported), holds one, whose merge is the issue's newest, though the
-// report of it may name no merged_at. The row is matched by the issue and the number alone: the
+// report of it may name no merged_at. A clear can delete several merged rows of an issue at once,
+// each standing until the delete, so it saves the merge of one alone, by a rule that no
+// read order changes (clearPullRequests). The row is matched by the issue and the number alone: the
 // number names one of the issue's rows, whichever branch it is on, and under a configured rename
 // the merge names the repository's new spelling while the row holds the old one. A snapshot of
 // that same pull request is kept unless the merge carries a known merged_at that fills a missing
@@ -2387,24 +2389,28 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 // the counters of one still open, its design gates, what its holders took of the approved design
 // and its recorded handoffs, once forget has been run over the decisions kept on it and the
 // changes requests queued on it (forgetKept), and answers the issues whose gates it emptied
-// (clearGates): issue itself where it held a gate, else none.
+// (clearGates): issue itself where it held a gate, else none. The generation it leaves is
+// issue.Generation, so issue is the record before any write of its next generation.
 func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error) {
 	describe := fmt.Sprintf("clear the generation of %s", issue.Key)
 	if err := s.forgetKept(ctx, tx, issue.Tree, issue.Key, forget, describe); err != nil {
 		return nil, err
 	}
-	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, describe)
+	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, issue.Generation, describe)
 }
 
 // ClearTreeGeneration empties them for every issue of the tree. A root set back to todo starts a
 // new generation of the whole tree, and its children carried the old one's pull request, gate and
 // handoffs into it — a child re-entered at the new generation read a handoff of the last.
-func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, forget KeptForget) ([]string, error) {
+// generation is the generation the root, tree, leaves: a re-admission writes the root's next one
+// before this clear and passes the one before (admit's readmit). Every other issue of the tree
+// keeps its generation through a re-admission, so the clear leaves its current one.
+func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error) {
 	describe := fmt.Sprintf("clear the generation of tree %s", tree)
 	if err := s.forgetKept(ctx, tx, tree, "", forget, describe); err != nil {
 		return nil, err
 	}
-	return s.clearGeneration(ctx, tx, clearedTree, tree, describe)
+	return s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe)
 }
 
 // The issues a clear covers, as the where clause of a statement over a table keyed by issue, with
@@ -2550,13 +2556,15 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, where, key string) ([]QueuedC
 // transaction (clearPullRequests): GitHub can deliver an opened or a reopen of it after the clear,
 // late or replayed from a message the intake gave up on, however late, and the workflow records
 // such an event only when it is newer than that clock (workflow's pullRequestOpened,
-// ClearedPullRequestClock). A merged row's merge is saved as the issue's snapshot before the row
-// goes, so the merge outlives it (PutMergeSnapshot). The row is never deleted: a pull request
-// recorded again is fenced by its own row from then on. The one-time rename pass moves it to a
-// configured rename's new name with the issue's other rows, and where it merges the moved row into
-// one the new name already holds, that row names the moved row's issue (RenameIssueRepository).
-func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, where, key, describe string) ([]string, error) {
-	if err := s.clearPullRequests(ctx, tx, notOpen(where), describe, key); err != nil {
+// ClearedPullRequestClock). The merge of one merged row of each issue is saved as its snapshot
+// before the rows go, so the merge outlives them (clearPullRequests, which chooses that row in the
+// generation the clear leaves: generation for issue key, the current one for every other issue).
+// The clock's row is never deleted: a pull request recorded again is fenced by its own row from
+// then on. The one-time rename pass moves it to a configured rename's new name with the issue's
+// other rows, and where it merges the moved row into one the new name already holds, that row
+// names the moved row's issue (RenameIssueRepository).
+func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, where, key string, generation uint64, describe string) ([]string, error) {
+	if err := s.clearPullRequests(ctx, tx, notOpen(where), describe, key, generation, key); err != nil {
 		return nil, err
 	}
 	if err := clearNeverMergedConfirmations(ctx, tx, where, key, describe); err != nil {
@@ -2663,44 +2671,64 @@ func notOpen(where string) string {
 // twice, the issue's row on the old name and that row's branch alone (RenameIssueRepository),
 // which takes the row whatever its state.
 //
-// Before the delete it locks those rows and saves the merge of each merged one as its issue's
-// snapshot (PutMergeSnapshot): the row's number, repository, merge commit, base, final head and
-// merged_at. A row written before pull_requests had merged_at holds none and saves no time; a known
-// merged_at lets PutMergeSnapshot replace an older snapshot or fill a missing time as its rule
-// says. The snapshot is on the issue's own row (Issue.Merge), which no clear touches, so the merge
-// outlives the row this deletes and the issue keeps its positive evidence (MergeHistoryOf).
-func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, describe string, args ...any) error {
-	rows, err := tx.Query(ctx, `select issue, state, number, head_sha, merge_sha, base, repo, merged_at from pull_requests
+// Before the delete it locks those rows and saves, of each issue among them, the merge of one
+// merged row as the issue's snapshot (PutMergeSnapshot): the row's number, repository, merge
+// commit, base, final head and merged_at. Every row of the issue stands until the delete, and
+// PutMergeSnapshot lets any merged row's merge replace a snapshot of another, so a save of each
+// would keep whichever the read gave last, in an order nothing fixes. The one row saved is the
+// same in any order (clearedMerge): the row of the task that merges in the plan of the generation
+// the clear leaves (StoredPlan.MergingTask, as MergePullRequest reads it), else the row on the
+// issue's own branch (claim.IssueBranch), else the one with the latest known merged_at, then the
+// highest number. That generation is generation for issue key and the current one for every other
+// issue: a re-admission writes its root's next generation before its tree's clear and passes the
+// one before (ClearTreeGeneration, admit's readmit). A row written before pull_requests had
+// merged_at holds none and saves no time; a known merged_at lets PutMergeSnapshot replace an older
+// snapshot or fill a missing time as its rule says. The snapshot is on the issue's own row
+// (Issue.Merge), which no clear touches, so the merge outlives the row this deletes and the issue
+// keeps its positive evidence (MergeHistoryOf).
+func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, describe, key string, generation uint64, args ...any) error {
+	rows, err := tx.Query(ctx, `select issue, branch, state, number, head_sha, merge_sha, base, repo, merged_at,
+		(select i.generation from issues i where i.key = pull_requests.issue) from pull_requests
 		where `+selects+` order by issue for update`, args...)
 	if err != nil {
 		return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
 	}
-	type mergedRow struct {
-		issue string
-		merge Merge
-	}
-	var merged []mergedRow
+	var merged [][]clearedRow // each issue's merged rows, the issues in the read's order
 	for rows.Next() {
 		var (
-			row      mergedRow
+			row      clearedRow
 			state    PullRequestState
 			mergedAt *time.Time
+			current  int64
 		)
-		if err := rows.Scan(&row.issue, &state, &row.merge.Number, &row.merge.Head, &row.merge.SHA, &row.merge.Base, &row.merge.Repo, &mergedAt); err != nil {
+		if err := rows.Scan(&row.issue, &row.branch, &state, &row.merge.Number, &row.merge.Head, &row.merge.SHA, &row.merge.Base, &row.merge.Repo,
+			&mergedAt, &current); err != nil {
 			rows.Close()
 			return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
 		}
-		if state == PullRequestMerged {
-			row.merge.MergedAt = utcOrZero(mergedAt)
-			merged = append(merged, row)
+		if state != PullRequestMerged {
+			continue
+		}
+		row.merge.MergedAt, row.generation = utcOrZero(mergedAt), uint64(current)
+		if row.issue == key {
+			row.generation = generation
+		}
+		if n := len(merged); n > 0 && merged[n-1][0].issue == row.issue {
+			merged[n-1] = append(merged[n-1], row)
+		} else {
+			merged = append(merged, []clearedRow{row})
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
 	}
-	for _, row := range merged {
-		if _, err := s.PutMergeSnapshot(ctx, tx, row.issue, row.merge); err != nil {
+	for _, issueRows := range merged {
+		merge, err := s.clearedMerge(ctx, tx, issueRows)
+		if err == nil {
+			_, err = s.PutMergeSnapshot(ctx, tx, issueRows[0].issue, merge)
+		}
+		if err != nil {
 			return fmt.Errorf("%s: keep the merge of the pull request to delete: %w", describe, err)
 		}
 	}
@@ -2716,6 +2744,43 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 	}
 	noteRowsWritten(ctx, tag)
 	return nil
+}
+
+// clearedRow is a merged row a clear deletes, with the generation the clear leaves of its issue
+// (clearPullRequests).
+type clearedRow struct {
+	issue, branch string
+	generation    uint64
+	merge         Merge
+}
+
+// clearedMerge is the merge a clear saves of rows, the merged rows of one issue it deletes, by the
+// rule clearPullRequests states, whatever their order. It reads the plan only for several rows.
+func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRow) (Merge, error) {
+	if len(rows) == 1 {
+		return rows[0].merge, nil
+	}
+	issue := rows[0].issue
+	plan, err := s.Plan(ctx, tx, issue, rows[0].generation)
+	if err != nil {
+		return Merge{}, err
+	}
+	if plan == nil {
+		plan = &StoredPlan{}
+	}
+	merging, merges := plan.MergingTask()
+	rank := func(row clearedRow) int {
+		if task, _ := plan.TaskOfBranch(issue, row.branch); merges && task == merging {
+			return 2
+		}
+		if row.branch == claim.IssueBranch(issue) {
+			return 1
+		}
+		return 0
+	}
+	return slices.MaxFunc(rows, func(a, b clearedRow) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), a.merge.MergedAt.Compare(b.merge.MergedAt), cmp.Compare(a.merge.Number, b.merge.Number))
+	}).merge, nil
 }
 
 // clearGates deletes the design gates of every issue the clear covers and answers each issue it

@@ -220,9 +220,10 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		records := NewStore()
 		for _, collision := range collisions {
 			// The clear keeps the deleted row's merge as its issue's snapshot and its clock, at the
-			// moment of this transaction, as every clear does (clearPullRequests).
+			// moment of this transaction, as every clear does (clearPullRequests). It deletes one
+			// row of the issue, so it has no merge to choose and names no generation.
 			describe := fmt.Sprintf("delete the pull request of %s on %s, which %s holds on %s", issue, collision.Branch, collision.Holder, to)
-			if err := records.clearPullRequests(ctx, tx, "issue = $1 and lower(repo) = lower($2) and branch = $3", describe,
+			if err := records.clearPullRequests(ctx, tx, "issue = $1 and lower(repo) = lower($2) and branch = $3", describe, "", 0,
 				issue, from, collision.Branch); err != nil {
 				return RenameWrite{}, err
 			}
