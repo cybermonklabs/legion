@@ -105,6 +105,7 @@ const FIELD_WORDS: Readonly<Record<string, string>> = {
   blocked_by: PROPERTY_LABELS.blocked_by,
   claim: PROPERTY_LABELS.claim,
   components: PROPERTY_LABELS.components,
+  due_date: PROPERTY_LABELS.due_date,
   external_links: PROPERTY_LABELS.external_links,
   labels: PROPERTY_LABELS.labels,
   multiple: "Several answers",

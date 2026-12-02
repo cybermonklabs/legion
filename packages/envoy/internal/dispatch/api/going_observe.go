@@ -243,7 +243,7 @@ var goingPostTools = map[string]string{
 var goingIssueFields = map[string]string{
 	"status": "status", "title": "title", "labels": "labels", "labels_add": "labels", "priority": "priority",
 	"assignee": "assignee", "route": "route", "parent": "parent", "blocked_by": "blocked_by",
-	"components": "components", "repo": "repo", "external_links": "external_links",
+	"components": "components", "repo": "repo", "due_date": "due_date", "external_links": "external_links",
 	"advances": goingAdvances, "before": "rank", "after": "rank",
 }
 

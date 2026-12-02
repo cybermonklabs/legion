@@ -1208,6 +1208,7 @@ function PaletteDialog({
           : onClose(),
     },
     {
+      effect: "moves the reader",
       id: "search-side",
       inEditable: true,
       keys: "$mod+Shift+k",

@@ -636,6 +636,7 @@ function FieldChange({
         <AssigneeEditor
           issueKey={issueKey}
           write={{
+            code: undefined,
             error: undefined,
             failed: false,
             pending: false,

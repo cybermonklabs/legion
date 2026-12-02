@@ -1412,7 +1412,7 @@ func goingTranslateClaim(_ context.Context, _ goingReader, call goingCallInput) 
 func goingTranslateIssueUpdate(ctx context.Context, read goingReader, call goingCallInput) (goingCall, error) {
 	arguments, key := call.arguments, call.path["key"]
 	body := goingPick(arguments, "status", "title", "labels", "labels_add", "priority", "assignee", "route",
-		"blocked_by", "components", "advances", "advances_revision")
+		"blocked_by", "components", "advances", "advances_revision", "due_date")
 	for _, name := range []string{"parent", "repo"} {
 		if value, named := arguments[name]; named {
 			if value == "" {

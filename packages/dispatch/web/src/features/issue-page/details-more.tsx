@@ -41,7 +41,7 @@ import { useOutlineReads } from "./outline-reads";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, issueStatusWord, STATE_LINES } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
-import { nearestScroll, scrollingAncestor } from "./scroll-box";
+import { scrollingAncestor } from "./scroll-box";
 import { useFollowing } from "./slots/following";
 import { useIssueSubscribers } from "./useIssueSubscribers";
 

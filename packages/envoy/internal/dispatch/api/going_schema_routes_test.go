@@ -634,6 +634,9 @@ func (items goingSchemaItemsOf) value(s *goingSchemaSeed, tool string) goingSche
 			if tool == "dispatch_issue" || tool == "dispatch_issue_update" {
 				return items.pool[n%len(items.pool)]
 			}
+		case "due_date":
+			// A calendar day, the one form the route takes (400 DUE_DATE_INPUT otherwise).
+			return now.AddDate(0, 0, n+1).Format(time.DateOnly)
 		case "blocked_by[]":
 			return items.pool[n%len(items.pool)]
 		case "advances[]":
