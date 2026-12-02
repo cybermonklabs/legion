@@ -1583,10 +1583,10 @@ func TestGuestReportsAKillOfARolesProtectedProcessWithTheProtectedCause(t *testi
 
 // A role whose session ends during the wait names nothing for the rest of the burst: role-init's
 // drain ends what the role left running with a SIGKILL that shows in ShdPnd as the kernel's does
-// (kill(-1) in runRoleShim). The kernel kills the tester's python3, whose parent reaps it before
-// any scan reads it. The tester's agent then leaves /proc, and the drain leaves the tester's rg
-// with SIGKILL pending. rg is not named, the kill has its unnamed line once the wait ends, and the
-// tester is told nothing.
+// (internal/launcher's killDescendants). The kernel kills the tester's python3, whose parent reaps
+// it before any scan reads it. The tester's agent then leaves /proc, and the drain leaves the
+// tester's rg with SIGKILL pending. rg is not named, the kill has its unnamed line once the wait
+// ends, and the tester is told nothing.
 func TestGuestNamesNoProcessOfARoleWhoseSessionEndedDuringTheWait(t *testing.T) {
 	const python, rg = 930, 931
 	pod := newFakePod(t)
@@ -1713,14 +1713,14 @@ func TestGuestNamesARolesZombieAgentAndTakesTheZombieForNoDepartureUntilItsShimR
 
 // A pass that sees a session process leave /proc, at its read of the session processes after its
 // status reads, cannot order that departure against a SIGKILL those reads saw: on the stop path
-// role-init sends kill(-1) as soon as it has reaped the shim, and the shim's finish ends the
-// renewer through exec's Cancel once it has reaped the agent, each just after a departure. So the
-// pass records the departure, which ends the role's session at that same pass, and sets aside
-// each process of the role that shows the kill. The kernel kills the tester's python3, whose
-// parent reaps it at once. While the pass at the next scan waits on the status of the tester's
-// rg, the tester's agent and shim leave /proc, and then rg's status shows SIGKILL pending. rg is
-// named at no pass, the tester is told nothing, and the kill has its unnamed line once the wait
-// ends. The same departures before that scan name nothing either.
+// role-init sends its SIGKILL (killDescendants) as soon as it has reaped the shim, and the shim's
+// finish ends the renewer through exec's Cancel once it has reaped the agent, each just after a
+// departure. So the pass records the departure, which ends the role's session at that same pass,
+// and sets aside each process of the role that shows the kill. The kernel kills the tester's
+// python3, whose parent reaps it at once. While the pass at the next scan waits on the status of
+// the tester's rg, the tester's agent and shim leave /proc, and then rg's status shows SIGKILL
+// pending. rg is named at no pass, the tester is told nothing, and the kill has its unnamed line
+// once the wait ends. The same departures before that scan name nothing either.
 func TestGuestNamesNoProcessOfARoleWhoseSessionLeavesWhileThePassReadsStatuses(t *testing.T) {
 	const python, rg = 936, 937
 	for _, tc := range []struct {
@@ -1771,14 +1771,14 @@ func TestGuestNamesNoProcessOfARoleWhoseSessionLeavesWhileThePassReadsStatuses(t
 }
 
 // A departure that a pass sees after its status reads ends its own role's session alone:
-// role-init's kill(-1), the renewer's Cancel and the warm-up's WaitDelay, which it can come just
-// before, each reach the processes of that role and no other. The kernel kills the tester's agent,
-// which shows the kill while its memory is freed. While the pass at the next scan waits on the
-// status of the reviewer's cargo, the reviewer's shim leaves /proc, and then cargo's status shows
-// the SIGKILL of the reviewer's role-init. That pass sets cargo aside and names the agent, to the
-// tester, with the kernel's protected cause, at its size before the kill; the tester's shim then
-// reaps the agent before the next pass, which leaves the kill named. The reviewer is told nothing,
-// and no kill is left unnamed.
+// role-init's SIGKILL (killDescendants), the renewer's Cancel and the warm-up's WaitDelay, which
+// it can come just before, each reach the processes of that role and no other. The kernel kills
+// the tester's agent, which shows the kill while its memory is freed. While the pass at the next
+// scan waits on the status of the reviewer's cargo, the reviewer's shim leaves /proc, and then
+// cargo's status shows the SIGKILL of the reviewer's role-init. That pass sets cargo aside and
+// names the agent, to the tester, with the kernel's protected cause, at its size before the kill;
+// the tester's shim then reaps the agent before the next pass, which leaves the kill named. The
+// reviewer is told nothing, and no kill is left unnamed.
 func TestGuestNamesAnotherRolesKillAtAPassThatSeesASessionLeaveAfterItsStatusReads(t *testing.T) {
 	const legion = "/usr/local/bin/legion"
 	const reviewerShim, cargo = 960, 961
@@ -1824,13 +1824,13 @@ func TestGuestNamesAnotherRolesKillAtAPassThatSeesASessionLeaveAfterItsStatusRea
 	}
 }
 
-// role-init's kill(-1) lands up to its drain after the role's shim has left /proc, so a burst
-// whose first rise comes within GuestConfig.SessionDrain after the watch saw a session process of
-// a role leave names nothing of that role either. The tester's shim leaves at one scan, with no
-// kill pending. A second later the counter rises while the drain's SIGKILL is pending in the
-// ShdPnd of the tester's rg, and no other process shows the kill: rg is not named, and the kill has
-// its unnamed line once the wait ends. Where the rise comes after the bound has passed, or the
-// bound is zero, so only a departure during the wait counts, rg is named.
+// role-init's SIGKILL (killDescendants) lands up to its drain after the role's shim has left
+// /proc, so a burst whose first rise comes within GuestConfig.SessionDrain after the watch saw a
+// session process of a role leave names nothing of that role either. The tester's shim leaves at
+// one scan, with no kill pending. A second later the counter rises while the drain's SIGKILL is
+// pending in the ShdPnd of the tester's rg, and no other process shows the kill: rg is not named,
+// and the kill has its unnamed line once the wait ends. Where the rise comes after the bound has
+// passed, or the bound is zero, so only a departure during the wait counts, rg is named.
 func TestGuestNamesNoProcessOfARoleWhoseShimLeftWithinTheSessionDrainBeforeTheRise(t *testing.T) {
 	const rg = 935
 	const drain = 3 * time.Second
