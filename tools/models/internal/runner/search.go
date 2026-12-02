@@ -426,8 +426,9 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 	return interruptErr(ctx)
 }
 
-// faults gives each planted fault of the searched properties its task, and when the rows it reads
-// are decided: its property's at each stage that checks it. A task reads those rows when it starts.
+// faults gives each planted fault of the searched properties that the fault module does not decide
+// its task, and when the rows it reads are decided: its property's at each stage that checks it. A
+// task reads those rows when it starts.
 // A check a passing simulation decided reads the simulated row in place of TLC's, as TLC ran none.
 func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-chan struct{}) {
 	for _, f := range st.model.Faults {
