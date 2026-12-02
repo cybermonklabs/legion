@@ -26,7 +26,8 @@ const (
 	promptRetryFirst = 30 * time.Second
 	promptRetryMax   = 10 * time.Minute
 	// providerErrorRunTold is the run of provider-error turns at which the run is handed, once, to
-	// Deps.ProviderErrorRunReached. There is no hold and no attempt limit behind it: a chain's
+	// Deps.ProviderErrorRunReached, unless the error of the turn that reached it fails the claim
+	// (tellOfProviderErrors). There is no hold and no attempt limit behind it: a chain's
 	// bottom refusing deterministically costs one request every promptRetryMax.
 	providerErrorRunTold = 6
 )
@@ -166,12 +167,12 @@ type providerErrorTurn struct {
 // providerErrorTurnEnded is what every turn that ended in a provider error does, whatever ran it
 // (providerErrored, unpromptedTurnEnded), so that both kinds make the claim's one run: the error
 // classified once from the status and the class alone (classifyProviderError), one more turn in
-// the run, the warning line, the notice at providerErrorRunTold (tellOfProviderErrors), then
-// t.before, then the charge of runtime.OutcomeProviderError, which the one policy waives for both
-// kinds (chargePrompt, Charges), and, for an error that cannot clear, the claim's failure under
-// the word that classification gives, which holds the issue for its architect. It answers the
-// cause, and whether it failed the claim; what a turn whose error can clear does next is its
-// caller's.
+// the run, the warning line, a notice at providerErrorRunTold if the error can clear
+// (tellOfProviderErrors), then t.before, then the charge of runtime.OutcomeProviderError, which
+// the one policy waives for both kinds (chargePrompt, Charges), and, for an error that cannot
+// clear, the claim's failure under the word that classification gives, which holds the issue for
+// its architect. It answers the cause, and whether it failed the claim; what a turn whose error
+// can clear does next is its caller's.
 func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTurn) (string, bool, error) {
 	class := classifyProviderError(t.status, t.code)
 	m.claim.ProviderErrorRun++
@@ -289,8 +290,9 @@ type providerErrorClass struct {
 
 // rateLimitAdvice is the notice's advice for HTTP 429 (classifyProviderError). The controller
 // waits for the retry ladder because compaction sends another request without clearing the rate
-// limit. Other classes have no added advice. The controller follows the cause in the notice as
-// skills/legion-controller/references/wakes.md says.
+// limit. Another agent reads it, so it follows ASD-STE100: one instruction per sentence.
+// The controller follows the cause in the notice as skills/legion-controller/references/wakes.md
+// says.
 const rateLimitAdvice = "A compaction does not clear a rate limit. Do not compact this agent."
 
 // classifyProviderError decides one provider error, once, from its HTTP status and Oh My Pi's
@@ -415,7 +417,9 @@ func providerErrorTask(cause string) string {
 // tellOfProviderErrors hands the claim's run of provider-error turns to
 // Deps.ProviderErrorRunReached, once, when it reaches providerErrorRunTold. The run goes on past
 // it, and another notice can go only after the run is back at zero (Claim.ProviderErrorRun says
-// what puts it there). Who is told is that callback's to decide (internal/daemon's
+// what puts it there). A turn whose error fails the claim (class.fails) sends no notice: the
+// failure holds the issue for its architect, and the notice would say that the task goes again.
+// Who is told is that callback's to decide (internal/daemon's
 // providerErrorRunReached). It is a notice rather than a hold, and it ends no run: R2 forbids an
 // attempt limit. model is the model the failed request went to, and is empty when the error named
 // none. class is the error of the turn that reached the count (classifyProviderError): the
@@ -429,7 +433,7 @@ func providerErrorTask(cause string) string {
 // over the row, whose run is one turn short of the count, so the next such turn reaches the count
 // again and tells the run once.
 func (m *Machine) tellOfProviderErrors(model string, class providerErrorClass, next string) {
-	if m.claim.ProviderErrorRun != providerErrorRunTold || m.deps.ProviderErrorRunReached == nil {
+	if class.fails != "" || m.claim.ProviderErrorRun != providerErrorRunTold || m.deps.ProviderErrorRunReached == nil {
 		return
 	}
 	on := ""

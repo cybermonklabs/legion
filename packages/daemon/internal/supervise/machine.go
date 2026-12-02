@@ -687,11 +687,11 @@ type Claim struct {
 	// prompt's result (promptResulted), and a refused turn that ran no prompt of the daemon's from
 	// its report (unpromptedTurnEnded), in the one run; a clean prompt result and a clean report,
 	// prompted or not, each end it (turnOutcome). At providerErrorRunTold the run is handed once
-	// to Deps.ProviderErrorRunReached, and not again until the run is back at zero: a turn with no
-	// error, a compaction that compacted the session (compactEnded) or a forgotten session
-	// (forgetSession) puts it there. It bounds nothing: R2 of dispatch://INFRA-956 forbids an
-	// attempt limit here, since a limit would fail every claim of a project at once in a provider
-	// outage.
+	// to Deps.ProviderErrorRunReached, unless the error of the turn that reached it fails the
+	// claim, and not again until the run is back at zero: a turn with no error, a compaction that
+	// compacted the session (compactEnded) or a forgotten session (forgetSession) puts it there.
+	// It bounds nothing: R2 of dispatch://INFRA-956 forbids an attempt limit here, since a limit
+	// would fail every claim of a project at once in a provider outage.
 	ProviderErrorRun int
 	// Step is what the daemon last saw this claim's agent do, as the tool frames of its stream
 	// report it. It is written by the store's PutClaimStep alone and read back with the claim;
@@ -1486,8 +1486,9 @@ type Deps struct {
 	// ProviderErrorRunReached is told of a claim whose turns have ended in a provider error
 	// providerErrorRunTold times in a row, once per run, with the reason whoever it tells is
 	// given: the model, and the HTTP status the provider answered where it answered one, in
-	// words built from structured fields alone. The claim carries the issue and the role. nil
-	// tells nobody, as it does for TaskConfirmed above. It is called inside the machine's
+	// words built from structured fields alone. It is not told where the error of the turn that
+	// reached the count fails the claim. The claim carries the issue and the role. nil tells
+	// nobody, as it does for TaskConfirmed above. It is called inside the machine's
 	// decision, once the claim write that records the run's count has landed or failed owed, and
 	// never for a write the store refused (tellOfProviderErrors), so it returns at once.
 	ProviderErrorRunReached func(c Claim, reason string)

@@ -790,6 +790,7 @@ carried no task.
 daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
 model where the prompt's result named one, and the cause
 (`supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached`).
+A sixth turn whose error fails the claim (a client error that cannot clear or a `cyber_policy` refusal) sends no notice, because the failure already holds the issue for its architect.
 A run of a phase worker's claim is told to the architect that owns the issue and to the project's
 controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
 child's own architect's claim to the architect above that child and the controller. Nothing is held
@@ -807,11 +808,12 @@ The controller reads the cause in the notice:
 - `a provider error (HTTP 401)` or `a provider error (HTTP 403)`: report a credential failure and open one finding ask for the operator.
   Do not compact.
 
-- `a provider error` with no HTTP status: `compact` the agent once, and never a second time.
-  A compaction that ran starts the run again (`compactEnded`), so a second notice of this class after it takes `fresh_session`.
-  A refused compaction keeps the run, so no second notice comes: a claim still refused at the next read after it takes `fresh_session`.
-  This notice also covers an unreadable provider key, which the fleet must fix.
-  Compaction does not fix the key.
+- For `a provider error` with no HTTP status, `compact` the agent once.
+  If compaction ran, start a fresh session with `fresh_session` on a second notice of this class.
+  If `compact` reports that it did not compact or the request is refused, use `read_state` with `issue`.
+  Start a fresh session only if that claim's `lastTurnEnd` is after the compaction answer and its `providerErrorRun` is above 0.
+  If this notice comes again after your `fresh_session` of the agent, open one finding ask for the operator because the provider key may be unreadable.
+  Do not compact the agent or start another fresh session for it.
 
 - `the session's cost cap (Oh My Pi's session.maxCost, cost_cap)`: ask the operator to raise the cap in Dispatch.
   Do not compact.
@@ -1037,7 +1039,7 @@ the daemon reads. It reaches a root alone: a held child set to `todo` comes back
 of its own, and a root whose tree lingers or stands at `phase: done` is re-admitted at a new
 generation, which is what the restart above does.
 
-Use `legion claims compact --claim <token>` when the notice says `a provider error` with no HTTP status and the claim has a running Oh My Pi agent.
+For an agent's first notice that says `a provider error` with no HTTP status, use `legion claims compact --claim <token>` once if the claim has a running Oh My Pi agent.
 Do not compact for an outage, a credential failure or the session's cost cap.
 Do not compact a failed claim.
 Its architect handles the failure.

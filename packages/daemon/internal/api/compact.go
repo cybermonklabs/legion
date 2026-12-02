@@ -166,13 +166,9 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 // controller's compact (claimCompact) both run: the claim's Oh My Pi session is compacted, and
 // then the task the claim owes is sent to it again.
 //
-// The controller compacts when a provider-errors notice says "a provider error" with no HTTP
-// status, once and never twice. A compaction that ran starts the run of provider errors again
-// (supervise's compactEnded), so a second notice after it, or a refused compaction and a claim still
-// refused at the next read, takes a fresh session, as a dead role (CLAIM_NOT_RUNNING) does.
-// For HTTP 408, 429 or 500 and above, it waits for the retry ladder without compacting. It
-// reports HTTP 401 and 403 as credential failures and opens one finding ask. For the session's
-// cost cap, it asks the operator to raise the cap. The controller follows
+// A compaction that ran restarts the claim's run of provider errors (supervise's compactEnded).
+// A refused compaction leaves the run unchanged.
+// For the controller's response to a notice, see `provider-errors` in
 // skills/legion-controller/references/wakes.md.
 //
 // It reaches a claim whose agent is ready or idle and no suspension is held over, which is the

@@ -1,7 +1,15 @@
 kind: Changed
 body: |-
-  The `provider-errors` notice of a run whose sixth turn ended in HTTP 429 now ends `A compaction does not clear a rate limit. Do not compact this agent.`, after the words that say what the daemon does about that turn; the notice of every other run reads as before.
-  The controller waits without compacting after an outage (HTTP 408, 429, or 500 and above). It reports HTTP 401 and 403 as credential failures and opens one finding ask. On a provider error with no HTTP status, it compacts the agent once and never a second time, and starts a fresh session on a second such notice, or at its next read when the compaction was refused and the claim is still refused. For the session's cost cap, it asks the operator to raise the cap.
+  The `provider-errors` notice for a sixth turn that ended in HTTP 429 now ends `A compaction does not clear a rate limit. Do not compact this agent.`, after the words that say what the daemon does about that turn.
+  A sixth turn whose error fails the claim now sends no notice.
+  The controller waits without compacting after an outage (HTTP 408, 429, or 500 and above).
+  It reports HTTP 401 and 403 as credential failures and opens one finding ask without compacting.
+  On a provider error with no HTTP status, it compacts the agent once.
+  After a compaction that ran, a second such notice takes a fresh session.
+  If compaction did not run, the controller starts a fresh session only if a turn for that claim ended after the compaction answer and its run of provider errors is still above zero.
+  If that notice recurs after the fresh session, the controller opens one finding ask for the operator because the provider key may be unreadable.
+  It does not compact or start another fresh session in that case.
+  For the session's cost cap, it asks the operator to raise the cap without compacting.
 time: 2026-12-01T12:45:12Z
 custom:
   Issue: INFRA-6536

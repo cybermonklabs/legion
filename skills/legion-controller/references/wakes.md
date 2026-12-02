@@ -43,20 +43,19 @@ The daemon could not ask the session store for a role's start. Open one finding 
 ## `provider-errors`
 
 Six turns of `role` in a row ended in a provider error; the daemon keeps prompting.
-It tells an architect too, except for a tree root architect's own run, which comes to you alone.
-Name the run and model in the day's report, and send no architect anything.
-Act on `reason`:
+Name the run and model in the day's report; message no architect.
+Act on `reason`; compact only as below.
 
-- `a provider error (HTTP 408)`, or HTTP 429, or HTTP 500 or above: wait; do not compact.
+- `a provider error (HTTP 408)`, 429, or 500 and above: wait.
 
-- `a provider error (HTTP 401)`, or HTTP 403: name a credential failure in the day's report.
-  Open one finding ask for the operator, and do not compact.
+- `a provider error (HTTP 401)` or 403: a credential failure; open one finding ask for the operator.
 
-- `a provider error` with no HTTP status: `compact` the agent once, never twice.
-  `fresh_session` it on a second such notice, or at your next read if a refused compaction left it refused.
-  This covers an unreadable provider key too: the fleet's work; no compaction clears it.
+- `a provider error` with no HTTP status: `compact` it once.
+  If it did, a second such notice takes `fresh_session`.
+  If not, `fresh_session` only once `read_state` shows its `lastTurnEnd` after the answer with `providerErrorRun` over 0.
+  After your `fresh_session`, such a notice takes one finding ask for the operator (the provider key may be unreadable), and no more `compact` or `fresh_session`.
 
-- `the session's cost cap (Oh My Pi's session.maxCost, cost_cap)`: `dispatch ask` the operator to raise the cap; do not compact.
+- `the session's cost cap`: `dispatch ask` the operator to raise it.
 
 A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session`.
 

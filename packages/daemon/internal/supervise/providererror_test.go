@@ -636,6 +636,39 @@ func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 	}
 }
 
+// A sixth turn that fails the claim sends no notice because the failure holds the issue for its
+// architect. A notice would tell the controller that the daemon sends the task again.
+func TestASixthTurnThatFailsTheClaimSendsNoNotice(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result StreamPromptResult
+	}{
+		{"HTTP 400", StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400}},
+		{"cyber_policy", StreamPromptResult{
+			Error: "503 cyber_policy: synthetic refusal text", HTTPStatus: 503,
+			Provider: "openai", Model: "gpt-5.5", Code: codeCyberPolicy,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reasons []string
+			h := workingClaim(t, func(d *Deps) {
+				d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
+			})
+
+			for turn := range providerErrorRunTold - 1 {
+				h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+				h.climbs(turn+1, promptRetryDelay(turn+1))
+			}
+			h.errorTurn(tc.result)
+
+			h.wantState(StateFailed)
+			if len(reasons) != 0 {
+				t.Fatalf("got provider-errors notices %q, want none", reasons)
+			}
+		})
+	}
+}
+
 // A run of rate-limited turns, HTTP 429, tells the controller that a compaction does not clear a
 // rate limit, and that the daemon keeps the task and sends it again (rateLimitAdvice): the
 // controller's skill waits on a rate limit, since a compaction of such a session sends one more
@@ -667,9 +700,9 @@ func TestARunOfRateLimitedTurnsTellsTheControllerThatACompactionDoesNotClearIt(t
 	}
 }
 
-// A statusless provider error adds no advice to the notice. The controller's skill compacts
-// the agent once for it, and starts a fresh session on a second such notice, or at its next read
-// after a refused compaction. A rate-limit warning would contradict that rule.
+// A statusless provider error adds no advice to the notice.
+// Advice against compaction would contradict the rule for this class in
+// skills/legion-controller/references/wakes.md.
 func TestARunOfStatuslessRefusalsLeavesTheCompactAdviceStanding(t *testing.T) {
 	var reasons []string
 	h := workingClaim(t, func(d *Deps) {
@@ -692,7 +725,7 @@ func TestARunOfStatuslessRefusalsLeavesTheCompactAdviceStanding(t *testing.T) {
 		}
 	}
 	if strings.Contains(strings.ToLower(reasons[0]), "compact") {
-		t.Errorf("the reason is %q, want no word of compaction: the controller's skill compacts the agent once for a provider error with no HTTP status", reasons[0])
+		t.Errorf("the reason is %q, want no advice: advice against compaction contradicts the rule for this class in skills/legion-controller/references/wakes.md", reasons[0])
 	}
 }
 
