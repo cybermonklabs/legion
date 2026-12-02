@@ -135,13 +135,15 @@ func (s *server) endGoingRunAtShutdown(ctx context.Context, requestID string, ca
 	}
 }
 
-// stoppedUnder is emit's error for a frame the record stored none of, refusal: where the run's
-// stored ending is a stop's - its author's cancel, a newer question of its person, or the
-// server's shutdown - refusal wrapped with that stop (going.Stop), which the answer reads on
+// stoppedUnder is emit's error for a frame the record stored none of, refusal. It reads the run's
+// stored ending on storing, the frame store's own connection mark (store.ForConcurrentWorker),
+// since one of the run's reads may hold a connection under the run's own mark, as emit says. Where
+// that ending is a stop's - its author's cancel, a newer question of its person, or the server's
+// shutdown - it is refusal wrapped with that stop (going.Stop), which the answer reads on
 // whichever pod writes it, the cancel's own pod or another; otherwise refusal alone. It is
 // pgx.ErrNoRows either way, which goingRunStopped reads as a run whose ending was stored under it.
-func (g *goingRunning) stoppedUnder(refusal error) error {
-	stored, err := g.s.readGoingTerminalEvent(g.storing, g.request.ID)
+func (g *goingRunning) stoppedUnder(storing context.Context, refusal error) error {
+	stored, err := g.s.readGoingTerminalEvent(storing, g.request.ID)
 	if err != nil || stored.Event.Name != contracts.GoingEventError {
 		return refusal
 	}

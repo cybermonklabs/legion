@@ -472,7 +472,7 @@ func (g *goingRunning) emit(event going.Event) error {
 	}
 	_, err := g.s.appendGoingEvent(storing, g.request.ID, event)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return g.stoppedUnder(err)
+		return g.stoppedUnder(storing, err)
 	}
 	return err
 }
