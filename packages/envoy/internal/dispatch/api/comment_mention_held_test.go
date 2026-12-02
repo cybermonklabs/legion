@@ -50,9 +50,10 @@ func scrape(t *testing.T, registry *metrics.Registry) string {
 // from a copy of their configuration; a read on a connection the code opens itself from a
 // connection string is outside it. Both roads read the rule through copyrule.Holder on the store's
 // pool (deps.Store.Pool, in comment_delivery.go and in the outbox's mentions.go), which is the
-// recorded pool here; TestOnlyHolderReadsTheCopyRule keeps the rule's SQL and names in Holder and
-// each road calling it, and does not check which pool a call is given. A road whose only read of
-// the rule moved to another connection fails the floor of one read before the send is held.
+// recorded pool here; the code-rule analyzer copyrule (internal/lint/copyrule) keeps the rule's SQL
+// and names in Holder and each road calling it, and does not check which pool a call is given. A
+// road whose only read of the rule moved to another connection fails the floor of one read before
+// the send is held.
 //
 // The windows are contiguous: from the comment to the first park the test holds, each try's, and
 // from the last park to the end, so no statement falls between two. The sender's claim refresh

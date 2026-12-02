@@ -1,95 +1,25 @@
-// The toolkit the package's source scans share: the module's parsed source, the string
-// constants a statement is assembled from, and the text of such a statement. It carries no
-// build tag and declares no test of its own, and each of those is deliberate.
-//
-// No tag, because its callers are on both sides of one. The static guards, and
-// one_expression_guard_test.go beside them, carry `//go:build !race` for what that saves the
-// race job (compiling them and their scans of the module), while two tests of this package use its
-// declarations untagged and run in the race job: ask_asked_of_test.go:480 normalises a
-// migration's SQL with sqlWhitespace, and item_writer_census_test.go's
-// TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus, which the text-check job does not run, walks
-// the module (moduleSources, sqlStatementsByFunction). A tagged toolkit drops both from the race
-// build and the package's test binary stops compiling.
-//
-// No test, because a test declared here would run wherever this file compiles - the race job
-// included - and the tests of those files are the text-check job's to run, once
-// each. What an untagged file of declarations costs the race build is its compile and the one
-// walk the census asks of it: nothing here walks or parses anything until a test calls it.
+// The toolkit the package's remaining source scans share: the string constants a statement is
+// assembled from (stringConstants) and the text of such a statement (literalText), which the
+// copy-lock graph and the keyed-write and spec-writer guards read. It carries no build tag and
+// declares no test of its own: nothing here walks or parses anything until a test calls it.
 
 package api
 
 import (
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
-	"io/fs"
 	"maps"
-	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
-	"sync"
-	"testing"
 )
 
-// sqlWhitespace collapses the whitespace of a statement, so a clause written across several
-// lines of a raw string reads as one line.
-var sqlWhitespace = regexp.MustCompile(`\s+`)
-
-// moduleSource is one non-test Go file of the module with the tree both scans below read. The
-// file is parsed once here rather than again in each scan: the constant map and the statement
-// walk want the same trees, and parsing the module twice doubled this test's wall time. positions
-// is the file set it was parsed into, which turns a node's position into a line.
+// moduleSource is one parsed Go file of the module, with the file set it was parsed into, which
+// turns a node's position into a line.
 type moduleSource struct {
 	path      string
 	file      *ast.File
 	positions *token.FileSet
-}
-
-// moduleRoot is the envoy module's root, from this package.
-const moduleRoot = "../../.."
-
-// sharedModuleSources is the module's parsed source, walked once per test binary: six of this
-// package's ten guards and one_expression_guard_test.go read the same files, and the text-check
-// job's step runs all seven in one go test. In the race build its one caller is the item-writer
-// census, which carries no tag. A failed walk's error is kept and reported by each test that asks
-// for the sources, as the copy-lock guard's graph is.
-var sharedModuleSources = sync.OnceValues(func() ([]moduleSource, error) { return scanModuleSources(moduleRoot) })
-
-// moduleSources reads and parses every non-test Go file of the envoy module, not just the
-// Dispatch server: the broker's owner locks live in internal/events, and a future caller could
-// lock one of these rows from anywhere. Test sources hold these strings deliberately - the
-// upload regressions and the sabotage copies a red proof makes - so they are skipped.
-func moduleSources(t *testing.T) []moduleSource {
-	t.Helper()
-	sources, err := sharedModuleSources()
-	if err != nil {
-		t.Fatalf("scan dispatch sources: %v", err)
-	}
-	return sources
-}
-
-func scanModuleSources(root string) ([]moduleSource, error) {
-	fileSet := token.NewFileSet()
-	var sources []moduleSource
-	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		file, err := parser.ParseFile(fileSet, path, nil, 0)
-		if err != nil {
-			return err
-		}
-		sources = append(sources, moduleSource{path: path, file: file, positions: fileSet})
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return sources, nil
 }
 
 // stringConstants maps every package-level string constant of the module - and every `var` bound
@@ -165,103 +95,6 @@ func stringConstants(sources []moduleSource) (map[string]string, error) {
 		constants = resolved
 	}
 	return nil, fmt.Errorf("string constants did not settle in %d passes", len(declarations)+1)
-}
-
-// sqlStatements returns every string expression in a parsed Go file - a literal or a
-// concatenation of literals and known constants - lowercased with its whitespace collapsed, so
-// a clause split across lines or constants reads as one statement.
-func sqlStatements(file *ast.File, constants map[string]string) []string {
-	located := sqlStatementsByFunction(file, constants)
-	statements := make([]string, len(located))
-	for index, statement := range located {
-		statements[index] = statement.statement
-	}
-	return statements
-}
-
-// sqlStatementsIn is sqlStatements over one node of a file of package pkg: a declaration, a
-// function body or one expression, which the census of the writers that open an ask names by the
-// declaration that holds it (askOpeningWriters).
-func sqlStatementsIn(node ast.Node, pkg string, constants map[string]string) []string {
-	var statements []string
-	ast.Inspect(node, func(visited ast.Node) bool {
-		expression, ok := visited.(ast.Expr)
-		if !ok {
-			return true
-		}
-		text, ok := literalText(expression, pkg, constants)
-		if !ok {
-			return true
-		}
-		statements = append(statements, sqlWhitespace.ReplaceAllString(strings.ToLower(text), " "))
-		// The whole concatenation is one statement; its parts are not statements of their own.
-		return false
-	})
-	return statements
-}
-
-// locatedStatement is one statement sqlStatements finds, with where it is declared. function is
-// the name of the function declared at the top level of the file that holds it, its function
-// literals included, and empty for one outside any function, such as a constant's value. value is
-// the name of the package-level constant or variable whose declaration holds one outside any
-// function - the names of a declaration of several, comma-joined, where its values are not one per
-// name (`a, b = f()`) - and empty for one in a function or in no value (an import path, a struct
-// tag).
-type locatedStatement struct {
-	function  string
-	value     string
-	statement string
-}
-
-// sqlStatementsByFunction is sqlStatements with the function, or the package-level value, each
-// statement is in.
-func sqlStatementsByFunction(file *ast.File, constants map[string]string) []locatedStatement {
-	var statements []locatedStatement
-	// locate adds the statements under node (sqlStatementsIn), which is in function or, outside
-	// any function, in the package-level value named value.
-	locate := func(node ast.Node, function, value string) {
-		for _, statement := range sqlStatementsIn(node, file.Name.Name, constants) {
-			statements = append(statements, locatedStatement{function: function, value: value, statement: statement})
-		}
-	}
-	for _, declared := range file.Decls {
-		general, ok := declared.(*ast.GenDecl)
-		if !ok {
-			function := ""
-			if fn, ok := declared.(*ast.FuncDecl); ok {
-				function = fn.Name.Name
-			}
-			locate(declared, function, "")
-			continue
-		}
-		for _, spec := range general.Specs {
-			values, ok := spec.(*ast.ValueSpec)
-			if !ok {
-				locate(spec, "", "")
-				continue
-			}
-			// Each part of the spec is walked in the order ast.Walk takes it, so the statements
-			// come out as a walk of the whole spec finds them: the names, the type, the values.
-			// A name and, one per name, its value are in that name; the rest is in all of them.
-			names := make([]string, len(values.Names))
-			for index, name := range values.Names {
-				names[index] = name.Name
-				locate(name, "", name.Name)
-			}
-			every := strings.Join(names, ", ")
-			if values.Type != nil {
-				locate(values.Type, "", every)
-			}
-			for index, value := range values.Values {
-				if len(values.Values) == len(values.Names) {
-					locate(value, "", names[index])
-				} else {
-					locate(value, "", every)
-				}
-			}
-		}
-	}
-	return statements
 }
 
 // literalText renders a string literal, or a `+` chain of literals and constants, as its text.

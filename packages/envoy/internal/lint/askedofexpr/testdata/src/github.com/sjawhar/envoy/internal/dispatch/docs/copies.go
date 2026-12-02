@@ -1,0 +1,23 @@
+// Package docs holds copies of the rule outside ask_rows.go, each reported: the deleted test's
+// planted Go rows, a copy of the join, and a copy in a comment, which the rule reads as the file's
+// text.
+package docs
+
+import "regexp"
+
+const q1 = "select coalesce(asked_of, assignee) from asks"                    // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the rule for which person an ask waits on`
+const q2 = "select coalesce( a.asked_of , i.assignee ) from asks a"           // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the rule for which person an ask waits on`
+const q3 = `select coalesce("a""b".asked_of, 'fallback') from asks as "a""b"` // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the rule for which person an ask waits on`
+const q4 = `select coalesce(ä.asked_of, 'fallback') from asks as ä`           // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the rule for which person an ask waits on`
+const q5 = `SELECT COALESCE(public.asks.asked_of, 'fallback') FROM asks`      // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the rule for which person an ask waits on`
+
+const joins = `left join projects p on p.key = coalesce(i.project_key, ar.project_key)` // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the join the rule reads, the project reached through either owner, which is written once, in internal/dispatch/api/ask_rows\.go`
+
+// The two-step spelling: coalesce(a.asked_of, i.assignee). // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the rule for which person an ask waits on`
+
+const other = `select coalesce(a.asked_ofx, i.assignee) from asks a`             // allowed: another column, the name read whole
+const escaped = "select coalesce(\"a\".asked_of, 'fallback') from asks"          // allowed: a quote a Go string escapes is no quote in the file's text
+const assignee = `select coalesce(i.assignee, p.default_assignee) from issues i` // allowed: no ask's asked_of
+
+// needle is the rule's own pattern, its parenthesis apart from its word.
+var needle = regexp.MustCompile(`(?i)\bcoalesce\s*\(\s*(?:\w+\.)*asked_of\b`) // allowed: the pattern's text spells no copy of the rule

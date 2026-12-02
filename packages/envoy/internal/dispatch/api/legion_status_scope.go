@@ -47,10 +47,10 @@ package api
 // shared token, so R26 refuses it.
 //
 // The refusal is the first statement of refuseIssueWritePlan (parent_status_rule.go). Every write
-// that R26 judges runs that check before its first write.
-// TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent names each writer of an issue's
-// status, labels or parent, and why a writer that runs no such check needs none. So R26 judges
-// every step of every plan, and it judges a call before R24 does.
+// that R26 judges runs that check before its first write. The code-rule analyzer issuecolumns
+// (internal/lint/issuecolumns) names each writer of an issue's status, labels or parent, and why
+// a writer that runs no such check needs none. So R26 judges every step of every plan, and it
+// judges a call before R24 does.
 //
 // The refusal takes no lock on an ancestor, and needs none. The walk is one statement, so it
 // reads one snapshot of the chain. It runs after the locks that its caller holds, so, under READ

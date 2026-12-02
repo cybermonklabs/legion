@@ -9,8 +9,14 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/lint/appendonly"
+	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
+	"github.com/sjawhar/envoy/internal/lint/copyrule"
 	"github.com/sjawhar/envoy/internal/lint/errorbody"
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
+	"github.com/sjawhar/envoy/internal/lint/formgate"
+	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
+	"github.com/sjawhar/envoy/internal/lint/issueroute"
+	"github.com/sjawhar/envoy/internal/lint/itemwriters"
 	"github.com/sjawhar/envoy/internal/lint/newestreview"
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
 	"github.com/sjawhar/envoy/internal/lint/punctdoc"
@@ -26,8 +32,14 @@ import (
 // multichecker runs it because the analyzers that require it are here.
 var Analyzers = []*analysis.Analyzer{
 	appendonly.Analyzer,
+	askedofexpr.Analyzer,
+	copyrule.Analyzer,
 	errorbody.Analyzer,
 	eventinsert.Analyzer,
+	formgate.Analyzer,
+	issuecolumns.Analyzer,
+	issueroute.Analyzer,
+	itemwriters.Analyzer,
 	newestreview.Analyzer,
 	ownerlocks.Analyzer,
 	punctdoc.Analyzer,

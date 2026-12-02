@@ -21,11 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The item-writer census (item_writer_census_test.go) is a map of names: it catches a writer of a
-// comment, a message, an ask or one of their block-state rows that no entry names, and an entry
-// whose function no longer exists, and it reads no lock at all. This file is the other half. It
-// takes an item's owner lock in a transaction of its own and asks each writer on its table what
-// that lock does to it. A writer that takes the lock waits for it, having written nothing yet;
+// The item-writer census (itemwriters.ItemRowWriters, which the code-rule analyzer itemwriters
+// holds to the module's writers) is a map of names: it catches a writer of a comment, a message,
+// an ask or one of their block-state rows that no entry names, and an entry whose function no
+// longer writes one, and it reads no lock at all. This file is the other half. It takes an item's
+// owner lock in a transaction of its own and asks each writer on its table what that lock does to
+// it. A writer that takes the lock waits for it, having written nothing yet;
 // one that writes on the pool walks straight past the holder, and one that locks only on its way
 // out - every route writes its owner's event, and appending one takes that owner's lock - stops
 // at the lock with its insert or update already run and a transaction id already open, which is
@@ -37,9 +38,8 @@ import (
 // another reason into another test. Every writer the census names is placed: it is a row here, or
 // it is named in itemRowLockNoRow, this table's gap map, with why it has none. The gap map and
 // TestTheLockTablePlacesEveryWriterTheCensusNames, which holds the two lists to the census and to
-// each other, live beside the census (item_writer_census_test.go), since they read names alone; a
-// census entry added or renamed on one side alone reds there rather than leaving this table
-// quietly stale.
+// each other, live in item_writer_census_test.go, since they read names alone; a census entry
+// added or renamed on one side alone reds there rather than leaving this table quietly stale.
 //
 // Each row runs the writer on a store with one connection of its own, so the backend the wait
 // watches (storetest.WaitForQueuedBehind) is that writer's and no other: a document settlement or
@@ -93,9 +93,9 @@ type itemRowLockCase struct {
 	// name is the subtest's name.
 	name string
 	// file and function are the writer this row drives, spelled as the census spells it
-	// (itemRowWriters): the path within the module, and the function within that file. They are
-	// read, not only printed - TestTheLockTablePlacesEveryWriterTheCensusNames looks the pair up
-	// in the census - so a writer renamed on one side alone reds there.
+	// (itemwriters.ItemRowWriters): the path within the module, and the function within that
+	// file. They are read, not only printed - TestTheLockTablePlacesEveryWriterTheCensusNames
+	// looks the pair up in the census - so a writer renamed on one side alone reds there.
 	file     string
 	function string
 	// ready stands up a server of this row's own, seeds what the writer needs and readies the

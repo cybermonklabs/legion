@@ -1,0 +1,190 @@
+// Package askedofexpr holds the rule that one expression decides which person an ask waits on,
+// in one spelling: askedOfPersonExpression (internal/dispatch/api/ask_rows.go).
+//
+// An ask waits on the person it was handed to, else the assignee of its issue, else the default
+// assignee of the project reached through either owner. Every read that names that person - the
+// six reads Reads lists - names the constant instead of spelling the rule again, and the rule's
+// opening and the join that reaches the project through either owner are spelled once in the
+// module's Go, in ask_rows.go. A read with its own copy of the rule answers a different person:
+// the two-step spelling that stops at the assignee sends a question standing on an issue nobody
+// holds to nobody.
+//
+// The rule reads each non-test file of the module as written, its comments included, for the
+// rule's opening in each spelling SQL's lexical rules give it (ruleNeedle) and for the join; and
+// it reads the declarations of package api for the six reads. The opening is the needle rather
+// than the whole expression, because a read that reintroduced the two-step spelling, under any
+// alias, is what the count exists to catch, and the whole expression would count it zero times.
+// A test spells the rule on purpose, so test files are outside it. The module's .sql files are no
+// Go, and the test TestNoMigrationSpellsWhoWaits
+// (internal/dispatch/api/one_expression_guard_test.go) reads them.
+package askedofexpr
+
+import (
+	"go/ast"
+	"go/token"
+	"regexp"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+)
+
+// Analyzer reports each spelling of the rule for which person an ask waits on outside ask_rows.go,
+// ask_rows.go spelling it other than once, and a read of the six that no longer names
+// askedOfPersonExpression.
+var Analyzer = &analysis.Analyzer{
+	Name: "askedofexpr",
+	Doc:  "reports a spelling of the rule for which person an ask waits on, or of the join it reads, outside internal/dispatch/api/ask_rows.go, and a read of an ask's person in package api that does not name askedOfPersonExpression",
+	Run:  run,
+}
+
+// RuleFile is the one file of the module, by its path within packages/envoy, that spells the rule
+// and its join, once each.
+const RuleFile = "internal/dispatch/api/ask_rows.go"
+
+// expressionName is the identifier every read must name instead of spelling the rule again.
+const expressionName = "askedOfPersonExpression"
+
+// reads are the six reads that name a person an ask waits on, each by its declaration in package
+// api: a package-level value by its name, a function by its name and "'s query".
+var reads = []string{
+	"askReadColumns", "listInbox's query", "listOpenAsks's query", "myRepliesOwner",
+	"handAskOn's query", "askWaitingOnPerson's query",
+}
+
+// apiPackage is the package, by its directory within packages/envoy, that declares the reads.
+const apiPackage = "internal/dispatch/api"
+
+// The SQL lexical rules ruleNeedle reads, as PostgreSQL's lexer has them (src/backend/parser/scan.l):
+//   - sqlSpace is a character of space between two tokens (scan.l's space).
+//   - sqlIdentifierCont is a character an unquoted identifier goes on with (ident_cont): a letter,
+//     `_`, a digit, `$` and any character past ASCII. Its first character is any of these but a
+//     digit or `$` (ident_start).
+//   - sqlIdentifier is one identifier: unquoted; quoted, in which a doubled quote stands for one;
+//     or quoted with Unicode escapes (U&"…"), with the UESCAPE clause that may follow it.
+const (
+	sqlSpace          = `[\t\n\v\f\r ]`
+	sqlIdentifierCont = `a-z0-9_$\x{80}-\x{10FFFF}`
+	sqlIdentifier     = `(?:[a-z_\x{80}-\x{10FFFF}][` + sqlIdentifierCont + `]*|(?:u&)?"(?:[^"]|"")*"(?:` +
+		sqlSpace + `*uescape` + sqlSpace + `*'[^']')?)`
+)
+
+// ruleNeedle is the rule's opening, the coalesce over an ask's asked_of, in each spelling SQL's
+// lexical rules give it: coalesce in any case; any space; any number of qualifiers, each an
+// identifier of any spelling (an alias, a table, a schema); and the column, unquoted in any case
+// and read whole, or quoted, with or without U&. A file's text is read as it stands, so a SQL
+// comment inside the needle is no space, and a quote that a Go string escapes (\") is no quote.
+var ruleNeedle = regexp.MustCompile(`(?i)\bcoalesce` + sqlSpace + `*\(` + sqlSpace + `*(?:` + sqlIdentifier +
+	sqlSpace + `*\.` + sqlSpace + `*)*(?:asked_of(?:[^` + sqlIdentifierCont + `]|$)|(?:u&)?(?-i:"asked_of"))`)
+
+// ruleJoin is the join the rule needs that makes it its own, the project reached through either
+// owner; the other two left joins are ordinary beside any ask. Its words are apart by \s+, so this
+// source spells no join of its own.
+var ruleJoin = regexp.MustCompile(`left\s+join\s+projects\s+p\s+on\s+p\.key\s+=\s+coalesce\(i\.project_key,\s+ar\.project_key\)`)
+
+// spellings are the two texts written once, in RuleFile, each with how a message names it.
+var spellings = []struct {
+	pattern *regexp.Regexp
+	name    string
+}{
+	{ruleNeedle, "the rule for which person an ask waits on"},
+	{ruleJoin, "the join the rule reads, the project reached through either owner"},
+}
+
+func run(pass *analysis.Pass) (any, error) {
+	within, _ := strings.CutPrefix(pass.Pkg.Path(), "github.com/sjawhar/envoy/")
+	ruleFileRead := false
+	var files []*ast.File
+	for _, file := range pass.Files {
+		tokenFile := pass.Fset.File(file.Pos())
+		name := tokenFile.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		site, ok := report.SiteOf(pass, file.Package)
+		if !ok {
+			continue
+		}
+		files = append(files, file)
+		text, err := pass.ReadFile(name)
+		if err != nil {
+			return nil, err
+		}
+		at := func(offset int) token.Pos {
+			if offset > tokenFile.Size() {
+				return file.Package
+			}
+			return tokenFile.Pos(offset)
+		}
+		isRuleFile := site.Path == RuleFile
+		ruleFileRead = ruleFileRead || isRuleFile
+		for _, spelling := range spellings {
+			matches := spelling.pattern.FindAllIndex(text, -1)
+			switch {
+			case !isRuleFile:
+				for _, match := range matches {
+					report.Reportf(pass, at(match[0]), "%s spells %s, which is written once, in %s: name the constant %s, since a read with its own copy of the rule answers a different person",
+						site.Path, spelling.name, RuleFile, expressionName)
+				}
+			case len(matches) == 0:
+				report.Absence(pass, file.Package, "%s spells %s 0 times, want it written once, there", RuleFile, spelling.name)
+			case len(matches) > 1:
+				for _, match := range matches {
+					report.Reportf(pass, at(match[0]), "%s spells %s %d times, want it written once: name the constant %s", RuleFile, spelling.name, len(matches), expressionName)
+				}
+			}
+		}
+	}
+	if within != apiPackage {
+		return nil, nil
+	}
+	if !ruleFileRead {
+		report.Absence(pass, token.NoPos, "%s is gone from package api, so the rule for which person an ask waits on is written nowhere the rule can hold it to", RuleFile)
+	}
+	declarations := map[string]ast.Node{}
+	where := map[string]token.Pos{}
+	for _, file := range files {
+		for _, declared := range file.Decls {
+			switch node := declared.(type) {
+			case *ast.FuncDecl:
+				declarations[node.Name.Name+"'s query"] = node
+				where[node.Name.Name+"'s query"] = node.Name.Pos()
+			case *ast.GenDecl:
+				for _, spec := range node.Specs {
+					value, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					for _, name := range value.Names {
+						declarations[name.Name] = value
+						where[name.Name] = name.Pos()
+					}
+				}
+			}
+		}
+	}
+	for _, read := range reads {
+		node, declared := declarations[read]
+		if !declared {
+			report.Absence(pass, token.NoPos, "%s is no longer declared in package api: the reads this rule holds to %s have moved", read, expressionName)
+			continue
+		}
+		if !namesTheExpression(node) {
+			report.Reportf(pass, where[read], "%s does not name %s: a read with its own copy of the rule answers a different person", read, expressionName)
+		}
+	}
+	return nil, nil
+}
+
+// namesTheExpression reports whether a declaration or a function body mentions expressionName.
+func namesTheExpression(node ast.Node) bool {
+	named := false
+	ast.Inspect(node, func(inner ast.Node) bool {
+		if identifier, ok := inner.(*ast.Ident); ok && identifier.Name == expressionName {
+			named = true
+		}
+		return !named
+	})
+	return named
+}

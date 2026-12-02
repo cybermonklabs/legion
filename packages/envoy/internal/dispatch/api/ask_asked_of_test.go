@@ -130,6 +130,11 @@ func askEventCensus(t *testing.T) []string {
 // rowWritingStatement matches a statement that writes a row, which the migration must not hold.
 var rowWritingStatement = regexp.MustCompile(`(?i)\b(insert|update|delete|truncate|copy)\b`)
 
+// sqlWhitespace collapses the whitespace of a statement, so a clause written across several
+// lines of a raw string reads as one line. This file carries no build tag, so the package's tests
+// on both sides of `!race` read it from here.
+var sqlWhitespace = regexp.MustCompile(`\s+`)
+
 func TestAskAskedOf(t *testing.T) {
 	t.Parallel()
 	// Handing a question to a person is one person asking another, so the route is the person's

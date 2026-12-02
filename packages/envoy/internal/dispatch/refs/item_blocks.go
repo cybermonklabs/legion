@@ -1254,9 +1254,9 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 // why it has no row. TestTheLockTablePlacesEveryWriterTheCensusNames holds every census name to
 // one of the two.
 //
-// The other half is a census of names (TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus): it
-// finds every write of those rows in the module and reds unless the function making it is on a
-// list, so a `delete from comments` added tomorrow (dispatch://INFRA-1523) reds there before it
+// The other half is a census of names (the code-rule analyzer itemwriters): it finds every write
+// of those rows in the module and reports it unless the function making it is on a list, so a
+// `delete from comments` added tomorrow (dispatch://INFRA-1523) is reported before it
 // ships. It reads names and no lock - the lock named beside an entry is prose, and nothing
 // compares it with the code - so a writer that stopped taking its lock is still named and the
 // census stays green for it, which is what the table above is for.
