@@ -1756,7 +1756,7 @@ func (m *Machine) phaseHolds(ctx context.Context, d Delivery) (bool, error) {
 	case func(ctx context.Context, issue string, p phase.Phase, generation uint64) (bool, error):
 		holds, err = answer(ctx, m.claim.Issue, d.Phase, d.Generation)
 	default:
-		return true, nil
+		panic(fmt.Sprintf("supervise.Deps.PhaseHolds: want func(context.Context, string, phase.Phase, uint64, int) (bool, error) or func(context.Context, string, phase.Phase, uint64) (bool, error), got %T", m.deps.PhaseHolds))
 	}
 	if err != nil {
 		return false, fmt.Errorf("read the phase of %s: %w", m.claim.Token, err)
@@ -2206,8 +2206,9 @@ func (m *Machine) issueInTurn(copies WorkingCopies) (claim.Token, bool) {
 		return answer(m.claim.Issue, m.claim.Token, copies)
 	case func(issue string, except claim.Token) (claim.Token, bool):
 		return answer(m.claim.Issue, m.claim.Token)
+	default:
+		panic(fmt.Sprintf("supervise.Deps.IssueInTurn: want func(string, claim.Token, WorkingCopies) (claim.Token, bool) or func(string, claim.Token) (claim.Token, bool), got %T", m.deps.IssueInTurn))
 	}
-	return "", false
 }
 
 // adopt hands the working copy the role's App identity before the phase task d reaches the agent,
