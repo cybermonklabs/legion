@@ -180,9 +180,14 @@ type settingsLoop struct {
 	reads *settingsReadsOnTheClock
 	wake  chan struct{}
 	cache *SettingsCache
-	// waits carries each report of the loop's Waiting (run); the loop waits for the test to take
-	// each one, so the test steps through the loop one wait at a time.
+	// waits carries each report of the loop's Waiting (run). The loop stays in Waiting until the
+	// test asks for the report after it (next), or the test ends, so a wait due at once does not
+	// start its read while the test still reads what stood before it.
 	waits chan settingsWait
+	// resume lets the loop go on from the report the test took last; held is whether the test
+	// holds the loop there.
+	resume chan struct{}
+	held   bool
 }
 
 func newSettingsLoop(t *testing.T) *settingsLoop {
@@ -194,11 +199,12 @@ func newSettingsLoop(t *testing.T) *settingsLoop {
 	wake := make(chan struct{}, 1)
 	cache := newSettingsCache(storetest.Traced(t, pool, reads, nil), wake, logger)
 	cache.clock = fake
-	return &settingsLoop{pool: pool, ctx: ctx, clock: fake, reads: reads, wake: wake, cache: cache, waits: make(chan settingsWait)}
+	return &settingsLoop{pool: pool, ctx: ctx, clock: fake, reads: reads, wake: wake, cache: cache, waits: make(chan settingsWait), resume: make(chan struct{})}
 }
 
 // run runs the loop Run runs (SettingsCache.loop), with each wait it is about to make reported on
-// l.waits, until the test ends, and waits for it to return before the test's own cleanups go on.
+// l.waits and held until the test takes the next report, until the test ends, and waits for it to
+// return before the test's own cleanups go on.
 func (l *settingsLoop) run(t *testing.T) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
@@ -206,6 +212,11 @@ func (l *settingsLoop) run(t *testing.T) {
 	loop.Waiting = func(at time.Time, ok bool) {
 		select {
 		case l.waits <- settingsWait{at: at, ok: ok}:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-l.resume:
 		case <-ctx.Done():
 		}
 	}
@@ -220,9 +231,14 @@ func (l *settingsLoop) run(t *testing.T) {
 	})
 }
 
-// next is the loop's next report of a wait.
+// next lets the loop go on from the report the test took last, if any, and is its next report of
+// a wait; the loop stays at that report until the test's next call, or the test's end.
 func (l *settingsLoop) next(t *testing.T, what string) settingsWait {
 	t.Helper()
+	if l.held {
+		testwait.Returns(t, "the settings cache's loop to go on from its last wait", func() { l.resume <- struct{}{} })
+	}
+	l.held = true
 	return testwait.Receive(t, what, l.waits)
 }
 
@@ -268,8 +284,10 @@ func (l *settingsLoop) wantArmed(t *testing.T, when string, want ...time.Time) {
 
 // The settings cache's loop (Run, on duty.RunWoken with no lease and no least gap) on a fake clock,
 // one row a state of it, each read of delivery_settings taking settingsReadTook on the fake. The
-// loop reports each wait it is about to make (WokenLoop.Waiting), and only after it has taken a
-// wake already waiting does it report a rest, so the rows read the rest from that report.
+// loop reports each wait it is about to make (WokenLoop.Waiting) and stays there until the row
+// takes its next report, so a row reads the reads and the armed timer as they stood before that
+// wait. Only after it has taken a wake already waiting does the loop report a rest, so the rows
+// read the rest from that report.
 func TestTheSettingsCacheRetriesAFailedReadOnItsClockUnlessWoken(t *testing.T) {
 	t.Parallel()
 	// retry is when a failed boot read is read again: the read's end plus settingsRetryInterval.
