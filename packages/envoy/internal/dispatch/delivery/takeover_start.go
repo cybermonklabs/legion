@@ -50,13 +50,22 @@ type startPlan struct {
 }
 
 // startMovedBackLine is the ERROR line of a start the rules moved back from past the stream's end
-// to the first message the stream holds, with the durable's name, the start the rules read
-// (start_seq) and the start the durable is created at (created_at): the fixed take-over's once its
-// create has succeeded (finishTakeOver, startPlan's pastEnd); the fresh take-over's once its record
-// saves the moved start, before any create of the operation, each of which is sent at that start
-// (startMoved), so a generation another holder adopts has it too; and the fresh create's for a
-// start it moves itself, once that create has succeeded (createFresh).
+// to the first message the stream holds, written once the create at the moved start has
+// succeeded, with the durable's name, the start the rules read (start_seq) and the start the
+// durable is created at (created_at): the fixed take-over's (finishTakeOver, startPlan's pastEnd)
+// and the fresh create's for a start it moves itself (createFresh). The fresh take-over's move of
+// a start its record saves, before any create, is savedStartMovedBackLine.
 const startMovedBackLine = "dispatch delivery: a NATS consumer's start lay past the stream's end; it was created at the first message the stream holds"
+
+// savedStartMovedBackLine is the ERROR line of a start the fresh take-over's protocol moved back
+// from past the stream's end to the first message the stream holds (startWithin), written once its
+// record saves the moved start, before any create of the operation, each of which is sent at that
+// start (startMoved), with the durable's name, the start the protocol read (start_seq) and the
+// start the record saves (saved_start). It is written where the move is saved, so a generation
+// another holder adopts, or one whose create's answer was lost, has it too, and it does not say the
+// consumer was created, since a take-over that fails before its create, or whose create the server
+// refuses, creates nothing.
+const savedStartMovedBackLine = "dispatch delivery: a NATS consumer's start lay past the stream's end; the take-over saved its start at the first message the stream holds, and creates the generation there"
 
 // takeOverConfig is the config a take-over recreates the durable deployed describes with: the
 // newest of deployed's and this build's (wanted, newestConfig), starting at start (takeOverStart).

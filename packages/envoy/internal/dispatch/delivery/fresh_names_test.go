@@ -1151,17 +1151,17 @@ func requireCreatedAt(t *testing.T, js natsgo.JetStreamContext, next string, wan
 	}
 }
 
-// requireStartMovedBack fails t unless an ERROR line startMovedBackLine names kind's durable with
-// start_seq read, the start the take-over read, and created_at moved, the one it saved.
+// requireStartMovedBack fails t unless an ERROR line savedStartMovedBackLine names kind's durable
+// with start_seq read, the start the take-over read, and saved_start moved, the one it saved.
 func requireStartMovedBack(t *testing.T, logs func() []map[string]any, kind durableKind, read, moved uint64) {
 	t.Helper()
 	said := slices.ContainsFunc(logs(), func(record map[string]any) bool {
-		return record["msg"] == startMovedBackLine && record["level"] == "ERROR" && record["name"] == kind.logical &&
-			record["start_seq"] == float64(read) && record["created_at"] == float64(moved)
+		return record["msg"] == savedStartMovedBackLine && record["level"] == "ERROR" && record["name"] == kind.logical &&
+			record["start_seq"] == float64(read) && record["saved_start"] == float64(moved)
 	})
 	if !said {
-		t.Errorf("no ERROR line %q names %s with start_seq %d and created_at %d; logged %q",
-			startMovedBackLine, kind.logical, read, moved, loggedMessages(logs()))
+		t.Errorf("no ERROR line %q names %s with start_seq %d and saved_start %d; logged %q",
+			savedStartMovedBackLine, kind.logical, read, moved, loggedMessages(logs()))
 	}
 }
 

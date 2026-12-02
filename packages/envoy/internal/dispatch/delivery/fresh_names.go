@@ -425,13 +425,14 @@ func (d *heldDurable) startWithin(ctx context.Context, _ string, start uint64) (
 	return withinStream(start, ends).start, nil
 }
 
-// startMoved is consumernames.Config.StartMoved: it writes startMovedBackLine for a start
-// startWithin moved back from past the stream's end, once the record saves it, with the start the
-// protocol read (start_seq) and the one the record saves, at which every create of the operation
-// is sent (created_at). The line is written where the move is saved, so a generation another
-// holder adopts, or one whose create's answer was lost, has it too.
+// startMoved is consumernames.Config.StartMoved: it writes savedStartMovedBackLine for a start
+// startWithin moved back from past the stream's end, once the record saves it and before any
+// create of the operation, with the start the protocol read (start_seq) and the one the record
+// saves, at which every create of the operation is sent (saved_start). The line is written where
+// the move is saved, so a generation another holder adopts, or one whose create's answer was lost,
+// has it too.
 func (d *heldDurable) startMoved(_ string, read, saved uint64) {
-	d.tuning.log.Error(startMovedBackLine, "name", d.name, "start_seq", read, "created_at", saved)
+	d.tuning.log.Error(savedStartMovedBackLine, "name", d.name, "start_seq", read, "saved_start", saved)
 }
 
 // generationOf is the generation of a physical name of this durable, <logical>~<generation>, and
@@ -1024,7 +1025,7 @@ func (d *heldDurable) refused(err error) {
 // floor + 1 read on this stream, else the record's saved start), which the store holds for every
 // holder alike. The next take-over, this process's or the next holder's, creates a fresh generation
 // at start_seq, or, when start_seq lies past the stream's end, at the first message the stream
-// holds, the start it then saves and says at ERROR (startMovedBackLine) before its create.
+// holds, the start it then saves and says at ERROR (savedStartMovedBackLine) before its create.
 const freshCurrentLost = "dispatch delivery: the NATS consumer this intake delivered from, the durable's current, is gone; the next take-over creates a fresh generation at start_seq, the saved start, or at the stream's first message if start_seq lies past the stream's end"
 
 // checkFresh is check in the fresh mode: it stops delivering when the current no longer delivers
