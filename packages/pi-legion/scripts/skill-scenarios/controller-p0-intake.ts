@@ -179,7 +179,8 @@ function* shellCommandSurfaces(source: string): Iterable<string> {
 
 function isDispatchBundle(bundle: string | undefined): boolean {
   return (
-    bundle !== undefined && /(?:^|\/)pi-envoy\/dist\/dispatch\.js$/.test(path.posix.normalize(bundle))
+    bundle !== undefined &&
+    /(?:^|\/)pi-envoy\/dist\/dispatch\.js$/.test(path.posix.normalize(bundle))
   );
 }
 
@@ -268,7 +269,10 @@ function controllerCredentialCommand(command: string): CredentialInvocation | un
       const separate = values?.test(flag);
       const option = separate ? flag : end === -1 ? "" : flag.slice(0, end);
       if (wrapper === "sudo" && option === "--preserve-env") {
-        sudoKeepsBroker ||= flag.slice(end + 1).split(",").includes(BROKER_SETTING);
+        sudoKeepsBroker ||= flag
+          .slice(end + 1)
+          .split(",")
+          .includes(BROKER_SETTING);
         continue;
       }
       if (!values?.test(option)) return undefined;

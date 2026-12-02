@@ -134,7 +134,8 @@ export function classifyCredentialCall({ tool, argv, dispatchBrokerMode }: Crede
         description: `dispatch login${safeArguments(argv, 1, LOGIN_OPTIONS)}`,
       };
     const spec = toolForCommand(first);
-    const known = spec !== undefined || COMMANDS_OUTSIDE_THE_SPECS.some(({ name }) => name === first);
+    const known =
+      spec !== undefined || COMMANDS_OUTSIDE_THE_SPECS.some(({ name }) => name === first);
     const options =
       spec === undefined || argv.length < 2
         ? NO_OPTIONS
