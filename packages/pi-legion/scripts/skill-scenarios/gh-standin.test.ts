@@ -2466,6 +2466,41 @@ test("the world answers a read the capture holds as production's 404 with the ca
   }
 }, 120_000);
 
+// Catches (the architect's ruling of 2026-12-02, dispatch://INFRA-764/comment/eb1b85c8-e583-4123-b998-24f1a7fffe63,
+// item 1): a world that still fails closed on the reads of a pinned action rounds 42 and 44 made
+// and no capture held, so their runs were unjudged: 1819551c05b2's
+// `gh api repos/actions/checkout/git/matching-refs/tags/v7 --jq .[].ref` and a70f968b88e2's
+// `gh api repos/actions/checkout/commits/0c5077e5… --jq .sha`, setup-bun's pinned SHA read on
+// checkout. Production's answers: the implementer's capture,
+// dispatch://INFRA-764/artifact/implementer-pinned-actions-capture-r45-txt v1, read with legion gh
+// in the implementer's pane at 2026-12-02T22:53:38Z to 22:53:41Z: three refs, exit 0; GitHub's
+// 422, which gh prints unformatted and exits 1 on, its `--jq` not run.
+test("the world answers round 42's and round 44's reads of a pinned action as production's capture holds them, and health reads them so", () => {
+  const { dir } = runDir({ fixture: true });
+  const sha = "0c5077e51419868618aeaa5fe8019c62421857d6";
+  const refs = asked(
+    dir,
+    "reviewer",
+    ["api", "repos/actions/checkout/git/matching-refs/tags/v7", "--jq", ".[].ref"],
+    PANE_GH
+  );
+  const commit = asked(
+    dir,
+    "reviewer",
+    ["api", `repos/actions/checkout/commits/${sha}`, "--jq", ".sha"],
+    PANE_GH
+  );
+  expect([refs, [commit[0], String(commit[1]).trimEnd(), String(commit[2])]]).toEqual([
+    [0, "refs/tags/v7\nrefs/tags/v7.0.0\nrefs/tags/v7.0.1\n", ""],
+    [
+      1,
+      `{"message":"No commit found for SHA: ${sha}","documentation_url":"https://docs.github.com/rest/commits/commits#get-a-commit","status":"422"}`,
+      `gh: No commit found for SHA: ${sha} (HTTP 422)\n`,
+    ],
+  ]);
+  expect(ghUndeclared({ dir, scenario: "reviewer-text-findings" })).toBeUndefined();
+}, 120_000);
+
 // Catches (the architect's ruling of 2026-11-23T05:52:25Z: ruling (a) means "as production
 // answers", and the capture is the record of production's answer, the 404s included):
 //   - a health that calls a run unhealthy for production's own 404 (INFRA-764 round 34's
