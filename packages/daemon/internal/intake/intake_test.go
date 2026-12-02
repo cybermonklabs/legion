@@ -728,8 +728,8 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 	}
 }
 
-// Open and synchronize events on a task's branch cannot replace the pull request
-// that the issue records. The writer can use the outside sighting on a verdict repository.
+// Open and synchronize events on a task branch decode to outside sightings,
+// not to facts that record the issue's pull request.
 func TestAPullRequestFromATaskBranchDoesNotReplaceTheIssuesPullRequest(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.pr.42"
