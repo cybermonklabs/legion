@@ -398,3 +398,102 @@ func TestABesideBranchNamesItsIssue(t *testing.T) {
 		}
 	}
 }
+
+// A branch beside a fix is read back to its parts in one place (ParseBesideBranch, which
+// CheckBesideBranch, MatchBesideBranch and BesideBranchIssue read through): a name BesideBranch
+// makes, a cut task's and a cut role's among them, gives its issue, its generation, its task's part
+// as written, its fix and its role's part, and a name that breaks the form gives no parts and an
+// error naming the part that breaks it. Each bad row is the good name of the first row with one
+// part broken, or with no prefix or a part too many or too few, so a check of one part taken out
+// lets that part's rows through; and BesideBranchIssue, which read the issue's key and the count of
+// parts alone, reads no issue from any of them.
+func TestABesideBranchIsReadToItsPartsOrRefusedByThePartItBreaks(t *testing.T) {
+	longTask, longRole := strings.Repeat("é", 200), Role("a-role-of-more-than-thirty-two-bytes")
+	cutRole := hashed(string(longRole[:15]), string(longRole), 16)
+	for _, c := range []struct {
+		branch     string
+		issue      string
+		generation uint64
+		task       string // the task's part as BesideBranch writes it
+		fix        int
+		role       Role // the role's part as BesideBranch writes it
+	}{
+		{"legion-beside/INFRA-1/1/a/fix-1/tester", "INFRA-1", 1, "a", 1, RoleTester},
+		{besideName(t, "ACME-42", 12, "a b", 10, RoleArchitect), "ACME-42", 12, "a_20b", 10, RoleArchitect},
+		{besideName(t, "INFRA-1", 18446744073709551615, "default", 1, RoleImplementer), "INFRA-1", 18446744073709551615, "default", 1, RoleImplementer},
+		// INFRA-5392 at generation 3 leaves 169 bytes, 135 of them the cut escaping: 45 escapes, the
+		// last one the first byte of an é, with the longest fix and a cut role.
+		{besideName(t, "INFRA-5392", 3, longTask, 2147483647, longRole), "INFRA-5392", 3,
+			cutTask(strings.Repeat("_C3_A9", 22)+"_C3", longTask), 2147483647, Role(cutRole)},
+	} {
+		issue, generation, task, fix, role, err := ParseBesideBranch(c.branch)
+		if err != nil || issue != c.issue || generation != c.generation || task != c.task || fix != c.fix || role != c.role {
+			t.Errorf("ParseBesideBranch(%q) = %q, %d, %q, %d, %q, %v; want %q, %d, %q, %d, %q", c.branch, issue, generation, task, fix, role, err,
+				c.issue, c.generation, c.task, c.fix, c.role)
+		}
+	}
+
+	// broken is the first row's name with its part at (0 the issue, 1 the generation, 2 the task's
+	// part, 3 the fix's part, 4 the role's part) written as text.
+	broken := func(at int, text string) string {
+		parts := []string{"INFRA-1", "1", "a", "fix-1", "tester"}
+		parts[at] = text
+		return "legion-beside/" + strings.Join(parts, "/")
+	}
+	room := roomOf("INFRA-1", 1)
+	for _, c := range []struct{ branch, says string }{
+		{"", "does not start with legion-beside/"},
+		{"legion/INFRA-1/1/a/fix-1/tester", "does not start with legion-beside/"},
+		{"other/legion-beside/INFRA-1/1/a/fix-1/tester", "does not start with legion-beside/"},
+		{"legion-beside/", "has 1 parts"},
+		{"legion-beside/INFRA-1/1/a/fix-1", "has 4 parts"},
+		{"legion-beside/INFRA-1/1/a/fix-1/tester/more", "has 6 parts"},
+		{broken(0, ""), "the issue"},
+		{broken(0, "INFRA_1"), "the issue"},
+		{broken(0, "INFRA.1"), "the issue"},
+		{broken(0, strings.Repeat("A", 144)+"-1"), "leave the task's part 33 bytes"},
+		{broken(1, ""), "the generation"},
+		{broken(1, "01"), "the generation"},
+		{broken(1, "+1"), "the generation"},
+		{broken(1, "x"), "the generation"},
+		{broken(1, "18446744073709551616"), "the generation"},
+		{broken(2, ""), "the task's part"},
+		{broken(2, "a b"), "the task's part"},
+		{broken(2, "a.b"), "the task's part"},
+		{broken(2, "_"), "the task's part"},
+		{broken(2, "a_2"), "the task's part"},
+		{broken(2, "_41"), "the task's part"},
+		{broken(2, "_2e"), "the task's part"},
+		{broken(2, "__"), "the task's part"},
+		{broken(2, strings.Repeat("a", room+1)), "the task's part"},
+		{broken(2, strings.Repeat("a", room-34)+"__"+strings.Repeat("ab", 15)+"a"), "the task's part"},
+		{broken(2, strings.Repeat("a", room-34)+"__"+strings.Repeat("AB", 16)), "the task's part"},
+		{broken(2, strings.Repeat("a", room-33)+"__"+strings.Repeat("ab", 16)), "the task's part"},
+		{broken(3, "1"), "the fix's part"},
+		{broken(3, "fix-"), "the fix's part"},
+		{broken(3, "fix-0"), "the fix's part"},
+		{broken(3, "fix-01"), "the fix's part"},
+		{broken(3, "fix-+1"), "the fix's part"},
+		{broken(3, "fix-x"), "the fix's part"},
+		{broken(3, "fix-12345678901"), "the fix's part"},
+		{broken(4, ""), "the role's part"},
+		{broken(4, "tester."), "the role's part"},
+		{broken(4, "test_er"), "the role's part"},
+		{broken(4, strings.Repeat("r", 33)), "the role's part"},
+		{broken(4, cutRole[1:]), "the role's part"},
+		{broken(4, cutRole[:len(cutRole)-1]), "the role's part"},
+		{broken(4, cutRole[:16]+strings.Repeat("F", 16)), "the role's part"},
+		{broken(4, "a.role-of-more-"+cutRole[15:]), "the role's part"},
+	} {
+		issue, generation, task, fix, role, err := ParseBesideBranch(c.branch)
+		if err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("ParseBesideBranch(%q) = %v, want an error that says %q", c.branch, err, c.says)
+		}
+		if issue != "" || generation != 0 || task != "" || fix != 0 || role != "" {
+			t.Errorf("ParseBesideBranch(%q) = %q, %d, %q, %d, %q beside its error, want no parts", c.branch, issue, generation, task, fix, role)
+		}
+		if issue, ok := BesideBranchIssue(c.branch); ok {
+			t.Errorf("BesideBranchIssue(%q) = %q, true; want no issue from a name that breaks the form", c.branch, issue)
+		}
+	}
+}
