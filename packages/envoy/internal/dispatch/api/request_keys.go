@@ -725,12 +725,21 @@ func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern strin
 	field(contentType)
 }
 
-// keyedBody is a keyed request's body, read whole before its handler runs so its digest can be
-// judged: its first keyedBodyInMemory bytes in memory, and the rest, if any, in a temporary file.
+// keyedBody keeps the first keyedBodyInMemory bytes in memory and the rest in a temporary file.
+// The keyed layer reads it whole before running the handler so it can judge the digest.
 type keyedBody struct {
 	head  []byte
 	spill *os.File
 	size  int64
+}
+
+func (b *keyedBody) openSpill() error {
+	spill, err := os.CreateTemp("", "dispatch-keyed-body-*")
+	if err != nil {
+		return &keyedSpillError{err: err}
+	}
+	b.spill = spill
+	return nil
 }
 
 // keyedSpillError is a keyed body's spill to its temporary file failing: Dispatch's own fault (a
@@ -790,15 +799,12 @@ func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit i
 			}
 			return read, nil
 		}
-		spill, err := os.CreateTemp("", "dispatch-keyed-body-*")
-		if err != nil {
-			return read, &keyedSpillError{err: err}
-		}
-		read.spill = spill
-		if _, err := (spillWriter{file: spill}).Write(extra[:]); err != nil {
+		if err := read.openSpill(); err != nil {
 			return read, err
 		}
-		rest, err := io.Copy(spillWriter{file: spill}, source)
+		if _, err := (spillWriter{file: read.spill}).Write(extra[:]); err != nil {
+		}
+		rest, err := io.Copy(spillWriter{file: read.spill}, source)
 		read.size += 1 + rest
 		if err != nil {
 			return read, err

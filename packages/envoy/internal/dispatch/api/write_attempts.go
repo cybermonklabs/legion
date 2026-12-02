@@ -88,19 +88,74 @@ func (w errorStatusWriter) WriteHeader(status int) {
 
 func (w errorStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// authenticateBeforeWriteSpool resolves the caller once before the attempts, including
-// bodyless writes. A request with a body can be refused before the reader asks the client to
-// continue; a bodyless request still lets the handler decide how to report authentication.
-// It runs inside keyedWrites, so a keyed request keeps its existing claim and refusal order.
-func (s *server) authenticateBeforeWriteSpool(handler http.HandlerFunc) http.HandlerFunc {
+// resolveCallerBeforeWriteAttempts keeps the caller lookup outside the handler runs. The
+// handler decides what to do with the result, including a failed lookup.
+func (s *server) resolveCallerBeforeWriteAttempts(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
 			r = s.withResolvedCaller(r)
 		}
-		if r.Body != nil && r.Body != http.NoBody && !s.requireAuthenticated(w, r) {
-			return
-		}
 		handler(w, r)
+	}
+}
+
+// writeAttemptBody records only bytes read from the connection. A later attempt replays the
+// saved prefix before reading from it again; replayed bytes never pass through Read.
+type writeAttemptBody struct {
+	source io.Reader
+	spool  keyedBody
+	err    error
+}
+
+func (b *writeAttemptBody) reader() io.ReadCloser {
+	if b.spool.size == 0 {
+		return io.NopCloser(b)
+	}
+	return io.NopCloser(io.MultiReader(b.spool.reader(), b))
+}
+
+func (b *writeAttemptBody) Read(p []byte) (int, error) {
+	if b.err != nil {
+		return 0, b.err
+	}
+	n, err := b.source.Read(p)
+	if err != nil && err != io.EOF {
+		b.err = err
+		return n, err
+	}
+	if n == 0 {
+		return n, err
+	}
+	data := p[:n]
+	spool := &b.spool
+	if i := min(len(data), keyedBodyInMemory-len(spool.head)); i > 0 {
+		spool.head = append(spool.head, data[:i]...)
+		data = data[i:]
+	}
+	if len(data) > 0 {
+		if spool.spill == nil {
+			if b.err = spool.openSpill(); b.err != nil {
+				return n, b.err
+			}
+		}
+		if _, b.err = (spillWriter{file: spool.spill}).Write(data); b.err != nil {
+			return n, b.err
+		}
+	}
+	spool.size += int64(n)
+	return n, err
+}
+
+func (b *writeAttemptBody) refusal(limit routeBodyLimit) error {
+	var tooLarge *http.MaxBytesError
+	var spill *keyedSpillError
+	switch {
+	case errors.As(b.err, &tooLarge):
+		return limit.TooLarge
+	case errors.As(b.err, &spill):
+		return b.err
+	default:
+		return errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", b.err)
 	}
 }
 
@@ -114,34 +169,18 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 		var started time.Time
 		client := ctx
 		var body *keyedBody
+		var live *writeAttemptBody
 		if keyed != nil {
 			body = keyed.body
 			client = keyed.client
 		} else {
 			started = s.clock().Now()
-			if r.ContentLength > limit.Bytes {
-				s.writeHandlerError(w, r, limit.TooLarge)
-				return
-			}
-			if decoded, ok := decodedV2(r); ok && decoded.bodyRead && len(decoded.raw) <= keyedBodyInMemory {
+			if decoded, ok := decodedV2(r); ok && decoded.bodyRead {
 				// The v2 decoder already holds these bytes within the route's limit.
 				body = &keyedBody{head: decoded.raw}
 			} else if r.Body != nil && r.Body != http.NoBody {
-				var err error
-				body, err = readKeyedBody(r.Body, nil, "", limit.Bytes)
-				defer body.close()
-				var spill *keyedSpillError
-				switch {
-				case errors.As(err, &spill):
-					s.writeHandlerError(w, r, err)
-					return
-				case err != nil:
-					s.writeHandlerError(w, r, errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err))
-					return
-				case body.size > limit.Bytes:
-					s.writeHandlerError(w, r, limit.TooLarge)
-					return
-				}
+				live = &writeAttemptBody{source: http.MaxBytesReader(maxBytesDiscarder{}, r.Body, limit.Bytes)}
+				defer live.spool.close()
 			}
 		}
 		var requestID string
@@ -160,6 +199,12 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 			}
 			run := r.Clone(attemptCtx)
 			run.Form, run.PostForm, run.MultipartForm = nil, nil, nil
+			switch {
+			case body != nil:
+				run.Body = io.NopCloser(body.reader())
+			case live != nil:
+				run.Body = live.reader()
+			}
 			var trace writeAttemptTrace
 			if s.conflictHook != nil {
 				trace = s.conflictHook.start(r, requestID, number, s.clock().Now(), attempt)
@@ -167,12 +212,22 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 			if number > 1 {
 				s.writeAttemptsRetried.Inc(label)
 			}
-			s.runWriteAttempt(answer, run, body, decoder, handler, number)
+			s.runWriteAttempt(answer, run, decoder, handler, number)
 			status := answer.finalStatus()
 			var updateRooms func()
 			if s.conflictHook != nil {
 				trace.EndedAt = s.clock().Now()
 				updateRooms = s.conflictHook.record(r, trace, status, attempt)
+			}
+			if live != nil && live.err != nil {
+				// There is no complete prefix to replay. Keep the existing exception for a
+				// 401, and do not replace an answer that already reached the client.
+				if status == http.StatusUnauthorized || answer.passed {
+					answer.deliver()
+				} else {
+					s.writeHandlerError(w, r, live.refusal(limit))
+				}
+				return
 			}
 			if !answered.conflict(status) || answer.passed || attempt.MadeDurable() {
 				answer.deliver()
@@ -234,7 +289,7 @@ func (s *server) waitToRetryWrite(ctx, client context.Context, started time.Time
 	return (delay == 0 || clk.Sleep(ctx, delay) == nil) && ctx.Err() == nil
 }
 
-func (s *server) runWriteAttempt(w http.ResponseWriter, r *http.Request, body *keyedBody, decoder *v2Decoder, handler http.HandlerFunc, number int) {
+func (s *server) runWriteAttempt(w http.ResponseWriter, r *http.Request, decoder *v2Decoder, handler http.HandlerFunc, number int) {
 	// A form parsed on a clone is not cleaned up by net/http on the original request.
 	defer func() {
 		if r.MultipartForm != nil {
@@ -243,9 +298,6 @@ func (s *server) runWriteAttempt(w http.ResponseWriter, r *http.Request, body *k
 			}
 		}
 	}()
-	if body != nil {
-		r.Body = io.NopCloser(body.reader())
-	}
 	if decoder != nil {
 		// Keep parsing and validation in the decoder. The already-bounded JSON bytes do not need
 		// to be read back out of the spool; the handler's reader still starts at byte zero.

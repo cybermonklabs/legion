@@ -232,7 +232,7 @@ func TestEachAttemptStartsFromTheRequestAsItArrived(t *testing.T) {
 	// Not parallel: the test sets TMPDIR to observe just its request's spool files.
 	spoolDir := testtmp.Dir(t, "dispatch-keyed-body-1234567890")
 	t.Setenv("TMPDIR", spoolDir)
-	for _, name := range []string{"v1 JSON", "v1 form", "v2 nested comment", "keyed v2 upload", "unkeyed spool removed", "route body limit"} {
+	for _, name := range []string{"v1 JSON", "unkeyed JSON read partly", "v1 form", "v2 nested comment", "keyed v2 upload", "unkeyed spool removed", "route body limit"} {
 		t.Run(name, func(t *testing.T) {
 			var s server
 			var decoder *v2Decoder
@@ -253,6 +253,7 @@ func TestEachAttemptStartsFromTheRequestAsItArrived(t *testing.T) {
 			case "route body limit":
 				limit = routeBodyLimit{Bytes: 1, TooLarge: errUploadTooLarge}
 			}
+			source := bytes.NewReader(payload)
 			calls := 0
 			h := func(w http.ResponseWriter, r *http.Request) {
 				calls++
@@ -260,6 +261,30 @@ func TestEachAttemptStartsFromTheRequestAsItArrived(t *testing.T) {
 					t.Errorf("%s started with a parsed form", name)
 				}
 				switch name {
+				case "unkeyed JSON read partly":
+					if calls == 1 {
+						if source.Len() != len(payload) {
+							t.Fatal("the runner read the body before the handler")
+						}
+						const prefixLen = 5
+						var prefix [prefixLen]byte
+						if _, err := io.ReadFull(r.Body, prefix[:]); err != nil ||
+							!bytes.Equal(prefix[:], payload[:prefixLen]) || source.Len() != len(payload)-prefixLen {
+							t.Fatalf("first attempt read %q (%v), with %d bytes left on the source", prefix, err, source.Len())
+						}
+						break
+					}
+					got, err := io.ReadAll(r.Body)
+					if !bytes.Equal(got, payload) || err != nil {
+						t.Fatalf("second attempt read %q (%v), want %q", got, err, payload)
+					}
+				case "route body limit":
+					got, err := io.ReadAll(r.Body)
+					var tooLarge *http.MaxBytesError
+					if len(got) != int(limit.Bytes) || !errors.As(err, &tooLarge) ||
+						source.Len() != len(payload)-int(limit.Bytes)-1 {
+						t.Fatalf("read %d bytes (%v), with %d bytes left on the source", len(got), err, source.Len())
+					}
 				case "v1 form":
 					file, _, err := r.FormFile("file")
 					if err != nil {
@@ -290,6 +315,11 @@ func TestEachAttemptStartsFromTheRequestAsItArrived(t *testing.T) {
 					if !bytes.Equal(got, payload) || err != nil {
 						t.Fatalf("attempt %d read %d bytes (%v), want %d", calls, len(got), err, len(payload))
 					}
+					if name == "unkeyed spool removed" {
+						if spools, _ := filepath.Glob(filepath.Join(spoolDir, "dispatch-keyed-body-*")); len(spools) != 1 {
+							t.Fatalf("%d unkeyed spools while reading the body, want 1", len(spools))
+						}
+					}
 				}
 				if calls == 1 {
 					s.writeHandlerError(w, r, serializationFailure())
@@ -304,7 +334,7 @@ func TestEachAttemptStartsFromTheRequestAsItArrived(t *testing.T) {
 			if decoder != nil {
 				run = s.readV2Query(decoder, s.readV2Body(decoder, run))
 			}
-			r := httptest.NewRequest(http.MethodPost, "/writes", bytes.NewReader(payload))
+			r := httptest.NewRequest(http.MethodPost, "/writes", source)
 			r.Header.Set("Content-Type", contentType)
 			r.Form = url.Values{"ignored": {"outer form"}}
 			response := httptest.NewRecorder()
@@ -319,7 +349,7 @@ func TestEachAttemptStartsFromTheRequestAsItArrived(t *testing.T) {
 				run(response, r)
 			}
 			if name == "route body limit" {
-				if code, _ := refusalOf(t, response); calls != 0 || response.Code != 413 || code != apicode.CapExceededTooLarge.V1Name() {
+				if code, _ := refusalOf(t, response); calls != 1 || response.Code != 413 || code != apicode.CapExceededTooLarge.V1Name() {
 					t.Fatalf("body limit: ran %d times and answered %d %s", calls, response.Code, response.Body.String())
 				}
 			} else if calls != 2 || response.Code != 204 {
