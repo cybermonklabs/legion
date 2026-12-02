@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -110,6 +111,25 @@ var ErrGrantMoving = errors.New("the grant kept moving to another box while the 
 // for a grant that keeps moving between them. Each move is an adoption's commit, which lands once
 // a session's process restarts, so a second attempt finds the grant still; a third is margin.
 const revokeJudgeAttempts = 3
+
+// revokeReadReserve is what a person's revoke keeps of its route's bound, wire.RelayedDeadline (4
+// seconds), after its reads of Dispatch: the person rule's, for a login the grant does not name
+// (hideUnseenGrant), and the member-kind read of an approver's revoke (revokeApproves). Each ends
+// revokeReadReserve before the request's deadline (projectaccess.ReadContext); the member-kind read
+// ends sooner where approvesSecrets' own bound, projectaccess.RelayedReadBound, does, and the
+// person rule's read has no limit of its own, so a revoke whose context has no deadline gets no
+// limit here for that read, only the client's own. A read it ends is one Dispatch did not answer,
+// decided by the answer the broker kept, as during an outage (projectaccess.OrKept,
+// projectaccess.Client.Keep). So while Dispatch takes the calls and answers none, both reads have
+// ended 1.5 seconds into the request: the person rule's kept project answers are read by 2.5
+// seconds (projectaccess's keptReadTimeout, 1 second); the member-kind read, whose context has then
+// ended, answers at once and reads its kept row by 3.5 seconds; and the transaction (revokeJudged)
+// has what is left, about 2.5 seconds while the kept reads take the milliseconds they take on a
+// database that answers. The reserve is measured from the request's deadline, not from each
+// attempt's start: a second or third attempt, which runs only when an adoption moved the grant
+// between the rule and the transaction (revokeJudgeAttempts), starts past it, so its reads answer
+// at once from the cache or the kept answers, and add their kept reads and their transaction alone.
+const revokeReadReserve = 2500 * time.Millisecond
 
 // revokeJudged is RevokeByApprover's transaction, for the grant as the person rule judged it, and
 // standing is whether login may end it as an approver (revokeApproves, mayRevoke). It
@@ -472,7 +492,9 @@ func mayRevoke(login string, approver, operator *string, groups record.Groups, a
 // one on a session that acts for no person (a service's pod, a person's pod BROKER_POD_OPERATORS no
 // longer maps, or a machine's own session: operatorOf) is ended through the broker by nobody until
 // Dispatch answers, and the way out meanwhile is cluster access (delete the pod). Each is the
-// *projectaccess.MemberKindUncheckable it returns.
+// *projectaccess.MemberKindUncheckable it returns. The read ends revokeReadReserve before the
+// request's deadline, or at approvesSecrets' own bound, whichever comes first, so the transaction
+// has its time after a read Dispatch did not answer.
 func (m *Machine) revokeApproves(ctx context.Context, login string, judged grantJudged) (approverStanding, error) {
 	if m.Projects == nil {
 		return approverStanding{approves: true}, nil
@@ -484,7 +506,9 @@ func (m *Machine) revokeApproves(ctx context.Context, login string, judged grant
 	if allowed, asOperator := mayRevoke(login, approver, judged.operator, m.Groups, true); !allowed || asOperator {
 		return approverStanding{}, nil
 	}
-	approves, err := m.approvesSecrets(projectaccess.AskedNow(ctx), login)
+	read, cancel := projectaccess.ReadContext(projectaccess.AskedNow(ctx), 0, revokeReadReserve)
+	approves, err := m.approvesSecrets(read, login)
+	cancel()
 	if err == nil {
 		return approvesAsReadBy(approves), nil
 	}
