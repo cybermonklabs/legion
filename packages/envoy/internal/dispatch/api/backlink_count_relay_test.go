@@ -32,9 +32,7 @@ import (
 // owed it, so the window cannot fail a correct relay; it can only miss a frame sent later.
 const backlinkQuiet = 300 * time.Millisecond
 
-// backlinkQuietWhy is the why of each quiet span (testwait.Span) here: a frame the relay did not
-// send leaves no state on the server to read, the row names no later frame to wait for, and the
-// socket's server does real network I/O, which synctest cannot wait on.
+// backlinkQuietWhy is the why of each quiet span (testwait.Span) here.
 const backlinkQuietWhy = "a frame the relay did not send leaves no state on the server to read, the row names no later frame to wait for, " +
 	"and the socket's server does real network I/O, which synctest cannot wait on"
 

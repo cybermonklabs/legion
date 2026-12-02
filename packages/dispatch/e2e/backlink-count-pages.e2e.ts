@@ -1988,6 +1988,13 @@ async function flushedMarkStats(): Promise<MarkStats> {
   return JSON.parse(await sql(MARK_STATS_SQL)) as MarkStats;
 }
 
+/** `ms` rounded to 0.01 ms, as an awaited run's line prints each time it holds; null stays null. */
+function hundredths(ms: number): number;
+function hundredths(ms: number | null): number | null;
+function hundredths(ms: number | null): number | null {
+  return ms === null ? null : Math.round(ms * 100) / 100;
+}
+
 /** What the mark functions spent from the read `before` to the read `after`: the calls and own
  *  time in ms of them all, and of each function whose counts changed, each time rounded to
  *  0.01 ms. */
@@ -2006,11 +2013,11 @@ function marksSpent(
     const [callsBefore, msBefore] = before[name] ?? [0, 0];
     const [callsAfter, msAfter] = after[name] ?? [0, 0];
     if (callsAfter === callsBefore && msAfter === msBefore) continue;
-    byFunction[name] = [callsAfter - callsBefore, Math.round((msAfter - msBefore) * 100) / 100];
+    byFunction[name] = [callsAfter - callsBefore, hundredths(msAfter - msBefore)];
     calls += callsAfter - callsBefore;
     selfMs += msAfter - msBefore;
   }
-  return { by_function: byFunction, calls, self_ms: Math.round(selfMs * 100) / 100 };
+  return { by_function: byFunction, calls, self_ms: hundredths(selfMs) };
 }
 
 // SLOW(>=2s): ten runs (in turns, the runs the schedule gives the side), each making what its act
@@ -2136,21 +2143,17 @@ test.describe("awaited saves", () => {
               after_q: afterQ,
               before_q: beforeQ,
               check: "c-page:awaited-save",
-              elapsed_ms: elapsedMs === null ? null : Math.round(elapsedMs * 100) / 100,
+              elapsed_ms: hundredths(elapsedMs),
               issue: target,
               limits:
                 clock === undefined
                   ? undefined
                   : Object.fromEntries(
-                      Object.entries(clock.limits).map(([key, ms]) => [
-                        key,
-                        ms === null ? null : Math.round(ms * 100) / 100,
-                      ])
+                      Object.entries(clock.limits).map(([key, ms]) => [key, hundredths(ms)])
                     ),
               marks,
               page: pageKind,
-              quiet_before_ms:
-                quietBeforeMs === null ? null : Math.round(quietBeforeMs * 100) / 100,
+              quiet_before_ms: hundredths(quietBeforeMs),
               requests,
               run,
               save_ms: saveMs,

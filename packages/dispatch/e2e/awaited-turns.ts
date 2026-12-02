@@ -42,8 +42,6 @@ export interface TurnRun {
 
 /** One side's turns in the directory the Job names. */
 export interface Turns {
-  readonly directory: string;
-  readonly side: TurnSide;
   /** The side's runs, in the schedule's order. */
   readonly runs: readonly TurnRun[];
   /** Writes `ready-<side>`, then waits for a `ready-` file of every side the schedule names. */
@@ -145,7 +143,6 @@ function turnsIn(directory: string, side: TurnSide): Turns {
 
   return {
     abort: (error) => writeAbort(directory, `${side}: ${messageOf(error)}`),
-    directory,
     pass: (run) => {
       const temporary = join(directory, `turn.${side}.tmp`);
       writeFileSync(temporary, `${indexOf(run) + 1}\n`);
@@ -162,7 +159,6 @@ function turnsIn(directory: string, side: TurnSide): Turns {
       });
     },
     runs,
-    side,
     take: async (run) => {
       const index = indexOf(run);
       await until(() => {
