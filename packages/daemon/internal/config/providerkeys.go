@@ -258,8 +258,9 @@ func pathValue(env []string) string {
 // reader of path never sees half of it — a shim reading a provider key's directory, or a launch
 // composing its prompt from an instructions copy. Under a pane user modes gives the temporary
 // file that user's group and 0640 before the rename, so the shim reads the key, and the write
-// opens path's directory with no symlink followed at any step; the instructions copies, which no
-// pane reads, pass the zero Modes and are the 0600 they have always been.
+// opens path's directory with no symlink followed at any step; the instructions copies and the
+// role prompts' copies, which no pane reads, pass the zero Modes and are the 0600 they have
+// always been.
 func writeAtomically(path, value string, modes paneuser.Modes) error {
 	return modes.WriteFile(path, modes.File(), value)
 }

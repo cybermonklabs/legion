@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
@@ -233,8 +234,8 @@ func WriteDeploymentInstructions(contents []byte, stateDir, legionID string) err
 // path has a path's shape (pathShape), what being `create state directory` or `write`, and
 // otherwise unshaped, which says what failed without its path, and the cause. The cause is err's
 // alone (osCause) in both, since an os error's own text repeats a path: the path, or the
-// temporary file writeAtomically renames onto it, `.<base>.<N>`, whose N is random digits that
-// can hold a token's run. The path holds the state directory, a path the operator writes, and a
+// temporary file writeAtomically renames onto it, `.<base>.<random text>`, whose random text can
+// hold a token's run. The path holds the state directory, a path the operator writes, and a
 // variant's copy's path its experiment's and its own name.
 func writeFailure(what, path, unshaped string, err error) error {
 	if pathShape(path) {
@@ -418,4 +419,39 @@ func variantCopyNamed(experiment string, variant Variant) string {
 		return field
 	}
 	return variantNamed(experiment, variant.Name)
+}
+
+// rolePromptsDir is the directory under the state directory holding the daemon's copy of the
+// prompt file of each role of `roles`, one `<name>.md` per role (RolePromptCopy).
+const rolePromptsDir = "role-prompts"
+
+// RolePromptCopy is the daemon's copy under stateDir of the prompt file of the role of `roles`
+// named name: the one path WriteRolePrompt writes and a launch of the role reads
+// (internal/daemon's specs.rolePromptPaths), never the operator's file. A role's name holds no
+// `/`, so no two roles share a copy.
+func RolePromptCopy(stateDir string, name claim.Role) string {
+	return filepath.Join(stateDir, rolePromptsDir, string(name)+".md")
+}
+
+// WriteRolePrompt writes the copy of words, the prompt of the role of `roles` named name as
+// ReadRolePrompt answered it, at RolePromptCopy: a blank line, the words and a newline. A launch
+// joins the copy byte for byte to the end of mechanics/headless.md (runtime.ComposePrompt), whose
+// last line ends with a newline, so the blank line puts the role's words in a paragraph of their
+// own. Boot writes the copy before the first pane opens, and the daemon writes it again whenever a
+// launch reads an edited file. The copy is replaced whole (writeAtomically), so a launch composing
+// its prompt while it is written reads the old copy or the new one, never half of one. A failure
+// names the role and the os error's cause alone (osCause), as writeFailure's does: an os
+// error repeats its path, and the temporary file writeAtomically renames onto the copy has
+// a new name at each try, whose random text can hold a token's run (writeFailure's reason). No
+// pane reads the copy, so it is the 0600 file of the zero Modes under a pane user too.
+func WriteRolePrompt(words []byte, stateDir string, name claim.Role) error {
+	target := RolePromptCopy(stateDir, name)
+	err := os.MkdirAll(filepath.Dir(target), 0o700)
+	if err == nil {
+		err = writeAtomically(target, "\n"+string(words)+"\n", paneuser.Modes{})
+	}
+	if err != nil {
+		return fmt.Errorf("write the prompt's copy of role %s: %w", name, osCause(err))
+	}
+	return nil
 }
