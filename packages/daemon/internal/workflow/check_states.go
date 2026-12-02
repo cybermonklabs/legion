@@ -376,7 +376,7 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 			return intake.Result{}, err
 		}
 		stateWritten = newer
-		if ciJobFailed(fact.State, fact.CICase) && newer && !(wasHeld && sameFailure(before, state)) {
+		if ciJobFailed(fact.State, fact.CICase) && newer && !(wasHeld && sameFailure(before, state)) && !catchingUp(ctx) {
 			if err := e.tellCIFailure(ctx, tx, *issue, state); err != nil {
 				return intake.Result{}, err
 			}
@@ -487,17 +487,26 @@ func (e *Engine) TellStandingCIFailures(ctx context.Context, tx pgx.Tx, key stri
 
 // tellCIFailure tells the implementer of issue that state, a check a CI job runs, fails at its
 // head: one message on the implementer's role topic (ciFailureMessage) naming the pull request,
-// the check, the head, the job's case and the state, written in the state event's own transaction,
-// and once it is queued the line `workflow: the implementer is told of a failed CI job`, written
-// from that row. The implementer reads the job's log and decides whose failure it is. Only a state
-// at the head of the open pull request on record, in its repository, is told: a head the pull
-// request has left is no head the implementer works on. It tells no other role, starts no
-// implementer and moves nothing, so the tester or the reviewer that works goes on. Linger holds a
-// member of a closed tree where it stood (record.TreeLingers), so nobody is told there, as
-// tellChecks tells nobody. A task whose run takes a fix (record.PlanTask.FixesCI) is told nothing
-// here: the fix rule (fixRule) gives the failure to the step that holds it, or starts the fix, so
-// the implementer hears it once.
+// the check, the head, the job's case and the state, written in the transaction of the state event
+// or of the catch-up that holds it, and once it is queued the line `workflow: the implementer is
+// told of a failed CI job`, written from that row. The implementer reads the job's log and decides
+// whose failure it is. Only a state at the head of the open pull request on record, in its
+// repository, is told: a head the pull request has left is no head the implementer works on. It
+// tells no other role, starts no implementer and moves nothing, so the tester or the reviewer that
+// works goes on. A task whose run takes a fix (record.PlanTask.FixesCI) is told nothing here: the
+// fix rule (fixRule) gives the failure to the step that holds it, or starts the fix, so the
+// implementer hears it once.
+//
+// It tells nobody where tellChecks tells the implementer nothing. In merging, a held issue
+// standing there among them (record.StandsIn), the merge and what breaks it are the merger's to
+// decide, and the merger asks the implementer when it needs it. A parent waiting in
+// awaiting_children has no role working it, and its next testing round runs the checks again.
+// Linger holds a member of a closed tree where it stood (record.TreeLingers), so nobody is told
+// there either.
 func (e *Engine) tellCIFailure(ctx context.Context, tx pgx.Tx, issue record.Issue, state record.CheckState) error {
+	if issue.Phase == phase.AwaitingChildren || record.StandsIn(issue, phase.Merging) {
+		return nil
+	}
 	if fixesCI, err := e.store.RunFixesCI(ctx, tx, issue.Key, issue.Generation); err != nil || fixesCI {
 		return err
 	}
@@ -529,7 +538,10 @@ func (e *Engine) tellCIFailure(ctx context.Context, tx pgx.Tx, issue record.Issu
 // ciFailureMessage is the implementer's message that state fails at the head of pull request
 // number, sent to the role holder token: its fields are the pull request, the state's head, check
 // and job's case, and its body is written from those fields and the state's answer (its state, and
-// its reason where it has one).
+// its reason where it has one). The check's id and the state's reason are Dispatch's text, and the
+// body is read into the implementer's prompt, so each is quoted as a Go string (strconv.Quote), as
+// tellChecks quotes a check's name: the quotes bound it, and a quote or a newline inside it is
+// escaped.
 func ciFailureMessage(token string, number int, state record.CheckState) record.RoleMessage {
 	message := record.RoleMessage{Role: token, PullRequest: number, Head: state.Head, Check: state.Check, CICase: state.CICase}
 	answer := state.State
@@ -537,6 +549,6 @@ func ciFailureMessage(token string, number int, state record.CheckState) record.
 		answer += " (" + strconv.Quote(state.Reason) + ")"
 	}
 	message.Body = fmt.Sprintf("Pull request #%d: check %s fails at %s, where its CI job ended %s; its state there is %s. Nothing moved on it: read the job's log and decide whose failure it is.",
-		message.PullRequest, message.Check, message.Head, message.CICase, answer)
+		message.PullRequest, strconv.Quote(message.Check), message.Head, message.CICase, answer)
 	return message
 }
