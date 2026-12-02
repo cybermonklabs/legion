@@ -4034,10 +4034,7 @@ func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue s
 	return queued, nil
 }
 
-// PutConflictNotice writes the notice on the one pull request of issue numbered number, and only
-// while that pull request is at the notice's head, without changing its check history. An issue
-// keeps a row for each branch of its tasks, and two of them can stand at the same head, so the
-// number is what names the row the caller read.
+// PutConflictNotice is Store.PutConflictNotice.
 func (s *Postgres) PutConflictNotice(ctx context.Context, tx pgx.Tx, issue string, number int, notice ConflictNoticeState) error {
 	tag, err := tx.Exec(ctx, `update pull_requests set conflict_notice = $2 where issue = $1 and number = $3 and head_sha = $4`,
 		issue, notice, number, notice.Head)

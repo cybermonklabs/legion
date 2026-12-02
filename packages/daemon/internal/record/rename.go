@@ -156,7 +156,7 @@ type RenameCollision struct {
 
 // RenameIssueRepository writes to over from, compared without case, on each column of issue's
 // rows that holds a repository name: its record's repository and GitHub's spelling of it, its pull
-// request, the pull requests a new generation of it cleared, its production check and its
+// requests, the pull requests a new generation of it cleared, its production check and its
 // repository note. It runs in the caller's transaction, so the rows of one issue are written
 // together or not at all, and a write of rows that name to already changes nothing.
 //
@@ -166,8 +166,8 @@ type RenameCollision struct {
 // so another issue's row on the new name in any spelling and on the same branch already holds that
 // key. The issue keeps a row for each branch of its tasks (pull_requests is keyed by the issue and
 // the branch), so only the row of each branch that collides is deleted, and every other row of the
-// issue is written the new name as ever. The row under the new name stays, and each deletion is
-// returned for the pass to log, naming both issues.
+// issue is written the new name. The row under the new name stays, and each deletion is returned
+// for the pass to log, naming both issues.
 //
 // A cleared pull request's row is merged into the row to already holds for the same number, where
 // there is one, since cleared_pull_requests is keyed on (repo, number): the merged row keeps the

@@ -2757,7 +2757,8 @@ type Store interface {
 	QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, conflict ConflictDelivery) (bool, error)
 	// PutConflictNotice writes the delivery state on issue's pull request numbered number at the
 	// recorded head under the fact lock, without reading or replacing the rest of the pull request
-	// or writing any other pull request of the issue.
+	// or writing any other pull request of the issue. The number names the row, since two task rows
+	// of an issue can stand at the same head.
 	PutConflictNotice(ctx context.Context, tx pgx.Tx, issue string, number int, notice ConflictNoticeState) error
 	// SlottedIssues is the record of each issue of project that holds an admission slot, in slot
 	// order, in one read: another project's slot in the shared table, and every issue holding no

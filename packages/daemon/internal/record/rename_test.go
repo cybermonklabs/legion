@@ -199,9 +199,8 @@ func TestRenameIssueRepositoryDeletesAPullRequestTheNewNameWouldHoldTwice(t *tes
 // and task b, on legion/LEGION-208.b (AssignTaskBranch), each with its pull request on the old
 // name, and LEGION-2's pull request on the new name is on legion/LEGION-208.b. After the rename
 // b's row is gone, and the deletion names it, LEGION-2's row and the new name; a's row stands under
-// the new name, still a's, and is counted as written; LEGION-2's row stays as it was. Control
-// (ctl-p2-rename-collision.patch): the delete of every row of the issue on the old name, which
-// takes a's row with b's.
+// the new name, still a's, and is counted as written; LEGION-2's row stays as it was. Control: the
+// delete of every row of the issue on the old name, which takes a's row with b's.
 func TestARepositoryRenameDropsOnlyTheCollidingBranchsRow(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

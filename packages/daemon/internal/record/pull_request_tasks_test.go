@@ -278,9 +278,9 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 // (PutConflictNotice), not on every row of the issue at the notice's head. LEGION-208's plan holds
 // task a, on legion/LEGION-208, and task b, on legion/LEGION-208.b (AssignTaskBranch), with their
 // pull requests #7 and #8, both at head-shared. The notice of head-shared written on #8 is b's
-// alone: b's row holds it, and a's row still holds no notice. A notice on #8 of a head #8 is not
-// at is refused, since that head is no longer recorded. Control (ctl-p2-conflict-notice.patch):
-// the update on the issue and the head alone, which writes the notice on a's row with b's.
+// alone: b's row holds it, and a's row still holds no notice. A notice on #8 of head-other, a head
+// #8 does not stand at, is refused. Control: the update on the issue and the head alone, which
+// writes the notice on a's row with b's.
 func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
