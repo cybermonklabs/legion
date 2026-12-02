@@ -1151,8 +1151,11 @@ func TestACarriedRootWithAnOpenChildWaitsOnItAtItsPromotionAndStartsOnceItIsDone
 	mirrorChild(t, pool, cwChild, cwParent, "todo", 1)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
+	// The promotion reads the root as admission does, from the store, whose read derives the
+	// running steps (record.Issue.Running) the start of its phase walks.
+	stored := storedIssue(t, pool, cwParent)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.StartCarriedRun(ctx, tx, root)
+		return engine.StartCarriedRun(ctx, tx, stored)
 	})
 
 	if got := storedIssue(t, pool, cwParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
@@ -1193,8 +1196,9 @@ func TestACarriedRootOnAnEntryOutOfRetroWithAnOpenChildWaitsAtItsPromotion(t *te
 	mirrorChild(t, pool, cwChild, cwParent, "todo", 1)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
+	stored := storedIssue(t, pool, cwParent)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.StartCarriedRun(ctx, tx, root)
+		return engine.StartCarriedRun(ctx, tx, stored)
 	})
 
 	if got := storedIssue(t, pool, cwParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
