@@ -1,0 +1,23 @@
+kind: Removed
+body: |-
+  Dispatch drops its repository mapping. Migration `20261202072223_drop_repo_projects` drops the table `repo_projects`. Migration `20261202073947_drop_events_repo_project` drops the index `events_repo_project` of `events`: it is a migration of its own, in a transaction of its own. Each project's `default_repo` and the stored `settings.repo_project.updated` events stay as they were.
+
+  The boot no longer rewrites a renamed repository's old name, and it logs no `dispatch: rewrote renamed repositories' old names` line. Dispatch reads no rename pair now. No read maps an old repository name to its new name, and no write stores the new name in place of the old name. Each of these uses a repository name as it is stored or given:
+  - `GET /api/v1/issues/resolve`.
+  - The issue URLs that a pull request's body cites.
+  - The attribution of pull requests.
+  - The key of a stored pull request head.
+  - The repository that the results read asks GitHub about.
+  - The write of an issue's repository and of its links.
+  - The write of a project's default repository.
+  - The write of the delivery settings' repositories.
+  - The write of an architecture source's repository.
+
+  A Dispatch build before the merge of dispatch://INFRA-6783 (`legion-envoy-v35.80.0`) uses `repo_projects` in its reads at a cut (`as_of`) and in its mapping routes. Each of those reads fails on this schema. Move production Dispatch to `legion-envoy-v35.80.0` or later before you deploy this release. Do not roll back to a build before `legion-envoy-v35.80.0`.
+
+  A Legion daemon of a build before dispatch://INFRA-4401 (older than `legion-v22.21.0`) reads the repository mapping from Dispatch at boot, and it stops when that read fails. Dispatch removed its mapping routes in `legion-envoy-v35.80.0`. So such a daemon stops at boot against that release and against each later release, this one included.
+
+  The listener's `ENVOY_GITHUB_REPOSITORY_RENAMES` does not change. For each pair, the listener publishes each GitHub event of the current repository a second time, under the former name. This copy goes to the sessions that subscribed under the former name. Dispatch does not read these pairs. Its GitHub intake ignores the copy, because the copy's subject names a repository other than the one its payload names. Dispatch stores each event under the repository that its payload names, which is the name GitHub uses now. A stored row or a write that names the former name keeps it, so Dispatch reads the former name and the current name as two repositories.
+time: 2026-12-02T10:16:32.000000000Z
+custom:
+  Issue: pr0000
