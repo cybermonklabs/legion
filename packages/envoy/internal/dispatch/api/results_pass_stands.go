@@ -143,19 +143,21 @@ func passStandsOf(check model.CheckBlock, compared comparison) model.CheckPassSt
 // Results is empty. A read at one commit places each result at that commit or at another
 // (commitStands), so no pass there is held up by a commit Dispatch could not place. A check CI
 // proves is read at the named commit in each repository where that commit heads an open or a
-// merged pull request of the issue (ciHeadsOf), each read in compared.ci. Where any of those
-// reads did not answer (unread), the commit is unknown for model.PassStandsReasonReadFailed with
-// no result named, whichever head comes first: the run that read missed may be a fail, and a fail
-// in one repository is never hidden by a pass in another. It is asked before the subject's state,
-// so it stands even where a pass and a fail count there. Otherwise the check answers from its
-// `ci`, the read at the first head that commit is, which the subject takes as a head takes its
-// own read: the result it derived counts there, and an unread `ci` that names no head, where
-// Dispatch cannot order the merged pull requests, is unknown for
+// merged pull request of the issue (ciHeadsOf), each read in compared.ci, and one that carries
+// `ci_repo` in its own repository alone: ciHeadsOf takes the named commit's heads from that
+// repository's rows. Where any of those reads did not answer (unread), the commit is unknown for
+// model.PassStandsReasonReadFailed with no result named, whichever head comes first: the run that
+// read missed may be a fail, and a fail in one repository is never hidden by a pass in another. It
+// is asked before the subject's state, so it stands even where a pass and a fail count there.
+// Otherwise the check answers from its `ci`, the read at the first head that commit is, which the
+// subject takes as a head takes its own read: the result it derived counts there, and an unread
+// `ci` that names no head, where Dispatch cannot order the merged pull requests, is unknown for
 // model.PassSubjectReasonReadFailed. Where the commit heads no pull request its `ci` is
 // not_derived_at, or no_head where the issue holds no open or merged pull request head at all:
 // Dispatch read no run there, and only recorded results decide it. The runs of heads at other
 // commits do not decide it, though a run at the same commit in another repository counts there as
-// at any head.
+// at any head where the check carries no `ci_repo`; for one that carries it, no run of another
+// repository is read or derived for it (deriveCIResults), so none counts there.
 func namedCommitStands(check model.CheckBlock, compared comparison, basis model.CheckBasis, conflicted map[string]bool) model.CheckPassStands {
 	for head, ci := range compared.ci {
 		if head.commit == basis.Commit && ci.State == model.CIStateUnread {

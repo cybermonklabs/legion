@@ -517,8 +517,14 @@ func (s *server) ciRepoScope(check model.CheckBlock) string {
 // trimmed off the name, as GitHub strips it and as the rules take it, refs.SplitGitHubRepo), under
 // its canonical name under this deployment's rename pairs (refs.Renames.Canonical), since every
 // pull request row is stored under the canonical name, lower-cased, since rows are compared with
-// it without case (repositoryHeads); and "" where it names none. Every key of a scope's heads and
-// comparison is made here, so a check is read at the heads its comparison names.
+// it without case (repositoryHeads); and "" where it names none. A value refs.ParseExternalRepo
+// refuses, such as one with a second `/`, whitespace inside or a `#` in its name, breaks the
+// repository rule of `ci_repo`, and reaches here all the same: validCICheck holds a check CI
+// proves to the rules of `ci_check` alone, and a write from the browser keeps such a `ci_repo`
+// until settlement deletes it. It keeps its trimmed form, under its canonical name and
+// lower-cased, so it names no stored row and the check reads no head (ciCaseNoHead). It never
+// scopes to "", which is every repository (R4). Every key of a scope's heads and comparison is
+// made here, so a check is read at the heads its comparison names.
 func (s *server) ciRepoScopeOf(repo string) string {
 	if repo == "" {
 		return ""

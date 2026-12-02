@@ -516,6 +516,45 @@ func TestACheckNamingItsRepositoryReadsTheHeadThatMergedLastThere(t *testing.T) 
 	}
 }
 
+// TestACheckNamingItsRepositoryReadAtAnOlderMergeThereReadsItsOwnRunAlone: R3. c1 names
+// acme/widgets, which holds #69, which merged last, and #70, which merged before it, and #9 of
+// acme/infra is open at #70's final head, ciRepoWidgetsOlder. go-checks passed at both final heads
+// in acme/widgets and failed at ciRepoWidgetsOlder in acme/infra. A read at that commit (?at=)
+// reads c1 there in acme/widgets alone: its `ci` is the pass of #70's final head, c1 holds the
+// pass derived from that run and neither a result of acme/infra's run nor any fail, a pass of it
+// stands there, and GitHub is asked nothing for acme/infra's runs.
+func TestACheckNamingItsRepositoryReadAtAnOlderMergeThereReadsItsOwnRunAlone(t *testing.T) {
+	// Not parallel: it writes c1 under the next release's manifest (newCIRepositoryRigOf), which
+	// every test of the package reads.
+	rig := newCIRepositoryRigOf(t, "acme/widgets")
+	writeWidgetsMergedLastAtTheLowerNumber(t, rig)
+	rig.write("acme/infra", 9, ciRepoWidgetsOlder)
+	rig.github.set("acme/widgets", ciRepoWidgetsNewest, completedRun(101, "go-checks", "success"))
+	rig.github.set("acme/widgets", ciRepoWidgetsOlder, completedRun(102, "go-checks", "success"))
+	rig.github.set("acme/infra", ciRepoWidgetsOlder, completedRun(103, "go-checks", "failure"))
+	read := rig.readAt(t, ciRepoWidgetsOlder)
+
+	ciReadWants(t, "c1's read at the final head of #70 of acme/widgets", read.CI, map[string]any{"state": "pass", "repo": "acme/widgets", "commit": ciRepoWidgetsOlder, "result": "ci-run:102"})
+	if !slices.ContainsFunc(read.Results, func(result ciRepositoryResult) bool {
+		return result.ID == "ci-run:102" && result.Verdict == "pass" && result.CommitSHA == ciRepoWidgetsOlder
+	}) {
+		t.Errorf("c1 holds the results %+v, want among them ci-run:102, the pass derived from the run of acme/widgets at %s",
+			read.Results, ciRepoWidgetsOlder)
+	}
+	for _, result := range read.Results {
+		if result.ID == "ci-run:103" || result.Verdict == "fail" {
+			t.Errorf("c1 holds %+v, want no result derived from the run of acme/infra (ci-run:103) and no fail: acme/infra is no repository of c1", result)
+		}
+	}
+	if read.PassStands.Answer != "yes" {
+		t.Errorf("c1 at %s reads %q (reason %q), want yes: go-checks passed there in acme/widgets, and the fail of acme/infra there is no answer of c1",
+			ciRepoWidgetsOlder, read.PassStands.Answer, read.PassStands.Reason)
+	}
+	if asked := rig.github.requests("acme/infra", ciRepoWidgetsOlder); asked != 0 {
+		t.Errorf("GitHub was asked %d times for the check runs of acme/infra at %s, want never: acme/infra is no repository of c1", asked, ciRepoWidgetsOlder)
+	}
+}
+
 // TestACheckNamingItsRepositoryIsNotHeldByAnotherRepositorysUnorderedMerges: no pull request of the
 // issue is open. acme/widgets, which c1 names, holds #69 and #70, which can be ordered, and #69
 // merged last; acme/infra holds #9 and #10, and #10 holds no time of its merge though the rule this
