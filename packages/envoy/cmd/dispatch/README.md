@@ -5869,6 +5869,11 @@ Each item below names a rule, then what a caller meets.
   Every list answers `{items, total, limit, offset}`, with the route's own `limit` bounds (50 and 200 where it had none): a `limit` outside them is `400 INVALID_LIMIT` naming the bound, and an `offset` that is no integer of 0 or more `400 INVALID_OFFSET`.
   The global event log (`GET /api/v2/events`) and the caller's dismissed threads (`GET /api/v2/me/threads?state=dismissed`) answer `total: null`, since counting the global log costs about ten times its page and counting the dismissed threads counts every thread the caller has ever dismissed.
   A log reads `after` and `before` in its one position field (`seq` for an issue's and a document's events, `id` for the global log, `source_seq` for the references, `<time>,<id>` for the caller's dismissed threads and for a comment's or a message's corrections, and `<last_activity_at>,<id>` for an issue's comment, message and ask threads); an `after` past the log's last position, or a value not written as that field is, is `400 POSITION_INVALID` naming the parameter and the field, and a `before` past the end answers the newest page.
+  The agents list (`GET /api/v2/agents`) is a log on the session id, `session_id`, a text compared in byte order.
+  `after` keeps the sessions whose id sorts after it, `before` those whose id sorts before it, and the two together are a window;
+  `total` counts the sessions the positions select.
+  Every page of this log is answered in session-id order, and no `before` reads down, so a reader pages a window, or the sessions below a `before`, from the first of them by `offset`.
+  An `after` or a `before` names no session in particular: any value is a position, an empty one keeps every session, and the log answers no `POSITION_INVALID`.
 
 - Refusals
 
@@ -8422,7 +8427,7 @@ Each item below names a status and code, then its meaning.
 
 - `400 POSITION_INVALID`
 
-  `/api/v2` alone: a log's `after` past its last written position, or an `after` or `before` not written as the log's position field is, naming the parameter and the field.
+  `/api/v2` alone: a log's `after` past its last written position, or an `after` or `before` not written as the log's position field is, naming the parameter and the field; the agents list (`GET /api/v2/agents`) answers none, since any text is a position of its log.
 
 - `400 STATE_INVALID`, `400 INVALID_KIND`
 

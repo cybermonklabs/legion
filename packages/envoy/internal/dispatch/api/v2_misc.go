@@ -79,20 +79,29 @@ const sessionGroupText = "The Delivery page " +
 
 func v2SessionGroupIDs() *idRoute { return &idRoute{Reason: "a Delivery session group id"} }
 
+// agentsPosition is the position of the agents log (R7): the session id, a text compared in byte
+// order, which the route's index entry and its description name.
+var agentsPosition = positionField{Field: "session_id", Type: positionText}
+
 // agentsV2Query is GET /api/v2/agents's query: one page of a log on the session id.
 type agentsV2Query struct {
 	pageQuery
-	// After keeps the sessions whose id sorts after it, in byte order. It is a position in the
-	// log, not a session the list must hold: an id that has left the list, or that never was in
-	// it, is a position all the same, and an empty one is the position before every id.
-	After *string `query:"after"`
+	// After keeps the sessions whose id sorts after it, and Before those whose id sorts before
+	// it, in byte order; both together are a window. Each is a position in the log, not a
+	// session the list must hold: an id that has left the list, or that never was in it, is a
+	// position all the same, an empty one keeps every session, and nothing is POSITION_INVALID.
+	// Every page is answered in session-id order, so a Before alone reads up from the first
+	// session and never down from the Before.
+	After  *string `query:"after"`
+	Before *string `query:"before"`
 }
 
 // listAgentsV2 answers GET /api/v2/agents: one page of a log on the session id. The sessions are
 // the list GET /api/v1/agents answers (agentSessions), in the order of their session id and no
-// other, so that a session that joins or leaves before a position moves no session of the page
-// after it. after keeps those whose id sorts after it, total counts them, and the page's sessions
-// are the only ones whose open asks and last activity are read.
+// other, so that a session that joins or leaves outside a position moves no session of the page
+// after it. after keeps those whose id sorts after it and before those whose id sorts before it,
+// total counts the ones both keep, and the page's sessions are the only ones whose open asks and
+// last activity are read.
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[agentsV2Query](r)
 	roster, ok := s.agentSessions(w, r)
@@ -110,6 +119,16 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 			return 1
 		})
 		sessions = sessions[first:]
+	}
+	// An empty before keeps every session, where no id sorts before it.
+	if query.Before != nil && *query.Before != "" {
+		end, _ := slices.BinarySearchFunc(sessions, *query.Before, func(session envoy.Session, before string) int {
+			if session.SessionID < before {
+				return -1
+			}
+			return 1
+		})
+		sessions = sessions[:end]
 	}
 	window := pageOf(sessions, query.pageQuery)
 	rows, err := s.agentRowsOf(r.Context(), window.Items)

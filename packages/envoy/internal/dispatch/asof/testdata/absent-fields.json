@@ -571,6 +571,7 @@
     "/open_asks/*/revision",
     "/open_asks/*/urgency",
     "/open_asks/*/waiting_on_person",
+    "/pull_request",
     "/reach/holder_state",
     "/reach/last_seen",
     "/reach/route_holder",

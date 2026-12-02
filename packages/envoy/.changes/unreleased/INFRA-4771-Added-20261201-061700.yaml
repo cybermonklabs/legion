@@ -12,8 +12,10 @@ body: |-
   `/api/v1` answer changes. The document declares the header on the `200` of each such list and
   describes it for an answer at the present and at a cut.
 
-  `GET /api/v2/agents` takes `after`, a session id: it keeps the sessions whose id sorts after it,
-  and `total` counts them.
+  `GET /api/v2/agents` takes `after` and `before`, session ids: `after` keeps the sessions whose id
+  sorts after it and `before` those whose id sorts before it, in byte order, the two together a
+  window, and `total` counts the sessions the positions select. An id that names no session is a
+  position all the same, and an empty one keeps every session.
 time: 2026-12-01T06:17:00Z
 custom:
     Issue: INFRA-4771

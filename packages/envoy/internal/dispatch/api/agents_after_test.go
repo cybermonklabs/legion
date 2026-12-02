@@ -1,10 +1,10 @@
 // agents_after_test.go holds the check c-agents-after:
 // GET /api/v2/agents is a log on the session id. It answers the listener's sessions in the order of
-// their session id, takes after, a session id, and answers only the sessions whose id sorts after
-// it, with total the count of the sessions that position selects, so a reader that pages the whole
-// list by after reads each session that stood through its read once, whatever joins or leaves
-// before the position between two pages. GET /api/v1/agents answers as it did: the newest
-// heartbeat first, then by session id.
+// their session id, takes after and before, session ids, and answers only the sessions whose id
+// sorts after the one and before the other, in byte order, with total the count of the sessions
+// that positions select, so a reader that pages the whole list by after reads each session that
+// stood through its read once, whatever joins or leaves before the position between two pages.
+// GET /api/v1/agents answers as it did: the newest heartbeat first, then by session id.
 package api
 
 import (
@@ -181,6 +181,75 @@ func TestAgentsV2AfterKeepsTheSessionsWhoseIDSortsAfterIt(t *testing.T) {
 	if first := readAgentsV2(t, handler, "after=s-c&limit=2&offset=2"); first.limit != 2 || first.offset != 2 {
 		t.Errorf("the envelope names limit %d and offset %d, want the 2 and 2 the request sent", first.limit, first.offset)
 	}
+}
+
+// before keeps the sessions whose id sorts before it, in byte order, and total counts them. The
+// log has one order, the session id's, so a before alone reads from the first session up and
+// never down from the before, and a page by limit and offset of that position answers its slice
+// from the first. As an after, a before names no session in particular: an id that has left, or
+// none ever held, is a position all the same, and an empty before keeps every session. With an
+// after it is a window, the sessions whose id sorts after the one and before the other, and a
+// window whose after is not below its before holds none.
+func TestAgentsV2BeforeKeepsTheSessionsWhoseIDSortsBeforeIt(t *testing.T) {
+	t.Parallel()
+	_, handler := newAgentsListener(t, maps.Clone(agentsHeartbeats))
+	all := []string{"s-a", "s-b", "s-c", "s-d", "s-e", "s-f"}
+	for _, row := range []struct {
+		name, query string
+		total       int
+		ids         []string
+	}{
+		{"before a session", "before=s-d", 3, []string{"s-a", "s-b", "s-c"}},
+		{"before a session, a first page", "before=s-d&limit=2", 3, []string{"s-a", "s-b"}},
+		{"before a session, a second page", "before=s-d&limit=2&offset=2", 3, []string{"s-c"}},
+		{"before the first session", "before=s-a", 0, nil},
+		{"before the last session", "before=s-f", 5, []string{"s-a", "s-b", "s-c", "s-d", "s-e"}},
+		{"before an id no session holds, between two", "before=s-cc", 3, []string{"s-a", "s-b", "s-c"}},
+		{"before an id before every session", "before=a", 0, nil},
+		{"before an id past every session", "before=zzz", 6, all},
+		{"before nothing", "before=", 6, all},
+		{"before an id with a space, escaped", "before=" + url.QueryEscape("s-b "), 2, []string{"s-a", "s-b"}},
+		{"after and before, a window", "after=s-a&before=s-e", 3, []string{"s-b", "s-c", "s-d"}},
+		{"after and before, a window's first page", "after=s-a&before=s-f&limit=2", 4, []string{"s-b", "s-c"}},
+		{"after and before, a window's second page", "after=s-a&before=s-f&limit=2&offset=2", 4, []string{"s-d", "s-e"}},
+		{"after and before that name no session", "after=s-aa&before=s-dd", 3, []string{"s-b", "s-c", "s-d"}},
+		{"after and before one id", "after=s-c&before=s-c", 0, nil},
+		{"after and before next to each other", "after=s-c&before=s-d", 0, nil},
+		{"after above before", "after=s-e&before=s-b", 0, nil},
+		{"after and an empty before", "after=s-c&before=", 3, []string{"s-d", "s-e", "s-f"}},
+		{"an empty after and before", "after=&before=s-c", 2, []string{"s-a", "s-b"}},
+		{"an empty after and an empty before", "after=&before=", 6, all},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			requireAgents(t, "GET /api/v2/agents?"+row.query, readAgentsV2(t, handler, row.query), row.total, row.ids...)
+		})
+	}
+	if first := readAgentsV2(t, handler, "before=s-d&limit=2&offset=2"); first.limit != 2 || first.offset != 2 {
+		t.Errorf("the envelope names limit %d and offset %d, want the 2 and 2 the request sent", first.limit, first.offset)
+	}
+	for _, row := range []struct{ query, code string }{
+		{"limit=0&before=s-d", "INVALID_LIMIT"},
+		{"limit=201&before=s-d", "INVALID_LIMIT"},
+		{"limit=0&after=s-a&before=s-d", "INVALID_LIMIT"},
+		{"offset=-1&before=s-d", "INVALID_OFFSET"},
+	} {
+		read := readAgentsV2(t, handler, row.query)
+		var refusal refusalAnswer
+		_ = json.Unmarshal([]byte(read.body), &refusal)
+		if read.status != http.StatusBadRequest || refusal.Code != row.code {
+			t.Errorf("GET /api/v2/agents?%s answers %d %s, want 400 %s", row.query, read.status, read.body, row.code)
+		}
+	}
+
+	// A window holds the sessions between its two ids whatever joins or leaves outside it, which
+	// is what lets a reader page a window by offset.
+	listener, windowed := newAgentsListener(t, maps.Clone(agentsHeartbeats))
+	requireAgents(t, "the window before a session joins and one leaves", readAgentsV2(t, windowed, "after=s-a&before=s-e"), 3, "s-b", "s-c", "s-d")
+	listener.join("s-0", 1)
+	listener.leave("s-f")
+	requireAgents(t, "the window once a session below it joined and one above it left", readAgentsV2(t, windowed, "after=s-a&before=s-e"), 3, "s-b", "s-c", "s-d")
+	listener.join("s-cc", 1)
+	requireAgents(t, "the window once a session joined inside it", readAgentsV2(t, windowed, "after=s-a&before=s-e"), 4, "s-b", "s-c", "s-cc", "s-d")
 }
 
 // A read of the whole list by after, a page at a time, with offset 0 and the last session id it
