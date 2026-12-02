@@ -618,18 +618,21 @@ func (s *gitLockSweep) read(paths []string) []gitLock {
 }
 
 // gitLockHolders is what one walk of the container's /proc answered about the locks of one read:
-// which of them some process holds open, and whether a git or jj whose open files could not be
-// read is running, which counts as a holder of every one of them.
+// which of them some process holds open, read through a live task of each, and whether a running
+// git or jj whose open files could not be read was found, which counts as a holder of every one of
+// them. An exited process holds none of them, whether its open files can be read or not, and is
+// passed over (holders).
 type gitLockHolders struct {
 	open  map[string]bool
 	blind bool
 }
 
 // keeps is the reason this walk of /proc keeps the lock at path where it is, or no reason at
-// all: a git or jj whose open files could not be read is running, which counts as a holder of
-// every lock of the read, or a process of the container holds this one open. Both of a clock
-// pass's decisions ask it, the one before the recheck and the one after, so a holder reads the
-// same at either.
+// all: a running git or jj whose open files could not be read, which counts as a holder of every
+// lock of the read, or a process of the container holds this one open. An exited git or jj is no
+// such reason: it has closed every file it held, and the walk passed it over (holders). Both of a
+// clock pass's decisions ask it, the one before the recheck and the one after, so a holder reads
+// the same at either.
 func (h gitLockHolders) keeps(path string) string {
 	switch {
 	case h.blind:
@@ -646,11 +649,21 @@ func (h gitLockHolders) keeps(path string) string {
 // link carries the name the file had when it was opened, which a rename leaves behind, and
 // `(deleted)` once it is gone.
 //
-// A process whose fd directory cannot be read is the one case a walk cannot decide. When its comm
-// is exactly `git` or `jj` it counts as a holder of every lock of this read, since it is the kind
-// of process that takes one; comm is a line, so the comparison is of its trimmed content, and
-// nothing else matches — a `git-remote-https` holds no lock of this clone. Any other such process
-// is passed over, as is one that has gone between the walk and the read of its files.
+// A process's open files are read through a live task of it (liveTask), named by its stat: its
+// own fd directory, or, where its thread-group leader has exited ahead of its other threads, a
+// live thread's (/proc/<pid>/task/<tid>/fd), as inUserNamespace reads a namespace link. The
+// threads of a process share one table of open files, and Linux shows a leader that has exited as
+// a zombie until its last thread's exit, whose own fd directory lists none of them or cannot be
+// read, so the leader's alone would miss a lock a live thread holds open. A process whose stat
+// reads and no task of which runs has exited, has closed every file it held and is passed over.
+// One whose stat cannot be read is read through its own fd directory.
+//
+// A running process whose open files cannot be read is the one case a walk cannot decide. When
+// its comm is exactly `git` or `jj` it counts as a holder of every lock of this read, since it is
+// the kind of process that takes one; comm is a line, so the comparison is of its trimmed
+// content, and nothing else matches — a `git-remote-https` holds no lock of this clone. Any other
+// such process is passed over, as is one that has gone between the walk and the read of its
+// files.
 func (s *gitLockSweep) holders(locks []gitLock) (gitLockHolders, error) {
 	pids, err := procPIDs(s.proc)
 	if err != nil {
@@ -659,7 +672,24 @@ func (s *gitLockSweep) holders(locks []gitLock) (gitLockHolders, error) {
 	held := gitLockHolders{open: map[string]bool{}}
 	for _, pid := range pids {
 		process := filepath.Join(s.proc, strconv.Itoa(pid))
-		open, err := os.ReadDir(filepath.Join(process, "fd"))
+		files := filepath.Join(process, "fd")
+		// An exited process has closed every file it held: the kernel closes them (exit_files)
+		// before the task is a zombie. It gives an exited task's fd directory to the machine's root
+		// alone (task_dump_owner, fs/proc/base.c), which a launcher in a user namespace of its own,
+		// such as a test's microVM stage, is not, so without this a git that a stop or the pack's
+		// sweep ended would keep every lock until something reaps it. A leader shown as a zombie
+		// while another thread of it runs is a live process (liveTask), whose files are that
+		// thread's, and a stat that cannot be read leaves the process's own fd directory to read.
+		if state, _, _, ok := statStateParentAndGroup(s.proc, pid); ok {
+			task := liveTask(s.proc, pid, state)
+			if task == 0 {
+				continue
+			}
+			if task != pid {
+				files = filepath.Join(process, "task", strconv.Itoa(task), "fd")
+			}
+		}
+		open, err := os.ReadDir(files)
 		if err != nil {
 			if gitOrJJ(process) {
 				held.blind = true
@@ -667,7 +697,7 @@ func (s *gitLockSweep) holders(locks []gitLock) (gitLockHolders, error) {
 			continue
 		}
 		for _, fd := range open {
-			info, err := os.Stat(filepath.Join(process, "fd", fd.Name()))
+			info, err := os.Stat(filepath.Join(files, fd.Name()))
 			if err != nil {
 				continue
 			}

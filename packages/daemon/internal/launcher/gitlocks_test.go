@@ -179,19 +179,74 @@ func procRoot(t *testing.T, pids ...int) string {
 // with ENOTDIR whatever uid reads it: a directory with its permissions taken away would be read
 // by the root a pod's launcher runs as, and the row would prove nothing in a pod. comm is what
 // the row wants that process's name read as, the line a kernel writes there.
-func blindProc(t *testing.T, comm string) string {
+//
+// states, where the row gives any, is the process's stat as the kernel writes it
+// (fakeStatLine): the first is the state of the process's thread-group leader, in its stat and
+// its task/<pid>/stat, and each one after it the state of another thread of it, in a
+// task/<tid>/stat of its own. Each task's fd is a plain file too, so the open files of a live
+// thread the holder read turns to cannot be read either. A row that gives none writes no stat
+// and no task, which is a process whose stat cannot be read.
+func blindProc(t *testing.T, comm string, states ...string) string {
+	t.Helper()
+	root := t.TempDir()
+	const unreadable = "no directory of open files\n"
+	files := map[string]string{"fd": unreadable, "comm": comm + "\n"}
+	for i, state := range states {
+		tid := 7 + i
+		task := "task/" + strconv.Itoa(tid)
+		if i == 0 {
+			files["stat"] = fakeStatLine(tid, comm, state)
+		}
+		files[task+"/stat"] = fakeStatLine(tid, comm, state)
+		files[task+"/fd"] = unreadable
+	}
+	writeProcFiles(t, filepath.Join(root, "7"), files)
+	return root
+}
+
+// threadedProc is a /proc root holding one git, pid 7, whose thread-group leader has exited ahead
+// of its other thread, 8, which runs and holds lock open. The leader's stat says Z and its fd is
+// an empty directory, as the kernel shows a zombie leader's to the machine's root; task/8/stat
+// says S and task/8/fd holds one descriptor, a symlink to lock, which os.Stat follows to the lock
+// file as it follows a real descriptor's link.
+func threadedProc(t *testing.T, lock string) string {
 	t.Helper()
 	root := t.TempDir()
 	process := filepath.Join(root, "7")
-	if err := os.MkdirAll(process, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for name, content := range map[string]string{"fd": "no directory of open files\n", "comm": comm + "\n"} {
-		if err := os.WriteFile(filepath.Join(process, name), []byte(content), 0o644); err != nil {
+	writeProcFiles(t, process, map[string]string{
+		"comm": "git\n", "stat": fakeStatLine(7, "git", "Z"),
+		"task/7/stat": fakeStatLine(7, "git", "Z"), "task/8/stat": fakeStatLine(8, "git", "S"),
+	})
+	for _, dir := range []string{"fd", "task/7/fd", "task/8/fd"} {
+		if err := os.MkdirAll(filepath.Join(process, filepath.FromSlash(dir)), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if err := os.Symlink(lock, filepath.Join(process, "task", "8", "fd", "3")); err != nil {
+		t.Fatal(err)
+	}
 	return root
+}
+
+// fakeStatLine is the line the kernel writes to /proc/7/stat, and to /proc/7/task/<tid>/stat, for
+// the task tid of the fake process 7 in state, as statStateParentAndGroup reads it.
+func fakeStatLine(tid int, comm, state string) string {
+	return fmt.Sprintf("%d (%s) %s 1 7 7 0 -1\n", tid, comm, state)
+}
+
+// writeProcFiles writes each of files at its slash-separated path under process, with the
+// directories it needs.
+func writeProcFiles(t *testing.T, process string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(process, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // gatedProc is a /proc root a row steps the sweep's two holder reads through. Beside one symlink
@@ -1193,7 +1248,8 @@ func TestAClockPassRemovesAnUnheldLockOfTheCloneAndTheWorktreeEntry(t *testing.T
 // The holder read decides a lock at either of a clock pass's two reads: a process that holds it
 // open at the first, and a writer that takes it between the two, which is the second half of the
 // third condition and the reason a pass reads twice at all. Two writers replacing one file is
-// what either read prevents.
+// what either read prevents. A process's open files are read through a live thread of it, so a
+// git whose thread-group leader has exited ahead of its other threads holds what they hold open.
 func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 	t.Parallel()
 	t.Run("a process holds it open at the first read", func(t *testing.T) {
@@ -1241,6 +1297,23 @@ func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 		awaitPass(t, done, log)
 		requireKept(t, log, taken, "a process of the container holds it open")
 	})
+
+	// Linux shows a thread-group leader that has exited ahead of its other threads as a zombie,
+	// whose own fd directory lists nothing (or cannot be read), while the threads still running
+	// share the one table of open files the leader held: the read goes through a live thread's
+	// task/<tid>/fd. A read of the leader's alone would find no holder and remove the lock.
+	t.Run("a live thread of it holds it open after its leader has exited", func(t *testing.T) {
+		c := newLockClone(t)
+		held := c.lock("index.lock", "held", time.Hour)
+		free := c.lock("refs/heads/legion.lock", "nobody's", time.Hour)
+		log := &lockedBuffer{}
+		s := c.sweep(log, threadedProc(t, held))
+		s.pass(context.Background(), false)
+		requireKept(t, log, held, "a process of the container holds it open")
+		// The other lock goes: the read answered about the one descriptor the thread holds, and
+		// did not take the process for one whose open files it cannot read.
+		requireRemoved(t, log, free)
+	})
 }
 
 // A role's git runs in the role's own user, mount and PID namespaces, where the launcher's sweep
@@ -1269,7 +1342,9 @@ func TestAClockPassKeepsALockAGitOfARoleNamespaceHoldsOpen(t *testing.T) {
 // A process whose open files cannot be read is the one case the holder read cannot decide, and a
 // git or jj is the kind of process that takes these locks: it counts as a holder of every lock of
 // the read, so the pass keeps them all. The alternative is a pass that removes a lock the one
-// process it could not read was writing.
+// process it could not read was writing. The first rows write no stat for that process, so the
+// read cannot tell whether it has exited; they are the control of
+// TestAClockPassRemovesALockWhoseUnreadableGitHasExited.
 func TestAClockPassKeepsALockWhoseGitHolderItCannotRead(t *testing.T) {
 	t.Parallel()
 	for _, comm := range []string{"git", "jj"} {
@@ -1284,6 +1359,56 @@ func TestAClockPassKeepsALockWhoseGitHolderItCannotRead(t *testing.T) {
 				requireKept(t, log, path, "a git or jj whose open files cannot be read is running")
 			}
 		})
+	}
+
+	// Linux shows a thread-group leader that has exited ahead of its other threads as a zombie
+	// until its last thread's exit, and the process runs while any thread of it does (liveTask):
+	// the files it holds are still open, so its leader's stat is no reason to pass it over. Its
+	// open files are read through that thread, whose fd here cannot be read either.
+	t.Run("a git whose leader has exited while another thread of it runs", func(t *testing.T) {
+		c := newLockClone(t)
+		index := c.lock("index.lock", "stale", time.Hour)
+		worktree := c.worktreeLock("HEAD.lock", "stale", time.Hour)
+		log := &lockedBuffer{}
+		s := c.sweep(log, blindProc(t, "git", "Z", "S"))
+		s.pass(context.Background(), false)
+		for _, path := range []string{index, worktree} {
+			requireKept(t, log, path, "a git or jj whose open files cannot be read is running")
+		}
+	})
+}
+
+// A git or jj none of whose threads runs has exited, and has closed every file it held, so the
+// holder read passes it over and the pass removes the lock, though that process's open files
+// cannot be read: Linux gives an exited task's fd directory to the machine's root alone
+// (task_dump_owner in fs/proc/base.c), so a launcher that is not that root, as in a test's microVM
+// stage, whose PID 1 reaps nothing, reads a git that a stop or a sweep ended as one whose files it
+// cannot read. Its stat says it has exited: Z, a zombie, or X, one being reaped, with no other
+// thread of it running. The same process with no stat to read keeps the lock
+// (TestAClockPassKeepsALockWhoseGitHolderItCannotRead).
+func TestAClockPassRemovesALockWhoseUnreadableGitHasExited(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		states []string
+	}{
+		{"a zombie", []string{"Z"}},
+		{"one being reaped", []string{"X"}},
+		{"a zombie whose other thread has exited too", []string{"Z", "Z"}},
+	} {
+		for _, comm := range []string{"git", "jj"} {
+			t.Run("a "+comm+" that is "+tc.name, func(t *testing.T) {
+				c := newLockClone(t)
+				index := c.lock("index.lock", "stale", time.Hour)
+				worktree := c.worktreeLock("HEAD.lock", "stale", time.Hour)
+				log := &lockedBuffer{}
+				s := c.sweep(log, blindProc(t, comm, tc.states...))
+				s.pass(context.Background(), false)
+				for _, path := range []string{index, worktree} {
+					requireRemoved(t, log, path)
+				}
+			})
+		}
 	}
 }
 
