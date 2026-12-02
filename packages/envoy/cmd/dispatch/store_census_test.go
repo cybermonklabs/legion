@@ -241,7 +241,7 @@ func censusConnect(t *testing.T, ctx context.Context, databaseURL string) *pgx.C
 // binary go when the test ends, so every run extracts and builds again, which is about a minute.
 func baseBuild(t *testing.T) string {
 	t.Helper()
-	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
+	root := testbaseline.Git(t, ".", "rev-parse", "--show-toplevel")
 	commit := testbaseline.Commit(t)
 	// No socket is bound anywhere under the tree, so the room asked for is the directory the
 	// build runs in rather than the longest path of the archive.
@@ -278,17 +278,6 @@ func baseBuild(t *testing.T) string {
 	})
 	t.Logf("the older build is %s, from %s", binary, commit)
 	return binary
-}
-
-func gitOutput(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("git %s: %v", strings.Join(args, " "), err)
-	}
-	return strings.TrimSpace(string(out))
 }
 
 // ───── what the older build writes ────────────────────────────────────────

@@ -835,19 +835,8 @@ func TestRelatedTermsRefreshTiming(t *testing.T) {
 // RefreshEverySearchTermStats takes them.
 func refreshTimingProjects(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select key from projects order by key`)
+	projects, err := SearchTermStatsProjects(context.Background(), database.Pool)
 	if err != nil {
-		t.Fatalf("read the projects: %v", err)
-	}
-	projects := []string{}
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			t.Fatalf("read the projects: %v", err)
-		}
-		projects = append(projects, key)
-	}
-	if err := rows.Err(); err != nil {
 		t.Fatalf("read the projects: %v", err)
 	}
 	if len(projects) == 0 {

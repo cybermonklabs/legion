@@ -4,7 +4,6 @@ package api
 
 import (
 	"encoding/json"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -32,9 +31,9 @@ import (
 // the reason cmd/dispatch's older-build test reads its base the same way.
 func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	t.Parallel()
-	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
+	root := testbaseline.Git(t, ".", "rev-parse", "--show-toplevel")
 	commit := testbaseline.Commit(t)
-	base := decodeServedDocument(t, "the fork point's document", []byte(gitOutput(t, root, "show", commit+":"+OpenAPIDocumentPath)))
+	base := decodeServedDocument(t, "the fork point's document", []byte(testbaseline.Git(t, root, "show", commit+":"+OpenAPIDocumentPath)))
 	now := decodeServedDocument(t, "this build's render", renderOpenAPI(t, apiV1))
 	t.Logf("the fork point is %s: %d paths and %d schemas, against %d paths and %d schemas now",
 		commit, len(base.paths), len(base.schemas), len(now.paths), len(now.schemas))
@@ -225,17 +224,4 @@ func schemaShape(t *testing.T, schema json.RawMessage) string {
 		t.Fatalf("encode a schema's shape: %v", err)
 	}
 	return string(shape)
-}
-
-// gitOutput runs one git command in dir and answers what it printed, trimmed, as
-// cmd/dispatch's older-build test reads the commit it builds.
-func gitOutput(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("git %s: %v", strings.Join(args, " "), err)
-	}
-	return strings.TrimSpace(string(out))
 }

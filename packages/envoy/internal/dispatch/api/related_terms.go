@@ -353,7 +353,7 @@ func refreshSearchTermStats(ctx context.Context, pool *store.Pool, project strin
 // every item of every project.
 func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool) {
 	started := time.Now()
-	projects, err := searchTermStatsProjects(ctx, pool)
+	projects, err := SearchTermStatsProjects(ctx, pool)
 	if err != nil {
 		slog.Warn("dispatch: list the projects whose search term statistics to refresh", "error", err)
 		return
@@ -382,10 +382,9 @@ func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool) {
 		"swept", swept, "duration", time.Since(started).Round(time.Millisecond))
 }
 
-// searchTermStatsProjects is every project a whole pass builds, in key order: the pass of this
-// release and the pass cmd/dispatch-seed runs on the schema of the release before its snapshot
-// columns read the same list in the same order.
-func searchTermStatsProjects(ctx context.Context, pool *store.Pool) ([]string, error) {
+// SearchTermStatsProjects returns the project keys in key order. Both the server refresh and
+// the seed build on the schema before snapshots read this list.
+func SearchTermStatsProjects(ctx context.Context, pool *store.Pool) ([]string, error) {
 	rows, err := pool.Query(ctx, `select key from projects order by key`)
 	if err != nil {
 		return nil, err
