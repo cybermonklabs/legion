@@ -128,37 +128,19 @@ jobs:
       - name: Build contracts for pi-legion
         run: bun run build
         working-directory: packages/contracts
-      # scripts/skill-scenarios/visible-world.test.ts walks a real bubblewrap view in four of its
+      # scripts/skill-scenarios/visible-world.test.ts walks a real bubblewrap view in five of its
       # rows, and skipWithout("bwrap") fails the file rather than skips it under GITHUB_ACTIONS, so
       # the job installs bwrap. Ubuntu 24.04 restricts unprivileged user namespaces with an
       # AppArmor sysctl, so the job turns it off on its throwaway runner, as daemon-go does
       # (`|| true`: a runner image without the key restricts nothing), and a bwrap view of the
-      # root after it is the verdict that the rows can make theirs.
+      # root after it is the verdict that the rows can make theirs. The first of those walks reads
+      # the runner's /usr cold, which
+      # `packages/pi-legion/scripts/skill-scenarios/test-limit.ts#COLD_VIEW_WALK` bounds.
       - name: Install bubblewrap and allow unprivileged user namespaces (the visible-world rows)
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / true
-      # A measurement for dispatch://INFRA-5796/comment/015a10bb-44a7-45e7-b608-91ff0208c569, taken
-      # out once it is read: the time of the view walk of visible-world.test.ts's row on this
-      # runner's own /usr, first cold and then warm, with the view that row builds and the find
-      # that visible-world.ts runs in it.
-      - name: Time a cold and a warm walk of the visible-world rows' view (a measurement)
-        continue-on-error: true
-        run: |
-          view=(--ro-bind /usr /usr)
-          for dir in /bin /sbin /lib /lib32 /lib64 /libx32; do
-            if [ -L "$dir" ]; then view+=(--symlink "$(readlink "$dir")" "$dir")
-            elif [ -d "$dir" ]; then view+=(--ro-bind "$dir" "$dir"); fi
-          done
-          view+=(--proc /proc --dev /dev --unshare-pid --die-with-parent)
-          for walk in cold warm; do
-            start=$(date +%s.%N)
-            names=$(timeout 900 bwrap "${view[@]}" -- find / \( -path /proc -o -path /sys -o -path /dev \) -prune -o -printf '/%P\0' | tr -dc '\000' | wc -c)
-            end=$(date +%s.%N)
-            echo "the $walk walk: $names names in $(awk -v a="$start" -v b="$end" 'BEGIN { printf "%.1f", b - a }') s"
-          done
-          du --inodes -x -d 2 /usr 2>/dev/null | sort -n | tail -15
       - name: Test pi-legion
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/pi-legion
