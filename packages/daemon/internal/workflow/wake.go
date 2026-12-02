@@ -717,10 +717,18 @@ func acceptanceSettled(fact intake.PullRequestChecks, number int, issue string) 
 // passed (success or neutral, which R1 counts as passed) adds nothing to `passed every check`, and
 // the CI message is where each check is named by its word. An architect's task quotes them too
 // (acceptanceSettled).
-// Until D1 what comes next is variadic, so a caller that has not been changed yet still
-// compiles and names nothing next, as the words name nothing next before this release.
+// Until W5 what comes next is variadic, so callers of both shapes compile; any other count or
+// type panics.
 func settlementDetail(fact intake.PullRequestChecks, nexts ...any) string {
-	_ = nexts
+	switch len(nexts) {
+	case 0:
+	case 1:
+		if got := fmt.Sprintf("%T", nexts[0]); got != "workflow.ciNextOf" {
+			panic(fmt.Sprintf("settlementDetail: want (fact) or (fact, ciNextOf), got %s", got))
+		}
+	default:
+		panic(fmt.Sprintf("settlementDetail: want 0 or 1 extra args (ciNextOf), got %d", len(nexts)))
+	}
 	return describeSettlement(fact, func(name string) string { return name })
 }
 
