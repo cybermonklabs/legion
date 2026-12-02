@@ -5,8 +5,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // An agent a project's pause stopped is no stall: its turn ended at the stop, so the record of the
@@ -73,5 +75,47 @@ func TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped(t *testing.T) {
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times over a pod the pause holds", len(calls))
+	}
+}
+
+// After a project's pause ends, an update round left open over a pod whose one role, the
+// architect, the pause stopped goes on over that pod while the pause's hold still stands: the store
+// reads the pod as unused (store.PausePodHold.UnusedSince), so the hold no longer keeps the round
+// waiting (podHolds.held). The round replaces the pod by issue over the launcher's clean read of
+// every head of its disk, which ends the hold, and launches no role.
+func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing.T) {
+	t.Parallel()
+	r := newPauseDaemonRig(t, nil)
+	r.o.orphanSweep = 200 * time.Millisecond
+	issue := r.issue(1)
+	architect := r.token(issue, claim.RoleArchitect)
+	running := inPodRound(r.running(issue, claim.RoleArchitect, supervise.StateIdle), r.clock.Now().Add(-time.Minute))
+	r.seed(r.root(issue, phase.Implementing), running)
+	r.rt.ScriptIssuePod(issue, running.Locator.Sandbox.PodUID)
+	r.boot()
+	r.pauseProject()
+	r.awaitState(architect, supervise.StateSuspended, "the pause stops the architect")
+	r.advance(pauseRigPodUpdateGrace + time.Minute)
+	if n := r.replacedPods(issue); n != 0 || !r.openPodHold(issue) {
+		t.Fatalf("paused pod: replacements=%d, held=%t; want none and a standing hold", n, r.openPodHold(issue))
+	}
+	before := len(r.rt.launchesOf(architect))
+	r.resumeProject()
+	r.advance(pauseRigPodUpdateGrace + time.Minute)
+	testwait.Eventually(t, "the architect-only pod's open round to replace its clean disk after the resume", func() bool {
+		return r.replacedPods(issue) == 1 && !r.openPodHold(issue)
+	})
+	if got := len(r.rt.launchesOf(architect)); got != before {
+		t.Fatalf("the resume or round launched the architect %d times, want none", got-before)
+	}
+	// The round's read before its replacement is the first read of the disk: no read is made while
+	// the pause stands, and the round on the claim keeps the unowned release from reading the pod
+	// until the round ends (workflow.UnownedPodRelease).
+	reads := r.rt.CallsOf("PodWorkspaceWork")
+	if len(reads) == 0 || !reads[0].AllHeads {
+		t.Fatalf("disk reads = %+v, want the round's read before its replacement to read every head", reads)
+	}
+	if c := r.claim(architect); c.UpdateRound != "" {
+		t.Fatalf("the architect still records round %q after the replacement", c.UpdateRound)
 	}
 }
