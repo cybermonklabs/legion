@@ -77,6 +77,10 @@ File an issue only when a person asks you to, for a clear defect, and the report
 
 Post it on your first turn of each UTC day: `skill://legion-controller/references/daily-report.md`.
 
+## Side reviews
+
+On a pull request no Legion tree opened, where its verdict entry takes side reviews, name with `pull_request_reviewer` a running reviewer of another tree on that repository. Relay with `pull_request_verdict` only a verdict whose Envoy sender is the session you named at that head.
+
 ## Deployment instructions
 
 The deployment instructions in your system prompt override this skill and may narrow what you label. They never hand Legion work.

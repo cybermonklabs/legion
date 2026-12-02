@@ -61,7 +61,7 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 	// The next boot: the repository state holds zeta/tools alone, and this daemon has read nothing
 	// of GitHub for acme/widgets.
 	restarted := &workflowRuntime{pool: pool, records: records, repositories: newRepositories("LEGION", ghrepo.Renames{}),
-		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), log: quietLogger()}
+		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), log: quietLogger(), verdicts: newVerdictWriter(nil, "", nil, quietLogger())}
 	restarted.repositories.fill(ghrepo.MustParse("zeta/tools"))
 	if repo, _, err := restarted.issueRepository(ctx, "LEGION-301"); err != nil || repo.String() != "acme/widgets" {
 		t.Fatalf("LEGION-301 works %s, %v; want the clone's acme/widgets", repo, err)
@@ -122,7 +122,8 @@ func TestTheBootNamesARecordWithNoGitHubSpellingBeforeSubscribing(t *testing.T) 
 		}); err != nil {
 			t.Fatal(err)
 		}
-		return &workflowRuntime{pool: pool, records: records, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}, records
+		return &workflowRuntime{pool: pool, records: records, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(),
+			verdicts: newVerdictWriter(nil, "", nil, quietLogger())}, records
 	}
 
 	t.Run("GitHub names it", func(t *testing.T) {

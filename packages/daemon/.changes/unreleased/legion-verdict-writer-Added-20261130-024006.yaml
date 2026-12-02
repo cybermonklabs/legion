@@ -1,0 +1,57 @@
+kind: Added
+body: |-
+  The daemon writes the required check `legion-verdict`, as a check run, on the repositories a new
+  key, `verdict_repositories`, names, and on no other. It is off until the key names a repository,
+  and an earlier daemon refuses a file that sets the key. Each entry names a `repository`, an
+  optional `ci_reviewer` (a GitHub App's bot login) and an optional `side_reviews`. On a head that
+  no Legion issue owns, the check concludes `success` from the CI reviewer's last review of that
+  head, from a person's approval of it, or, where the entry sets `side_reviews`, from the verdict
+  the controller relays from the side reviewer it named; an approval GitHub dismissed counts for
+  nothing, and where the dismissal's webhook event is lost, the sweep below records it from the
+  dismissed reviews it lists. On every head, a Legion issue's included, it concludes `failure`
+  where a refusal stands: a person's or the CI reviewer's request for changes at that head, or the
+  side reviewer's `changes`. This release writes no `success` on a Legion issue's head. A pull
+  request from a fork is no Legion issue's, whatever its branch is named: its webhook events on a
+  `legion/<KEY>` branch are recorded as an outside pull request's, as on any other branch, and the
+  daemon's line for such an event now says that the pull request is no issue's, not that it was
+  dropped. A check run belongs to a commit, so the open pull requests at one head decide it
+  together, and a refusal of any of them beats every approval: the pull requests of the
+  repository's own branches where one stands there, and every fork's where only forks do, each
+  fork at the head its last webhook event or the sweep's last pass showed; a closed pull request
+  decides nothing. Each merge-queue group gets the check from its pull request's verdict at that
+  pull request's head, and `failure` where none stands. At
+  boot and every 10 minutes a sweep reads each verdict repository's open pull requests in one GraphQL
+  query for each 50, with each head's `legion-verdict` runs of the App and its newest
+  `legion-verdict` status, and calls GitHub's REST API only for a head that shows a run or status
+  of the App the daemon did not write, one at another conclusion than the head's, or a verdict the
+  daemon holds and has not written: there it writes the head's conclusion, and `failure` where none
+  stands, over each. It reads the default branch's merge queue in one more GraphQL query for each
+  100 entries, and writes the check again on each entry's group commit, which costs 2 to 4 REST
+  calls a group each pass; it writes nothing on a `gh-readonly-queue/` branch that is no entry of
+  the queue. A pass with nothing else to write makes no REST call, and logs the GraphQL points it
+  spent. When GitHub refuses a call for its rate limit, the writer and the sweep make no call in
+  that budget (REST or GraphQL) on that owner until the wait GitHub asks has passed: the writer
+  makes that write then, and the sweep leaves that repository to its first pass after the wait and
+  sweeps the others at once. Calls on other owners, and the review App's reads, go on. The check is
+  written with a token of the implement App of its own, asking for checks and commit statuses at
+  write; a daemon in token mode writes nothing and says so once. A merge-state read waits for the
+  write a fact asked for on its issue's head, up to 30 seconds, and not for one a rate limit holds.
+
+  Name a repository in `verdict_repositories` only once Dispatch and the Envoy listener both run a
+  build that keeps the verdict App's own `legion-verdict` runs out of a head's CI record: an
+  earlier Dispatch records the daemon's run as an ordinary check and re-arms a head that has
+  settled.
+
+  One migration adds five tables (`outside_pull_requests`, `verdict_reviews`, `side_reviewers`,
+  `verdicts`, `verdict_writes`) and nothing else; an earlier release runs on the schema it leaves.
+  The writer reads a task branch, `legion/<KEY>.<slug>`, as its issue's head; the workflow still
+  records a pull request on `legion/<KEY>` alone. Daemon API contract entry
+  20261130015656 (side-reviews): the controller's `POST /legion/v1/pull-request-reviewer` names a
+  running reviewer the side reviewer of a pull request no Legion issue owns at its current head,
+  and `POST /legion/v1/pull-request-verdict` relays that reviewer's `approve` or `changes`. Both
+  answer an empty object. The merger reads whether its base requires `legion-verdict` before it
+  treats a `failed_checks` removal whose group commit has no `legion-verdict` run as a missing
+  check, enqueues such a head once more, and otherwise decides the failed check as before.
+time: 2026-11-30T02:40:06Z
+custom:
+    Issue: legion-verdict-writer

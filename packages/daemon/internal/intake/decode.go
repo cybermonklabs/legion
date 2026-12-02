@@ -40,15 +40,22 @@ type decodedMessage struct {
 	// refused settlement is not poison, since no redelivery reads it otherwise, so the consumer
 	// acknowledges it and logs it once per event id (consumeMessage).
 	Refused *checksRefusal
+	// UnnamedGroup is a merge group of a repository this daemon hears that asks for its checks and
+	// whose head_ref names no pull request (decodeMergeGroup). Fact is nil when it is set. The
+	// consumer acknowledges it and warns of it where the repository is a verdict repository
+	// (consumeMessage).
+	UnnamedGroup *unnamedGroup
 	// ForeignHead is a pull-request event of a heard repository on an issue's branch whose
-	// head_repo names another repository, or none (decodePullRequest sets it). Fact is nil when it
-	// is set, and the consumer logs the drop (consumeMessage).
+	// head_repo names another repository, or none (decodePullRequest sets it). It is no issue's
+	// fact: Fact is the fork's sighting (OutsidePullRequest) where the event gives one, nil
+	// otherwise, and the consumer logs that the event is no issue's (consumeMessage).
 	ForeignHead *foreignHead
 }
 
-// foreignHead is what a dropped pull-request event on an issue's branch gives of itself: the
-// branch, and the head repository it names, "" where it names none (GitHub sends null once a fork
-// is deleted, and a listener before legion-envoy-v29.1.0 sends no head_repo at all).
+// foreignHead is what a pull-request event on an issue's branch whose head is not in the event's
+// repository gives of itself: the branch, and the head repository it names, "" where it names none
+// (GitHub sends null once a fork is deleted, and a listener before legion-envoy-v29.1.0 sends no
+// head_repo at all).
 type foreignHead struct {
 	branch, headRepo string
 }
@@ -145,6 +152,7 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 	var err error
 	var legacy bool
 	var refused *checksRefusal
+	var unnamed *unnamedGroup
 	var foreign *foreignHead
 	switch {
 	case subject == legionWakeSubject:
@@ -163,7 +171,7 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 		}
 		var github githubDecoded
 		github, err = decodeGitHubFact(subject, repositories, envelope.Payload)
-		fact, unread, refused, foreign = github.fact, github.unread, github.refused, github.foreign
+		fact, unread, refused, foreign, unnamed = github.fact, github.unread, github.refused, github.foreign, github.unnamed
 	default:
 		return decodedMessage{}, fmt.Errorf("unsupported durable subject %q", subject)
 	}
@@ -171,7 +179,7 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 		return decodedMessage{}, err
 	}
 	return decodedMessage{Source: envelope.Source, EventID: envelope.factID(), Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
-		ForeignHead: foreign}, nil
+		UnnamedGroup: unnamed, ForeignHead: foreign}, nil
 }
 
 func (e envoyEnvelope) valid() error {
@@ -857,21 +865,24 @@ func isJSONObject(raw json.RawMessage) bool {
 
 // githubDecoded is what decodeGitHubFact reads of one GitHub event, each part as decodedMessage
 // carries it: the fact, each optional field it could not read (unread), a checks settlement it
-// refused (refused), and a pull request on an issue's branch it dropped for its head repository
-// (foreign).
+// refused (refused), a pull request on an issue's branch whose head is not in the event's
+// repository (foreign), and a merge group whose ref names no pull request (unnamed).
 type githubDecoded struct {
 	fact    Fact
 	unread  []string
 	refused *checksRefusal
 	foreign *foreignHead
+	unnamed *unnamedGroup
 }
 
 // decodeGitHubFact decodes one GitHub event's payload into its fact, with each optional field it
 // could not read (unread). refused is set only for a checks settlement of a heard repository that
-// decodeChecks dropped: a payload that is no object, names a repository this daemon does not hear,
-// or is of another kind is no checks settlement of this daemon, and is no fact in silence. foreign
-// is set only for a pull-request event on an issue's branch whose head_repo names another
-// repository, which the consumer logs at INFO, or none, which it logs at WARN (decodePullRequest).
+// decodeChecks dropped, and unnamed only for a merge group of a heard repository that asks for its
+// checks and whose head_ref names no pull request (decodeMergeGroup): a payload that is no object,
+// names a repository this daemon does not hear, or is of another kind is neither, and is no fact in
+// silence. foreign is set only for a pull-request event on an issue's branch whose head_repo names
+// another repository, which the consumer logs at INFO, or none, which it logs at WARN; its fact is
+// that fork's sighting where the event gives one (decodePullRequest).
 func decodeGitHubFact(subject string, repositories []ghrepo.Repository, payload string) (decoded githubDecoded, err error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(payload), &raw); err != nil || raw == nil {
@@ -905,19 +916,70 @@ func decodeGitHubFact(subject string, repositories []ghrepo.Repository, payload 
 		if decoded.fact, decoded.unread, reason = decodeChecks(subject, repository, raw); reason != "" {
 			decoded.refused = &checksRefusal{reason: reason, settlement: readSettlement(raw)}
 		}
+	case "merge_group":
+		decoded.fact, decoded.unnamed = decodeMergeGroup(repository, raw)
 	}
 	// Comments, and every other kind, route to the current role but do not change the durable
 	// workflow record.
 	return decoded, err
 }
 
-// decodePullRequest decodes a pull request's lifecycle event on an issue's branch
-// (claim.BranchIssue). One on any other branch is no fact, read before anything else of the
-// event, so it is acknowledged without a transaction: the workflow records a pull request only on
-// an issue's branch (PullRequestOpened), and every later event applies only to a recorded one. A
-// repository the daemon hears whose other pull requests open and move many times a minute would
-// otherwise cost the daemon one transaction under the fact lock (ApplyFact) for every one, all of
-// them changing nothing. Every action carries head_ref.
+// decodeMergeGroup decodes a merge queue's group (MergeGroup): the pull request its head_ref names
+// (mergeGroupNumber), GitHub's action, and the group's own commit. One that names no action or no
+// commit is no fact: there is nothing to decide, or nothing to write on. One whose ref names no pull
+// request is no fact either, and where it asks for its checks it is answered as unnamed, its ref
+// and its commit, which the consumer warns of on a verdict repository: no legion-verdict reaches
+// that group's commit, and the queue holds it until its timeout.
+func decodeMergeGroup(repository ghrepo.Repository, raw map[string]json.RawMessage) (Fact, *unnamedGroup) {
+	action, _ := rawString(raw, "action")
+	sha, _ := rawString(raw, "head_sha")
+	ref, _ := rawString(raw, "head_ref")
+	if action == "" || sha == "" {
+		return nil, nil
+	}
+	group := MergeGroup{Repo: repository.String(), Action: action, HeadSHA: sha}
+	number, named := mergeGroupNumber(ref)
+	switch {
+	case named:
+		group.Number = number
+		return group, nil
+	case group.ChecksRequested():
+		return nil, &unnamedGroup{repo: group.Repo, ref: ref, sha: sha}
+	}
+	return nil, nil
+}
+
+// mergeGroupRef is a merge queue's group branch, refs/heads/gh-readonly-queue/<base>/pr-<number>-
+// <sha>, with the number of the pull request whose group it is; the base may itself hold slashes.
+var mergeGroupRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/.+/pr-([1-9][0-9]*)-[0-9a-f]+$`)
+
+// mergeGroupNumber is the number of the pull request a merge queue's group ref names, and whether
+// it names one: the merge_group event's head_ref, which GitHub sends for a group its queue made.
+func mergeGroupNumber(ref string) (int, bool) {
+	match := mergeGroupRef.FindStringSubmatch(ref)
+	if match == nil {
+		return 0, false
+	}
+	number, err := strconv.Atoi(match[1])
+	return number, err == nil
+}
+
+// unnamedGroup is a merge queue's group of a heard repository that asks for its checks and whose
+// head_ref names no pull request (decodeMergeGroup): its repository, its ref and its commit.
+type unnamedGroup struct {
+	repo, ref, sha string
+}
+
+// decodePullRequest decodes a pull request's lifecycle event. On an issue's branch
+// (claim.BranchIssue) whose head is in repository it is the fact of that action (pullRequestFact).
+// Every other pull request is an outside one, a fork's on an issue's branch and any on another
+// branch, a task's branch among them: its event is the sighting of that pull request at its head
+// (OutsidePullRequest) when it opens, reopens, moves or closes, and no fact for every other action,
+// since the daemon records such a pull request only to write legion-verdict on it. The consumer
+// acknowledges that sighting with no transaction on every repository but a verdict repository
+// (ConsumerSpec.VerdictRepositories), so a repository the daemon hears whose other pull requests
+// open and move many times a minute costs the daemon no transaction under the fact lock (ApplyFact)
+// for them. Every action carries head_ref.
 //
 // A pull request's branch is a branch of its head repository, and a fork's branch can carry an
 // issue's branch name, so one on an issue's branch is the event's repository's own only when
@@ -925,18 +987,40 @@ func decodeGitHubFact(subject string, repositories []ghrepo.Repository, payload 
 // GitHub holds the two repositories under as it sends the event, so they are compared without case
 // and with no configured rename: after a transfer, a repository at the name it moved from is
 // another repository. A head_repo that is absent or empty (GitHub sends null once a fork is
-// deleted) names no repository and so not this one either. Such an event is no fact, and its
-// branch and head_repo are returned (foreignHead) for the consumer to log.
+// deleted) names no repository and so not this one either. The same rule tells a sighting whose
+// head is a fork's (OutsidePullRequest.Fork): one whose head_repo does not name repository, a
+// head_repo that names none among them, as GitHub's REST answer (githubrest.PullRequest.HeadInBase)
+// and GraphQL's isCrossRepository read a deleted fork's. An event on an issue's branch whose head is
+// not in repository is no issue's whatever its action, so its branch and head_repo are returned
+// too (foreignHead), for the consumer to log.
 func decodePullRequest(repository ghrepo.Repository, raw map[string]json.RawMessage) (Fact, *foreignHead, error) {
 	branch, _ := rawString(raw, "head_ref")
-	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
-		return nil, nil, nil
+	headRepo, _ := rawString(raw, "head_repo")
+	inRepository := strings.EqualFold(headRepo, repository.String())
+	_, isIssueBranch := claim.BranchIssue(branch)
+	switch {
+	case isIssueBranch && inRepository:
+		fact, err := pullRequestFact(repository, branch, raw)
+		return fact, nil, err
+	case isIssueBranch:
+		return outsideSighting(repository, branch, true, raw), &foreignHead{branch: branch, headRepo: headRepo}, nil
 	}
-	if headRepo, _ := rawString(raw, "head_repo"); !strings.EqualFold(headRepo, repository.String()) {
-		return nil, &foreignHead{branch: branch, headRepo: headRepo}, nil
+	return outsideSighting(repository, branch, !inRepository, raw), nil, nil
+}
+
+// outsideSighting is the sighting of an outside pull request on branch of repository at its head
+// (OutsidePullRequest), fork being whether its head_repo names another repository or none, that an
+// event gives where it opens, reopens, moves or closes the pull request, the last a closed sighting
+// whether it merged or not; every other action, and an event that names no head, is no fact.
+func outsideSighting(repository ghrepo.Repository, branch string, fork bool, raw map[string]json.RawMessage) Fact {
+	number, action, ok := githubIdentity(raw)
+	sha, _ := rawString(raw, "head_sha")
+	if !ok || sha == "" || !slices.Contains([]string{"opened", "reopened", "synchronize", "closed"}, action) {
+		return nil
 	}
-	fact, err := pullRequestFact(repository, branch, raw)
-	return fact, nil, err
+	updatedAt, _ := rawTimestamp(raw, "updated_at")
+	return OutsidePullRequest{Repo: repository.String(), Number: number, Branch: branch, HeadSHA: sha, UpdatedAt: updatedAt, Fork: fork,
+		Closed: action == "closed"}
 }
 
 // pullRequestFact is the fact of a pull request's lifecycle event on branch, an issue's, whose
@@ -949,11 +1033,11 @@ func pullRequestFact(repository ghrepo.Repository, branch string, raw map[string
 	}
 	repo := repository.String()
 	sha, _ := rawString(raw, "head_sha")
+	updatedAt, _ := rawTimestamp(raw, "updated_at")
 	// The listener normalizes GitHub's base.ref to base_ref; one that predates the field carries
 	// none, and the base is then left as the record has it, for the next read to fill.
 	base, _ := rawString(raw, "base_ref")
 	body, _ := rawString(raw, "body")
-	updatedAt, _ := rawTimestamp(raw, "updated_at")
 	switch action {
 	case "opened", "reopened":
 		// A reopened pull request is open again, recorded as when it opened.
@@ -998,9 +1082,12 @@ func pullRequestFact(repository ghrepo.Repository, branch string, raw map[string
 	}
 }
 
+// decodeReview decodes a pull request review's event: a submitted review is the review
+// (PullRequestReview), and a dismissed one the dismissal of its id (ReviewDismissed), which a
+// dismissal with no id or no commit cannot name, so it is no fact. Every other action is no fact.
 func decodeReview(repository ghrepo.Repository, raw map[string]json.RawMessage) (Fact, []string, error) {
 	number, action, ok := githubIdentity(raw)
-	if !ok || action != "submitted" {
+	if !ok || action != "submitted" && action != "dismissed" {
 		return nil, nil, nil
 	}
 	state, _ := rawString(raw, "state")
@@ -1018,6 +1105,12 @@ func decodeReview(repository ghrepo.Repository, raw map[string]json.RawMessage) 
 			return nil, nil, fmt.Errorf("review_id %q is not a positive integer", text)
 		}
 		id = parsed
+	}
+	if action == "dismissed" {
+		if id == 0 || commitID == "" {
+			return nil, nil, nil
+		}
+		return ReviewDismissed{Repo: repository.String(), Number: number, ID: id, CommitID: commitID, Author: author}, nil, nil
 	}
 	// submitted_at is GitHub's RFC 3339 time; a listener that predates it carries none. One that
 	// cannot be read is taken as none, and reported: a review without a time is ordered by its id,

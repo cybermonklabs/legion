@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -3589,6 +3590,11 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// no intake for: the API answers their routes 503 then. It is left a nil interface rather than
 	// a nil *intake.GiveUps, which the API would read as an intake.
 	var giveUps api.GiveUps
+	// The writer of legion-verdict exists only with the workflow too: without one the side-review
+	// routes name no verdict repository and ask for no write.
+	var verdictEntry func(ghrepo.Repository) (config.VerdictRepository, bool)
+	var writeVerdict func(repository string, number int, head string)
+	var readPullRequest func(ctx context.Context, repository ghrepo.Repository, number int) (githubrest.PullRequest, error)
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
@@ -3607,6 +3613,11 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		giveUps = replays
 		stateRun = workflow.stateRun
+		verdictEntry = workflow.verdictEntry
+		writeVerdict = func(repository string, number int, head string) {
+			workflow.queueVerdictWrite("", repository, number, head)
+		}
+		readPullRequest = workflow.readSidePullRequest
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
 	// its ready. The liveness sweep runs beside it under either mode, never behind it.
@@ -3674,6 +3685,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		StatusWriteRead:      p.statusWriteRead,
 		Pause:                pauses,
 		P0BoundConfigured:    cfg.AdmissionP0Bound,
+		VerdictEntry:         verdictEntry,
+		WriteVerdict:         writeVerdict,
+		ReadPullRequest:      readPullRequest,
 	})
 
 	group, serving := errgroup.WithContext(ctx)

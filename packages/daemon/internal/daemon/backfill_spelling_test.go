@@ -364,6 +364,7 @@ func TestTheBackfillOfAConfiguredRenameFillsTheRecordsOwnName(t *testing.T) {
 		repos.fill(ghrepo.MustParse("cybermonklabs/legion"))
 		return &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"}, log: quietLogger(),
 			repositories:    repos,
+			verdicts:        newVerdictWriter(nil, "", nil, quietLogger()),
 			defaultBranches: newDefaultBranches(servedOwnerTokens{owner: "cybermonklabs"}, repos, github.url, defaultBranchTTL, time.Now)}, t.TempDir()
 	}
 	backfill := func(w *workflowRuntime, state string) error {

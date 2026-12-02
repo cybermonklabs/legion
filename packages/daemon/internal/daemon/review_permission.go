@@ -47,9 +47,11 @@ type permissionKey struct{ repository, login string }
 //
 // GitHub is not asked about the review App's own reviews, which decide by its login and the
 // reviewer's recorded session (workflow's DecidesRound), nor about a review on a pull request the
-// daemon does not record, which the workflow drops; both are answered false. An account answered
-// no write access stands so for reviewPermissionTTL; write access is never kept
-// (reviewPermissionTTL's comment).
+// daemon does not record on a repository no verdict entry names, which the workflow drops; both
+// are answered false. A review of an unrecorded pull request on a verdict repository is an outside
+// review (intake.OutsideReview), which the daemon records and writes legion-verdict from, so its
+// author is read. An account answered no write access stands so for reviewPermissionTTL; write
+// access is never kept (reviewPermissionTTL's comment).
 //
 // An account GitHub does not know on the repository is answered `404`: no write access, logged,
 // and the review decides nothing. A `403` that is not GitHub's rate limit is no write access too,
@@ -71,11 +73,15 @@ func (w *workflowRuntime) reviewerCanWrite(ctx context.Context, review intake.Pu
 		return false, nil
 	}
 	repository, recorded, err := w.reviewedRepository(ctx, review)
-	if err != nil {
+	switch {
+	case err != nil:
 		return false, err
-	}
-	if !recorded {
+	case !recorded && !w.namesVerdictRepository(review.Repo):
 		return false, nil
+	case !recorded:
+		if repository, err = ghrepo.Parse("the review's repository", review.Repo); err != nil {
+			return false, err
+		}
 	}
 	key := permissionKey{repository: strings.ToLower(repository.String()), login: strings.ToLower(review.Author)}
 	if w.noWriteAccess(key) {

@@ -504,6 +504,9 @@ type baseReading struct {
 // the pull requests no query answered go on along their ladders, due no sooner than the limit
 // ends. So does a token the implement App could not mint for a query, since no query after it
 // could be made either.
+//
+// Before any of that, a write of legion-verdict asked for on the head of an issue the read is due
+// for comes first (awaitVerdictWrites), as it does for the per-issue read.
 func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 	w.mergeStateMu.Lock()
 	read := w.baseReads[key]
@@ -511,12 +514,18 @@ func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 	w.mergeStateMu.Unlock()
 
 	now := time.Now().UTC()
-	var together, alone []baseReading
+	var due []string
 	for _, issue := range slices.Sorted(maps.Keys(owed)) {
-		place := owed[issue]
-		if !place.climb && place.due.After(now) {
-			continue
+		if place := owed[issue]; place.climb || !place.due.After(now) {
+			due = append(due, issue)
 		}
+	}
+	if err := w.awaitVerdictWrites(ctx, due...); err != nil {
+		return
+	}
+	var together, alone []baseReading
+	for _, issue := range due {
+		place := owed[issue]
 		_, pr, err := issueRecord(ctx, w.pool, w.records, issue)
 		if err != nil {
 			if ctx.Err() == nil {

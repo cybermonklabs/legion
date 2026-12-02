@@ -679,8 +679,8 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 // normalizer, packages/envoy/internal/contracts/normalize.go): GitHub's reason for the removal is
 // not one of them. On an issue's branch the event is the pull request and the head it left the
 // queue at. One with no head names no head, so it is no fact, as a synchronize with none is no fact.
-// One on a branch that is no issue's is no fact either, as every pull request event there is
-// (decodePullRequest), so it is acknowledged without a transaction.
+// One on a branch that is no issue's is no fact either: there only an open, a reopen and a push
+// are, the sighting of an outside pull request (decodePullRequest).
 func TestDecodeADequeuedPullRequest(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.pr.42"
@@ -728,33 +728,36 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 	}
 }
 
-// The daemon records one pull request for each issue, on the issue's own branch, legion/<KEY>
-// (claim.BranchIssue), and keeps one row for each issue (record.Store.PutPullRequest). The branch
-// of a task of the issue's plan, legion/<KEY>.<slug>, is no issue's: a pull request opened from
-// it, or pushed to, is no fact (decodePullRequest), which is acknowledged with no transaction, so
-// the pull request the issue records stays as it was rather than being replaced by the task's.
-// The same events on the issue's own branch are the issue's facts.
-func TestAPullRequestEventFromATasksBranchIsNoFact(t *testing.T) {
+// Open and synchronize events on a task branch decode to outside sightings,
+// not to facts that record the issue's pull request.
+func TestAPullRequestFromATaskBranchDoesNotReplaceTheIssuesPullRequest(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.pr.42"
 	issueBranch := []byte(`\"head_ref\":\"legion/LEGION-208\"`)
-	for _, file := range []string{"pr-opened.json", "pr-synchronized.json"} {
-		captured := capturedGitHubEnvelope(t, file)
+	for _, tc := range []struct {
+		file      string
+		issueFact Fact
+	}{
+		{"pr-opened.json", PullRequestOpened{}},
+		{"pr-synchronized.json", PullRequestSynchronized{}},
+	} {
+		captured := capturedGitHubEnvelope(t, tc.file)
 		if !bytes.Contains(captured, issueBranch) {
-			t.Fatalf("%s names no head_ref legion/LEGION-208 to replace", file)
+			t.Fatalf("%s names no head_ref legion/LEGION-208 to replace", tc.file)
 		}
 		onIssue, err := decodeMessage(subject, "CAPTURE", capturedRepositories, captured)
-		if err != nil || onIssue.Fact == nil {
-			t.Fatalf("%s on the issue's own branch decoded %#v, %v; want its fact, the row's own premise", file, onIssue.Fact, err)
+		if err != nil || reflect.TypeOf(onIssue.Fact) != reflect.TypeOf(tc.issueFact) {
+			t.Fatalf("%s on the issue's own branch decoded %T, %v; want %T", tc.file, onIssue.Fact, err, tc.issueFact)
 		}
 		for _, branch := range []string{"legion/LEGION-208.b", "legion/LEGION-208.b.2"} {
 			onTask := bytes.ReplaceAll(captured, issueBranch, []byte(`\"head_ref\":\"`+branch+`\"`))
 			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, onTask)
 			if err != nil {
-				t.Fatalf("decode %s from %s: %v", file, branch, err)
+				t.Fatalf("decode %s from %s: %v", tc.file, branch, err)
 			}
-			if got.Fact != nil {
-				t.Fatalf("%s from the task's branch %s decoded %#v, want no fact: applied, it would replace the pull request LEGION-208 records", file, branch, got.Fact)
+			sighting, ok := got.Fact.(OutsidePullRequest)
+			if !ok || sighting.Repo != "sjawhar/legion" || sighting.Number != 42 || sighting.Branch != branch || sighting.Fork || sighting.Closed {
+				t.Fatalf("%s from %s decoded %#v, want an outside sighting of the open task pull request", tc.file, branch, got.Fact)
 			}
 		}
 	}
@@ -1042,11 +1045,11 @@ func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
 // with the payload's repository filters on a prefix of the golden's topic and decodes the workflow
 // fact the golden carries: the two sides spell a repository's subject segments alike, a dotted name
 // included. The golden push, which is to main, decodes to the BasePush of that base, and the same
-// push to an issue's branch decodes to its Push. A pull request event decodes to a fact only on an
-// issue's branch, so the golden pull requests, on a branch of their own, decode to none, and the
-// same event on an issue's branch decodes to its fact. The push golden's fact is compared whole
-// with the golden's own payload, so a listener change that stops sending a key the daemon reads
-// fails here.
+// push to an issue's branch decodes to its Push. A golden pull request, on a branch of its own,
+// decodes to the sighting of an outside pull request where it opens, reopens or moves, and to no
+// fact for any other action, and the same event on an issue's branch decodes to its fact. The push
+// golden's fact is compared whole with the golden's own payload, so a listener change that stops
+// sending a key the daemon reads fails here.
 func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 	t.Parallel()
 	goldens, err := filepath.Glob(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "*.json"))
@@ -1106,8 +1109,17 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 					t.Fatalf("%s's push to an issue's branch decoded %#v, want its push", repository, decoded.Fact)
 				}
 			case "pr":
-				if decoded.Fact != nil {
-					t.Fatalf("%s's pull request on %v decoded %#v, want no fact for a branch that is no issue's", repository, golden.Payload["head_ref"], decoded.Fact)
+				switch action := golden.Payload["action"]; decoded.Fact.(type) {
+				case OutsidePullRequest:
+					if action != "opened" && action != "reopened" && action != "synchronize" && action != "closed" {
+						t.Fatalf("%s's pull request %v on %v decoded %#v, want no fact for that action on a branch that is no issue's", repository, action, golden.Payload["head_ref"], decoded.Fact)
+					}
+				case nil:
+					if action == "opened" || action == "reopened" || action == "synchronize" || action == "closed" {
+						t.Fatalf("%s's pull request %v on %v decoded no fact, want the outside pull request's sighting", repository, action, golden.Payload["head_ref"])
+					}
+				default:
+					t.Fatalf("%s's pull request on %v decoded %#v, want no issue's fact for a branch that is no issue's", repository, golden.Payload["head_ref"], decoded.Fact)
 				}
 				golden.Payload["head_ref"] = issueBranch
 				decoded = decode()
@@ -1477,11 +1489,11 @@ func TestConsumeAppliesAPushToAnIssuesBranchAndToABase(t *testing.T) {
 
 // A push to a branch that is legion/ followed by an issue key (claim.BranchIssue) decodes to the
 // Push the workflow applies to the pull request it records there; a push to a branch of any other
-// shape decodes to the BasePush that says a pull request's base may have moved, since that is the
-// shape of a branch pull requests sit on. A push to a ref that is no branch at all decodes to
-// neither. GitHub's deletion of an issue's branch, a push whose after is record.NoCommit, names no
-// head and decodes to no fact; the deletion of a base is still the BasePush that says the base
-// moved.
+// shape, a task's branch legion/<KEY>.<slug> among them, decodes to the BasePush that says a pull
+// request's base may have moved, since that is the shape of a branch pull requests sit on. A push
+// to a ref that is no branch at all decodes to neither. GitHub's deletion of an issue's branch, a
+// push whose after is record.NoCommit, names no head and decodes to no fact; the deletion of a base
+// is still the BasePush that says the base moved.
 func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) {
 	t.Parallel()
 	captured := capturedGitHubEnvelope(t, "push.json")
@@ -1496,6 +1508,10 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 	}{
 		{ref: "refs/heads/legion/LEGION-208", branch: "legion/LEGION-208"},
 		{ref: "refs/heads/legion/ACME-19", branch: "legion/ACME-19"},
+		{ref: "refs/heads/legion/LEGION-208.d", base: "legion/LEGION-208.d"},
+		{ref: "refs/heads/legion/LEGION-208.d.2", base: "legion/LEGION-208.d.2"},
+		{ref: "refs/heads/legion/LEGION-208.", base: "legion/LEGION-208."},
+		{ref: "refs/heads/legion/LEGION-208.join", base: "legion/LEGION-208.join"},
 		{ref: "refs/heads/main", base: "main"},
 		{ref: "refs/heads/legion/main", base: "legion/main"},
 		{ref: "refs/heads/legion/legion-208", base: "legion/legion-208"},
@@ -1530,6 +1546,28 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 				t.Fatalf("fact = %#v, want a push to %s", decoded.Fact, tc.branch)
 			case tc.base != "" && (!isBase || basePush.Branch != tc.base || basePush.After != after):
 				t.Fatalf("fact = %#v, want a base push to %s at %s", decoded.Fact, tc.base, after)
+			}
+		})
+	}
+}
+
+// A pull request on the branch of a task of an issue's plan, legion/<KEY>.<slug>, is no issue's
+// pull request on any daemon: its opening decodes to the sighting of an outside pull request, as on
+// any branch that is not legion/<KEY>, and never to the PullRequestOpened the workflow records for
+// the issue. The daemon's writer of legion-verdict tells its head as a Legion one by its branch
+// (claim.LegionBranchIssue).
+func TestDecodeAPullRequestOnATaskBranchIsNoIssuesPullRequest(t *testing.T) {
+	t.Parallel()
+	captured := capturedGitHubEnvelope(t, "pr-opened.json")
+	for _, branch := range []string{"legion/LEGION-208.d", "legion/LEGION-208.d.2", "legion/LEGION-208.", "legion/LEGION-208.join"} {
+		t.Run(branch, func(t *testing.T) {
+			data := bytes.ReplaceAll(captured, []byte("legion/LEGION-208"), []byte(branch))
+			decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories, data)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if outside, ok := decoded.Fact.(OutsidePullRequest); !ok || outside.Branch != branch {
+				t.Fatalf("fact = %#v, want an outside pull request on %s", decoded.Fact, branch)
 			}
 		})
 	}
@@ -2577,11 +2615,28 @@ func withState(review PullRequestReview, state string) PullRequestReview {
 	return review
 }
 
-func TestAMergeGroupEnvelopeIsNoFact(t *testing.T) {
+// The merge_group envelope the listener publishes decodes to the MergeGroup of the pull request its
+// head_ref names, at the group's own commit: GitHub's merge_group payload names a group by
+// refs/heads/gh-readonly-queue/<base>/pr-<number>-<sha>
+// (packages/envoy/internal/webhook/testdata/merge_group_checks_requested.json). An envelope whose
+// head_ref names no pull request, as "queue" does, is no fact, and is the unnamed group the
+// consumer warns of on a verdict repository.
+func TestTheListenersMergeGroupEnvelopeDecodesToItsGroup(t *testing.T) {
 	t.Parallel()
-	message := []byte(`{"event_id":"merge-group-1","source":"github","source_event_id":"merge-group-1","dedupe_key":"github.merge-group-1","trace_id":"merge-group-1","issued_at":1795000000,"payload_summary":"merge_group checks_requested","topic":"notifications.github.sjawhar.legion.merge_group","payload":"{\"kind\":\"merge_group\",\"action\":\"checks_requested\",\"repo\":\"sjawhar/legion\",\"head_sha\":\"group\",\"head_ref\":\"queue\",\"base_sha\":\"base\",\"base_ref\":\"refs/heads/main\"}"}`)
-	fact, err := decodeMessage("notifications.github.sjawhar.legion.merge_group", "CAPTURE", capturedRepositories, message)
-	if err != nil || fact.Fact != nil || len(fact.Unread) != 0 {
-		t.Fatalf("merge group became a daemon fact or unread state: %v, %v", fact, err)
+	const subject = "notifications.github.sjawhar.legion.merge_group"
+	envelope := func(ref string) []byte {
+		return []byte(`{"event_id":"merge-group-1","source":"github","source_event_id":"merge-group-1","dedupe_key":"github.merge-group-1","trace_id":"merge-group-1","issued_at":1795000000,"payload_summary":"merge_group checks_requested","topic":"` + subject + `","payload":"{\"kind\":\"merge_group\",\"action\":\"checks_requested\",\"repo\":\"sjawhar/legion\",\"head_sha\":\"group\",\"head_ref\":\"` + ref + `\",\"base_sha\":\"base\",\"base_ref\":\"refs/heads/main\"}"}`)
+	}
+	queued, err := decodeMessage(subject, "CAPTURE", capturedRepositories,
+		envelope("refs/heads/gh-readonly-queue/main/pr-1050-7f60bbfb57cb2a1d0e9f8a7b6c5d4e3f2a1b0c9d"))
+	want := MergeGroup{Repo: "sjawhar/legion", Number: 1050, Action: "checks_requested", HeadSHA: "group"}
+	if err != nil || !reflect.DeepEqual(queued.Fact, want) || len(queued.Unread) != 0 || queued.UnnamedGroup != nil {
+		t.Fatalf("the listener's merge_group envelope decoded to %#v (unread %v, unnamed %+v), %v; want %#v", queued.Fact, queued.Unread,
+			queued.UnnamedGroup, err, want)
+	}
+	unnamed, err := decodeMessage(subject, "CAPTURE", capturedRepositories, envelope("queue"))
+	if err != nil || unnamed.Fact != nil || unnamed.UnnamedGroup == nil || unnamed.UnnamedGroup.ref != "queue" || unnamed.UnnamedGroup.sha != "group" {
+		t.Fatalf("the envelope whose head_ref names no pull request decoded to %#v (unnamed %+v), %v; want no fact and the unnamed group of queue at group",
+			unnamed.Fact, unnamed.UnnamedGroup, err)
 	}
 }

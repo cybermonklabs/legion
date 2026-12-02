@@ -200,6 +200,16 @@ type GitHubApps struct {
 	Review    GitHubApp
 }
 
+// VerdictRepository is one entry of `verdict_repositories`: a repository the daemon writes the
+// required check `legion-verdict` on. CIReviewer is the bot login whose last review at a head no
+// Legion issue owns is the verdict on that head, "" for none; SideReviews is whether a side
+// review the controller relays is the verdict on such a head.
+type VerdictRepository struct {
+	Repository  ghrepo.Repository
+	CIReviewer  string
+	SideReviews bool
+}
+
 // missingDispatchTokenFile is the one refusal of a Dispatch URL without its bearer, in the daemon's
 // loader and the controller's.
 const missingDispatchTokenFile = "dispatch_token_file is required when dispatch_url is configured"
@@ -209,6 +219,9 @@ var (
 	// capital letters and digits. It is one NATS subject token of the mention topic the controller
 	// subscribes to (notifications.slack.<team>.<channel>.mention), so nothing else is taken.
 	slackChannelPattern = regexp.MustCompile(`^[CG][A-Z0-9]+$`)
+	// botLoginPattern is a GitHub App's bot login: the App's slug, letters, digits and hyphens
+	// beginning with a letter or digit, then `[bot]`.
+	botLoginPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*\[bot\]$`)
 )
 
 // CheckProjectKey refuses a `project` that is no Dispatch project key in the one shape the
@@ -648,6 +661,60 @@ func readInstallations(value *yaml.Node, key string) (map[string]string, error) 
 	return installations, nil
 }
 
+// verdictRepositoriesKey is `verdict_repositories`, the key every refusal of it names.
+const verdictRepositoriesKey = "verdict_repositories"
+
+// readVerdictRepositories is `verdict_repositories`: a list of mappings, each a `repository`
+// Parse takes and no earlier entry names (compared without case, as GitHub compares names), an
+// optional `ci_reviewer` that is a GitHub App's bot login, and an optional `side_reviews`, false
+// where it is left out. Each refusal names its entry. An absent key, a null one and an empty list
+// are each no repository.
+func readVerdictRepositories(value *yaml.Node, key string) ([]VerdictRepository, error) {
+	if value.Tag == "!!null" {
+		return nil, nil
+	}
+	if value.Kind != yaml.SequenceNode {
+		return nil, fmt.Errorf("%s must be an array", key)
+	}
+	var repositories []VerdictRepository
+	for index, entry := range value.Content {
+		field := fmt.Sprintf("%s[%d]", key, index)
+		if entry.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s must be a mapping", field)
+		}
+		fields, err := describedMembers(entry, field, verdictRepositoriesKey+"[]")
+		if err != nil {
+			return nil, err
+		}
+		name, err := requiredString(fields["repository"], field+".repository", ": the repository the daemon writes legion-verdict on")
+		if err != nil {
+			return nil, err
+		}
+		var read VerdictRepository
+		if read.Repository, err = ghrepo.Parse(field+".repository", name); err != nil {
+			return nil, err
+		}
+		if earlier := slices.IndexFunc(repositories, func(named VerdictRepository) bool {
+			return strings.EqualFold(named.Repository.String(), read.Repository.String())
+		}); earlier >= 0 {
+			return nil, fmt.Errorf("%s.repository names %s, as %s[%d] does: name each repository once", field, read.Repository, key, earlier)
+		}
+		if read.CIReviewer, err = optionalString(fields["ci_reviewer"], field+".ci_reviewer"); err != nil {
+			return nil, err
+		}
+		if read.CIReviewer != "" && !botLoginPattern.MatchString(read.CIReviewer) {
+			return nil, fmt.Errorf("%s.ci_reviewer %q must be a GitHub App's bot login: its slug, then [bot]", field, read.CIReviewer)
+		}
+		if sideReviews := fields["side_reviews"]; sideReviews != nil {
+			if sideReviews.Tag != "!!bool" || sideReviews.Decode(&read.SideReviews) != nil {
+				return nil, fmt.Errorf("%s.side_reviews must be true or false", field)
+			}
+		}
+		repositories = append(repositories, read)
+	}
+	return repositories, nil
+}
+
 func readPositiveInteger(value *yaml.Node, key string, max int) (*int, error) {
 	read, err := readInt(value, key)
 	if err != nil || read == nil {
@@ -1036,6 +1103,7 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	if file.GitHubApps != nil {
 		cfg.GitHubApps = *file.GitHubApps
 	}
+	cfg.VerdictRepositories = file.VerdictRepositories
 	// A workflow boot needs its Dispatch credential, its intake, and its own project; each is
 	// refused here, so `legion config check` never passes a file `legion start` refuses.
 	// The credential is the bearer dispatch_token_file names, or, under dispatch_token_broker, the

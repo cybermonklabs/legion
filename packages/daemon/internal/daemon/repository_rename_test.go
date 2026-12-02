@@ -119,7 +119,7 @@ func TestHeardRepositoriesKeepGitHubsSpellingOverThePairs(t *testing.T) {
 				}
 			}
 			w := &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"},
-				repositories: newRepositories("LEGION", pair), log: quietLogger()}
+				repositories: newRepositories("LEGION", pair), log: quietLogger(), verdicts: newVerdictWriter(nil, "", nil, quietLogger())}
 			heard, err := w.heardAtBoot(ctx)
 			if err != nil {
 				t.Fatalf("heardAtBoot: %v", err)
@@ -271,7 +271,8 @@ func transferredRuntime(t *testing.T, installs *installations, tokens *mintingTo
 	t.Helper()
 	github := newNamedGitHub(t, map[string]string{renameFrom: "301 " + renameTo, renameTo: renameTo + "@main"})
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "LEGION"}, dispatch: &repositoryDispatch{},
-		dispatchProject: "LEGION", installs: installs, tokens: tokens, repositories: newRepositories("LEGION", transferredLegion), log: quietLogger()}
+		dispatchProject: "LEGION", installs: installs, tokens: tokens, repositories: newRepositories("LEGION", transferredLegion), log: quietLogger(),
+		verdicts: newVerdictWriter(nil, "", nil, quietLogger())}
 	w.defaultBranches = newDefaultBranches(tokens, w.repositories, github.url, defaultBranchTTL, time.Now)
 	putOutboxIssue(t, w.pool, w.records, anchorOn("LEGION-1", renameFrom))
 	return w

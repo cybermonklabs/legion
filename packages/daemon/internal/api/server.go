@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -323,6 +324,24 @@ type Options struct {
 	// file gives none: the bound in force while no value set while the daemon runs stands, which
 	// the P0 bound routes answer beside the bound they leave in force (p0_bound.go).
 	P0BoundConfigured *int
+	// VerdictEntry is the verdict_repositories entry that names a repository, under the name a
+	// record keeps or the one GitHub serves it under now, and whether one does (the daemon's
+	// workflowRuntime.verdictEntry). The side-review routes take a call only on a repository whose
+	// entry takes side reviews (pull_request_verdicts.go). Nil names none, so they refuse every
+	// call: a daemon with no workflow writes no legion-verdict.
+	VerdictEntry func(repository ghrepo.Repository) (config.VerdictRepository, bool)
+	// WriteVerdict asks the daemon's writer of legion-verdict for a write on head of pull request
+	// number of repository, a pull request no Legion issue owns (the daemon's queueVerdictWrite).
+	// The side-review routes call it once what they recorded has committed, and it returns at
+	// once. Nil asks for nothing.
+	WriteVerdict func(repository string, number int, head string)
+	// ReadPullRequest reads pull request number of repository from GitHub as the daemon's writer of
+	// legion-verdict reads one (the daemon's workflowRuntime.readSidePullRequest), on the
+	// installation of the repository's owner. It makes no call while GitHub's rate limit stands
+	// there, and answers an intake.RetryLater naming the wait; a token it could not mint is a
+	// PullRequestMintError. The side-review routes read their pull request with it. Nil reads
+	// nothing, so they refuse every call.
+	ReadPullRequest func(ctx context.Context, repository ghrepo.Repository, number int) (githubrest.PullRequest, error)
 }
 
 // TreeLifecycles is the store's durable tree barrier (store.Store) as the operator routes use it:
@@ -438,6 +457,11 @@ type server struct {
 	statusWriteRead func(ctx context.Context, route, issue string)
 	// pause is Options.Pause, nil for a daemon with no workflow.
 	pause PauseService
+	// verdictEntry, writeVerdict and readPullRequest are Options.VerdictEntry, Options.WriteVerdict
+	// and Options.ReadPullRequest.
+	verdictEntry    func(repository ghrepo.Repository) (config.VerdictRepository, bool)
+	writeVerdict    func(repository string, number int, head string)
+	readPullRequest func(ctx context.Context, repository ghrepo.Repository, number int) (githubrest.PullRequest, error)
 	// p0BoundConfigured is Options.P0BoundConfigured.
 	p0BoundConfigured *int
 	// readiness is Options.Ready: the daemon's readiness latch, which /readyz answers from. nil is
@@ -533,6 +557,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		gateRead:           opts.GateRegistrationRead,
 		statusWriteRead:    opts.StatusWriteRead,
 		pause:              opts.Pause,
+		verdictEntry:       opts.VerdictEntry,
+		writeVerdict:       opts.WriteVerdict,
+		readPullRequest:    opts.ReadPullRequest,
 		p0BoundConfigured:  opts.P0BoundConfigured,
 		readiness:          opts.Ready,
 		log:                opts.Log,
@@ -632,6 +659,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/controller/secret", s.controllerSecret},
 		{"POST /legion/v1/controller/github-credential", s.controllerGitHubCredential},
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
+		{"POST /legion/v1/pull-request-reviewer", s.pullRequestReviewer},
+		{"POST /legion/v1/pull-request-verdict", s.pullRequestVerdict},
 		{"POST /legion/v1/issues/status", s.issueStatus},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},

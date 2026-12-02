@@ -333,6 +333,12 @@ type workflowRuntime struct {
 	// review it submits decides a round by that login and the reviewer's recorded session
 	// (workflow's DecidesRound), so reviewerCanWrite asks GitHub nothing about it.
 	reviewAppLogin string
+	// verdicts is the writer of the required check legion-verdict (verdictWriter): the
+	// repositories `verdict_repositories` names, the writes the verdict facts, the merge groups and
+	// the writers' sweep queued, which writeVerdicts makes, and what each issue's merge-state reads
+	// wait on (awaitVerdictWrites). nil, in a runtime a test builds by hand, writes nothing and holds
+	// no read.
+	verdicts *verdictWriter
 	// permissions holds, by repository and login, until when reviewerCanWrite's read of GitHub
 	// stands as no write access; permissionTTL is how long one stands, zero, in production, being
 	// reviewPermissionTTL, and a test shortens it. limitedUntil is when GitHub's last rate limit
@@ -850,6 +856,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
 		rates:           rates, ownsTransport: ownsTransport,
+		verdicts: newVerdictWriter(cfg.VerdictRepositories, cfg.GitHubApps.Implement.AppID, verdictTokensOf(tokens), log),
 	}
 	// A read of a default branch GitHub's rate limit refuses, answered from the branch held, is
 	// logged and read again once the limit has passed, wherever it is made.
@@ -913,8 +920,14 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// transaction, from the mirror's rows, so the row an event carries must already be written
 	// when they look. Neither could write it itself: the engine returns early on an event whose
 	// sequence or status it has already seen (Engine.dispatchIssue), which is exactly the
-	// blocked-by-only edit this mirror exists for, and admission runs second in any case.
-	w.handlers, w.reviewAppLogin = []intake.Handler{blockers.NewMirror(w.records, cfg.Project), w.engine, w.admission}, reviewAppLogin
+	// blocked-by-only edit this mirror exists for, and admission runs second in any case. The
+	// verdict facts run first of all: they record what the workflow does not, the outside pull
+	// requests and every review a verdict reads, in the same transaction, and a review's ask for a
+	// write of legion-verdict on the commit is made before the workflow's ask for a merge-state read
+	// of the same issue, which waits for the write; a merge group's checks_requested asks for the
+	// write on the group's commit (verdictFacts).
+	w.handlers = []intake.Handler{verdictFacts{w: w}, blockers.NewMirror(w.records, cfg.Project), w.engine, w.admission}
+	w.reviewAppLogin = reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot records itself, with the reset after an earlier release's boot, before its first
 	// write of a record and before any fact (recordBoot). A step after it that fails stamps the row
@@ -1608,7 +1621,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		AckWait: cfg.WorkerRPCTimeout, NakDelay: time.Second, Logger: w.log,
-		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
+		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody, VerdictRepositories: w.verdicts.repositories(),
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
 	})
@@ -3153,6 +3166,14 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.readMergeStates(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.writeVerdicts(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.tickVerdictSweep(store.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {

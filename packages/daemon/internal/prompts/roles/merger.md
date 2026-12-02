@@ -95,7 +95,7 @@ You write the issue workspace for one thing only: a merge of the base forward an
    Act on the `reason` of the last removal after the newest entry:
 
    - `merged`: GitHub merged the pull request. This is not a removal. The daemon closes the issue on the merge.
-   - `failed_checks`: the queue's own `merge_group` checks failed, on the head merged with the base and the entries ahead of it. Decide its cause as *A check that failed* below says.
+   - `failed_checks`: a required check of the queue's group commit for this entry failed, or never reported, on the head merged with the base and the entries ahead of it. Decide its cause as *A group check that never reported* below says.
    - `merge_conflict`: each head gets one further enqueue after a `merge_conflict` removal. Read your own `dispatch comment` on the issue to know if you already used it for this head. Do not use the timeline for this, because `beforeCommit` is empty on some removals. Run the watch again, and decide by the `mergeStateStatus` that it reads now:
      - `DIRTY`: the head conflicts with the base. Merge the base forward (*A head that conflicts with its base*).
      - `UNKNOWN`: run the watch again on your own backoff for up to five minutes. Then decide in the same way by the state that it reads.
@@ -121,6 +121,30 @@ A conflict with the base, and a check the base's newer code breaks, are yours: t
 The `codegraph` index is built in the background when the workspace starts. It does not see an edit made since the build, by you, by another role or by the base: `status` counts each changed file as a pending change, and a symbol added or renamed since the build is `not found`. A `status` call while the warm-up builds the index can make that build fail. So before your first query, and before each `status`, check for that build with no `codegraph` call: run `find <the workspace's absolute path>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`. The warm-up holds that file while it builds and keeps its time fresh, so the command prints the path only while a warm-up build runs. When it prints the path, read the source, make no `codegraph` call, and check again before your next query. While a build runs, `status` says the index is truncated or that an index rebuild is running in another process, and a query answers from the part built so far. Ask `{"action":"status"}` when an answer is empty or failed. Read the source with grep and the read tool in three cases. The tool is missing: it says it is unavailable on `PATH`, or the workspace is not initialized. The answer is empty (`not found`, no result or an error). An empty answer never means "none". The answer may be stale or partial: read from source each file that `status` counts as a pending change, whoever changed it, and each symbol added or renamed since the build. While a build runs, also read from source what the query should cover. `impact` and `callers` match by name, and give one block for each definition of a name: read the path in each block's header for the symbol you mean. When `status` says the workspace is not initialized or that a build runs, read the source this time and ask again at your next query. Run no index action, whatever `status` or the tool's own guidance advises (no `init`, `index`, `sync` or `unlock`): a build may be running, and a second build corrupts the index. Only the warm-up builds the index, under its lease, when a role starts.
 
 You may ask the implementer, the tester or the reviewer what they know, with `envoy_publish` to their role topics: why a line reads as it does, which test covers a path. The merge stays yours.
+
+### A group check that never reported
+
+The daemon writes the required check `legion-verdict` on each merge group's commit of a repository whose base requires it, and writes none while it is down. Read whether this base requires it:
+
+```bash
+gh api 'repos/<o>/<r>/rules/branches/<base>' --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | index("legion-verdict")'
+```
+
+- `null`: decide the failed check as *A check that failed* below says.
+- A number: the base requires it. First find that group commit. It is the `beforeCommit` of the removal. Where that is empty, it is the `after` of the newest `gh-readonly-queue/` branch the queue made for this pull request before the removal. This command lists those branches, newest first:
+
+  ```bash
+  gh api --paginate 'repos/<o>/<r>/activity?activity_type=branch_creation&time_period=day&per_page=100' --jq '.[] | select(.ref | test("^refs/heads/gh-readonly-queue/.+/pr-<n>-[0-9a-f]+$")) | [.timestamp, .after] | @tsv'
+  ```
+
+  If that command lists no branch, tell the architect with `envoy_publish` to its encoded role token, and quote its output. Otherwise count the `legion-verdict` runs on the group commit:
+
+  ```bash
+  gh api 'repos/<o>/<r>/commits/<group commit>/check-runs?check_name=legion-verdict' --jq .total_count
+  ```
+
+  - `0`: no `legion-verdict` run reached the group commit. The daemon wrote none while the queue waited, because it was down or its write failed, and the queue removed the entry when the check timed out. That is no work to fix, so send nothing back. Each head gets one such enqueue. Read your own `dispatch comment`s on the issue first. If one already records such an enqueue of this head, enqueue nothing: tell the architect with `envoy_publish` to its encoded role token, name the head and both group commits, and quote the two reads above. Otherwise read the check on the head itself, where `<slug>` is your App's login with `[bot]` taken off: `gh api 'repos/<o>/<r>/commits/<head>/check-runs?check_name=legion-verdict' --jq '[.check_runs[] | select(.app.slug == "<slug>") | .conclusion]'`. When it reads `success`, enqueue the same head again (step 4), and record that enqueue in a `dispatch comment` on the issue that names the group commit. When it reads no run, read it again on your own backoff for up to five minutes, then tell the architect with `envoy_publish` to its encoded role token, and quote both reads. When it reads `failure`, the head's verdict no longer stands: send the issue back with `request_backward_move` (`to: "implementing"`), and say in its reason that `legion-verdict` fails on the head.
+  - Any other count: decide the failed check as *A check that failed* below says.
 
 ### A check that failed
 

@@ -249,6 +249,10 @@ var settingsExcluded = map[string]string{
 	"Kubernetes.PluginsFromBinary":       "derived: where the settled plugins pair came from, not a setting",
 	"Config.Warnings":                    "not a setting: the loader's own lines for the operator about a key the file still sets and this daemon no longer reads, the warned keys among them (config.warnedKeys), which `legion start` logs and `legion config check` prints",
 	"Project.CommitIssueTrailerRepos":    "a deployment's own repositories, named by a route that authenticates nobody (GET /legion/v1/state)",
+	"Config.VerdictRepositories":         "a deployment's own repositories, named by a route that authenticates nobody (GET /legion/v1/state)",
+	"VerdictRepository.Repository":       "an entry of verdict_repositories, which the settings leave out (Config.VerdictRepositories)",
+	"VerdictRepository.CIReviewer":       "an entry of verdict_repositories, which the settings leave out (Config.VerdictRepositories)",
+	"VerdictRepository.SideReviews":      "an entry of verdict_repositories, which the settings leave out (Config.VerdictRepositories)",
 	"Project.WatchedWorkflows":           "a deployment's own repositories and their workflows, named by a route that authenticates nobody (GET /legion/v1/state)",
 	"WatchedWorkflow.Repository":         "an entry of projects.<KEY>.watched_workflows, which the settings leave out whole (Project.WatchedWorkflows)",
 	"WatchedWorkflow.File":               "an entry of projects.<KEY>.watched_workflows, which the settings leave out whole (Project.WatchedWorkflows)",
@@ -900,6 +904,35 @@ func TestSettingsOfLeavesOutTheWatchedWorkflows(t *testing.T) {
 	for _, named := range []string{repository, file} {
 		if bytes.Contains(encoded, []byte(named)) {
 			t.Errorf("settings carry the configured %s: %s", named, encoded)
+		}
+	}
+}
+
+// verdict_repositories reaches no `settings`, at any depth: the value names a deployment's own
+// repositories and the bot whose review decides one, and the route that carries the block
+// authenticates nobody (settingsExcluded).
+func TestSettingsOfLeavesOutTheVerdictRepositories(t *testing.T) {
+	const repository, reviewer = "acme/verdicts", "example-ci-review[bot]"
+	cfg := apifixture.LoadSettings(t, settingsFixtureFile+"verdict_repositories:\n  - repository: "+repository+"\n    ci_reviewer: "+reviewer+"\n    side_reviews: true\n")
+	if got := cfg.VerdictRepositories; len(got) != 1 || got[0].Repository.String() != repository || got[0].CIReviewer != reviewer {
+		t.Fatalf("the fixture carries %+v, want %s reviewed by %s: the assertions below would prove nothing", got, repository, reviewer)
+	}
+	encoded, err := json.Marshal(SettingsOf(cfg))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var document any
+	if err := json.Unmarshal(encoded, &document); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	for _, key := range everyKey(document, "settings") {
+		if strings.Contains(key, "verdict") || strings.HasSuffix(key, ".ci_reviewer") || strings.HasSuffix(key, ".side_reviews") {
+			t.Errorf("settings carry the key %s: %s", key, encoded)
+		}
+	}
+	for _, value := range []string{repository, reviewer} {
+		if bytes.Contains(encoded, []byte(value)) {
+			t.Errorf("settings carry %s: %s", value, encoded)
 		}
 	}
 }

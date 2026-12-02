@@ -1,0 +1,39 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/pull-request-reviewer",
+      "change": "add",
+      "addFieldPaths": [
+        "grantId",
+        "head",
+        "number",
+        "repository",
+        "session"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/pull-request-verdict",
+      "change": "add",
+      "addFieldPaths": [
+        "grantId",
+        "head",
+        "number",
+        "repository",
+        "session",
+        "verdict"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "empty-object",
+      "routes": [
+        "POST /legion/v1/pull-request-reviewer",
+        "POST /legion/v1/pull-request-verdict"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

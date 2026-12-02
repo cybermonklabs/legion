@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `LegionPullRequestReviewerRequest` and `LegionPullRequestVerdictRequest`, the bodies of the
+  daemon's two side-review routes (contract entry 20261130015656, side-reviews), with
+  `legionRepository`, the daemon's rule for an `owner/name`, and `LEGION_REVIEWER_VERDICTS`, a
+  reviewer's two words, `approve` and `changes`.
+time: 2026-11-30T02:40:06Z
+custom:
+    Issue: legion-verdict-writer

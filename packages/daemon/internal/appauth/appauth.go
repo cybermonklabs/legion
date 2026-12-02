@@ -398,16 +398,40 @@ func (m *Manager) ReadToken(ctx context.Context, role AppRole, owner string) (Le
 	return m.lease(ctx, mintRequest{role: role, owner: owner, read: true, permissions: readPermissions})
 }
 
+// verdictPermissions is the verdict token's set (VerdictToken): what the writer of legion-verdict
+// does with it, creating and updating check runs and setting commit statuses, and the metadata
+// read every installation token holds. Neither of the role Apps' write sets holds both writes.
+var verdictPermissions = map[string]string{"checks": "write", "statuses": "write", "metadata": "read"}
+
+// ErrNoVerdictToken is VerdictToken in token mode: the implement App's token_command releases the
+// role profiles' tokens, and no profile of it is the verdict token's set, so the daemon mints none
+// and the writer of legion-verdict writes nothing (internal/daemon's verdictTokenMode).
+var ErrNoVerdictToken = errors.New("the implement App is in token mode, which mints no verdict token")
+
+// VerdictToken is the implement App's installation token on owner asked for verdictPermissions
+// alone, each cut to what the installation is granted and the mint refused where it is granted
+// none of them (exchangeGranted), and an answer wider than the ask refused (narrowedTo), as every
+// mint of Token's is. It is cached under a scope of its own, so the implement App's write token
+// and this one never stand in for each other. The writer of legion-verdict is its one caller, and
+// asks for it only on a repository its verdict_repositories names. In token mode it is
+// ErrNoVerdictToken, and no command runs. An owner with no name is refused, and nothing is minted.
+func (m *Manager) VerdictToken(ctx context.Context, owner string) (Lease, error) {
+	if m.apps.Implement.TokenCommand != "" {
+		return Lease{}, ErrNoVerdictToken
+	}
+	return m.lease(ctx, mintRequest{role: Implement, owner: owner, verdict: true, permissions: verdictPermissions})
+}
+
 // Forgetter drops the leases a token source holds for an App role and owner, so the next one is
 // minted: a token GitHub refused (401) is not served again from the cache.
 type Forgetter interface {
 	Forget(role AppRole, owner string)
 }
 
-// Forget drops both leases cached for role and owner, the write token's and the read token's,
-// and every narrowing refusal remembered for them (refusals): the owner is what a refused token
-// is known by, and a caller that met one holds no account of which of the two scopes it was, so
-// the next ask of either reaches GitHub.
+// Forget drops every lease cached for role and owner, the write token's, the read token's and the
+// verdict token's, and every narrowing refusal remembered for them (refusals): the owner is what a
+// refused token is known by, and a caller that met one holds no account of which scope it was, so
+// the next ask of each reaches GitHub.
 func (m *Manager) Forget(role AppRole, owner string) {
 	forgotten := strings.ToLower(strings.TrimSpace(owner))
 	m.mu.Lock()
@@ -457,13 +481,15 @@ func (m *Manager) forgetNarrowingRefusal(role AppRole, owner string) {
 
 // scope is one lease's identity, and the key every lease is cached, awaited and warned under:
 // which kind of token it is, the App role it is minted as, and the owner whose installation
-// mints it. Those three are the whole of what a lease may do, since a token reaches every
-// repository its own installation holds: a read lease must never be served to a caller that
-// asked for a write one, and no owner's token may stand in for another owner's.
+// mints it. Those are the whole of what a lease may do, since a token reaches every repository its
+// own installation holds: a read lease must never be served to a caller that asked for a write
+// one, a verdict lease never to a caller that asked for either (VerdictToken), and no owner's
+// token may stand in for another owner's.
 type scope struct {
-	read  bool
-	role  AppRole
-	owner string
+	read    bool
+	verdict bool
+	role    AppRole
+	owner   string
 }
 
 // leaseScope is the scope of role's lease on owner, read or write. The owner is compared
@@ -473,18 +499,24 @@ func leaseScope(read bool, role AppRole, owner string) scope {
 	return scope{read: read, role: role, owner: strings.ToLower(strings.TrimSpace(owner))}
 }
 
-// mintRequest is one ask for a lease, built by Token and ReadToken and carried whole through
-// the mint: the App role the token is minted as, the owner whose installation mints it, whether
-// it is the read token, and the permissions GitHub is asked for.
+// mintRequest is one ask for a lease, built by Token, ReadToken and VerdictToken and carried whole
+// through the mint: the App role the token is minted as, the owner whose installation mints it,
+// whether it is the read token or the verdict token, and the permissions GitHub is asked for.
 type mintRequest struct {
 	role        AppRole
 	owner       string
 	read        bool
+	verdict     bool
 	permissions map[string]string
 }
 
-// scope is the key the request's lease is cached and awaited under (leaseScope).
-func (r mintRequest) scope() scope { return leaseScope(r.read, r.role, r.owner) }
+// scope is the key the request's lease is cached and awaited under (leaseScope), the verdict
+// token's apart from the write token's of the same App and owner.
+func (r mintRequest) scope() scope {
+	key := leaseScope(r.read, r.role, r.owner)
+	key.verdict = r.verdict
+	return key
+}
 
 // lease serves the cached lease of the request's scope while more than refreshWindow remains,
 // and otherwise mints one with the permissions the request names, sharing one exchange among
@@ -1151,7 +1183,7 @@ func (m *Manager) fetchIdentity(ctx context.Context, jwt, installationToken stri
 }
 
 // botIdentity is the git identity of the App bot login, its noreply email naming the bot user's
-// id, read from GET /users/<login> under installationToken.
+// id, read from GET /users/<login> under installationToken. BotUserID reads that id back.
 func (m *Manager) botIdentity(ctx context.Context, login, installationToken string) (GitIdentity, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, m.baseURL+"/users/"+url.PathEscape(login), nil)
 	if err != nil {
@@ -1183,8 +1215,32 @@ func (m *Manager) botIdentity(ctx context.Context, login, installationToken stri
 	}
 	return GitIdentity{
 		Name:  login,
-		Email: id + "+" + login + "@users.noreply.github.com",
+		Email: id + "+" + login + noreplySuffix,
 	}, nil
+}
+
+// noreplySuffix ends the noreply email botIdentity writes: "<id>+<login>" before it.
+const noreplySuffix = "@users.noreply.github.com"
+
+// BotUserID is the App bot user's id that a lease's identity names: the id GET /users/<login>
+// answered, which botIdentity writes into the noreply email, "<id>+<login>@users.noreply.github.com".
+// The bot's login changes with the App's slug when the App is renamed, and its id does not, so the
+// writer of legion-verdict tells the bot's commit statuses by it (a status's creator.id). 0 where
+// the identity names no whole positive number there.
+func BotUserID(identity GitIdentity) int64 {
+	local, ok := strings.CutSuffix(identity.Email, noreplySuffix)
+	if !ok {
+		return 0
+	}
+	id, _, ok := strings.Cut(local, "+")
+	if !ok {
+		return 0
+	}
+	parsed, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || parsed <= 0 {
+		return 0
+	}
+	return parsed
 }
 
 // appSlug is the slug of the App jwt signs for, read from GET /app: its bot login is the slug's,

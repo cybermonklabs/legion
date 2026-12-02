@@ -513,7 +513,7 @@ func reviewPermissionRuntime(pool *store.Pool, githubAPI string, log *slog.Logge
 func reviewPermissionRuntimeRenamed(pool *store.Pool, githubAPI string, log *slog.Logger, renames ghrepo.Renames) *workflowRuntime {
 	tokens := &forgettingTokens{}
 	return &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"}, tokens: tokens, forget: tokens,
-		githubAPI: githubAPI, log: log, reviewAppLogin: "legion-reviewer[bot]", repositories: newRepositories("LEGION", renames)}
+		githubAPI: githubAPI, log: log, reviewAppLogin: "legion-reviewer[bot]", repositories: newRepositories("LEGION", renames), verdicts: newVerdictWriter(nil, "", nil, log)}
 }
 
 // A review on a pull request already open when its repository was transferred finds the record:

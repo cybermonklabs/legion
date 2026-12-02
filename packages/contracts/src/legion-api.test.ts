@@ -64,6 +64,8 @@ import {
   LegionProjectPauseResponse,
   LegionProjectResumeRequest,
   LegionProjectResumeResponse,
+  LegionPullRequestReviewerRequest,
+  LegionPullRequestVerdictRequest,
   LegionReadyForUpdateRequest,
   LegionReadyRequest,
   LegionRegisterResponse,
@@ -250,6 +252,14 @@ const schemas: Record<string, z.ZodType> = {
   "grant.json": LegionGrantResponse,
   "handoff-complete.json": LegionHandoffCompleteResponse,
   "issue-status.json": LegionEmptyResponse,
+  // The controller's side review: its naming of a side reviewer
+  // (`api.PullRequestReviewerRequest`) and the verdict it relays from that reviewer
+  // (`api.PullRequestVerdictRequest`), each with its empty answer. Written by `internal/api`'s
+  // TestSideReviewBodiesGolden.
+  "pull-request-reviewer-request.json": LegionPullRequestReviewerRequest,
+  "pull-request-reviewer.json": LegionEmptyResponse,
+  "pull-request-verdict-request.json": LegionPullRequestVerdictRequest,
+  "pull-request-verdict.json": LegionEmptyResponse,
   "fresh-session.json": LegionFreshSessionResponse,
   "compact.json": LegionCompactResponse,
   // Four of the controller's six agent actions, stop, retry, suspend and resume (the agent-actions

@@ -1,6 +1,6 @@
 # The merge gate: review and the production check
 
-Read it when you review or approve, or work a look of a closed issue's production check.
+Read it when you review or approve, or work a look of a closed issue's production check; a side review is `skill://legion-worker/references/side-review.md`.
 Your role prompt gives the review submission, its footer, the thread rule and the CI read; this page gives the rest.
 The merger's steps are all in its role prompt.
 

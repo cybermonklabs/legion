@@ -116,6 +116,7 @@ packages/daemon:
       - internal/lookpath
       - internal/ghrepo
       - internal/claim
+      - internal/verdict
       - internal/claudelaunch
       - internal/envlisting
       - internal/phase

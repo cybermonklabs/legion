@@ -1,9 +1,6 @@
 package claim
 
-import (
-	"fmt"
-	"testing"
-)
+import "testing"
 
 // An issue's branch and the issue of a branch are one rule read in both directions: every branch
 // IssueBranch builds names its issue again, and a branch of any other shape is no issue's, so the
@@ -36,58 +33,69 @@ func TestIssueBranchAndBranchIssueAreOneRule(t *testing.T) {
 	}
 }
 
-// A task of an issue's plan has a branch of its own: the issue's branch for no slug, the issue's
-// branch, a dot and the slug otherwise, and for a later give of the same slug in one generation
-// that branch, a dot and the give's number, 2 or more. Every form names its issue, and a branch
-// whose part after the key is none of the forms is no task's: a capital letter, a second word, a
-// number below 2 or with a leading zero, and the words no slug may be (notSlugs), `lock`,
-// `removing` and `join`.
-func TestATaskBranchNamesItsIssueAndSlug(t *testing.T) {
-	if got := TaskBranch("ACME-1", ""); got != "legion/ACME-1" {
-		t.Fatalf("TaskBranch(no slug) = %q", got)
-	}
-	if got := TaskBranch("ACME-1", "d"); got != "legion/ACME-1.d" {
-		t.Fatalf("TaskBranch(d) = %q", got)
-	}
-	for branch, want := range map[string][3]string{
-		"legion/ACME-1":                {"ACME-1", "", "true"},
-		"legion/ACME-1.d":              {"ACME-1", "d", "true"},
-		"legion/ACME-1.t-0123456789ab": {"ACME-1", "t-0123456789ab", "true"},
-		"legion/ACME-1.d.2":            {"ACME-1", "d.2", "true"},
-		"legion/ACME-1.d-2":            {"ACME-1", "d-2", "true"},
-		"legion/ACME-1.d.10":           {"ACME-1", "d.10", "true"},
-		"legion/ACME-1.":               {"", "", "false"},
-		"legion/ACME-1.D":              {"", "", "false"},
-		"legion/ACME-1.d.e":            {"", "", "false"},
-		"legion/ACME-1.d.1":            {"", "", "false"},
-		"legion/ACME-1.d.02":           {"", "", "false"},
-		"legion/ACME-1.d.2.3":          {"", "", "false"},
-		"legion/ACME-1..2":             {"", "", "false"},
-		"legion/ACME-1.lock":           {"", "", "false"},
-		"legion/ACME-1.removing":       {"", "", "false"},
-		"legion/ACME-1.removing.2":     {"", "", "false"},
-		"legion/ACME-1.join":           {"", "", "false"},
-		"legion/ACME-1.join.2":         {"", "", "false"},
-		"main":                         {"", "", "false"},
+func TestTaskBranchesRoundTripAndReserveNonTaskNames(t *testing.T) {
+	for _, want := range []struct {
+		branch, part string
+	}{
+		{"legion/ACME-1", ""},
+		{"legion/ACME-1.d", "d"},
+		{"legion/ACME-1.t-0123456789ab", "t-0123456789ab"},
+		{"legion/ACME-1.d-2", "d-2"},
+		{"legion/ACME-1.d.2", "d.2"},
+		{"legion/ACME-1.d.10", "d.10"},
+		{"legion/ACME-1.dddddddddddddddddddddddddddddddddddddddd", "dddddddddddddddddddddddddddddddddddddddd"},
 	} {
-		issue, slug, ok := BranchTask(branch)
-		if issue != want[0] || slug != want[1] || fmt.Sprint(ok) != want[2] {
-			t.Errorf("BranchTask(%q) = %q, %q, %v; want %v", branch, issue, slug, ok, want)
+		issue, part, ok := BranchTask(want.branch)
+		if !ok || issue != "ACME-1" || part != want.part || TaskBranch(issue, part) != want.branch {
+			t.Errorf("BranchTask(%q) = (%q, %q, %t), want round trip through TaskBranch", want.branch, issue, part, ok)
+		}
+		if _, own := BranchIssue(want.branch); own != (want.part == "") {
+			t.Errorf("BranchIssue(%q) returned %t; only the issue's own branch counts", want.branch, own)
+		}
+	}
+	for _, branch := range []string{
+		"main", "legion/ACME-1.", "legion/ACME-1.D", "legion/ACME-1.-d",
+		"legion/ACME-1.d/x", "legion/ACME-1.d.e", "legion/ACME-1.d.1",
+		"legion/ACME-1.d.02", "legion/ACME-1.d.2.3", "legion/ACME-1..2",
+		"legion/ACME-1.lock", "legion/ACME-1.removing", "legion/ACME-1.removing.2",
+		"legion/ACME-1.join", "legion/ACME-1.join.2", "legion/acme-1.d",
+		"legion/.d", "release/legion/ACME-1.d",
+	} {
+		if issue, part, ok := BranchTask(branch); ok || issue != "" || part != "" {
+			t.Errorf("BranchTask(%q) = (%q, %q, %t), want no task branch", branch, issue, part, ok)
 		}
 	}
 }
 
-// The first give of a slug in a generation is the slug's own branch, and each later give carries
-// its number after a second dot. A slug holds no dot, so no first give of any slug, `d-2` among
-// them, is a later give of another, and BranchTask reads each give back as the part TaskBranch
-// writes.
+// A Legion head is an issue's or a task's branch that lives in the repository itself. A fork's
+// pull request is none, whatever its branch is named: anyone may open one on a public repository,
+// at any commit and under any name.
+func TestALegionHeadIsALegionBranchOfTheRepositoryItself(t *testing.T) {
+	for _, c := range []struct {
+		branch       string
+		inRepository bool
+		issue        string
+		ok           bool
+	}{
+		{"legion/ACME-1", true, "ACME-1", true},
+		{"legion/ACME-1.tests", true, "ACME-1", true},
+		{"legion/ACME-1", false, "", false},
+		{"legion/ACME-1.tests", false, "", false},
+		{"feature/faster-builds", true, "", false},
+	} {
+		if issue, ok := LegionHead(c.branch, c.inRepository); issue != c.issue || ok != c.ok {
+			t.Errorf("LegionHead(%q, %t) = %q, %t; want %q, %t", c.branch, c.inRepository, issue, ok, c.issue, c.ok)
+		}
+	}
+}
+
 func TestALaterGiveOfASlugIsANameNoFirstGiveHas(t *testing.T) {
 	if got := TaskBranchOfGive("ACME-1", "d", 1); got != "legion/ACME-1.d" {
 		t.Fatalf("TaskBranchOfGive(d, 1) = %q, want the slug's own branch", got)
 	}
 	later := TaskBranchOfGive("ACME-1", "d", 2)
 	if later != "legion/ACME-1.d.2" {
-		t.Fatalf("TaskBranchOfGive(d, 2) = %q", later)
+		t.Fatalf("TaskBranchOfGive(d, 2) = %q, want legion/ACME-1.d.2", later)
 	}
 	if first := TaskBranchOfGive("ACME-1", "d-2", 1); first == later {
 		t.Fatalf("the first give of slug d-2 and the second of d are both %q", first)

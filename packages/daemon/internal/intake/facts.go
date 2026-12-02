@@ -1032,6 +1032,77 @@ func (r PullRequestReview) Decides() bool {
 	return state == "approved" || state == "changes_requested"
 }
 
+// OutsideReview is a review delivered by webhook of a verdict repository's pull request that no
+// recorded issue owns (ConsumerSpec.VerdictRepositories): the consumer turns a PullRequestReview
+// the record does not hold into one there, and acknowledges it with no transaction on every other
+// repository. Its AuthorCanWrite is read for a review that decides (Decides), an approval as a
+// request for changes, since a person's approval is the verdict of a head no Legion issue owns.
+// The daemon records it with the head it read and writes legion-verdict from it.
+type OutsideReview struct{ PullRequestReview }
+
+func (OutsideReview) namedIssue() (string, bool) { return "", false }
+
+// ReviewDismissed is GitHub's dismissal of review ID of pull request Number of Repo: the commit
+// the review read and its author, as the pull_request_review event's dismissed action carries them.
+// GitHub never submits a dismissed review again, so a dismissed approval is no verdict on that
+// commit. It is a fact only on a repository the daemon writes legion-verdict on
+// (ConsumerSpec.VerdictRepositories), whoever's pull request it is; the consumer acknowledges it
+// with no transaction on every other repository (outsideFact), and the workflow reads none.
+type ReviewDismissed struct {
+	Repo     string
+	Number   int
+	ID       int64
+	CommitID string
+	Author   string
+}
+
+func (ReviewDismissed) namedIssue() (string, bool) { return "", false }
+
+// OutsidePullRequest is one sighting of a pull request on a branch that is no issue's own
+// (claim.BranchIssue), a task's branch among them, at its head: opened, reopened, moved by a push,
+// or closed (decodePullRequest). It is a fact only on a repository the daemon writes legion-verdict
+// on (ConsumerSpec.VerdictRepositories); the consumer acknowledges it with no transaction on every
+// other repository. The daemon records the pull request with its head, since pull_requests holds
+// only a Legion issue's, unless it is a Legion head: a task's branch whose head is in the
+// repository itself. Fork is whether the event's head_repo names another repository than the
+// event's, or none, as GitHub sends once a fork is deleted. Closed is whether the event closed the
+// pull request, merged or not: a closed pull request decides nothing at its head. UpdatedAt is
+// GitHub's clock of the pull request's last change as the event carries it, zero where it carries
+// none, by which a sighting delivered late is ordered among the others.
+type OutsidePullRequest struct {
+	Repo      string
+	Number    int
+	Branch    string
+	HeadSHA   string
+	Fork      bool
+	Closed    bool
+	UpdatedAt time.Time
+}
+
+func (OutsidePullRequest) namedIssue() (string, bool) { return "", false }
+
+// MergeGroup is a merge queue's group of pull request Number of Repo: GitHub's merge_group event as
+// Envoy publishes it, with the number read from the group's head_ref (mergeGroupNumber), and
+// HeadSHA the group's own commit, which the queue waits on every required check of. Action is
+// GitHub's: checks_requested asks for those checks, and the daemon writes legion-verdict on HeadSHA
+// from the pull request's verdict at its head (internal/daemon's verdictFacts); destroyed ends
+// the group, and nothing is written. It is a fact only on a repository the daemon writes
+// legion-verdict on (ConsumerSpec.VerdictRepositories); the consumer acknowledges it with no
+// transaction on every other repository (outsideFact).
+type MergeGroup struct {
+	Repo    string
+	Number  int
+	Action  string
+	HeadSHA string
+}
+
+func (MergeGroup) namedIssue() (string, bool) { return "", false }
+
+// ChecksRequested says whether the group asks for its required checks, legion-verdict among them.
+func (g MergeGroup) ChecksRequested() bool {
+	return g.Action == "checks_requested"
+}
+
 // legionFooterMarker opens the Legion footer every Legion role appends to a pull-request review:
 // a JSON object naming the session and phase that wrote it and the head it read, and in the
 // reviewer's review the entry of the round it is of (the reviewer template and its footer,

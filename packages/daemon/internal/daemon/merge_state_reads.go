@@ -392,9 +392,13 @@ var errUnapplied = errors.New("the record did not take GitHub's answer")
 // while the record still stands at it (workflow's mergeability): this ladder reads GitHub with no
 // transaction of its own, and a push can land while it waits. The ladder reads on, since what it
 // answers is GitHub's state for the head it read, and the push the record took is itself a fact
-// that asks for a read of the head it left (workflow's askMergeState).
+// that asks for a read of the head it left (workflow's askMergeState). A write of legion-verdict
+// the same commit asked for on the issue's head comes first (awaitVerdictWrites).
 func (w *workflowRuntime) readMergeState(ctx context.Context, issue string) (record.MergeState, bool, *record.PullRequest, error) {
 	ctx = githubrate.WithCaller(ctx, callerMergeStateReads)
+	if err := w.awaitVerdictWrites(ctx, issue); err != nil {
+		return record.MergeStateUnread, false, nil, err
+	}
 	_, recorded, err := issueRecord(ctx, w.pool, w.records, issue)
 	if err != nil {
 		return record.MergeStateUnread, false, nil, err
@@ -417,4 +421,22 @@ func (w *workflowRuntime) readMergeState(ctx context.Context, issue string) (rec
 		return fact.MergeState, answerIncomplete(fact), &pr, fmt.Errorf("%w: %w", errUnapplied, err)
 	}
 	return fact.MergeState, answerIncomplete(fact), &pr, nil
+}
+
+// awaitVerdictWrites holds a merge-state read of issues until no write of legion-verdict asked for
+// on their heads is queued or being made that can be made now, or the writer's bound passes, which
+// is logged: GitHub answers `blocked` until the required check exists, so a read made before the
+// write a verdict asked for on the same commit would hold the round on a check about to be written.
+// A write GitHub's rate limit holds on its owner cannot be made within the bound, so no
+// read waits on it (verdictWriter.await). The per-issue read (readMergeState) and a base's batch
+// (readBase) both call it. It answers ctx's error once ctx ends.
+func (w *workflowRuntime) awaitVerdictWrites(ctx context.Context, issues ...string) error {
+	ended, err := w.verdicts.await(ctx, w.verdictOwner, issues...)
+	if err != nil {
+		return err
+	}
+	if !ended {
+		w.log.Warn(verdictReadWentOn, "issues", issues, "waited", w.verdicts.bound.String())
+	}
+	return nil
 }

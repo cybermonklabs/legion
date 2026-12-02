@@ -33,6 +33,23 @@ func BranchIssue(branch string) (string, bool) {
 	return issue, true
 }
 
+// LegionBranchIssue returns the issue of an issue or task branch. BranchIssue accepts
+// only the issue's own branch, which is the branch the daemon tracks for the issue.
+func LegionBranchIssue(branch string) (string, bool) {
+	issue, _, ok := BranchTask(branch)
+	return issue, ok
+}
+
+// LegionHead returns the issue of a Legion branch in the pull request's own repository.
+// Anyone can open a fork's pull request with a Legion branch name, so its name
+// does not make it the issue's or task's head.
+func LegionHead(branch string, inRepository bool) (string, bool) {
+	if !inRepository {
+		return "", false
+	}
+	return LegionBranchIssue(branch)
+}
+
 // taskSlug is the shape of a task's slug in its branch and its directory: a lower-case letter or
 // digit, then at most 39 lower-case letters, digits and hyphens. It holds no dot, so the first dot
 // of a task's branch ends the issue key, and a slug is a component of a git ref and of a path. A

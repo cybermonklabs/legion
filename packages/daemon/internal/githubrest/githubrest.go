@@ -151,6 +151,12 @@ func (c Client) PostStatus(ctx context.Context, path string, body, into any) (in
 	return c.send(ctx, http.MethodPost, path, body, into)
 }
 
+// Patch sends body as JSON with PATCH and reads the successful answer into into, if non-nil.
+func (c Client) Patch(ctx context.Context, path string, body, into any) error {
+	_, err := c.send(ctx, http.MethodPatch, path, body, into)
+	return err
+}
+
 // send sends body, as JSON, to path under the client's API with method, reads GitHub's answer
 // into into when into is not nil, and answers GitHub's 2xx status.
 func (c Client) send(ctx context.Context, method, path string, body, into any) (int, error) {

@@ -56,6 +56,12 @@ const (
 	callerDefaultBranch = "default_branch"
 	// callerRateReading is the rate reading's own calls (rateReader.pass).
 	callerRateReading = "rate_reading"
+	// callerVerdictWrites is the writer of legion-verdict's calls (writeVerdicts): its reads of a
+	// head's pull requests, runs and statuses, and its writes of runs and statuses.
+	callerVerdictWrites = "verdict_writes"
+	// callerVerdictSweep is the writers' sweep's own reads (tickVerdictSweep): each verdict
+	// repository's open pull requests and its merge queue's entries.
+	callerVerdictSweep = "verdict_sweep"
 )
 
 // rateReadBound bounds one App's installation list, and on its own each installation's mint and

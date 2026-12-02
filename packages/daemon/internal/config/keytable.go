@@ -117,10 +117,11 @@ func roundCap(value *yaml.Node, key string) (*int, error) { return readPositiveI
 // order `legion config reference --json` prints them in: the project and where the daemon keeps
 // its state and listens, how many issues run at once, the controller, the deployment's
 // instructions and the agents' Oh My Pi and its credentials, the endpoints and token files, the
-// projects, the repository renames, the hooks, the design gate and the GitHub Apps, the runtime
-// block, the per-role overrides and the capability decisions, the wake pacing and the quiet-worker
-// timers, the workflow limits, and the supervision budgets and timers. It is not the order of
-// `deploy/kubernetes/daemon/legion.yaml.example`, which names fewer keys in an order of its own.
+// projects, the repository renames, the hooks, the design gate, the GitHub Apps and the verdict
+// repositories, the runtime block, the per-role overrides and the capability decisions, the wake
+// pacing and the quiet-worker timers, the workflow limits, and the supervision budgets and timers.
+// It is not the order of `deploy/kubernetes/daemon/legion.yaml.example`, which names fewer keys in
+// an order of its own.
 //
 // A row that names a Positive is finished here rather than written out: its Default is that row's
 // number as an operator reads it, and its Read is that row's own reader, so a positive-integer
@@ -301,6 +302,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "github_apps", Default: "none: a file that configures the workflow is refused without it", RequiredBy: "when any of `dispatch_url`, `dispatch_token_file` and `projects` is set or `dispatch_token_broker` is true, and when runtime is kubernetes: every pod's workspace is cloned with the implement App's token",
 			Description: "The implement App (the implementer's and merger's identity) and the review App (every other role's), each with its id and its private key, from which the daemon mints every agent's GitHub token, which carries that App's permissions over every repository its installation holds (INFRA-2543).",
 			Read:        reads(readGitHubApps, func(f *fileConfig, v *GitHubApps) { f.GitHubApps = v }),
+		},
+		{
+			Name: verdictRepositoriesKey, Default: "the daemon writes `legion-verdict` on no repository", RequiredBy: "no",
+			Description: "The repositories on which this daemon writes the required check `legion-verdict` with the implement App's verdict token: `success` where the verdicts it records at a head pass that head, and `failure` where a refusal stands there (each entry's keys below name whose verdicts count). At boot and every 10 minutes it also writes the check on each open head and merge-queue group there, over each `legion-verdict` run or status of the App that it did not write. It writes the check on no other repository, and a file that names none writes it nowhere. Name a repository here only once Dispatch and the Envoy listener both run a build that keeps the verdict App's own `legion-verdict` runs out of a head's CI record: an earlier Dispatch records the daemon's run as an ordinary check and re-arms a head that has settled. Name the key only once every daemon that reads the file runs a build that knows it: an earlier daemon refuses the whole file (`Unknown key \"verdict_repositories\"`).",
+			Read:        reads(readVerdictRepositories, func(f *fileConfig, v []VerdictRepository) { f.VerdictRepositories = v }),
 		},
 		{
 			Name: "runtime", Default: "`tmux`, with no block", RequiredBy: "no",
@@ -599,6 +605,14 @@ var nestedKeys = []memberGroup{
 			Description: "A command that prints an installation token the daemon uses in the App's place; its own answer names each installation, which is why `installations` may not be set beside it."},
 		{Name: "installations", Default: "the daemon finds each owner's installation itself", RequiredBy: "no",
 			Description: "The App's installation id for each owner, where the deployment pins them rather than letting the daemon look each one up."},
+	}},
+	{Path: verdictRepositoriesKey + "[]", Members: []member{
+		{Name: "repository", Default: "none: an entry that names no repository is refused", RequiredBy: "yes",
+			Description: "The repository, `<owner>/<name>`, named once in the list and compared without case."},
+		{Name: "ci_reviewer", Default: "no bot's review is a verdict on the repository", RequiredBy: "no",
+			Description: "A GitHub App's bot login, `<slug>[bot]`, whose last review at a head that no Legion issue owns is the verdict on that head. A review GitHub delivers by webhook counts at the commit it read; one the daemon's sweep reads from GitHub's list of a pull request's reviews, which names no commit, counts only where the review body's `<!-- ci-review-head <commit> -->` line names the pull request's current head."},
+		{Name: "side_reviews", Default: "`false`", RequiredBy: "no",
+			Description: "Whether the verdict the controller relays from the reviewer it named for a pull request and its head is the verdict on a head that no Legion issue owns."},
 	}},
 	{Path: "projects.<KEY>", Members: []member{
 		{Name: "commit_issue_trailer_repos", Default: "a pane stamps no commit with its issue key", RequiredBy: "no",

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The controller's `legion` tool gets `pull_request_reviewer` (repository, number, head, session),
+  which names a running Legion reviewer the side reviewer of a pull request no Legion issue owns at
+  its current head, and `pull_request_verdict` (the same and `verdict`, approve or changes), which
+  relays that reviewer's verdict for the daemon's `legion-verdict` check. Each checks its fields
+  before a grant is minted, and no architect or phase worker is offered either.
+time: 2026-11-30T02:40:06Z
+custom:
+    Issue: legion-verdict-writer

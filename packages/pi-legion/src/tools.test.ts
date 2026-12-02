@@ -290,6 +290,8 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "clear_p0_bound",
         "replay_give_up",
         "discard_give_up",
+        "pull_request_reviewer",
+        "pull_request_verdict",
       ],
     },
     issue: { type: "string" },
@@ -319,7 +321,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     reason: { type: "string" },
     decision: { type: "string", enum: ["retry", "escalate"] },
     summary: { type: "string" },
-    verdict: { type: "string", enum: ["pass", "pending", "fail"] },
+    verdict: { type: "string", enum: ["pass", "pending", "fail", "approve", "changes"] },
     wake_at: { type: "string" },
     check_opened_at: { type: "string" },
     look_id: { type: "string" },
@@ -341,6 +343,10 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     throughSeq: { type: "number" },
     bound: { type: "number" },
     unbounded: { type: "boolean" },
+    repository: { type: "string" },
+    number: { type: "number" },
+    head: { type: "string" },
+    session: { type: "string" },
   },
   required: ["op"],
   additionalProperties: false,
@@ -367,6 +373,15 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "rerun_child",
     "issue",
   ],
+  verdict: [
+    "handoff_complete",
+    "pass",
+    "pending",
+    "fail",
+    "pull_request_verdict",
+    "approve",
+    "changes",
+  ],
   sequence: [
     "set_status",
     "last_seq",
@@ -379,6 +394,10 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   throughSeq: ["consumer", "replay_give_up", "discard_give_up", "read_state"],
   bound: ["set_p0_bound", "unbounded"],
   unbounded: ["set_p0_bound", "true", "legion.yaml", "admission_p0_bound"],
+  repository: ["pull_request_reviewer", "pull_request_verdict", "owner/name"],
+  number: ["pull_request_reviewer", "pull_request_verdict"],
+  head: ["pull_request_reviewer", "pull_request_verdict"],
+  session: ["pull_request_reviewer", "pull_request_verdict"],
 };
 
 test("the legion tool's parameter schema serializes to the exact schema Oh My Pi agents are given, for every session", () => {
@@ -3170,13 +3189,14 @@ test("the controller asks for the replacement of an issue's pod with its own gra
 // The architect's operation set, pinned whole: every `op` the tool's schema lists that an
 // architect's session is not refused as unavailable. It is the tree's workflow operations, the
 // phase ops and read_build, which every session holds; the controller's read_state, set_status,
-// replace_pod, the six agent actions, pause, resume, set_p0_bound, clear_p0_bound and the
-// intake's replay_give_up and discard_give_up stay the controller's alone.
+// replace_pod, the six agent actions, pause, resume, set_p0_bound, clear_p0_bound, the intake's
+// replay_give_up and discard_give_up, and the side review's pull_request_reviewer and
+// pull_request_verdict stay the controller's alone.
 test("an architect's operation set is the tree's operations and none of the agent actions", async () => {
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
-  expect(declared).toHaveLength(29);
+  expect(declared).toHaveLength(31);
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const tool = toolFor(architect);
     const available: string[] = [];
@@ -3575,6 +3595,172 @@ test("pause and resume are offered to no architect and no phase worker", async (
       session: () => session,
     });
     for (const parameters of [{ op: "pause", reason: "the provider is down" }, { op: "resume" }]) {
+      await expect(tool.execute("", parameters, undefined, undefined, context())).resolves.toEqual({
+        content: [
+          {
+            type: "text",
+            text: `${parameters.op} is not available to ${session.kind === "architect" ? "an" : "a"} ${session.kind} session`,
+          },
+        ],
+        details: {},
+        isError: true,
+      });
+    }
+  }
+  expect(posted).toEqual([]);
+});
+
+// A side review: the controller names the reviewer of a pull request no Legion issue owns at its
+// head with pull_request_reviewer, and relays that reviewer's verdict with pull_request_verdict.
+// Each posts the controller's own grant and the pull request through the real daemon client, so
+// the answer is the golden the daemon's own test wrote, and each call the tool can tell is wrong
+// is refused before a grant is minted or a request sent.
+test("the controller names a side reviewer and relays its verdict, each through its daemon route", async () => {
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/pull-request-reviewer": "pull-request-reviewer.json",
+    "/legion/v1/pull-request-verdict": "pull-request-verdict.json",
+  });
+  const minted: string[] = [];
+  const tool = controllerTool(daemon, minted);
+  const run = (parameters: Record<string, unknown>) =>
+    tool.execute("", parameters, undefined, undefined, context("ses_controller"));
+  const head = "51de000000000000000000000000000000000a01";
+  const pullRequest = { repository: "acme/widgets", number: 7, head, session: "ses_reviewer" };
+
+  const named = await run({ op: "pull_request_reviewer", ...pullRequest });
+  expect(named.isError).toBeUndefined();
+  expect(named.details).toEqual(daemonFixture("pull-request-reviewer.json"));
+  expect(posted).toEqual([
+    ["/legion/v1/pull-request-reviewer", { grantId: "controller-grant-1", ...pullRequest }],
+  ]);
+  expect(minted).toEqual(["ses_controller"]);
+
+  const relayed = await run({ op: "pull_request_verdict", ...pullRequest, verdict: "changes" });
+  expect(relayed.isError).toBeUndefined();
+  expect(relayed.details).toEqual(daemonFixture("pull-request-verdict.json"));
+  expect(posted.at(-1)).toEqual([
+    "/legion/v1/pull-request-verdict",
+    { grantId: "controller-grant-1", ...pullRequest, verdict: "changes" },
+  ]);
+  expect(minted).toEqual(["ses_controller", "ses_controller"]);
+
+  const refusals = [
+    [
+      { op: "pull_request_reviewer", ...pullRequest, head: "" },
+      "pull_request_reviewer requires head",
+    ],
+    [
+      { op: "pull_request_reviewer", ...pullRequest, repository: "acme" },
+      "pull_request_reviewer requires repository as owner/name, such as acme/widgets",
+    ],
+    [
+      { op: "pull_request_verdict", ...pullRequest, repository: "acme/..", verdict: "approve" },
+      "pull_request_verdict requires repository as owner/name, such as acme/widgets",
+    ],
+    [
+      { op: "pull_request_reviewer", ...pullRequest, number: 0 },
+      "pull_request_reviewer requires number, a pull request's number",
+    ],
+    [
+      { op: "pull_request_reviewer", ...pullRequest, verdict: "approve" },
+      'pull_request_reviewer does not accept field "verdict"; it takes repository, number, head, session',
+    ],
+    [
+      { op: "pull_request_verdict", ...pullRequest },
+      "pull_request_verdict requires verdict approve or changes",
+    ],
+    [
+      { op: "pull_request_verdict", ...pullRequest, verdict: "pass" },
+      "pull_request_verdict requires verdict approve or changes",
+    ],
+    [
+      { op: "pull_request_verdict", ...pullRequest, verdict: "approve", issue: "LEGION-208" },
+      'pull_request_verdict does not accept field "issue"; it takes repository, number, head, verdict, session',
+    ],
+  ] as const;
+  for (const [parameters, text] of refusals) {
+    await expect(run(parameters)).resolves.toEqual({
+      content: [{ type: "text", text }],
+      details: {},
+      isError: true,
+    });
+  }
+  expect(posted).toHaveLength(2);
+  expect(minted).toHaveLength(2);
+});
+
+// A refused side-review call reaches the controller as every other write's refusal does: the
+// daemon's code, then its sentence.
+test("a verdict from a session the controller did not name tells the controller the daemon's code and its sentence", async () => {
+  const sentence =
+    "this verdict on pull request #7 of acme/widgets at 51de000000000000000000000000000000000a01 is session ses_other's, and the reviewer the controller named of it at that head is session ses_reviewer: relay only the verdict of the reviewer you named for that pull request and head; nothing was recorded";
+  const stub = (async () =>
+    Response.json(
+      { code: "VERDICT_REVIEWER_NOT_NAMED", error: sentence },
+      { status: 403 }
+    )) as unknown as typeof fetch;
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: PLUGIN_CONTRACT,
+    fetch: stub,
+  });
+  await expect(
+    controllerTool(() => client, []).execute(
+      "",
+      {
+        op: "pull_request_verdict",
+        repository: "acme/widgets",
+        number: 7,
+        head: "51de000000000000000000000000000000000a01",
+        verdict: "approve",
+        session: "ses_other",
+      },
+      undefined,
+      undefined,
+      context("ses_controller")
+    )
+  ).resolves.toEqual({
+    content: [
+      {
+        type: "text",
+        text: `POST /legion/v1/pull-request-verdict failed with 403 VERDICT_REVIEWER_NOT_NAMED: ${sentence}`,
+      },
+    ],
+    details: {},
+    isError: true,
+  });
+});
+
+// Neither side-review operation is a claim's: a root architect, a sub-architect and every phase
+// worker, the reviewer among them, are refused by the operation's name, before a grant is minted
+// or a request sent.
+test("pull_request_reviewer and pull_request_verdict are offered to no architect and no phase worker", async () => {
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/pull-request-reviewer": "pull-request-reviewer.json",
+    "/legion/v1/pull-request-verdict": "pull-request-verdict.json",
+  });
+  const claims = EVERY_SESSION.filter((session) => session.kind !== "controller");
+  expect(claims).toHaveLength(7);
+  const pullRequest = {
+    repository: "acme/widgets",
+    number: 7,
+    head: "51de000000000000000000000000000000000a01",
+    session: "ses_reviewer",
+  };
+  for (const session of claims) {
+    const tool = createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => session,
+    });
+    for (const parameters of [
+      { op: "pull_request_reviewer", ...pullRequest },
+      { op: "pull_request_verdict", ...pullRequest, verdict: "approve" },
+    ]) {
       await expect(tool.execute("", parameters, undefined, undefined, context())).resolves.toEqual({
         content: [
           {
