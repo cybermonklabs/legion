@@ -331,10 +331,11 @@ func PhaseAt(line []phase.Phase, place TaskPlace, state TaskState) phase.Phase {
 
 // Running is each running task of p (TaskRunning) and where it stands (RunningStep), in the order
 // of p's tasks, which is the order of their ids; nil where no task runs. The role is the one that
-// works the phase its act runs as (PhaseAt on the task's Line, phase.RoleFor), and at step the
-// role its step names, as Issue.RoleAt reads it. A running task at no act, which PhaseAt reads as
-// admitted and so as the architect's, or at a step its steps do not hold, is an error: no plan this
-// release takes writes one, and no answer names a running task with no role.
+// works its act, by the rule Issue.RoleAt reads (roleAt): at the phase the act runs as (PhaseAt on
+// the task's Line), with the role the plan names for the step there, as Issue.StepRole holds it.
+// A running task at no act, which PhaseAt reads as admitted and so as the architect's, or at a
+// step its steps do not hold, is an error: no plan this release takes writes one, and no answer
+// names a running task with no role.
 func (p *StoredPlan) Running() ([]RunningStep, error) {
 	var running []RunningStep
 	for _, task := range p.Tasks {
@@ -345,10 +346,12 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 		if task.Place.Started() {
 			steps := p.Steps[task.Task]
 			at := PhaseAt(Line(steps), task.Place, task.State)
-			role = phase.RoleFor(at)
-			if at == phase.Step {
-				role = claim.Role(steps[task.Place.Position-1].Role)
+			// A step place PhaseAt derives a phase for is a step steps hold.
+			var named claim.Role
+			if task.Place.Kind == PlaceStep && at != "" {
+				named = claim.Role(steps[task.Place.Position-1].Role)
 			}
+			role = roleAt(at, named)
 		}
 		if role == "" {
 			return nil, fmt.Errorf("task %s of %s runs at %q %d, which no role of this release works", task.Task, task.Issue, task.Place.Kind, task.Place.Position)

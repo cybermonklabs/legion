@@ -158,10 +158,11 @@ func (w Walk) MovesBack(from, to phase.Phase) bool {
 // moveTask is the one writer of where a task stands: it moves w's task to the place of to in state
 // (record.Store.MoveTask), keeping its place on a move to done and standing it at no act on a move
 // to admitted, where a task waits for its first step (waitForFirstStep), and sets issue.Phase to the
-// phase that place derives (record.PhaseAt) and issue.StepRole to the role of the step at that
-// place ("" at the retro, the merge or no act), in the caller's transaction and before the caller's
-// write of issue (WriteIssue), so a caller that reads the issue after the move reads the role a
-// fresh read gives. w then stands where the task does, for whatever the caller reads of it after
+// phase that place derives (record.PhaseAt) and issue.StepRole to the role the plan names for the
+// step at that place (stepOfWalk; "" at the retro, the merge or no act), in the caller's
+// transaction and before the caller's write of issue (WriteIssue), so a caller that reads the
+// issue after the move reads the role a fresh read gives (record.Issue.RoleAt). w then stands
+// where the task does, for whatever the caller reads of it after
 // the move. A run with no plan rows has no task to move, and issue.Phase is to, as it always was. A
 // move to where the task already stands writes nothing. The caller clears or keeps issue.Hold
 // itself.
@@ -190,8 +191,8 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w
 	}
 	issue.Phase = record.PhaseAt(w.Line, place, state)
 	issue.StepRole = ""
-	if step, ok := w.planStepAt(place); ok {
-		issue.StepRole = claim.Role(step.Role)
+	if role, _, ok := stepOfWalk(*w, place); ok && place.Kind == record.PlaceStep {
+		issue.StepRole = claim.Role(role)
 	}
 	return nil
 }
@@ -366,47 +367,4 @@ func (w Walk) table() []Row {
 		return Table
 	}
 	return TableOf(w.Line)
-}
-
-// planStepAt is the plan row of the step of w's task at place, ok false where place is no step
-// the task holds (the retro, the merge, no act).
-func (w Walk) planStepAt(place record.TaskPlace) (record.PlanStep, bool) {
-	if place.Kind != record.PlaceStep || place.Position < 1 || place.Position > len(w.Steps) {
-		return record.PlanStep{}, false
-	}
-	return w.Steps[place.Position-1], true
-}
-
-// RoleAt is the role that works the step of w's task at place: for a step, the worker of the
-// phase its role runs as (phase.RoleFor of plan.RunsAs: the architect for the owner's acceptance),
-// and the role itself where it runs as step, a role the deployment defines; the implementer at the
-// retro and the merger at the merge; and "" at no act or at a place the task does not hold. On a
-// task whose roles are Legion's own it answers phase.RoleFor of the phase the place derives.
-func (w Walk) RoleAt(place record.TaskPlace) claim.Role {
-	switch place.Kind {
-	case record.PlaceRetro:
-		return phase.RoleFor(phase.Retro)
-	case record.PlaceMerge:
-		return phase.RoleFor(phase.Merging)
-	}
-	step, ok := w.planStepAt(place)
-	if !ok {
-		return ""
-	}
-	if runs := plan.RunsAs(step.Role); runs != phase.Step {
-		return phase.RoleFor(runs)
-	}
-	return claim.Role(step.Role)
-}
-
-// endingRole is the role whose step a move of w's task out of from ends, read on the walk before
-// the move: on a task with plan rows the role of the step at the task's place (RoleAt), which names
-// a role the deployment defines at step, and otherwise the role of the phase: on an issue with no
-// plan rows, and on a task that stands at no act, whose plan rows were written after its issue
-// left admitted and before any move named a place.
-func (w Walk) endingRole(from phase.Phase) claim.Role {
-	if role := w.RoleAt(w.Place); w.Stored && role != "" {
-		return role
-	}
-	return phase.RoleFor(from)
 }

@@ -3076,9 +3076,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	// ended is the role whose step this move ends, read once before the task moves
-	// (Walk.endingRole): a role the deployment defines at step is named by its own role.
-	ended := w.endingRole(issue.Phase)
+	// ended is the role whose step this move ends, read once before the task moves: the role that
+	// works the issue at its phase (record.Issue.RoleAt), which at step is the role of the running
+	// step, a role the deployment defines, and the phase's own role at every other phase.
+	ended := issue.RoleAt(issue.Phase)
 	snapshot := Snapshot{Phase: issue.Phase, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
 	row, ok := w.row(issue.Phase, trigger, target, snapshot)
 	if !ok {
@@ -3178,14 +3179,11 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 	}
-	// The role the row moves the task to: on a task with plan rows the role of the step the task
-	// now stands at (Walk.RoleAt), so a step of a role the deployment defines starts its own role,
-	// and on an issue with none the role of the phase. The merge's row keeps the task at its merge
-	// while the issue goes to done, which no role works.
-	starting := phase.RoleFor(row.To)
-	if w.Stored && row.To != phase.Done {
-		starting = w.RoleAt(w.Place)
-	}
+	// The role the move starts is the role that works the issue at the phase the move left it in
+	// (record.Issue.RoleAt), read as ended is, so the role started and its token (startAgent) come
+	// from one rule: at step the role of the step the task now stands at, which moveTask set on the
+	// issue (StepRole), and at every other phase the phase's own role, none at done.
+	starting := issue.RoleAt(issue.Phase)
 	if err := e.clearHandoff(ctx, tx, issue.Key, starting); err != nil {
 		return err
 	}
@@ -3358,7 +3356,7 @@ func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Iss
 // again, and the move into merging asks the merger.
 func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, to phase.Phase,
 	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold) error {
-	ended := w.endingRole(issue.Phase)
+	ended := issue.RoleAt(issue.Phase)
 	from, err := e.arrive(ctx, tx, &issue, &w, trigger, to, PhaseStatus(phase.Held), &record.Hold{Reason: record.HoldForChildren}, handoff, pr, reason)
 	if err != nil {
 		return err
@@ -3416,8 +3414,9 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // row a move writes is empty, so without that reason the architect reads a completion with no
 // summary and no verdict and cannot tell it from a worker that finished its phase.
 //
-// ended is the role whose step the move ends (Walk.endingRole), so a step of a role the deployment
-// defines, which runs as step, is named by its own role.
+// ended is the role whose step the move ends, read on the issue before the move
+// (record.Issue.RoleAt), so a step of a role the deployment defines, which runs as step, is named
+// by its own role.
 func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, reason string, ended claim.Role) record.Notice {
 	switch trigger {
 	case TriggerGateOpened:

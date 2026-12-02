@@ -61,9 +61,10 @@ var All = []Phase{
 //
 // Both internal/config and internal/workflow read this set. The loader takes a hook's move as a
 // pair of MovePairs (all 42 ordered pairs of the seven, and the 14 pairs of step with one of them)
-// that some task's line makes as a move back (plan.CanMoveBack, 40 of them), since it reads the
-// file with no plan, and refuses the other 16, which would never fire. The engine counts the pair
-// of each move back the task's own line reads (Walk.MovesBack), and a pass. It
+// that some task's line makes as a move back (plan.CanMoveBack, 28 of them), since it reads the
+// file with no plan, and refuses the other 28, which would never fire: no task of this release
+// holds a step of a role the deployment defines, so none makes a move of step. The engine counts
+// the pair of each move back the task's own line reads (Walk.MovesBack), and a pass. It
 // lives here, not in internal/workflow, because internal/config cannot import internal/workflow.
 // Measured with
 // `go list`: every test file of package workflow is `package workflow`, and 42 of its 57 test

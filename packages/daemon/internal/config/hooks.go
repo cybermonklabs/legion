@@ -218,8 +218,7 @@ func (r *hookRoleRefusal) Error() string {
 // readHookMoves is a hook's `moves`: the moves back it selects, each written "<from>-<to>" as the
 // daemon counts them: a move back some task's line makes (plan.CanMoveBack). A task moves back
 // by its own order, which need not be today's, so the move back of one task (testing-reviewing,
-// where its review comes before its test) is a forward move of another. A step of a role the
-// deployment defines runs as step, so a move may leave or reach step. A pair of two different
+// where its review comes before its test) is a forward move of another. A pair of two different
 // workflow phases that no line makes as a move back is refused, since the hook would never fire,
 // and so is a phase paired with itself or a word that is no pair, that one by its place in the
 // list alone, never as written: only a word of the closed set of pairs passes phase.ParsePair, and

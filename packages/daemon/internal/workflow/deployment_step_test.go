@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -214,23 +215,30 @@ func TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
 }
 
 // This release walks one step of a role the deployment defines in a task: the table of a line
-// moves by phases, so two steps that both run as step would read as one place. The walk of such a
-// task is refused, naming both steps; a task with one such step beside Legion's own is walked.
+// moves by phases, so two steps that both run as step would read as one place. The walk of a run
+// whose stored plan rows hold such a task (readWalk, which every reader of a run's walk reads) is
+// refused, naming both steps; a task with one such step beside Legion's own is walked, on its
+// stored line.
 func TestATaskWithTwoStepsOfStepIsNoWalkOfThisRelease(t *testing.T) {
 	t.Parallel()
-	steps := func(roles ...string) []record.PlanStep {
-		rows := make([]record.PlanStep, len(roles))
-		for i, role := range roles {
-			rows[i] = record.PlanStep{Task: "a", Position: i + 1, Role: role}
+	// walkOf is the walk of LEGION-208's run whose plan rows hold task a on the steps roles.
+	walkOf := func(t *testing.T, roles ...string) (Walk, error) {
+		t.Helper()
+		pool := migratedPool(t)
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, roles...)
+		tx, err := pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
 		}
-		return rows
+		defer tx.Rollback(t.Context())
+		return readWalk(t.Context(), record.NewStore(), tx, root)
 	}
-	two := steps("implementer", "checker", "linter")
-	if err := oneStepOfStep(record.Line(two), two); err == nil || !strings.Contains(err.Error(), "steps 2 (checker) and 3 (linter) of task a both run as step") {
-		t.Fatalf("the walk of %v: %v, want it refused naming steps 2 and 3", two, err)
+	if _, err := walkOf(t, "implementer", "checker", "linter"); err == nil || !strings.Contains(err.Error(), "steps 2 (checker) and 3 (linter) of task a both run as step") {
+		t.Fatalf("the walk of `implementer checker linter`: %v, want it refused naming steps 2 and 3", err)
 	}
-	one := steps("implementer", "checker", "reviewer")
-	if err := oneStepOfStep(record.Line(one), one); err != nil {
-		t.Fatalf("the walk of %v: %v, want it taken", one, err)
+	w, err := walkOf(t, "implementer", "checker", "reviewer")
+	if want := []phase.Phase{phase.Implementing, phase.Step, phase.Reviewing, phase.Retro, phase.Merging}; err != nil || !w.Stored || !slices.Equal(w.Line, want) {
+		t.Fatalf("the walk of `implementer checker reviewer` = %+v, %v; want it taken on the stored line %v", w, err, want)
 	}
 }

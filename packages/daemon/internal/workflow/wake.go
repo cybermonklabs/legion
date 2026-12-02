@@ -1004,12 +1004,14 @@ func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue rec
 }
 
 // OpenPhaseRole is OpenRoleOf of an issue at phase p read without its running step's role, for
-// the readers that hold the phase alone: the release's reminder hold of a live claim
-// (idlePhaseOpen), the idle release's tell and the pod keep's (internal/daemon) and a release's
-// cancel while paused (store.ReleaseCancelPause). At step the worker is the role the issue's plan
-// names, so this names none there, and those readers give a role of the deployment nothing until
-// they read the running step's role with the phase. Every reader that holds the issue reads
-// OpenRoleOf instead.
+// the readers that pass a phase: the release's reminder hold of a live claim (idlePhaseOpen), the
+// idle release's tell and the close of a left pod (internal/daemon's idleReleaseRows and
+// leftPodCloseRows), the update round's keep of a pod (internal/daemon's openPhaseWorker) and a
+// release's cancel while paused (store.ReleaseCancelPause). At step the worker is the role the
+// issue's plan names, so this names none there. The first three already hold that role: each reads
+// a pods.IdleView, whose StepRole names it at step. Their move to it is left for a later piece, and
+// until then they, like the other two, give a role of the deployment nothing. Every reader that
+// holds the issue reads OpenRoleOf instead.
 func OpenPhaseRole(p phase.Phase) claim.Role {
 	return OpenRoleOf(record.Issue{Phase: p})
 }

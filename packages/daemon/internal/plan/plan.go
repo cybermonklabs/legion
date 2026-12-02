@@ -290,19 +290,20 @@ func Line(steps []Step) []phase.Phase {
 }
 
 // CanMoveBack says whether from-to is a move back a task this release takes can make: to stands
-// before from on the Line of some task that Supported and Validate take (Refusals), since a task
-// moves back from a phase of its line to any phase before it (workflow's backwardRows). The set is
-// read off those two checks, over every order of every choice of Legion's five roles and a role of
-// a deployment, so a later release whose checks take another line moves the set with them. A step
-// of a role the deployment defines runs as step wherever it stands, whatever its name, so one such
-// role of the type testing, which may stand before the implementer or after it, stands for every
-// role a deployment defines, and makes the pairs of step. In this release it holds 40 of the 56
-// pairs of phase.MovePairs. The other 16 are a move back of no line: each step phase, step among
-// them, to retro or to merging, and retro to merging, since the retro and the merge end every
-// line; and implementing to testing, reviewing or accepting, since every tester, reviewer and
-// acceptance step comes after the implementer's (stepReasons). The configuration loader takes a
-// hook's moves from this set alone (config's readHookMoves), so no hook names a move that never
-// fires.
+// before from on the Line of some task of Legion's own roles that Supported and Validate take,
+// since a task moves back from a phase of its line to any phase before it (workflow's
+// backwardRows). The set is read off those two checks, over every order of every choice of
+// Legion's five roles, so a later release whose checks take another line moves the set with them.
+// In this release it holds 28 of the 56 pairs of phase.MovePairs, each a pair of two different
+// phases of today's line. Of the other 28, 14 are a move back of no line: each step phase to retro
+// or to merging, and retro to merging, since the retro and the merge end every line; and
+// implementing to testing, reviewing or accepting, since every tester, reviewer and acceptance step
+// comes after the implementer's (stepReasons). The last 14 are the pairs of step, the phase a role
+// the deployment defines runs as: no task this release takes holds such a step, since
+// register_plan and a project's default_steps judge a plan against Legion's roles alone, so they
+// come with the piece that lets register_plan take a role of the deployment. The configuration
+// loader takes a hook's moves from this set alone (config's readHookMoves), so no hook names a move
+// that never fires.
 func CanMoveBack(from, to phase.Phase) bool {
 	return movesBack()[phase.Pair(from, to)]
 }
@@ -310,11 +311,7 @@ func CanMoveBack(from, to phase.Phase) bool {
 // movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its
 // first read.
 var movesBack = sync.OnceValue(func() map[string]bool {
-	roles := append(slices.Clone(builtinRoles), RoleDef{Name: "deployment", Type: TypeTesting})
-	d := Deployment{Roles: map[string]RoleDef{}}
-	for _, role := range roles {
-		d.Roles[role.Name] = role
-	}
+	d := Deployment{Roles: BuiltinRoles()}
 	found := map[string]bool{}
 	var choose func(steps []Step)
 	choose = func(steps []Step) {
@@ -327,7 +324,7 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 				}
 			}
 		}
-		for _, role := range roles {
+		for _, role := range builtinRoles {
 			if slices.ContainsFunc(steps, func(step Step) bool { return step.Role == role.Name }) {
 				continue
 			}

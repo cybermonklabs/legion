@@ -832,10 +832,19 @@ func (i Issue) WorkingPhase() phase.Phase {
 
 // RoleAt is the role that works the issue at p: the role of the step its task stands at
 // (StepRole) for phase.Step, whose role the plan names, and phase.RoleFor(p) for every other
-// phase.
+// phase (roleAt).
 func (i Issue) RoleAt(p phase.Phase) claim.Role {
+	return roleAt(p, i.StepRole)
+}
+
+// roleAt is the one rule for the role that works a task's place standing in the phase p, where
+// stepRole is the role the plan names for the step at that place: stepRole at phase.Step, where
+// every role the deployment defines runs, so the phase alone names none, and phase.RoleFor(p) at
+// every other phase. Issue.RoleAt reads it with the issue's StepRole, and StoredPlan.Running with
+// the role the running task's plan row names.
+func roleAt(p phase.Phase, stepRole claim.Role) claim.Role {
 	if p == phase.Step {
-		return i.StepRole
+		return stepRole
 	}
 	return phase.RoleFor(p)
 }

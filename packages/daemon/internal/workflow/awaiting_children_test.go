@@ -204,12 +204,15 @@ func TestAnOpenChildHoldsNoStartOutsideTheRule(t *testing.T) {
 // The notice that replaces the start's own names the parent, the start it holds, each open child
 // with its Dispatch status, a child whose own blocked_by link names the parent above it, and what
 // ends the wait, and carries what the notice it replaces carried: the worker's summary and the
-// tester's verdict, or the words of a move back.
+// tester's verdict, or the words of a move back. A completion's cause names the role whose step
+// ended, so the fail of a step of a role the deployment defines, which runs as step, names that
+// role (the checker at step 2 of `implementer checker`), where the role of the phase names none.
 func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		from    phase.Phase
+		steps   []string
 		trigger TriggerKind
 		to      phase.Phase
 		handoff record.PhaseRow
@@ -222,10 +225,16 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 		{name: "a worker's move back", from: phase.Testing, trigger: TriggerBackward, to: phase.Implementing,
 			handoff: record.PhaseRow{Role: claim.RoleTester}, reason: "the build is red",
 			carries: []string{"holding the start of implementing: moved back to implementing by the tester: the build is red."}},
+		{name: "a deployment role's fail", from: phase.Step, steps: []string{"implementer", "checker"}, trigger: TriggerStepFailed, to: phase.Implementing,
+			handoff: record.PhaseRow{Role: "checker", Summary: "The check found a gap.", Verdict: "fail"},
+			carries: []string{"holding the start of implementing: the checker completed step."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			cwSeedParent(t, pool, cwParent, tc.from, 42)
+			if tc.steps != nil {
+				seedStepsAt(t, pool, cwParent, 1, len(tc.steps), nil, tc.steps...)
+			}
 			mirrorChild(t, pool, cwChild, cwParent, "todo", 1, cwParent)
 			seedMirrorChild(t, pool, "LEGION-210", "backlog", cwParent)
 			tc.handoff.Issue = cwParent
