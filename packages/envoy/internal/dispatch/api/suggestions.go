@@ -375,13 +375,21 @@ type relatedPick struct {
 // request's header asked for decides it, on this path as on every read of the same answer, and
 // the caller resolves its own reader once this returns.
 func (s *server) relatedCheck(ctx context.Context, input relatedInput) *model.Suggestions {
+	suggestions, _ := s.timedRelatedCheck(ctx, input)
+	return suggestions
+}
+
+// timedRelatedCheck is relatedCheck, answering also how long the check took in milliseconds:
+// its related_checks row's total_ms, which an issue create's request line names
+// (accesslog.NoteCreateSteps).
+func (s *server) timedRelatedCheck(ctx context.Context, input relatedInput) (*model.Suggestions, int) {
 	started := s.clock().Now()
 	suggestions, record := s.runRelatedCheck(ctx, input, started)
 	record.totalMS = int(s.clock().Now().Sub(started).Milliseconds())
 	if input.record {
 		s.recordRelatedChecks(ctx, relatedCheckRecord{source: input.source, suggestions: suggestions, record: record})
 	}
-	return suggestions
+	return suggestions, record.totalMS
 }
 
 // runRelatedCheck is relatedCheck up to its records: the result and the related_checks row's

@@ -55,6 +55,12 @@ commands:
                    no proposal past 30 unit sessions at once, every measurement of R6 present and
                    a pass or a fail for each criterion of R8; exit 1 on a failed clause
   codepaths        CODEPATHS.md and codepaths.json: a replay step's CPU and memory by code path beside the outage
+  search-lag       join the search stamps of Dispatch's logs (DISPATCH_SEARCH_STAMPS=on): the writes, those
+                   the search table's worker had not taken by the run's end and by its drain's end, and
+                   the p50, p95 and p99 from each write's commit until the worker took it
+  create-steps     from Dispatch's access log, the issue creates' near-copy gate and related-item check:
+                   how many ran each and both, and the p95 and p99 of each, of the two summed and of
+                   the whole create
   backlog          publish envelopes to the sessions' agent subjects (restart-step.sh); writes a JSON summary
   restart-report   the backlog and duplicate report of one restart run (restart-step.sh)
   series-sessions  print the session count of the series step at a load factor
@@ -132,6 +138,10 @@ func main() {
 		err = runStepCheck(os.Args[2:])
 	case "codepaths":
 		err = runCodepaths(os.Args[2:])
+	case "search-lag":
+		err = runSearchLag(os.Args[2:])
+	case "create-steps":
+		err = runCreateSteps(os.Args[2:])
 	case "backlog":
 		err = runBacklog(os.Args[2:])
 	case "restart-report":

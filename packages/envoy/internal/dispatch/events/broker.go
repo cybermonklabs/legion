@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -24,6 +25,10 @@ import (
 // stream (api/event_stream_relay.go), which carries the other process's events too.
 type Broker struct {
 	stream *Stream[model.Event]
+	// SearchStamps logs, at each Publish, store.SearchStampCommittedLine for every item of the
+	// search table the event names (store.EachSearchItemOfEvent), for the load test's search lag:
+	// cmd/dispatch's DISPATCH_SEARCH_STAMPS=on. Set it before the broker is shared.
+	SearchStamps bool
 }
 
 // brokerBuffer is how far behind a Broker subscriber may fall before the stream drops it: 64
@@ -659,9 +664,29 @@ func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subs
 func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
 
 // Publish fans a committed event out to local subscribers, which the caller does only once the
-// appending transaction has committed. An overflowed subscriber is dropped and its channel
-// closed (Stream.Publish).
-func (b *Broker) Publish(e model.Event) { b.stream.Publish(e) }
+// appending transaction has committed (TestNoEventOutrunsItsNode fails a route that publishes
+// before). An overflowed subscriber is dropped and its channel closed (Stream.Publish). With
+// SearchStamps it first logs the event's items of the search table, stamped with the moment
+// Publish was called: the moment the write's Commit returned, give or take the work its caller
+// does between the two.
+func (b *Broker) Publish(e model.Event) {
+	if b.SearchStamps {
+		stampSearchItems(e, time.Now())
+	}
+	b.stream.Publish(e)
+}
+
+// stampSearchItems logs store.SearchStampCommittedLine for each item of the search table e names,
+// at committed. A payload it cannot read is logged and stamps nothing: the stamps are a measure,
+// and the publish goes on.
+func stampSearchItems(e model.Event, committed time.Time) {
+	logger := slog.Default()
+	if err := store.EachSearchItemOfEvent(e.Type, e.IssueKey, e.Payload, func(kind, id string) {
+		store.LogSearchStamp(logger, store.SearchStampCommittedLine, kind, id, store.SearchStampEvent, e.ID, committed)
+	}); err != nil {
+		logger.Warn("dispatch: the search stamp of a committed event could not read its payload", "event", e.ID, "type", e.Type, "error", err)
+	}
+}
 
 // CloseAll disconnects every active local subscriber. Test-only.
 func (b *Broker) CloseAll() { b.stream.CloseAll() }

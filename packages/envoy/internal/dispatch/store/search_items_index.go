@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -58,6 +59,28 @@ const (
 	searchItemsIndexResetLine = "dispatch: the event log was reset under the search table's cursor; the worker emptied the table and its statistics and fills it again"
 	searchItemsIndexEventLine = "dispatch: the search table's worker cannot read the item an event names; it passes over the event"
 )
+
+// The two lines of the load test's search stamps (SearchItemsIndex.Stamps, cmd/dispatch's
+// DISPATCH_SEARCH_STAMPS=on, read by `loadgen search-lag`): SearchStampCommittedLine for each item
+// a write of a searchable item named, logged by the process that committed the write once its
+// Commit returned (events.Broker.Publish), and SearchStampTakenLine for each item the worker took,
+// logged once its batch's Commit returned. Each names the item by kind and id, what named it by
+// SearchStampEvent (the event's id) or SearchStampMark (the `keyword` mark's id), and the moment
+// as at, in RFC 3339 with nanoseconds in UTC. A `keyword` mark has a taken line alone: the store
+// runs no hook after a write's commit, and a mark is written by the write's own statement
+// (MarkSearchItem and the statements beside it), so nothing logs its commit.
+const (
+	SearchStampCommittedLine = "dispatch: search stamp committed"
+	SearchStampTakenLine     = "dispatch: search stamp taken"
+	SearchStampEvent         = "event"
+	SearchStampMark          = "mark"
+)
+
+// LogSearchStamp logs one search stamp line on logger: line, the item of kind and id, source
+// (SearchStampEvent or SearchStampMark) and its id, and at.
+func LogSearchStamp(logger *slog.Logger, line, kind, id, source string, sourceID int64, at time.Time) {
+	logger.Info(line, "kind", kind, "id", id, source, sourceID, "at", at.UTC().Format(time.RFC3339Nano))
+}
 
 // SearchItemsHorizon is what the worker reads of the event log's safe horizon: *events.Horizon,
 // which this package cannot name, since events imports it. SafeOrAwait answers H, HeldBack
@@ -150,6 +173,81 @@ func searchItemsPayloadKey(e searchItemsEvent) *string            { return e.key
 func searchItemsPayloadArtifactID(e searchItemsEvent) *string     { return e.artifactID }
 func searchItemsPayloadArtifactObject(e searchItemsEvent) *string { return e.artifactObjectID }
 func searchItemsPayloadID(e searchItemsEvent) *string             { return e.itemID }
+
+// eachItem calls add with each item e names directly by the rule, as a batch claims it: the item
+// its payload names and an issue.created's primary document; the items read from the live rows
+// after (claimEvents) are not among them. It answers false, calling nothing, for an event whose
+// payload names no item its source can read. A message's event on no issue names nothing, since
+// the message arm searches no direct message, and answers true.
+func (rule searchItemsEventRule) eachItem(e searchItemsEvent, add func(kind, id string)) bool {
+	if rule.onIssue && e.payloadIssueKey == nil && e.issueKey == nil {
+		return true
+	}
+	id := rule.id(e)
+	if id == nil || !searchItemIDReadable(rule.kind, *id) {
+		return false
+	}
+	add(rule.kind, *id)
+	if rule.primaryDocument && e.primaryArtifactID != nil && searchItemIDReadable("document", *e.primaryArtifactID) {
+		add("document", *e.primaryArtifactID)
+	}
+	return true
+}
+
+// EachSearchItemOfEvent calls each with the kind and the id of every item of search_items an event
+// names directly, as the worker claims it from that event (searchItemsEventRule.eachItem): typ is
+// the event's type, issueKey its issue_key column and payload its payload, read through its JSON
+// as searchItemsEventsQuery reads the stored one. An event of a type the map does not read names
+// none, and so does one whose payload names no item its source can read. It is the committed side
+// of the search stamps (SearchStampCommittedLine), which events.Broker.Publish logs.
+func EachSearchItemOfEvent(typ string, issueKey *string, payload any, each func(kind, id string)) error {
+	rule, ok := searchItemsEventRules[typ]
+	if !ok {
+		return nil
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("encode the payload of a %s event: %w", typ, err)
+	}
+	var members struct {
+		Key               payloadText     `json:"key"`
+		PrimaryArtifactID payloadText     `json:"primary_artifact_id"`
+		ArtifactID        payloadText     `json:"artifact_id"`
+		Artifact          json.RawMessage `json:"artifact"`
+		ID                payloadText     `json:"id"`
+		IssueKey          payloadText     `json:"issue_key"`
+	}
+	if err := json.Unmarshal(encoded, &members); err != nil {
+		return fmt.Errorf("read the payload of a %s event: %w", typ, err)
+	}
+	// ->'artifact'->>'id' is null for an artifact that is no object.
+	var artifact struct {
+		ID payloadText `json:"id"`
+	}
+	_ = json.Unmarshal(members.Artifact, &artifact)
+	rule.eachItem(searchItemsEvent{
+		typ: typ, issueKey: issueKey,
+		key: members.Key.text, primaryArtifactID: members.PrimaryArtifactID.text, artifactID: members.ArtifactID.text,
+		artifactObjectID: artifact.ID.text, itemID: members.ID.text, payloadIssueKey: members.IssueKey.text,
+	}, each)
+	return nil
+}
+
+// payloadText is a payload member as ->> reads it: a string's text, any other value's JSON text,
+// and nil for null or a member that is absent.
+type payloadText struct{ text *string }
+
+func (p *payloadText) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		return nil
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		text = string(raw)
+	}
+	p.text = &text
+	return nil
+}
 
 // searchItemsEventRules is the map from an event type to the items of search_items it changes.
 // Every other type is in searchItemsUnchangingTypes, with the reason it changes no item:
@@ -309,12 +407,12 @@ const (
 	// since events imports it. searchItemsLogWasReset reads the two as EventLogWasReset does.
 	searchItemsLogCheckQuery = `select coalesce((select max(id) from public.events), 0), (select created_at from public.events where id = $1)`
 	// searchItemsTakeMarksQuery takes the oldest $1 `keyword` marks, through
-	// search_upkeep_marks_source (source, id), and answers the item each names. The marks of
-	// every other source are another reader's, and stay.
+	// search_upkeep_marks_source (source, id), and answers each one's id and the item it names.
+	// The marks of every other source are another reader's, and stay.
 	searchItemsTakeMarksQuery = `
 	delete from public.search_upkeep_marks
 	 where id in (select id from public.search_upkeep_marks where source = 'keyword' order by id limit $1)
-	returning kind, key`
+	returning id, kind, key`
 	// searchItemsTermQueueQuery answers whether the related terms refresh's queue holds a row,
 	// which the caller drains after the batch (api.RunSearchItemsIndex).
 	searchItemsTermQueueQuery = `select exists (select from public.search_term_queue)`
@@ -380,6 +478,9 @@ type SearchItemsIndex struct {
 	ReachMargin time.Duration
 	// Logger is where the batches log; nil is slog.Default.
 	Logger *slog.Logger
+	// Stamps logs, once each batch has committed, SearchStampTakenLine for every item it took
+	// from an event or a `keyword` mark (stampTaken): cmd/dispatch's DISPATCH_SEARCH_STAMPS=on.
+	Stamps bool
 }
 
 // SearchItemsIndexBatch is what one batch did.
@@ -583,7 +684,7 @@ func (x *SearchItemsIndex) batch(ctx context.Context, safe int64) (SearchItemsIn
 		return SearchItemsIndexBatch{}, fmt.Errorf("search table worker: take the search items lock: %w", err)
 	}
 	claimed := newSearchItemClaims()
-	marks, err := takeSearchItemKeys(ctx, tx, searchItemsTakeMarksQuery, searchItemsIndexMarks, claimed)
+	marks, taken, err := takeSearchItemMarks(ctx, tx, claimed, x.Stamps)
 	if err != nil {
 		return SearchItemsIndexBatch{}, fmt.Errorf("search table worker: take the keyword marks: %w", err)
 	}
@@ -630,6 +731,9 @@ func (x *SearchItemsIndex) batch(ctx context.Context, safe int64) (SearchItemsIn
 	if err := tx.Commit(ctx); err != nil {
 		return SearchItemsIndexBatch{}, fmt.Errorf("search table worker: commit the batch: %w", err)
 	}
+	if x.Stamps {
+		x.stampTaken(read, taken, time.Now())
+	}
 	result.Took = time.Since(started)
 	if result.Items > 0 || result.Events > 0 {
 		x.logger().Debug(searchItemsIndexBatchLine, "events", result.Events, "marks", result.Marks, "queued", result.Queued,
@@ -637,6 +741,26 @@ func (x *SearchItemsIndex) batch(ctx context.Context, safe int64) (SearchItemsIn
 			"reach", stored, "took", result.Took)
 	}
 	return result, nil
+}
+
+// stampTaken logs SearchStampTakenLine for each item a batch took, at committed, the moment its
+// Commit returned: each item each event of read names directly (searchItemsEventRule.eachItem),
+// under the event's id, which is what the process that committed the event logged
+// (EachSearchItemOfEvent), and each `keyword` mark's item, under the mark's id.
+func (x *SearchItemsIndex) stampTaken(read []searchItemsEvent, marks []searchItemMark, committed time.Time) {
+	logger := x.logger()
+	for _, e := range read {
+		rule, ok := searchItemsEventRules[e.typ]
+		if !ok {
+			continue
+		}
+		rule.eachItem(e, func(kind, id string) {
+			LogSearchStamp(logger, SearchStampTakenLine, kind, id, SearchStampEvent, e.id, committed)
+		})
+	}
+	for _, mark := range marks {
+		LogSearchStamp(logger, SearchStampTakenLine, mark.kind, mark.id, SearchStampMark, mark.mark, committed)
+	}
 }
 
 // lockCursor locks the cursor row for tx, creating it at no event where none is, and answers the
@@ -722,10 +846,20 @@ func (c *searchItemClaims) add(kind, id string) {
 	c.order = append(c.order, key)
 }
 
+// addReadable claims the item a taken row names by kind and id, where both are set and the kind's
+// source can read the id (searchItemIDReadable), and reports whether it did: no source could read
+// any other.
+func (c *searchItemClaims) addReadable(kind, id *string) bool {
+	if kind == nil || id == nil || !searchItemIDReadable(*kind, *id) {
+		return false
+	}
+	c.add(*kind, *id)
+	return true
+}
+
 // takeSearchItemKeys runs query, a delete of at most limit rows answering the kind and the id of
-// the item each names (searchItemsTakeMarksQuery, drainSearchItemsQueueQuery), claims each item,
-// and answers how many rows it took. A row whose id its kind cannot be read by is taken and
-// claims nothing: no source could read it.
+// the item each names (drainSearchItemsQueueQuery), claims each item, and answers how many rows it
+// took. A row whose id its kind cannot be read by is taken and claims nothing (addReadable).
 func takeSearchItemKeys(ctx context.Context, tx pgx.Tx, query string, limit int, claimed *searchItemClaims) (int, error) {
 	rows, err := tx.Query(ctx, query, limit)
 	if err != nil {
@@ -739,11 +873,41 @@ func takeSearchItemKeys(ctx context.Context, tx pgx.Tx, query string, limit int,
 			return 0, err
 		}
 		taken++
-		if kind != nil && id != nil && searchItemIDReadable(*kind, *id) {
-			claimed.add(*kind, *id)
-		}
+		claimed.addReadable(kind, id)
 	}
 	return taken, rows.Err()
+}
+
+// searchItemMark is a `keyword` mark a batch took: the mark's id and the item it names.
+type searchItemMark struct {
+	mark int64
+	searchItemKey
+}
+
+// takeSearchItemMarks takes the oldest `keyword` marks, at most searchItemsIndexMarks
+// (searchItemsTakeMarksQuery), and claims each one's item as takeSearchItemKeys claims a queue
+// row's. It answers how many it took and, where stamped, each mark that claimed an item, for the
+// batch's stamp lines (SearchItemsIndex.Stamps).
+func takeSearchItemMarks(ctx context.Context, tx pgx.Tx, claimed *searchItemClaims, stamped bool) (int, []searchItemMark, error) {
+	rows, err := tx.Query(ctx, searchItemsTakeMarksQuery, searchItemsIndexMarks)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer rows.Close()
+	taken := 0
+	var marks []searchItemMark
+	for rows.Next() {
+		var mark int64
+		var kind, id *string
+		if err := rows.Scan(&mark, &kind, &id); err != nil {
+			return 0, nil, err
+		}
+		taken++
+		if claimed.addReadable(kind, id) && stamped {
+			marks = append(marks, searchItemMark{mark: mark, searchItemKey: searchItemKey{*kind, *id}})
+		}
+	}
+	return taken, marks, rows.Err()
 }
 
 // searchItemIDReadable is whether id can name an item of kind to its source: an issue's key is
@@ -766,28 +930,22 @@ func searchItemIDReadable(kind, id string) bool {
 // item its source can read is logged and passed over: no write of the batch could find its item.
 func (x *SearchItemsIndex) claimEvents(ctx context.Context, tx pgx.Tx, read []searchItemsEvent, claimed *searchItemClaims) error {
 	var documents, versioned []string
+	add := claimed.add
 	for _, e := range read {
 		rule, ok := searchItemsEventRules[e.typ]
 		if !ok {
 			continue
 		}
-		if rule.onIssue && e.payloadIssueKey == nil && e.issueKey == nil {
-			continue
-		}
-		id := rule.id(e)
-		if id == nil || !searchItemIDReadable(rule.kind, *id) {
+		if !rule.eachItem(e, add) {
 			x.logger().Error(searchItemsIndexEventLine, "event", e.id, "type", e.typ)
 			continue
 		}
-		claimed.add(rule.kind, *id)
-		if rule.primaryDocument && e.primaryArtifactID != nil && searchItemIDReadable("document", *e.primaryArtifactID) {
-			claimed.add("document", *e.primaryArtifactID)
-		}
+		// A document's rule reads no message's issue, so eachItem's true says its id is set.
 		if rule.issueOfDocument {
-			documents = append(documents, *id)
+			documents = append(documents, *rule.id(e))
 		}
 		if rule.blockAsks {
-			versioned = append(versioned, *id)
+			versioned = append(versioned, *rule.id(e))
 		}
 	}
 	for _, follow := range []struct {

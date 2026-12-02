@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -764,5 +766,136 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	}
 	if strings.Contains(lines[0], "search_") {
 		t.Fatalf("the going request's line names a search: %s", lines[0])
+	}
+}
+
+// A create's request line names how long the create waited on its near-copy gate and on its
+// related-item check, and how each went: a create the gate answered and the check followed, on
+// both versions of the route; a forced create past the open issue it copies; a near copy refused
+// with 409, whose check never ran; an import of a GitHub issue, which the gate never reads; and,
+// on a server whose clock the row moves, a create whose gate ran out of its bound, which names the
+// bound itself, and one whose gate failed. The gate's time is its near_copy_checks row's read_ms
+// and the check's its related_checks row's total_ms, each as the row holds it.
+func TestACreatesAccessLineTimesItsNearCopyGateAndItsRelatedCheck(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, duplicateBound: nearCopyVerdictBound(t)})
+	createDuplicateTestProject(t, handler, "STEPS")
+	logged := captureLog(t)
+	const title = "Astrolabe calibration drifts after a reseat"
+	for _, row := range []struct {
+		name, path        string
+		body              map[string]any
+		status            int
+		nearCopy, related string
+	}{
+		{"answered", "/api/v1/issues", map[string]any{"project": "STEPS", "title": title, "spec": duplicateSpecAstrolabe},
+			http.StatusCreated, accesslog.CreateStepRan, accesslog.CreateStepRan},
+		{"answered on /api/v2", "/api/v2/issues", map[string]any{"project": "STEPS", "title": "Orchard pickers cannot log a crate", "spec": duplicateSpecHarvest},
+			http.StatusCreated, accesslog.CreateStepRan, accesslog.CreateStepRan},
+		{"forced", "/api/v1/issues", map[string]any{"project": "STEPS", "title": title, "spec": duplicateSpecAstrolabe, "force": true},
+			http.StatusCreated, accesslog.CreateStepRan, accesslog.CreateStepRan},
+		{"refused with 409", "/api/v1/issues", map[string]any{"project": "STEPS", "title": title, "spec": duplicateSpecAstrolabe},
+			http.StatusConflict, accesslog.CreateStepRan, accesslog.CreateStepRefused},
+		{"external", "/api/v1/issues", map[string]any{"external": "owner/repo#41", "project": "STEPS", "title": title, "spec": duplicateSpecAstrolabe},
+			http.StatusCreated, accesslog.CreateStepExternal, accesslog.CreateStepRan},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			checks := len(nearCopyChecksOf(t, handler, url.Values{"project": {"STEPS"}}).Checks)
+			before := len(accessLines(t, logged))
+			response := dispatchRequest(t, handler, http.MethodPost, row.path, row.body, "alice")
+			if response.Code != row.status {
+				t.Fatalf("POST %s = %d, want %d: %s", row.path, response.Code, row.status, response.Body.String())
+			}
+			line := oneCreateLine(t, logged, before)
+			// The gate's time is its row's, the one row this create added, and an import adds none.
+			var gateMS *int
+			if page := nearCopyChecksOf(t, handler, url.Values{"project": {"STEPS"}}).Checks; row.nearCopy != accesslog.CreateStepExternal {
+				if len(page) != checks+1 {
+					t.Fatalf("the create added %d near_copy_checks rows, want one", len(page)-checks)
+				}
+				gateMS = page[len(page)-1].ReadMS
+				if gateMS == nil {
+					t.Fatalf("the create's near_copy_checks row holds no read_ms: %+v", page[len(page)-1])
+				}
+			} else if len(page) != checks {
+				t.Fatalf("the import added %d near_copy_checks rows, want none", len(page)-checks)
+			}
+			requireCreateStep(t, line, "near_copy", row.nearCopy, gateMS)
+			var checkMS *int
+			if row.related == accesslog.CreateStepRan {
+				checkMS = relatedCheckTotal(t, database, requireCreatedIssue(t, response).Key)
+			}
+			requireCreateStep(t, line, "related_check", row.related, checkMS)
+		})
+	}
+
+	t.Run("the gate at its bound, and the gate failed", func(t *testing.T) {
+		fake := clocktest.New(fakeClockEpoch)
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
+		createDuplicateTestProject(t, handler, "BOUND")
+		const bound = 200 * time.Millisecond
+		served.duplicateBound = bound
+		standIn := gateBoundStandIn{began: make(chan context.Context, 1)}
+		served.beforeDuplicateRead = standIn.read
+		deadline := fake.Now().Add(bound)
+		before := len(accessLines(t, logged))
+		answered := createIssueOnTheSide(t, handler, map[string]any{"project": "BOUND", "title": title, "spec": duplicateSpecAstrolabe})
+		testwait.Receive(t, "the create's gate read to begin", standIn.began)
+		fake.AwaitArmedAt(t, "the create's gate bound", deadline)
+		fake.Set(deadline)
+		unchecked := requireCreatedIssue(t, testwait.Receive(t, "the create to answer unchecked", answered))
+		// On the fake, the gate waited exactly its bound.
+		boundMS := int(bound.Milliseconds())
+		line := oneCreateLine(t, logged, before)
+		requireCreateStep(t, line, "near_copy", accesslog.CreateStepBound, &boundMS)
+		requireCreateStep(t, line, "related_check", accesslog.CreateStepRan, relatedCheckTotal(t, database, unchecked.Key))
+
+		served.beforeDuplicateRead = func(context.Context) error { return errors.New("the gate's read failed") }
+		before = len(accessLines(t, logged))
+		failed := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
+			"project": "BOUND", "title": "Orchard pickers cannot log a crate", "spec": duplicateSpecHarvest,
+		}))
+		// The fake did not move while the failed read ran.
+		noTime := 0
+		line = oneCreateLine(t, logged, before)
+		requireCreateStep(t, line, "near_copy", accesslog.CreateStepFailed, &noTime)
+		requireCreateStep(t, line, "related_check", accesslog.CreateStepRan, relatedCheckTotal(t, database, failed.Key))
+	})
+}
+
+// oneCreateLine is the one request line logged holds past its first before lines, the line of the
+// create the caller sent; any other count fails t.
+func oneCreateLine(t *testing.T, logged *logBuffer, before int) string {
+	t.Helper()
+	lines := accessLines(t, logged)[before:]
+	if len(lines) != 1 {
+		t.Fatalf("one create wrote %d request lines, want one:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	return lines[0]
+}
+
+// relatedCheckTotal is the total_ms of the one related_checks row of the create of issue.
+func relatedCheckTotal(t *testing.T, database *store.Store, issue string) *int {
+	t.Helper()
+	rows := readRelatedCheckRows(t, database, "source_kind = 'issue' and source_issue_key = $1", issue)
+	if len(rows) != 1 {
+		t.Fatalf("the create of %s left %d related_checks rows, want one: %+v", issue, len(rows), rows)
+	}
+	return &rows[0].TotalMS
+}
+
+// requireCreateStep fails t unless line names step as <name>_step, and ms as <name>_ms where ms is
+// set, with no <name>_ms where it is nil: a step that did not run carries no time.
+func requireCreateStep(t *testing.T, line, name, step string, ms *int) {
+	t.Helper()
+	if got, _ := horizontest.Field(line, name+"_step"); got != step {
+		t.Errorf("the create's line names %s_step=%q, want %q: %s", name, got, step, line)
+	}
+	got, timed := horizontest.Field(line, name+"_ms")
+	switch {
+	case ms == nil && timed:
+		t.Errorf("the create's line names %s_ms=%s for a step that did not run: %s", name, got, line)
+	case ms != nil && got != strconv.Itoa(*ms):
+		t.Errorf("the create's line names %s_ms=%q, want %d: %s", name, got, *ms, line)
 	}
 }

@@ -1,0 +1,42 @@
+# Captured 2026-12-02 for dispatch://INFRA-7302 from a test server process, not from stack.sh: the
+# load-test stack (packages/envoy/loadtest/stack.sh setup, start and seed) builds Postgres, NATS and
+# three binaries and seeds for 37 to 50 minutes, heavy work for a Job and not for the 2-CPU issue pod
+# this was captured in. The process: envoy-dispatch built from the tree that adds the stamps
+# (cd packages/envoy && go build -o envoy-dispatch ./cmd/dispatch), booted with
+# DISPATCH_SEARCH_STAMPS=on, DISPATCH_NATS_DISABLED=1 and DISPATCH_IDENTITY=header:X-Dispatch-User
+# on an empty database of the pod's test Postgres (PostgreSQL 18.7), its stderr kept as dispatch.log.
+# Thirteen writes were sent with curl as alice, one after another: a project; seven issue creates
+# (POST /api/v1/issues: a new issue, its copy refused 409, its copy forced, an import of
+# owner/repo#7 and an issue with no spec; POST /api/v2/issues: a new issue and its copy refused
+# 409); two comments; a title change; a document upload; and an ask.
+# The lines: grep -E 'msg="dispatch: search stamp (committed|taken)"' dispatch.log
+time=2026-12-02T21:52:01.787Z level=INFO msg="dispatch: search stamp committed" kind=issue id=CAPT-1 event=2 at=2026-12-02T21:52:01.787800636Z
+time=2026-12-02T21:52:01.787Z level=INFO msg="dispatch: search stamp committed" kind=document id=4ede2c3a-9941-4f6c-9275-e26b744d263e event=2 at=2026-12-02T21:52:01.787800636Z
+time=2026-12-02T21:52:01.845Z level=INFO msg="dispatch: search stamp taken" kind=issue id=CAPT-1 event=2 at=2026-12-02T21:52:01.844996182Z
+time=2026-12-02T21:52:01.845Z level=INFO msg="dispatch: search stamp taken" kind=document id=4ede2c3a-9941-4f6c-9275-e26b744d263e event=2 at=2026-12-02T21:52:01.844996182Z
+time=2026-12-02T21:52:01.963Z level=INFO msg="dispatch: search stamp committed" kind=issue id=CAPT-2 event=3 at=2026-12-02T21:52:01.962949169Z
+time=2026-12-02T21:52:01.963Z level=INFO msg="dispatch: search stamp committed" kind=document id=5201fd19-3b9e-4148-9277-1f57731c24f5 event=3 at=2026-12-02T21:52:01.962949169Z
+time=2026-12-02T21:52:02.055Z level=INFO msg="dispatch: search stamp taken" kind=issue id=CAPT-2 event=3 at=2026-12-02T21:52:02.05528076Z
+time=2026-12-02T21:52:02.055Z level=INFO msg="dispatch: search stamp taken" kind=document id=5201fd19-3b9e-4148-9277-1f57731c24f5 event=3 at=2026-12-02T21:52:02.05528076Z
+time=2026-12-02T21:52:02.155Z level=INFO msg="dispatch: search stamp committed" kind=issue id=CAPT-3 event=4 at=2026-12-02T21:52:02.155842608Z
+time=2026-12-02T21:52:02.155Z level=INFO msg="dispatch: search stamp committed" kind=document id=be207850-ba6b-4c70-b884-e17580657189 event=4 at=2026-12-02T21:52:02.155842608Z
+time=2026-12-02T21:52:02.190Z level=INFO msg="dispatch: search stamp taken" kind=issue id=CAPT-3 event=4 at=2026-12-02T21:52:02.190928625Z
+time=2026-12-02T21:52:02.190Z level=INFO msg="dispatch: search stamp taken" kind=document id=be207850-ba6b-4c70-b884-e17580657189 event=4 at=2026-12-02T21:52:02.190928625Z
+time=2026-12-02T21:52:02.241Z level=INFO msg="dispatch: search stamp committed" kind=issue id=CAPT-4 event=5 at=2026-12-02T21:52:02.241243239Z
+time=2026-12-02T21:52:02.241Z level=INFO msg="dispatch: search stamp committed" kind=document id=de493e0a-9dc3-4a3d-9cd3-c11db2a19645 event=5 at=2026-12-02T21:52:02.241243239Z
+time=2026-12-02T21:52:02.260Z level=INFO msg="dispatch: search stamp taken" kind=issue id=CAPT-4 event=5 at=2026-12-02T21:52:02.260291073Z
+time=2026-12-02T21:52:02.260Z level=INFO msg="dispatch: search stamp taken" kind=document id=de493e0a-9dc3-4a3d-9cd3-c11db2a19645 event=5 at=2026-12-02T21:52:02.260291073Z
+time=2026-12-02T21:52:02.317Z level=INFO msg="dispatch: search stamp committed" kind=issue id=CAPT-5 event=6 at=2026-12-02T21:52:02.317764293Z
+time=2026-12-02T21:52:02.317Z level=INFO msg="dispatch: search stamp committed" kind=document id=3ac6fe63-666d-433e-bde8-27320ae9b794 event=6 at=2026-12-02T21:52:02.317764293Z
+time=2026-12-02T21:52:02.338Z level=INFO msg="dispatch: search stamp taken" kind=issue id=CAPT-5 event=6 at=2026-12-02T21:52:02.338799711Z
+time=2026-12-02T21:52:02.338Z level=INFO msg="dispatch: search stamp taken" kind=document id=3ac6fe63-666d-433e-bde8-27320ae9b794 event=6 at=2026-12-02T21:52:02.338799711Z
+time=2026-12-02T21:52:02.362Z level=INFO msg="dispatch: search stamp committed" kind=comment id=d52ee9f2-dc4d-4090-a586-1a4731a987ee event=7 at=2026-12-02T21:52:02.362188624Z
+time=2026-12-02T21:52:02.383Z level=INFO msg="dispatch: search stamp taken" kind=comment id=d52ee9f2-dc4d-4090-a586-1a4731a987ee event=7 at=2026-12-02T21:52:02.383178881Z
+time=2026-12-02T21:52:02.401Z level=INFO msg="dispatch: search stamp committed" kind=issue id=CAPT-1 event=8 at=2026-12-02T21:52:02.401026156Z
+time=2026-12-02T21:52:02.426Z level=INFO msg="dispatch: search stamp taken" kind=issue id=CAPT-1 event=8 at=2026-12-02T21:52:02.426531743Z
+time=2026-12-02T21:52:02.438Z level=INFO msg="dispatch: search stamp committed" kind=document id=1435de98-ce0e-472e-8ea4-e68c7c85cc98 event=9 at=2026-12-02T21:52:02.438649726Z
+time=2026-12-02T21:52:02.458Z level=INFO msg="dispatch: search stamp taken" kind=document id=1435de98-ce0e-472e-8ea4-e68c7c85cc98 event=9 at=2026-12-02T21:52:02.458483508Z
+time=2026-12-02T21:52:02.497Z level=INFO msg="dispatch: search stamp committed" kind=ask id=3e46035d-5566-419c-b249-7345fef58df9 event=10 at=2026-12-02T21:52:02.497041228Z
+time=2026-12-02T21:52:02.519Z level=INFO msg="dispatch: search stamp taken" kind=ask id=3e46035d-5566-419c-b249-7345fef58df9 event=10 at=2026-12-02T21:52:02.519028597Z
+time=2026-12-02T21:52:02.548Z level=INFO msg="dispatch: search stamp committed" kind=comment id=afbe0eaa-faa4-450f-b6ca-bdb76f45fb02 event=11 at=2026-12-02T21:52:02.548407943Z
+time=2026-12-02T21:52:02.564Z level=INFO msg="dispatch: search stamp taken" kind=comment id=afbe0eaa-faa4-450f-b6ca-bdb76f45fb02 event=11 at=2026-12-02T21:52:02.564832861Z

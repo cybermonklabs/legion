@@ -664,7 +664,9 @@ launch_dispatch() {
   # same across steps. No AWS_*: no Bedrock calls. The 5 s sampler scrapes /metrics at
   # DISPATCH_METRICS_ADDR. A build that does not read it serves nothing there, and each scrape
   # is a failed read. The replay seed's build (35efd326) lacks pprof.go, so the overlay's
-  # LOADTEST_DISPATCH_PPROF_PORT stands in for DISPATCH_PPROF_PORT.
+  # LOADTEST_DISPATCH_PPROF_PORT stands in for DISPATCH_PPROF_PORT. DISPATCH_SEARCH_STAMPS=on logs
+  # the search stamps `loadgen search-lag` joins (README, The search lag); a build that predates the
+  # setting ignores it.
   # shellcheck disable=SC2034
   local dispatch_env=("${base_env[@]}"
     "DATABASE_URL=postgres://postgres@127.0.0.1:$pg_port/$db?sslmode=disable"
@@ -677,6 +679,7 @@ launch_dispatch() {
     "DISPATCH_WEB_DIST=$webdist"
     "$pprof_var=$(port pprof)"
     "DISPATCH_METRICS_ADDR=127.0.0.1:$(port metrics)"
+    "DISPATCH_SEARCH_STAMPS=on"
     "GOMAXPROCS=$procs"
     "NATS_URLS=nats://127.0.0.1:$(port nats)"
     "ENVOY_URL=http://127.0.0.1:$envoy_port"

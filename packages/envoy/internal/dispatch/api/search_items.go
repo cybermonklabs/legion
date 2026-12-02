@@ -71,6 +71,9 @@ type SearchItemsIndexConfig struct {
 	Released <-chan struct{}
 	// Logger is where the worker logs; nil is slog.Default.
 	Logger *slog.Logger
+	// SearchStamps logs store.SearchStampTakenLine for each item each batch took, once the batch
+	// committed (store.SearchItemsIndex.Stamps): DISPATCH_SEARCH_STAMPS=on.
+	SearchStamps bool
 
 	// clock is what the worker's timers run on: the standby's retry, the bounds of its take and
 	// release of the hold, the hold's renewals and loss deadline (duty.HoldOptions.Clock), its
@@ -168,6 +171,7 @@ func newSearchItemsIndexRunner(cfg SearchItemsIndexConfig) (*searchItemsIndexRun
 			Store:  cfg.Store,
 			Holder: uuid.New(),
 			Logger: logger,
+			Stamps: cfg.SearchStamps,
 		},
 	}, nil
 }

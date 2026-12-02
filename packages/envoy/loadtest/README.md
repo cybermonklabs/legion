@@ -15,7 +15,7 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
+| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `codepaths`, `search-lag`, `create-steps`, `backlog`, `restart-report`, `series-sessions`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
@@ -69,6 +69,10 @@ same step before and after its change, and compares the two rows.
 | `stepcheck.go` | `loadgen step-check`: one step directory judged against acceptance A3 of dispatch://INFRA-988, one line per clause, exit 1 on a failed one (The step directory, below) |
 | `curvetrend.go` | `TREND.md`: the hour step's least-squares trend of Dispatch's cores, working set and heap |
 | `codepaths.go` | `loadgen codepaths`: `CODEPATHS.md` and `codepaths.json`, Dispatch's CPU and memory by code path beside the outage |
+| `searchlag.go` | `loadgen search-lag`: the join of the search stamps of Dispatch's logs into each write's lag from its commit to the search table's worker, and the writes it missed by the run's end and by the drain's end (The search lag, below) |
+| `createsteps.go` | `loadgen create-steps`: the issue creates' near-copy gate and related-item check from their request lines (The create's steps, below) |
+| `serverlog.go` | The reader of Dispatch's log lines as its slog text handler writes them, which `search-lag` and `create-steps` share |
+| `testdata/search-stamps-2026-12-02.txt`, `testdata/create-lines-2026-12-02.txt` | The two commands' fixtures: lines of a test server process booted with `DISPATCH_SEARCH_STAMPS=on`, each file's header naming how they were captured |
 | `outage-2026-10-26-buckets.csv` | Production's 10-minute buckets of the outage (Dispatch's cores and memory, mean and max), the default of `codepaths -outage-buckets` |
 | `guard.go` | `stack.json`, the endpoint flags and the check that every endpoint is the stack's own |
 | `util.go` | Helpers that several files share: the sleep, the profile fetch, the JSON file write and the collector of a step's records |
@@ -3115,6 +3119,65 @@ One row per step that replayed (`-source replay`); the table is absent otherwise
 | `saturated` | yes (reasons) or no | The saturation rule (The replay, above). | `replay.saturated`, `.saturated_reasons` |
 | `writes sent / planned`, `failures` | count | Over every write kind. | `replay.writes` |
 | `substitutes quote / edit` | count | Substituted anchor quotes and version contents. | `replay.substitutes` |
+
+## The search lag (`search-lag`)
+
+`loadgen search-lag -run-end T [-drain-end T] <log file>...` says how long each write of a
+searchable item waited, from its commit, for the search table's worker to take it into
+`search_items`. It reads the search stamps that a Dispatch booted with `DISPATCH_SEARCH_STAMPS=on`
+logs, and `stack.sh` boots every Dispatch with it on. Name each Dispatch process's log of the run.
+
+- `dispatch: search stamp committed` is logged by the process that committed a write, once its
+  `Commit` returned, for each item the write's event names (`events.Broker.Publish`), with `kind`,
+  `id`, `event` (the event's id) and `at` (RFC 3339 with nanoseconds, UTC). The stamp adds no
+  statement to the write.
+- `dispatch: search stamp taken` is logged by the worker once its batch's `Commit` returned, for
+  each item the batch took from an event (`event`) or from a `keyword` mark (`mark`, the mark's id),
+  with the same keys.
+
+A write is one item one event names, and its two stamps join on `kind`, `id` and `event`. The
+command prints:
+
+- `writes`: the writes a committed stamp names.
+- `missed by the run's end` and `missed by the drain's end`: those of them with no taken stamp at or
+  before `-run-end` (the end of the run's window, `summary.json` `window_end`) and `-drain-end`
+  (default: the latest stamp of either kind, and never before the run's end). Each is a miss.
+- The p50, p95 and p99, in milliseconds, of the taken stamp less the committed one, over the writes
+  taken by the drain's end. A write taken twice (a refill after a reset of the event log) counts
+  its first take.
+- The taken stamps that no committed stamp names, apart: the `keyword` marks, since a write that
+  marks its item rather than appending an event logs no committed stamp (the store runs no hook
+  after a commit, so the mark's commit is not stamped), and events whose committing process's log
+  was not read.
+
+`testdata/search-stamps-2026-12-02.txt` is captured from a test server process, not from
+`stack.sh`, and its header says how. `TestSearchLagReadsTheLinesTheServerWrites` holds its lines to
+the keys a stamp holds now.
+
+## The create's steps (`create-steps`)
+
+`loadgen create-steps <access log>...` reads the request lines of the issue creates
+(`POST /api/v1/issues` and `POST /api/v2/issues`) of Dispatch's logs. Each create's line names its
+two searches of the project (`accesslog.NoteCreateSteps`):
+
+| Member | What it holds |
+| --- | --- |
+| `near_copy_step` | The near-copy gate before the write: `ran` (its read answered), `bound` (its bound ended the read, or the request went away under it), `failed` (the read failed) or `external` (an import of a GitHub issue, which the gate never reads). |
+| `near_copy_ms` | The time the create waited on the gate, its `near_copy_checks` row's `read_ms`. Absent for `external`. |
+| `related_check_step` | The related-item check after the commit: `ran`, or `refused` for a create answered before its commit (the gate's 409 or a later refusal), whose check never ran. |
+| `related_check_ms` | The check's time, its `related_checks` row's `total_ms`. Absent for `refused`. |
+
+A create answered before the gate's turn (a body Dispatch refuses, an import of an issue it
+already holds) names none of the four. The command prints the count of creates; for each step,
+how many creates ran it (a line naming its `_ms`), how many named each word, and its p95 and p99
+over the creates that ran it; the p95 and p99 of the two times summed, over the creates that ran
+both; and the whole create's p95 and p99 (`elapsed_ms`).
+
+The write family's p95 and p99 for the same run is read from the load test's judge report, which
+classes each route into its family by `classifyRoute` (dispatch://INFRA-7159, on its own branch).
+`create-steps` takes it from that classifier once INFRA-7159's branch is on this one's base.
+
+`testdata/create-lines-2026-12-02.txt` is captured the same way as the search stamps' fixture.
 
 ## The guard
 

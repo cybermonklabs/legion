@@ -402,6 +402,11 @@ type bootConfig struct {
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
 	SearchHedgeAfter time.Duration
+	// SearchStamps is DISPATCH_SEARCH_STAMPS=on (searchStamps): the process logs a search stamp line
+	// for each item of the search table a write it commits names (events.Broker.SearchStamps), and
+	// for each item its search table worker takes (api.SearchItemsIndexConfig.SearchStamps), for
+	// `loadgen search-lag`. Unset or off is false.
+	SearchStamps bool
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
@@ -731,6 +736,7 @@ func main() {
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn)
 
 	broker := events.NewBroker()
+	broker.SearchStamps = boot.SearchStamps
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
@@ -1643,11 +1649,12 @@ func main() {
 	go func() {
 		defer close(indexStopped)
 		if err := api.RunSearchItemsIndex(ctx, api.SearchItemsIndexConfig{
-			Store:    database,
-			Horizon:  background.EventHorizon(),
-			Serving:  serving,
-			Events:   searchItemsEventsWake,
-			Released: searchItemsReleasedWake,
+			Store:        database,
+			Horizon:      background.EventHorizon(),
+			Serving:      serving,
+			Events:       searchItemsEventsWake,
+			Released:     searchItemsReleasedWake,
+			SearchStamps: boot.SearchStamps,
 		}); err != nil {
 			slog.Error("dispatch: start the search table's worker", "error", err)
 		}
@@ -2097,6 +2104,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		return bootConfig{}, err
 	}
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.SearchStamps, err = searchStamps(env); err != nil {
 		return bootConfig{}, err
 	}
 	for _, setting := range []struct {
@@ -2856,6 +2866,19 @@ func searchFillOff(env settingValues) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("DISPATCH_SEARCH_FILL=%q (expected on or off)", value)
+	}
+}
+
+// searchStamps reads DISPATCH_SEARCH_STAMPS: on logs the search stamps, and off, or unset, logs
+// none. Any other value refuses the boot, naming the variable.
+func searchStamps(env settingValues) (bool, error) {
+	switch value := env.get("DISPATCH_SEARCH_STAMPS"); value {
+	case "", "off":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("DISPATCH_SEARCH_STAMPS=%q (expected on or off)", value)
 	}
 }
 

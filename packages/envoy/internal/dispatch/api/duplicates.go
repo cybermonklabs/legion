@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -322,6 +323,20 @@ type duplicateGateResult struct {
 // answered reports whether the gate's read answered at all. Candidates is empty both when it
 // answered and found nothing and when it did not answer, and the two are recorded apart.
 func (result duplicateGateResult) answered() bool { return result.NotMade == "" }
+
+// step is the gate's step as the create's request line names it (accesslog.NoteCreateSteps):
+// accesslog.CreateStepRan for a read that answered, CreateStepBound for one its bound ended,
+// CreateStepFailed for one that failed, each with ReadMS, the time the create waited on it.
+func (result duplicateGateResult) step() accesslog.CreateStep {
+	step := accesslog.CreateStep{Step: accesslog.CreateStepRan, MS: result.ReadMS}
+	switch result.NotMade {
+	case nearCopyNotMadeBound:
+		step.Step = accesslog.CreateStepBound
+	case nearCopyNotMadeFailed:
+		step.Step = accesslog.CreateStepFailed
+	}
+	return step
+}
 
 // refusals are the candidates at or above duplicateRefuseScore: what a 409 names, and what a
 // forced create records that it forced past. Never nil, so it marshals as [].

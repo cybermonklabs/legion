@@ -1041,6 +1041,18 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				refusedWith(t, map[string]string{"DISPATCH_SEARCH_FILL": value}, `DISPATCH_SEARCH_FILL="`+value+`" (expected on or off)`)
 			}
 		},
+		"DISPATCH_SEARCH_STAMPS": func(t *testing.T) {
+			// Its readers are the process's event broker and its search table worker, which main
+			// hands it to (events.Broker.SearchStamps, api.SearchItemsIndexConfig.SearchStamps).
+			for value, on := range map[string]bool{"": false, "off": false, "on": true} {
+				if boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_STAMPS": value}); boot.SearchStamps != on {
+					t.Errorf("DISPATCH_SEARCH_STAMPS=%q: SearchStamps = %v, want %v", value, boot.SearchStamps, on)
+				}
+			}
+			for _, value := range []string{"ON", "On", " on", "1", "true", "yes"} {
+				refusedWith(t, map[string]string{"DISPATCH_SEARCH_STAMPS": value}, `DISPATCH_SEARCH_STAMPS="`+value+`" (expected on or off)`)
+			}
+		},
 		"DISPATCH_SEARCH_HEDGE_AFTER": func(t *testing.T) {
 			// A positive Go duration below the bound on a search statement, whitespace at either
 			// end ignored, handed to the router, which passes it to the API's dependencies

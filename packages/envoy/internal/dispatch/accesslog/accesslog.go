@@ -20,7 +20,9 @@
 // proxy forwarded, the user agent and the page's build - is each clipped to fieldBytes (Clip). A
 // search's record names the caller the line names (Caller), and keeps the same cut of the text it
 // shares with it where a database column can store that text; where it cannot, the record
-// replaces first and then cuts (searchorigin).
+// replaces first and then cuts (searchorigin). An issue create's line says how long the create
+// waited on the two searches it makes of its project, the near-copy gate before its write and
+// the related-item check after it, and how each went (NoteCreateSteps).
 package accesslog
 
 import (
@@ -101,8 +103,8 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards caller and search fields, which can be recorded from another goroutine, and read
-	// there too (Caller), while the handler is still writing.
+	// mu guards caller, search and create-step fields, which can be recorded from another
+	// goroutine, and read there too (Caller), while the handler is still writing.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -116,6 +118,8 @@ type recorder struct {
 	searchFallback string
 	status         int
 	written        int64
+	// The create's steps (NoteCreateSteps): the near-copy gate's and the related-item check's.
+	nearCopy, relatedCheck notedStep
 	// request is the request's own context as net/http gave it, which net/http cancels when the
 	// connection stops reading or writing (MarkClosedByClient), and which no layer of Dispatch
 	// cancels.
@@ -389,6 +393,73 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	rec.mu.Unlock()
 }
 
+// The words an issue create's line names its steps by (NoteCreateSteps). The near-copy gate is
+// CreateStepRan for a read that answered, CreateStepBound for one its bound ended (or whose
+// request went away under it), CreateStepFailed for one that failed, and CreateStepExternal for an
+// import of a GitHub issue, which the gate never reads. The related-item check is CreateStepRan
+// once it ran after the create's commit, and CreateStepRefused for a create answered before its
+// commit: the gate's 409, or any later refusal, so the check never ran.
+const (
+	CreateStepRan      = "ran"
+	CreateStepBound    = "bound"
+	CreateStepFailed   = "failed"
+	CreateStepExternal = "external"
+	CreateStepRefused  = "refused"
+)
+
+// CreateStep is one step of an issue create as its line names it (NoteCreateSteps): Step, one of
+// the CreateStep words, and MS, how long the create waited on the step in milliseconds, nil for a
+// step that did not run (CreateStepExternal, CreateStepRefused).
+type CreateStep struct {
+	Step string
+	MS   *int
+}
+
+// notedStep is a CreateStep as the recorder keeps it, copied so the line reads no caller's memory.
+type notedStep struct {
+	step  string
+	ms    int
+	timed bool
+}
+
+func noted(step CreateStep) notedStep {
+	if step.MS == nil {
+		return notedStep{step: step.Step}
+	}
+	return notedStep{step: step.Step, ms: *step.MS, timed: true}
+}
+
+// attrs appends the step to a line's attributes under name: name_step, and name_ms where the step
+// ran. A step nothing noted appends nothing.
+func (s notedStep) attrs(attrs []any, name string) []any {
+	if s.step == "" {
+		return attrs
+	}
+	attrs = append(attrs, name+"_step", s.step)
+	if s.timed {
+		attrs = append(attrs, name+"_ms", s.ms)
+	}
+	return attrs
+}
+
+// NoteCreateSteps records on an issue create's line (POST /api/v1/issues, POST /api/v2/issues)
+// the two searches the create makes of its project: nearCopy, the near-copy gate before its
+// write, as near_copy_step and near_copy_ms, and relatedCheck, the related-item check after its
+// commit, as related_check_step and related_check_ms, each _ms left off for a step that did not
+// run. The create calls it once its gate has answered, naming the check CreateStepRefused, so any
+// answer it makes before its commit names both, and again once the check has run, before it
+// writes its answer; a later call replaces the earlier, as NoteSearch's does. A create answered
+// before its gate's turn (a body it refuses, an import Dispatch already holds) names neither.
+func NoteCreateSteps(ctx context.Context, nearCopy, relatedCheck CreateStep) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.nearCopy, rec.relatedCheck = noted(nearCopy), noted(relatedCheck)
+	rec.mu.Unlock()
+}
+
 // MarkClosedByClient reports whether the client of the request that w answers closed it before
 // its answer, and when it did, gives the request's line StatusClientClosed in place of the status
 // the request is answered with, whether that status was written before the close or after it.
@@ -451,6 +522,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
+	nearCopy, relatedCheck := rec.nearCopy, rec.relatedCheck
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -499,6 +571,8 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if searchFallback != "" {
 		attrs = append(attrs, "search_fallback", searchFallback)
 	}
+	attrs = nearCopy.attrs(attrs, "near_copy")
+	attrs = relatedCheck.attrs(attrs, "related_check")
 	if build := pageBuild(route, r); build != "" {
 		attrs = append(attrs, "web_build", Clip(build))
 	}

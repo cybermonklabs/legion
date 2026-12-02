@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  An issue create's request line (`POST /api/v1/issues`, `POST /api/v2/issues`) names its two
+  searches of the project: `near_copy_step` (`ran`, `bound`, `failed` or `external`) with
+  `near_copy_ms`, the near-copy gate's `read_ms`, and `related_check_step` (`ran` or `refused`)
+  with `related_check_ms`, the related-item check's `total_ms`; a step that did not run carries its
+  word and no time. `DISPATCH_SEARCH_STAMPS=on`, off by default and read once at boot, logs
+  `dispatch: search stamp committed` for each item a committed write's event names, once its commit
+  returned, and `dispatch: search stamp taken` for each item the search table's worker took, once
+  its batch committed, each with the item's `kind` and `id`, the `event` or `keyword` `mark` that
+  named it and the moment `at`; the stamps add no statement to any write. The load test's
+  `stack.sh` turns the stamps on, and two new commands read the logs: `loadgen search-lag`, the
+  writes the worker had not taken by the run's end and by its drain's end and the p50, p95 and p99
+  from each write's commit until the worker took it, and `loadgen create-steps`, the p95 and p99 of
+  each create step, of the two summed and of the whole create.
+time: 2026-12-02T22:05:00Z
+custom:
+    Issue: INFRA-7302

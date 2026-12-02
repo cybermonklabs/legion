@@ -88,6 +88,16 @@ Each item below names a variable, then its purpose.
   Its request line says which way it went: `search_fallback` is `keyword` where the keyword read decided the answer and `keyword-cancelled` where the meaning statement decided it and the search discarded the keyword read (Access log, below).
   Read once at boot; a value that is not a positive Go duration below 15 s refuses startup, naming the variable.
 
+- `DISPATCH_SEARCH_STAMPS`
+
+  `on` logs the search stamps the load test's `loadgen search-lag` joins (`packages/envoy/loadtest/README.md`, The search lag); `stack.sh` turns it on.
+  It is off by default.
+  Once a write of a searchable item has committed, the process that committed it logs `dispatch: search stamp committed` for each item the write's event names (`events.Broker.Publish`), with `kind`, `id`, `event` (the event's id) and `at` (RFC 3339 with nanoseconds in UTC); once the search table's worker has committed a batch, it logs `dispatch: search stamp taken` for each item the batch took from an event (`event`) or a `keyword` mark (`mark`, the mark's id), with the same keys.
+  The stamps add no statement to any write: each is logged after its `Commit` returned.
+  A write that marks its item rather than appending an event logs no committed stamp, since the store runs no hook after a commit; its mark has a taken stamp alone.
+  It writes a line for each item of each write, so it is for a load test, not for a deployment.
+  Read once at boot; any value but `on`, `off` or unset refuses startup, naming the variable.
+
 - `DISPATCH_TEST_HOOKS`
 
   Set to `1` to mount test-only routes: `POST /api/v1/live/_test/disconnect` closes every open live socket with 1012 (restart), and `POST /api/v1/live/_test/rotate` closes every one with 4001 (`max age`);
@@ -5648,6 +5658,14 @@ Each item below names a field of the line, then what it holds.
   With `DISPATCH_SEARCH_HEDGE_AFTER` set, a search whose meaning statement runs past the hedge names `keyword` the same way once its meaning statement has run out, and `keyword-cancelled` where, after the hedge started the keyword read, the meaning statement answered or failed otherwise than at its bound, and the search discarded the read, cancelling it if it still ran: on a `200` that is a full answer.
   So a `200` naming `keyword` is a marked answer, whichever way the keyword read was started, and a line naming neither ran no keyword read beside or after its meaning statement.
   `search_shape` keeps the original meaning statement's shape, even when the fallback returns hits.
+
+- `near_copy_step`, `near_copy_ms`, `related_check_step`, `related_check_ms`
+
+  Only on an issue create's line (`POST /api/v1/issues`, `POST /api/v2/issues`): the create's two searches of its project, written in that order after the search fields (`accesslog.NoteCreateSteps`).
+  `near_copy_step` is the near-copy gate before the write: `ran` (its read answered), `bound` (its bound ended the read, or the request went away under it), `failed` (the read failed) or `external` (an import of a GitHub issue, which the gate never reads); `near_copy_ms` is the milliseconds the create waited on it, its `near_copy_checks` row's `read_ms`, and is left off for `external`.
+  `related_check_step` is the related-item check after the commit: `ran`, or `refused` for a create answered before its commit (the gate's `409 POSSIBLE_DUPLICATE` or a later refusal), whose check never ran; `related_check_ms` is the check's milliseconds, its `related_checks` row's `total_ms`, and is left off for `refused`.
+  A create answered before its gate's turn (a body it refuses, an import of an issue Dispatch already holds) names none of the four.
+  The load test's `loadgen create-steps` reads them (`packages/envoy/loadtest/README.md`, The create's steps).
 
 - `web_build`
 
