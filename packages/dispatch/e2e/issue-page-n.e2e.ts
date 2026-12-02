@@ -203,6 +203,7 @@ import {
   openPageState,
   putNewestRun,
   specAddress,
+  twinComment,
   uploadInDocuments,
 } from "./issue-page-n-documents";
 import { withIssuePage } from "./issue-page-option";
@@ -2694,6 +2695,57 @@ test("a document address whose block fragment writes the block's id short opens 
   } finally {
     await context.close();
   }
+});
+
+// Part N's R6, as INV-1's walker reads `?mark=` (`issue-page-n-documents.e2e.ts`): a document's
+// address whose `?mark=` writes short an id two comments share names neither, so the opened
+// document lists the two over it, each linked to its comment's own address, as today's page lists
+// the matches of an ambiguous `?comment=` (`ItemMatchList`), and the address stays as written. A
+// press on a match follows its link: the address names the comment whole, and the page lands on
+// its node, as the comment's own address does. At the project's width: 1440 px on chromium and
+// 390 px on iphone.
+// SLOW(>=2s): the whole issue seeded, a twin comment written into Postgres, and two loads.
+test("a document address whose ?mark= two comments share lists both, and a press on one lands on it @phone", async ({
+  browser,
+}) => {
+  await phase(browser, seedWholeIssue, async (page, seeded) => {
+    const [thread = ""] = seeded.comments.threads;
+    const twin = await twinComment(thread, "The second comment the prefix names.");
+    const desktopProject = test.info().project.name !== "iphone";
+    await page.setViewportSize(viewportAt(desktopProject ? DESKTOP.width : IPHONE_13.width));
+    const address = `${await specAddress(seeded.key)}?mark=${short(thread)}`;
+    await gotoIssue(page, address);
+    await expect(openedEditor(page), "the address opens no document").toBeVisible();
+    const heading = page.getByRole("heading", { name: "Several items match that link" });
+    await expect(heading, "the document lists no matches").toBeVisible();
+    // The list's own box, the heading's parent (`ItemMatchList`'s `section`).
+    const matches = heading.locator("..");
+    await expect(matches.getByRole("listitem"), "the list is not one entry per match").toHaveCount(
+      2
+    );
+    for (const id of [thread, twin]) {
+      await expect(
+        matches.locator(`a[href="/issues/${seeded.key}/comments/${id}"]`),
+        `the list does not link ${id}`
+      ).toHaveCount(1);
+    }
+    await expect(page, "the list replaces the address").toHaveURL(address);
+
+    await matches.locator(`a[href="/issues/${seeded.key}/comments/${thread}"]`).click();
+    await expect(page, "the press does not name the comment whole").toHaveURL(
+      `/issues/${seeded.key}/comments/${thread}`
+    );
+    await expectIssuePageDrawn(page);
+    await expect
+      .poll(() => focusedNodeId(page), { message: "the press lands on no node of the comment" })
+      .toBe(thread);
+    await expect
+      .poll(() => onScreen(nodeRow(page, thread).first()), {
+        message: "the press leaves the comment's node off screen",
+      })
+      .toBe(true);
+    await expect(nodeRow(page, thread).first()).toContainText("Thread 1 opens here.");
+  });
 });
 
 // Reads as #6350 rewrote its twin, `prefix-links.e2e.ts`'s row of this title.

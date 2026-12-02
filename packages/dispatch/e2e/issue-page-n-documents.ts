@@ -43,6 +43,7 @@ import { TWENTY_LABELS } from "./issue-page-h";
 import { expectActivePreset, pickPreset } from "./issue-page-i";
 import { MEASURED_TITLE } from "./issue-page-p";
 import { expectThreadsDrawn } from "./issue-page-threads";
+import { sql } from "./psql";
 import { expandedState, settledState } from "./settled";
 import { type ApiRequests, expectLoadSettled } from "./traffic";
 
@@ -813,6 +814,26 @@ export async function openIssueActions(page: Page): Promise<void> {
 // ---------------------------------------------------------------------------------------------
 // INV-1: every address of today's page (part N's R6).
 // ---------------------------------------------------------------------------------------------
+
+/** How many characters of an id an address writes short: the fewest the server resolves. */
+export const SHORT_ID = 8;
+
+/**
+ * A second comment of the issue `key` whose id shares its first eight characters with the
+ * comment `id`, so one short id names both. Ids are minted, so two that a prefix names cannot be
+ * made through the API: the row is written straight into Postgres as a copy of that comment with
+ * an id and a body of its own, as `prefix-links.e2e.ts` writes its twin.
+ */
+export async function twinComment(id: string, body: string): Promise<string> {
+  const twin = `${id.slice(0, SHORT_ID)}-1111-4111-8111-111111111111`;
+  await sql(
+    `create temporary table twin_comment as select * from comments where id = '${id}'`,
+    `update twin_comment set id = '${twin}', body = '${body}', created_at = now()`,
+    "insert into comments select * from twin_comment",
+    "drop table twin_comment"
+  );
+  return twin;
+}
 
 /** The records of one seeded issue the addresses of `OLD_PAGE_ADDRESSES` are written with: the
  *  whole issue's (`seedWholeIssue`), and what the row that walks them writes beside it. */

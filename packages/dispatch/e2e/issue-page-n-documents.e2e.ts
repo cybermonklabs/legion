@@ -188,11 +188,13 @@ import {
   type RowTool,
   rowSelector,
   rowsWithoutAuthorScrollers,
+  SHORT_ID,
   scrollersOutsideAuthorText,
   seedLongCounts,
   showMoreControl,
   specAddress,
   stateName,
+  twinComment,
   undividedTexts,
   uploadInDocuments,
   VIEWS_FOCUS,
@@ -223,7 +225,6 @@ import { TYPEFACE, typefaceStatuses } from "./issue-page-typeface";
 import { verificationBody } from "./issue-page-v";
 import { seedLegionState } from "./legion-state-seed";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { sql } from "./psql";
 import { settledState, settledValue } from "./settled";
 import {
   readWideBlocks,
@@ -3056,26 +3057,6 @@ test("every stored text the new page draws keeps a wide block inside the page, a
     ).toEqual([]);
   });
 });
-
-/** How many characters of an id an address writes short: the fewest the server resolves. */
-const SHORT_ID = 8;
-
-/**
- * A second comment of the issue `key` whose id shares its first eight characters with the
- * comment `id`, so one short id names both. Ids are minted, so two that a prefix names cannot be
- * made through the API: the row is written straight into Postgres as a copy of that comment with
- * an id and a body of its own, as `prefix-links.e2e.ts` writes its twin.
- */
-async function twinComment(id: string, body: string): Promise<string> {
-  const twin = `${id.slice(0, SHORT_ID)}-1111-4111-8111-111111111111`;
-  await sql(
-    `create temporary table twin_comment as select * from comments where id = '${id}'`,
-    `update twin_comment set id = '${twin}', body = '${body}', created_at = now()`,
-    "insert into comments select * from twin_comment",
-    "drop table twin_comment"
-  );
-  return twin;
-}
 
 /** The block id of the typed block each document of tasks here ends with - `addressSeed`'s, and
  *  decision 449's row's - and how many lines of the document stand before it. */
