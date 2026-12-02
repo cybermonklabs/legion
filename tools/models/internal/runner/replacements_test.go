@@ -1,6 +1,6 @@
 package runner
 
-//ci:reads tests/models/manifest.json TestActualNestedModelCommand loads the committed manifest of the repository's models.
+//ci:reads tests/models/manifest.json TestActualNestedModelCommand loads the committed manifest from the repository root (../../../.., manifest.Load)
 
 import (
 	"encoding/json"

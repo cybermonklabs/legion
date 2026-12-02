@@ -350,17 +350,19 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// round's reading that keeps the pod, and tells the issue it stays, would be followed at once
 	// by this launch's replacement of it (the Legion reviewer's point 10).
 	if !replace {
-		bound, err := r.launcherBound(bounded, s, pod, &l)
+		unbound, err := r.launcherBound(bounded, s, pod, &l)
 		if err != nil {
 			return fail("read its pod's launcher bindings", err)
 		}
-		replace = !bound
+		replace = unbound != ""
 		if covered && replace {
 			// One launcher bound wrongly says nothing of the others: a launcher of the pod that
 			// is connected and authenticated for it can still read the workspace (launchTaken,
 			// GPT-6.1 Sol's point 4 on #5285 at 0259f8af), and no read is made only where none
-			// can make it.
-			took = "the pod's launchers are not bound to it"
+			// can make it. A stored template that names no role's launcher is judged by no role,
+			// so the launch cannot tell what the pod carries, as where the template cannot be read
+			// (keptBy, below); launcherBound says which.
+			took = unbound
 		}
 	}
 	// A live pod a round covers that this launch would keep may be the pod of an update round
@@ -502,6 +504,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		if err := l.kind.provision(bounded, r, &l, s); err != nil {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, r.launchBound, err))
+		}
+		// The role Secret of each role the old pod was built with that the new pod is not, a role
+		// the deployment dropped since, goes before the template that names it does: once the new
+		// template is written, no read of the Sandbox names that role again, and a kept volume's
+		// Sandbox outlives its pod (deleteRoleSecrets).
+		dropped := slices.DeleteFunc(templateRoles(s), func(role claim.Role) bool { return slices.Contains(l.roles, role) })
+		if err := r.deleteRoleSecrets(bounded, s, dropped); err != nil {
+			return fail("delete the Secrets of the roles its new pod drops", err)
 		}
 		if err := r.writeLauncherSecrets(bounded, s, &l); err != nil {
 			return fail("write its launcher secrets", err)
@@ -1009,10 +1019,14 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 // creates carries no record. And only a try whose Sandbox ensureSandbox found standing sends it,
 // for the same reason, so that try never spends the 3 calls of the wait for a Sandbox being
 // deleted. It thus spends 16 calls at the most, the cache's ensure apart, under the 20.
-// Per launcher role of the pod (relaunchRoleCalls, claim.Roles for an issue pod, the most any pod
-// has): launcherBound's Secret Get (1); writeLauncherSecrets' credential mint and its upsert's Get,
-// Delete and Create (4); bindLauncherSecrets' Get and Update, and both again on a conflict (4).
-var relaunchCalls = relaunchPodCalls + relaunchRoleCalls*len(claim.Roles)
+// Per launcher role of the pod (relaunchRoleCalls, times roles, the runtime's configured issue
+// roles: Legion's six and each role the deployment defines): launcherBound's Secret Get (1);
+// writeLauncherSecrets' credential mint and its upsert's Get, Delete and Create (4);
+// bindLauncherSecrets' Get and Update, and both again on a conflict (4). The count is of the
+// configured roles alone. A pod built with a role the deployment has since dropped spends two
+// calls more for each such role, beyond this bound: launcherBound's Get of its Secret, and, where
+// the try replaces the pod, deleteRoleSecrets' Delete of it.
+func relaunchCalls(roles int) int { return relaunchPodCalls + relaunchRoleCalls*roles }
 
 const (
 	relaunchPodCalls  = 20 + cacheEnsureCalls
@@ -1033,10 +1047,10 @@ const (
 // ensureSandbox's wait for a Sandbox being deleted, awaitPodGone and awaitNewPod, the boot timeout
 // each; provision's waits on its repository's cache (cacheWaits); awaitRoleLauncher's backstop;
 // the termination grace the start frame has past the launcher deadline — and of its relaunchCalls
-// calls at apiTimeout each.
-func launchBound(bootTimeout, startBound, provisionBound, terminationGrace time.Duration) time.Duration {
+// calls, for a pod of roles roles, at apiTimeout each.
+func launchBound(bootTimeout, startBound, provisionBound, terminationGrace time.Duration, roles int) time.Duration {
 	waits := 3*bootTimeout + cacheWaits(bootTimeout) + launcherBackstop(startBound, bootTimeout, provisionBound) + terminationGrace
-	return waits + time.Duration(relaunchCalls)*apiTimeout
+	return waits + time.Duration(relaunchCalls(roles))*apiTimeout
 }
 
 // cacheWaits is the most a launch try's provision waits on its repository's cache: the cache's
@@ -1469,7 +1483,7 @@ func sameAccessModes(a, b []corev1.PersistentVolumeAccessMode) bool {
 // old uid, the claim of the issue's volume (IssueClaimName) and reason.
 //
 // The one piece of the predecessor's metadata that travels is the pod it names as displaced
-// (displacedAnnotation): the five roles of the pod this launch just replaced are read as ended by
+// (displacedAnnotation): the other roles of the pod this launch just replaced are read as ended by
 // the daemon rather than dead only while their Sandbox names that pod (observe's names), and at
 // the cutover from the release before the pod-owned disk every running issue's launch comes
 // through here. Once the foreground delete's garbage collection is done and the object is gone,
@@ -1730,7 +1744,7 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // and its gh directory an empty one (volumes).
 //
 // The pod projects the directories every role's bundle holds, and no more (ghDirsShared): a
-// projection item naming a key the role's Secret lacks stops the pod from starting, and the six
+// projection item naming a key the role's Secret lacks stops the pod from starting, and the
 // roles of an issue pod run as two Apps whose installations answer for themselves, so one App's
 // installation not reaching `acme/x` leaves acme out of that App's bundles alone (appauth's
 // mintBundle). A role whose bundle holds a directory outside that set simply does not project
