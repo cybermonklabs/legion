@@ -609,12 +609,16 @@ func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
 	return sessions, nil
 }
 
-// ListInterests returns every session's persisted topic subscriptions,
-// live or not: the source Dispatch reads to find which sessions would
-// receive an issue's or document's events. Its failures are Sessions'.
-func (c *Client) ListInterests(ctx context.Context) ([]listenerwire.InterestRow, error) {
+// ListInterests returns persisted topic subscriptions, live or not. An empty subject asks for
+// every row. A non-empty subject asks the listener for matching rows, but older listeners return
+// every row. Its failures are Sessions'.
+func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerwire.InterestRow, error) {
 	const route = "/v1/interests/"
-	response, err := c.get(ctx, route, "")
+	query := ""
+	if subject != "" {
+		query = "?subject=" + url.QueryEscape(subject)
+	}
+	response, err := c.get(ctx, route, query)
 	if err != nil {
 		return nil, err
 	}

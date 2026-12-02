@@ -77,7 +77,16 @@ func leakCheckCommand(use string, words int, usage, short string, do func(ctx co
 // found or run, no commit is read and nothing is printed, since it copies bytes already on this
 // machine's disk and a later push of them to a host through the pod's git wrapper meets this hook
 // again. Every other push gets the guard (leakguard's Guard.Push), whose range Guard.pushRecords
-// bounds.
+// bounds. A stall of the TLS handshake the guard's own gh read met, gh's own timeout line or the
+// guard's own 8 s bound stopping that read before GitHub sent any answer
+// (leakguard.Options.OnTLSTimeout, guardTLSTimeout), is recorded after the guard's answer is
+// reported, as `legion gh` records one once its call is over (recordGuardTLSTimeout): the push is
+// cleared or refused as it is without the record, and a signal that ends ctx during the record
+// ends its probes and the command, with 128+<signal>, as one that came during the guard does. In a
+// pane or a pod, which names LEGION_GH_PATH and puts the wrapper that runs `legion gh` first on
+// PATH, the guard reads the destination's visibility with the real gh itself, as `legion gh`
+// routes that read (ghGuardRead), and starts no `legion gh` for it; elsewhere it runs `gh` from
+// PATH.
 func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) int {
 	remote, url := args[0], args[1]
 	what := leakguard.PushName(remote)
@@ -89,16 +98,24 @@ func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) i
 	if err != nil {
 		return leakCheckReport(ctx, stderr, "", &leakguard.SetupFailure{What: what, Why: "the repository the hook runs in could not be read", Err: err})
 	}
-	guard := leakguard.New(leakguard.Options{Curl: leakguardCurl})
+	var guardTLS guardTLSTimeout
+	guard := leakguard.New(leakguard.Options{
+		Curl: leakguardCurl, RoleState: ghRoleStateBase, GhRead: ghGuardRead(processEnvironment()),
+		OnTLSTimeout: guardTLS.told,
+	})
 	if guard.StaysLocal(ctx, dir, url) {
 		return leakguard.StatusClean
 	}
-	return leakCheckReport(ctx, stderr, "", guard.Push(ctx, leakguard.PushRequest{
+	status := leakCheckReport(ctx, stderr, "", guard.Push(ctx, leakguard.PushRequest{
 		Dir:     dir,
 		Remote:  remote,
 		URL:     url,
 		Updates: updates,
 	}))
+	if signal, ok := recordGuardTLSTimeout(ctx, guardTLS, stderr); ok {
+		return signal
+	}
+	return status
 }
 
 // runLeakCheckText is the text half: the whole of standard input is the text, its first line the

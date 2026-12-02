@@ -23,6 +23,7 @@ import { type MarginDrawerPage, MarginSlotProvider } from "../issue-page/margin-
 import { framesByHand } from "../issue-page/outline-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError } from "../writes/keyed-write";
 import { Margin } from "./Margin";
 import {
@@ -2452,7 +2453,7 @@ test("margin keeps an ask draft through parent, width, and viewport layout updat
       addListener: () => {},
       dispatchEvent: () => true,
       get matches() {
-        return query === "(max-width: 1279px)" && compact;
+        return query === COMPACT_VIEWPORT_QUERY && compact;
       },
       media: query,
       onchange: null,
