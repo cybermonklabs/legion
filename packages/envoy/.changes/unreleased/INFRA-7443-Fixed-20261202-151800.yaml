@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A reader of the event horizon whose request ends while an observation runs no longer cancels
+  that observation's statements on the database. The observation, and a mark of the event log,
+  now run to their own end on a context no caller's cancellation reaches; the reader that left
+  gets its own cancellation at once, and the readers still waiting, and the later ones, share the
+  observation's answer. Before, the reader that started a shared observation ran it on its own
+  request's context, so a request that ended sent PostgreSQL a cancel into the horizon's
+  statement, and PostgreSQL 18.6 crashed while it aborted such a cancelled statement
+  (`PANIC:  ERRORDATA_STACK_SIZE exceeded` after `ResourceOwnerEnlarge called after release
+  started`), which restarted every connection of the server: 53 tests of one CI run failed at once.
+time: 2026-12-02T15:18:00Z
+custom:
+    Issue: INFRA-7443

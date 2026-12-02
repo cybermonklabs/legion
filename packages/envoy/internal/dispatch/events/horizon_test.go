@@ -439,11 +439,13 @@ func TestHorizonAwaitReturnsAnObservationErrorThatPersists(t *testing.T) {
 
 // An observation that fails must say so in the log, since a long-lived Await otherwise waits
 // horizonAwaitFailFor with nothing to show why. It is logged at most once every warnEvery, since
-// Await re-observes every 250 ms, and not at all when the caller's own cancellation failed it.
+// Await re-observes every 250 ms, and also when the caller that started it has left: no caller's
+// cancellation reaches an observation, so its failure is never the caller's own doing. Each Safe
+// below returns only once its observation's warning, if any, is in the log.
 func TestHorizonLogsAFailedObservationAtMostOnceEveryWarnEvery(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("horizon pool: dial refused")
-	db := &scriptedHorizonDB{}
+	db, _, entered, release := heldScriptedHorizonDB(scriptedObservation{err: refused})
 	logged := &storetest.LockedLog{}
 	now := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
 	horizon := NewHorizon(db)
@@ -452,17 +454,27 @@ func TestHorizonLogsAFailedObservationAtMostOnceEveryWarnEvery(t *testing.T) {
 	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
 	warnings := func() int { return strings.Count(logged.String(), "event horizon observation failed") }
 
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	db.script = []scriptedObservation{{err: context.Canceled}}
-	if _, err := horizon.Safe(cancelled); err == nil {
-		t.Fatal("Safe on a cancelled context returned no error")
+	// At 0 s the caller leaves while its observation is held, and the observation then fails.
+	leaving, leave := context.WithCancel(t.Context())
+	defer leave()
+	left := make(chan error, 1)
+	go func() {
+		_, err := horizon.Safe(leaving)
+		left <- err
+	}()
+	testwait.Receive(t, "the leaving caller's observation to reach the database", entered)
+	leave()
+	if err := testwait.Receive(t, "the Safe of the caller that left to return", left); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Safe of a caller that left while its observation ran = %v, want its own cancellation", err)
 	}
-	if got := warnings(); got != 0 {
-		t.Fatalf("failure warnings after the caller's own cancellation = %d, want 0; log:\n%s", got, logged.String())
-	}
+	close(release)
+	testwait.Until(t, "the failure of the observation its caller left to be logged", func() (int, bool) {
+		got := warnings()
+		return got, got > 0
+	})
 
-	// At 0, 1, 11, 29, 30 and 31 s: the second warning is due at 30 s, warnEvery after the first.
+	// At 0, 1, 11, 29, 30 and 31 s: the first warning, the left observation's at 0 s, holds the
+	// next back until 30 s, warnEvery after it.
 	for step, advance := range []time.Duration{0, time.Second, 10 * time.Second, 18 * time.Second, time.Second, time.Second} {
 		now = now.Add(advance)
 		db.script = []scriptedObservation{{err: refused}}
@@ -1151,15 +1163,78 @@ func TestHorizonConcurrentSafeCallsShareAnObservation(t *testing.T) {
 // heldScriptedHorizonDB is a scriptedHorizonDB that counts the observations it is asked for and
 // holds the first, once entered closes, until release closes.
 func heldScriptedHorizonDB(script ...scriptedObservation) (db *scriptedHorizonDB, observations *atomic.Int32, entered, release chan struct{}) {
-	observations = &atomic.Int32{}
-	entered, release = make(chan struct{}), make(chan struct{})
-	db = &scriptedHorizonDB{script: script, observed: func() {
-		if observations.Add(1) == 1 {
-			close(entered)
-			<-release
+	first := newObservationHold()
+	db, observations = holdingScriptedHorizonDB(map[int32]observationHold{1: first}, script...)
+	return db, observations, first.entered, first.release
+}
+
+// observationHold holds one observation of a scriptedHorizonDB where it reaches the database:
+// entered closes once it has, and it waits there until release closes.
+type observationHold struct {
+	entered, release chan struct{}
+}
+
+func newObservationHold() observationHold {
+	return observationHold{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+// holdingScriptedHorizonDB is a scriptedHorizonDB that counts the observations it is asked for and
+// holds each one whose number, counted from 1, holds names, with the hold it names.
+func holdingScriptedHorizonDB(holds map[int32]observationHold, script ...scriptedObservation) (*scriptedHorizonDB, *atomic.Int32) {
+	observations := &atomic.Int32{}
+	db := &scriptedHorizonDB{script: script, observed: func() {
+		if hold, ok := holds[observations.Add(1)]; ok {
+			close(hold.entered)
+			<-hold.release
 		}
 	}}
-	return db, observations, entered, release
+	return db, observations
+}
+
+// recordingHorizonDB passes every batch to the HorizonDB it wraps and records it: sent receives
+// the context each batch is sent on, before the batch reaches the wrapped database, and closed
+// receives once each batch's results are closed.
+type recordingHorizonDB struct {
+	HorizonDB
+	sent   chan context.Context
+	closed chan struct{}
+}
+
+// newRecordingHorizonDB wraps db, with room in sent and closed for batches batches.
+func newRecordingHorizonDB(db HorizonDB, batches int) *recordingHorizonDB {
+	return &recordingHorizonDB{HorizonDB: db, sent: make(chan context.Context, batches), closed: make(chan struct{}, batches)}
+}
+
+func (db *recordingHorizonDB) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	db.sent <- ctx
+	return &closeRecordingResults{BatchResults: db.HorizonDB.SendBatch(ctx, batch), closed: db.closed}
+}
+
+// closeRecordingResults sends on closed once its results are closed.
+type closeRecordingResults struct {
+	pgx.BatchResults
+	closed chan<- struct{}
+}
+
+func (r *closeRecordingResults) Close() error {
+	err := r.BatchResults.Close()
+	r.closed <- struct{}{}
+	return err
+}
+
+// waitForEndedObservation waits until horizon's newest ended observation (h.ended) is the one
+// numbered number: an observation whose caller left has no caller to report its end, so the test
+// reads the state its end writes.
+func waitForEndedObservation(t *testing.T, horizon *Horizon, number uint64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("observation %d to end", number), func() (uint64, bool) {
+		horizon.mu.Lock()
+		defer horizon.mu.Unlock()
+		if horizon.ended == nil {
+			return 0, false
+		}
+		return horizon.ended.number, horizon.ended.number == number
+	})
 }
 
 // A caller that waited out an observation and wakes only after the next one has ended takes that
@@ -1220,16 +1295,17 @@ func TestHorizonCallersThatWakeAfterTheNextObservationEndedTakeIt(t *testing.T) 
 	}
 }
 
-// A caller whose context is live takes no ended observation that its runner's cancellation
-// abandoned, even one that started after the call: it runs one of its own and returns that one's
-// answer, not a cancellation that is not its own.
+// A caller that leaves while the observation it started runs has its own cancellation at once,
+// and the observation runs on to its end: a caller that woke late takes that one's answer, since
+// it started after its call, and neither a cancellation that is not its own nor an observation of
+// its own. A caller whose context had already ended starts no observation at all.
 func TestHorizonACallerThatWokeLateTakesNoOtherCallersCancellation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	db, observations, entered, release := heldScriptedHorizonDB(
+	first, lefts := newObservationHold(), newObservationHold()
+	db, observations := holdingScriptedHorizonDB(map[int32]observationHold{1: first, 2: lefts},
 		scriptedObservation{newest: 8, xid: 101, selfProves: true},
-		scriptedObservation{err: context.Canceled},
-		scriptedObservation{newest: 8, xid: 103, selfProves: true},
+		scriptedObservation{newest: 9, xid: 102, selfProves: true},
 	)
 	horizon := NewHorizon(db)
 	parked, late := make(chan struct{}), make(chan struct{})
@@ -1237,59 +1313,77 @@ func TestHorizonACallerThatWokeLateTakesNoOtherCallersCancellation(t *testing.T)
 		close(parked)
 		<-late
 	}
-	first := make(chan error, 1)
+	firsts := make(chan error, 1)
 	go func() {
 		_, err := horizon.Safe(ctx)
-		first <- err
+		firsts <- err
 	}()
-	receiveBeforeTheDeadline(t, "the first caller's observation to reach the database", entered)
-	waiter := make(chan error, 1)
-	go func() {
-		_, err := horizon.Safe(ctx)
-		waiter <- err
-	}()
-	receiveBeforeTheDeadline(t, "the second caller to park on the held observation", parked)
-	close(release)
-	if err := receiveBeforeTheDeadline(t, "the Safe that ran the first observation to return", first); err != nil {
-		t.Fatalf("Safe that ran the first observation: %v", err)
+	testwait.Receive(t, "the first caller's observation to reach the database", first.entered)
+	waiter := safeInBackground(ctx, horizon)
+	testwait.Receive(t, "the second caller to park on the held observation", parked)
+	close(first.release)
+	if err := testwait.Receive(t, "the Safe that started the first observation to return", firsts); err != nil {
+		t.Fatalf("Safe that started the first observation: %v", err)
 	}
+
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, err := horizon.Safe(cancelled); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Safe on a cancelled context = %v, want its own cancellation", err)
 	}
-	close(late)
-	if err := receiveBeforeTheDeadline(t, "the Safe of the caller that woke late to return", waiter); err != nil {
-		t.Fatalf("Safe of the caller that woke late = %v, want the answer of an observation of its own", err)
+	horizon.mu.Lock()
+	started := horizon.started
+	horizon.mu.Unlock()
+	if started != 1 {
+		t.Fatalf("%d observations started, want 1: a caller whose context had already ended started one", started)
 	}
-	if got := observations.Load(); got != 3 {
-		t.Fatalf("ran %d observations, want 3: the one waited out, the cancelled one and the late caller's own", got)
+
+	leaving, leave := context.WithCancel(ctx)
+	defer leave()
+	left := make(chan error, 1)
+	go func() {
+		_, err := horizon.Safe(leaving)
+		left <- err
+	}()
+	testwait.Receive(t, "the leaving caller's observation to reach the database", lefts.entered)
+	leave()
+	if err := testwait.Receive(t, "the Safe of the caller that left to return", left); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Safe of a caller that left while its observation ran = %v, want its own cancellation", err)
+	}
+	close(lefts.release)
+	waitForEndedObservation(t, horizon, 2)
+	close(late)
+	if got := testwait.Receive(t, "the Safe of the caller that woke late to return", waiter); got.err != nil || got.safe != 9 {
+		t.Fatalf("Safe of the caller that woke late = %d, %v; want 9, the answer of the observation the other caller left", got.safe, got.err)
+	}
+	if got := observations.Load(); got != 2 {
+		t.Fatalf("ran %d observations, want 2: the one waited out and the one the leaving caller started, which the late caller takes", got)
 	}
 }
 
-// Await asks observe again past the observation it took before, so a caller can join an
-// observation numbered above that one which its runner's cancellation then abandons. Callers whose
-// contexts are live wait that one out too and share the next, even one that wakes only after the
-// next has ended.
-func TestHorizonCallersOfAnAbandonedObservationShareTheNext(t *testing.T) {
+// The caller that started an observation and leaves while others wait on it has its own
+// cancellation at once, and its cancellation never reaches the observation's statements: their
+// batch was sent on a context that no caller's cancellation ends, the observation runs on to its
+// end, and the callers waiting on it share its answer, even one that wakes only after it has
+// ended, so no other observation runs.
+func TestHorizonCallersShareTheObservationACallerLeft(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	runnerCtx, cancelRunner := context.WithCancel(ctx)
-	defer cancelRunner()
-	db, observations, entered, release := heldScriptedHorizonDB(
-		scriptedObservation{err: context.Canceled},
-		scriptedObservation{newest: 8, xid: 102, selfProves: true},
-		scriptedObservation{newest: 8, xid: 103, selfProves: true},
+	scripted, observations, entered, release := heldScriptedHorizonDB(
+		scriptedObservation{newest: 8, xid: 101, selfProves: true},
 	)
+	db := newRecordingHorizonDB(scripted, 1)
 	horizon := NewHorizon(db)
-	runner := make(chan error, 1)
+	leaving, leave := context.WithCancel(ctx)
+	defer leave()
+	left := make(chan error, 1)
 	go func() {
-		_, _, err := horizon.observe(runnerCtx, 0)
-		runner <- err
+		_, _, err := horizon.observe(leaving, 0)
+		left <- err
 	}()
-	receiveBeforeTheDeadline(t, "the runner's observation to reach the database", entered)
-	// The second caller to park is held before it waits, until the first has run the next
-	// observation to its end.
+	sent := testwait.Receive(t, "the leaving caller's observation to be sent", db.sent)
+	testwait.Receive(t, "the leaving caller's observation to reach the database", entered)
+	// The second caller to park is held before it waits, until the observation has ended.
 	parked := make(chan struct{}, 2)
 	late := make(chan struct{})
 	var parks atomic.Int32
@@ -1299,30 +1393,37 @@ func TestHorizonCallersOfAnAbandonedObservationShareTheNext(t *testing.T) {
 			<-late
 		}
 	}
-	errs := make(chan error, 2)
+	type answer struct {
+		number uint64
+		err    error
+	}
+	answers := make(chan answer, 2)
 	for range 2 {
 		go func() {
-			_, _, err := horizon.observe(ctx, 0)
-			errs <- err
+			number, _, err := horizon.observe(ctx, 0)
+			answers <- answer{number, err}
 		}()
 	}
 	for i := range 2 {
-		receiveBeforeTheDeadline(t, fmt.Sprintf("caller %d of 2 to park on the runner's observation", i+1), parked)
+		testwait.Receive(t, fmt.Sprintf("caller %d of 2 to park on the leaving caller's observation", i+1), parked)
 	}
-	cancelRunner()
+	leave()
+	if err := sent.Err(); err != nil {
+		t.Fatalf("the observation's batch was sent on a context that its caller's cancellation ended (%v): pgx would cancel its statement on the server", err)
+	}
+	if err := testwait.Receive(t, "the observe of the caller that left to return", left); !errors.Is(err, context.Canceled) {
+		t.Fatalf("observe of a caller that left while its observation ran = %v, want its own cancellation", err)
+	}
 	close(release)
-	if err := receiveBeforeTheDeadline(t, "the runner's observe to return its cancellation", runner); !errors.Is(err, context.Canceled) {
-		t.Fatalf("observe whose context ended = %v, want its own cancellation", err)
-	}
-	if err := receiveBeforeTheDeadline(t, "the observe of the caller that ran the next observation to return", errs); err != nil {
-		t.Fatalf("observe of the caller that ran the next observation: %v", err)
+	if got := testwait.Receive(t, "the observe of the caller that waited the observation out to return", answers); got.err != nil || got.number != 1 {
+		t.Fatalf("observe of a caller that waited on the observation another caller left = observation %d, %v; want observation 1", got.number, got.err)
 	}
 	close(late)
-	if err := receiveBeforeTheDeadline(t, "the observe of the caller that woke after the next observation had ended to return", errs); err != nil {
-		t.Fatalf("observe of the caller that woke after the next observation had ended: %v", err)
+	if got := testwait.Receive(t, "the observe of the caller that woke after the observation had ended to return", answers); got.err != nil || got.number != 1 {
+		t.Fatalf("observe of a caller that woke after the observation another caller left had ended = observation %d, %v; want observation 1", got.number, got.err)
 	}
-	if got := observations.Load(); got != 2 {
-		t.Fatalf("ran %d observations, want 2: the abandoned one and the next, which both callers share", got)
+	if got := observations.Load(); got != 1 {
+		t.Fatalf("ran %d observations, want 1: the one the leaving caller started, which both other callers share", got)
 	}
 }
 
@@ -1560,20 +1661,21 @@ func TestHorizonACallerAfterAResetTakesNoObservationTheResetDiscarded(t *testing
 	}
 }
 
-// A caller that waited out an observation takes the next one that ended with an answer, even when
-// an observation of another caller, abandoned by that caller's cancellation, ended after it.
-func TestHorizonALateCallerTakesTheNextObservationPastAnotherCallersCancellation(t *testing.T) {
+// A caller that waited out an observation takes the newest that ended after its call, even one
+// whose caller left while it ran: that one ran on to its end with an answer, and h.ended holds it
+// in place of the one before it. The test holds the second of two late callers in the parking hook
+// until the first has run the next observation and a third caller has started another, left it,
+// and that one has ended.
+func TestHorizonALateCallerTakesTheNewestObservationThatEndedEvenOneItsCallerLeft(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	db, observations, entered, release := heldScriptedHorizonDB(
+	first, lefts := newObservationHold(), newObservationHold()
+	db, observations := holdingScriptedHorizonDB(map[int32]observationHold{1: first, 3: lefts},
 		scriptedObservation{newest: 8, xid: 101, selfProves: true},
 		scriptedObservation{newest: 8, xid: 102, selfProves: true},
-		scriptedObservation{err: context.Canceled},
-		scriptedObservation{newest: 8, xid: 104, selfProves: true},
+		scriptedObservation{newest: 9, xid: 103, selfProves: true},
 	)
 	horizon := NewHorizon(db)
-	// The second caller to park is held before it waits, until the first has run the next
-	// observation and a third caller's cancelled one has ended.
 	parked := make(chan struct{}, 2)
 	late := make(chan struct{})
 	var parks atomic.Int32
@@ -1583,41 +1685,131 @@ func TestHorizonALateCallerTakesTheNextObservationPastAnotherCallersCancellation
 			<-late
 		}
 	}
-	first := make(chan error, 1)
+	firsts := make(chan error, 1)
 	go func() {
 		_, err := horizon.Safe(ctx)
-		first <- err
+		firsts <- err
 	}()
-	receiveBeforeTheDeadline(t, "the first caller's observation to reach the database", entered)
-	errs := make(chan error, 2)
+	testwait.Receive(t, "the first caller's observation to reach the database", first.entered)
+	type answer struct {
+		number uint64
+		err    error
+	}
+	answers := make(chan answer, 2)
 	for range 2 {
 		go func() {
-			_, err := horizon.Safe(ctx)
-			errs <- err
+			number, _, err := horizon.observe(ctx, horizon.observationBoundary())
+			answers <- answer{number, err}
 		}()
 	}
 	for i := range 2 {
-		receiveBeforeTheDeadline(t, fmt.Sprintf("caller %d of 2 to park on the first observation", i+1), parked)
+		testwait.Receive(t, fmt.Sprintf("caller %d of 2 to park on the first observation", i+1), parked)
 	}
-	close(release)
-	if err := receiveBeforeTheDeadline(t, "the Safe that ran the first observation to return", first); err != nil {
-		t.Fatalf("Safe that ran the first observation: %v", err)
+	close(first.release)
+	if err := testwait.Receive(t, "the Safe that started the first observation to return", firsts); err != nil {
+		t.Fatalf("Safe that started the first observation: %v", err)
 	}
-	if err := receiveBeforeTheDeadline(t, "the Safe that ran the next observation to return", errs); err != nil {
-		t.Fatalf("Safe that ran the next observation: %v", err)
+	if got := testwait.Receive(t, "the late caller that started the next observation to return", answers); got.err != nil || got.number != 2 {
+		t.Fatalf("observe of the late caller that started the next observation = observation %d, %v; want observation 2", got.number, got.err)
 	}
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := horizon.Safe(cancelled); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Safe on a cancelled context = %v, want its own cancellation", err)
+	leaving, leave := context.WithCancel(ctx)
+	defer leave()
+	left := make(chan error, 1)
+	go func() {
+		_, err := horizon.Safe(leaving)
+		left <- err
+	}()
+	testwait.Receive(t, "the leaving caller's observation to reach the database", lefts.entered)
+	leave()
+	if err := testwait.Receive(t, "the Safe of the caller that left to return", left); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Safe of a caller that left while its observation ran = %v, want its own cancellation", err)
 	}
+	close(lefts.release)
+	waitForEndedObservation(t, horizon, 3)
 	close(late)
-	if err := receiveBeforeTheDeadline(t, "the Safe of the caller that woke after the cancelled observation ended to return", errs); err != nil {
-		t.Fatalf("Safe of the caller that woke after the cancelled observation ended: %v", err)
+	if got := testwait.Receive(t, "the late caller that woke after the left observation had ended to return", answers); got.err != nil || got.number != 3 {
+		t.Fatalf("observe of the late caller that woke after the observation another caller left had ended = observation %d, %v; want observation 3, the newest that ended", got.number, got.err)
 	}
 	if got := observations.Load(); got != 3 {
-		t.Fatalf("ran %d observations, want 3: the one waited out, the next, which both late callers share, and the cancelled caller's own", got)
+		t.Fatalf("ran %d observations, want 3: the one waited out, the next, and the one the leaving caller started, which the late caller takes", got)
 	}
+}
+
+// A caller's cancellation never reaches the statements of the observation it started, on the
+// database itself: pgx answers a context that ends mid-statement by sending Postgres a
+// CancelRequest, and a backend aborting a cancelled observation crashed CI's PostgreSQL 18.6
+// server. Here the observation waits on the database, between its two reads, on an advisory lock
+// the test holds (pausedHorizonDB), while the caller that started it leaves and another caller
+// waits on it. The caller that left has its own cancellation at once; once the test lets the lock
+// go, the observation commits with its answer, which the other caller takes as observation 1. Had
+// the cancellation reached the statement, the observation would have failed and the other caller
+// would have needed one of its own.
+func TestHorizonAnObservationOnTheDatabaseRunsPastItsCallersCancellation(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	gate := holdObservationGate(ctx, t, database)
+	db := &pausedHorizonDB{HorizonDB: database.Pool}
+	db.armed.Store(true)
+	horizon := NewHorizon(db)
+	parked := make(chan struct{}, 1)
+	horizon.afterObservationParked = func() { parked <- struct{}{} }
+	leaving, leave := context.WithCancel(ctx)
+	defer leave()
+	left := make(chan error, 1)
+	go func() {
+		_, _, err := horizon.observe(leaving, 0)
+		left <- err
+	}()
+	awaitObservationAtGate(ctx, t, database, "between its two reads")
+	type answer struct {
+		number uint64
+		err    error
+	}
+	joined := make(chan answer, 1)
+	go func() {
+		number, _, err := horizon.observe(ctx, 0)
+		joined <- answer{number, err}
+	}()
+	testwait.Receive(t, "the other caller to park on the observation at the gate", parked)
+	leave()
+	if err := testwait.Receive(t, "the observe of the caller that left to return", left); !errors.Is(err, context.Canceled) {
+		t.Fatalf("observe of a caller that left while its observation waited on the database = %v, want its own cancellation", err)
+	}
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatalf("release the gate: %v", err)
+	}
+	if got := testwait.Receive(t, "the observe of the caller that waited on the observation to return", joined); got.err != nil || got.number != 1 {
+		t.Fatalf("observe of a caller that waited on the observation another caller left = observation %d, %v; want observation 1 and no error", got.number, got.err)
+	}
+}
+
+// A Mark whose caller leaves while its batch runs returns the caller's own cancellation at once,
+// and the batch runs on to its end on a context no caller's cancellation ends, so it never
+// reaches markSQL: the batch was sent on such a context, and its results are closed once it ends.
+func TestHorizonAMarkWhoseCallerLeavesRunsItsBatchToItsEnd(t *testing.T) {
+	t.Parallel()
+	scripted, _, entered, release := heldScriptedHorizonDB(scriptedObservation{newest: 8, xid: 101})
+	db := newRecordingHorizonDB(scripted, 1)
+	horizon := NewHorizon(db)
+	leaving, leave := context.WithCancel(t.Context())
+	defer leave()
+	marked := make(chan error, 1)
+	go func() {
+		_, err := horizon.Mark(leaving)
+		marked <- err
+	}()
+	sent := testwait.Receive(t, "the mark's batch to be sent", db.sent)
+	testwait.Receive(t, "the mark's batch to reach the database", entered)
+	leave()
+	if err := sent.Err(); err != nil {
+		t.Fatalf("the mark's batch was sent on a context that its caller's cancellation ended (%v): pgx would cancel markSQL on the server", err)
+	}
+	if err := testwait.Receive(t, "the Mark of the caller that left to return", marked); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Mark of a caller that left while its batch ran = %v, want its own cancellation", err)
+	}
+	close(release)
+	testwait.Receive(t, "the results of the mark whose caller left to be closed", db.closed)
 }
 
 // Await looks next for an observation numbered above every one that had ended when it last read
@@ -2161,9 +2353,11 @@ func (db *persistCountingDB) SendBatch(ctx context.Context, batch *pgx.Batch) pg
 }
 
 // A persist write the database refuses is tried again only once horizonPersistEvery has passed,
-// not by every observation that finds H above what was last written: each try runs on an
-// observer's goroutine for up to horizonPersistTimeout, so a refusing database would otherwise hold
-// a reader up at every observation.
+// not by every observation that finds H above what was last written: each try runs for up to
+// horizonPersistTimeout on a connection beside the horizon's observations, so a refusing database
+// would otherwise cost a write and a connection at every observation. An observation decides its
+// try before its callers have their answer and makes it after, on its own goroutine (run), so the
+// test waits for each try to end before it observes again, counts or moves the clock.
 func TestAFailedPersistIsTriedAgainOnlyOnceEveryPersistInterval(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2194,6 +2388,11 @@ func TestAFailedPersistIsTriedAgainOnlyOnceEveryPersistInterval(t *testing.T) {
 				if _, err := horizon.Safe(ctx); err != nil {
 					t.Fatalf("observe: %v", err)
 				}
+				testwait.Until(t, "the persist write the observation decided to end", func() (bool, bool) {
+					horizon.mu.Lock()
+					defer horizon.mu.Unlock()
+					return horizon.persisting, !horizon.persisting
+				})
 			}
 		}
 	}
