@@ -1,0 +1,307 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// Part B step 7: the largest issues, ranked apart on the clone and on the copy by the bytes
+// GET /api/v1/issues/{key} answers the service identity with no query.
+
+// copyLargestCount is how many largest issues copy.json keeps of each side.
+const copyLargestCount = 20
+
+// copyLargestRule is the ranking's rule as copy.json and the report state it.
+const copyLargestRule = "the 20 issues whose GET /api/v1/issues/{key}, read through a server built at the head as the " +
+	"service identity with no query, answers the most bytes, among the candidates: the issues with the most stored text " +
+	"(their documents' newest versions' markdown, comments, asks and messages, summed by SQL) together with the issues " +
+	"with the most comments plus references (comments rows plus refs and block_refs rows naming the issue); the copy's " +
+	"20 largest each within 10% of the clone issue it copies, and those clone issues the clone's ceil(20 / m) largest"
+
+// copyStoredTextCandidatesSQL is the $1 issues with the most stored text, the probe projects left out.
+const copyStoredTextCandidatesSQL = `
+	select i.key from issues i
+	where i.project_key <> all($2::text[])
+	order by
+		coalesce((select sum(octet_length(v.markdown)) from artifacts a
+			join lateral (select markdown from artifact_versions where artifact_id = a.id order by number desc limit 1) v on true
+			where a.issue_key = i.key), 0)
+		+ coalesce((select sum(octet_length(body)) from comments where issue_key = i.key), 0)
+		+ coalesce((select sum(octet_length(question)) from asks where issue_key = i.key), 0)
+		+ coalesce((select sum(octet_length(body)) from messages where issue_key = i.key), 0) desc,
+		i.key
+	limit $1`
+
+// copyTalkCandidatesSQL is the $1 issues with the most comments plus references.
+const copyTalkCandidatesSQL = `
+	select i.key from issues i
+	where i.project_key <> all($2::text[])
+	order by
+		(select count(*) from comments where issue_key = i.key)
+		+ (select count(*) from refs where to_kind = 'issue' and to_id = i.key)
+		+ (select count(*) from block_refs where to_kind = 'issue' and to_id = i.key) desc,
+		i.key
+	limit $1`
+
+// copyAnswerReader answers the bytes of GET /api/v1/issues/{key} as the service identity.
+type copyAnswerReader func(ctx context.Context, key string) (int64, error)
+
+// httpAnswerReader reads each answer from the server at base with header (the service
+// identity's credential), no query.
+func httpAnswerReader(client *http.Client, base string, header http.Header) copyAnswerReader {
+	return func(ctx context.Context, key string) (int64, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/v1/issues/"+url.PathEscape(key), nil)
+		if err != nil {
+			return 0, err
+		}
+		for name, values := range header {
+			for _, v := range values {
+				req.Header.Add(name, v)
+			}
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer resp.Body.Close()
+		n, err := io.Copy(io.Discard, resp.Body)
+		if err != nil {
+			return 0, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return 0, fmt.Errorf("GET /api/v1/issues/%s answered %d", key, resp.StatusCode)
+		}
+		return n, nil
+	}
+}
+
+// copyCandidateLists are the two candidate lists of a ranking.
+type copyCandidateLists struct {
+	StoredText []string
+	Talk       []string
+}
+
+func readCopyCandidates(ctx context.Context, pool *store.Pool, n int) (copyCandidateLists, error) {
+	var lists copyCandidateLists
+	excluded := []string{probeProjectA, probeProjectB}
+	for _, q := range []struct {
+		sql string
+		out *[]string
+	}{{copyStoredTextCandidatesSQL, &lists.StoredText}, {copyTalkCandidatesSQL, &lists.Talk}} {
+		rows, err := pool.Query(ctx, q.sql, n, excluded)
+		if err != nil {
+			return lists, fmt.Errorf("read candidates: %w", err)
+		}
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				rows.Close()
+				return lists, err
+			}
+			*q.out = append(*q.out, key)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return lists, err
+		}
+	}
+	return lists, nil
+}
+
+// union is both lists, each key once, in the order first met.
+func (l copyCandidateLists) union() []string {
+	out := slices.Clone(l.StoredText)
+	for _, key := range l.Talk {
+		if !slices.Contains(out, key) {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// rankAnswers reads the answer of every key and keeps the copyLargestCount largest, largest first.
+func rankAnswers(ctx context.Context, keys []string, read copyAnswerReader) ([]copyLargeIssue, error) {
+	ranked := make([]copyLargeIssue, 0, len(keys))
+	for _, key := range keys {
+		n, err := read(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		ranked = append(ranked, copyLargeIssue{Key: key, AnswerBytes: n})
+	}
+	slices.SortStableFunc(ranked, func(a, b copyLargeIssue) int {
+		if a.AnswerBytes != b.AnswerBytes {
+			return int(b.AnswerBytes - a.AnswerBytes)
+		}
+		return strings.Compare(a.Key, b.Key)
+	})
+	if len(ranked) > copyLargestCount {
+		ranked = ranked[:copyLargestCount]
+	}
+	return ranked, nil
+}
+
+// rankCloneLargest ranks the clone (the ranking clone, on which a server built at the head
+// serves before anything multiplies) into rec.Largest.Clone.
+func rankCloneLargest(ctx context.Context, pool *store.Pool, rec *copyRecord, candidates int, read copyAnswerReader) error {
+	lists, err := readCopyCandidates(ctx, pool, candidates)
+	if err != nil {
+		return err
+	}
+	largest, err := rankAnswers(ctx, lists.union(), read)
+	if err != nil {
+		return err
+	}
+	rec.Largest.Rule = copyLargestRule
+	rec.Largest.Candidates = candidates
+	rec.Largest.Clone = largest
+	return nil
+}
+
+// rankCopyLargest ranks the copy by the same rule into rec.Largest.Copy, each with the clone issue
+// it copies, and reads each replica of the clone's largest into rec.Largest.Clone.
+func rankCopyLargest(ctx context.Context, pool *store.Pool, rec *copyRecord, candidates int, read copyAnswerReader) error {
+	lists, err := readCopyCandidates(ctx, pool, candidates)
+	if err != nil {
+		return err
+	}
+	largest, err := rankAnswers(ctx, lists.union(), read)
+	if err != nil {
+		return err
+	}
+	spans := rec.projectSpans()
+	for i := range largest {
+		source, _, err := copySourceOf(largest[i].Key, spans)
+		if err != nil {
+			return err
+		}
+		largest[i].Source = source
+	}
+	rec.Largest.Rule = copyLargestRule
+	rec.Largest.Candidates = candidates
+	rec.Largest.Copy = largest
+	for i, issue := range rec.Largest.Clone {
+		project, n, err := splitIssueKey(issue.Key)
+		if err != nil {
+			return err
+		}
+		rec.Largest.Clone[i].Replicas = nil
+		for r := 1; r < rec.Multiple; r++ {
+			key := project + "-" + strconv.Itoa(n+r*spans[project])
+			bytes, err := read(ctx, key)
+			if err != nil {
+				return err
+			}
+			rec.Largest.Clone[i].Replicas = append(rec.Largest.Clone[i].Replicas, copyReplica{Key: key, AnswerBytes: bytes})
+		}
+	}
+	return nil
+}
+
+func (rec *copyRecord) projectSpans() map[string]int {
+	out := make(map[string]int, len(rec.ProjectSpans))
+	for _, s := range rec.ProjectSpans {
+		out[s.Project] = s.Issues
+	}
+	return out
+}
+
+func splitIssueKey(key string) (string, int, error) {
+	i := strings.LastIndexByte(key, '-')
+	if i <= 0 {
+		return "", 0, fmt.Errorf("%q is no issue key", key)
+	}
+	n, err := strconv.Atoi(key[i+1:])
+	if err != nil || n < 1 {
+		return "", 0, fmt.Errorf("%q is no issue key", key)
+	}
+	return key[:i], n, nil
+}
+
+// copySourceOf is the clone issue that issue key of the copy copies, and its replica: P-k is
+// replica (k-1) div N_P of P-((k-1) mod N_P + 1).
+func copySourceOf(key string, spans map[string]int) (string, int, error) {
+	project, k, err := splitIssueKey(key)
+	if err != nil {
+		return "", 0, err
+	}
+	np := spans[project]
+	if np <= 0 {
+		return key, 0, nil
+	}
+	return project + "-" + strconv.Itoa((k-1)%np+1), (k - 1) / np, nil
+}
+
+// checkCopyLargest is the rule c-copy reads (decision 5): each of the copy's largest is within
+// 10% of the clone issue it copies, and those clone issues are the clone's ceil(20 / m) largest.
+func checkCopyLargest(rec *copyRecord) error {
+	if len(rec.Largest.Clone) == 0 || len(rec.Largest.Copy) == 0 {
+		return fmt.Errorf("copy.json ranks %d clone and %d copy issues", len(rec.Largest.Clone), len(rec.Largest.Copy))
+	}
+	cloneBytes := map[string]int64{}
+	for _, issue := range rec.Largest.Clone {
+		cloneBytes[issue.Key] = issue.AnswerBytes
+	}
+	want := int(math.Ceil(float64(copyLargestCount) / float64(max(rec.Multiple, 1))))
+	top := map[string]bool{}
+	for _, issue := range rec.Largest.Clone[:min(want, len(rec.Largest.Clone))] {
+		top[issue.Key] = true
+	}
+	var failures []string
+	sources := map[string]bool{}
+	for _, issue := range rec.Largest.Copy {
+		source, ok := cloneBytes[issue.Source]
+		switch {
+		case !ok:
+			failures = append(failures, fmt.Sprintf("%s copies %s, which is not among the clone's largest", issue.Key, issue.Source))
+		case math.Abs(float64(issue.AnswerBytes-source)) > 0.1*float64(source):
+			failures = append(failures, fmt.Sprintf("%s answers %d bytes, the clone's %s %d", issue.Key, issue.AnswerBytes, issue.Source, source))
+		}
+		sources[issue.Source] = true
+	}
+	for key := range top {
+		if !sources[key] {
+			failures = append(failures, fmt.Sprintf("the clone's %s, among its %d largest, has no replica among the copy's largest", key, want))
+		}
+	}
+	for source := range sources {
+		if !top[source] {
+			failures = append(failures, fmt.Sprintf("the copy's largest copy %s, outside the clone's %d largest", source, want))
+		}
+	}
+	if len(failures) > 0 {
+		slices.Sort(failures)
+		return fmt.Errorf("the copy's largest issues are not copies of the clone's largest: %s", strings.Join(failures, "; "))
+	}
+	return nil
+}
+
+// readProjectSpans reads each project's N_P as the multiply's maps step computes it.
+func readProjectSpans(ctx context.Context, pool *store.Pool) ([]copyProjectSpan, error) {
+	rows, err := pool.Query(ctx, `
+		select p.key, greatest(p.next_number - 1, coalesce(max(i.number), 0))::integer
+		from projects p left join issues i on i.project_key = p.key
+		group by p.key order by p.key`)
+	if err != nil {
+		return nil, fmt.Errorf("read project spans: %w", err)
+	}
+	defer rows.Close()
+	var out []copyProjectSpan
+	for rows.Next() {
+		var s copyProjectSpan
+		if err := rows.Scan(&s.Project, &s.Issues); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}

@@ -1,0 +1,674 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+// copyTestMultiple is the multiple of the plan's Part B tests.
+const copyTestMultiple = 3
+
+// copyTestKinds are the kinds of R1 that copy.json counts, each a table.
+var copyTestKinds = []string{
+	copyKindIssues, copyKindDocuments, copyKindDocumentVersions, copyKindComments, copyKindEvents,
+	copyKindAsks, copyKindResults, copyKindSessionTitles, copyKindSessionOwners,
+}
+
+func countTable(t testing.TB, ctx context.Context, pool *store.Pool, table string) int64 {
+	t.Helper()
+	var n int64
+	if err := pool.QueryRow(ctx, `select count(*) from `+quoteIdent(table)).Scan(&n); err != nil {
+		t.Fatalf("count %s: %v", table, err)
+	}
+	return n
+}
+
+// copySmallTitles are titles that share no word, so the server's possible-duplicate check passes
+// each issue of a small copy source.
+var copySmallTitles = []string{"Harbour crane calibration", "Glacier survey logistics", "Violin bridge repair", "Orchard pruning schedule"}
+
+// writeSmallCopySource writes project key with n (at most four) issues, each with a comment,
+// through a server that stops before the test copies, so no server writes while the copy runs.
+func writeSmallCopySource(t *testing.T, database *store.Store, key string, n int) {
+	t.Helper()
+	t.Run("write "+key, func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		copyTestPost(t, handler, "/api/v1/projects", `{"key":"`+key+`","name":"Copy source"}`)
+		for i := 1; i <= n; i++ {
+			copyTestPost(t, handler, "/api/v1/issues", `{"project":"`+key+`","title":"`+copySmallTitles[i-1]+`","spec":"# Spec\n\nCopied text.\n"}`)
+			copyTestPost(t, handler, "/api/v1/issues/"+key+"-"+strconv.Itoa(i)+"/comments", `{"body":"A comment on the copied issue."}`)
+		}
+	})
+}
+
+// TestCopyShiftsTimesSoAgesAreKept copies a clone whose recovery point is three days old and finds
+// every time moved forward by the time from the recovery point to the copy's start, so an issue's
+// and a comment's age at the copy's start is its age at the recovery point, in the source and in
+// its replica.
+func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "AGE", 1)
+	var issueBefore, commentBefore time.Time
+	if err := database.Pool.QueryRow(ctx, `select created_at from issues where key = 'AGE-1'`).Scan(&issueBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select created_at from comments where issue_key = 'AGE-1'`).Scan(&commentBefore); err != nil {
+		t.Fatal(err)
+	}
+	recovery := time.Now().Add(-72 * time.Hour).UTC()
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: recovery,
+	})
+	if err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	shift := rec.StartedAt.Sub(recovery)
+	if d := time.Duration(rec.TimeShiftSeconds*float64(time.Second)) - shift; d.Abs() > time.Millisecond {
+		t.Errorf("copy.json time_shift_seconds = %f, want %f", rec.TimeShiftSeconds, shift.Seconds())
+	}
+	for _, key := range []string{"AGE-1", "AGE-2"} {
+		var issueAfter, commentAfter time.Time
+		if err := database.Pool.QueryRow(ctx, `select created_at from issues where key = $1`, key).Scan(&issueAfter); err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
+		if err := database.Pool.QueryRow(ctx, `select created_at from comments where issue_key = $1`, key).Scan(&commentAfter); err != nil {
+			t.Fatalf("read the comment of %s: %v", key, err)
+		}
+		for _, c := range []struct {
+			name          string
+			before, after time.Time
+		}{{"issue", issueBefore, issueAfter}, {"comment", commentBefore, commentAfter}} {
+			ageAtRecovery := recovery.Sub(c.before)
+			ageAtStart := rec.StartedAt.Sub(c.after)
+			if (ageAtStart - ageAtRecovery).Abs() > time.Millisecond {
+				t.Errorf("%s of %s: age at the copy's start %s, at the recovery point %s", c.name, key, ageAtStart, ageAtRecovery)
+			}
+		}
+	}
+}
+
+// TestCopyKeepsNextNumberPastEveryIssue copies a project of three issues at m = 3 and finds its
+// next_number past the nine issues, and a new issue in it numbered 10.
+func TestCopyKeepsNextNumberPastEveryIssue(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "NXT", 3)
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true,
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	var next, most, count int
+	if err := database.Pool.QueryRow(ctx, `select p.next_number, max(i.number), count(*) from projects p join issues i on i.project_key = p.key where p.key = 'NXT' group by p.next_number`).Scan(&next, &most, &count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 9 || most != 9 || next != 10 {
+		t.Fatalf("NXT after the copy: %d issues, largest number %d, next_number %d; want 9, 9, 10", count, most, next)
+	}
+	handler := newCopyTestServer(t, database)
+	var created struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(copyTestPost(t, handler, "/api/v1/issues", `{"project":"NXT","title":"After the copy"}`), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Key != "NXT-10" {
+		t.Fatalf("new issue after the copy = %s, want NXT-10", created.Key)
+	}
+}
+
+// TestAFlattenedCopyFailsTheSizeCheck holds a clone's distributions and finds that a copy holding
+// m times each with the same quantiles passes the size check, and that a copy whose counts are
+// right and whose sizes are even (every issue the mean) fails it.
+func TestAFlattenedCopyFailsTheSizeCheck(t *testing.T) {
+	clone := copySizeDistributions{
+		IssueBytes:          copyDistribution{Count: 1000, P50: 2400, P90: 9100, P95: 15000, P99: 61000, Max: 240000},
+		VersionsPerDocument: copyDistribution{Count: 2000, P50: 3, P90: 9, P95: 14, P99: 30, Max: 88},
+		BacklinksPerIssue:   copyDistribution{Count: 1000, P50: 1, P90: 6, P95: 9, P99: 25, Max: 140},
+		AgeBands:            []copyAgeBand{{BelowDays: 7, Count: 120}, {BelowDays: 30, Count: 380}, {BelowDays: 0, Count: 500}},
+	}
+	times := func(d copyDistribution, m int64) copyDistribution { d.Count *= m; return d }
+	good := copySizeDistributions{
+		IssueBytes:          times(clone.IssueBytes, 3),
+		VersionsPerDocument: times(clone.VersionsPerDocument, 3),
+		BacklinksPerIssue:   times(clone.BacklinksPerIssue, 3),
+		AgeBands:            []copyAgeBand{{BelowDays: 7, Count: 360}, {BelowDays: 30, Count: 1140}, {BelowDays: 0, Count: 1500}},
+	}
+	rec := &copyRecord{Multiple: 3, Census: copyCensus{Sizes: copySizes{Clone: clone, Copy: good}}}
+	if err := checkCopySizes(rec); err != nil {
+		t.Fatalf("a copy with the clone's sizes fails the check: %v", err)
+	}
+	flat := good
+	flat.IssueBytes.P50, flat.IssueBytes.P90, flat.IssueBytes.P95, flat.IssueBytes.P99, flat.IssueBytes.Max = 6100, 6100, 6100, 6100, 6100
+	rec.Census.Sizes.Copy = flat
+	if err := checkCopySizes(rec); err == nil || !strings.Contains(err.Error(), "issue_bytes") {
+		t.Fatalf("a flattened copy passes the size check: %v", err)
+	}
+}
+
+// copiedFixtureTemplateKey is the storetest template of the shared fixture copied at
+// copyTestMultiple, built once per test binary and cloned by every test that reads a copy.
+const copiedFixtureTemplateKey = "loadtest-copy-fixture-scale-0.05-copied-m3"
+
+// copyIssueFacts are one clone issue's sizes as the fixture holds them before the copy.
+type copyIssueFacts struct {
+	Project   string
+	Bytes     int64
+	Backlinks int64
+	Versions  string
+	CreatedAt time.Time
+}
+
+// copyCrossLink is a comment of one project's issue whose reference names another project's issue.
+type copyCrossLink struct {
+	Comment, Issue, Target string
+	BodyNamesTarget        bool
+}
+
+// copiedFixtureFacts is what the copied template read of the fixture before it copied it, and the
+// copy's record.
+type copiedFixtureFacts struct {
+	Kinds     map[string]int64
+	NP        map[string]int
+	Issues    map[string]copyIssueFacts
+	CrossLink copyCrossLink
+	Record    *copyRecord
+}
+
+var copiedFixture struct {
+	sync.Mutex
+	facts *copiedFixtureFacts
+}
+
+const copyIssueFactsSQL = `
+	select i.key, i.project_key, i.created_at,
+		octet_length(i.title)
+		+ coalesce((select sum(octet_length(v.markdown)) from artifacts a
+			join lateral (select markdown from artifact_versions where artifact_id = a.id order by number desc limit 1) v on true
+			where a.issue_key = i.key), 0)
+		+ coalesce((select sum(octet_length(body)) from comments where issue_key = i.key), 0)
+		+ coalesce((select sum(octet_length(question)) from asks where issue_key = i.key), 0)
+		+ coalesce((select sum(octet_length(body)) from messages where issue_key = i.key), 0),
+		(select count(*) from refs where to_kind = 'issue' and to_id = i.key),
+		coalesce((select string_agg(a.slug || ':' || (select count(*) from artifact_versions v where v.artifact_id = a.id), ',' order by a.slug)
+			from artifacts a where a.issue_key = i.key), '')
+	from issues i`
+
+func readCopyIssueFacts(ctx context.Context, pool *store.Pool) (map[string]copyIssueFacts, error) {
+	rows, err := pool.Query(ctx, copyIssueFactsSQL)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]copyIssueFacts{}
+	for rows.Next() {
+		var key string
+		var f copyIssueFacts
+		if err := rows.Scan(&key, &f.Project, &f.CreatedAt, &f.Bytes, &f.Backlinks, &f.Versions); err != nil {
+			return nil, err
+		}
+		out[key] = f
+	}
+	return out, rows.Err()
+}
+
+// openCopiedFixture is a clone of the shared fixture as the copy left it at copyTestMultiple, with
+// the clone's recovery point two days before the copy, and what the fixture held before the copy.
+func openCopiedFixture(t *testing.T) (*store.Store, *copiedFixtureFacts) {
+	t.Helper()
+	seedBin := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Target: "../cmd/dispatch-seed"})
+	database := storetest.OpenFrom(t, copiedFixtureTemplateKey, func(databaseURL string) error {
+		if err := populateCopyFixtureTemplate(seedBin, databaseURL); err != nil {
+			return err
+		}
+		ctx := context.Background()
+		source, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		defer source.Pool.Close()
+		facts := &copiedFixtureFacts{Kinds: map[string]int64{}, NP: map[string]int{}}
+		for _, kind := range copyTestKinds {
+			var n int64
+			if err := source.Pool.QueryRow(ctx, `select count(*) from `+quoteIdent(kind)).Scan(&n); err != nil {
+				return err
+			}
+			facts.Kinds[kind] = n
+		}
+		rows, err := source.Pool.Query(ctx, `select key, next_number - 1 from projects`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var key string
+			var np int
+			if err := rows.Scan(&key, &np); err != nil {
+				rows.Close()
+				return err
+			}
+			facts.NP[key] = np
+		}
+		rows.Close()
+		if facts.Issues, err = readCopyIssueFacts(ctx, source.Pool); err != nil {
+			return err
+		}
+		link := &facts.CrossLink
+		if err := source.Pool.QueryRow(ctx, `
+			select c.id::text, c.issue_key, r.to_id, position(r.to_id in c.body) > 0
+			from refs r
+			join comments c on c.id::text = r.from_id
+			join issues si on si.key = c.issue_key
+			join issues ti on ti.key = r.to_id
+			where r.from_kind = 'comment' and r.to_kind = 'issue' and si.project_key <> ti.project_key
+			order by position(r.to_id in c.body) > 0 desc, c.id
+			limit 1`).Scan(&link.Comment, &link.Issue, &link.Target, &link.BodyNamesTarget); err != nil {
+			return fmt.Errorf("find a cross-project reference in the fixture: %w", err)
+		}
+		rec, err := copyDatabase(ctx, storeTestCopyTarget{database: source}, copyOptions{
+			Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true,
+			RecoveryPoint: time.Now().Add(-48 * time.Hour),
+		})
+		if err != nil {
+			return fmt.Errorf("copy the fixture: %w", err)
+		}
+		facts.Record = rec
+		copiedFixture.Lock()
+		copiedFixture.facts = facts
+		copiedFixture.Unlock()
+		return nil
+	})
+	copiedFixture.Lock()
+	defer copiedFixture.Unlock()
+	if copiedFixture.facts == nil {
+		t.Fatal("the copied fixture template was built by no populate of this binary")
+	}
+	return database, copiedFixture.facts
+}
+
+// replicaKey is key's issue in replica r of its project, whose clone held np issues: P-(n + r*np).
+func replicaKey(t testing.TB, key string, np, r int) string {
+	t.Helper()
+	i := strings.LastIndexByte(key, '-')
+	n, err := strconv.Atoi(key[i+1:])
+	if i < 0 || err != nil {
+		t.Fatalf("%q is no issue key", key)
+	}
+	return key[:i] + "-" + strconv.Itoa(n+r*np)
+}
+
+func projectOf(key string) string { return key[:strings.LastIndexByte(key, '-')] }
+
+// replicaUUID is md5(id || ':' || r)::uuid, computed by the database the copy ran on.
+func replicaUUID(t testing.TB, ctx context.Context, pool *store.Pool, id string, r int) string {
+	t.Helper()
+	var out string
+	if err := pool.QueryRow(ctx, `select md5($1 || ':' || $2)::uuid::text`, id, strconv.Itoa(r)).Scan(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestCopyMultipliesEachKindByTheMultiple copies the fixture at m = 3 and finds each kind of R1
+// three times in the copy, both as copy.json counts it and by its table's own count, and each
+// project's issues in each status three times.
+func TestCopyMultipliesEachKindByTheMultiple(t *testing.T) {
+	database, facts := openCopiedFixture(t)
+	ctx := context.Background()
+	recorded := map[string]copyKindCount{}
+	for _, k := range facts.Record.Kinds {
+		recorded[k.Kind] = k
+	}
+	for _, kind := range copyTestKinds {
+		before := facts.Kinds[kind]
+		if before == 0 {
+			t.Fatalf("fixture holds no %s", kind)
+		}
+		after := countTable(t, ctx, database.Pool, kind)
+		if after != copyTestMultiple*before {
+			t.Errorf("%s: copy holds %d, want %d x %d = %d", kind, after, copyTestMultiple, before, copyTestMultiple*before)
+		}
+		if got := recorded[kind]; got.Clone != before || got.Copy != after {
+			t.Errorf("copy.json %s = clone %d copy %d, want clone %d copy %d", kind, got.Clone, got.Copy, before, after)
+		}
+	}
+	for _, s := range facts.Record.Census.IssuesByProjectStatus {
+		if s.Copy != copyTestMultiple*s.Clone {
+			t.Errorf("issues of %s in %s: copy %d, want %d", s.Project, s.Status, s.Copy, copyTestMultiple*s.Clone)
+		}
+	}
+	if facts.Record.Multiple != copyTestMultiple || facts.Record.KeyRule != copyKeyRule || facts.Record.IDRule != copyIDRule {
+		t.Errorf("copy.json multiple %d key rule %q id rule %q", facts.Record.Multiple, facts.Record.KeyRule, facts.Record.IDRule)
+	}
+}
+
+// TestEachReplicaKeepsItsSourcesSizesAndBacklinks finds, for every clone issue and each of its
+// replicas, the same versions per document, the same backlinks, the same age and bytes within 10%
+// (a reference the copy rewrites names a longer key), and the copy's size distributions the
+// clone's times m.
+func TestEachReplicaKeepsItsSourcesSizesAndBacklinks(t *testing.T) {
+	database, facts := openCopiedFixture(t)
+	ctx := context.Background()
+	after, err := readCopyIssueFacts(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shift := time.Duration(facts.Record.TimeShiftSeconds * float64(time.Second))
+	failures := 0
+	for key, src := range facts.Issues {
+		for r := range copyTestMultiple {
+			rk := replicaKey(t, key, facts.NP[src.Project], r)
+			got, ok := after[rk]
+			switch {
+			case !ok:
+				t.Errorf("replica %d of %s (%s) is not in the copy", r, key, rk)
+			case got.Backlinks != src.Backlinks:
+				t.Errorf("%s holds %d backlinks, its source %s %d", rk, got.Backlinks, key, src.Backlinks)
+			case got.Versions != src.Versions:
+				t.Errorf("%s documents' versions %q, its source %s %q", rk, got.Versions, key, src.Versions)
+			case got.Bytes*10 > src.Bytes*11 || got.Bytes*10 < src.Bytes*9:
+				t.Errorf("%s holds %d bytes, its source %s %d", rk, got.Bytes, key, src.Bytes)
+			case got.CreatedAt.Sub(src.CreatedAt.Add(shift)).Abs() > time.Millisecond:
+				t.Errorf("%s was made at %s, its source %s at %s shifted by %s", rk, got.CreatedAt, key, src.CreatedAt, shift)
+			default:
+				continue
+			}
+			if failures++; failures > 20 {
+				t.FailNow()
+			}
+		}
+	}
+	if err := checkCopySizes(facts.Record); err != nil {
+		t.Errorf("the copy fails its size check: %v", err)
+	}
+}
+
+// TestACrossProjectLinkStaysInItsReplica follows a comment of one project's issue that names an
+// issue of another project: each replica of the comment names the target's replica of the same
+// replica, in its reference rows and in its text, and never the clone's target.
+func TestACrossProjectLinkStaysInItsReplica(t *testing.T) {
+	database, facts := openCopiedFixture(t)
+	ctx := context.Background()
+	link := facts.CrossLink
+	for r := 1; r < copyTestMultiple; r++ {
+		comment := replicaUUID(t, ctx, database.Pool, link.Comment, r)
+		target := replicaKey(t, link.Target, facts.NP[projectOf(link.Target)], r)
+		issue := replicaKey(t, link.Issue, facts.NP[projectOf(link.Issue)], r)
+		var issueKey, body string
+		if err := database.Pool.QueryRow(ctx, `select issue_key, body from comments where id = $1::uuid`, comment).Scan(&issueKey, &body); err != nil {
+			t.Fatalf("replica %d of comment %s (%s): %v", r, link.Comment, comment, err)
+		}
+		if issueKey != issue {
+			t.Errorf("replica %d of comment %s is on %s, want %s", r, link.Comment, issueKey, issue)
+		}
+		var toReplica, toClone int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) filter (where to_id = $2), count(*) filter (where to_id = $3)
+			from refs where from_kind = 'comment' and from_id = $1 and to_kind = 'issue'`, comment, target, link.Target).Scan(&toReplica, &toClone); err != nil {
+			t.Fatal(err)
+		}
+		if toReplica != 1 || toClone != 0 {
+			t.Errorf("replica %d of comment %s: %d references to %s and %d to the clone's %s; want 1 and 0", r, link.Comment, toReplica, target, toClone, link.Target)
+		}
+		if link.BodyNamesTarget && (!strings.Contains(body, target) || strings.Contains(body+" ", link.Target+" ")) {
+			t.Errorf("replica %d of comment %s: text %q does not name %s in place of %s", r, link.Comment, body, target, link.Target)
+		}
+	}
+}
+
+// TestNoKeyOrIdIsInTheCopyTwice finds every issue key, document reference key, stored session,
+// event id and uuid id of the copy once, and every issue number inside its project's m*N_P.
+func TestNoKeyOrIdIsInTheCopyTwice(t *testing.T) {
+	database, facts := openCopiedFixture(t)
+	ctx := context.Background()
+	for _, q := range []struct{ name, sql string }{
+		{"issue keys", `select count(*) - count(distinct key) from issues`},
+		{"issue numbers", `select count(*) - count(distinct (project_key, number)) from issues`},
+		{"document reference keys", `select count(*) - count(distinct ref_key) from artifacts`},
+		{"event ids", `select count(*) - count(distinct id) from events`},
+		{"stored sessions", `select count(*) - count(distinct session_id) from session_titles`},
+		{"uuid ids", `select count(*) - count(distinct id) from (
+			select id from artifacts union all select id from artifact_versions union all select id from comments
+			union all select id from asks union all select id from messages union all select id from check_results
+			union all select id from handoffs) ids`},
+	} {
+		var twice int64
+		if err := database.Pool.QueryRow(ctx, q.sql).Scan(&twice); err != nil {
+			t.Fatalf("%s: %v", q.name, err)
+		}
+		if twice != 0 {
+			t.Errorf("%s: %d held twice", q.name, twice)
+		}
+	}
+	for project, np := range facts.NP {
+		var most int
+		if err := database.Pool.QueryRow(ctx, `select coalesce(max(number), 0) from issues where project_key = $1`, project).Scan(&most); err != nil {
+			t.Fatal(err)
+		}
+		if most > copyTestMultiple*np {
+			t.Errorf("%s holds issue number %d past %d x %d", project, most, copyTestMultiple, np)
+		}
+	}
+}
+
+// TestTheCopyedServerReadsAndWritesAReplica starts the server built at the head on the copy,
+// reads a replica issue, comments on it and reads the comment back, and makes a new issue whose
+// number is past the replicas'.
+func TestTheCopyedServerReadsAndWritesAReplica(t *testing.T) {
+	database, facts := openCopiedFixture(t)
+	handler := newCopyTestServer(t, database)
+	source := facts.CrossLink.Issue
+	project := projectOf(source)
+	key := replicaKey(t, source, facts.NP[project], copyTestMultiple-1)
+	get := func(path string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("X-Dispatch-User", "alice")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s -> %d: %s", path, rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	if body := get("/api/v1/issues/" + key); !strings.Contains(body, `"key":"`+key+`"`) {
+		t.Fatalf("GET /api/v1/issues/%s answered another issue: %.300s", key, body)
+	}
+	const words = "A comment written on a replica after the copy."
+	copyTestPost(t, handler, "/api/v1/issues/"+key+"/comments", `{"body":"`+words+`"}`)
+	if body := get("/api/v1/issues/" + key + "/comments"); !strings.Contains(body, words) {
+		t.Fatalf("the comment on %s is not read back: %.300s", key, body)
+	}
+	var created struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(copyTestPost(t, handler, "/api/v1/issues", `{"project":"`+project+`","title":"Written after the copy"}`), &created); err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("%s-%d", project, copyTestMultiple*facts.NP[project]+1); created.Key != want {
+		t.Fatalf("a new issue of %s after the copy is %s, want %s", project, created.Key, want)
+	}
+}
+
+// TestAReindexOfACopiedTextKeepsTheReplicasBacklinks runs the server's reference rebuild over the
+// copy (every comment and document text read again by refs.RebuildAll, which replaces the edges a
+// text no longer names) and finds each replica's backlinks as its source's, and the replica
+// comment's text within 10% of its source's bytes.
+func TestAReindexOfACopiedTextKeepsTheReplicasBacklinks(t *testing.T) {
+	database, facts := openCopiedFixture(t)
+	ctx := context.Background()
+	link := facts.CrossLink
+	comment := replicaUUID(t, ctx, database.Pool, link.Comment, 1)
+	if _, err := refs.ReindexOwed(ctx, database.Pool, refs.Owed{Queue: refs.RefsGrammarOwed, Kind: "comment", ID: comment}, text.Origins{}); err != nil {
+		t.Fatalf("re-index replica comment %s: %v", comment, err)
+	}
+	if _, err := refs.RebuildAll(ctx, database.Pool, text.Origins{}); err != nil {
+		t.Fatalf("rebuild every reference of the copy: %v", err)
+	}
+	after, err := readCopyIssueFacts(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures := 0
+	for key, src := range facts.Issues {
+		for r := range copyTestMultiple {
+			rk := replicaKey(t, key, facts.NP[src.Project], r)
+			if got := after[rk].Backlinks; got != src.Backlinks {
+				t.Errorf("after the rebuild %s holds %d backlinks, its source %s %d", rk, got, key, src.Backlinks)
+				if failures++; failures > 20 {
+					t.FailNow()
+				}
+			}
+		}
+	}
+	var sourceBytes, replicaBytes int
+	if err := database.Pool.QueryRow(ctx, `select octet_length(a.body), octet_length(b.body) from comments a, comments b where a.id = $1::uuid and b.id = $2::uuid`, link.Comment, comment).Scan(&sourceBytes, &replicaBytes); err != nil {
+		t.Fatal(err)
+	}
+	if replicaBytes*10 > sourceBytes*11 || replicaBytes*10 < sourceBytes*9 {
+		t.Errorf("replica comment %s holds %d bytes, its source %d", comment, replicaBytes, sourceBytes)
+	}
+}
+
+// TestAReplicaDocumentOpensWithItsVersionsText opens the room of a replica document whose text
+// the copy rewrote and of one it left as it was, and finds each holding its newest version's
+// markdown, with no version more than its source.
+func TestAReplicaDocumentOpensWithItsVersionsText(t *testing.T) {
+	database, _ := openCopiedFixture(t)
+	ctx := context.Background()
+	persist := docs.NewPgVersioned(database)
+	rows, err := database.Pool.Query(ctx, `
+		with newest as (
+			select distinct on (artifact_id) artifact_id, markdown from artifact_versions order by artifact_id, number desc
+		)
+		select ra.id::text, sa.id::text, rn.markdown, rn.markdown = sn.markdown,
+			(select count(*) from artifact_versions where artifact_id = ra.id),
+			(select count(*) from artifact_versions where artifact_id = sa.id)
+		from artifacts sa
+		join artifacts ra on ra.id = md5(sa.id::text || ':1')::uuid
+		join newest sn on sn.artifact_id = sa.id
+		join newest rn on rn.artifact_id = ra.id
+		where sa.kind = 'doc' and (rn.markdown <> sn.markdown or exists (select 1 from doc_updates u where u.artifact_id = sa.id))
+		order by rn.markdown = sn.markdown, sa.id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type room struct {
+		replica, source, markdown string
+		same                      bool
+		versions, sourceVersions  int
+	}
+	var rewritten, kept *room
+	for rows.Next() {
+		var x room
+		if err := rows.Scan(&x.replica, &x.source, &x.markdown, &x.same, &x.versions, &x.sourceVersions); err != nil {
+			t.Fatal(err)
+		}
+		if !x.same && rewritten == nil {
+			rewritten = &x
+		}
+		if x.same && kept == nil {
+			kept = &x
+		}
+	}
+	rows.Close()
+	if rewritten == nil || kept == nil {
+		t.Fatalf("the copy holds no replica document both rewritten (%v) and kept (%v)", rewritten != nil, kept != nil)
+	}
+	for _, x := range []*room{rewritten, kept} {
+		if x.versions != x.sourceVersions {
+			t.Errorf("replica document %s holds %d versions, its source %d", x.replica, x.versions, x.sourceVersions)
+		}
+		loaded, err := persist.Load(ctx, x.replica)
+		if err != nil {
+			t.Fatalf("open the room of %s: %v", x.replica, err)
+		}
+		doc := crdt.New()
+		if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
+			t.Fatalf("apply the room of %s: %v", x.replica, err)
+		}
+		tree, err := pmdoc.Read(doc.GetXmlFragment("prosemirror"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pmdoc.Render(tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := pmdoc.ParseRendering(x.markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := pmdoc.Render(parsed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("the room of replica document %s (rewritten %v) holds\n%q\nnot its newest version's\n%q", x.replica, !x.same, got, want)
+		}
+	}
+}
+
+// TestCopyResumesWhereItStopped stops a copy after a few of its replicate steps, runs it again
+// under the same copy id, and finds each kind exactly three times, the census the first run
+// counted, and every step of public.loadtest_copy_progress written once.
+func TestCopyResumesWhereItStopped(t *testing.T) {
+	database := openCopyFixture(t)
+	ctx := context.Background()
+	before := map[string]int64{}
+	for _, kind := range copyTestKinds {
+		before[kind] = countTable(t, ctx, database.Pool, kind)
+	}
+	opts := copyOptions{CopyID: "resume-test", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 40}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); !errors.Is(err, errCopyStopped) {
+		t.Fatalf("the first run of the copy ended with %v, want errCopyStopped", err)
+	}
+	var stepsDone int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from public.loadtest_copy_progress where copy_id = 'resume-test' and step = 'replicate'`).Scan(&stepsDone); err != nil {
+		t.Fatal(err)
+	}
+	if stepsDone != 40 {
+		t.Fatalf("the stopped copy wrote %d replicate steps, want 40", stepsDone)
+	}
+	opts.StopAfterSteps = 0
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
+	if err != nil {
+		t.Fatalf("the resumed copy: %v", err)
+	}
+	for _, k := range rec.Kinds {
+		if k.Clone != before[k.Kind] {
+			t.Errorf("the resumed copy's census counts %d %s, the clone held %d", k.Clone, k.Kind, before[k.Kind])
+		}
+	}
+	for _, kind := range copyTestKinds {
+		if after := countTable(t, ctx, database.Pool, kind); after != copyTestMultiple*before[kind] {
+			t.Errorf("%s after the resumed copy: %d, want %d", kind, after, copyTestMultiple*before[kind])
+		}
+	}
+	var twice int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from (select step, table_name, replica from public.loadtest_copy_progress where copy_id = 'resume-test' group by 1, 2, 3 having count(*) > 1) d`).Scan(&twice); err != nil {
+		t.Fatal(err)
+	}
+	if twice != 0 {
+		t.Errorf("%d steps of the copy are written twice", twice)
+	}
+}

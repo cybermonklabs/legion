@@ -159,6 +159,10 @@ func scrubJSONValue(v any, seed *uint64) any {
 		}
 		slices.Sort(keys)
 		for _, k := range keys {
+			if s, ok := x[k].(string); ok && scrubStructuralJSONFields[k] {
+				out[k] = s
+				continue
+			}
 			out[k] = scrubJSONValue(x[k], seed)
 		}
 		return out
@@ -167,13 +171,24 @@ func scrubJSONValue(v any, seed *uint64) any {
 	}
 }
 
-// keepJSONString preserves pure structural values (UUIDs, RFC3339 timestamps, empty strings)
-// that never carry arbitrary user prose or markers.
+// scrubStructuralJSONFields are the JSON fields whose string values name a kind, a state or an
+// item rather than holding prose, which readers of the payload (the keyword fill, the outbox)
+// identify an event's item and kind by.
+var scrubStructuralJSONFields = map[string]bool{
+	"kind": true, "type": true, "status": true, "state": true, "phase": true, "role": true,
+	"visibility": true, "slug": true, "urgency": true, "verdict": true, "surface": true, "mime": true,
+}
+
+// scrubIssueKeyRE is a whole issue key.
+var scrubIssueKeyRE = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[0-9]+$`)
+
+// keepJSONString preserves pure structural values (UUIDs, issue keys, RFC3339 timestamps, empty
+// strings) that never carry arbitrary user prose or markers.
 func keepJSONString(s string) bool {
 	if s == "" {
 		return true
 	}
-	if scrubUUIDRE.MatchString(s) {
+	if scrubUUIDRE.MatchString(s) || scrubIssueKeyRE.MatchString(s) {
 		return true
 	}
 	if _, err := time.Parse(time.RFC3339Nano, s); err == nil {
@@ -448,9 +463,7 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
 	for _, u := range updates {
-		args := make([]any, 0, len(u.newVals)+len(u.pkVals))
-		args = append(args, u.newVals...)
-		args = append(args, u.pkVals...)
+		args := append(slices.Clone(u.newVals), u.pkVals...)
 		if _, err := tx.Exec(ctx, updateSQL, args...); err != nil {
 			return fmt.Errorf("update %s: %w", table, err)
 		}

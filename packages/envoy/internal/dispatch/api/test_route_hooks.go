@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,8 +28,9 @@ import (
 //     access probe must count as a leak (DISPATCH_TEST_PLANT_ITEM).
 //
 // A route is "<METHOD> <pattern>", as the table mounts it (ParseTestRouteHook); empty is none.
-// They reach the server as Deps.TestRouteHooks, so register wraps the hooked routes alone and every
-// other route's handler is mounted as it is.
+// They reach the server as Deps.TestRouteHooks, so register refuses a hook on a route its table
+// does not mount (unmountedTestRouteHooks), wraps the hooked routes alone, and mounts every other
+// route's handler as it is.
 type TestRouteHooks struct {
 	DelayRoute string
 	Delay      time.Duration
@@ -37,22 +39,33 @@ type TestRouteHooks struct {
 }
 
 // ParseTestRouteHook reads one route hook's value, `<METHOD> <pattern>=<argument>`, answering the
-// route as "<METHOD> <pattern>" and the argument as it stands. A route the table does not mount is
-// refused, so a hook can never wait on a route nothing serves: the sockets, the sign-in routes and
-// the probes, mounted beside the table, take no hook either.
+// route as "<METHOD> <pattern>" and the argument as it stands. It reads the value's syntax alone,
+// and the route table not at all: register refuses a route the table does not mount
+// (unmountedTestRouteHooks).
 func ParseTestRouteHook(value string) (route, argument string, err error) {
 	route, argument, ok := strings.Cut(strings.TrimSpace(value), "=")
 	method, pattern, spaced := strings.Cut(strings.TrimSpace(route), " ")
 	if !ok || !spaced || method == "" || strings.TrimSpace(pattern) == "" || strings.TrimSpace(argument) == "" {
 		return "", "", fmt.Errorf("%q is not <METHOD> <pattern>=<value>", value)
 	}
-	route = method + " " + strings.TrimSpace(pattern)
-	for _, mounted := range (&server{}).routes() {
-		if mounted.Method+" "+mounted.Pattern == route {
-			return route, strings.TrimSpace(argument), nil
+	return method + " " + strings.TrimSpace(pattern), strings.TrimSpace(argument), nil
+}
+
+// unmountedTestRouteHooks names each hook of hooks whose route routes, the table register mounts,
+// does not hold, by the setting that sets it, so a hook can never wait on or plant into a route
+// nothing serves: the sockets, the sign-in routes and the probes, mounted beside the table, take no
+// hook either.
+func unmountedTestRouteHooks(hooks TestRouteHooks, routes []apiRoute) []string {
+	var unmounted []string
+	for _, hook := range []struct{ setting, route string }{
+		{"DISPATCH_TEST_ROUTE_DELAY", hooks.DelayRoute},
+		{"DISPATCH_TEST_PLANT_ITEM", hooks.PlantRoute},
+	} {
+		if hook.route != "" && !slices.ContainsFunc(routes, func(mounted apiRoute) bool { return mounted.Method+" "+mounted.Pattern == hook.route }) {
+			unmounted = append(unmounted, hook.setting+": the route table mounts no "+hook.route)
 		}
 	}
-	return "", "", fmt.Errorf("the route table mounts no %s", route)
+	return unmounted
 }
 
 // testRouteHooks is handler, route's own, under the hooks Deps.TestRouteHooks set on route:

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 // The five series a load test judges this server by (cmd/dispatch/README.md, "/metrics"), in the
@@ -33,8 +34,12 @@ var plantedIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
 
 // testRouteHooks reads DISPATCH_TEST_ROUTE_DELAY and DISPATCH_TEST_PLANT_ITEM, each
 // `<METHOD> <pattern>=<value>` (api.ParseTestRouteHook): each is refused without
-// DISPATCH_TEST_HOOKS=1, for a route the API table does not mount, and for a value that is not a
-// positive Go duration or an issue key.
+// DISPATCH_TEST_HOOKS=1 and for a value that is not a positive Go duration or an issue key. It reads
+// their syntax alone: a hook on a route the API table does not mount is refused where the server
+// registers its routes (api.Register), before it serves. Reading the table here would reach every
+// handler from resolveBootConfig, which the copy lock's order guard (api's
+// TestCopyLockComesBeforeEveryPendingRowAndEvent) would then read as an event append ahead of
+// main's boot fix, which takes the copy lock (api.RunParentStatusFixAtBoot).
 func testRouteHooks(env settingValues, testHooksEnabled bool) (api.TestRouteHooks, error) {
 	var hooks api.TestRouteHooks
 	read := func(name string) (route, value string, set bool, err error) {
@@ -153,4 +158,12 @@ func sendCommitStamps(pool *store.Pool) func(ctx context.Context, payloads []str
 		_, err := pool.Exec(ctx, events.NotifyCommits, payloads)
 		return err
 	}
+}
+
+// commitStampListener is the process's stamp listener: a LISTEN on events.CommitsChannel, on a
+// connection of its own from pool's listener connections, whose every notification delivery
+// hears (events.LiveDelivery.Heard). main runs it from its start until its final metrics lines,
+// past the shutdown's wait for the live sockets, so a frame written then still finds its stamp.
+func commitStampListener(delivery *events.LiveDelivery, pool *store.Pool) *pglisten.Listener {
+	return &pglisten.Listener{Owner: "dispatch", Dial: pool.Listener, Channels: []string{events.CommitsChannel}, OnNotify: delivery.Heard}
 }

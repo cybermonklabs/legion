@@ -245,6 +245,11 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		{`insert into document_search (artifact_id, number, created_at, search) values ($1::uuid, 1, now(), to_tsvector('english', $2)) on conflict (artifact_id) do update set search = excluded.search`, []any{privArtID, planted}},
 		{`insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search) values ('issue', $1, $1, 'PRIVDB', 1, 1, now(), $2, 'event', to_tsvector('english', $2)) on conflict (kind, id, event_seq) do update set body = excluded.body, search = excluded.search`, []any{privDBIssue.Key, planted}},
 		{`insert into request_keys (login, idempotency_key, request_digest, method, path, attempt, leased_at, status, headers, response, committed_at) values ('alice', 'ik-priv', 'dig', 'POST', '/api/v1/issues', 1, null, 201, '{}'::jsonb, convert_to($1, 'UTF8'), now()) on conflict (login, idempotency_key) do update set response = excluded.response`, []any{planted}},
+		// Kept tables the server reads that can carry a private project's text (the copy keeps
+		// their rows and replaces the text, principle 5 of the copy rules).
+		{`insert into embedding_issue_sources (key, source) values ($1, $2) on conflict (key) do update set source = excluded.source`, []any{privDBIssue.Key, planted}},
+		{`insert into legion_current (project, issue_key, field, value, observed_at) values ('PRIVDB', $1, 'note', jsonb_build_object('text', $2::text), now())`, []any{privDBIssue.Key, planted}},
+		{`insert into going_requests (author, project, words, ends_at) values ('{"kind":"user","id":"alice"}'::jsonb, 'PRIVDB', $1, now() + interval '1 hour')`, []any{planted}},
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
 			t.Fatalf("plant private marker (%s): %v", stmt.sql, err)
