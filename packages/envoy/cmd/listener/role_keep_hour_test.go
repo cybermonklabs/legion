@@ -357,7 +357,9 @@ func (r *hourRig) register(l *hourListener, sessionID, instance string) {
 
 // deregister deletes sessionID's record through l's DELETE /v1/sessions/<id> and waits until both
 // listeners read the session as not live, so neither forwards to it from a session cache that has
-// not seen the delete yet.
+// not seen the delete yet. It waits first for the consumer delete the route starts after its answer
+// (awaitConsumerDeletes): that delete reads l's session registry and runs on l's session-consumer
+// connection, which the rig closes at its end.
 func (r *hourRig) deregister(l *hourListener, sessionID string) {
 	r.t.Helper()
 	recorder := httptest.NewRecorder()
@@ -365,6 +367,7 @@ func (r *hourRig) deregister(l *hourListener, sessionID string) {
 	if recorder.Code != http.StatusOK {
 		r.t.Fatalf("DELETE /v1/sessions/%s: status %d, body %s", sessionID, recorder.Code, recorder.Body.String())
 	}
+	awaitConsumerDeletes(r.t, l.route.consumers, "the deregistration of "+sessionID+" returns")
 	testwait.Eventually(r.t, "both listeners read "+sessionID+" as not live", func() bool {
 		for _, l := range r.listeners {
 			if _, state := l.harness.sessions.Lookup(sessionID); state == session.Live {

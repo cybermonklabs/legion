@@ -918,6 +918,20 @@ func (w *asOfWorld) hiddenShown(read asOfRead, caller asOfReader, answer asOfAns
 	return ""
 }
 
+// searchAnswerFreshMembers are the members of a search answer that each read makes afresh: the
+// request's own time (took_ms) and the id of the search's own record (search_id). Two reads of
+// one search compare only once each document has neither (dropFreshSearchMembers).
+var searchAnswerFreshMembers = []string{"took_ms", "search_id"}
+
+// dropFreshSearchMembers drops each of searchAnswerFreshMembers from each of docs.
+func dropFreshSearchMembers(docs ...any) {
+	for _, member := range searchAnswerFreshMembers {
+		for _, doc := range docs {
+			dropMember(doc, []string{member})
+		}
+	}
+}
+
 // resolvedAnswerShown says how answer, an answer to read at the cut or as of it, fails to show
 // the ask answered and then resolved before the cut (asOfWorld.resolved) with a snippet that
 // holds no word of its answer (asOfResolvedAnswerWord), and is empty when it shows it so. It holds
@@ -945,7 +959,8 @@ func (w *asOfWorld) resolvedAnswerShown(read asOfRead, answer asOfAnswer) string
 }
 
 // movedSinceTheCut reports whether present, a read after the writes that followed the cut, is not
-// then, the same read at the cut, but for the request's own time (took_ms).
+// then, the same read at the cut, but for the request's own time (took_ms) and a search's record
+// id (search_id), which each search makes afresh.
 func movedSinceTheCut(then, present asOfAnswer) bool {
 	if then.status != present.status {
 		return true
@@ -955,8 +970,7 @@ func movedSinceTheCut(then, present asOfAnswer) bool {
 	if thenErr != nil || presentErr != nil {
 		return !bytes.Equal(then.body, present.body)
 	}
-	dropMember(thenDoc, []string{"took_ms"})
-	dropMember(presentDoc, []string{"took_ms"})
+	dropFreshSearchMembers(thenDoc, presentDoc)
 	return !reflect.DeepEqual(thenDoc, presentDoc)
 }
 
@@ -1003,11 +1017,13 @@ var (
 )
 
 // asOfReadWrites names each write of statements that an as_of read may not make: every write but
-// the DPoP proof's replay row, a personal token's last_used_at and the caches Dispatch rebuilds
-// (text_trees, route_roster). Every read spends a proof, so a trace that holds no insert into
+// the DPoP proof's replay row, a personal token's last_used_at, the caches Dispatch rebuilds
+// (text_trees, route_roster) and a search's record (search_records), which a search at a cut
+// stores at the present, outside the cut (storeSearchRecord), since each search runSearch handles
+// stores one. Every read spends a proof, so a trace that holds no insert into
 // dpop_proofs did not see the read, and says so.
 func asOfReadWrites(statements []string) []string {
-	allowed := map[string]bool{"dpop_proofs": true, "text_trees": true, "route_roster": true}
+	allowed := map[string]bool{"dpop_proofs": true, "text_trees": true, "route_roster": true, "search_records": true}
 	var problems []string
 	proofSpent := false
 	for _, statement := range statements {
@@ -1044,7 +1060,8 @@ type asOfComparison struct {
 // a member it leaves out. Then the two bodies are compared, once each has been brought to what
 // the plan says the as_of answer gives in their place:
 //
-//   - took_ms, the request's own time, is in neither;
+//   - took_ms, the request's own time, and search_id, the id of a search's own record, are in
+//     neither;
 //   - a search that broadened at the cut answers no results, since broadening reads word counts
 //     that keep no history (D2);
 //   - the document removed after the cut is in neither list, and the as_of answer must not hold
@@ -1102,8 +1119,7 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 	problems = append(problems, c.deletedBodies(asOfDoc)...)
 	problems = append(problems, absentButGiven(asOfDoc, absent)...)
 
-	dropMember(thenDoc, []string{"took_ms"})
-	dropMember(asOfDoc, []string{"took_ms"})
+	dropFreshSearchMembers(thenDoc, asOfDoc)
 	broadenedAtTheCut(thenDoc)
 	if c.world.removed != "" {
 		var held int

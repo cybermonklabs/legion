@@ -179,6 +179,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 			t.Fatalf("open the session delivery: %v", err)
 		}
 		t.Cleanup(m.close)
+		awaitConsumerDeletesAtEnd(t, m)
 		m.now = clock.Now
 		return m
 	}

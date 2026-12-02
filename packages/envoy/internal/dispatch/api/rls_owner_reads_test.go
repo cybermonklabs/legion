@@ -65,6 +65,9 @@ var ownerReadRules = []ownerReadRule{
 	{"the membership of a session group of the session the route's actor check accepted, which puts itself in a group or takes itself out (delivery's insertMembers and deleteMembers): its own record of its own write, whose ends are that session and the group the same transaction writes, written as the owner, since delivery_session_group_members' policy refuses a session no viewer but its own sees while a project is private (access.SessionClause); every other member the request names is written under the request role and refused where the caller does not see it; a session group belongs to no project, so no group is hidden from the writer; reads are unchanged, and no statement returns a row the request reads", []string{
 		"internal/dispatch/delivery insertMembers", "internal/dispatch/delivery deleteMembers",
 	}},
+	{"the search records route's reader rule (searchRecordSeenSQL, main's #6508): the page of search_records and the check of its after, whose rule reads the projects the reader does not see - a private project a record's filters name, and every project of the deployment for a record whose search named more projects than it keeps - which the policy of projects hides from the request role; each statement binds the request's viewer and returns only the records that rule passes for it", []string{
+		"internal/dispatch/api server.searchRecordsReach", "internal/dispatch/api server.pageOfSearchRecords",
+	}},
 }
 
 // TestOwnerReadsAreTheListedRules (plan D5, R3): every call of store.AsOwner, store.AsOwnerIn or
