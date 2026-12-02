@@ -572,17 +572,20 @@ export function IssueBoard({
   // (`useDialog`). The plan's `from` is the element the focus stood on in that card, or the one
   // the question took it from. Another dialog gives a move no focus, and nor does a question that
   // took the focus from the body or from another control. The move reads this as it places the
-  // card, before the board draws the card in its new place and so takes the focus off that card.
-  // So a move that ends without placing the card takes no focus later, and nor does a move the
-  // rule's dry run checks first, placed once the dry run answers, where the reader has moved the
-  // focus out of the card by then - a key to another card, a Tab out of the card, a click, a
-  // click on a blank spot that leaves the focus on the body too. A move that takes no focus
-  // leaves the plan of an earlier move as it is: the effect checks that plan against its own
-  // press. The effect runs on the `columns`/`boardLanes` render - the announcement's own render
-  // comes first, before the query observer has notified, and would focus the doomed node. It
-  // moves the focus only while the focus still stands on the plan's `from`, or on the body where
-  // that element's going with the card left it, or where the question's hand-back left it once
-  // that element had gone.
+  // card - or, for a move whose question closed while its chosen change was out, as the read that
+  // carries the landed change writes the card in its new cell - before the board draws the card
+  // in its new place and so takes the focus off that card. So a move that ends without placing
+  // the card, and without a landed change that read writes in its new cell, takes no focus later,
+  // and nor does a move the rule's dry run checks first, placed once the dry run answers, or a
+  // given-up landing told once that read writes the card in its new cell, where the reader has
+  // moved the focus out of the card by then - a key to another card, a Tab out of the card, a
+  // click, a click on a blank spot that leaves the focus on the body too. A move that takes no
+  // focus leaves the plan of an earlier move as it is: the effect checks that plan against its
+  // own press. The effect runs on the `columns`/`boardLanes` render - the announcement's own
+  // render comes first, before the query observer has notified, and would focus the doomed node.
+  // It moves the focus only while the focus still stands on the plan's `from`, or on the body
+  // where that element's going with the card left it, or where the question's hand-back left it
+  // once that element had gone.
   const [announcement, setAnnouncement] = useState("");
   const focusAfterMove = useRef<{
     key: string;
@@ -677,10 +680,12 @@ export function IssueBoard({
     }
     // Each move function tells `placed` (its `onPlaced`) once it has placed the card in the cache:
     // in the call itself, before its request goes out, or, for a move the rule's question checks
-    // first, after the dry run or a choice of the question. So the announcement reads the
-    // optimistic position - the one the user sees - and, after a choice, each other issue it
-    // moved is already in its cell, so the count holds them. A move that ends without placing
-    // the card (kept, cancelled or refused) says nothing and takes no focus.
+    // first, after the dry run or a choice of the question; a move whose question closed while its
+    // chosen change was out tells it once the read that carries the landed change writes the card
+    // in its new cell, just before the board draws it. So the announcement reads the position the
+    // user sees - the optimistic one, or that read's - and, after a choice, each other issue it
+    // moved is already in its cell, so the count holds them. A move that ends without placing the
+    // card (kept, cancelled or refused) says nothing and takes no focus.
     const lane: PriorityLane | undefined = laneId === null ? undefined : laneFromKey(laneId);
     /** Says where the card stands now - its position and count in the visible cell, the one the
      *  user sees, or nothing while it is not in that cell - and, while the focus stands in the

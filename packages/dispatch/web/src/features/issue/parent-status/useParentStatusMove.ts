@@ -100,7 +100,7 @@ export interface StatusMove extends StatusPick {
 /** What a chosen status change comes to once it settles. It never rejects. */
 export type ChosenLanding =
   /** It landed: Dispatch's answer, `null` where it landed with no answer to give, settled once
-   *  the landing has read the issues again (`landStatusChange`). */
+   *  `landStatusChange` has merged the answer and started the issues' read again. */
   | { readonly kind: "landed"; readonly answer: StatusChangeAnswer | null }
   /** It did not land: Dispatch refused it (a `PARENT_STATUS_CONFLICT` of a later step among
    *  them), or the reader stopped it (`SendStoppedError`). `reason` says why in the question's
@@ -120,11 +120,11 @@ export type StatusMoveEnd =
   | { readonly kind: "kept" }
   /** The question closed while a chosen write was still out: Close, Escape, the backdrop, a
    *  navigation, or the surface going away. The write goes on, and `landing` settles once it does
-   *  (`ChosenLanding`): where it landed, after that landing has read the issues again, so the
-   *  surface can finish the move (a board gives up the place the card was dropped at, writes
-   *  none, and says so); where it did not, with why, which a surface that holds a line of its own
-   *  (the board) shows there until the next move. Once the surface has gone, the shell's Pending
-   *  changes shows it. */
+   *  (`ChosenLanding`): where it landed, once `landStatusChange` has merged the answer and
+   *  started the issues' read again, so the surface can finish the move (a board gives up the
+   *  place the card was dropped at, writes none, and says so); where it did not, with why, which
+   *  a surface that holds a line of its own (the board) shows there until the next move. Once the
+   *  surface has gone, the shell's Pending changes shows it. */
   | { readonly kind: "writing"; readonly landing: Promise<ChosenLanding> }
   /** The dry run was refused for another reason than the rule, so nothing was written. */
   | { readonly kind: "refused"; readonly refusal: unknown }
