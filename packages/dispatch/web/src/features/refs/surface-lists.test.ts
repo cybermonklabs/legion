@@ -2223,8 +2223,8 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   {
     file: `${FEATURES}/ask-body/AskBody.tsx`,
     holds:
-      "the page's own word for an answer, the label of the ask form's answer button (`ASK_FORM_WORDS`)",
-    written: "ASK_FORM_WORDS.answer",
+      "the page's own word for an answer, or for saving a changed answer, the label of the ask form's answer button (`ASK_FORM_WORDS`)",
+    written: "answerLabel",
   },
   {
     file: `${FEATURES}/ask-body/AskHandOn.tsx`,
