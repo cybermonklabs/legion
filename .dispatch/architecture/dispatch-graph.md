@@ -1,0 +1,13 @@
+---
+title: Dispatch reference graph
+parent: dispatch-server
+depends_on: [dispatch-lib, dispatch-platform, dispatch-projects]
+paths:
+  - packages/envoy/internal/dispatch/graphstore
+  - packages/envoy/internal/dispatch/graphcensus
+  - packages/envoy/internal/dispatch/prioritystore
+  - packages/envoy/internal/dispatch/workflowstore
+  - packages/envoy/internal/dispatch/pmdoc/schemanodes
+  - packages/envoy/dispatchwire/graph
+---
+The graph module records and reads the links between Dispatch items, the nodes and edges that describe project workflow, and the graph data that document schemas use.
