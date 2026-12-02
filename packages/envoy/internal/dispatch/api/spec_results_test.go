@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
@@ -370,7 +369,7 @@ func newSpecResultsRigOn(t *testing.T, serving testServerOptions) *specResultsRi
 		files:     map[string]map[string]string{specResultsCommit: specResultsFiles},
 		workflows: map[string]map[string]string{specResultsCommit: {specResultsWorkflowPath: specResultsWorkflow}},
 	}
-	_, pemText := githubapptest.Key(t)
+	pemText := fixtureAppPEM(t)
 	serving.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
 	serving.githubAPIBase = github.serve(t)
 	rig := newBrokerTokenRigOn(t, serving)

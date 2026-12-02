@@ -1,4 +1,3 @@
-// gen.ts — regenerate testdata/fixtures.json from testdata/corpus/*.md using the fork's headless engine.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setBlockIdGenerator } from "@legion/proof-editor";

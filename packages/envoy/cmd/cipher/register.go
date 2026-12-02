@@ -26,8 +26,10 @@ import (
 
 // helperConnectPatience is how long cmdRegister retries connecting to a still-starting helper
 // before giving up (or, under --exec, warning and launching anyway) — the launch-ordering case
-// tmux-resurrect hits at boot.
-const helperConnectPatience = 10 * time.Second
+// tmux-resurrect hits at boot. The one file exec_wait_test.go adds to its build of agent-secrets
+// (backoffHook) replaces it, so a row sees the give-up without waiting the whole patience;
+// nothing else changes it.
+var helperConnectPatience = 10 * time.Second
 
 func cmdRegister(args []string, stdout, stderr io.Writer) int {
 	flags := newFlagSet("register", stderr)
