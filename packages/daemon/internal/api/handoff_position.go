@@ -26,9 +26,10 @@ import (
 // completion route judges the head a completion names against it, and the owed route reads it in
 // merging, where a merged pull request is what finishes the phase (record.MergedInMerging), and for
 // the merge forward that holds the asking role (record.MergeForwardHolds) — its production check,
-// nil while none was ever opened, and the record of its newest run that holds a retro Legion
-// opened after the issue's close (record.RunRetro.AfterClose), open or ended, nil while no close
-// opened one.
+// nil while none was ever opened, the record of its newest run that holds a retro Legion opened
+// after the issue's close (record.RunRetro.AfterClose), open or ended, nil while no close opened
+// one, and, for the implementer, the fix that runs beside the issue's step (RunningFixOf), nil
+// while none runs.
 type completionPosition struct {
 	issue          *record.Issue
 	treeGeneration uint64
@@ -42,6 +43,7 @@ type completionPosition struct {
 	pullRequest    *record.PullRequest
 	check          *record.ProductionCheck
 	retro          *record.RunRetro
+	fix            *record.TaskFix
 }
 
 // handoffPosition reads key's position (completionPosition) for role, the completing role or the
@@ -95,10 +97,36 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		if err != nil {
 			return err
 		}
+		// A fix runs the task's first implementation step again, so it is the implementer's work and
+		// no other role's.
+		var fix *record.TaskFix
+		if role == claim.RoleImplementer {
+			if fix, err = RunningFixOf(ctx, tx, s.records, issue, task); err != nil {
+				return err
+			}
+		}
 		position = completionPosition{issue: issue, treeGeneration: root.Generation, lingers: root.Lingers(), task: task, pass: counts.Pass,
 			lastHandoff: record.PhaseRowOf(rows, claim.RoleImplementer).LastHandoff, entry: completing.Entry, entryMovedBack: completing.EntryMovedBack,
-			completed: completing.Completed(), pullRequest: pr, check: check, retro: retro}
+			completed: completing.Completed(), pullRequest: pr, check: check, retro: retro, fix: fix}
 		return nil
 	})
 	return position, err
+}
+
+// RunningFixOf is the fix of issue's running task that runs beside the issue's step, read in tx:
+// the fix the issue record names (record.Issue.RunningFix), in state running with its entry raised
+// on the implementer's phases row, which the task the fix's start queued carries. It is nil while
+// none runs: a fix that still reads its failed job has raised no entry, so no task of it is the
+// implementer's work yet, and an issue with no plan rows (task "") runs no fix. The completion
+// route and the move back read the fix a claim works by it, and the projection the fix the state
+// serves (Issue.Fix), so the three read one fix.
+func RunningFixOf(ctx context.Context, tx pgx.Tx, records record.Store, issue *record.Issue, task string) (*record.TaskFix, error) {
+	if issue.RunningFix == 0 || task == "" {
+		return nil, nil
+	}
+	fix, err := records.RunningFix(ctx, tx, issue.Key, issue.Generation, task)
+	if err != nil || fix == nil || fix.Fix != issue.RunningFix || fix.State != record.FixRunning || fix.Entry == 0 {
+		return nil, err
+	}
+	return fix, nil
 }
