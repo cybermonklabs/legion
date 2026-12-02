@@ -86,6 +86,7 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(taskTakeContract)"),
 	}},
 	{row: "Enabling numbered task delivery", compares: []comparisonSite{
+		comparedIn("internal/daemon/daemon.go", "run", "plan.taskTakeContract != 0"),
 		comparedIn("internal/daemon/supervisor.go", "supervisor.wakeIssueClaims", "s.deps.TaskTakeContract == 0"),
 		comparedIn("internal/supervise/connview.go", "Machine.helloWithoutTask", "m.deps.TaskTakeContract == 0"),
 		comparedIn("internal/supervise/machine.go", "Deps.check", "d.TaskTakeContract < 0"),
