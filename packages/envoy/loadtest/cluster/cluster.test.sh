@@ -203,7 +203,7 @@
 # anything.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits rollout runner-job cloudsql-up cloudsql-broker cloudsql-no-dispatch)
+readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits rollout runner-job cloudsql-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -469,6 +469,21 @@ case $verb in
         fi
         [ ! -f "$FAKE_DIR/lock.json" ] || print_json_file "$FAKE_DIR/lock.json"
         ;;
+      # cluster.sh copy reads the ranking copy's Secret dispatch-copy-<name> with -o jsonpath
+      # ({.data.<key>}), one key a call, and decodes the base64 itself; the password lives only in
+      # the kubectl output, never a command line. The fake answers each key's base64; the password
+      # decodes to FAKE_RANK_SECRET_PW so a part can prove no recorded command line holds it.
+      *"get secret dispatch-copy-"*jsonpath*)
+        rank_val=rankval
+        case $* in
+          *.data.*password*) rank_val=${FAKE_RANK_SECRET_PW:-rank-secret-pw} ;;
+          *.data.*instance*) rank_val=loadtest-clone-rank ;;
+          *.data.*host*) rank_val=10.9.9.9 ;;
+          *.data.*port*) rank_val=5432 ;;
+          *.data.*user*) rank_val=copyuser ;;
+        esac
+        printf '%s' "$rank_val" | base64 | tr -d '\n'
+        ;;
       *jsonpath*)
         # Before "-o json", since "-o jsonpath" holds "-o json" as a substring.
         # get pod -l job-name=runner -o jsonpath: the runner Job's pod name(s), from the file
@@ -540,17 +555,35 @@ case $verb in
       exit 1
     fi
     case $c in
-      # The copy target guard (cloudsql_guard): the runner's sh composes the DSN and runs
-      # loadgen copy -check-target. The fake answers it in place of loadgen: FAKE_GUARD=broker
-      # refuses, naming broker, as the guard refuses a clone that still holds it; any other value
-      # passes. The call is recorded so a part can see the guard ran.
+      # The copy target guard (cloudsql_guard / cluster.sh copy's two guards): the runner's sh
+      # composes the DSN and runs loadgen copy -check-target. The fake answers it in place of
+      # loadgen. The multiply copy's guard composes from env; the ranking copy's carries the marker
+      # "rank-guard" and reads its DSN on standard input. FAKE_GUARD=broker refuses the multiply
+      # copy's guard, FAKE_RANK_GUARD=broker the ranking copy's, naming broker as the guard refuses a
+      # clone that still holds it; any other value passes. Each call is recorded so a part sees it ran.
       *"copy -check-target"*)
         printf '%s\n' "${cmd[*]}" >>"$FAKE_DIR/guard-runs"
-        if [ "${FAKE_GUARD:-pass}" = broker ]; then
+        guard_kind=${FAKE_GUARD:-pass}
+        [[ $c != *rank-guard* ]] || guard_kind=${FAKE_RANK_GUARD:-pass}
+        if [ "$guard_kind" = broker ]; then
           echo 'loadgen copy: refusing Cloud SQL clone: database "broker" still exists (INFRA-7289 deletes every database but dispatch and the system ones before the copy)' >&2
           exit 1
         fi
         exit 0
+        ;;
+      # cluster.sh copy step 2: the clone's ranking through dispatch-rank. The runner reads the
+      # ranking copy's DSN on standard input and runs loadgen copy -rank -rank-side clone, then
+      # touches the step dir's marker so copy --resume skips it; the fake records the call and the
+      # marker without running loadgen.
+      *"copy -rank -rank-side clone"*)
+        printf '%s\n' "${cmd[*]}" >>"$FAKE_DIR/rank-clone-runs"
+        : >"$FAKE_DIR/rank-clone-done"
+        exit 0
+        ;;
+      # cluster.sh copy --resume's read of the step dir's clone-ranking marker (copy_rank_clone_done).
+      'sh -c test -e "$1" sh '*)
+        [ -f "$FAKE_DIR/rank-clone-done" ]
+        exit $?
         ;;
       "sh -c while :; do"*)
         if [ -n "${FAKE_EXEC_FAIL:-}" ]; then
@@ -781,7 +814,14 @@ case $verb in
             exit 1
           fi
         fi
-        echo 0
+        # FAKE_COPY_FULL_FAIL_ONCE: cluster.sh copy's multiply (job copy-multiply) records a
+        # non-zero exit once, so copy --resume re-runs it; later reads of its .rc pass.
+        if [ -n "${FAKE_COPY_FULL_FAIL_ONCE:-}" ] && [ "$c" = "cat /work/logs/copy-multiply.rc" ] && [ ! -f "$FAKE_DIR/copy-full-failed" ]; then
+          : >"$FAKE_DIR/copy-full-failed"
+          echo 1
+        else
+          echo 0
+        fi
         ;;
       "cat /work/logs/"*) echo 'fake runner log' ;;
       "cat /work/seed.json") echo '{"projects": ["LGA"]}' ;;
@@ -1367,7 +1407,8 @@ reset_fake() {
     "$fake/stored-order.log" "$fake/go-dispatch.log" "$fake/go-browsertype.log" "$fake/git.log" \
     "$fake/go-dispatch-tree.log" "$fake/go-subcommands.go" "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" "$fake/lock-get-started" "$fake/lock-get-go" \
     "$fake/identity-probes" "$fake/identity-probe-times" "$fake/identity-answers" "$fake/mint-help.log" "$fake/clock" \
-    "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases"
+    "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
+    "$fake/guard-runs" "$fake/rank-clone-runs" "$fake/rank-clone-done" "$fake/copy-full-failed" "$fake/pods.role.dispatch-rank.json"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture"
   write_pods
   # The runner Job's one pod, as get pod -l job-name=runner answers it; a part that tests the
@@ -2935,7 +2976,7 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
   source "$cluster"
   NS=$ns
   digest=sha256:$(printf '%064d' 7)
-  values=(NAMESPACE=loadtest RUN_ID=lt-20261028t120000-abcd STORAGE_CLASS=premium-rwo
+  values=(NAMESPACE=loadtest RUN_ID=lt-20261028t120000-abcd STORAGE_CLASS=premium-rwo DISPATCH_NAME=dispatch
     "OIDC_ISSUER=http://oidc-issuer.$ns.svc:8080"
     "ENVOY_IMAGE=ghcr.io/cybermonklabs/legion/envoy@$digest" "LISTENER_IMAGE=ghcr.io/cybermonklabs/legion/envoy@$digest"
     "PG_IMAGE=mirror.gcr.io/pgvector/pgvector@$digest" "SOCAT_IMAGE=mirror.gcr.io/alpine/socat@$digest"
@@ -5805,6 +5846,153 @@ FAKE_GUARD=broker run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" 
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the refused cloudsql up exited $RC: $(cat "$tmp/out")"
 pass "a refused target never starts Dispatch: with a refusing guard no kubectl call scales Dispatch above 0 and no Postgres StatefulSet is applied"
+}
+
+# copy_args: cluster.sh copy's flags. --rank-dsn-secret names INFRA-7289's second (ranking) scratch
+# copy; its keys default to up's. The ranking copy's password lives only in its Secret: the fake
+# get secret answers rank_secret_pw as its base64, and a part proves no recorded command line holds
+# the decoded value.
+readonly rank_secret=scratch2 rank_secret_pw='r@nk pw'"'"'!$x' copy_recovery=2026-12-01T04:00:00Z
+copy_args=(--multiple 10 --private-projects ACME,BETA --rank-dsn-secret "$rank_secret" --recovery-point "$copy_recovery")
+
+# copy_write_rank_pod: a running dispatch-rank pod, as find_pod dispatch-rank reads it, so step 2's
+# wait for the ranking Dispatch returns at once.
+copy_write_rank_pod() {
+  jq -n --arg rp dispatch-rank-7a9kq '{items: [{metadata: {name: $rp, labels: {"dispatch-loadtest/role": "dispatch-rank"}},
+    spec: {nodeName: "node-1", containers: [{name: "envoy-dispatch", image: "example.io/x@sha256:00", resources: {}}]},
+    status: {phase: "Running", containerStatuses: [{name: "envoy-dispatch", restartCount: 0, lastState: {}}]}}]}' \
+    >"$fake/pods.role.dispatch-rank.json"
+}
+
+part_copy() {
+# ---- cluster.sh copy: the five steps on the fakes -------------------------------------------------
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-copy
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
+((RC == 0)) || fail "up --database cloudsql exited $RC: $(cat "$tmp/out")"
+run=$(jq -r .data.run "$fake/lock.json")
+run_dir=$LOADTEST_CLUSTER_ROOT/$run
+copy_write_rank_pod
+export FAKE_RANK_SECRET_PW=$rank_secret_pw
+# up ran its own target guard; drop it so a refused copy is seen to run none.
+rm -f "$fake/guard-runs"
+
+# --recovery-point is required and validated, refused by name before any step touches the cluster.
+run_cluster copy --namespace "$ns" --multiple 10 --private-projects ACME,BETA --rank-dsn-secret "$rank_secret"
+((RC != 0)) || fail "copy accepted a missing --recovery-point"
+grep -qF -- 'recovery-point' "$tmp/out" || fail "copy's refusal of a missing --recovery-point does not name it: $(cat "$tmp/out")"
+run_cluster copy --namespace "$ns" --multiple 10 --private-projects ACME,BETA --rank-dsn-secret "$rank_secret" --recovery-point not-a-date
+((RC != 0)) || fail "copy accepted a malformed --recovery-point"
+grep -qF -- 'recovery-point' "$tmp/out" || fail "copy's refusal of a malformed --recovery-point does not name it: $(cat "$tmp/out")"
+[ ! -s "$fake/guard-runs" ] || fail "a refused copy ran a target guard"
+
+# up applied its Dispatch; drop that render so what is left in applied.yaml is cluster.sh copy's.
+rm -f "$fake/applied.yaml"
+run_cluster copy --namespace "$ns" "${copy_args[@]}"
+((RC == 0)) || fail "copy exited $RC: $(cat "$tmp/out")"
+
+# Step 1: both target guards ran, the multiply copy's from env and the ranking copy's (rank-guard)
+# from standard input, each carrying -recovery-point.
+[ "$(grep -c -- 'copy -check-target' "$fake/guard-runs")" = 2 ] ||
+  fail "copy did not run exactly two target guards: $(cat "$fake/guard-runs")"
+grep -q rank-guard "$fake/guard-runs" || fail "copy ran no ranking copy guard (rank-guard): $(cat "$fake/guard-runs")"
+[ "$(grep -c -- "-recovery-point $copy_recovery" "$fake/guard-runs")" = 2 ] ||
+  fail "a target guard lacks -recovery-point $copy_recovery: $(cat "$fake/guard-runs")"
+# Step 2: the ranking Dispatch is manifests/dispatch.yaml rendered with DISPATCH_NAME=dispatch-rank
+# and the ranking copy's Secret, scaled to 1, ranked, scaled to 0, and every object it made deleted.
+grep -q '^# dispatch.yaml:' "$fake/applied.yaml" || fail "copy applied no dispatch.yaml render for the ranking Dispatch"
+for n in dispatch-rank dispatch-rank-pprof dispatch-rank-metrics; do
+  grep -qE "^  name: $n\$" "$fake/applied.yaml" || fail "the ranking render has no object named $n: $(grep -E '^  name:' "$fake/applied.yaml")"
+done
+grep -qE 'dispatch-loadtest/role: dispatch-rank$' "$fake/applied.yaml" || fail "the ranking render's role label is not dispatch-rank"
+grep -q "name: dispatch-copy-$rank_secret" "$fake/applied.yaml" || fail "the ranking render does not read the ranking copy's Secret dispatch-copy-$rank_secret"
+! grep -q "name: dispatch-copy-$cloudsql_secret" "$fake/applied.yaml" || fail "the ranking render reads the multiply copy's Secret, not the ranking copy's"
+grep -qE 'scale deployment dispatch-rank --replicas 1' "$fake/kubectl.log" || fail "copy did not scale the ranking Dispatch to 1"
+[ "$(grep -c -- '-rank -rank-side clone' "$fake/rank-clone-runs")" = 1 ] || fail "copy did not rank the clone once: $(cat "$fake/rank-clone-runs" 2>/dev/null)"
+grep -q -- '-server http://dispatch-rank.loadtest-test.svc:8766' "$fake/rank-clone-runs" || fail "the clone ranking does not go through the dispatch-rank server: $(cat "$fake/rank-clone-runs")"
+grep -q -- "-recovery-point $copy_recovery" "$fake/rank-clone-runs" || fail "the clone ranking lacks -recovery-point $copy_recovery: $(cat "$fake/rank-clone-runs")"
+grep -q -- '-out /work/copy' "$fake/rank-clone-runs" || fail "the clone ranking does not write /work/copy: $(cat "$fake/rank-clone-runs")"
+grep -qE 'scale deployment dispatch-rank --replicas 0' "$fake/kubectl.log" || fail "copy did not scale dispatch-rank to 0"
+grep -qE 'delete deployment dispatch-rank service dispatch-rank dispatch-rank-pprof dispatch-rank-metrics' "$fake/kubectl.log" ||
+  fail "copy did not delete every object the ranking render made: $(grep 'delete deployment dispatch-rank' "$fake/kubectl.log" || echo none)"
+# Steps 3, 4 and 5 ran as runner jobs, in order (each record's first line names its job).
+[ "$(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)" = copy-multiply,copy-probe,copy-seed-finish,copy-rank-copy ] ||
+  fail "copy's runner jobs did not run in order: $(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)"
+grep -qE "/work/loadgen copy .* -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run" "$fake/runner-starts" ||
+  fail "the multiply call lacks -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run: $(grep -- /work/loadgen "$fake/runner-starts")"
+grep -qE '/work/loadgen copy -probe-projects .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||
+  fail "the probe call is not loadgen copy -probe-projects through the copy's Dispatch: $(grep -- /work/loadgen "$fake/runner-starts")"
+grep -qE '/work/loadgen seed-finish -pg-file ' "$fake/runner-starts" ||
+  fail "the seed-finish call is not loadgen seed-finish -pg-file: $(grep -- /work/loadgen "$fake/runner-starts")"
+grep -qE '/work/loadgen copy -rank -rank-side copy .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||
+  fail "the copy ranking is not loadgen copy -rank -rank-side copy through the copy's Dispatch: $(grep -- /work/loadgen "$fake/runner-starts")"
+# Step 4 scaled the copy's Dispatch up (one replica); no step put the ranking copy's password on a
+# command line.
+grep -qE 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "copy did not scale the copy's Dispatch to 1"
+# The multiply, probe and copy-ranking calls carry -recovery-point (seed-finish does not); state.json
+# records the recovery point.
+[ "$(grep -c -- "-recovery-point $copy_recovery" "$fake/runner-starts")" = 3 ] ||
+  fail "the multiply, probe and copy-ranking calls do not all carry -recovery-point $copy_recovery: $(grep -- /work/loadgen "$fake/runner-starts")"
+[ "$(jq -r '.copy.recovery_point' "$run_dir/state.json")" = "$copy_recovery" ] ||
+  fail "state.json does not record the recovery point: $(jq -c .copy "$run_dir/state.json")"
+! grep -rqF -- "$rank_secret_pw" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/runner-starts" "$fake/guard-runs" "$fake/rank-clone-runs" ||
+  fail "a recorded command line holds the ranking copy's password"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the copy run exited $RC: $(cat "$tmp/out")"
+pass "cluster.sh copy runs the five steps in order on the fakes -- both guards, the clone's ranking through dispatch-rank, the multiply, the probe projects and seed-finish through the copy's Dispatch, and the copy's ranking -- each loadgen copy call's flags are right and no command line holds the ranking copy's password"
+}
+
+part_copy_broker() {
+# ---- copy refuses a ranking copy that still holds broker ------------------------------------------
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-copy-broker
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
+((RC == 0)) || fail "up --database cloudsql exited $RC: $(cat "$tmp/out")"
+copy_write_rank_pod
+export FAKE_RANK_SECRET_PW=$rank_secret_pw
+FAKE_RANK_GUARD=broker run_cluster copy --namespace "$ns" "${copy_args[@]}"
+((RC == 1)) || fail "copy with a ranking copy that holds broker exited $RC, not 1: $(cat "$tmp/out")"
+grep -qF broker "$tmp/out" || fail "copy's refusal does not name broker: $(cat "$tmp/out")"
+grep -qF "the ranking copy's target guard refused" "$tmp/out" || fail "copy does not say the ranking copy's guard refused: $(cat "$tmp/out")"
+! grep -qE '^  name: dispatch-rank$' "$fake/applied.yaml" || fail "copy applied the ranking Dispatch although the ranking copy's guard refused"
+! grep -qE 'scale deployment dispatch(-rank)? --replicas [1-9]' "$fake/kubectl.log" ||
+  fail "copy scaled a Dispatch above 0 although the ranking copy's guard refused: $(grep 'scale deployment' "$fake/kubectl.log")"
+[ ! -s "$fake/rank-clone-runs" ] || fail "copy ranked the clone although the ranking copy's guard refused"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the refused copy exited $RC: $(cat "$tmp/out")"
+pass "copy refuses a ranking copy that still holds broker: it exits 1 naming broker, applies no dispatch-rank and scales no Dispatch above 0"
+}
+
+part_copy_resumes() {
+# ---- copy resumes ---------------------------------------------------------------------------------
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-copy-resumes
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
+((RC == 0)) || fail "up --database cloudsql exited $RC: $(cat "$tmp/out")"
+copy_write_rank_pod
+export FAKE_RANK_SECRET_PW=$rank_secret_pw
+# The multiply (step 3) fails once, after the clone's ranking (step 2) is already in the step
+# directory, so copy exits non-zero.
+export FAKE_COPY_FULL_FAIL_ONCE=1
+run_cluster copy --namespace "$ns" "${copy_args[@]}"
+((RC == 1)) || fail "copy whose multiply failed exited $RC, not 1: $(cat "$tmp/out")"
+[ "$(grep -c -- '-rank -rank-side clone' "$fake/rank-clone-runs")" = 1 ] || fail "the first copy did not rank the clone once"
+[ -f "$fake/rank-clone-done" ] || fail "the first copy left no clone-ranking marker in the step directory"
+[ "$(grep -c '^copy-multiply ' "$fake/runner-starts")" = 1 ] || fail "the first copy did not start the multiply once"
+# copy --resume does not rank the clone again (its ranking is in the step directory) and runs the
+# multiply again, which now passes, so steps 4 and 5 run.
+run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume
+((RC == 0)) || fail "copy --resume exited $RC: $(cat "$tmp/out")"
+grep -qF "step 2 is skipped" "$tmp/out" || fail "copy --resume did not skip the clone's ranking: $(cat "$tmp/out")"
+[ "$(grep -c -- '-rank -rank-side clone' "$fake/rank-clone-runs")" = 1 ] || fail "copy --resume ranked the clone again: $(cat "$fake/rank-clone-runs")"
+[ "$(grep -c '^copy-multiply ' "$fake/runner-starts")" = 2 ] || fail "copy --resume did not run the multiply again"
+grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "copy --resume did not reach the copy's ranking (step 5)"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the resumed copy exited $RC: $(cat "$tmp/out")"
+pass "copy resumes: after a failed multiply, copy --resume skips the clone's ranking (already in the step directory) and runs the multiply again, then the probe projects, seed-finish and the copy's ranking"
 }
 
 "part_${cluster_test_part//-/_}"

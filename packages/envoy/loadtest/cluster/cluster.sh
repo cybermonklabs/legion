@@ -78,6 +78,34 @@
 #       maxUnavailable 0), so a replay-mix window keeps its replicas and the clone's database
 #       through the roll (the --rollout-at arm). With LOADTEST_CLUSTER_CHECKER set, that file
 #       becomes the run's stored-order checker for SHA (Prebuilt binaries, below).
+#   cluster.sh copy --namespace NS --multiple M --private-projects KEYS|none --rank-dsn-secret NAME
+#                   --recovery-point RFC3339-UTC [--resume]
+#       Only for a --database cloudsql run. Makes production's data at multiple M on INFRA-7289's
+#       multiply scratch copy (up's --dsn-secret) and ranks both the clone and the copy, in five
+#       steps, every loadgen step run in the runner pod: (1) the target guard on the multiply copy
+#       (again, since copy may run in a later shell than up) and on the ranking copy; (2) the
+#       clone's ranking -- apply dispatch-rank (manifests/dispatch.yaml rendered a second time with
+#       DISPATCH_NAME=dispatch-rank and the ranking copy's DSN Secret, --rank-dsn-secret's
+#       dispatch-copy-NAME, the same key names as up's), scale it to one, wait until it serves,
+#       loadgen copy -rank -rank-side clone through it, then scale it to 0 and delete its Deployment
+#       and its three Services; (3) the multiply, loadgen copy -multiple M -private-projects KEYS,
+#       resumable through public.loadtest_copy_progress under the run id; (4) scale the copy's
+#       Dispatch up (one replica, as the incluster start raises), wait until it serves, then loadgen
+#       copy -probe-projects through it and loadgen seed-finish; (5) loadgen copy -rank -rank-side
+#       copy through it, so copy.json is complete. --recovery-point is the clone's recovery point,
+#       the point the operator gave INFRA-7289's make; it is recorded in state.json and passed to
+#       every loadgen copy call as -recovery-point, and names census-<recovery point>.md and
+#       copy.json's copy. A missing or malformed --recovery-point, --multiple, --private-projects or
+#       --rank-dsn-secret is refused by name before any step. A refused target guard ends copy with
+#       the guard's message, exit 1, and no Dispatch scaled above 0. copy creates and deletes no
+#       instance and no database: INFRA-7289's own Job makes and deletes both scratch copies.
+#       --private-projects 'none' means no private project; --rank-dsn-secret names INFRA-7289's
+#       second (ranking) scratch copy. No part of either Secret is on a command line: the multiply
+#       copy's DSN comes from the runner's secretKeyRef env, the ranking copy's from its Secret on an
+#       exec's standard input. The runner leaves copy.json, census-<recovery point>.md and the two
+#       rankings in its step directory /work/copy; the Job has no Dispatch credential, so a later
+#       item writes them to the Job's log rather than uploading them. --resume skips the clone's
+#       ranking when it is already in /work/copy and runs the multiply again (which itself resumes).
 #   cluster.sh replay-prepare --namespace NS [--manifest FILE] [--from-dir DIR]
 #       INFRA-639's LINUX replay inputs (default manifest ../replay-2026-10-26.json) into the
 #       template database dispatch_replay. Refuses, before it touches the copy, a manifest whose
@@ -731,6 +759,7 @@ declare -A PLACEHOLDER_KIND=(
   [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256 [OMP_SESSION]=label_value
   [DSN_SECRET_NAME]=pod [DSN_HOST_KEY]=secret_key [DSN_PORT_KEY]=secret_key
   [DSN_USER_KEY]=secret_key [DSN_PASSWORD_KEY]=secret_key [DSN_INSTANCE_KEY]=secret_key
+  [DISPATCH_NAME]=pod
 )
 
 # The placeholders that are a label's whole value, on that label's own line
@@ -795,6 +824,7 @@ render_manifest() {
 # OMP_SESSION an empty value, so no pod carries the session label.
 manifest_values() {
   jq -r '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)", "OIDC_ISSUER=\(.oidc_issuer)",
+    "DISPATCH_NAME=dispatch",
     "ENVOY_IMAGE=\(.images.dispatch)", "LISTENER_IMAGE=\(.images.listener)",
     "PG_IMAGE=\(.images.postgres)", "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
@@ -1798,19 +1828,20 @@ rollout_image() {
     die "deployment $d did not finish rolling to $image within $seconds s (kubectl -n $NS describe deployment $d says why)"
 }
 
-# wait_dispatch_healthy [SECONDS]: until Dispatch's /healthz reports ok and nats (at most SECONDS,
-# default 180); its answer goes into HEALTHZ.
+# wait_dispatch_healthy [SECONDS [ROLE]]: until the Dispatch of ROLE (default dispatch; cluster.sh
+# copy passes dispatch-rank for the ranking Dispatch) reports /healthz ok and nats (at most
+# SECONDS, default 180); its answer goes into HEALTHZ.
 wait_dispatch_healthy() {
-  local seconds=${1:-180} pod body=""
+  local seconds=${1:-180} role=${2:-dispatch} pod body=""
   local deadline=$((EPOCHSECONDS + seconds))
   while :; do
-    pod=$(find_pod dispatch || true)
+    pod=$(find_pod "$role" || true)
     if [ -n "$pod" ] && body=$(kube exec "$pod" -c envoy-dispatch -- curl -fsS --max-time 5 http://127.0.0.1:8766/healthz 2>/dev/null) &&
       jq -e '.ok and .nats' <<<"$body" >/dev/null 2>&1; then
       HEALTHZ=$body
       return 0
     fi
-    ((EPOCHSECONDS < deadline)) || die "Dispatch's /healthz did not report ok and nats within $seconds s (last answer: ${body:-none}); kubectl -n $NS logs deployment/dispatch -c envoy-dispatch says why"
+    ((EPOCHSECONDS < deadline)) || die "Dispatch ($role) /healthz did not report ok and nats within $seconds s (last answer: ${body:-none}); kubectl -n $NS logs deployment/$role -c envoy-dispatch says why"
     sleep 3
   done
 }
@@ -1902,6 +1933,224 @@ cloudsql_guard() {
   [ -z "$out" ] || note "$out"
   ((rc == 0)) ||
     die "up --database cloudsql: the copy target guard refused the clone (exit $rc), so Dispatch was not started (it is still at 0 replicas); its message is above"
+}
+
+# ---- the copy (cluster.sh copy) -------------------------------------------------------------------
+#
+# cluster.sh copy makes production's data, at a multiple, on INFRA-7289's multiply scratch copy (up's
+# --dsn-secret), and ranks both the clone (on the ranking scratch copy, --rank-dsn-secret) and the
+# copy, through Dispatch servers of the head's image. Every loadgen step runs in the runner pod and
+# composes the clone's DSN there -- from the runner's own secretKeyRef env (the multiply copy, up's
+# Secret) or from the ranking copy's Secret, read here and piped on standard input -- into a mode-600
+# file; no part of either Secret is on a command line. The runner leaves copy.json,
+# census-<recovery point>.md and the rankings in its step directory COPY_DIR; a later item writes
+# them to the Job's log, since the Job has no Dispatch credential to upload them.
+COPY_DIR=/work/copy
+
+# The clone's recovery point names census-<recovery point>.md and copy.json's copy id. INFRA-7289's
+# Secret holds no recovery point and cluster.sh copy takes no flag for it, so loadgen copy uses its
+# default (the copy's start). -copy-id is the run id, stable across shells, so a resumed copy finds
+# its rows of public.loadtest_copy_progress.
+
+# COPY_DSN_ENV_PREFIX: the runner sh's lines that compose the multiply copy's DSN from the runner's
+# own secretKeyRef env (DSN_HOST, DSN_PORT, DSN_USER, DSN_PASSWORD, from up's Secret) into a
+# mode-600 file "$f", the password single-quoted as pgdsn reads it. The scripts below append their
+# loadgen call, which reads "$f" through -dsn-file or -pg-file.
+# shellcheck disable=SC2016 # expanded by the runner's sh
+COPY_DSN_ENV_PREFIX='esc() { printf %s "$1" | sed -e '"'"'s/\\/\\\\/g'"'"' -e "s/'"'"'/\\\\'"'"'/g"; }
+f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
+trap '"'"'rm -f "$f"'"'"' EXIT
+printf %s "host='"'"'$(esc "$DSN_HOST")'"'"' port='"'"'$(esc "$DSN_PORT")'"'"' user='"'"'$(esc "$DSN_USER")'"'"' password='"'"'$(esc "$DSN_PASSWORD")'"'"' dbname=dispatch sslmode=require" >"$f"'
+
+# COPY_DSN_STDIN_PREFIX: the same, but for the ranking copy, whose five DSN parts (host, port, user,
+# password, instance) cluster.sh reads from its Secret and pipes here one a line, so the runner reads
+# them with the shell builtin read -- never a command line. The instance is DSN_INSTANCE, which the
+# ranking calls pass to loadgen's -instance. Each value must hold no newline (INFRA-7289 writes
+# random parts), the line the protocol rests on.
+# shellcheck disable=SC2016 # expanded by the runner's sh
+COPY_DSN_STDIN_PREFIX='esc() { printf %s "$1" | sed -e '"'"'s/\\/\\\\/g'"'"' -e "s/'"'"'/\\\\'"'"'/g"; }
+IFS= read -r DSN_HOST; IFS= read -r DSN_PORT; IFS= read -r DSN_USER; IFS= read -r DSN_PASSWORD; IFS= read -r DSN_INSTANCE
+f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
+trap '"'"'rm -f "$f"'"'"' EXIT
+printf %s "host='"'"'$(esc "$DSN_HOST")'"'"' port='"'"'$(esc "$DSN_PORT")'"'"' user='"'"'$(esc "$DSN_USER")'"'"' password='"'"'$(esc "$DSN_PASSWORD")'"'"' dbname=dispatch sslmode=require" >"$f"'
+
+# Each loadgen copy call of the copy is built inline in copy_run (and the two guards in
+# copy_guard_self / copy_guard_rank) from a DSN-compose prefix and the call's own flags with their
+# values, so the recorded command line shows each call's flags. The ranking copy's guard carries
+# the marker "# rank-guard" so cluster.test.sh's fake tells it from the multiply copy's guard, since
+# both run loadgen copy -check-target.
+
+# COPY_TARGET_ARGS: the target flags every loadgen copy call of the copy shares, reading the DSN
+# file "$f" and the instance "$DSN_INSTANCE" the DSN prefix composes (the runner's sh variables,
+# kept literal here). copy_run appends each call's own flags with their values, so the recorded
+# command line shows each call's flags.
+# shellcheck disable=SC2016 # $f and $DSN_INSTANCE are the runner's sh variables
+COPY_TARGET_ARGS='-target cloudsql -dsn-file "$f" -instance "$DSN_INSTANCE"'
+
+# copy_load_state: the clone's address and prefix (CS_PROD_ADDRESS, CS_INSTANCE_PREFIX, which the
+# multiply copy's guard, the ranking copy's guard and every loadgen copy call pass) and the ranking
+# copy's Secret and keys (RANK_SECRET and RANK_*_KEY, defaulting the keys to up's), all from
+# state.json. --rank-dsn-secret names INFRA-7289's second scratch copy; its keys default to up's.
+copy_load_state() {
+  CS_PROD_ADDRESS=$(state .cloudsql.prod_address)
+  CS_INSTANCE_PREFIX=$(state .cloudsql.instance_prefix)
+  RANK_SECRET=${OPT[rank-dsn-secret]:-$(state .cloudsql.dsn_secret)}
+  valid gcpname "$RANK_SECRET" || die "copy: --rank-dsn-secret '$RANK_SECRET' is not a name (lowercase letters, digits and '-')"
+  RANK_HOST_KEY=$(state .cloudsql.keys.host)
+  RANK_PORT_KEY=$(state .cloudsql.keys.port)
+  RANK_USER_KEY=$(state .cloudsql.keys.user)
+  RANK_PASSWORD_KEY=$(state .cloudsql.keys.password)
+  RANK_INSTANCE_KEY=$(state .cloudsql.keys.instance)
+}
+
+# copy_rank_dsn_stdin: the ranking copy's five DSN parts, one a line, decoded from its Secret
+# dispatch-copy-<RANK_SECRET>. Each value is read with -o jsonpath (its base64 the kubectl output,
+# never an argument) and decoded; the password never reaches a command line. Fails, naming the
+# Secret, when a part is empty, so a Secret INFRA-7289 did not fill does not open a half DSN.
+copy_rank_dsn_stdin() {
+  local k raw
+  for k in "$RANK_HOST_KEY" "$RANK_PORT_KEY" "$RANK_USER_KEY" "$RANK_PASSWORD_KEY" "$RANK_INSTANCE_KEY"; do
+    raw=$(kube get secret "dispatch-copy-$RANK_SECRET" -o "jsonpath={.data.$k}") ||
+      die "copy: reading the ranking copy's Secret dispatch-copy-$RANK_SECRET failed"
+    [ -n "$raw" ] || die "copy: the ranking copy's Secret dispatch-copy-$RANK_SECRET has no key $k (INFRA-7289 writes host, port, user, password and instance)"
+    printf '%s\n' "$(printf %s "$raw" | base64 -d)"
+  done
+}
+
+# copy_guard_self: the multiply copy's target guard, in the runner, from its own secretKeyRef env.
+# A refusal ends copy with the guard's message and exit 1, before any Dispatch is scaled above 0.
+copy_guard_self() {
+  local out rc=0 script
+  # shellcheck disable=SC2016 # $f and $DSN_INSTANCE (in COPY_TARGET_ARGS) are the runner's sh vars
+  script=$(printf '%s\n/work/loadgen copy -check-target %s -prod-address %s -instance-prefix %s -recovery-point %s\n' \
+    "$COPY_DSN_ENV_PREFIX" "$COPY_TARGET_ARGS" "$CS_PROD_ADDRESS" "$CS_INSTANCE_PREFIX" "$COPY_RECOVERY_POINT")
+  note "copy: checking the multiply copy's target guard in the runner (loadgen copy -check-target, prod-address $CS_PROD_ADDRESS, instance-prefix $CS_INSTANCE_PREFIX)"
+  out=$(runner_exec -i sh -c "$script" sh 2>&1) || rc=$?
+  [ -z "$out" ] || note "$out"
+  ((rc == 0)) ||
+    die "copy: the multiply copy's target guard refused the clone (exit $rc), so no Dispatch was scaled above 0; its message is above"
+}
+
+# copy_guard_rank: the ranking copy's target guard, in the runner, from its Secret on standard
+# input. It runs before dispatch-rank is applied, so a ranking copy that still holds broker, or at
+# production's address or outside the prefix, never starts a Dispatch that would migrate it.
+copy_guard_rank() {
+  local vals out rc=0 script
+  vals=$(copy_rank_dsn_stdin)
+  # shellcheck disable=SC2016 # $f and $DSN_INSTANCE (in COPY_TARGET_ARGS) are the runner's sh vars
+  script=$(printf '# rank-guard\n%s\n/work/loadgen copy -check-target %s -prod-address %s -instance-prefix %s -recovery-point %s\n' \
+    "$COPY_DSN_STDIN_PREFIX" "$COPY_TARGET_ARGS" "$CS_PROD_ADDRESS" "$CS_INSTANCE_PREFIX" "$COPY_RECOVERY_POINT")
+  note "copy: checking the ranking copy's target guard in the runner (loadgen copy -check-target, Secret dispatch-copy-$RANK_SECRET, prod-address $CS_PROD_ADDRESS, instance-prefix $CS_INSTANCE_PREFIX)"
+  out=$(runner_exec -i sh -c "$script" sh <<<"$vals" 2>&1) || rc=$?
+  [ -z "$out" ] || note "$out"
+  ((rc == 0)) ||
+    die "copy: the ranking copy's target guard refused the clone (exit $rc), so no Dispatch was scaled above 0 and dispatch-rank was not applied; its message is above"
+}
+
+# copy_rank_clone_done: whether the clone's ranking is already in the step directory (copy --resume
+# does not rank it again). The runner tests the marker the clone-ranking call writes on success.
+copy_rank_clone_done() {
+  # shellcheck disable=SC2016 # expanded by the runner's sh
+  kube_read exec "$RUNNER_POD" -c runner -- sh -c 'test -e "$1"' sh "$COPY_DIR/rank-clone.done" >/dev/null 2>&1
+}
+
+# apply_dispatch_rank: the ranking Dispatch (dispatch-rank), rendered from the same dispatch.yaml as
+# the copy's Dispatch, with DISPATCH_NAME dispatch-rank and the ranking copy's DSN Secret name and
+# keys in place of the multiply copy's, applied server-side. The override values lead
+# manifest_values so render_manifest's first-match-wins substitution takes them over the standard
+# ones. It renders at 0 replicas (dispatch.yaml); copy scales it to 1.
+apply_dispatch_rank() {
+  local values=()
+  mapfile -t values < <(manifest_values)
+  render_manifest "$MANIFESTS/dispatch.yaml" \
+    "DISPATCH_NAME=dispatch-rank" "DSN_SECRET_NAME=dispatch-copy-$RANK_SECRET" \
+    "DSN_HOST_KEY=$RANK_HOST_KEY" "DSN_PORT_KEY=$RANK_PORT_KEY" "DSN_USER_KEY=$RANK_USER_KEY" \
+    "DSN_PASSWORD_KEY=$RANK_PASSWORD_KEY" "${values[@]}" | kube "${SSA[@]}" >/dev/null ||
+    die "copy: applying dispatch-rank (the ranking Dispatch) failed"
+}
+
+# delete_dispatch_rank: every object the ranking render made -- the Deployment dispatch-rank and the
+# Services dispatch-rank, dispatch-rank-pprof and dispatch-rank-metrics -- removed once the clone's
+# ranking is done. Guarded by the lock, as every write of the copy is: a run the lock no longer
+# names keeps its objects.
+delete_dispatch_rank() {
+  copy_is_ours "the ranking Dispatch dispatch-rank" ||
+    die "copy: refusing to delete dispatch-rank in $NS: the lock does not give this run that Deployment (above)"
+  kube delete deployment dispatch-rank service dispatch-rank dispatch-rank-pprof dispatch-rank-metrics --ignore-not-found >/dev/null ||
+    die "copy: deleting dispatch-rank (its Deployment and Services) failed"
+}
+
+# copy_run: the five steps of cluster.sh copy. A refused guard (step 1) ends it before any Dispatch
+# is scaled above 0. The multiply copy runs one Dispatch, as the incluster path's start_copy raises.
+copy_run() {
+  local multiple=$1 private=$2 resume=$3 recovery_point=$4 rc=0 vals script
+  COPY_RECOVERY_POINT=$recovery_point
+  copy_load_state
+  ensure_daemons
+  put_loadgen
+  # The clone's recovery point (the operator's, given to INFRA-7289's make) names copy.json's copy
+  # id and census-<recovery point>.md; record it and pass it to every loadgen copy call.
+  state_set '.copy = {recovery_point: $rp}' --arg rp "$recovery_point"
+
+  # Step 1: the guard on the multiply copy (again, since copy may run in a later shell than up) and
+  # on the ranking copy, before anything opens either DSN.
+  copy_guard_self
+  copy_guard_rank
+
+  # Step 2: the clone's ranking, through a Dispatch of the head's image on the ranking copy
+  # (dispatch-rank): apply it, wait until it serves, rank, then scale it to 0 and delete it.
+  if "$resume" && copy_rank_clone_done; then
+    note "copy --resume: the clone's ranking is already in the step directory ($COPY_DIR), so step 2 is skipped"
+  else
+    note "copy: ranking the clone through dispatch-rank (loadgen copy -rank -rank-side clone)"
+    apply_dispatch_rank
+    scale_to dispatch-rank 1
+    vals=$(copy_rank_dsn_stdin)
+    # shellcheck disable=SC2016 # $f and $DSN_INSTANCE (in COPY_TARGET_ARGS) are the runner's sh vars
+    script=$(printf '# rank-clone\n%s\n/work/loadgen copy -rank -rank-side clone %s -prod-address %s -instance-prefix %s -recovery-point %s -server http://dispatch-rank.%s.svc:8766 -out %s && touch %s/rank-clone.done\n' \
+      "$COPY_DSN_STDIN_PREFIX" "$COPY_TARGET_ARGS" "$CS_PROD_ADDRESS" "$CS_INSTANCE_PREFIX" "$COPY_RECOVERY_POINT" "$NS" "$COPY_DIR" "$COPY_DIR")
+    runner_exec -t 7200 -i sh -c "$script" sh <<<"$vals" || rc=$?
+    ((rc == 0)) || die "copy: ranking the clone failed (exit $rc); dispatch-rank's logs say why"
+    scale_to dispatch-rank 0
+    delete_dispatch_rank
+  fi
+
+  # Step 3: the multiply, on the copy, with -multiple and -private-projects, resumable.
+  note "copy: multiplying the copy by $multiple (loadgen copy -multiple $multiple -private-projects $private)"
+  # shellcheck disable=SC2016 # $f and $DSN_INSTANCE (in COPY_TARGET_ARGS) are the runner's sh vars
+  script=$(printf '# copy-multiply\n%s\n/work/loadgen copy %s -prod-address %s -instance-prefix %s -recovery-point %s -multiple %s -private-projects %s -out %s -copy-id %s\n' \
+    "$COPY_DSN_ENV_PREFIX" "$COPY_TARGET_ARGS" "$CS_PROD_ADDRESS" "$CS_INSTANCE_PREFIX" "$COPY_RECOVERY_POINT" "$multiple" "$private" "$COPY_DIR" "$RUN")
+  runner_start copy-multiply sh -c "$script" sh
+  rc=$(runner_wait copy-multiply 86400)
+  [ "$rc" = 0 ] || die "copy: the multiply (loadgen copy) ended with $rc; see $RUN_DIR/logs/copy-multiply.log"
+
+  # Step 4: scale the copy's Dispatch up (its replica count from up: one, as start_copy raises),
+  # wait until it serves, then write the probe projects and run seed-finish.
+  scale_to dispatch 1
+  wait_dispatch_healthy
+  note "copy: writing the probe projects through the copy's Dispatch (loadgen copy -probe-projects)"
+  # shellcheck disable=SC2016 # $f and $DSN_INSTANCE (in COPY_TARGET_ARGS) are the runner's sh vars
+  script=$(printf '# copy-probe\n%s\n/work/loadgen copy -probe-projects %s -prod-address %s -instance-prefix %s -recovery-point %s -server http://dispatch.%s.svc:8766 -out %s\n' \
+    "$COPY_DSN_ENV_PREFIX" "$COPY_TARGET_ARGS" "$CS_PROD_ADDRESS" "$CS_INSTANCE_PREFIX" "$COPY_RECOVERY_POINT" "$NS" "$COPY_DIR")
+  runner_start copy-probe sh -c "$script" sh
+  rc=$(runner_wait copy-probe 5400)
+  [ "$rc" = 0 ] || die "copy: loadgen copy -probe-projects ended with $rc; see $RUN_DIR/logs/copy-probe.log"
+  note "copy: finishing the seed on the copy (loadgen seed-finish)"
+  # shellcheck disable=SC2016 # $f is the runner's sh variable
+  script=$(printf '# copy-seed-finish\n%s\n/work/loadgen seed-finish -pg-file "$f" -timeout 15m\n' "$COPY_DSN_ENV_PREFIX")
+  runner_start copy-seed-finish sh -c "$script" sh
+  rc=$(runner_wait copy-seed-finish 2400)
+  [ "$rc" = 0 ] || die "copy: loadgen seed-finish ended with $rc; see $RUN_DIR/logs/copy-seed-finish.log"
+
+  # Step 5: the copy's ranking, through the copy's Dispatch. copy.json is then complete.
+  note "copy: ranking the copy through the copy's Dispatch (loadgen copy -rank -rank-side copy)"
+  # shellcheck disable=SC2016 # $f and $DSN_INSTANCE (in COPY_TARGET_ARGS) are the runner's sh vars
+  script=$(printf '# copy-rank-copy\n%s\n/work/loadgen copy -rank -rank-side copy %s -prod-address %s -instance-prefix %s -recovery-point %s -server http://dispatch.%s.svc:8766 -out %s\n' \
+    "$COPY_DSN_ENV_PREFIX" "$COPY_TARGET_ARGS" "$CS_PROD_ADDRESS" "$CS_INSTANCE_PREFIX" "$COPY_RECOVERY_POINT" "$NS" "$COPY_DIR")
+  runner_start copy-rank-copy sh -c "$script" sh
+  rc=$(runner_wait copy-rank-copy 5400)
+  [ "$rc" = 0 ] || die "copy: loadgen copy -rank -rank-side copy ended with $rc; see $RUN_DIR/logs/copy-rank-copy.log"
+  note "copy done: copy.json, census-<recovery point>.md and the two rankings are in the runner pod at $COPY_DIR; a later item writes them to the Job's log (the Job has no Dispatch credential to upload them)"
 }
 
 # loadgen_mints BIN: die, naming BIN, when its oidc-mint -h lists no -sub <subject>=<file>. up runs
@@ -4306,6 +4555,34 @@ cmd_rollout() {
   fi
 }
 
+# copy: production's data at a multiple on INFRA-7289's multiply scratch copy, with the clone's and
+# the copy's rankings, the probe projects and seed-finish, every loadgen step run in the runner
+# (Part D, the copy). Only for --database cloudsql: it creates and deletes no instance or database
+# (INFRA-7289's own Job makes and deletes both scratch copies). A refused target guard ends it with
+# the guard's message, exit 1, and no Dispatch scaled above 0.
+cmd_copy() {
+  parse "namespace run multiple private-projects rank-dsn-secret recovery-point" "resume" "$@"
+  positional 0 "no positional arguments"
+  local multiple=${OPT[multiple]:-} private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} resume=false key
+  [ -z "${OPT[resume]:-}" ] || resume=true
+  [ -n "$multiple" ] || die "copy: --multiple <m> is required: the corpus multiple (>= 1)"
+  [[ $multiple =~ ^[1-9][0-9]*$ ]] || die "copy: --multiple '$multiple' is not a whole number >= 1"
+  [ -n "$private" ] || die "copy: --private-projects <keys|none> is required: the private project keys to scrub, comma-separated, or 'none' for none"
+  if [ "$private" != none ]; then
+    for key in ${private//,/ }; do
+      [[ $key =~ ^[A-Z][A-Z0-9]*$ ]] || die "copy: --private-projects '$private' holds '$key', which is not a project key (uppercase letters and digits, beginning with a letter) or 'none'"
+    done
+  fi
+  [ -n "${OPT[rank-dsn-secret]:-}" ] || die "copy: --rank-dsn-secret <name> is required: the Secret dispatch-copy-<name> of INFRA-7289's second (ranking) scratch copy in $NS"
+  [ -n "$recovery" ] || die "copy: --recovery-point <RFC3339 UTC> is required: the clone's recovery point, the point the operator gave INFRA-7289's make; it names census-<recovery point>.md and copy.json's copy"
+  valid rfc3339 "$recovery" || die "copy: --recovery-point '$recovery' is not an RFC3339 UTC timestamp (for example 2026-12-01T04:00:00Z)"
+  use_run
+  require_own_issuer
+  [ "$(state '.database // "incluster"')" = cloudsql ] ||
+    die "copy: run $RUN's database is not the Cloud SQL clone (--database incluster); the copy runs only against --database cloudsql"
+  copy_run "$multiple" "$private" "$resume" "$recovery"
+}
+
 # collect: the run's own outputs, read from its directory on this pod. It reaches no pod of the
 # copy (collect_run runs loadgen on this pod and uploads with dispatch), so its run is the one
 # --run names even when the lock names another: a worker whose run is down packs and uploads it
@@ -4526,6 +4803,7 @@ main() {
     db-size) cmd_db_size "$@" ;;
     redeploy) cmd_redeploy "$@" ;;
     rollout) cmd_rollout "$@" ;;
+    copy) cmd_copy "$@" ;;
     replay-prepare) cmd_replay_prepare "$@" ;;
     replay) cmd_replay "$@" ;;
     collect) cmd_collect "$@" ;;
