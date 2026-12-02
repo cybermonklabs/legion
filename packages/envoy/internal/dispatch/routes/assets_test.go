@@ -21,6 +21,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -32,7 +33,7 @@ func bubbleTestRouter(t testing.TB) (http.Handler, *AppContext) {
 	handler, ctx := newTestRouter(t)
 	t.Cleanup(func() {
 		synctest.Wait() // Let any detached read arm its deadline before advancing the clock.
-		time.Sleep(retainedAssetFetchTimeout)
+		synctest.Sleep(retainedAssetFetchTimeout)
 	})
 	return handler, ctx
 }
@@ -276,14 +277,17 @@ func TestStaticHandlerAnswers500WhenTheFilesystemFails(t *testing.T) {
 	}
 }
 
-// slowClient is a browser on a slow link: each write it is sent waits before it lands.
+// slowClient is a browser on a slow link: each write it is sent takes delay before it lands.
 type slowClient struct {
 	*httptest.ResponseRecorder
 	delay time.Duration
 }
 
 func (c slowClient) Write(p []byte) (int, error) {
-	time.Sleep(c.delay)
+	// The slow link's own time, on the bubble's clock (clock.Real is the time package's clock, which
+	// in a bubble is the bubble's): a span that is the row's subject, a download slower than the
+	// fetch bound, and not a wait for a fact. Nothing on the server's side ends it sooner.
+	_ = clock.Real().Sleep(context.Background(), c.delay)
 	return c.ResponseRecorder.Write(p)
 }
 
@@ -554,12 +558,14 @@ type latentStore struct {
 }
 
 func (s latentStore) GetAsset(ctx context.Context, keys []string) (string, []byte, error) {
-	select {
-	case <-time.After(s.delay):
-		return keys[len(keys)-1], s.object, nil
-	case <-ctx.Done():
-		return "", nil, ctx.Err()
+	// The stand-in store's simulated network delay, on the bubble's clock, which the handler's
+	// fetch bound reads too (clock.Real is the time package's clock, the bubble's in a bubble): a
+	// span that is the row's subject, reads that overlap within the bound, and not a wait for a
+	// fact. It ends early, with ctx's error, once the read's bound ends.
+	if err := clock.Real().Sleep(ctx, s.delay); err != nil {
+		return "", nil, err
 	}
+	return keys[len(keys)-1], s.object, nil
 }
 
 // A stale tab opening a route asks for every chunk the route imports at once (the dashboard's
@@ -885,7 +891,8 @@ func TestStaticHandlerHoldsTheReservationOfAnAbandonedRequestUntilItsReadEnds(t 
 		abandonArrivals()
 		// A reservation released early by a timer can let another read start. Check again
 		// just before the waiting requests reach their own bound and can no longer read.
-		time.Sleep(retainedAssetFetchTimeout - time.Nanosecond)
+		testwait.Idle(t, retainedAssetFetchTimeout-time.Nanosecond,
+			"a timer of the handler's own that gives a reservation back early lets another read start only before the waiting requests' fetch bound, retainedAssetFetchTimeout from their start; the span ends a nanosecond short of that bound, so every such timer has fired")
 		abandonArrivals()
 		for _, cancel := range cancels {
 			cancel()

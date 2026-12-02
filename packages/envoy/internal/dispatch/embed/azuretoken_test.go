@@ -13,13 +13,17 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // fakeEntra answers Entra's token endpoint with "token-<n>" for its n-th exchange and records
-// every form it received. expiresIn is sent verbatim as expires_in's JSON value.
+// every form it received. expiresIn is sent verbatim as expires_in's JSON value. Once a row calls
+// holdExchanges, each exchange, counted and recorded as it arrives, is answered only once the row
+// releases it.
 type fakeEntra struct {
 	expiresIn string
-	delay     time.Duration
+	release   <-chan struct{}
 
 	hits  atomic.Int32
 	mu    sync.Mutex
@@ -34,9 +38,38 @@ func (f *fakeEntra) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.forms = append(f.forms, r.PostForm)
 	f.paths = append(f.paths, r.Method+" "+r.URL.Path+" "+r.Header.Get("Content-Type"))
 	f.mu.Unlock()
-	time.Sleep(f.delay)
+	if f.release != nil {
+		<-f.release
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = fmt.Fprintf(w, `{"token_type":"Bearer","expires_in":%s,"access_token":"token-%d"}`, f.expiresIn, n)
+}
+
+// holdExchanges makes each exchange f receives from now on wait, once counted, until the returned
+// release is called. A cleanup calls it too, so a row that fails while an exchange is held still
+// lets that exchange end. Call it after testEntra: cleanups run last first, and the test server's
+// Close, testEntra's cleanup, waits for every exchange it holds.
+func (f *fakeEntra) holdExchanges(t *testing.T) (release func()) {
+	t.Helper()
+	gate := make(chan struct{})
+	f.release = gate
+	release = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	return release
+}
+
+// arrivedContext is a context whose Done closes arrived the first time a caller reads it. Token
+// reads it as it enters its wait for the exchange slot, so a closed arrived says that caller is
+// waiting on the exchange slot or holds it.
+type arrivedContext struct {
+	context.Context
+	arrived chan struct{}
+	once    sync.Once
+}
+
+func (c *arrivedContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.arrived) })
+	return c.Context.Done()
 }
 
 func (f *fakeEntra) form(i int) map[string][]string {
@@ -186,16 +219,34 @@ func TestEntraTokenSourceRereadsTheTokenFileOnEveryExchange(t *testing.T) {
 // TestEntraTokenSourceRunsOneExchangeForConcurrentCallers holds the one exchange open while every
 // caller arrives: they wait for it and share its token rather than each signing in.
 func TestEntraTokenSourceRunsOneExchangeForConcurrentCallers(t *testing.T) {
-	fake := &fakeEntra{expiresIn: "3600", delay: 100 * time.Millisecond}
+	fake := &fakeEntra{expiresIn: "3600"}
 	source, _, _ := testEntra(t, fake, "assertion")
+	release := fake.holdExchanges(t)
 	const callers = 16
 	tokens := make([]string, callers)
 	errs := make([]error, callers)
+	arrivals := make([]*arrivedContext, callers)
 	var wg sync.WaitGroup
 	for i := range callers {
-		wg.Go(func() { tokens[i], errs[i] = source.Token(context.Background()) })
+		arrivals[i] = &arrivedContext{Context: context.Background(), arrived: make(chan struct{})}
+		wg.Go(func() { tokens[i], errs[i] = source.Token(arrivals[i]) })
 	}
-	wg.Wait()
+	// Entra holds the exchange that reached it, so its caller keeps the exchange slot; every other
+	// caller that has entered Token's wait for that slot waits for this exchange.
+	testwait.Until(t, "every caller to arrive while the one exchange is held open", func() (string, bool) {
+		arrived := 0
+		for _, caller := range arrivals {
+			select {
+			case <-caller.arrived:
+				arrived++
+			default:
+			}
+		}
+		hits := fake.hits.Load()
+		return fmt.Sprintf("%d of %d callers arrived, %d exchanges reached Entra", arrived, callers, hits), arrived == callers && hits > 0
+	})
+	release()
+	testwait.Returns(t, "every caller to return once the exchange is answered", wg.Wait)
 	for i := range callers {
 		if errs[i] != nil || tokens[i] != "token-1" {
 			t.Errorf("caller %d: Token() = %q, %v; want token-1", i, tokens[i], errs[i])
@@ -206,17 +257,38 @@ func TestEntraTokenSourceRunsOneExchangeForConcurrentCallers(t *testing.T) {
 	}
 }
 
+// TestEntraTokenSourceStopsWaitingWhenItsContextEnds holds one caller's exchange open at Entra
+// while a second caller, whose context ends 20 ms in, waits for it. Entra lets the exchange go
+// only once the second caller has returned, so that exchange still ran when it stopped waiting.
 func TestEntraTokenSourceStopsWaitingWhenItsContextEnds(t *testing.T) {
-	fake := &fakeEntra{expiresIn: "3600", delay: 300 * time.Millisecond}
+	fake := &fakeEntra{expiresIn: "3600"}
 	source, _, _ := testEntra(t, fake, "assertion")
-	go func() { _, _ = source.Token(context.Background()) }()
-	for fake.hits.Load() == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	release := fake.holdExchanges(t)
+	first := make(chan string, 1)
+	go func() {
+		token, err := source.Token(context.Background())
+		if err != nil {
+			token = "error: " + err.Error()
+		}
+		first <- token
+	}()
+	testwait.Until(t, "the first caller's exchange to reach Entra", func() (int32, bool) {
+		n := fake.hits.Load()
+		return n, n == 1
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := source.Token(ctx); !errors.Is(err, context.DeadlineExceeded) {
+	second := make(chan error, 1)
+	go func() {
+		_, err := source.Token(ctx)
+		second <- err
+	}()
+	if err := testwait.Receive(t, "the caller whose context ended to stop waiting for the held exchange", second); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Token while another exchange runs, context ending = %v, want context.DeadlineExceeded", err)
+	}
+	release()
+	if got := testwait.Receive(t, "the first caller to answer once Entra lets its exchange go", first); got != "token-1" {
+		t.Errorf("the caller whose exchange the other waited on: Token() = %q, want token-1", got)
 	}
 }
 
