@@ -522,11 +522,8 @@ func (s *releasedBetweenReads) IssueSandbox(issue string) (string, bool) {
 // still running on the lane at that read can finish before the transaction reads the view. Its
 // teardown deletes the Sandbox and clears the release's mark, so the view no longer reads the pod
 // as releasing (pods.IdleView.Releasing), and this release changes no claim, so nothing else in
-// the view says the pod is gone. A pass that took its first read as the answer marked a second
-// release of a pod already released, and that release's teardown ran a second time, which is how
-// TestPauseKeepsThePods failed in CI with one pod released twice. The pass asks the runtime again
-// under the transaction's lock, before it marks anything, and holds the pod as
-// unowned_sandbox_gone.
+// the view says the pod is gone. The pass asks the runtime again under the transaction's lock,
+// before it marks anything, and holds the pod as unowned_sandbox_gone.
 //
 // The test marks the release, then runs a second pass whose first read answers present and,
 // before that answer reaches the pass, runs the lane to the end of the release, after which the

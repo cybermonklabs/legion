@@ -392,10 +392,8 @@ func TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop(t *testing.T
 // the same pod that was still running on the lane at that read can finish before the transaction
 // reads the view. A close of a pod with no live claim stops no role and changes no claim, and once
 // its Sandbox suspension has run no row of it is left, so nothing in the view says the pod is
-// gone. A pass that took its first read as the answer queued the close a second time, whose
-// launcher read of a pod that is gone fails and declines a close already done. The pass asks the
-// runtime again under the transaction's lock, before it writes anything, and passes over a pod
-// whose Sandbox is gone, as it passes over one gone at its first read.
+// gone. The pass asks the runtime again under the transaction's lock, before it writes anything,
+// and passes over a pod whose Sandbox is gone, as it passes over one gone at its first read.
 //
 // The test queues the close of TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop,
 // then runs a second pass whose first read answers present and, before that answer reaches the

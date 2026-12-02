@@ -348,8 +348,7 @@ func (w *workflowRuntime) releaseUnownedPods(ctx context.Context) {
 // (pods.IdleView.Releasing), and this release changes no claim, so nothing in the view says the
 // pod is gone. The runtime answers a Sandbox it deleted absent at once
 // (sandbox.Runtime.IssueSandbox), so the read under the lock sees that teardown's delete, and the
-// rule holds the pod as unowned_sandbox_gone rather than marking a second release of it
-// (dispatch://INFRA-6421).
+// rule holds the pod as unowned_sandbox_gone rather than marking a second release of it.
 //
 // A pod the rule kept that was quiet for the whole idle period is recorded as a hold
 // (recordIdleHold), as the idle pass records its own: that is a pod release would have taken and
