@@ -194,8 +194,10 @@ role_app() {
 
 # ---- the proof human on the smoke repository ------------------------------------------------------
 
-# The proof human is the devbox's ordinary gh acting as the sjawhar-agent App, which the dotfiles gh
-# shim routes to only from the operator's own Oh My Pi session. A plain shell's gh is the user's own
+# The proof human is the sjawhar-agent App, reached one of two ways. On a devbox it is the ordinary
+# gh, which the dotfiles gh shim routes to that App only from the operator's own Oh My Pi session. In
+# a Legion issue pod it is the driver's gh run through the broker proxy profile that
+# LEGION_E2E_PROOF_HUMAN_SECRET names (claude-backend-tmux.sh). A plain shell's gh is the user's own
 # login, a Legion pane's is one of Legion's Apps, and a personal GH_TOKEN in the environment makes
 # any session's gh that token's owner. require_proof_human asks gh which account it acts as for the
 # smoke repository and fails the check unless it is the App's bot, in one line naming the account,
@@ -216,9 +218,9 @@ require_proof_human() {
   said=$(<"$work/proof-human.err")
   said=${said//$'\n'/ }
   [ "$login" = "$proof_human_login" ] ||
-    fail "the devbox gh acts as $found for $repo, not the proof human $proof_human_login: run the script from the operator's own Oh My Pi session, not a Legion pane, with no personal GH_TOKEN in its environment${said:+; gh said: $said}"
+    fail "the driver's gh acts as $found for $repo, not the proof human $proof_human_login: run the script from the operator's own Oh My Pi session, not a Legion pane, or in a Legion issue pod with LEGION_E2E_PROOF_HUMAN_SECRET naming the proof human's broker proxy profile, with no personal GH_TOKEN in its environment${said:+; gh said: $said}"
   proof_human=$login
-  note "the proof human: the devbox gh acts as $login for $repo"
+  note "the proof human: the driver's gh acts as $login for $repo"
 }
 
 # smoke_branch_state BRANCH prints `present` when the smoke repository has the branch BRANCH and
