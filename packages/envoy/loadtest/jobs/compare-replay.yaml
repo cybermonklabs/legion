@@ -100,6 +100,11 @@ spec:
         volumeMounts:
         - name: scratch
           mountPath: /scratch
+        # Postgres puts the dynamic shared memory of parallel work (vacuum, analyze, queries) in
+        # /dev/shm. The container's default /dev/shm refused the prepare's `vacuum analyze` a 66 MB
+        # segment: "No space left on device" (run infra7301-ea808735, 2026-12-02).
+        - name: shm
+          mountPath: /dev/shm
       volumes:
       - name: scratch
         ephemeral:
@@ -109,3 +114,5 @@ spec:
               storageClassName: build-scratch
               resources:
                 requests: {storage: 40Gi}
+      - name: shm
+        emptyDir: {medium: Memory, sizeLimit: 2Gi}
