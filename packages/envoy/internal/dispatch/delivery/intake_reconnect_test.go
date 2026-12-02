@@ -353,7 +353,7 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	holderLeases.cut.Store(true)
 	releaseHolder()
 	waitFor(t, func() bool {
-		return storedPullRequests(t, ctx, pool, handlerFinishedNumber) == 1 && keyedRunnerIdle(holder)
+		return keyedRunnerIdle(holder) && storedPullRequests(t, ctx, pool, handlerFinishedNumber) == 1
 	}, func() string {
 		return fmt.Sprintf("the holder's handler never ended during the outage: acme/widgets#%d has %d row(s), want 1, and every handling of the holder's has ended, its acknowledgement or the hand-back a refused one makes answered = %t, want true",
 			handlerFinishedNumber, storedPullRequests(t, ctx, pool, handlerFinishedNumber), keyedRunnerIdle(holder))

@@ -343,18 +343,27 @@ func testID(t testing.TB) string {
 // logs and writes before it acknowledges, so what a message caused is in place by then.
 func awaitAcknowledged(t *testing.T, natsClient *bus.Client) {
 	t.Helper()
-	stream, err := natsClient.JS().StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatalf("read the stream: %v", err)
-	}
-	last := stream.State.LastSeq
-	var info *natsgo.ConsumerInfo
+	last := streamLastSeq(t, natsClient)
+	var (
+		info *natsgo.ConsumerInfo
+		err  error
+	)
 	waitFor(t, func() bool {
 		info, err = natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0
 	}, func() string {
 		return fmt.Sprintf("intake has not acknowledged through stream sequence %d: %+v, %v", last, info, err)
 	})
+}
+
+// streamLastSeq reads the last sequence of the test's stream, as StreamInfo reports it.
+func streamLastSeq(t *testing.T, client *bus.Client) uint64 {
+	t.Helper()
+	stream, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	return stream.State.LastSeq
 }
 
 // captureIntakeLogs points the logger of every intake the test builds after it (tuningFor), and

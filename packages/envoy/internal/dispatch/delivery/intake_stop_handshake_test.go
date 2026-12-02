@@ -958,6 +958,15 @@ func queuedBehindKeys(delivery *intakeDelivery) int {
 	return queued
 }
 
+// keysIdle reports whether delivery's keyed runner holds no key, read under the runner's lock
+// (keyedRunner.queued): a key keeps its entry while its goroutine has a message in its handler or
+// one waiting behind it, so no key is no handler of delivery running and none waiting.
+func keysIdle(delivery *intakeDelivery) bool {
+	delivery.keys.mu.Lock()
+	defer delivery.keys.mu.Unlock()
+	return len(delivery.keys.queued) == 0
+}
+
 // stopReleased reports whether delivery's stop has dealt with the messages it held, so it is past
 // its hand-backs, waiting for its drain to end.
 func stopReleased(delivery *intakeDelivery) bool {

@@ -19,10 +19,11 @@ import (
 // stores and answers publishes.
 const streamSignal = testnats.Point("stream.signal")
 
-// signalStream is the row's stream, and signalSubject the one subject it publishes on.
+// signalStream is the stream the row uses, heldStream's, and signalSubject the one subject of it
+// the row publishes on.
 const (
-	signalStream  = "SIGNAL"
-	signalSubject = "signal.one"
+	signalStream  = "HOLD"
+	signalSubject = "hold.signal"
 )
 
 // A publish to a stream is answered before the stream's consumers count its message. nats-server
@@ -34,10 +35,10 @@ const (
 // forced-order step hooks, orders them the same way (stream.go:4656, 4761, 4766 and 4826;
 // consumer.go:5469). So a ConsumerInfo read after the publish has returned and before that signal
 // shows the message neither pending nor delivered: a durable that had acknowledged everything
-// before it reads as having nothing left. The waits awaitEverythingAcknowledged and
-// awaitAcknowledged in internal/dispatch/delivery rest on this: each reads the stream's last
-// sequence first and waits for the durable's ack floor to reach it, which a read in that gap does
-// not show, rather than for the durable's counts alone, which a read in that gap does show.
+// before it reads as having nothing left. The wait awaitEverythingAcknowledged in
+// internal/dispatch/delivery rests on this: it reads the stream's last sequence first and waits
+// for the durable's ack floor to reach it, which a read in that gap does not show, rather than for
+// the durable's counts alone, which a read in that gap does show.
 //
 // Each case reads a push durable of its own, with explicit acks and no subscriber, so the server
 // delivers nothing and a message it counts stays pending. Each is made with DeliverNew just before
@@ -50,17 +51,7 @@ const (
 // sequence is the answered one and the durable's ack floor is below it, so the condition that wait
 // reads now does not hold. Released, the durable counts the message pending.
 func TestForcedOrderAPublishIsAnsweredBeforeItsConsumersCountIt(t *testing.T) {
-	srv, uri := testnats.Start(t)
-	hooks := testnats.Hook(t)
-	conn := testnats.Connect(t, uri)
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("JetStream: %v", err)
-	}
-	if _, err := js.AddStream(&natsgo.StreamConfig{Name: signalStream, Subjects: []string{"signal.>"}}); err != nil {
-		t.Fatalf("create the stream: %v", err)
-	}
+	srv, hooks, _, js := heldStream(t)
 
 	// Control: no hold, so the signal of the answered publish counts the message pending.
 	signalDurable(t, js, "CONTROL")
@@ -89,8 +80,8 @@ func TestForcedOrderAPublishIsAnsweredBeforeItsConsumersCountIt(t *testing.T) {
 	}
 	info := consumerInfo(t, js, "HELD")
 	if !everythingAcknowledged(info, 0) {
-		t.Fatalf("while the signal of the answered publish is held, durable HELD reads %s: nats-server %s counts a message before its signal, so the reason awaitEverythingAcknowledged and awaitAcknowledged give for reading the stream first should be read again",
-			durableState(info), natsserver.VERSION)
+		t.Fatalf("while the signal of the answered publish is held, durable HELD reads %s: nats-server %s counts a message before its signal, so the reason awaitEverythingAcknowledged gives for reading the stream first should be read again",
+			position(info), natsserver.VERSION)
 	}
 	last := lastSequence(t, js)
 	if last != ack.Sequence {
@@ -98,7 +89,7 @@ func TestForcedOrderAPublishIsAnsweredBeforeItsConsumersCountIt(t *testing.T) {
 	}
 	if everythingAcknowledged(info, last) {
 		t.Fatalf("while the signal of the message at stream sequence %d is held, durable HELD meets awaitEverythingAcknowledged's condition through that sequence (%s): the wait would pass before the message is delivered",
-			last, durableState(info))
+			last, position(info))
 	}
 	hold.Release()
 	awaitPending(t, js, "HELD", 1)
@@ -155,12 +146,6 @@ func awaitPending(t *testing.T, js natsgo.JetStreamContext, durable string, want
 		if err != nil {
 			return err.Error(), false
 		}
-		return durableState(info), info.NumPending == want
+		return position(info), info.NumPending == want
 	})
-}
-
-// durableState is a durable's numbering and counts, for a log line or a failure.
-func durableState(info *natsgo.ConsumerInfo) string {
-	return fmt.Sprintf("delivered %d (stream %d), ack floor %d (stream %d), %d outstanding, %d pending",
-		info.Delivered.Consumer, info.Delivered.Stream, info.AckFloor.Consumer, info.AckFloor.Stream, info.NumAckPending, info.NumPending)
 }

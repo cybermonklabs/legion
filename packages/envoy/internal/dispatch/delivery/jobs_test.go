@@ -825,13 +825,6 @@ func TestAJobEventHandledAfterTheIntakeStoppedIsHandedBackToTheNextHolderAtOnce(
 		}
 		return info
 	}
-	// True once no handler of the delivery is running and none is queued: a key keeps its entry
-	// while its goroutine has anything left to handle (keyedRunner).
-	runnerIdle := func() bool {
-		delivery.keys.mu.Lock()
-		defer delivery.keys.mu.Unlock()
-		return len(delivery.keys.queued) == 0
-	}
 
 	// The event in hand when the context ends: a tracked run's, which reaches the read it
 	// schedules, where the clock holds it.
@@ -869,7 +862,7 @@ func TestAJobEventHandledAfterTheIntakeStoppedIsHandedBackToTheNextHolderAtOnce(
 		t.Fatal("the delivery was already stopping, so the row would measure the stop's own guard rather than the moment before it")
 	}
 	close(clock.release)
-	waitFor(t, runnerIdle, func() string {
+	waitFor(t, func() bool { return keysIdle(delivery) }, func() string {
 		return fmt.Sprintf("the job event under test was never handled: %+v", consumer())
 	})
 

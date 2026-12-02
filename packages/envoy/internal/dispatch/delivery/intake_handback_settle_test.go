@@ -374,11 +374,6 @@ func TestAStopUnderAnEndedContextHoldsTheMessageWaitingBehindItsKey(t *testing.T
 		return fmt.Sprintf("control: %d handler(s) started and %d message(s) wait behind their key, want the first in its handler and the second behind it", started.Load(), queuedBehindKeys(delivery))
 	})
 
-	keyIdle := func() bool {
-		delivery.keys.mu.Lock()
-		defer delivery.keys.mu.Unlock()
-		return len(delivery.keys.queued) == 0
-	}
 	// Every failure is on the row's goroutine: the hook waits through the shared wait's helper form
 	// and reports a give-up by leaving idle open, which the row's own wait then names. ended lets a
 	// stop still held in the hook go on when the row ends early.
@@ -396,7 +391,7 @@ func TestAStopUnderAnEndedContextHoldsTheMessageWaitingBehindItsKey(t *testing.T
 					return true
 				default:
 				}
-				return keyIdle()
+				return keysIdle(delivery)
 			}); err != nil || rowEnded {
 				return
 			}

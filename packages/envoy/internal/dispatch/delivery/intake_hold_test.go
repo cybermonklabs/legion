@@ -273,12 +273,7 @@ func keyedRunnerStopped(intake *Intake) bool {
 // or the hand-back a refused acknowledgement makes (intakeDelivery.acknowledge), answered.
 func keyedRunnerIdle(intake *Intake) bool {
 	delivering := subscribedDelivery(intake)
-	if delivering == nil {
-		return false
-	}
-	delivering.keys.mu.Lock()
-	defer delivering.keys.mu.Unlock()
-	return len(delivering.keys.queued) == 0
+	return delivering != nil && keysIdle(delivering)
 }
 
 // heldListReleased reports whether this process's intake has released the held list of the
@@ -679,11 +674,7 @@ func awaitAckPending(t *testing.T, publisher *bus.Client, want int) {
 // conditions.
 func awaitEverythingAcknowledged(t *testing.T, publisher *bus.Client) {
 	t.Helper()
-	stream, err := publisher.JS().StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatalf("read the stream: %v", err)
-	}
-	last := stream.State.LastSeq
+	last := streamLastSeq(t, publisher)
 	waitFor(t, func() bool {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0 && info.AckFloor.Consumer == info.Delivered.Consumer
