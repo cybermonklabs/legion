@@ -1,11 +1,13 @@
 //go:build e2e
 
-// The rig of dispatch://INFRA-4425's checks K2 and K4, and of dispatch://INFRA-4799's C2: every
-// Dispatch client a Legion deployment runs, writing with a credential the secrets broker issued,
-// and a tool's reads through `dispatch proxy`, against a real broker, a real Dispatch and the real
-// clients. Each check is a benchmark, a tool and not a test, which scripts/e2e/dispatch-broker.sh
-// runs: the reading a person takes before a deployment first sets dispatchTokenBroker. No job
-// passes -bench, so no CI run starts the rig; go vet -tags e2e compiles it.
+// The rig of dispatch://INFRA-4425's checks K2 and K4, of dispatch://INFRA-4799's C2, and of the
+// controller check (dispatch_broker_controller_live_test.go): every Dispatch client a Legion
+// deployment runs, writing with a credential the secrets broker issued, a tool's reads through
+// `dispatch proxy`, and the daemon's publication of its project's controller, against a real
+// broker, a real Dispatch and the real clients. Each check is a benchmark, a tool and not a test,
+// which scripts/e2e/dispatch-broker.sh runs: the reading a person takes before a deployment first
+// sets dispatchTokenBroker. No job passes -bench, so no CI run starts the rig; go vet -tags e2e
+// compiles it.
 //
 // Nothing of the credential path is stood in for. The broker is packages/envoy's own
 // (ciphertest.NewRig, its real handlers on a real Postgres), with the exchange accounts that rig
@@ -40,8 +42,9 @@
 // plugin does for each write the check asks of it. C2's tool is a Python standard-library client
 // the check writes (proxyClient), which `dispatch proxy` runs as its command.
 //
-// Each check writes its tables to TMPDIR and logs the file's path. The recording proxy in front
-// of Dispatch, and its own test, are in dispatch_broker_proxy_test.go, untagged.
+// K2, K4 and C2 each write their tables to TMPDIR and log the file's path; the controller check
+// writes none. The recording proxy in front of Dispatch, and its own test, are in
+// dispatch_broker_proxy_test.go, untagged.
 package daemon
 
 //ci:reads packages/daemon/internal/runtime/sandbox/testdata/golden/pod-with-dispatch-broker.json launchVariables reads the launch golden for each rig newDispatchBrokerRig starts
