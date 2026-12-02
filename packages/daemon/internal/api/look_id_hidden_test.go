@@ -645,6 +645,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/claims/exit":                  {notRead: "records a claim's own exit report and answers 204 with no body"},
 		"POST /legion/v1/claims/turn-outcome":          {notRead: "records a turn-outcome report and returns only the claim's refused run and whether the report failed the claim"},
 		"POST /legion/v1/claims/activity":              {notRead: "records a claim's background activity heartbeat and answers 204 with no body"},
+		"POST /legion/v1/claims/model-requests":        {notRead: "records a host's report of model requests and returns only the ids of the requests the daemon kept"},
 		"POST /legion/v1/grants":                       {notRead: "mints a short-lived credential grant and returns only its grantId and expiry"},
 		"POST /legion/v1/controller/secret":            {notRead: "serves a controller startup secret from the daemon's secrets store, reading no claim or check"},
 		"POST /legion/v1/controller/github-credential": {notRead: "mints the controller's GitHub App credential, reading no claim or check"},
@@ -666,6 +667,8 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/project/resume":               {notRead: "resumes the paused project and returns only the pause record"},
 		"POST /legion/v1/project/p0-bound":             {notRead: "sets the project's P0 bound and returns only the bound"},
 		"POST /legion/v1/project/p0-bound/clear":       {notRead: "clears the project's P0 bound and returns only the bound"},
+		"POST /legion/v1/project/signals":              {notRead: "changes the switch or a limit of admission by signals and returns only whether it changed and the project's signal settings"},
+		"POST /legion/v1/operator/project/signals":     {notRead: "changes the switch or a limit of admission by signals for the operator and returns only whether it changed and the project's signal settings"},
 		"POST /legion/v1/operator/claims/{token}/close": {
 			search: func(t *testing.T) {
 				// Refusal on a non-root workflow claim carrying a pending look task.

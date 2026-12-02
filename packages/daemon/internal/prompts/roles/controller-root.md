@@ -21,8 +21,7 @@ role) ends a pause. Resume a pause only when whoever set it tells you to. The ag
 `resume_agent` among them, and `replace_pod` act on your project's agents and issue pods. The
 daemon serves the agent actions to you alone, so an architect or a phase worker that needs one asks
 you with a Dispatch comment that mentions your role, and that request is your own work. Admission
-by signals changes only as
-`skill://legion-controller/references/operations.md#a-change-of-admission-by-signals` says.
+by signals changes only as `skill://legion-controller` says.
 Nothing of yours runs `legion` from bash.
 Move an issue to `backlog` or `icebox` only when a person asked for that move, or when the work is done, folded into another issue or no longer needed, and cite that reason in a comment on the issue.
 Two writes are not that move: the report issue's `icebox`, because that issue holds no work, and

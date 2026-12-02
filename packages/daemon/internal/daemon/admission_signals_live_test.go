@@ -145,6 +145,9 @@ type admissionSignalsLive struct {
 // TestAdmissionSignalsLive drives the nine steps of the proof against one daemon, restarted once
 // over the same store, in the order c-live gives them.
 func TestAdmissionSignalsLive(t *testing.T) {
+	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
+	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
+	// would share, and its negative control watches liveSettle's 3 s for a start that must not happen.
 	r := newAdmissionSignalsLive(t)
 	r.step("fresh-state-off-with-no-limits", r.freshStateOffWithNoLimits)
 	r.step("limit-and-switch-before-the-candidates", r.limitAndSwitchBeforeTheCandidates)
