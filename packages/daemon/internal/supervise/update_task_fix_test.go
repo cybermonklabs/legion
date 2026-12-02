@@ -47,3 +47,22 @@ func TestAPodUpdateTaskBesideAFixHoldsItsOwnBranchAndItsPushCommand(t *testing.T
 		t.Errorf("the ask to the fix holds the shared workspace's push of %s, want the push from the fix's own working copy", fix)
 	}
 }
+
+// Until D1 UpdateTask keeps #6589's four-argument form so callers above X5 compile and compose
+// the same update ask as main does.
+func TestUpdateTaskWithNoPush(t *testing.T) {
+	endsAt := time.Date(2026, 11, 25, 9, 30, 0, 0, time.UTC)
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
+		got := UpdateTask(role, testRound, testReasons, endsAt)
+		want := UpdateTask(role, testRound, testReasons, endsAt, UpdatePush{})
+		if got != want {
+			t.Fatalf("4-arg UpdateTask(%s) differs from zero-push 5-arg form", role)
+		}
+		if role == claim.RoleImplementer && !strings.Contains(got, "1. Push every commit that you want to keep to this issue's branch.") {
+			t.Fatalf("4-arg UpdateTask(implementer) missing main's push step")
+		}
+		if role == claim.RoleReviewer && !strings.Contains(got, "1. You create no commit, so you push nothing.") {
+			t.Fatalf("4-arg UpdateTask(reviewer) missing main's no-commit step")
+		}
+	}
+}

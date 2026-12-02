@@ -312,26 +312,11 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, stat
 // reviewer's hand-off, so it posts nothing: transition also carries a review's whole body, which
 // does not go on the issue a second time. A person reads this text on the issue, so a backward
 // move's names the role that asked and gives its words.
-// Until D1 moveReason takes what it took before and the rest as a variadic, so a caller
-// of the release before — one in a slice above this one — still compiles and reads
-// what it read.
-func moveReason(trigger TriggerKind, from, to phase.Phase, rest ...any) string {
-	var reason string
-	_ = reason
-	var by mover
-	_ = by
-	_ = rest
-	if len(rest) == 2 {
-		by, _ = rest[0].(mover)
-		reason, _ = rest[1].(string)
-	}
-	if len(rest) == 1 {
-		reason, _ = rest[0].(string)
-	}
+func moveReason(trigger TriggerKind, from, to phase.Phase, reason string) string {
 	if trigger != TriggerBackward {
 		return ""
 	}
-	return backwardMoveReason(from, to, reason)
+	return backwardMoveReason(from, to, mover{}, reason)
 }
 
 // mover is who made a backward move: the role whose request it was, or the end of fix number
@@ -361,23 +346,11 @@ func (by mover) words(left claim.Role) string {
 // backwardMoveReason is a worker's backward move as the issue shows it: the phase it left, the one
 // it went to, the role that asked (the role running the phase left, which backward holds the
 // requester to) and that role's own words, or that it gave none.
-// Until D1 backwardMoveReason takes what it took before and the rest as a variadic, so a caller
-// of the release before — one in a slice above this one — still compiles and reads
-// what it read.
-func backwardMoveReason(from, to phase.Phase, rest ...any) string {
-	var reason string
-	_ = reason
-	var by mover
-	_ = by
-	_ = rest
-	if len(rest) == 2 {
-		by, _ = rest[0].(mover)
-		reason, _ = rest[1].(string)
+func backwardMoveReason(from, to phase.Phase, by mover, reason string) string {
+	asked := fmt.Sprintf("Legion moved this issue from %s back to %s at %s's request", from, to, by.words(phase.RoleFor(from)))
+	if by.fix > 0 {
+		asked = fmt.Sprintf("Legion moved this issue from %s back to %s when fix %d of its task ended", from, to, by.fix)
 	}
-	if len(rest) == 1 {
-		reason, _ = rest[0].(string)
-	}
-	asked := fmt.Sprintf("Legion moved this issue from %s back to %s at the %s's request", from, to, phase.RoleFor(from))
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		return asked + ", which gave no reason."
@@ -396,23 +369,34 @@ func backwardMoveReason(from, to phase.Phase, rest ...any) string {
 // close's reason (api's closeRoot). The text measured is the post the outbox makes, this move's
 // sentence under its marker (record.LongestPost), read by the server's own reader
 // (dispatchbody.Check), so the daemon refuses exactly what Dispatch refuses.
-// Until D1 backwardReasonRefusal takes what it took before and the rest as a variadic, so a caller
-// of the release before — one in a slice above this one — still compiles and reads
-// what it read.
+// Until W6 backwardReasonRefusal accepts (from, to, mover, string) or (from, to, string), told
+// apart by type; any other shape panics.
 func backwardReasonRefusal(from, to phase.Phase, rest ...any) (string, string) {
-	var reason string
-	_ = reason
 	var by mover
-	_ = by
-	_ = rest
-	if len(rest) == 2 {
-		by, _ = rest[0].(mover)
-		reason, _ = rest[1].(string)
+	var reason string
+	if len(rest) == 0 {
+		panic("backwardReasonRefusal: want (from, to, mover, string) or (from, to, string), got 0 extra args")
 	}
-	if len(rest) == 1 {
-		reason, _ = rest[0].(string)
+	switch v := rest[0].(type) {
+	case mover:
+		if len(rest) != 2 {
+			panic(fmt.Sprintf("backwardReasonRefusal: want (from, to, mover, string), got %d extra args", len(rest)))
+		}
+		var ok bool
+		by = v
+		reason, ok = rest[1].(string)
+		if !ok {
+			panic(fmt.Sprintf("backwardReasonRefusal: want (from, to, mover, string), got (%T, %T)", rest[0], rest[1]))
+		}
+	case string:
+		if len(rest) != 1 {
+			panic(fmt.Sprintf("backwardReasonRefusal: want (from, to, string), got %d extra args", len(rest)))
+		}
+		reason = v
+	default:
+		panic(fmt.Sprintf("backwardReasonRefusal: want (from, to, mover, string) or (from, to, string), got %T", rest[0]))
 	}
-	over := dispatchbody.Check(record.LongestPost(backwardMoveReason(from, to, reason)))
+	over := dispatchbody.Check(record.LongestPost(backwardMoveReason(from, to, by, reason)))
 	if over == nil {
 		return "", ""
 	}
