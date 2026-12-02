@@ -8,7 +8,7 @@ import {
   type ExecuteDispatchToolInput,
   sessionContext,
 } from "./dispatch-commands/context";
-import { dryRunAsksDispatch } from "./dispatch-commands/issues";
+import { dryRunAsksDispatch, printsJson } from "./dispatch-commands/issues";
 import {
   type DispatchCommand,
   type DispatchToolName,
@@ -102,5 +102,5 @@ export async function executeDispatchTool(
     command.origin === "none"
       ? await command.run({ ...session, reading })
       : await command.run({ ...(await commandContext(session, reading.cut)), reading });
-  return withLeftOut(result, reading.cut);
+  return withLeftOut(result, reading.cut, printsJson(input.tool, checked.args));
 }
