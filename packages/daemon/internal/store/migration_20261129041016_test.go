@@ -27,9 +27,11 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // the migration, which holds both rows and admits the kind. Every other row stays: a notice of
 // another kind and a merge-queue removal, the merger's other held message. After it the check
 // admits exactly the kinds the outbox's lanes run (record.OutboxLanes) but queue_timeline_read,
-// which admission by signals adds and 20261201195152 writes into the list after it: no other kind
-// this release queues is refused, and no kind it cannot run is admitted. After 20261201195152 the
-// check admits exactly the lanes' kinds. Its way back, the last paragraph of the
+// which admission by signals adds, and project_controller_publish, which the later publication
+// migration 20261201022639 admits: no other kind this release queues is refused, and no kind it
+// cannot run is admitted. After 20261201022639 the check admits the lanes' kinds but
+// queue_timeline_read, and after 20261201195152, which writes the list of 20261201022639 with
+// queue_timeline_read added, exactly the lanes' kinds. Its way back, the last paragraph of the
 // migration's header (migrations.WayBack), writes the check again with merge_holds_changed, which
 // the release before queues at each change of the document, and deletes the migration's version
 // row, so the roll-forward applies the file again and deletes what that release queued.
@@ -82,11 +84,11 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 		t.Fatalf("the queued rows after the migration = %q, want %q: the merge holds' two rows gone, every other row kept", got, kept)
 	}
 	refused("after the migration")
-	lanesBut := func(left string) []string {
+	lanesBut := func(left ...record.OutboxKind) []string {
 		var lanes []string
 		for _, lane := range record.OutboxLanes() {
 			for _, kind := range record.LaneKinds(lane) {
-				if string(kind) != left {
+				if !slices.Contains(left, kind) {
 					lanes = append(lanes, string(kind))
 				}
 			}
@@ -94,17 +96,16 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 		slices.Sort(lanes)
 		return lanes
 	}
-	admitted := admittedOutboxKinds(t, store)
-	slices.Sort(admitted)
-	if want := lanesBut(string(record.OutboxKindQueueTimelineRead)); !slices.Equal(admitted, want) {
-		t.Fatalf("after the migration the kind check admits %v, want the kinds the outbox's lanes run but %s, %v", admitted, record.OutboxKindQueueTimelineRead, want)
+	requireAdmittedKinds := func(when string, want []string) {
+		t.Helper()
+		admitted := admittedOutboxKinds(t, store)
+		slices.Sort(admitted)
+		if !slices.Equal(admitted, want) {
+			t.Fatalf("%s the kind check admits %v, want %v", when, admitted, want)
+		}
 	}
-	migrateThrough(t, store, queueTimelineReadAgainVersion)
-	admitted = admittedOutboxKinds(t, store)
-	slices.Sort(admitted)
-	if want := lanesBut(""); !slices.Equal(admitted, want) {
-		t.Fatalf("after %d the kind check admits %v, want the kinds the outbox's lanes run, %v", queueTimelineReadAgainVersion, admitted, want)
-	}
+	requireAdmittedKinds("after the merge holds migration",
+		lanesBut(record.OutboxKindQueueTimelineRead, record.OutboxKindProjectControllerPublish))
 
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, dropMergeHoldsVersion, dropMergeHoldsRelease)); err != nil {
 		t.Fatalf("run the way back of %s: %v", dropMergeHoldsRelease, err)
@@ -120,6 +121,12 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 		t.Fatalf("the queued rows after the roll-forward = %q, want %q: the rows the release before queued gone again", got, kept)
 	}
 	refused("after the roll-forward")
+
+	const projectControllerPublishVersion = 20261201022639
+	migrateThrough(t, store, projectControllerPublishVersion)
+	requireAdmittedKinds("after the project controller publication migration", lanesBut(record.OutboxKindQueueTimelineRead))
+	migrateThrough(t, store, queueTimelineReadAgainVersion)
+	requireAdmittedKinds("after 20261201195152", lanesBut())
 }
 
 // admittedOutboxKinds is each kind the outbox's kind check names, in the order

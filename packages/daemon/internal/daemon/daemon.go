@@ -3866,12 +3866,12 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // Its writes take the same rule from the other side: no row is written into the outbox keyed by
 // another project's issue (ownsKey, claim.KeyOfProject). Every write of record.Store that inserts,
 // upserts, expedites or deletes outbox rows by a key — Enqueue, EnqueueID, EnqueueStart,
-// NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps, DropCatchUps
-// and DropStatusWrites — refuses a key of another project, and EnqueueID refuses it with
-// claim.ErrKeyOfAnotherProject. ClearGeneration and ClearTreeGeneration refuse one too: they write
-// no outbox row, since their caller queues the publication of the gates they empty (workflow's
-// Engine.ClearGeneration, through EnqueueDesignGates), but the facts they delete are that
-// project's daemon's, and so are the changes requests their forget deletes by id
+// NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps,
+// EnqueueProjectController, DropCatchUps and DropStatusWrites — refuses a key of another project.
+// EnqueueID refuses it with claim.ErrKeyOfAnotherProject. ClearGeneration and ClearTreeGeneration
+// refuse one too: they write no outbox row, since their caller queues the publication of the gates
+// they empty (workflow's Engine.ClearGeneration, through EnqueueDesignGates). The facts they
+// delete belong to that project's daemon, as do the changes requests their forget deletes by id
 // (DropQueuedChanges), which only the clear's own read hands it. The state rows that
 // internal/record and internal/store queue inside their own writes (package stateevent's comment
 // names them) are not among those writes: each is keyed by the bare Dispatch project key of what
@@ -4149,6 +4149,19 @@ func (s projectRecords) EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publis
 	return s.Store.EnqueueGatedSteps(ctx, tx, publish, nextAt)
 }
 
+// EnqueueProjectController queues a publication by its bare project key
+// and wakes the board lane on commit.
+func (s projectRecords) EnqueueProjectController(ctx context.Context, tx pgx.Tx, project string, nextAt time.Time) error {
+	if !s.ownsKey(record.OutboxKindProjectControllerPublish, project) {
+		return nil
+	}
+	if err := s.Store.EnqueueProjectController(ctx, tx, project, nextAt); err != nil {
+		return err
+	}
+	s.wakeOnCommit(ctx, record.OutboxRow{Issue: project, Kind: record.OutboxKindProjectControllerPublish})
+	return nil
+}
+
 func (s projectRecords) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error) {
 	if !s.ownsKey(record.OutboxKindNotice, issue) {
 		return nil, nil
@@ -4315,9 +4328,11 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.wakes != nil {
 		held = s.wakes()
 	}
-	// The slots reading names the cap beside the slots in use, and reads each holder's claims
+	// The slots reading names the cap beside the slots in use, and reads each holder's roles
 	// through the statement the tick's own reading reads them through, the one that holds when a
-	// suspended or a retired claim stopped (record.Store.HolderClaims).
+	// suspended or a retired claim stopped and what start of each role is on its way: each start
+	// row the outbox holds, a role's first included, and a released pod's wake
+	// (record.Store.HolderClaims).
 	holderClaims, err := records.HolderClaims(ctx, tx, s.projectToken)
 	if err != nil {
 		return api.State{}, nil, err

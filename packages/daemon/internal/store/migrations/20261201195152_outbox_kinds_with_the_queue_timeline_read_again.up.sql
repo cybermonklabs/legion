@@ -1,22 +1,23 @@
 -- 20261201195152_outbox_kinds_with_the_queue_timeline_read_again.up.sql — the outbox kind that
 -- reads a pull request's merge-queue timeline for the queue signal of admission by signals
--- (queue_timeline_read), in the kind check the removal of the project merge holds writes.
+-- (queue_timeline_read), in the kind check the publication of a project's controller writes.
 --
 -- 20261126190955_outbox_kinds_with_the_queue_timeline_read adds queue_timeline_read to the
--- outbox's kind check, and 20261129041016_drop_merge_holds, whose version stands above it, writes
--- the check again whole without it. Migrate applies every unrecorded migration in version order,
--- so on a database migrated through 20261129041016 the check refuses every queue_timeline_read
--- row, and with it every merge-queue fact of the queue signal, which queues one in the fact's own
--- transaction.
+-- outbox's kind check, and 20261129041016_drop_merge_holds and
+-- 20261201022639_project_controller_publish, whose versions stand above it, each write the check
+-- again whole without it. Migrate applies every unrecorded migration in version order, so on a
+-- database migrated through 20261129041016 or 20261201022639 the check refuses every
+-- queue_timeline_read row, and with it every merge-queue fact of the queue signal, which queues
+-- one in the fact's own transaction.
 --
--- The check is one list, so this migration names every kind: the list of 20261129041016, its
--- thirty-six kinds in its order, and then queue_timeline_read, thirty-seven in all. Its version
--- stands above every other migration that writes the list, 20261129041016 and 20261126190955
--- among them, so on any database this list is the last word. It names every kind of the list of
--- 20261129041016, of each of which a database can hold a pending row when this migration is
--- applied over it, and a list without the kind would fail its ADD CONSTRAINT on that row (SQLSTATE
--- 23514), and Migrate with it. It names no merge_holds_changed, which 20261129041016 deletes and
--- no daemon of this release queues.
+-- The check is one list, so this migration names every kind: the list of 20261201022639, its
+-- thirty-seven kinds in its order, and then queue_timeline_read, thirty-eight in all. Its version
+-- stands above every other migration that writes the list, 20261201022639, 20261129041016 and
+-- 20261126190955 among them, so on any database this list is the last word. It names every kind
+-- of the list of 20261201022639, project_controller_publish among them, of each of which a
+-- database can hold a pending row when this migration is applied over it, and a list without the
+-- kind would fail its ADD CONSTRAINT on that row (SQLSTATE 23514), and Migrate with it. It names
+-- no merge_holds_changed, which 20261129041016 deletes and no daemon of this release queues.
 --
 -- A daemon of an earlier release refuses no row at the database, since this list admits every
 -- kind it writes, and runs no queue_timeline_read row: none of its outbox lanes lists the kind
@@ -48,4 +49,5 @@ alter table outbox add constraint outbox_kind_check check (kind in (
   'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask',
   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
-  'state_change', 'state_admission', 'state_boot', 'retro_bound', 'queue_timeline_read'));
+  'state_change', 'state_admission', 'state_boot', 'retro_bound', 'project_controller_publish',
+  'queue_timeline_read'));

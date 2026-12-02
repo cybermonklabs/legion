@@ -70,6 +70,7 @@ type issueResponse struct {
 	BlockedBy              []string        `json:"blocked_by"`
 	Claim                  *claimResponse  `json:"claim"`
 	Assignee               personMember    `json:"assignee"`
+	ExternalLinks          []IssueLink     `json:"external_links"`
 }
 
 // issue is the response as Issue: the issue as Dispatch's row read of one issue answers it
@@ -97,6 +98,7 @@ func (r issueResponse) issue() Issue {
 		ClaimUnread:            r.Claim.unread(),
 		Assignee:               r.Assignee.login,
 		AssigneeKnown:          r.Assignee.known,
+		Links:                  r.ExternalLinks,
 	}
 }
 

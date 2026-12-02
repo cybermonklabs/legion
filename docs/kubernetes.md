@@ -110,7 +110,10 @@ It carries:
   The binary embeds no rule file:
   the private-name rules a pod runs are the deployment's own, which the daemon hands each launch ([The deployment's private-name rules](#the-deployments-private-name-rules)).
   So a pod can meet a rule file that is missing or that the guard cannot use, and the guard then refuses every write but a push that can only write to a local path as a setup failure.
-  The rules read a push's added paths and diff as git writes them and scan each one as it arrives, and a refusal shows at most 40 lines and counts the rest, so the pass holds one line, the record in hand, and one commit's author, committer and message, whatever the number and size of the push's files; what grows with the push is the list of its commit ids, and with one long line that line's size, held whole a few times over (a 73 MB line took 416 MiB), since a split line could hide a match that crosses the split.
+  The rules scan each record of a push as it arrives, and a refusal shows at most 40 lines and counts the rest.
+  A commit of at most one parent is read from its blobs: git lists the files it changes one entry at a time, and one `git cat-file --batch` for the commit hands the guard one file at a time, so the pass holds the record in hand, one commit's author, committer and message, the changed file being read (at most 32 MiB, [What the rules read](#the-deployments-private-name-rules)), the set of that file's distinct lines, and one line of the file it is compared with, held whole however long.
+  A merge is read from its combined diff as git writes it, one line at a time, and one long line is held whole a few times over (a 73 MB line took 416 MiB), since a split line could hide a match that crosses the split.
+  What grows with the push is the list of its commit ids, and with a commit the entries it holds back for git's answer on a file with a zero byte, with that answer for each of their paths.
 
 - the shared public leak check those wrappers and that hook run, which is not in the image:
   it is published by tag from a repository the deployment names, and the image carries the pin alone (`ARG LEAK_CHECK_TAG`, exported as `ENV LEGION_LEAK_CHECK_TAG`), so moving the pin is an image build, and a deployment that names a manifest digest (below) moves its `manifest_sha256` in the same change.
@@ -189,6 +192,12 @@ It carries:
 
 - `unzip` from Debian trixie's archive, at `/usr/bin/unzip`:
   `model-gateway/apply_test.sh` of example-org/deployment calls it, and no package runner in the image reaches it.
+  A role cannot install it in its pod either:
+  the pod's `/usr/local/bin` and `/opt` are read-only, and `apt-get` cannot take dpkg's lock;
+
+- `patch` from Debian trixie's archive, at `/usr/bin/patch`:
+  GNU patch, which `packages/envoy/scripts/forced-order.sh` applies its nats-server hooks with, passing GNU patch's `--batch --forward --fuzz=0 --no-backup-if-mismatch`, and which `approve-check.sh` makes its control builds with (`patch -s -p1`).
+  No package runner in the image reaches it.
   A role cannot install it in its pod either:
   the pod's `/usr/local/bin` and `/opt` are read-only, and `apt-get` cannot take dpkg's lock;
 
@@ -1899,7 +1908,10 @@ each role keeps its own home, config home, `/tmp`, `/var/tmp`, `/run/lock` and `
 A role's Secret holds its launcher token, projected under that role's own directory of the container and bound to the pod's uid, which no role's process sees, and the two gh files its `gh` and `git` read the role's App token from ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod));
 the daemon accepts a launcher connection only for that role, that pod and that token.
 Each generation's boot token and launch credentials (the Envoy and Dispatch bearers, a spec's secrets) travel in the authenticated start command, and the launcher writes them owner-only and exclusively into a fresh `g<generation>` directory of its role's memory-backed private directory, removing anything already there without following it, and removes that directory when the generation ends:
-a role started in a running pod never waits on the kubelet to refresh a Secret, and no credential is in an argv, an environment value, a log or an error.
+a generation's launch credentials never wait on the kubelet to refresh a Secret, and no credential is in an argv, an environment value, a log or an error.
+Only the role's gh files can wait: a start command may name the credential they must hold (the default owner's `hosts.yml` and the SHA-256 of its token), and the launcher, whose hello says it waits so (`credentialWait`), then starts the role's process only once they hold it; a sender names a credential only to a launcher whose hello said so, a start command that names none starts at once, and this release's daemon names none.
+That wait lasts no longer than the bound the start command names, counted from the moment the launcher reads the command, and a stop of the start's generation, or the end of the daemon connection that sent the start, ends it at once, whatever the daemon sent between them.
+The launcher asks the stop, the connection and the bound once more immediately before it starts the role's process, so a start stopped, left by its connection or past its bound before that moment starts no process, even where its files hold the token, and answers its refusal; a stop read after that moment finds the process and ends it, even where the launcher cannot write the start's answer and leaves the connection before the stop's turn.
 The role's own agent sees only its own private directory, inside its namespaces, so it can read its own generation's credentials, as a pane can; it cannot read another role's.
 The generation's system prompt travels the same way: the daemon composes it (the role's prompt parts, its addressing, the deployment's `instructions` and each arm's) and sends it in that start command, the launcher writes it as `system-prompt.md` into the same `g<generation>` directory, and the agent's one `--append-system-prompt` (Claude Code's `--append-system-prompt-file`) names that file.
 No argument grows with the prompt, so a prompt longer than the 131,072 bytes Linux allows one argument (`MAX_ARG_STRLEN`) launches, and no other role's process can read or change the file, since it is in this role's private directory alone.
@@ -2850,7 +2862,7 @@ The roll-forward appends one pair again to each task a reviewer's row stores, so
 
 This release adds two outbox kinds, and its migration `20261114031356_merge_queue_removal` adds both names to the outbox's kind check (`outbox_kind_check`).
 That migration writes the whole list, `update_ask` among its kinds, and its version stands above the update round's `20261113082214`, so the update round's list never runs after it.
-Twelve migrations write the list after it, `20261116165926_role_holders_publish`, `20261117000528_outbox_kinds_with_the_step_record`, `20261117023932_outbox_kinds_with_the_plan_record`, `20261119003157_conflict_reads_and_merge_forward`, `20261119203047_design_news`, the design-gate basis's `20261122154643_outbox_kinds_with_the_basis_seeds` (dispatch://INFRA-3320), the merge-holds release's `20261126110259_merge_holds_changed`, `20261126163320_state_events`, the run retros' `20261126164240_run_retros`, admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds` and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, and each list keeps both names.
+Thirteen migrations write the list after it, `20261116165926_role_holders_publish`, `20261117000528_outbox_kinds_with_the_step_record`, `20261117023932_outbox_kinds_with_the_plan_record`, `20261119003157_conflict_reads_and_merge_forward`, `20261119203047_design_news`, the design-gate basis's `20261122154643_outbox_kinds_with_the_basis_seeds` (dispatch://INFRA-3320), the merge-holds release's `20261126110259_merge_holds_changed`, `20261126163320_state_events`, the run retros' `20261126164240_run_retros`, admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds`, the controller publication's `20261201022639_project_controller_publish` (cybermonklabs/legion#6622) and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, and each list keeps both names.
 A `merge_queue_read` row is the daemon's read of a pull request that GitHub reported out of the merge queue: one read, or up to five in all while the reads fail.
 A `merge_queue_removal` row is the message that tells the issue's merger of that removal.
 The migration changes no column.
@@ -2899,7 +2911,7 @@ An ask of the merger that has landed stays: the earlier release reads it as a la
 This release removes the project merge holds (dispatch://INFRA-6534 R15).
 Its daemon reads no project's merge holds document, its Dispatch consumer no longer hears that document's events, and no role prompt or skill reads the document before a sign-off, an enqueue or a merge.
 Its migration `20261129041016_drop_merge_holds` deletes each queued `merge_holds_changed` row and each queued `notice` row of the kind `merge-holds-changed`, which this release decodes as neither, and writes the outbox's kind check (`outbox_kind_check`) again without `merge_holds_changed`: the list of `20261126164240_run_retros` with that kind taken out.
-Its version stands above every list that names the kind, so no list with the kind runs after it on any database; admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again` writes the list after it, with `queue_timeline_read` added and without `merge_holds_changed` ([Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals)).
+Its version stands above every list that names the kind, so no list with the kind runs after it on any database; the controller publication's `20261201022639_project_controller_publish` (cybermonklabs/legion#6622) writes the list after it with `project_controller_publish` added, and admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again` writes it after both, the list of `20261201022639_project_controller_publish` with `queue_timeline_read` added, each without `merge_holds_changed` ([Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals)).
 A Dispatch document event that the release before received and had not acknowledged, or had given up, is no fact of this release: its decoder refuses the subject, so the intake gives such a message up, and `legion intake discard` ends it.
 
 **Every daemon of one database moves to this release, and back from it, together.**
@@ -2945,7 +2957,7 @@ The release before's Dispatch consumer hears the document's events again only fr
 This release adds the outbox kind `merge_holds_changed`, the notice kind `merge-holds-changed`, and a suspension source of a claim, `controller`.
 It serves the project's controller six actions on an agent, `POST /legion/v1/claims/compact` and `POST /legion/v1/claims/fresh-session`, which it served before, and `POST /legion/v1/agents/stop`, `agents/retry`, `agents/suspend` and `agents/resume`, and it refuses every other grant, an architect's included, `403 CONTROLLER_REQUIRED` at all six (`agentDoor`, `packages/daemon/internal/api/agentdoor.go`).
 Its migration `20261126110259_merge_holds_changed` adds the outbox kind to the outbox's kind check (`outbox_kind_check`), and it writes the whole list, `step_record`, `plan_record`, `conflict_confirm`, `merge_forward`, `design_changes`, `phase_ended`, `pending_basis_seed` and `reparent_seed` among its kinds, and its version stands above `20261122154643_outbox_kinds_with_the_basis_seeds`, `20261119203047_design_news`, `20261119003157_conflict_reads_and_merge_forward`, `20261117023932_outbox_kinds_with_the_plan_record` and `20261117000528_outbox_kinds_with_the_step_record`, whose lists do not name the kind, so none of those lists runs after it.
-Five migrations write the list after it, `20261126163320_state_events` ([Rolling out and rolling back the release that publishes the daemon's state events](#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events)), `20261126164240_run_retros` ([Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close)), admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds` ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)) and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again` ([Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals)): the first three keep `merge_holds_changed`, and the last two leave it out.
+Six migrations write the list after it, `20261126163320_state_events` ([Rolling out and rolling back the release that publishes the daemon's state events](#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events)), `20261126164240_run_retros` ([Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close)), admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds` ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)), the controller publication's `20261201022639_project_controller_publish` (cybermonklabs/legion#6622) and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again` ([Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals)): the first three keep `merge_holds_changed`, and the last three leave it out.
 Its migration `20261115060739_claim_suspended_by_controller` adds the source to the claims' check (`claims_suspended_by_check`).
 The migrations change no column.
 This release also tells an issue's architect of a run of provider errors, in a `notice` row of the kind `provider-errors`, which only the controller was told before.
@@ -3024,7 +3036,7 @@ An earlier release reads no such row, so the rollback needs no statement for tho
 
 This release stops a conflict from sending an issue back to `implementing`.
 Its migration `20261119003157_conflict_reads_and_merge_forward` adds two outbox kinds to the kind check (`outbox_kind_check`), keeps `phase_ended` in it, deletes every queued `phase_ended` row, and adds two nullable columns to `pull_requests`.
-Eight migrations write the list after it, `20261119203047_design_news`, the design-gate basis's `20261122154643_outbox_kinds_with_the_basis_seeds` (dispatch://INFRA-3320), the merge-holds release's `20261126110259_merge_holds_changed`, `20261126163320_state_events`, the run retros' `20261126164240_run_retros`, admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds` and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, and each list keeps both names and `phase_ended`.
+Nine migrations write the list after it, `20261119203047_design_news`, the design-gate basis's `20261122154643_outbox_kinds_with_the_basis_seeds` (dispatch://INFRA-3320), the merge-holds release's `20261126110259_merge_holds_changed`, `20261126163320_state_events`, the run retros' `20261126164240_run_retros`, admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds`, the controller publication's `20261201022639_project_controller_publish` (cybermonklabs/legion#6622) and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, and each list keeps both names and `phase_ended`.
 The release that holds a parent's start while a child of it is open queues `phase_ended` rows again for one move of its own ([Rolling back the release that holds a parent's start while a child of it is open](#rolling-back-the-release-that-holds-a-parents-start-while-a-child-of-it-is-open)).
 A `conflict_confirm` row is the second read of a head a first read found conflicting, due a minute after it, and `pull_requests.conflict_read` holds that first read.
 A `merge_forward` row is one message to one role about a conflict the daemon acted on, and `pull_requests.merge_forward` holds the ask that the implementer merge the base forward.
@@ -3113,7 +3125,7 @@ The given-up records stay as they were, and after the roll forward a replay or a
 
 This release adds one outbox kind, `role_holders_publish`, and its migration `20261116165926_role_holders_publish` adds the name to the outbox's kind check (`outbox_kind_check`).
 That migration writes the whole list, and its version stands above `20261114031356`, so the merge-queue list never runs after it.
-Eleven migrations write the list after it, `20261117000528_outbox_kinds_with_the_step_record`, `20261117023932_outbox_kinds_with_the_plan_record`, `20261119003157_conflict_reads_and_merge_forward`, `20261119203047_design_news`, the design-gate basis's `20261122154643_outbox_kinds_with_the_basis_seeds` (dispatch://INFRA-3320), the merge-holds release's `20261126110259_merge_holds_changed`, `20261126163320_state_events`, the run retros' `20261126164240_run_retros`, admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds` and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, and each list keeps the name.
+Twelve migrations write the list after it, `20261117000528_outbox_kinds_with_the_step_record`, `20261117023932_outbox_kinds_with_the_plan_record`, `20261119003157_conflict_reads_and_merge_forward`, `20261119203047_design_news`, the design-gate basis's `20261122154643_outbox_kinds_with_the_basis_seeds` (dispatch://INFRA-3320), the merge-holds release's `20261126110259_merge_holds_changed`, `20261126163320_state_events`, the run retros' `20261126164240_run_retros`, admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds`, the controller publication's `20261201022639_project_controller_publish` (cybermonklabs/legion#6622) and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, and each list keeps the name.
 A `role_holders_publish` row publishes the session of each role of one issue whose claim holds it to Dispatch (`PUT /api/v1/issues/{key}/role-holders`).
 The daemon queues one at the boot ready of a claim, at each boot, and in the transaction of each claim write that changes the session that holds a role: the agent registers, the claim takes another session or forgets its own, or the claim retires, fails, or is suspended by any source but the idle release.
 A claim whose idle pod the daemon released, or that a project pause's stop suspended, keeps its role, and so does a claim launched again over the session it kept.
@@ -3209,7 +3221,7 @@ Before it, Dispatch read each configured daemon's `GET /legion/v1/state` once a 
 The daemon writes each event as an outbox row in the transaction of the write it reports, on one `state` lane per project, and it publishes the rows of each committed transaction as one message on `notifications.legion.<token>.state`, or as consecutive messages split between events where they pass 900 KB (`stateMessageBound`).
 Its migration `20261126163320_state_events` adds the three state kinds to the outbox's kind check (`outbox_kind_check`), the tables `state_publication` and `state_admission_blocks`, three columns on `outbox`, and the commit trigger that gives each state row its sequence.
 That migration writes the whole list, `conflict_confirm`, `merge_forward`, `design_changes`, `pending_basis_seed`, `reparent_seed`, `merge_holds_changed` and `phase_ended` among its kinds, and its version stands above `20261126110259_merge_holds_changed`, the last migration before it that writes the list, so that list never runs after it.
-Four migrations write the list after it, `20261126164240_run_retros` ([Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close)), admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds` ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)) and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, the second and the last at the roll forward after a rollback too, since that release's rollback deletes their version rows ([Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals)), and each list keeps the three state kinds: the first adds `retro_bound` to this one's list, the second adds `queue_timeline_read` to the first's, the third takes `merge_holds_changed` out of the first's, and the last adds `queue_timeline_read` to the third's.
+Five migrations write the list after it, `20261126164240_run_retros` ([Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close)), admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds` ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)), the controller publication's `20261201022639_project_controller_publish` (cybermonklabs/legion#6622) and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, the second and the last at the roll forward after a rollback too, since that release's rollback deletes their version rows ([Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals)), and each list keeps the three state kinds: the first adds `retro_bound` to this one's list, the second adds `queue_timeline_read` and `project_controller_publish` to the first's, the third takes `merge_holds_changed` out of the first's, the fourth adds `project_controller_publish` to the third's, and the last adds `queue_timeline_read` to the fourth's.
 Dispatch's migration `20261118212431_legion_events` adds `kind` and `recorded_at` to `legion_reads`, each with a default, and `reason`, which is null on a row that names no reason.
 It also adds the index `legion_reads_project_recorded_at` and the tables `legion_event_cursors` and `legion_event_parts`.
 It adds `legion_state_intake` to `server_processes`, with the default 0: a process of this release registers 1, and a process of an earlier release does not name the column, so its row reads 0.
@@ -3404,7 +3416,7 @@ This change writes no column and runs no migration, so no dump and no `alter tab
 
 #### Rolling back the broker release that holds a pod's grants to the daemon that enrolled it
 
-This release's broker migration `0037_pod_carry_launcher` rewrites, once, the `carry_principal` of every pod enrollment that carries the pod's account alone and that a token login which proved an account enrolled: to the pair of that account and the login's account, `account:<pod account> launched-by account:<login account>` (`exchange.PodLaunchPrincipal`).
+This release's broker migration `0037_pod_carry_launcher` rewrites, once, the `carry_principal` of every pod enrollment that carries the pod's account alone and that a token login which proved an account enrolled: to the pair of that account and the login's account, `account:<pod account> launched-by account:<login account>` (`exchange.LaunchedBy`).
 Every pod enrollment of a session that this release's broker writes under such a login carries the pair as well.
 A broker from before this release spells a pod's carry principal as its account alone, so its `adopt` takes no row that carries the pair by the session rule, the rewritten ones and the ones this release wrote alike.
 A broker of the release that records whose a request is (migration `0035_enrollment_owner`) also adopts by the claim rule, which reads no carry principal: a pod enrolled under a claim takes what a dormant enrollment of the same claim and the same login account still holds, pair or no pair.
@@ -3417,7 +3429,7 @@ The rollback needs no statement.
 
 This release adds one outbox kind, `step_record`, the tables `step_starts` and `step_starts_rollback`, and the function `step_run_witness`; its migration `20261117000528_outbox_kinds_with_the_step_record` adds the kind's name to the outbox's kind check (`outbox_kind_check`).
 That migration writes the whole list, the role-holders publication's kind and the two merge-queue kinds among its kinds, and its version stands above `20261116165926_role_holders_publish`, so the role-holders list never runs after it.
-Ten migrations write the list after it, `20261117023932_outbox_kinds_with_the_plan_record`, `20261119003157_conflict_reads_and_merge_forward`, `20261119203047_design_news`, the design-gate basis's `20261122154643_outbox_kinds_with_the_basis_seeds` (dispatch://INFRA-3320), the merge-holds release's `20261126110259_merge_holds_changed`, `20261126163320_state_events`, the run retros' `20261126164240_run_retros`, admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds` and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, and each list keeps the name.
+Eleven migrations write the list after it, `20261117023932_outbox_kinds_with_the_plan_record`, `20261119003157_conflict_reads_and_merge_forward`, `20261119203047_design_news`, the design-gate basis's `20261122154643_outbox_kinds_with_the_basis_seeds` (dispatch://INFRA-3320), the merge-holds release's `20261126110259_merge_holds_changed`, `20261126163320_state_events`, the run retros' `20261126164240_run_retros`, admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds`, the controller publication's `20261201022639_project_controller_publish` (cybermonklabs/legion#6622) and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, and each list keeps the name.
 A `step_record` row writes one start or one end of one step of an issue onto Dispatch's record of that step (`PUT /api/v1/issues/{key}/steps/{id}`).
 That migration changes no column.
 
@@ -3475,7 +3487,7 @@ Roll back and roll forward every daemon of one database in the same change, and 
 
 This release adds one outbox kind, `plan_record`; its migration `20261117023932_outbox_kinds_with_the_plan_record` adds the kind's name to the outbox's kind check (`outbox_kind_check`).
 That migration writes the whole list, the role-holders publication's kind and `step_record` among its kinds, and its version stands above `20261117000528_outbox_kinds_with_the_step_record`, so the step record's list never runs after it.
-Nine migrations write the list after it, `20261119003157_conflict_reads_and_merge_forward`, `20261119203047_design_news`, the design-gate basis's `20261122154643_outbox_kinds_with_the_basis_seeds` (dispatch://INFRA-3320), the merge-holds release's `20261126110259_merge_holds_changed`, `20261126163320_state_events`, the run retros' `20261126164240_run_retros`, admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds` and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, and each list keeps the name.
+Ten migrations write the list after it, `20261119003157_conflict_reads_and_merge_forward`, `20261119203047_design_news`, the design-gate basis's `20261122154643_outbox_kinds_with_the_basis_seeds` (dispatch://INFRA-3320), the merge-holds release's `20261126110259_merge_holds_changed`, `20261126163320_state_events`, the run retros' `20261126164240_run_retros`, admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds`, the controller publication's `20261201022639_project_controller_publish` (cybermonklabs/legion#6622) and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, and each list keeps the name.
 A `plan_record` row writes the plan one run of an issue carries out onto Dispatch (`PUT /api/v1/issues/{key}/plans/{id}`), when the run's work starts and again at each later version of the owner's plan that Legion takes, and Dispatch then shows that version.
 This release also writes the rating a retro gave the plan as a `step_record` row that carries `rating` and `rating_reason`, which the daemon sends to the record's rating route (`PUT /api/v1/issues/{key}/steps/{id}/rating`).
 That migration changes no column.
@@ -3723,6 +3735,27 @@ A deleted row would leave the run with no plan in Dispatch until Legion takes a 
 A stripped row is the write the release before would have made: Dispatch takes it and records that plan's needs as not recorded, and the steps read and `dispatch steps` show each task of that plan with its needs not recorded.
 A row whose write already reached Dispatch, which the daemon runs again after a stop before it marked the row done, then writes that plan again without its needs at the same version, and Dispatch keeps the needs it already holds, since a write at or below the version it holds changes nothing.
 
+#### Rolling back the release that wakes a role on a followed topic
+
+This release queues a `supervise` start with wake kind `followed_topic` when a message on a followed topic wakes a released role.
+An earlier daemon does not recognize that wake kind and retries the start every time it fails to decode the row.
+This change adds no database migration.
+
+At the rollback, with the project's daemon stopped and before the earlier image is pinned, run the statement below once in `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`, with `<PROJECT>` the key of the project whose daemon rolls back.
+It rewrites each unfinished `supervise` start with wake kind `followed_topic` to `agent_message` for that project.
+The outbox is shared by every project's daemon on the database, so the statement takes only the rows of the project that rolls back (`split_part(issue, '-', 1)` is the row's project, since a project key holds no hyphen).
+The outbox deletes finished rows, so the statement has no completion flag to check.
+The earlier daemon decodes `agent_message` and wakes the same claim the same way.
+The statement keeps the wake detail and the rest of the payload unchanged.
+A second run changes nothing.
+
+```sql
+update outbox set payload = jsonb_set(payload, '{wakeKind}', '"agent_message"')
+  where kind = 'supervise' and payload->>'op' = 'start'
+    and payload->>'wakeKind' = 'followed_topic'
+    and split_part(issue, '-', 1) = '<PROJECT>';
+```
+
 #### Rolling back the release whose experiment sets how each issue is done
 
 This release lets a variant of an experiment name `plan` (`projects.<KEY>.experiments.<name>.variants[].plan`), and its migration `20261123165139_experiment_assignment_plan.up.sql` adds the column `experiment_assignments.plan`, where each draw records the word of the arm it drew.
@@ -3834,7 +3867,7 @@ So one project can roll back while another stays on this release, and the statem
 This release's migration `20261119203047_design_news` adds the tables `design_news_told` (with its columns `opening_seq` and `unreached`), `design_changes` and `design_history_unread`, the columns `pending_task_deliveries.design_news`, `carried_news`, `carried_ran` and `news_only`, the functions `design_news_known`, `design_news_folded`, `design_news_opening_settled`, `design_news_opening_told`, `design_news_current`, `design_news_credits`, `design_news_openings` and `design_news_told_in`, and the outbox kind `design_changes`.
 No statement of the release before this one names the three tables, the four new columns or the eight functions, and this migration's kind list names every kind of the list the release before set, `step_record` of `20261117000528_outbox_kinds_with_the_step_record`, `plan_record` of `20261117023932_outbox_kinds_with_the_plan_record`, `conflict_confirm` and `merge_forward` of `20261119003157_conflict_reads_and_merge_forward`, and `phase_ended`, which that list keeps, among them, with `design_changes` added, so the schema needs no restore.
 Its version stands above `20261119003157`, so the list of that migration never runs after it.
-Seven migrations write the list after it, the design-gate basis's `20261122154643_outbox_kinds_with_the_basis_seeds` (dispatch://INFRA-3320), the release whose daemon tells a held role of a merge hold (`20261126110259_merge_holds_changed`), `20261126163320_state_events`, the release that runs a closed issue's retro after its close (`20261126164240_run_retros`), admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), the release that removes the project merge holds (`20261129041016_drop_merge_holds`) and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, whose list is the last word of the kind check, and each list keeps `design_changes`.
+Eight migrations write the list after it, the design-gate basis's `20261122154643_outbox_kinds_with_the_basis_seeds` (dispatch://INFRA-3320), the release whose daemon tells a held role of a merge hold (`20261126110259_merge_holds_changed`), `20261126163320_state_events`, the release that runs a closed issue's retro after its close (`20261126164240_run_retros`), admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), the release that removes the project merge holds (`20261129041016_drop_merge_holds`), the controller publication (`20261201022639_project_controller_publish`, cybermonklabs/legion#6622) and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, whose list is the last word of the kind check, and each list keeps `design_changes`.
 A `design_changes` row that this release queued waits in the outbox under the earlier daemon, which runs no lane of that kind, and it runs once this release is back.
 
 **Four statements must run before the earlier image is pinned.**
@@ -4079,7 +4112,7 @@ When an issue that Legion started closes and its last run had no retro, that rel
 Its migration `20261126164240_run_retros` adds the table `run_retros`, one row for each issue and run: when the run started, when its retro started, and the retro after the issue's close, with when it opened, its bound, its agent, its end and its outcome.
 It adds the columns `claims.serving_retro_run` and `pending_task_deliveries.retro_run`, the run of the retro after a close that a claim serves and that a pending task is of.
 It writes the outbox's kind check (`outbox_kind_check`) again, as the list of `20261126163320_state_events` with `retro_bound` added, so the three state kinds, `merge_holds_changed` and every other kind of that list, of each of which a database the release before migrated can hold a pending row, stay in it.
-Its version stands above that list's, and so above the lists of `20261126110259_merge_holds_changed`, `20261122154643_outbox_kinds_with_the_basis_seeds`, `20261119203047_design_news`, `20261119003157_conflict_reads_and_merge_forward`, `20261117023932_outbox_kinds_with_the_plan_record` and `20261117000528_outbox_kinds_with_the_step_record`, none of which names `retro_bound`, so no list without it runs after it; three lists stand above it, admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds` ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)) and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, and each keeps `retro_bound`.
+Its version stands above that list's, and so above the lists of `20261126110259_merge_holds_changed`, `20261122154643_outbox_kinds_with_the_basis_seeds`, `20261119203047_design_news`, `20261119003157_conflict_reads_and_merge_forward`, `20261117023932_outbox_kinds_with_the_plan_record` and `20261117000528_outbox_kinds_with_the_step_record`, none of which names `retro_bound`, so no list without it runs after it; four lists stand above it, admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds` ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)), the controller publication's `20261201022639_project_controller_publish` (cybermonklabs/legion#6622) and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, and each keeps `retro_bound`.
 A rollback past this release of a store that admission by signals migrated runs that release's ways back first, two of which delete the version rows of its two lists ([Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals)), so the roll forward writes those lists again after this one's, and the check takes `queue_timeline_read` again.
 A `retro_bound` row ends a retro after a close that nobody reported at its bound, a `supervise` start that carries `retroRun` hands the retro's task to its agent, and one that carries `retroWake` wakes the architect of a closed tree's root for a message to its role topic while a retro of that tree is open or within the hour after the last one ended.
 A `linger_close` row that carries `retrosEnded` comes due once the hour after the last retro after a close of a tree ended has passed.
@@ -4130,7 +4163,7 @@ It adds four columns to `phases` beside the phase entry.
 `entry_given_task`, `entry_given_entry` and `entry_given_generation` are the last task a phase worker was given for an entry, as it was composed, that entry, and the issue's generation it was given in (`record.PhaseRow.Given`, one `record.GivenTask`, which `record.PhaseRow.GivenFor` reads), `''`, 0 and 0 until this release writes them, and on every architect's row: the raise of an entry writes the work it is raised with, and a retry of the entry writes the retry's own task, beside `entry_task`, which keeps the text the role was sent with the daemon's decorations of a send, the base-merge sentence of a testing task of a parent and the reviewer's two sentences of its review round.
 The admission pass holds the given task for a parent whose start has not reached its worker, or whose worker it stops in the middle of its phase, where the given entry is the entry the row stands on and the given generation is the issue's, after the turn that took the task has ended too, and the return decorates the task it gives back once.
 The design-gate basis of dispatch://INFRA-3320, in this same release, adds the basis and kept-approval columns of `design_gates` and the column `issues.view_of` (`20261114064234_design_gate_basis`), and the outbox kinds `pending_basis_seed` and `reparent_seed` (`20261122154643_outbox_kinds_with_the_basis_seeds`).
-That migration writes the kind check above the design news's `20261119203047_design_news` and keeps `design_changes` and `phase_ended` in it; six migrations write the list after it, the merge-holds release's `20261126110259_merge_holds_changed`, `20261126163320_state_events`, `20261126164240_run_retros`, admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds` and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, and each list keeps all four kinds: `pending_basis_seed`, `reparent_seed`, `design_changes` and `phase_ended`.
+That migration writes the kind check above the design news's `20261119203047_design_news` and keeps `design_changes` and `phase_ended` in it; seven migrations write the list after it, the merge-holds release's `20261126110259_merge_holds_changed`, `20261126163320_state_events`, `20261126164240_run_retros`, admission by signals' `20261126190955_outbox_kinds_with_the_queue_timeline_read` (cybermonklabs/legion#5603), `20261129041016_drop_merge_holds`, the controller publication's `20261201022639_project_controller_publish` (cybermonklabs/legion#6622) and then admission by signals' `20261201195152_outbox_kinds_with_the_queue_timeline_read_again`, and each list keeps all four kinds: `pending_basis_seed`, `reparent_seed`, `design_changes` and `phase_ended`.
 This release queues rows of `phase_ended` again: the message that tells a parent's worker that the admission pass ended its phase.
 The release also queues the notice kinds `awaiting-children`, `basis-ended`, `basis-changes-requested` and `resting-root`, and the supervise operation `retire_task`.
 
@@ -4428,9 +4461,9 @@ Its eight migrations add tables, a column and an outbox kind, and change nothing
 
 - `20261126072843_signal_settings` adds `signal_settings`, each project's switch and limits with who set each, when and why, `signal_changes`, the record of changes, and `signal_change_ids`, the last id each project's record gave out.
 
-- `20261126190955_outbox_kinds_with_the_queue_timeline_read` adds the outbox kind `queue_timeline_read` to `outbox_kind_check`, which it writes whole: the run retros release's list of `20261126164240_run_retros` with `queue_timeline_read` added.
+- `20261126190955_outbox_kinds_with_the_queue_timeline_read` adds the outbox kind `queue_timeline_read` to `outbox_kind_check`, which it writes whole: the run retros release's list of `20261126164240_run_retros` with `queue_timeline_read` and the controller publication's `project_controller_publish` added, the second since a store main migrated through `20261201022639_project_controller_publish` can hold a pending row of that kind when `Migrate` applies this list, at the upgrade or again at a roll forward.
 
-- `20261201195152_outbox_kinds_with_the_queue_timeline_read_again` writes `outbox_kind_check` whole again after `20261129041016_drop_merge_holds`, whose version stands above `20261126190955` and whose list names no `queue_timeline_read`: that list with `queue_timeline_read` added.
+- `20261201195152_outbox_kinds_with_the_queue_timeline_read_again` writes `outbox_kind_check` whole again after `20261129041016_drop_merge_holds` and the controller publication's `20261201022639_project_controller_publish` (cybermonklabs/legion#6622), whose versions stand above `20261126190955` and whose lists name no `queue_timeline_read`: the list of `20261201022639_project_controller_publish`, which is that of `20261129041016_drop_merge_holds` with `project_controller_publish` added, with `queue_timeline_read` added.
 
 An earlier release runs over the migrated database as it stands, and needs none of the statements below.
 It names none of the tables and not the column, so it keeps nothing in them and moves no row; it puts `queue_timeline_read` in no outbox lane, so it never decodes or runs such a row, and the widened kind check refuses nothing it writes.
@@ -5071,6 +5104,7 @@ A rollback of a store that the release that counts each step's models migrated r
 A rollback of a store that the release that releases a left session's claim migrated runs the way back in the header of `20261127193428_claim_left.up.sql` first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, drops `issues.claim_left` and deletes that version's row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
 A rollback of a store that the release that removes the project merge holds migrated runs the way back in the header of `20261129041016_drop_merge_holds.up.sql` too, with every daemon of the database stopped, before or after the line above's, since the two touch no row in common: it writes the outbox's kind check again with `merge_holds_changed` and deletes that version's row ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)).
 A rollback of a store that the release whose owner does a step migrated runs the statement of [Rolling back below the release whose owner does a step](#rolling-back-below-the-release-whose-owner-does-a-step) for each project that rolls back, with that project's daemon stopped, which deletes the queued `owner-step` notices of that project; where every daemon of the database rolls back, it then runs the way back in the header of `20261128211638_step_owner_told.up.sql`, which drops `step_starts.owner_told_launch`, `step_starts.owner_told_session` and `step_starts.owner_notice_ended_at` and deletes that version's row.
+A rollback of a store that the release with `20261129151407_pod_replacement_pause_hold.up.sql` migrated runs that migration's rollback before dropping `pod_replacements`, while a rollback that keeps the table can keep the nullable column and its version row.
 `20261120210000_issue_release_committed.up.sql`, of #4194's release (dispatch://INFRA-3589), carries no way back, since a rollback leaves its column in place and the release before writes none of it (the migration's header).
 `20261126001514_pod_release_give_ups.up.sql`, of #4194's release (dispatch://INFRA-3589), carries no way back, since a rollback leaves its table in place and the release before names it in no statement (the migration's header).
 #4194's release still adds one statement to such a rollback, which changes no schema version: it strips the `wakeDetail` key from each queued start, which the earlier release refuses, after #4194's daemon stops and before the earlier image starts ([Rolling back idle release](#rolling-back-idle-release)).
@@ -5211,21 +5245,30 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261126110259_merge_holds_changed, of cybermonklabs/legion#4065, writes the outbox's kind check again with `merge_holds_changed` added to the list of 20261122154643 and touches none of the six either, so the block holds over it, and a rollback to a release before it takes the steps of its own section, [Rolling back the release whose controller acts on agents and whose daemon tells a held role of a merge hold](#rolling-back-the-release-whose-controller-acts-on-agents-and-whose-daemon-tells-a-held-role-of-a-merge-hold).
 20261126163320_state_events, of dispatch://INFRA-3931, writes the outbox's kind check again after 20261126110259_merge_holds_changed does, with the three state kinds added to that migration's list, `conflict_confirm`, `merge_forward`, `design_changes`, `pending_basis_seed`, `reparent_seed` and `merge_holds_changed` among it, and adds the tables `state_publication` and `state_admission_blocks`, the columns `outbox.state_seq`, `outbox.state_at` and `outbox.state_tx`, and the commit trigger that fills them; it touches none of the six, so the block holds over it and leaves what it adds standing, and a rollback to a release before it takes the steps of its own section, [Rolling out and rolling back the release that publishes the daemon's state events](#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events).
 20261126164240_run_retros, of dispatch://INFRA-5602, adds the table `run_retros` and the columns `claims.serving_retro_run` and `pending_task_deliveries.retro_run`, writes the outbox's kind check again after 20261126163320_state_events does, with `retro_bound` added to that migration's list, the three state kinds and `merge_holds_changed` among it, reads `phases.entry_raised_at` in its fill and writes none of the six, so the block holds over it; a rollback to a release before it takes the steps of its own section first, [Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close), which delete the queued rows the release before cannot decode, drop the table and the two columns and delete its version row, with every daemon of the database stopped: `outbox`, `claims` and `pending_task_deliveries` hold the rows of every project that shares the database.
-20261126190955_outbox_kinds_with_the_queue_timeline_read, of cybermonklabs/legion#5603, writes the outbox's kind check again with `queue_timeline_read` added to the list of 20261126164240_run_retros and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header second of that release's eight, after that of 20261201195152_outbox_kinds_with_the_queue_timeline_read_again ([Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals)), which deletes its version row alone, so the roll forward writes its list again after every lower list that roll forward writes, that of 20261126164240_run_retros among them where the rollback went past that release too, and before that of 20261201195152_outbox_kinds_with_the_queue_timeline_read_again, and the way back of 20261126020201_queue_events deletes the queued rows of its kind.
+20261126190955_outbox_kinds_with_the_queue_timeline_read, of cybermonklabs/legion#5603, writes the outbox's kind check again with `queue_timeline_read` and `project_controller_publish` added to the list of 20261126164240_run_retros, the second since a store main migrated through 20261201022639_project_controller_publish can hold a pending row of that kind when `Migrate` applies it, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header second of that release's eight, after that of 20261201195152_outbox_kinds_with_the_queue_timeline_read_again ([Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals)), which deletes its version row alone, so the roll forward writes its list again after every lower list that roll forward writes, that of 20261126164240_run_retros among them where the rollback went past that release too, and before that of 20261201195152_outbox_kinds_with_the_queue_timeline_read_again, and the way back of 20261126020201_queue_events deletes the queued rows of its kind.
 20261127171352_production_check_look_id, of dispatch://INFRA-3518, adds `production_checks.look_id`, `production_checks.look_id_look`, `production_checks.look_id_opened_at`, `production_checks.opened_generation` and `pending_task_deliveries.look_id`, null on every row it finds, and touches none of the six, so the block holds over it and leaves the five columns standing, which the earlier release names in no statement; a rollback to a release before it takes the steps of its own section first, with every daemon of the database stopped: [Rolling back the release whose look report gives its look id](#rolling-back-the-release-whose-look-report-gives-its-look-id) says what that section's block does and why, and the migration's own header carries that block.
 20261127193428_claim_left, of dispatch://INFRA-3144, adds `issues.claim_left`, null on every issue it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, a key the release before refuses as one it does not know, drops the column and deletes its version row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
 20261127204213_design_gate_verdict, of dispatch://INFRA-6065, adds ten columns of `design_gates`, each null on every row it finds but `carried`, which it sets true on each copy of a gate a hand-over carried at its root's current generation and false on every other row, the check `design_gates_verdict_check` and the table `design_gate_verdict_boots`, empty, and touches none of the six, so the block holds over it and leaves the columns and the table standing, which the earlier release names in no statement; its way back, which runs for the project that rolls back, with that project's daemon stopped, before the earlier image starts, first ends each basis below the latest version on a row of that project that owes its digest, then puts that project's rows in version mode with the columns cleared, and drops nothing and deletes no version row, so the daemons of this release that serve other projects from the same database go on ([Rolling back the release whose design gate follows Dispatch's approval verdict](#rolling-back-the-release-whose-design-gate-follows-dispatchs-approval-verdict)).
+20261128145833_plan_step_agent adds `plan_steps.agent`, the name of each step's agent, which every plan write of the release that names each step's agent fills, names the agent of every step it finds, each step with no key for its role and the owner's step with none, and touches none of the six, so the block holds over it; a rollback past it runs the way back in its own header first, with every daemon of the database stopped, which drops the column and deletes its version row, so that the roll-forward adds the column again and names every step again: the release before writes no name, so a step it stores over the column would be left with none.
 20261128211638_step_owner_told adds `step_starts.owner_told_launch`, `step_starts.owner_told_session` and `step_starts.owner_notice_ended_at`, 0, the empty string and null on every row it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the statement of its own section for each project that rolls back, which deletes the queued `owner-step` notices the release before refuses as a kind it does not know, and then the way back in its own header with every daemon of the database stopped, which drops the three columns and deletes its version row ([Rolling back below the release whose owner does a step](#rolling-back-below-the-release-whose-owner-does-a-step)).
 20261129041016_drop_merge_holds, of dispatch://INFRA-6534, deletes the queued `merge_holds_changed` rows and the queued `notice` rows of the kind `merge-holds-changed`, writes the outbox's kind check again after 20261126164240_run_retros does, with `merge_holds_changed` taken out of that migration's list, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, with every daemon of the database stopped, which writes the check again with `merge_holds_changed` and deletes its version row ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)).
 20261129140936_pull_request_conflict_notice adds `pull_requests.conflict_notice`, null on existing rows.
 The phase entry block does not touch the column.
 To return to a release before the notice, run this migration's way back first with every daemon stopped.
 It removes the queued notices the earlier daemon cannot decode, drops the column and deletes the version row.
+20261129151407_pod_replacement_pause_hold adds the nullable `pod_replacements.pause_hold_id` column and touches none of the six tables in the phase entry block.
+A rollback that keeps `pod_replacements` can leave the column and the version row in place (the migration's header).
 20261130050204_claim_review_launch adds `claims.review_launch_head` and `claims.review_launch_generation`, both nullable with no default, so every row already there holds null in both, which the claim store reads as no recorded launch; it touches none of the six, so the block holds over it and leaves the columns standing, which the earlier release names in no statement; it has no down file, and nothing of it need come off for a rollback, since every launch the earlier release makes moves a claim's generation past the one recorded there.
 20261130114611_claim_start_work, of dispatch://INFRA-4333, adds `claims.start_phase` and `claims.start_generation` at their defaults, the empty string and 0, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, with every daemon of the database stopped, which drops the two columns and deletes its version row.
 20261130141605_deployment_roles writes the role checks of `claims`, `phases` and `issue_releases` and the checks `issues_phase_check` and `issues_held_from_check` again, and touches none of the six, so the block holds over it; a rollback past it runs that migration's own way back first ([Rolling back the release whose deployment defines roles](#rolling-back-the-release-whose-deployment-defines-roles)), so that the roll-forward writes the checks again.
 20261130141611_observed_step_role, of dispatch://INFRA-4333, adds `issues.observed_step_role`, the role of the step an issue at `step`, or held from it, stands at as each write of the issue records it, filled from the plan rows of each such issue, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, which drops the column and deletes its version row, with every daemon of the database stopped: `issues` holds the rows of every project that shares the database, and a daemon of this release still running for another project would fail every write of an issue once the column is gone.
-20261201195152_outbox_kinds_with_the_queue_timeline_read_again, of cybermonklabs/legion#5603, writes the outbox's kind check again with `queue_timeline_read` added to the list of 20261129041016_drop_merge_holds and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first of that release's eight ([Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals)), which deletes its version row alone, so the roll forward writes its list again after every lower list that roll forward writes, that of 20261129041016_drop_merge_holds among them where the rollback went past that release too.
+
+20261201022639_project_controller_publish adds the controller publication outbox kind and allows one pending publication per project.
+20261201022640_controller_publication_revision adds the revision of a controller publication.
+The phase-entry rollback leaves both migrations in place.
+For their own steps, see **Rolling back or recovering controller publication** below.
+
+20261201195152_outbox_kinds_with_the_queue_timeline_read_again, of cybermonklabs/legion#5603, writes the outbox's kind check again with `queue_timeline_read` added to the list of 20261201022639_project_controller_publish, which is the list of 20261129041016_drop_merge_holds with `project_controller_publish` added, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first of that release's eight ([Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals)), which deletes its version row alone, so the roll forward writes its list again after every lower list that roll forward writes, that of 20261129041016_drop_merge_holds among them where the rollback went past that release too.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:
@@ -5233,6 +5276,77 @@ two supervise starts carrying `entry`, one of them `resendEntry` beside it, a su
 The first run printed `BEGIN`, three `ALTER TABLE`s, `UPDATE 2`, six `ALTER TABLE`s, `DELETE 1` and `COMMIT`, and the second printed the nine `NOTICE`s with their `ALTER TABLE`s, `UPDATE 0`, `DELETE 0` and the same `COMMIT`; both exited 0.
 After them the three assignment columns stood, none of the six entry columns did, `claims.leak_check_cause` still stood, `schema_version` held 132 rows with none of 20261111225552 and its highest still at 20261112180548, the two supervise payloads had lost both keys and kept every other key they carried — the `assignment` the second of them carried among them — and the `notice` row kept its own `entry`.
 Running `Migrate` again then applied that one migration a second time, reporting one migration applied: the six entry columns stood on the three tables again, the three assignment columns were dropped again, and `schema_version` held 133 rows, 20261111225552 among them and 20261112180548 still the highest.
+
+**Rolling back or recovering controller publication.**
+
+20261201022639_project_controller_publish extends `outbox_kind_check` to accept `project_controller_publish` and adds a partial unique index that allows one pending publication per project.
+It touches none of the phase-entry block's six columns.
+Keep the additive schema on rollback.
+Before starting a daemon that predates publication or switching to `dispatch_token_file`, stop all publishers for the affected project.
+Before clearing the binding, confirm that Dispatch finished processing every publication already sent by those publishers.
+A publication still in flight can restore a binding after a clear.
+Do not proceed if you cannot confirm the requests have finished.
+While Dispatch still serves the route, clear the binding with `PUT /api/v1/projects/<KEY>/controller` and `{"session":null}` on a credential that can write the project's issues.
+A bearer that does not prove a session must also send its session actor in the body: `"actor":{"kind":"session","id":"<session-id>"}`.
+Confirm that `GET` on the same route returns `session: null` before starting the earlier daemon.
+That daemon cannot maintain the binding and ignores the new outbox kind.
+To discard a pending publication for one project, delete only its `project_controller_publish` row, whose `outbox.issue` is the bare project key.
+Before restoring an older `outbox_kind_check` that excludes this kind, delete all pending rows of this kind with publishers stopped.
+A broker-enabled daemon that supports publication queues the current controller at boot, even if no row was pending.
+
+20261201022640_controller_publication_revision adds `controllers.publication_revision`, a non-null `bigint` that starts at 1 on existing rows.
+Capability mints, registrations, and broker-enabled boots advance the revision on the daemon's controller row.
+It touches none of the phase-entry block's six columns.
+Leave the revision column in place on rollback.
+An earlier daemon can change the registered session without advancing the revision.
+When the publisher returns on the same database, its boot advances the revision before it sends the new session.
+
+A reset or an older backup can leave the daemon's revision behind Dispatch's.
+Dispatch ignores a lower revision and returns its current record.
+The daemon logs a warning with both revisions when they differ.
+
+Stop all publishers and clear the Dispatch binding before you start a broker-enabled daemon on a reset or restored database.
+Boot can advance a restored revision even if the stored session belongs to a retired controller.
+
+1. Stop all publishers for the project.
+   Confirm that Dispatch processed their requests.
+   Clear the project's binding as described above.
+
+2. Read `GET /api/v1/projects/<KEY>/controller`.
+   Confirm that `session` is `null`.
+   Record the returned `revision`, which the clear does not reset.
+   Skip step 4 if `revision` is `null`, which means Dispatch has not accepted a publication.
+
+3. Check the `controllers` row for the lower-case project key in the daemon database before boot.
+   Proceed only if the row is absent, the session is empty, or the session belongs to the intended controller.
+   If the session is retired or unverified, keep publication stopped.
+   Replace the registration through the normal startup procedure on a daemon that does not publish.
+   Use this release without `dispatch_token_broker`, or use a release from before controller publication.
+   Stop that daemon and check the row again.
+
+4. If the existing row's revision is lower than the value from `GET`, an authorized database operator can raise it.
+   Keep all publishers stopped.
+   Connect to the [daemon's database](#reaching-the-daemons-database-by-hand) with `psql`.
+   Set `dispatch_revision` with `\set dispatch_revision <revision-from-GET>`.
+   Set `daemon_project` with `\set daemon_project <lower-case-project-key>`.
+   Run this statement:
+
+   ```sql
+   update controllers
+   set publication_revision = greatest(publication_revision, :'dispatch_revision'::bigint)
+   where project = :'daemon_project';
+   ```
+
+   This statement does not lower a revision or create a row.
+   It does not change the session or credential fields.
+
+5. Start the broker-enabled daemon.
+   If there is no registration, let `controller: daemon` register a new controller or run `legion controller start` under `controller: operator`.
+   If the daemon's revision is still behind, the binding stays clear while its revision advances.
+   To recover sooner once a row exists, stop the publishers again and repeat steps 1 through 5.
+
+6. Read `GET` again.
+   The controller can use the P0 exception only when Dispatch reports its current registered session.
 
 **Each issue's experiment assignments in the state (daemon API contract 141).**
 A release at contract 141 carries, on every issue of `GET /legion/v1/state`, `assignments`:
@@ -5831,7 +5945,13 @@ The launcher makes every such read, this one and the reads below where no role p
 So a configuration a live role writes into the workspace's `.jj` between the read's guards and jj's read, which jj loads, makes jj run a program that reads no launcher token, writes no reviewer's clone and can unmount no cover.
 A pod made by a daemon before that entry runs a role-init that makes no such clone, so a reviewer starts or relaunches only in a pod at or above the floor.
 The Sandbox runtime refuses a reviewer's launch that would keep a pod below it until the pod's update round replaces the pod (`reviewerAwaitsFloor`, `internal/runtime/sandbox/relaunch.go`), and a reviewer whose process already runs in such a pod is handed no task and no held message there (`reviewerPods.waits`, `internal/daemon/reviewer_pod.go`).
-Either way the orphan sweep opens that pod's round at once, outside `pod_update_max_open_rounds` and `pod_update_rounds_per_minute`, or joins the round already open, and logs once for the pod
+The wait exempts the update round from `pod_update_max_open_rounds` and `pod_update_rounds_per_minute`.
+An active pause still prevents replacement.
+After resume, a held conflict notice or merge-forward message can wake a released reviewer without delivering it to the old pod.
+When its launch awaits that pod's round at the contract floor, only its held merge-forward messages and role messages addressed to its claim do not keep the old pod.
+Those messages stay queued.
+The launch keeps the round's normal grace, and the [ended pause's disk check](#pausing-a-project) still requires a clean read of every head before replacement.
+The daemon logs the wait once for the pod:
 `supervise: the issue pod is replaced before its reviewer starts, because it is below the contract floor`, with `issue`, `pod`, `contract` (the contract the pod records, `none` where it records none) and `floor`.
 The round asks each role in the pod to push and answer as every round does, and the reviewer starts in the pod that replaces it.
 The stale-plugin lane relaunches no reviewer in place in such a pod.
@@ -6219,6 +6339,19 @@ Legion holds no model route.
 and `controller_service_account`, the account the daemon-launched controller's pod runs as in place of `service_account` ([Daemon-launched controller](#daemon-launched-controller), "The pod").
 A ConfigMap or Secret a volume names must exist in the daemon's namespace, with every key the volume asks of it:
 the image probe refuses the boot at once, naming it, when it does not, for every volume a `volume_mounts` entry mounts (the kubelet attempts no other) ([The image is probed before it publishes](#the-image-is-probed-before-it-publishes)).
+
+A volume of `pod` may not take the name of a volume Legion gives the slot of one of its roles: `launcher-<role>`, `private-<role>`, `state-<role>`, `gh-<role>` or `agent-secrets-key-<role>`, where `<role>` is one of Legion's six roles or `controller`.
+The daemon refuses such a name at boot, and `legion config check` refuses it too: `runtime.kubernetes.pod.volumes[<i>].name gh-implementer is a volume Legion puts in every pod`, where `<i>` is the volume's place in the list, from 0 (`CheckPod`, `packages/daemon/internal/runtime/sandbox/operatorpod.go`).
+A later release runs a second agent of one role in a slot of the agent's own name, and that slot's volumes take names of the same form: the agent is named `<role>-<n>`, from `implementer-2` on, the role cut so that the name holds at most 32 bytes.
+A volume of `pod` named so, `launcher-`, `private-`, `state-`, `gh-` or `agent-secrets-key-` and then `<role>-<n>` for one of Legion's roles or a role the deployment defines in `roles`, such as `state-implementer-2`, would collide with that slot's volume wherever a plan names that agent; Kubernetes refuses a pod with two volumes of one name, so that issue's pod could not start.
+The daemon takes such a name, and warns of it: it logs a warning for each such volume at boot, and `legion config check` prints the same warning after its OK line and still exits 0 (`PodVolumeWarnings`, `packages/daemon/internal/runtime/sandbox/operatorpod.go`):
+
+```text
+runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume
+```
+
+A name no agent can take collides with no slot and gets no warning: `gh-cache` where no role is `cache`, or `state-implementer-1`, since an agent's number starts at 2.
+Rename each volume that the warning names: give it a name of another form in `volumes`, and in each `volume_mounts` entry whose `volume` names it.
 
 A `secret` or `config_map` volume may set `default_mode`, the mode of every file it projects, in octal digits after a leading `0` or `0o`, from 0 to 0777:
 `secret: {name: <Secret>, items: [{key: <key>, path: key}], default_mode: 0440}`.
@@ -6661,6 +6794,18 @@ A push has these records:
 
 - Each added line, labelled by its file's path.
   The report's `on line <n>` is the line in that file.
+  A commit of at most one parent is read from the blobs of the files it changes (`git cat-file --batch`).
+  Every file is text unless a zero byte is in its first 8,000 bytes, which is git's own test, and a binary file adds no line.
+  So `-diff`, `binary` and the rest of `.gitattributes` change nothing for a file with no zero byte, whether the pushed commit adds the file or the tree holds it already.
+  A file with a zero byte is binary where git's own diff calls it binary, and text where git's diff calls it text, which its `diff` attribute, a driver's `diff.<name>.binary` or git's fallback driver `default` can do: git decides each side's blob on its own, through `git --literal-pathspecs diff-tree -r -z --numstat --no-renames <empty tree> <commit>` over the commit's paths whose blob holds a zero byte, then the same against `<commit>^` for the compared files whose blob holds one, only where the commit's file has a line left to compare, in the repository the push is made from, in more calls where the paths pass 64 KiB, and a path git prints with line counts is text.
+  Those calls run with `-c core.bigFileThreshold=33554432`, so git calls a blob above the bound binary from its size where no driver decides, and with `GIT_GLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` at 0, since git refuses `--literal-pathspecs` beside either, and `GIT_NOGLOB_PATHSPECS` at 0, which git accepts beside `--literal-pathspecs` and which changes no answer there, so that the call's pathspec settings are its command line's alone.
+  The guard reads no attribute and no config of its own, and where only the file the commit's file is compared with is binary, every line of the commit's file is added.
+  A commit's line records come in the listing's order, except those of the files git is asked about, which come last: first those held on the commit's file, then those held on the file it is compared with, each in the listing's order, so the order can differ from that of git's patch of the commit.
+  A line is added where the file it is compared with does not hold it anywhere: the parent's file at the same path, or the file a rename moved, and nothing for an added file.
+  So a line that the parent's file already holds at another place adds no record, and a pure rename or a change of mode adds none.
+  A text file above 32 MiB (33,554,432 bytes), the commit's own, or the file it is compared with where the commit's file has a line to compare with it, refuses the push as a setup failure before the guard reads it: `legion leak-check pre-push` exits 2, and the message names the commit, the path, the size and the bound.
+  git still reads one such file whole, for its `--numstat` line counts: one that holds a zero byte and that its `diff` attribute or its driver makes text.
+  A merge's added lines are read from its combined diff (`git diff-tree -c`), each line marked as added against one of its parents.
 
 A gh call has these records:
 
@@ -7764,7 +7909,7 @@ Until then every bundle built for that role succeeds and the refresh keeps writi
 The first build that mints that owner for real fails, naming the owner; from then every bundle built for that role fails, the refresh writes none of the role's Secret, and the pod keeps its last tokens until they expire.
 The controller's default owner is refused at once instead, because `ControllerCredential` reads the installations before it mints anything.
 A daemon that takes its tokens from the secrets broker through `token_command` is bounded by the broker, which releases a token only for the accounts the profile its command names lists, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing there.
-The issue's provisioning Secret, `<sandbox>-boot`, holds the provisioning token, projected into `workspace-init` alone.
+The issue's provisioning Secret, `<sandbox>-boot`, holds the provisioning token and the repository cache's bearer token, both kept current by the gh refresher's minute, projected into `workspace-init` alone.
 
 **Each role in namespaces of its own.**
 The launcher starts each role generation through the hidden `legion launcher role-init`, in its own Linux user, mount, PID and IPC namespaces.
@@ -7979,7 +8124,7 @@ A `task` subagent inherits its agent's environment, so its `gh` acts as the same
 Every role is told where to put what it writes without being told where, and every one of those values names a path on the issue's volume.
 Four of them are the issue's, one directory each that every role of it is told the same, under the issue's scratch `/legion/scratch` (`scratchRoot`, `manifest.go`):
 `TMPDIR=/legion/scratch/tmp`, `XDG_CACHE_HOME=/legion/scratch/cache`, `XDG_DATA_HOME=/legion/scratch/data` and `BUN_INSTALL_CACHE_DIR=/legion/scratch/bun/install/cache` (`roleEnvironment`, `manifest.go`).
-A directory per role is what those four replace, by the human's decision of 2026-10-20 (specification version 20):
+A directory per role is what those four replace:
 the issue's roles already share the pod, the pod's disk whole, the one workspace they all work in, uv's Pythons and cache and the two Go caches, and each can read and write what the others write, so a cache per role bought an isolation the pod does not have and cost a copy of every cache per role.
 `XDG_STATE_HOME=/legion/scratch/state/<role>` is the one directory of the scratch named for a role (the state home above), and a sibling can write it too.
 The two Go caches are the issue's as they already were, one pair every role of the issue is told:
@@ -8212,8 +8357,15 @@ Its Secret, `<sandbox>-token`, holds the implement App's reading lease on the re
 read again as every transfer from GitHub starts and brought to the current lease on the gh
 refresher's minute, and the cache's own bearer token, 32 random bytes made with the Secret and
 kept while it stands.
-The issue pods of that repository receive the bearer token in their provisioning Secret, and no
-other pod has it.
+The issue pods of that repository receive the bearer token in their provisioning Secret at their launch, and the gh refresher's minute brings each live one's to the token this Secret holds then (`refreshProvisioningToken`, `internal/runtime/sandbox/ghcredential.go`), logging `sandbox runtime: repository cache token refreshed`;
+no other pod has it.
+So an issue pod that Kubernetes makes again with no launch, after the cache was made again or its Secret was lost and made with a new token, presents the cache's current token, which the cache would otherwise refuse with 401 (`it is not the cache whose token this pod holds`).
+The walk reads this Secret, the one the cache checks each request against, never the daemon's copy in memory.
+The walk reads the cache's Secret after the pod's boot Secret, once per cache a tick and again when the latest cache read yielded a usable token and a pod's boot Secret holds a different one, and it updates the boot Secret at the version it read: a launch that wrote a newer token before that read leaves a token the second read agrees with, and one that writes after it makes the update conflict.
+A conflict is retried once: the walk reads the boot Secret again, and reads the cache's Secret again only when the tick's read found a usable token that the boot Secret does not hold.
+The walk takes the pod's repository from the pod as it listed it, and the boot Secret records none, so a launch that moves the pod's Sandbox to another repository while a tick runs can have that tick write the old repository's lease and cache token into the new boot Secret; the next tick writes both keys for the new repository.
+A cache with no Secret is passed over in silence, and a token it cannot read, or one that is not 64 lowercase hex characters, is logged once per repository a tick (`sandbox runtime: repository cache token read failed`) and left to the next tick.
+The cache token and the implement App's lease are written in one update of the pod's Secret, each where it differs: a pod whose lease did not mint that tick still gets the cache's token, and a cache token the walk cannot read leaves the lease's write as it is.
 Its pod carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "true"` beside `karpenter.sh/do-not-disrupt: "true"`, so the cluster autoscaler can move the pod and remove its node ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)):
 a Sandbox is no controller the autoscaler knows, so without the annotation the autoscaler keeps every node a cache pod runs on;
 a move makes the pod again on the same volume, in the same zone, and each `/tar` stream the move cuts fails its provision, whose issue pod the daemon makes again.
@@ -10621,7 +10773,12 @@ A start inside the idle period therefore finds the workspace as the stopped role
 
 Of the reasons that hold such a pod past the idle period, the daemon writes five to its hold records, each under a name of its own:
 a claim of the issue still records a process (`unowned_claim_process`), a suspension that holds — the operator's or the controller's — is over a claim (`unowned_operator_suspended`, a name that says the operator's alone and stands for both), a task, notice, message or start waits for delivery to a role of the issue (`unowned_delivery_waiting`), a decline or the launcher's read says the disk holds unpushed work (`unowned_unpushed_work`), and the launcher could not read the disk (`unowned_workspace_unread`).
-A project's pause adds a sixth, `unowned_pause_held`, for a pod the pause holds, and the daemon records a pod this rule would release while the project is paused under `paused` ([Pausing a project](#pausing-a-project)).
+A project's pause adds a sixth, `unowned_pause_held`, for a pod a pause holds while that pod is still needed, which [Pausing a project](#pausing-a-project) defines, or while an update round is open over the pod (`UnownedPodRelease`, `internal/workflow/idle.go`).
+A held pod whose claim is live or queued is answered `unowned_claim_live` first, which writes no record, and one whose claim records a process is recorded under `unowned_claim_process`.
+The daemon records a pod that is not held, and that this rule would release while the project is paused, under `paused` ([Pausing a project](#pausing-a-project)).
+Once nothing keeps a held pod under `unowned_pause_held`, the rule decides it as any other pod no claim owns, with one more step in the read.
+The launcher reads every visible jj commit and every Git ref outside jj's own of the disk, and not only the work under a working copy or a bookmark ([Pausing a project](#pausing-a-project) says what that read counts).
+A launcher that cannot make that read, as on an older worker image, keeps the pod as one that could not read the disk (`unowned_workspace_unread`).
 The rule answers six reasons more, which the daemon counts in the per-pass line of its log and writes to no record:
 the issue's Sandbox has gone already (`unowned_sandbox_gone`), the issue or its tree root has left the workflow or lingers (`unowned_tree_not_live`), a release of the pod is already running (`unowned_releasing`), a live claim holds the pod again (`unowned_claim_live`), the record holds no claim of the issue at all (`unowned_no_claim`), and the pod did something inside the period (`unowned_not_idle`).
 `unowned_sandbox_gone` is the word an operator reads most, and it is no fault.
@@ -10762,8 +10919,15 @@ The wakes are these:
   A message that Envoy or Dispatch stored reaches the woken session from its own consumer, for 72 hours after it was stored.
   A message that neither stored, such as a direct send that Envoy refused, does not reach it, and its sender must send it again;
 
+- a message published on a topic a released session follows, where the Envoy listener reports such messages.
+  A shared listener reports a `followed_topic` wake to the daemon with the session ID and the message's subject, at most once per session and subject in each five-minute interval.
+  If the session's interest row still names an edge listener, a message on a followed topic can wake it only after the reaper stops that row.
+  Envoy keeps the released session's own subscriptions for 30 days after its last registration.
+  When the session resumes, its own consumer delivers that message and every other message published on those topics while it was away, for as long as the stream keeps each message (72 hours).
+  An earlier listener reports no followed-topic wakes, so the backstop remains a phase worker's guaranteed wake for this wait;
+
 - the backstop, `runtime.kubernetes.idle_release.backstop_minutes` after the release (60 minutes by default), for each phase worker of the pod whose phase is open.
-  It stands in for a wait that raises no event of its own: a Dispatch topic the role subscribed to, CI of a repository that is not the issue's, a deploy run, a Kubernetes Job.
+  It stands in for a wait that raises no event of its own, such as polling a deploy run or a Kubernetes Job whose status is not published to Envoy.
   An architect gets no backstop, since every wake of an architect is a daemon task or notice, a message, or a CI settlement of an issue it owns in `accepting`.
   Nor does a phase worker that owes its phase nothing: its completion of the phase's entry is recorded while the issue stays in the phase, a merge forward holds it, its merged pull request finished merging, it is behind that entry or still serves an earlier run, by the rule of the daemon's answer of what a claim owes (`record.PhaseOwed`, read by `armBackstops`, `internal/daemon/wake.go`).
   Such a worker is OSSV-732's reviewer, whose approval stood while GitHub held the merge for a code-owner review; a backstop would wake it every `backstop_minutes` to do nothing.
@@ -10975,6 +11139,7 @@ Those are the defaults, and release is on under `runtime: kubernetes` wherever t
 The loader refuses a `backstop_minutes` below `idle_minutes`, which would wake a pod the daemon has only just released.
 Each of the two is at most 35791 minutes, about 24 days, the same 32-bit timer bound every duration key of the file carries.
 Whatever the setting says, the daemon releases no pod that has a live claim while the Envoy listener it uses does not report the role messages and direct messages of released sessions, since those two wakes would otherwise be lost.
+A listener of this release also reports a message on a topic a released session follows, and a listener of an earlier release does not.
 That gate holds the idle release alone.
 A release of a pod no claim owns runs whether or not the listener reports, because it suspends no claim and leaves no role waiting for a message in a pod that is gone.
 The two starts that build its pod again, an operator's retry and a start the daemon queues, read no listener.
@@ -11086,12 +11251,15 @@ Nor does the release before decode the notice kinds `workspace-kept` and `worksp
 An update round of that later release can also have kept a pod for its disk (R7 of #5285): it records the keep as an idle release's decline (`idle_release_declines`), which the block below drops, so the release before holds no pod for it, and its next update round over the pod replaces the pod whatever its disk holds; first list the kept pods with `select issue, pod_uid, reason, commits, changed from idle_release_declines`, and have a role of each such issue push its work, or tell the issue's architect through Dispatch that the rollback will take it.
 A later migration, `20261125023041_idle_release_declines_told_pod.up.sql`, adds `idle_release_declines.told_pod`, the pod the issue's architect was told of by its `workspace-kept` notice; the release before it reads no such column and writes its rows without it, so a rollback to the release that keeps no saved workspace but whose launcher makes no read (contract 217) takes those two steps for the launcher's check rows, the rows that name `podUid` and the `workspace-kept` notices, and neither block.
 A later one again, `20261125023100_pod_replacements.up.sql`, adds `pod_replacements`, where the daemon records each replacement of an issue pod that may take a disk, from before the act until the architect's `workspace-taken` notice of it is queued; no earlier release reads it, and a row it still holds at the rollback is a notice the architect is not sent, so read them first with `select issue, pod_uid, record from pod_replacements` and tell each issue's architect, through Dispatch, what the row's read found.
-A rollback past all three runs the three migrations' way backs in one transaction, the newest first.
+A later one again, `20261129151407_pod_replacement_pause_hold.up.sql`, adds `pod_replacements.pause_hold_id`, the pause hold that stood on the issue's pod when the daemon wrote the row; no earlier release reads it.
+A rollback past all four runs the four migrations' way backs in one transaction, the newest first.
 The block below is the last paragraph of each migration's header, newest first, and they say the same statements:
 
 ```sh
 PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
 begin;
+alter table public.pod_replacements drop column if exists pause_hold_id;
+delete from public.schema_version where version = 20261129151407;
 drop table if exists public.pod_replacements;
 delete from public.schema_version where version = 20261125023100;
 alter table public.idle_release_declines drop column if exists told_pod;
@@ -11104,8 +11272,8 @@ commit;
 SQL
 ```
 
-It drops `pod_replacements` and `idle_release_declines.told_pod` and deletes those two migrations' version rows, makes `workspace_bundles` again, empty and in the shape the release before reads, drops `idle_release_declines` and `issue_releases.turn_start`, which the release before never reads, and deletes the version row of `20261123050533`, so the next start of this release runs all three migrations again.
-A rollback to a release that has `20261125023041` and not `20261125023100` runs the first two statements alone.
+It drops `pod_replacements.pause_hold_id`, `pod_replacements` and `idle_release_declines.told_pod` and deletes those three migrations' version rows, makes `workspace_bundles` again, empty and in the shape the release before reads, drops `idle_release_declines` and `issue_releases.turn_start`, which the release before never reads, and deletes the version row of `20261123050533`, so the next start of this release runs all four migrations again.
+A rollback to a release that has `20261125023100` and not `20261129151407` needs none of the block, since that release names each column of `pod_replacements` it writes and reads no `pause_hold_id`; one to a release that has `20261125023041` and not `20261125023100` runs the first four statements alone.
 Every daemon that shares the database moves together, on the way up and on the way back, since these tables hold every project's rows.
 A bundle the earlier daemon saves after the rollback is dropped by that roll forward, so copy it out first as above.
 A pod this release started still runs a launcher with no restore: the earlier daemon's `launcher_bundle` slices close that launcher's connection, its start fails once, and the retry starts the role with the workspace the pod has, since the earlier daemon spent the bundle's one attempt on the first send.
@@ -11210,12 +11378,42 @@ From the moment the pause stops one role of a pod, it holds that pod (`project_p
 A held pod keeps its disk, with the work that its roles did not push.
 These rules pass over it:
 
-- the idle release takes no pod of a project that is paused (`paused`) and no held pod (`pause_held`), and the release of a pod no claim owns takes no held pod (`unowned_pause_held`).
-  The daemon writes each of the three names to its hold records ([Idle release](#idle-release));
+- the idle release takes no pod of a project that is paused (`paused`) and no held pod (`pause_held`), and the release of a pod no claim owns takes no held pod while that pod is still needed (`unowned_pause_held`).
+  A held pod is still needed while a pause of the project is in force, a claim of the issue may run, a row a pause held still waits for delivery (a role message whose publish failed among them), or a pause still owes a role of the pod a launch (`unusedPausePod`, `internal/store/pause_pod_holds.go`, the one statement of that rule).
+  The release of a pod no claim owns also leaves a held pod alone while an update round is open over it.
+  The daemon writes each of the three names to its hold records ([Idle release](#idle-release)).
+  After the resume, the release of a pod no claim owns takes a held pod that nothing needs, with that rule's quiet period and its delivery and suspension checks, and starts none of its roles.
+  A Sandbox that keeps a volume the issue's next pod mounts keeps it, suspended, and the release reads no disk.
+  A pod-owned disk goes only after the launcher's all-heads read finds nothing on it that origin lacks (`workspace.ReadAllWork`).
+  That read counts every visible jj commit, a side head that no working copy and no bookmark reaches among them.
+  It counts every commit Git reaches from a ref outside jj's own `refs/jj/*` as well: a ref that jj never imported, each Git worktree's `HEAD`, and each entry of the `refs/stash` reflog.
+  It counts no commit that origin's branches or tags reach, and no commit with no change and no description.
+  jj's hidden commits, the rewritten, abandoned and undone ones that only `refs/jj/*` keep, are not counted, and go with the disk.
+  A commit that a fetch left visible after origin rewrote or deleted a branch counts too, since the read cannot tell it from a side head a role made, so a disk that holds one keeps its pod (`unowned_unpushed_work`).
+  The launcher runs Git's plumbing alone for that read, with no pager, no signature check, no file monitor and no lazy fetch, so no program that a role writes into the clone's Git configuration runs as the launcher.
+  No replace ref, entry of `shallow` or commit-graph file in the clone changes which parents the read walks (`gitReadOptions`, `internal/workspace/work.go`), and no entry of `info/grafts` does either, since the read names a graft file that does not exist (`launcherReadEnv`, `internal/launcher/workspaceread.go`).
+  The read trusts the rest of the clone, which a role can also write: its objects, its refs under `refs/remotes/origin` and jj's own view of the commits (`ReadAllWork` says what each could hide).
+  A read that finds work, or that cannot be made, keeps the pod and its hold and tells no role, and the daemon logs why.
+  A launcher that cannot make the read, as on a worker image older than it, is a read that cannot be made.
+  Such a pod goes when one of its roles runs again: resume one role of it (`legion claims resume --claim <token>`) when the model budget allows, a few claims a minute, or let the issue's next work start one;
 
-- an update round neither replaces a held pod nor reaches its bound.
-  The round waits and tells nobody, and no round opens over a held pod, the one the controller's `replace_pod` asks for included: while the project is paused that request is refused 409 `PROJECT_PAUSED` before the daemon is asked, and over a held pod it is refused 409 `POD_HELD_BY_PAUSE`, for the hold of a pause that began after that check as for a hold the resume left on a pod none of whose roles runs yet (`openPodUpdateUnderLimits`, `internal/daemon/podupdate.go`, and `postRequestedPodUpdate`, `internal/daemon/podupdate_request.go`).
-  The round's bound moves later by the time the pod was held, and a hold that ended at the resume or at a role's ready counts on until the wake pacing lets out the last launch that the pause held for a role of the pod, a held delivery's wake after the resume included (`roundBound` and `heldUntil`, `internal/daemon/podupdate.go`).
+- an update round neither replaces a held pod nor reaches its bound while the pod is still needed, except where only launches that wait for that round need it.
+  The round waits and tells nobody, and no round opens over such a pod, the one the controller's `replace_pod` asks for included.
+  While the project is paused that request is refused 409 `PROJECT_PAUSED` before the daemon is asked.
+  Over such a pod it is refused 409 `POD_HELD_BY_PAUSE` where a claim of the issue records the pod, by its process or a launch that waits on the pod, and 404 `NO_POD` where no claim records it (`openPodUpdateUnderLimits`, `internal/daemon/podupdate.go`, and `postRequestedPodUpdate`, `internal/daemon/podupdate_request.go`).
+  The exception is a launch that the runtime refuses until the pod's round replaces the pod (`AwaitingPodRound`): it keeps its claim launching, which counts as a claim that may run, so a hold kept for it would keep the launch and the round waiting for ever.
+  So a round reads a hold that only such launches need as it reads one that nothing needs (`podHolds.awaited`, `internal/daemon/podupdate.go`).
+  A queued merge-forward row or role message for a reviewer awaiting that pod's round at the contract floor counts toward the reviewer's claim, not the old pod (`pausePodNeededOnlyByClaims`, `internal/store/pause_pod_holds.go`).
+  After the resume, a held pod that nothing needs, or only such launches, holds no round: a round that was open goes on, and the controller's request opens one, and neither starts a role.
+  A launch that the pause owes such a role keeps the pod until the round's bound.
+  Such a round replaces the pod only after the same all-heads read finds nothing on it that origin lacks, whatever drift opened the round.
+  A read that finds work, or that cannot be made, keeps the pod, ends the round and tells no role.
+  Where a launch waits for that round, the daemon sends the controller an update-stalled notice that names the pod, the waiting roles and the read's result.
+  The store suppresses a repeat only while it still records that it told the controller about the same pod and reason (`recordDecline`, `internal/store/idle.go`).
+  A failed read can open another round after an hour, and the end of a later pause can make the earlier decline stale (`podHolds.keptForWaitingLaunch`, `internal/daemon/podupdate.go`).
+  If the read found work, push that work before requesting another round with `replace_pod`.
+  If the disk remains unreadable to the launcher, use [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) instead of repeating the same request.
+  The round's bound moves later by the time the pod was held, and a hold that ended at the resume or at a role's ready counts on until the wake pacing lets out the last launch that the pause held for a role of the pod (`roundBound` and `heldUntil`, `internal/daemon/podupdate.go`).
   So a round replaces no pod while a role of it whose launch the pause held still waits its turn in the pacing, and the roles get what was left of the round's grace from that let-out.
   The round's own ask (`update_ask`) is queued only for a role that is ready (`askRound`, `internal/daemon/podupdate.go`), so it brings back no role that the pause stopped before the ask was queued.
   An ask that was queued before the pause and that the pause held runs after the resume, and where the role it asks is still stopped, the claim's machine refuses the ask before any publish (`UpdateAskSuspended`, `supervise.Machine.PublishUpdateAsk`), so the ask wakes nothing and the round asks that role again once its agent is ready.
@@ -11233,10 +11431,12 @@ A hold ends in one of three ways, and its record says which (`project_pause_pod_
 
 - `ready`: a role of the pod became ready again, at a launch the resume released or at any later wake;
 
-- `deleted`: a close, a park, a linger, the end of a production check's look or a tree's teardown deleted the pod.
-  Each of these deletes a pod during a pause as it does at any other time.
+- `deleted`: a close, a park, a linger, the end of a production check's look, a tree's teardown, a replacement of the pod or the release of a pod no claim owns took the pod.
+  The first five take a pod during a pause as they do at any other time.
+  A replacement and the release take a held pod only after the resume, once nothing needs it, and each ends the hold only once the pod has gone: a replacement ends the hold its record names, where that hold still stands (`FinishPodReplacement`, `internal/store/pod_replacement.go`).
+  A wake of a role that a pause stopped reads a hold of its pod that ended `deleted` after its stop as the pod gone, and its task is a release's (`StoppingPauseTx`, `internal/store/pause_stops.go`); the replacement's finish tells each wake still coming back in those words.
 
-So a pod whose roles were all stopped stays after the resume until a role of it runs again, and it holds its reservation for that long.
+So a pod whose roles were all stopped stays after the resume, and holds its reservation, until one of its roles becomes ready, a round replaces it, or the release of a pod no claim owns takes it.
 Once its hold has ended, the idle release decides the pod as it decides any other.
 
 **Wakes and messages while the project is paused.**
@@ -11245,6 +11445,7 @@ An Envoy message that the listener reports, a CI settlement and the backstop eac
 A task, a notice or a message of the daemon waits as its own outbox row.
 One role holds at most one open wake, so many messages to one session make one launch.
 The woken role's task says that the project was paused, and that its pod, its workspace and its unpushed work are as the session left them (`WakeTask`, `internal/workflow/wake.go`).
+A wake after a release of the pod, or after the pod's deletion ended the pause's hold, says instead that the pod was released (`StoppingPauseTx`, `internal/store/pause_stops.go`).
 The pause keeps no message itself.
 Dispatch keeps a person's answer, and the outbox keeps the daemon's tasks and notices.
 Envoy keeps a message sent to a role topic for one hour when no live session holds the role, unless its sender asked Envoy to keep nothing (`roleKeepWindow` and `keepForNextHolder`, `packages/envoy/cmd/listener/role_keep.go`).
@@ -11373,7 +11574,7 @@ A later roll forward would then read that open pause, and hold every launch, tas
 A project that is not paused answers `PROJECT_NOT_PAUSED`, and this step is done.
 
 **Resume one role of each pod that a pause still holds.**
-A pod's hold stands after the resume until a role of the pod runs again ([Pausing a project](#pausing-a-project)), and an earlier release reads no hold.
+A pod's hold stands after the resume until one of its roles becomes ready, or until something takes the pod ([Pausing a project](#pausing-a-project)), and an earlier release reads no hold.
 To that release, a held pod in which no role is live is a pod no claim owns, and it deletes such a pod after the idle period, with the disk and the unpushed work on it, and saves nothing ([Idle release](#idle-release)).
 List the pods that are still held, with the project's Dispatch key in place of `<KEY>`:
 
@@ -11413,6 +11614,28 @@ The start keeps its role, its generation and its task, and the earlier release r
 Each statement acts on the rows of every project of a shared database ([Daemon-launched controller](#daemon-launched-controller), step 3).
 Where one project's daemon goes back alone, add `and split_part(issue, '-', 1) = '<KEY>'` to each statement, which is how the outbox reads a row's project (`outboxPauseFree`, `internal/record/store.go`).
 A project that stays on this release needs its own rows as they are.
+
+#### Rolling back the release that reads every head of a held pod
+
+The release that releases a held pod nothing needs after a project's resume is the one whose `packages/daemon/internal/api` carries the contract entry `20261129150644` (`pod-held-by-pause-after-resume`, dispatch://INFRA-6576).
+It adds one key to an outbox row, `allHeads` on the `issue_bundle` row of the workspace check of such a pod's release (`record.IssueWorkspaceCheck.AllHeads`).
+It adds one key to the launcher's frames, `allHeads` on a workspace read and on its reply (`shimwire.WorkspaceWork`, `shimwire.WorkspaceWorkResult`).
+Its migration `20261129151407_pod_replacement_pause_hold` adds the column `pod_replacements.pause_hold_id`.
+
+An earlier daemon decodes an outbox payload strictly (`DisallowUnknownFields` in `record/outbox.go`), so it refuses an `issue_bundle` row that carries `allHeads` and retries it on its backoff for ever.
+Do not take the key off such a row: the earlier launcher's read would then count only the work under a working copy or a bookmark, and the release would delete a disk that holds a side head or a Git-only ref.
+Each such row ends within its read's budget, so let them end while this release still runs, and pin the earlier image only once this read prints 0:
+
+```sh
+PGPASSFILE=<pgpass file> psql '<postgres_url>' -XAt -c "select count(*) from outbox where kind = 'issue_bundle' and payload ? 'allHeads'"
+```
+
+The earlier release reads no `pause_hold_id` and writes none, so the column can stay; the migration's header gives its way back.
+After the rollback, the earlier release keeps each held pod after the resume until one of its roles becomes ready, so resume one role of each, as [Rolling back the project pause](#rolling-back-the-project-pause) says for a pod that a pause still holds.
+
+The daemon and the worker image can differ for a time in either direction.
+An earlier daemon asks no launcher for the all-heads read, and a launcher of this release answers its ordinary read as before.
+An earlier launcher cannot make the all-heads read, so this release's daemon keeps each held pod on such an image, logs why, and replaces or releases none of them.
 
 ### Liveness rules
 
@@ -11598,7 +11821,7 @@ The Go coordinator's pods (`packages/daemon`) provision with one init container:
   Git's automatic maintenance in it.
   A retry finds an existing clone and fetches its delta instead.
 
-  The container reads the provisioning token for its GitHub transfer, and the gh refresher updates each live pod's provisioning Secret to the current lease.
+  The container reads the provisioning token for its GitHub transfer and the cache's bearer token for the cache, and the gh refresher updates each live pod's provisioning Secret to the current lease and to the token the cache's own Secret holds.
   A failed provision is retried only by the kubelet's three-restart grace.
   Provisioning runs no hook and starts no git maintenance, whatever the clone's configuration says, and the clone's other git configuration applies to its fetch, as above.
 
@@ -11617,10 +11840,10 @@ The Go coordinator's pods (`packages/daemon`) provision with one init container:
   — fails the fetch at once (`transientCloneFailure`, `internal/workspace/fetch.go`).
   The launch waits for the pod's launchers while any init container runs, up to `sandbox.Runtime.ProvisionBound` (295 minutes) plus its boot timeout from when it first sees one running (above, "Liveness rules"), so the fetch, its wait and retries included, spends no launch failure.
   After a fetch that ran its whole budget, the clone's 30 minutes and the issue's checkout's hour are what is left of the sum, and `workspace-init`'s other commands come out of that hour and the boot timeout beyond it.
-  The fetch reads the token from its file anew as every transfer attempt from GitHub starts, taking the file as it stands then, and the gh refresher's minute brings every live issue pod's provisioning Secret to the implement App's current lease (`refreshProvisioningToken`, `internal/runtime/sandbox/ghcredential.go`), Pending or Running, whatever its fetch has already done, the cache's token beside it kept, logging `sandbox
-  runtime: provisioning token refreshed`; the daemon re-mints a lease once less than 20 minutes of it remain (`internal/appauth/appauth.go`) and the kubelet rewrites the projected file within its sync period, so a delta after a long wait on the repository cache, or a retry late in a long fetch, presents a token that is still good.
+  The fetch reads the token from its file anew as every transfer attempt from GitHub starts, taking the file as it stands then, and the gh refresher's minute brings every live issue pod's provisioning Secret to the implement App's current lease (`refreshProvisioningToken`, `internal/runtime/sandbox/ghcredential.go`), Pending or Running, whatever its fetch has already done, and the cache's token beside it to the cache's own ([The repository cache](#the-repository-cache)), logging `sandbox
+  runtime: provisioning token refreshed` for a new lease; the daemon re-mints a lease once less than 20 minutes of it remain (`internal/appauth/appauth.go`) and the kubelet rewrites the projected file within its sync period, so a delta after a long wait on the repository cache, or a retry late in a long fetch, presents a token that is still good.
   A pod whose fetch has finished is refreshed for the same reason: a pod's init containers can run again at any point in its life — the kubelet runs them afresh whenever it rebuilds the pod's sandbox, after a node event or a kill of another container, while a relaunch that replaces the pod provisions it anew (`relaunch`) — and that fetch reads the token's file as it stands then, so a Secret left at the pod's boot token would hand it one GitHub expired an hour after the pod started.
-  The lease is minted once for each repository a tick, however many of that repository's pods the walk holds, and a repository whose mint fails is logged once (`sandbox runtime: provisioning token mint failed`) and left to the next tick, where its pods are tried again.
+  The lease is minted once for each repository a tick, however many of its pods the walk holds; a repository whose mint fails is logged once (`sandbox runtime: provisioning token mint failed`), and its pods' lease is left to the next tick, where minting is tried again, while their cache token still follows the cache on this tick ([The repository cache](#the-repository-cache)).
 
 `packages/daemon/internal/runtime/sandbox/boundary_test.go` runs `workspace-init` exactly as the manifest states it, on an ephemeral volume and on a kept one.
 
@@ -12086,7 +12309,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch and the catch-up that a start writes in place of a launch.
   At each turn of the bucket the pacing lets out the wake at the head of the first queue, except that while both queues hold wakes the turn after three first-queue wakes in a row goes to the head of the second, so the second queue keeps one turn in four.
   No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
-  A wake carries a message when its `start` row's wake kind is `role_message` or `agent_message`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
+  A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
   The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
   Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
   A first-queue wake with k first-queue wakes ahead of it runs within k + 2 + ⌊k/3⌋ turns of its mark.
@@ -12787,12 +13010,14 @@ An issued token carries these claims and no others:
 
 - `credential_id` — the launcher credential the exchange minted for a machine presenting its Google identity token, which that machine enrols its session under.
   That credential names the machine's fleet and no person, whatever the fleet's entry says, so the sessions it enrols read the secrets that service owns and no person's.
-  A token traded from a person's own Google identity token, a person's sign-in on a machine, carries the launcher credential that sign-in holds, keyed by the person, the machine's account and the box key (`exchange.PersonSubject`): an ordinary trade mints, moves or extends that credential and names it (`personCredential`), and a read trade names the one the sign-in already holds and mints, moves and extends none (`signInCredential`).
+  A token traded from a person's own Google identity token, a person's sign-in on a machine, carries the launcher credential that sign-in holds, keyed by the person, the machine's account and the box key (`google.PersonSubject`): an ordinary trade mints, moves or extends that credential and names it (`personCredential`), and a read trade names the one the sign-in already holds and mints, moves and extends none (`signInCredential`).
   A token traded from a machine login's own access token carries that login's credential, which the subject token's session names, and for a `consented` token, a Dispatch sign-in's, introspection answers it as the member `sign_in`: a verifier builds the token's principal from it and the person, `consented:<person>:<sign-in>` (`oauthwire.ConsentedPrincipal`), and refuses a `consented` answer that names none.
   Every other kind of subject token carries none, and introspection answers `sign_in` for no other token.
 
-The subject token's own kind decides those claims (`packages/envoy/internal/cipher/exchange/exchange.go`).
-A pod's token needs an entry for its service account, which gives the person and the project, or no project for an entry that names none (`<service account>==<person>`), and may fix the session, and Kubernetes must have bound that token to a pod (`Set.Pod`).
+The subject token's own kind decides those claims, each kind in its own identity provider
+(`packages/envoy/internal/cipher/identity/kubernetes`, `/github` and `/google`, which the
+registry composes; the rules they share are `packages/envoy/internal/cipher/exchange`).
+A pod's token needs an entry for its service account, which gives the person and the project, or no project for an entry that names none (`<service account>==<person>`), and may fix the session, and Kubernetes must have bound that token to a pod (the kubernetes provider's `pod`).
 A read entry for the account (`BROKER_EXCHANGE_READ_ACCOUNTS`, `<service account>=<service>=<session>`) gives a service and a fixed session in their place.
 The token it mints for a trade that asks for no scope holds the scope `read` and the project scope `none`, names that service and that session, and names no person and no project.
 That token reads every read of Dispatch's read class that needs no OAuth scope, for every project:
@@ -12816,7 +13041,7 @@ The broker also refuses to mint or move a launcher credential onto a key a live 
 A read trade makes, moves and extends no launcher credential:
 a person's read trade names the credential the sign-in already holds, so once that credential lapses (with the identity token the sign-in's last ordinary trade presented) read trades are refused `invalid_grant` until one ordinary trade of the sign-in, which `agent-secrets` makes, renews it, and the read tokens it named end with it.
 A driver that renews a copy's read token keeps the sign-in trading ordinarily as well.
-A workflow run's token needs an entry for its repository, its workflow path and its ref (`Set.Workflow`).
+A workflow run's token needs an entry for its repository, its workflow path and its ref (the github provider's `workflow`).
 The path is the token's `workflow_ref` without its repository and without `@` and its `ref` claim (`oauthwire.WorkflowPath`), since a workflow file's name and a branch's name can each hold an `@`, and a `workflow_ref` of any other form is refused.
 A result entry (`BROKER_EXCHANGE_RESULT_WORKFLOWS`, `<repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person>`) lists a workflow by its repository, its path, the ref it takes the workflow file at, and a pattern of refs in its place, such as `refs/heads/*`, where a `*` stands for one segment of the ref.
 The workflow ref is a branch's ref spelled out whole with no wildcard, and must be the repository's default branch, such as `refs/heads/main`: a run is the entry's only where its job is written in that copy of the file, its token's `job_workflow_ref` exactly `<repository>/<workflow path>@<workflow ref>` and its `ref` matched by the pattern, so a workflow on the run's branch calls the entry's workflow as a reusable workflow, and the token must carry `job_workflow_sha`, the commit of that file the job ran.
@@ -12853,7 +13078,7 @@ No refusal quotes the URL's user, path, query or fragment.
 The person is the entry's configuration and ran no test, so Dispatch writes that person on no result and in no answer: a result names its run as the recorder.
 The run's token must carry every claim of the run, the `check_run_id` of its job among them, and a run whose ref two patterns match is refused.
 The broker refuses to start on a workflow that both settings list, because one workflow mints one kind of token.
-A machine's Google identity token needs an entry for the account its `email` claim names (`BROKER_VM_SERVICES`, `Set.Google`), which gives the service, may pin the Compute Engine project and instance names the machine may carry (`BROKER_VM_PROJECTS`, `BROKER_VM_INSTANCES`), and may give a person and a project as a pod's entry does (`BROKER_VM_EXCHANGE_ACCOUNTS`);
+A machine's Google identity token needs an entry for the account its `email` claim names (`BROKER_VM_SERVICES`, the google provider's `machine`), which gives the service, may pin the Compute Engine project and instance names the machine may carry (`BROKER_VM_PROJECTS`, `BROKER_VM_INSTANCES`), and may give a person and a project as a pod's entry does (`BROKER_VM_EXCHANGE_ACCOUNTS`);
 an entry that gives neither mints a token that names its service and no person at all.
 A request under an entry that names a person may name that entry's project or nothing, and is refused when it names any other;
 a machine's token that names no person is refused any project.
@@ -12869,8 +13094,8 @@ a job pod's entry that fixes no session takes a registration as a person's pod e
 The launcher credential a machine's job trade mints still records the account's `BROKER_VM_SERVICES` service.
 Every machine of a `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` account trades for a job's token and writes to Dispatch as the job, for no person, so list an account there only when every machine that runs as it is the job's.
 The broker refuses to start on an identity that a job setting and the setting of its kind that names a person both list, and on an account that `BROKER_EXCHANGE_JOB_ACCOUNTS` and `BROKER_EXCHANGE_READ_ACCOUNTS` both list, because one identity has one answer.
-A machine login's token needs no entry at all: the person is the login's approver and the scope is `person` (`Set.Machine`).
-A person's own Google identity token needs the machine's own as the actor token, of an account an entry lists (`Set.Person`):
+A machine login's token needs no entry at all: the person is the login's approver and the scope is `person` (`exchange.Set.Machine`, which every provider shares).
+A person's own Google identity token needs the machine's own as the actor token, of an account an entry lists (the google provider's `person`):
 the person's `hd` claim must name the Workspace domain `BROKER_SIGNIN_DOMAIN` gives, the scope is `person`, and the token names that person and that machine.
 
 A `person` token names the projects its trade asks for (`projects`, keys separated by spaces, at most 16, each a project key; `AGENT_SECRETS_PROJECTS` is where a session's client reads them from).

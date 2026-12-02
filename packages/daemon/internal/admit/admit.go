@@ -1058,15 +1058,17 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 
 // slotHolders is the project's slots reading over in, the tick's judgement of the line and its
 // two lists, and each slot holder by its key with its state and the time it entered it, with the
-// claims of the project's slot holders and the claims among them nothing will wake filled in: one
-// narrow read of the claims (record.Store.HolderClaims, the statement the state's source reads them
-// through, over the slots this transaction holds, the ones reread read) and, where one of them
-// stands stopped, the daemon's own judgement of which nothing will wake (workflow.Stranded), so a
-// holder reads `stopped` for a stranded claim here as it does in `legion state`. The released wakes
-// that judgement reads a released claim by are the daemon's (UseReleasedWakes); an admission given
-// none judges no released claim stranded. The idle signal reads the holders (idleHolders). Each
-// caller reads it under a savepoint of its own transaction (tickRead, idleHolders), so a failed
-// read rolls that savepoint back and the pass that made it goes on without the reading.
+// roles of the project's slot holders and the claims among them nothing will wake filled in: one
+// narrow read of the roles (record.Store.HolderClaims, the statement the state's source reads them
+// through, over the slots this transaction holds, the ones reread read), which carries each start
+// of a role on its way — a start row the outbox holds, a role's first included, and a released
+// pod's wake — and, where one of them stands stopped, the daemon's own judgement of which nothing
+// will wake (workflow.Stranded), so a holder reads `working` for a start on its way and `stopped`
+// for a stranded claim here as it does in `legion state`. The released wakes that judgement reads
+// a released claim by are the daemon's (UseReleasedWakes); an admission given none judges no
+// released claim stranded. The idle signal reads the holders (idleHolders). Each caller reads it
+// under a savepoint of its own transaction (tickRead, idleHolders), so a failed read rolls that
+// savepoint back and the pass that made it goes on without the reading.
 func (a *Admission) slotHolders(ctx context.Context, tx pgx.Tx, in blockers.SlotsInputs) (record.SlotsReading, map[string]record.SlotHolder, error) {
 	project, err := claim.ProjectToken(a.project)
 	if err != nil {
@@ -1086,7 +1088,8 @@ func (a *Admission) slotHolders(ctx context.Context, tx pgx.Tx, in blockers.Slot
 // fields of a claim that judgement reads, which the narrow read holds. The claims are the slot
 // holders' alone (record.Store.HolderClaims), the only ones the slots reading reads, and the
 // judgement reads each claim on its own, so a project none of whose holders has a claim standing
-// suspended, failed or retired has none, and costs no read.
+// suspended, failed or retired has none, and costs no read. A role that read holds a start of and
+// no claim, which stands in no state, is none of them.
 func (a *Admission) strandedClaims(ctx context.Context, tx pgx.Tx, project string, claims []record.HolderClaim) ([]supervise.Claim, error) {
 	stopped := make([]supervise.Claim, 0, len(claims))
 	for _, held := range claims {

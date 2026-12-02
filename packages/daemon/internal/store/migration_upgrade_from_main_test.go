@@ -214,13 +214,15 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // 20261120055717 among them, is one main's run applied. One rewrites claims_suspended_by_check,
 // one deletes the controller notices of two kinds the daemon no longer writes, and 20261126110259
 // rewrites outbox_kind_check over the rows main's daemon left, and so do dispatch://INFRA-3931's
-// state events (20261126163320), dispatch://INFRA-5602's run retros (20261126164240) and, last,
-// the removal of the merge holds (20261129041016), none of which main has
-// recorded either. The upgrade applies all six whatever main's newest version is: Store.apply asks
+// state events (20261126163320), dispatch://INFRA-5602's run retros (20261126164240),
+// the removal of merge holds (20261129041016), and controller publication (20261201022639 and 20261201022640).
+// The upgrade applies these regardless of main's newest version: Store.apply asks
 // each migration whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
 	dropMergeHoldsVersion: true,
+	20261201022639:        true,
+	20261201022640:        true,
 }
 
 // A daemon of this release is also deployed over a database main migrated once main recorded each
@@ -440,7 +442,14 @@ const mainsAppliedSequence = 20261121170714
 // e0d5db543e06 holds a row of each of the thirty-seven kinds its check admits and two architect's
 // notices, one of the merge holds and one of another kind, and the upgrade applies the removal of
 // the merge holds (20261129041016) alone: it deletes the merger's merge_holds_changed row and the
-// notice of the merge holds, keeps every other row, and refuses the kind after it. This branch's
+// notice of the merge holds, keeps every other row, and refuses the kind after it. Main's database
+// at d8bc146d6044, the main legion/INFRA-7203 merged, holds a row of each of the thirty-seven kinds
+// its check admits, project_controller_publish of 20261201022639 among them, which its daemon
+// queues to publish a project's controller and which waits while Dispatch lacks the route, and
+// the upgrade applies admission by signals' kind list 20261126190955 below main's newest and then
+// 20261201195152 over them: the publication's row stands through both, and after them the outbox
+// takes a queue_timeline_read row. Its control is 20261126190955's list without
+// project_controller_publish, where the upgrade fails on that row (SQLSTATE 23514). This branch's
 // database at 10e98a85ef53 holds a row of the copy of Dispatch's issues as the release before
 // 20261121170714 writes one, and the upgrade gives it applied_seq at 0. Its database at
 // 03ac783258da holds a phases row as the release before 20261117034837 writes one, and the upgrade
@@ -483,9 +492,13 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	const claimSuspendedByControllerVersion = 20261115060739
 	// 20261120210000_issue_release_committed.up.sql, which no test file of its own declares.
 	const issueReleaseCommittedVersion = 20261120210000
+	// controllerPublicationRevisionVersion is 20261201022640_controller_publication_revision.up.sql,
+	// main's newest at d8bc146d6044, which no test file of its own declares.
+	const controllerPublicationRevisionVersion = 20261201022640
 	// admitsBySignals is each migration of admission by signals (cybermonklabs/legion#5603) below
-	// the newest of main's databases at dc18a1fed31c and at e0d5db543e06, none of which main
-	// recorded; the database at e0d5db543e06 also lacks queueTimelineReadVersion, above the other's.
+	// the newest of main's databases at dc18a1fed31c, at e0d5db543e06 and at d8bc146d6044, none of
+	// which main recorded; the databases at e0d5db543e06 and at d8bc146d6044 also lack
+	// queueTimelineReadVersion, above the first's.
 	admitsBySignals := []int{memoryKillsVersion, queueEventsVersion, approvalAsksVersion, modelRequestsVersion,
 		signalDeadlinesVersion, signalSettingsVersion}
 	for _, release := range []releaseDatabase{
@@ -570,6 +583,22 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				}
 				if err := queueRowOfKind(store, "merge_holds_changed"); err == nil {
 					t.Error("the upgraded constraint took a merge_holds_changed row, want it refused: 20261129041016 removes the merge holds")
+				}
+			},
+		},
+		{
+			name:   "main at d8bc146d6044",
+			newest: controllerPublicationRevisionVersion,
+			// legion/INFRA-7203 numbered the slots reading's times below main's newest.
+			lacks: append([]int{slotsReadingVersion, queueTimelineReadVersion}, admitsBySignals...),
+			seed:  queueMainsKinds,
+			check: func(t *testing.T, store *Store) {
+				const pending = `select kind from outbox where kind = 'project_controller_publish'`
+				if got, want := rowsAsText(t, store, pending), []string{"project_controller_publish"}; !slices.Equal(got, want) {
+					t.Errorf("the controller publications after the upgrade = %v, want %v: the one main's daemon left pending", got, want)
+				}
+				if err := queueRowOfKind(store, "queue_timeline_read"); err != nil {
+					t.Errorf("queue a queue_timeline_read row after the upgrade: %v", err)
 				}
 			},
 		},
