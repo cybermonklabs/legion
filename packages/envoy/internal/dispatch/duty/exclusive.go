@@ -256,12 +256,18 @@ type ExclusiveFunc func(ctx context.Context, logger *slog.Logger, leases Leases,
 //
 // period is the span one pass serves, and due is the moment this tick was scheduled for - the
 // value its ticker delivered (RunLeased) or its timer delivered (RunJittered,
-// RunLeasedAfterEachPass), not the moment the pass got round to running. A loop hands a period no
-// longer than the least time it leaves between two of its due times, so that its own previous pass
-// never refuses its tick: RunLeased's ticks are its interval apart, and it hands the interval;
-// RunLeasedAfterEachPass hands the wait before the tick; and a RunJittered loop's due times are
-// more than LeasePeriod(interval) apart, so it hands that, and not the interval its waits are
-// drawn under.
+// RunLeasedAfterEachPass), not the moment the pass got round to running. A loop that wants a pass
+// at every tick hands a period no longer than the least time it leaves between two of its due
+// times, so that its own previous pass never refuses its tick: RunLeased's ticks are its interval
+// apart, and it hands the interval; RunLeasedAfterEachPass hands the wait before the tick; and a
+// RunJittered loop's due times are more than LeasePeriod(interval) apart, so it hands that, and
+// not the interval its waits are drawn under. A loop that wants one pass per period whatever its
+// ticks hands a period longer than its ticks on purpose. The table census (tablecensus) ticks
+// every hour and hands exactly 24 hours, so periodBoundary puts every tick of one UTC day in that
+// day's period: the ticks after a pass that served the day are refused until the next UTC
+// midnight, and, since it runs through ExclusiveServing, a tick after a pass that did not serve
+// the day runs the pass again. LeasePeriod(24 * time.Hour) is 21.6 hours, which is no UTC day, so
+// such a loop hands its period itself rather than through LeasePeriod.
 // The tick is placed in the period-aligned bucket due falls in, and that bucket is compared
 // against the database's record of the bucket this lease's last pass at that period served
 // (duty_passes, migration 0115; readPeriod). A period of zero or less is no period at all -
@@ -301,13 +307,41 @@ type ExclusiveFunc func(ctx context.Context, logger *slog.Logger, leases Leases,
 //
 // The bound of each lease statement (LeaseCall) runs on the wall clock, clock.Real().
 func Exclusive(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
+	return exclusiveOn(ctx, clock.Real(), logger, leases, name, due, period, alwaysServes(pass))
+}
+
+// ExclusiveServing is Exclusive for a pass whose failure must leave its period unserved, so that
+// a later tick of the same period tries the pass again: pass reports whether it served its
+// period, and the record is written only when it did. Exclusive records the period after every
+// pass shutdown did not cut short, which suits a pass that reports nothing. A loop that ticks
+// more often than its period, as the table census does (tablecensus: a tick every hour and a
+// period of exactly 24 hours), would lose the rest of that period to one failed pass under
+// Exclusive, and under this runs the pass again at its next tick.
+//
+// It takes the lease, reads the period, skips and stops for shutdown exactly as Exclusive does,
+// with every lease statement bounded on clock.Real(). After a pass that returned false with ctx
+// not ended it records nothing, writes one line saying the period is left unserved, with the
+// tick's due and its period as the line of a pass that ran carries them, and answers false. It
+// answers true only when a pass ran and served its period. The line names no cause, which is the
+// pass's own to write.
+func ExclusiveServing(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context) bool) bool {
 	return exclusiveOn(ctx, clock.Real(), logger, leases, name, due, period, pass)
 }
 
-// exclusiveOn is Exclusive with the bound of each lease statement - the take, the period read,
-// the record and the free - on c (LeaseCallOn, FreeSessionLockOn), so a test can hold those
-// bounds still on a clocktest.Fake while it holds a lock the statements wait on.
-func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
+// alwaysServes is the pass Exclusive hands exclusiveOn for one that reports nothing: such a pass
+// serves its period whenever it returns, unless shutdown cut it short.
+func alwaysServes(pass func(context.Context)) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		pass(ctx)
+		return true
+	}
+}
+
+// exclusiveOn is ExclusiveServing with the bound of each lease statement - the take, the period
+// read, the record and the free - on c (LeaseCallOn, FreeSessionLockOn), so a test can hold those
+// bounds still on a clocktest.Fake while it holds a lock the statements wait on. Exclusive calls
+// it with its pass adapted to one that always reports it served its period (alwaysServes).
+func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context) bool) bool {
 	conn, err := leases.Acquire(ctx)
 	if err != nil {
 		reportFailure(logger, name, "dispatch duty: take the lease", err)
@@ -370,7 +404,7 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
 		return false
 	}
-	pass(ctx)
+	passServed := pass(ctx)
 	if ctx.Err() != nil {
 		// Shutdown cut this pass short, so what it did is a part of a pass and not one: the
 		// period is left unserved deliberately, and whichever process is up at the next tick
@@ -386,6 +420,18 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		logTo(logger).Info("dispatch duty: leased pass cut short by shutdown; its period is left unserved", "lease", name)
 		return false
 	}
+	if !passServed {
+		// The pass reported that it did not serve its period (ExclusiveServing): its work did not
+		// get done, so the period is left unserved, and the next tick of that period, from
+		// whichever process, runs the pass again. A record here would refuse every later tick of
+		// the period - for the table census, the rest of its UTC day. The line carries the tick's
+		// due and its period, as the ran line below does and for the same reader.
+		logTo(logger).Info("dispatch duty: leased pass did not serve its period; its period is left unserved", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
+		return false
+	}
+	// Only a pass that served its period is recorded: a pass Exclusive runs reports nothing and
+	// serves its period whenever shutdown did not cut it short, and one ExclusiveServing runs says
+	// whether it did.
 	recordPassOn(c, logger, conn, name, boundary, period)
 	// The boundary is the period this pass served. A row whose own run time passes its period
 	// leaves the next honest pass in the next period, so a reader counting passes over a whole
@@ -413,11 +459,11 @@ func logTo(logger *slog.Logger) *slog.Logger {
 	return logger
 }
 
-// servedPeriod is the log attribute naming the period a pass served or skipped, and nothing at
-// all for a loop that has no period (periodServed answers the zero time for one): a loop called
-// with a period of zero serves no period, and a line reading period=0001-01-01T00:00:00Z would
-// say it served the zero instant. The zero Attr is the one every handler drops (log/slog,
-// Handler).
+// servedPeriod is the log attribute naming the period a pass served, skipped or left unserved, and
+// nothing at all for a loop that has no period (periodServed answers the zero time for one): a
+// loop called with a period of zero serves no period, and a line reading
+// period=0001-01-01T00:00:00Z would say it served the zero instant. The zero Attr is the one every
+// handler drops (log/slog, Handler).
 func servedPeriod(boundary time.Time) slog.Attr {
 	if boundary.IsZero() {
 		return slog.Attr{}
@@ -479,14 +525,17 @@ func PeriodServed(ctx context.Context, db LeaseReader, name string, due time.Tim
 // is absent or carries this period (readPeriod).
 //
 // It runs on the lease's own connection and before the lease is given back, on a context of its
-// own because the pass's own may already be cancelled - a context that is cancelled is also the
-// one case this is never called in, since a pass shutdown cut short serves no period (Exclusive).
-// This comment said the opposite until INFRA-66's second round: that a pass cut short by shutdown
-// still ran and still served its period, which was the behaviour and was wrong both times it was
-// written. A record that never lands only costs one early pass, which is why its failure is
-// logged and not returned - and why it runs under LeaseCallOn, bounded as well as detached,
-// since an upsert that never answers costs this loop its goroutine and the lease behind it rather
-// than one record. A pass with no period records nothing. Its failure goes to logger (logTo).
+// own because the pass's own may already be cancelled. It is never called for a pass shutdown cut
+// short, since a part of a pass serves no period (Exclusive). This comment said the opposite until
+// INFRA-66's second round: that a pass cut short by shutdown still ran and still served its
+// period, which was the behaviour and was wrong both times it was written. Nor is it called for a
+// pass that reported it did not serve its period, whose period is left unserved so that a later
+// tick of it runs the pass again (ExclusiveServing); a pass that reports nothing, which is every
+// pass Exclusive runs, serves its period whenever shutdown did not cut it short. A record that
+// never lands only costs one early pass, which is why its failure is logged and not returned - and
+// why it runs under LeaseCallOn, bounded as well as detached, since an upsert that never answers
+// costs this loop its goroutine and the lease behind it rather than one record. A pass with no
+// period records nothing. Its failure goes to logger (logTo).
 func recordPassOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name string, boundary time.Time, period time.Duration) {
 	if period <= 0 {
 		return

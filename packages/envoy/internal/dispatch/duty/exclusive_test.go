@@ -277,6 +277,76 @@ func TestExclusiveLeavesThePeriodUnservedWhenShutdownCutsThePassShort(t *testing
 	}
 }
 
+// A pass that did not serve its period leaves the period unserved, so the next tick of that period
+// runs the pass again: the table census ticks every hour and hands a period of exactly 24 hours
+// (ExclusiveServing), and a census that failed at one tick of a UTC day is tried again at the next
+// tick of that day rather than the next day. Once a pass has served the day, the day's later ticks
+// run nothing, its last among them, and the first tick after the next UTC midnight is a new
+// period. Under Exclusive the failed pass would have recorded the day, and the rest of it would
+// have gone without a census.
+func TestExclusiveServingLeavesAPeriodUnservedByAPassThatDidNotServeIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	leases := leasesOf(t, database)
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	ctx := context.Background()
+	const name, period = "table-census", 24 * time.Hour
+	day := time.Date(2026, 11, 7, 0, 0, 0, 0, time.UTC)
+	served := func(due time.Time) bool {
+		t.Helper()
+		got, err := duty.PeriodServed(ctx, database.Pool, name, due, period)
+		if err != nil {
+			t.Fatalf("read whether the period of the tick due %s is served: %v", due.Format(time.RFC3339), err)
+		}
+		return got
+	}
+	passes := 0
+	tick := func(due time.Time, serves bool) bool {
+		return duty.ExclusiveServing(ctx, logger, leases, name, due, period, func(context.Context) bool {
+			passes++
+			return serves
+		})
+	}
+
+	failed := day.Add(3*time.Hour + 17*time.Minute)
+	if tick(failed, false) {
+		t.Errorf("a pass that did not serve its period was reported as one that served it:\n%s", logs.String())
+	}
+	if passes != 1 {
+		t.Fatalf("the first tick ran %d passes, want 1, so this row measures nothing:\n%s", passes, logs.String())
+	}
+	if served(failed) {
+		t.Fatal("a pass that did not serve its period recorded the day as served; no later tick of the day would run it again")
+	}
+	unserved := `msg="dispatch duty: leased pass did not serve its period; its period is left unserved" lease=` + name +
+		` due=2026-11-07T03:17:00Z period=2026-11-07T00:00:00Z`
+	if !strings.Contains(logs.String(), unserved) || strings.Contains(logs.String(), "leased pass ran") {
+		t.Errorf("the lines of a pass that did not serve its period do not read %q alone:\n%s", unserved, logs.String())
+	}
+
+	retried := failed.Add(time.Hour)
+	if !tick(retried, true) || passes != 2 {
+		t.Fatalf("after a pass that did not serve the day, the next tick of that day left %d passes in all, want 2:\n%s", passes, logs.String())
+	}
+	if !served(retried) {
+		t.Error("a pass that served its period did not record the day as served")
+	}
+
+	lastOfTheDay := day.Add(23*time.Hour + 59*time.Minute)
+	if tick(lastOfTheDay, true) || passes != 2 {
+		t.Errorf("the last tick of a day a pass had served ran the pass again (%d passes in all, want 2):\n%s", passes, logs.String())
+	}
+
+	nextDay := day.Add(period + time.Minute)
+	if served(nextDay) {
+		t.Error("the day after the one a pass served reads as served before any pass of its own")
+	}
+	if !tick(nextDay, true) || passes != 3 {
+		t.Errorf("the first tick after the next UTC midnight left %d passes in all, want 3; a new day is a new period:\n%s", passes, logs.String())
+	}
+}
+
 // A shutdown can arrive while the gate reads the loop's last pass on the lease's own connection.
 // That read must not end the connection, or the unlock after it runs on a closed connection. The
 // read keeps waiting after the cancel, and once it answers the stopped gate starts no pass, gives
