@@ -142,6 +142,62 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 	return set, nil
 }
 
+// nearCopyScoreSpec describes one caller's scoring statement built around the shared
+// term_weights, picked and scored CTEs (nearCopyScoreStatement).
+//
+// LexemesParam and WeightsParam are the 1-based parameter positions of the picked lexemes
+// (text[]) and their IDF weights (float8[]) that nearCopyScoreTerms returns.
+// ExtraCTEs, when non-empty, are spliced after picked and before hits (each without a leading or
+// trailing comma), for caller-owned CTEs that its hits arms or Select read.
+// Arms are the SELECT statements unioned inside hits; each arm selects (key, lexeme, idf) from
+// term_weights w, so a lexeme held in more than one arm for the same key is counted once by the
+// UNION.
+// Select is the outer SELECT reading from scored s (columns: key, score, shared, shared_lex).
+type nearCopyScoreSpec struct {
+	LexemesParam int
+	WeightsParam int
+	ExtraCTEs    []string
+	Arms         []string
+	Select       string
+}
+
+// nearCopyScoreStatement builds the shared near-copy scoring statement: term_weights, picked,
+// any caller-owned ExtraCTEs, hits (the union of spec.Arms), scored (per-key share of picked
+// weight, shared count and shared_lex array), and spec.Select. Both the issue duplicate gate and
+// the ask repeat check build their scoring statements here so the score formula stays one
+// statement.
+func nearCopyScoreStatement(spec nearCopyScoreSpec) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `with term_weights as (
+  select quote_literal(w.lexeme)::tsquery as tq, w.lexeme, w.idf
+    from unnest($%d::text[], $%d::float8[]) w(lexeme, idf)
+),
+picked as (select coalesce(sum(idf), 0) as weight from term_weights),
+`, spec.LexemesParam, spec.WeightsParam)
+	for _, cte := range spec.ExtraCTEs {
+		b.WriteString(strings.TrimSpace(cte))
+		b.WriteString(",\n")
+	}
+	b.WriteString("hits as (\n")
+	for index, arm := range spec.Arms {
+		if index > 0 {
+			b.WriteString("\n  union\n")
+		}
+		b.WriteString(arm)
+	}
+	b.WriteString(`
+),
+scored as (
+  select h.key, sum(h.idf) / nullif((select weight from picked), 0) as score,
+         count(*)::int as shared, array_agg(h.lexeme) as shared_lex
+    from hits h
+   group by h.key
+)
+`)
+	b.WriteString(strings.TrimSpace(spec.Select))
+	return b.String()
+}
+
 // duplicateScoreQuery scores the project's open issues against the new text's picked rarest
 // words: the share of the picked weight that a candidate's title vector and its primary
 // document's latest vector hold together.
@@ -170,40 +226,30 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 //
 // Parameters: $1 project, $2 the picked lexemes, $3 their idf, $4 the new issue's ancestors,
 // $5 the lowest score to return, $6 the headline options, $7 the new title.
-var duplicateScoreQuery = `
-with term_weights as (
-  select quote_literal(w.lexeme)::tsquery as tq, w.lexeme, w.idf
-    from unnest($2::text[], $3::float8[]) w(lexeme, idf)
-),
-picked as (select coalesce(sum(idf), 0) as weight from term_weights),
-hits as (
-  select i.key, w.lexeme, w.idf
+var duplicateScoreQuery = nearCopyScoreStatement(nearCopyScoreSpec{
+	LexemesParam: 2,
+	WeightsParam: 3,
+	Arms: []string{
+		`  select i.key, w.lexeme, w.idf
     from term_weights w
     join issues i on i.search @@ w.tq
-   where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
-  union
-  select i.key, w.lexeme, w.idf
+   where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])`,
+		`  select i.key, w.lexeme, w.idf
     from term_weights w
     join document_search d on d.search @@ w.tq
     join artifacts a on a.id = d.artifact_id and a.kind = 'doc' and a.is_primary
     join issues i on i.key = a.issue_key
-   where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
-),
-scored as (
-  select h.key, sum(h.idf) / nullif((select weight from picked), 0) as score,
-         count(*)::int as shared, array_agg(h.lexeme) as shared_lex
-    from hits h
-   group by h.key
-)
-select s.key, i.title, i.status, s.shared, s.score,
+   where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])`,
+	},
+	Select: `select s.key, i.title, i.status, s.shared, s.score,
        ts_headline('english', search_text(i.title),
          to_tsquery('simple', (select string_agg(quote_literal(x), ' | ') from unnest(s.shared_lex) x)), $6) as headline
   from scored s join issues i on i.key = s.key
  where s.score >= $5
    and not (` + duplicateNamesAnotherIssue("$7") + `)
  order by s.score desc, i.updated_at desc
- limit ` + strconv.Itoa(duplicateCandidateLimit) + `
-`
+ limit ` + strconv.Itoa(duplicateCandidateLimit),
+})
 
 // duplicateEqualLexemesQuery finds the project's open issues, other than the new issue's
 // ancestors, whose title and spec hold exactly the lexemes the new title and spec hold. It is the
@@ -383,27 +429,22 @@ func duplicateGateText(title, spec string) string {
 func (s *server) duplicateGate(
 	ctx context.Context, project, title, spec string, ancestors []string,
 ) duplicateGateResult {
-	bound := s.duplicateGateBound()
-	// The clock starts before the bound does, so a read the bound ends records at least the bound.
-	clock := s.clock()
-	start := clock.Now()
-	gateCtx, cancel := clock.WithTimeout(ctx, bound)
-	defer cancel()
-	candidates, err := s.readDuplicateCandidates(gateCtx, project, title, spec, ancestors, bound, duplicateNudgeScore)
-	readMS, stage := milliseconds(clock.Now().Sub(start)), nearCopyReadStage(err)
-	switch {
-	case err == nil:
-		return duplicateGateResult{Candidates: candidates, ReadMS: readMS, ReadStage: stage}
-	case nearCopyBoundHit(err) || errors.Is(err, context.Canceled):
-		// The read ran out of its bound, or the create's own request went away under it, which
-		// answers nobody anything.
-		slog.Warn("dispatch: the near-copy check did not answer within its bound",
-			"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
-		return duplicateGateResult{NotMade: nearCopyNotMadeBound, ReadMS: readMS, ReadStage: stage}
+	if ancestors == nil {
+		ancestors = []string{}
 	}
-	slog.Error("dispatch: the near-copy check failed",
-		"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
-	return duplicateGateResult{NotMade: nearCopyNotMadeFailed, ReadMS: readMS, ReadStage: stage}
+	var candidates []scoredDuplicate
+	timing := s.runBoundedNearCopyRead(ctx, project, duplicateGateText(title, spec), title,
+		func(ctx context.Context, read nearCopyReadTx) error {
+			var err error
+			candidates, err = readDuplicateCandidatesInTx(ctx, read, project, title, spec, ancestors, duplicateNudgeScore)
+			return err
+		})
+	return duplicateGateResult{
+		NotMade:    timing.NotMade,
+		Candidates: candidates,
+		ReadMS:     timing.ReadMS,
+		ReadStage:  timing.ReadStage,
+	}
 }
 
 // nearCopyReadError is an error of the gate's read with the step the read was in when it ended,
@@ -420,8 +461,8 @@ func (e nearCopyReadError) Error() string {
 func (e nearCopyReadError) Unwrap() error { return e.err }
 
 // nearCopyReadStage is the step a read that returned err ended in: the one its error names
-// (readDuplicateCandidates names one on every error it returns), and nearCopyStageScore for a
-// read that answered, since every answered read ends there.
+// (runNearCopyRead names one on every error it returns), and nearCopyStageScore for a read that
+// answered, since every answered issue read ends there.
 func nearCopyReadStage(err error) string {
 	var read nearCopyReadError
 	if errors.As(err, &read) {
@@ -430,15 +471,95 @@ func nearCopyReadStage(err error) string {
 	return nearCopyStageScore
 }
 
-// readDuplicateCandidates picks the new text's rarest words and scores the project's open issues
-// against them, in one read transaction, answering those at or above floor, best score first.
-// The gate's floor is duplicateNudgeScore, the lowest score it ever names; the replay that sets
-// the two bars reads from zero, so the whole distribution is visible to it.
-func (s *server) readDuplicateCandidates(
-	ctx context.Context, project, title, spec string, ancestors []string, bound time.Duration, floor float64,
-) (candidates []scoredDuplicate, err error) {
+// nearCopyIsShortText reports whether a new text holds too few words or too few picked terms to
+// score a share of: fewer than duplicateMinTerms picked lexemes, or at most duplicateMinTerms
+// distinct lexemes in the text itself. Both the issue gate and the ask check fall back to exact
+// lexeme equality when this holds.
+func nearCopyIsShortText(picked relatedTerms, lexemes []string) bool {
+	return len(lexemes) < duplicateMinTerms || picked.TextLexemes <= duplicateMinTerms
+}
+
+// nearCopyPickedTerms is what the shared term-picking steps of a near-copy read produce inside
+// its read transaction: the picked rarest terms (pickRelatedTerms), the lexemes and IDF weights
+// with issue-key lexemes removed (duplicateKeyLexemes, nearCopyScoreTerms), and whether the text
+// is too short to score a share of (nearCopyIsShortText).
+type nearCopyPickedTerms struct {
+	Picked  relatedTerms
+	Lexemes []string
+	Weights []float64
+	Short   bool
+}
+
+// nearCopyReadTx is the read transaction opened for one near-copy check (runNearCopyRead): it
+// carries the transaction (bounded by statement_timeout), the picked terms, and SetStage so a
+// caller with extra steps (such as nearCopyStageDecisions) records the step where its read ended
+// or failed.
+type nearCopyReadTx struct {
+	Tx    pgx.Tx
+	Terms nearCopyPickedTerms
+	stage *string
+}
+
+// SetStage updates the step recorded on any error the read returns and as the final read_stage.
+func (r nearCopyReadTx) SetStage(stage string) {
+	*r.stage = stage
+}
+
+// nearCopyReadTiming is the timing and failure outcome of one bounded near-copy read
+// (runBoundedNearCopyRead): NotMade is empty when the read answered, else nearCopyNotMadeBound
+// or nearCopyNotMadeFailed; ReadMS is the elapsed time in milliseconds (including rollback);
+// ReadStage is the step the read ended in.
+type nearCopyReadTiming struct {
+	NotMade   string
+	ReadMS    *int
+	ReadStage string
+}
+
+// runBoundedNearCopyRead runs one near-copy read under duplicateGateBound, timing the whole read
+// (rollback included) and classifying any error into bound vs failed with consistent logging.
+func (s *server) runBoundedNearCopyRead(
+	ctx context.Context,
+	project, text, title string,
+	fn func(ctx context.Context, read nearCopyReadTx) error,
+) nearCopyReadTiming {
+	bound := s.duplicateGateBound()
+	// The clock starts before the bound does, so a read the bound ends records at least the bound.
+	clock := s.clock()
+	start := clock.Now()
+	gateCtx, cancel := clock.WithTimeout(ctx, bound)
+	defer cancel()
+	stage, err := s.runNearCopyRead(gateCtx, project, text, title, bound, func(read nearCopyReadTx) error {
+		return fn(gateCtx, read)
+	})
+	readMS := milliseconds(clock.Now().Sub(start))
+	switch {
+	case err == nil:
+		return nearCopyReadTiming{ReadMS: readMS, ReadStage: stage}
+	case nearCopyBoundHit(err) || errors.Is(err, context.Canceled):
+		// The read ran out of its bound, or the create's own request went away under it, which
+		// answers nobody anything.
+		slog.Warn("dispatch: the near-copy check did not answer within its bound",
+			"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
+		return nearCopyReadTiming{NotMade: nearCopyNotMadeBound, ReadMS: readMS, ReadStage: stage}
+	}
+	slog.Error("dispatch: the near-copy check failed",
+		"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
+	return nearCopyReadTiming{NotMade: nearCopyNotMadeFailed, ReadMS: readMS, ReadStage: stage}
+}
+
+// runNearCopyRead opens one bounded read transaction for a near-copy check, honors the server's
+// beforeDuplicateRead test seam, sets statement_timeout, picks the rarest terms of text (with
+// title boosted as pickRelatedTerms boosts it), drops the project's issue-key lexemes, evaluates
+// nearCopyIsShortText, and calls fn inside that transaction. It returns the last stage reached;
+// any error is wrapped in nearCopyReadError with that stage.
+func (s *server) runNearCopyRead(
+	ctx context.Context,
+	project, text, title string,
+	bound time.Duration,
+	fn func(read nearCopyReadTx) error,
+) (stage string, err error) {
 	// Every error names the step the read was in (nearCopyReadError), set before each step starts.
-	stage := nearCopyStageConnect
+	stage = nearCopyStageConnect
 	defer func() {
 		if err != nil {
 			err = nearCopyReadError{stage: stage, err: err}
@@ -449,12 +570,12 @@ func (s *server) readDuplicateCandidates(
 	// sets it.
 	if s.beforeDuplicateRead != nil {
 		if err := s.beforeDuplicateRead(ctx); err != nil {
-			return nil, err
+			return stage, err
 		}
 	}
 	tx, err := s.begin(ctx)
 	if err != nil {
-		return nil, err
+		return stage, err
 	}
 	// The rollback runs on a context of its own, not the gate's: the gate's is expired exactly
 	// when the rollback matters, and pgx answers a rollback on an expired context by destroying
@@ -467,25 +588,58 @@ func (s *server) readDuplicateCandidates(
 		_ = tx.Rollback(rollback)
 	}()
 	if _, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", bound.Milliseconds())); err != nil {
-		return nil, err
+		return stage, err
 	}
-	// The new issue does not exist yet, so nothing of it is left out of the word statistics.
+	// The new item does not exist yet, so nothing of it is left out of the word statistics.
 	stage = nearCopyStageTerms
-	picked, err := s.pickRelatedTerms(ctx, tx, project, duplicateGateText(title, spec), title, relatedExclusion{}, priceUnknownTerms)
+	picked, err := s.pickRelatedTerms(ctx, tx, project, text, title, relatedExclusion{}, priceUnknownTerms)
 	if err != nil {
-		return nil, err
+		return stage, err
 	}
 	stage = nearCopyStageKeys
 	keyLexemes, err := duplicateKeyLexemes(ctx, tx, project)
 	if err != nil {
-		return nil, err
+		return stage, err
 	}
 	stage = nearCopyStageScore
 	lexemes, weights := nearCopyScoreTerms(picked, keyLexemes)
+	terms := nearCopyPickedTerms{
+		Picked:  picked,
+		Lexemes: lexemes,
+		Weights: weights,
+		Short:   nearCopyIsShortText(picked, lexemes),
+	}
+	if err := fn(nearCopyReadTx{Tx: tx, Terms: terms, stage: &stage}); err != nil {
+		return stage, err
+	}
+	return stage, nil
+}
+
+// readDuplicateCandidates picks the new text's rarest words and scores the project's open issues
+// against them, in one read transaction, answering those at or above floor, best score first.
+// The gate's floor is duplicateNudgeScore, the lowest score it ever names; the replay that sets
+// the two bars reads from zero, so the whole distribution is visible to it.
+func (s *server) readDuplicateCandidates(
+	ctx context.Context, project, title, spec string, ancestors []string, bound time.Duration, floor float64,
+) ([]scoredDuplicate, error) {
 	if ancestors == nil {
 		ancestors = []string{}
 	}
-	if len(lexemes) < duplicateMinTerms || picked.TextLexemes <= duplicateMinTerms {
+	var candidates []scoredDuplicate
+	_, err := s.runNearCopyRead(ctx, project, duplicateGateText(title, spec), title, bound, func(read nearCopyReadTx) error {
+		var err error
+		candidates, err = readDuplicateCandidatesInTx(ctx, read, project, title, spec, ancestors, floor)
+		return err
+	})
+	return candidates, err
+}
+
+// readDuplicateCandidatesInTx runs the issue gate's own equal-lexemes or scoring statement inside
+// the shared read transaction.
+func readDuplicateCandidatesInTx(
+	ctx context.Context, read nearCopyReadTx, project, title, spec string, ancestors []string, floor float64,
+) ([]scoredDuplicate, error) {
+	if read.Terms.Short {
 		// Too little to score a share of, so the only near copy is one holding the same words:
 		// duplicateEqualLexemesQuery. Either the pick came out short, or the text itself holds
 		// no more words than duplicateMinTerms, which is the case a share reads wrongly: a
@@ -493,15 +647,15 @@ func (s *server) readDuplicateCandidates(
 		// words, so "Held by a stopped agent" is refused as a copy of "Held by a running agent"
 		// whose spec mentions a stopped one. Its answer is an equality rather than a score, so
 		// floor does not apply to it - a match is 1 and nothing else is answered.
-		rows, err := tx.Query(ctx, duplicateEqualLexemesQuery,
+		rows, err := read.Tx.Query(ctx, duplicateEqualLexemesQuery,
 			project, title, storedMarkdown(spec), ancestors, duplicateHeadlineOptions)
 		if err != nil {
 			return nil, err
 		}
 		return scanDuplicateCandidates(rows)
 	}
-	rows, err := tx.Query(ctx, duplicateScoreQuery,
-		project, lexemes, weights, ancestors, floor, duplicateHeadlineOptions, title)
+	rows, err := read.Tx.Query(ctx, duplicateScoreQuery,
+		project, read.Terms.Lexemes, read.Terms.Weights, ancestors, floor, duplicateHeadlineOptions, title)
 	if err != nil {
 		return nil, err
 	}
