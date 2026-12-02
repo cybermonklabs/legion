@@ -44,6 +44,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -54,9 +55,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
-
-// defaultGitHubAPIHost is the only host a production proxy may send an App's JSON Web Token to.
-const defaultGitHubAPIHost = "api.github.com"
 
 // readHeaderTimeout bounds how long a connection on this port may take to send the head of a
 // request. It is the one deadline either server here carries: a request deadline or a write
@@ -284,7 +282,7 @@ type Server struct {
 	noKind     bool
 	// azureAuthority is Options.AzureAuthority, and microsoftAuthority for a proxy given none.
 	azureAuthority string
-	// gitHubAPIHost is Options.GitHubAPIHost, or defaultGitHubAPIHost if none was given.
+	// gitHubAPIHost is Options.GitHubAPIHost, or githubname.APIHost if none was given.
 	gitHubAPIHost string
 
 	// outer serves the bound listener: CONNECT and absolute-URL proxy requests. inner serves
@@ -428,7 +426,7 @@ func New(o Options) *Server {
 	}
 	s.gitHubAPIHost = o.GitHubAPIHost
 	if s.gitHubAPIHost == "" {
-		s.gitHubAPIHost = defaultGitHubAPIHost
+		s.gitHubAPIHost = githubname.APIHost
 	}
 	s.upstream = &http.Transport{
 		// The whole check-and-dial, so that a request to a bound host reaches the address

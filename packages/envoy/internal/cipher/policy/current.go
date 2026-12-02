@@ -335,8 +335,10 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 	// A word's source is its App by the word's shape alone (WordName), so a reread of a word of an
 	// App the live set does not hold yet, one created since the last load, reads that App.
 	read, profile := c.Get().profiles.SourceOf(name)
-	if app, _, word := WordName(name); !profile && word {
-		read, profile = app, true
+	if !profile {
+		if app, _, word := WordName(name); word {
+			read, profile = app, true
+		}
 	}
 	lk, reads, err := c.reread(ctx, read)
 	if err != nil {
@@ -850,8 +852,8 @@ func (c *Current) serves(set *Set, id string) bool {
 	if !ok {
 		return false
 	}
-	name := SlugToName(slug)
-	if back, err := NameToSlug(name); err != nil || back != slug {
+	name, ok := NameOfSlug(slug)
+	if !ok {
 		return false
 	}
 	_, served := set.Secrets[name]

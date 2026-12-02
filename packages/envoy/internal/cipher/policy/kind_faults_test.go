@@ -184,7 +184,7 @@ func TestGrantAndTypeReadsTheTagsInTheLoadsOrder(t *testing.T) {
 // namespace legion, which the file declares, and owned by shared. The test fails, rather than
 // passing on nothing, if the load serves or refuses fewer rows than it names.
 func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
-	profiles := policytest.Profiles(t, declaring(policytest.KindsFile(), "legion"), daemonService)
+	profiles := policytest.Profiles(t, policytest.Declaring(policytest.KindsFile(), "legion"), daemonService)
 	tag := func(s memory.Secret, tags map[string]string) memory.Secret {
 		for k, v := range tags {
 			s.Tags[k] = v

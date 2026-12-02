@@ -140,17 +140,25 @@ func NameToSlug(name string) (string, error) {
 	return slugOf(name), nil
 }
 
+// NameOfSlug is the name a session asks for the secret whose name under the prefix is slug, and
+// whether slug is the slug of a secret at all: ok is false where NameToSlug maps the name
+// SlugToName gives back to another slug, so name is a text for no secret, which the policy load
+// refuses as ReasonNameMalformed.
+func NameOfSlug(slug string) (name string, ok bool) {
+	name = SlugToName(slug)
+	back, err := NameToSlug(name)
+	return name, err == nil && back == slug
+}
+
 // DisplayName is the name a session asks for the secret whose whole store name is id, under
 // prefix, of either form, or id itself when its name under the prefix gives back none
-// (SlugToName; the broker refuses such a secret as name-malformed). Every store's names map back
+// (NameOfSlug; the broker refuses such a secret as name-malformed). Every store's names map back
 // to a name the same way, from the prefix alone.
 func DisplayName(prefix, id string) string {
-	slug := strings.TrimPrefix(id, prefix)
-	name := SlugToName(slug)
-	if back, err := NameToSlug(name); err != nil || back != slug {
-		return id
+	if name, ok := NameOfSlug(strings.TrimPrefix(id, prefix)); ok {
+		return name
 	}
-	return name
+	return id
 }
 
 // slugOf is the slug of name, a name of either form: a dotted name's with each dot an underscore,

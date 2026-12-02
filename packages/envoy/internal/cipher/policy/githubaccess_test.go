@@ -29,8 +29,9 @@ func aliceApp(tier string) memory.Secret {
 }
 
 // TestEachWordsMapIsTheTable: AccessWords lists the five access words in order, AccessWord answers
-// the exact permissions of the spec's table "The access words" as a fresh map each call, and
-// refuses any other spelling.
+// the exact permissions of the table under "GitHub App access words" in
+// docs/site/src/content/docs/broker/concepts.md as a fresh map each call, and refuses any other
+// spelling.
 func TestEachWordsMapIsTheTable(t *testing.T) {
 	wantOrder := []string{"read", "admin-read", "review", "push", "write"}
 	gotOrder := policy.AccessWords()
@@ -258,7 +259,7 @@ func TestAStoredSecretNamedAsAWordIsRefused(t *testing.T) {
 		policytest.Secret("github.alice.read-all", alice, policy.TierAgent, "pat-v1"),
 		policytest.Secret("github.read", "read@example.com", policy.TierAgent, "pat-v1"),
 	)
-	set := policytest.ProfiledCurrent(t, store, declaring(policytest.ProfilesFile(), "acme"), accessTestServices...).Get()
+	set := policytest.ProfiledCurrent(t, store, policytest.Declaring(policytest.ProfilesFile(), "acme"), accessTestServices...).Get()
 
 	if refusal := set.Refused[policytest.ID("github.alice.read")]; refusal.Reason != policy.ReasonNameIsAccessWord || refusal.Owner != alice {
 		t.Errorf("Refused[github.alice.read] = %+v; want %s owned by %s", refusal, policy.ReasonNameIsAccessWord, alice)
@@ -307,7 +308,7 @@ func TestAProfileNamedAsAWordIsRefused(t *testing.T) {
 	t.Run("another source", func(t *testing.T) {
 		legionApp := policytest.TypeSecret("github.legion", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 		legionApp.Tags[policy.TagGitHubOwners] = "acme"
-		file := declaring(policytest.ProfilesFile(
+		file := policytest.Declaring(policytest.ProfilesFile(
 			`{"name": "github.alice.read", "source": "github.legion", "github": {"accounts": ["acme"], "permissions": {"contents": "write", "metadata": "read"}}}`,
 		), "legion")
 		set := policytest.ProfiledCurrent(t, memory.New(aliceApp(policy.TierAgent), legionApp), file, accessTestServices...).Get()
@@ -402,6 +403,36 @@ func TestAnUppercaseAppKeepsTodaysRule(t *testing.T) {
 			t.Errorf("Refused[github.alice.tokens] = %+v; want %s", refusal, policy.ReasonGitHubInstallationsNoProfile)
 		}
 	})
+
+	// A word's name is reserved by its shape (WordName), which holds the first label github: an App
+	// of another first label has no word, and a stored secret that holds what would be its word's
+	// name is served as itself, not replaced.
+	t.Run("a dotted App of another first label gets no words", func(t *testing.T) {
+		app := policytest.TypeSecret("gitlab.alice", alice, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+		app.Tags[policy.TagGitHubOwners] = "acme"
+		stored := policytest.Secret("gitlab.alice.read", alice, policy.TierAgent, "v")
+		set := policytest.Current(t, memory.New(app, stored), accessTestServices...).Get()
+		for _, word := range policy.AccessWords() {
+			name := "gitlab.alice." + word
+			secret, served := set.Secrets[name]
+			if word != "read" {
+				if served {
+					t.Errorf("%s is served (%+v); an App whose first label is not github gets no words", name, secret)
+				}
+				continue
+			}
+			if !served || secret.Profile != nil || secret.Source != policytest.Source(name) {
+				t.Errorf("%s is served as %+v, %t; want the stored secret itself, from its own id", name, secret, served)
+			}
+		}
+		refusal := set.Refused[policytest.ID("gitlab.alice")]
+		if refusal.Reason != policy.ReasonGitHubAppByName || refusal.Owner != alice || !strings.Contains(refusal.Detail, "no profile names it") {
+			t.Errorf("Refused[gitlab.alice] = %+v; want %s owned by %s saying no profile names it", refusal, policy.ReasonGitHubAppByName, alice)
+		}
+		if _, err := set.Evaluate("gitlab.alice", policy.Requester{Operator: alice}); !errors.Is(err, policy.ErrProfileRefused) || !strings.Contains(err.Error(), policy.ReasonGitHubAppByName) {
+			t.Errorf("Evaluate(gitlab.alice) = %v; want ErrProfileRefused naming %s", err, policy.ReasonGitHubAppByName)
+		}
+	})
 }
 
 // legionApp is github.legion, Legion's own App as the test file of Legion's profiles serves it: a
@@ -419,7 +450,7 @@ func legionApp() memory.Secret {
 // legion, and three profiles of github.legion. github.legion.verdict and github.legion.app go to
 // the daemon alone: the first writes the verdict's check run with a bare token, and the second is
 // the App's own JSON Web Token. github.legion.merge goes to both services, with the permissions of
-// the write word and no allow. It holds no github.perRepository, which is not on Cipher's main.
+// the write word and no allow.
 func legionFile(t *testing.T) string {
 	t.Helper()
 	write, _ := policy.AccessWord("write")
@@ -427,7 +458,7 @@ func legionFile(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return declaring(policytest.KindsFile(
+	return policytest.Declaring(policytest.KindsFile(
 		`{"name": "github.legion.verdict", "source": "github.legion", "requesters": ["legion-daemon"], "github": {"accounts": ["acme"], "permissions": {"checks": "write", "metadata": "read"}, "value": "token"}}`,
 		`{"name": "github.legion.app", "source": "github.legion", "requesters": ["legion-daemon"], "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}}`,
 		`{"name": "github.legion.merge", "source": "github.legion", "requesters": ["legion-daemon", "legion-worker"], "github": {"accounts": ["acme"], "permissions": `+string(permissions)+`, "value": "token"}}`,

@@ -940,9 +940,10 @@ string, refused with its source, or a profile whose `github.value` is `app` behi
 alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
 a tag rule its own tags over its source's break,
 such as `admin-tier` for an agent-tier profile of an `admin` source.
-An uppercase `github-app` secret needs a profile. If none names it, the broker refuses its own
-name with `github-app-by-name`. A `github-installations` secret with no profile is refused
-`github-installations-no-profile`. A dotted App can also be served through
+An uppercase `github-app` secret, or a dotted one whose first label is not `github`, needs a
+profile. If none names it, the broker refuses its own name with `github-app-by-name`. A
+`github-installations` secret with no profile is refused `github-installations-no-profile`. A
+dotted App whose first label is `github` can also be served through
 [access words](#github-app-access-words).
 The profile `DISPATCH_RESULTS_TOKEN`, a name and a proxy block of kind `dpop` and
 nothing else, is served by a CI run's result grant and has no stored secret as its source: the
@@ -978,9 +979,10 @@ at each release and each reuse, whatever the version ([A group's secret](#a-grou
 
 ### GitHub App access words
 
-For a dotted `github-app` secret such as `github.legion`, the broker creates five names by
-appending an access word, for example `github.legion.read`. You do not add these names to the
-profiles file. Each inherits the App's owner, tier, requesters and `github-owners` accounts.
+For a dotted `github-app` secret whose first label is `github`, such as `github.legion`, the
+broker creates five names by appending an access word, for example `github.legion.read`. You do
+not add these names to the profiles file. Each inherits the App's owner, tier, requesters and
+`github-owners` accounts.
 GitHub issues an installation token for one account, with the permissions below cut to what the
 installation holds. Use `--target acme` to select an account when the App names more than one.
 Use `--target acme/widgets` to narrow to a repository of an allowed account. A target outside the
@@ -1003,8 +1005,9 @@ The broker also refuses a file profile that tries to take the App's own name.
 A dotted name whose first label is `github`, with three or more labels and one of the five words
 as its last, is reserved, even if its App is absent. The broker refuses a stored secret or a
 declared profile of that name as `name-is-access-word`, and still serves the generated word if its
-App allows it. An uppercase App or an App tagged `proxy-narrowed=true` gets no words. The tag
-requires exactly one declared profile with an `allow` list.
+App allows it. An uppercase App, a dotted App whose first label is not `github`, or an App tagged
+`proxy-narrowed=true` gets no words. The tag requires exactly one declared profile with an
+`allow` list.
 
 If the App's `proxy` tag names a kind, the words use that kind and the command receives a
 placeholder rather than a token. If the App has no `proxy` tag, the command receives the

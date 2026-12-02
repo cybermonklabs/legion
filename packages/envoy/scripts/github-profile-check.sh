@@ -417,6 +417,12 @@ asked_permissions() { # <installation id> <index, from 0>
 	records | jq -c --arg path "/app/installations/$1/access_tokens" --argjson at "$2" \
 		'[(. // [])[] | select(.path == $path)][$at:][] | (.body | fromjson? // {} | .permissions // {})' | jq -cS .
 }
+# asked_since prints the distinct permissions of the stack's installation's token requests from
+# the index on (token_requests of it, taken before the step), each as asked_permissions prints it,
+# sorted and space-separated.
+asked_since() { # <index, from 0>
+	asked_permissions "$DEV_BROKER_GITHUB_INSTALLATION" "$1" | sort -u | tr '\n' ' ' | sed 's/ $//'
+}
 # revokes is how many token revokes the stand has been sent (the minter giving back a token it
 # minted and will not release).
 revokes() {
@@ -509,7 +515,7 @@ judge "p1 that refusal is PROFILE_REFUSED and names github-app-by-name (agent-se
 p2_mark="$(token_requests "$DEV_BROKER_GITHUB_INSTALLATION")"
 child_of "$DEV_BROKER_GITHUB_SECRET" ran
 p2_status="$STATUS"
-p2_asked="$(asked_permissions "$DEV_BROKER_GITHUB_INSTALLATION" "$p2_mark" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+p2_asked="$(asked_since "$p2_mark")"
 judge "p2 $DEV_BROKER_GITHUB_SECRET is released and its command runs (agent-secrets exited $p2_status)" \
 	ran 0 "$p2_status" "$CHILD_OUT"
 judge "p2 its token request asked for the profile's permissions cut to what the installation holds, $APP_CUT (it asked: ${p2_asked:-nothing})" \
@@ -565,7 +571,7 @@ judge "p3 the same child's read through the proxy is served (it answered $(answe
 p3_header="$(tls_records | jq -r --arg path "/repos/$OWNER/proofs" '[(. // [])[] | select(.method == "GET" and .path == $path)] | (last // {}) | .header.Authorization[0] // ""')"
 judge "p3 that read reached GitHub carrying a token GitHub minted for $OWNER, not the placeholder (its Authorization header is ${#p3_header} characters)" \
 	holds "Bearer ghs_standin_${OWNER}_" "$p3_header"
-p3_asked="$(asked_permissions "$DEV_BROKER_GITHUB_INSTALLATION" "$p3_mark" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+p3_asked="$(asked_since "$p3_mark")"
 judge "p3 the profile's token was asked for with its permissions cut, $READ_CUT (the requests asked: ${p3_asked:-nothing})" \
 	is "$READ_CUT" "$p3_asked"
 p3_posts="$(($(tls_records | jq '[(. // [])[] | select(.method == "POST")] | length') - p3_posts_before))"
@@ -620,7 +626,7 @@ p5_mark="$(token_requests "$DEV_BROKER_GITHUB_INSTALLATION")"
 run_agent_secrets github.demo.read --target "$OWNER" -- sh -c 'echo ran'
 judge "p5 github.demo.read with --target $OWNER runs its child (agent-secrets exited $STATUS)" \
 	ran 0 "$STATUS" "$CHILD_OUT"
-p5_asked="$(asked_permissions "$DEV_BROKER_GITHUB_INSTALLATION" "$p5_mark" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+p5_asked="$(asked_since "$p5_mark")"
 judge "p5 GitHub got a read token request with the cut $READ_CUT (it got: ${p5_asked:-nothing})" \
 	is "$READ_CUT" "$p5_asked"
 

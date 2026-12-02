@@ -737,8 +737,8 @@ func kindMaxGrant(kind proxyrules.Kind, maxGrant time.Duration) string {
 // the store holds. Its owner is then held to its name's namespace (namespaceFault), before any
 // other tag, since which owner may hold a name is the name's own rule.
 func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Listing) (Secret, string, string, error) {
-	name := SlugToName(slug)
-	if back, err := NameToSlug(name); err != nil || back != slug || l.UppercaseNamesOff && !isDotted(name) {
+	name, named := NameOfSlug(slug)
+	if !named || l.UppercaseNamesOff && !isDotted(name) {
 		return Secret{}, ReasonNameMalformed, "", nil
 	}
 	if _, word, isWord := WordName(name); isWord {

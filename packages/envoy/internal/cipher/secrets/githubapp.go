@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
-const githubAPIBase = "https://api.github.com"
+const githubAPIBase = "https://" + githubname.APIHost
 
 // GitHubApp signs App JSON Web Tokens and mints installation tokens from a github-app secret.
 // Base, HTTP and Now let tests replace GitHub, its transport and the clock. Retry is the policy

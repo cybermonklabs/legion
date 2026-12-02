@@ -325,20 +325,29 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 	}
 	for i, profile := range list {
 		profiles.digests[i] = digestOf(profile, profiles.fileServed(i))
-		if _, repeated := profiles.index[profile.Name]; !repeated {
-			profiles.index[profile.Name] = i
-		}
-		if profile.Source != profile.Name {
-			if profiles.of == nil {
-				profiles.of = map[string][]string{}
-			}
-			profiles.of[profile.Source] = append(profiles.of[profile.Source], profile.Name)
-		}
+		profiles.register(i)
 		if profile.Proxy != nil {
 			profiles.fileRules.Names = append(profiles.fileRules.Names, profile.Proxy.binding(profile.Name))
 		}
 	}
 	return profiles, nil
+}
+
+// register records the profile at index i of p.list in p.index and p.of: its name's index, the
+// first where the file repeats a name, and, where its source is another name, its name among that
+// source's profiles, in the file's order. readProfiles reads the file's entries through it, and
+// withWords the entries it derives, so the two build index and of alike.
+func (p *Profiles) register(i int) {
+	profile := &p.list[i]
+	if _, repeated := p.index[profile.Name]; !repeated {
+		p.index[profile.Name] = i
+	}
+	if profile.Source != profile.Name {
+		if p.of == nil {
+			p.of = map[string][]string{}
+		}
+		p.of[profile.Source] = append(p.of[profile.Source], profile.Name)
+	}
 }
 
 // read is a github block in the form the broker serves: logins lowercased and sorted, each

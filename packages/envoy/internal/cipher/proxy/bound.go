@@ -467,7 +467,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	if holdsPlaceholder && secret.GitHubValue == githubname.ValueApp &&
 		(request.ConnectHost != s.gitHubAPIHost ||
 			(request.Method != http.MethodGet && request.Method != http.MethodHead) ||
-			!proxyrules.PathUnder("/app", *request)) {
+			!proxyrules.PathUnder("/app", request)) {
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAppTokenRefused,
 			"the App's JSON Web Token goes into GET and HEAD under /app on "+s.gitHubAPIHost+" alone")
 		return

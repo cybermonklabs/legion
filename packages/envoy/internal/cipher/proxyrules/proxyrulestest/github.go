@@ -11,6 +11,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -353,40 +355,62 @@ func (g *GitHubStand) Answer(w http.ResponseWriter, _ *http.Request, seen Reques
 
 // validAppJWT reports whether key verifies an RS256 token signed for at most ten minutes.
 func validAppJWT(key *rsa.PublicKey, token string) bool {
+	_, signedFor, err := AppJWTClaims(key, token)
+	return err == nil && signedFor > 0 && signedFor <= 10*time.Minute
+}
+
+// AppJWTClaims reads token as the App's JSON Web Token: three parts, a header that names RS256,
+// claims that name an iat and an exp, and a signature that key verifies. It answers the issuer,
+// iss, and how long the token is signed for, its exp less its iat, and an error, which never
+// holds the token, where it is no such token. It holds the token to no window: a caller holds
+// signedFor to its own.
+func AppJWTClaims(key *rsa.PublicKey, token string) (issuer string, signedFor time.Duration, err error) {
 	if key == nil {
-		return false
+		return "", 0, errors.New("there is no App key to verify the token with")
 	}
-	end := strings.LastIndexByte(token, '.')
-	if end < 0 {
-		return false
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return "", 0, fmt.Errorf("the token has %d parts; want 3", len(parts))
 	}
-	signing := token[:end]
-	header, payload, ok := strings.Cut(signing, ".")
-	if !ok {
-		return false
-	}
-	rawHeader, err := base64.RawURLEncoding.DecodeString(header)
-	var fields struct {
+	var header struct {
 		Algorithm string `json:"alg"`
 	}
-	if err != nil || json.Unmarshal(rawHeader, &fields) != nil || fields.Algorithm != "RS256" {
-		return false
+	if err := decodeJWTPart(parts[0], &header); err != nil {
+		return "", 0, fmt.Errorf("the token's header: %w", err)
 	}
-	rawClaims, err := base64.RawURLEncoding.DecodeString(payload)
-	var claims struct {
-		IssuedAt  int64 `json:"iat"`
-		ExpiresAt int64 `json:"exp"`
+	if header.Algorithm != "RS256" {
+		return "", 0, fmt.Errorf("the token's alg is %q; want RS256", header.Algorithm)
 	}
-	if err != nil || json.Unmarshal(rawClaims, &claims) != nil ||
-		claims.IssuedAt <= 0 || claims.ExpiresAt <= claims.IssuedAt || claims.ExpiresAt-claims.IssuedAt > 600 {
-		return false
-	}
-	signature, err := base64.RawURLEncoding.DecodeString(token[end+1:])
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
-		return false
+		return "", 0, fmt.Errorf("the token's signature: %w", err)
 	}
-	digest := sha256.Sum256([]byte(signing))
-	return rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], signature) == nil
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], signature); err != nil {
+		return "", 0, fmt.Errorf("the App's key does not verify the token: %w", err)
+	}
+	var claims struct {
+		Issuer    string `json:"iss"`
+		IssuedAt  int64  `json:"iat"`
+		ExpiresAt int64  `json:"exp"`
+	}
+	if err := decodeJWTPart(parts[1], &claims); err != nil {
+		return "", 0, fmt.Errorf("the token's claims: %w", err)
+	}
+	if claims.IssuedAt <= 0 {
+		return "", 0, errors.New("the token's claims name no iat")
+	}
+	return claims.Issuer, time.Duration(claims.ExpiresAt-claims.IssuedAt) * time.Second, nil
+}
+
+// decodeJWTPart reads part, one dot-separated part of a JSON Web Token, base64url without padding,
+// as the JSON it holds into into.
+func decodeJWTPart(part string, into any) error {
+	raw, err := base64.RawURLEncoding.DecodeString(part)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, into)
 }
 
 // answerToken is GitHub's answer to one access_tokens request: the token, its expiry and what

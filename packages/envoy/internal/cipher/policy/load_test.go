@@ -901,7 +901,7 @@ func TestAFirstLabelThatIsNotTheKindIsRefused(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			loader := policytest.Loader(memory.New(row.secret))
-			loader.Profiles = policytest.Profiles(t, declaring(policytest.KindsFile(), "legion"))
+			loader.Profiles = policytest.Profiles(t, policytest.Declaring(policytest.KindsFile(), "legion"))
 			set, err := loader.Load(context.Background())
 			if err != nil {
 				t.Fatalf("Load: %v", err)
@@ -929,7 +929,7 @@ func TestAFirstLabelThatIsNotTheKindIsRefused(t *testing.T) {
 	}
 
 	t.Run("a profile behind its source's proxy tag or its own proxy string", func(t *testing.T) {
-		set := policytest.ProfiledCurrent(t, memory.New(policytest.Proxied(stored("github.legion"), "github"), stored("slack.legion")), declaring(policytest.KindsFile(
+		set := policytest.ProfiledCurrent(t, memory.New(policytest.Proxied(stored("github.legion"), "github"), stored("slack.legion")), policytest.Declaring(policytest.KindsFile(
 			`{"name": "slack.legion.x", "source": "github.legion"}`,
 			`{"name": "github.legion.x", "source": "github.legion"}`,
 			`{"name": "LEGION_READ", "source": "github.legion"}`,
@@ -953,7 +953,7 @@ func TestAFirstLabelThatIsNotTheKindIsRefused(t *testing.T) {
 
 	t.Run("a profile behind a proxy block of a file of no kinds", func(t *testing.T) {
 		const name = "github.legion.read-all"
-		file := declaring(policytest.ProfilesFile(`{"name": "`+name+`", "source": "github.legion",
+		file := policytest.Declaring(policytest.ProfilesFile(`{"name": "`+name+`", "source": "github.legion",
   "github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
   "proxy": {"hosts": ["api.github.com"], "headers": ["Authorization"]}}`), "legion")
 		app := policytest.TypeSecret("github.legion", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
@@ -990,7 +990,7 @@ func TestAnUppercaseNameLoadsWhileTheMoveRuns(t *testing.T) {
 		return cur.Get(), loader
 	}
 	const block = `"github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}`
-	file := declaring(policytest.ProfilesFile(
+	file := policytest.Declaring(policytest.ProfilesFile(
 		`{"name": "GITHUB_READ", "source": "github.legion", `+block+`}`,
 		`{"name": "github.legion.read-all", "source": "github.legion", `+block+`}`,
 		`{"name": "TEST_MINTED_TOKEN", `+mintedBlock+`}`,
@@ -1035,22 +1035,11 @@ func TestAnUppercaseNameLoadsWhileTheMoveRuns(t *testing.T) {
 	// SLACK_READ is the one profile of a narrowed source and has no allow, so the narrowed rule
 	// refuses it; with uppercase names off its name is refused first.
 	narrowed := memory.New(policytest.Narrowed(policytest.Proxied(policytest.Secret("slack.legion", policy.OwnerShared, policy.TierAgent, "v"), "slack")))
-	narrowedFile := declaring(policytest.KindsFile(`{"name": "SLACK_READ", "source": "slack.legion"}`), "legion")
+	narrowedFile := policytest.Declaring(policytest.KindsFile(`{"name": "SLACK_READ", "source": "slack.legion"}`), "legion")
 	for off, reason := range map[bool]string{false: policy.ReasonProxyNarrowedProfiles, true: policy.ReasonNameMalformed} {
 		set, _ := load(t, narrowed, narrowedFile, off)
 		refusedProfile(t, set, "SLACK_READ", reason)
 	}
-}
-
-// declaring is file, a profiles file's text as policytest.ProfilesFile and policytest.KindsFile
-// write it, one JSON object, with namespaces declared in its namespaces list, as a deployment
-// declares the namespaces that are its own and no person's.
-func declaring(file string, namespaces ...string) string {
-	quoted := make([]string, len(namespaces))
-	for i, namespace := range namespaces {
-		quoted[i] = fmt.Sprintf("%q", namespace)
-	}
-	return `{"namespaces": [` + strings.Join(quoted, ", ") + `], ` + strings.TrimPrefix(file, "{")
 }
 
 // TestEachCorrectSecretLoads is the namespace rules' control. A dotted name's second label is its
@@ -1068,7 +1057,7 @@ func TestEachCorrectSecretLoads(t *testing.T) {
 		policytest.Secret("slack.acme.x", alice, policy.TierAgent, "v"),
 		policytest.Secret("TYPESAFE_API_KEY", policy.OwnerShared, policy.TierAgent, "v"),
 	)
-	cur := policytest.ProfiledCurrent(t, store, declaring(policytest.ProfilesFile(), "legion", "acme"))
+	cur := policytest.ProfiledCurrent(t, store, policytest.Declaring(policytest.ProfilesFile(), "legion", "acme"))
 	set := cur.Get()
 	want := []string{"TYPESAFE_API_KEY", "github.alice", "github.legion", "slack.acme.x", "typesafe.acme"}
 	if served := slices.Sorted(maps.Keys(set.Secrets)); !slices.Equal(served, want) || len(set.Refused) != 0 {
@@ -1121,7 +1110,7 @@ func TestASecretInAPersonsNamespaceOwnedByAnotherIsRefused(t *testing.T) {
 // declares, and shared is no person, and the loader cannot tell a person's namespace from one the
 // file leaves out, so the rule for an owner that is no person is weighed first.
 func TestASharedOwnerInAPersonsNamespaceIsRefused(t *testing.T) {
-	cur := policytest.ProfiledCurrent(t, memory.New(policytest.Secret("github.bob", policy.OwnerShared, policy.TierAgent, "v")), declaring(policytest.ProfilesFile(), "legion"))
+	cur := policytest.ProfiledCurrent(t, memory.New(policytest.Secret("github.bob", policy.OwnerShared, policy.TierAgent, "v")), policytest.Declaring(policytest.ProfilesFile(), "legion"))
 	want := policy.Refusal{Reason: policy.ReasonNamespaceUndeclared, Owner: policy.OwnerShared,
 		Detail: "the namespace bob is not one the profiles file declares, so it is a person's, and its owner shared is no person"}
 	if got := refusedSecret(t, cur.Get(), "github.bob", policy.ReasonNamespaceUndeclared); got != want {
@@ -1156,7 +1145,7 @@ func TestAGroupOwnerLoadsOnlyInADeclaredNamespace(t *testing.T) {
 	set := policytest.ProfiledCurrent(t, memory.New(
 		policytest.Secret("aws.engineering.engineer", group, policy.TierAgent, "v"),
 		policytest.Secret("aws.acme.engineer", group, policy.TierAgent, "v"),
-	), declaring(policytest.ProfilesFile(), "acme")).Get()
+	), policytest.Declaring(policytest.ProfilesFile(), "acme")).Get()
 	if got := refusedSecret(t, set, "aws.engineering.engineer", policy.ReasonNamespaceUndeclared); got.Owner != group {
 		t.Errorf("aws.engineering.engineer is refused %+v; want its owner, %s", got, group)
 	}

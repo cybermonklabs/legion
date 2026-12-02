@@ -74,8 +74,8 @@ func readStoreTags(path string) (*storeTags, error) {
 		}
 		id := (*entry.Name)[strings.LastIndexByte(*entry.Name, '/')+1:]
 		slug, agent := strings.CutPrefix(id, secretIDPrefix)
-		name := policy.SlugToName(slug)
-		if again, err := policy.NameToSlug(name); !agent || err != nil || again != slug {
+		name, named := policy.NameOfSlug(slug)
+		if !agent || !named {
 			tags.skipped++
 			continue
 		}

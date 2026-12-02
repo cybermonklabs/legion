@@ -8,11 +8,12 @@ import (
 
 const (
 	// ReasonGitHubAppByName: a github-app secret asked for by its own name, or named by a file
-	// profile of a dotted App's own name, or an uppercase github-app secret that no profile names.
-	// A dotted github-app secret is served through its five access words (AccessWords) rather than
-	// by its own name, so its own-name refusal lives in profileRefused alone and never enters
-	// Set.Refused; an uppercase one keeps the rule that refuses it in Set.Refused while no profile
-	// names it.
+	// profile of a dotted App's own name, or an uppercase github-app secret that no profile names,
+	// or a dotted one of a first label other than github that none does. A dotted github-app
+	// secret of the first label github is served through its five access words (AccessWords)
+	// rather than by its own name, so its own-name refusal lives in profileRefused alone and never
+	// enters Set.Refused; an uppercase one, or a dotted one of another first label, keeps the rule
+	// that refuses it in Set.Refused while no profile names it.
 	ReasonGitHubAppByName = "github-app-by-name"
 	// ReasonNameIsAccessWord: a stored secret or a profiles-file entry whose name has the shape of
 	// a GitHub access word (WordName): dotted, first label github, three or more labels, and last
@@ -20,6 +21,10 @@ const (
 	// words, whatever else the store holds.
 	ReasonNameIsAccessWord = "name-is-access-word"
 )
+
+// accessWordKind is the first label, the Dotted.Kind, of a name that holds a GitHub access word:
+// WordName reserves a name of it, and a github-app secret of it gets the words (hasAccessWords).
+const accessWordKind = "github"
 
 // accessWordOrder is the five GitHub access words in the order AccessWords returns and the
 // App's own-name refusal names them.
@@ -111,7 +116,7 @@ func AccessWord(word string) (map[string]string, bool) {
 // that last label.
 func WordName(name string) (app, word string, ok bool) {
 	d, err := ParseDotted(name)
-	if err != nil || d.Kind != "github" || len(d.Rest) == 0 {
+	if err != nil || d.Kind != accessWordKind || len(d.Rest) == 0 {
 		return "", "", false
 	}
 	word = d.Rest[len(d.Rest)-1]

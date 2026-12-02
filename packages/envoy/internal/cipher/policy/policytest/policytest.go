@@ -299,6 +299,17 @@ func KindsFileOf(kinds string, profiles ...string) string {
 	return `{"profiles": [` + strings.Join(profiles, ", ") + `], "kinds": ` + kinds + `}`
 }
 
+// Declaring is file, a profiles file's text as ProfilesFile, KindsFile and KindsFileOf write it,
+// one JSON object, with namespaces declared in its namespaces list, as a deployment declares the
+// namespaces that are its own and no person's.
+func Declaring(file string, namespaces ...string) string {
+	quoted := make([]string, len(namespaces))
+	for i, namespace := range namespaces {
+		quoted[i] = fmt.Sprintf("%q", namespace)
+	}
+	return `{"namespaces": [` + strings.Join(quoted, ", ") + `], ` + strings.TrimPrefix(file, "{")
+}
+
 // Proxied is s with a proxy tag naming kind (policy.TagProxy), which puts it behind Cipher's proxy
 // under that kind of the profiles file.
 func Proxied(s memory.Secret, kind string) memory.Secret {

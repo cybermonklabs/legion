@@ -23,6 +23,10 @@ const (
 	ValueApp           = "app"
 )
 
+// APIHost is GitHub's own API host, the only host a production proxy may send an App's JSON Web
+// Token to, and the host of the base URL the minter calls (secrets).
+const APIHost = "api.github.com"
+
 // MaxNarrowedRepositories is the most repositories one token names: a GitHub profile's
 // repositories, and so a target's locations. GitHub's access_tokens body takes 500, but its answer
 // carries a full repository object for each one, about 5 KB, and the minter reads that answer to a

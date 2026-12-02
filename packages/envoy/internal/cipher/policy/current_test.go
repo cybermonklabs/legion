@@ -1001,7 +1001,7 @@ func TestADottedSecretsStateLinesNameItsStoreID(t *testing.T) {
 	store := memory.New(tagged("github"))
 	logged := policytest.CaptureLog(t)
 	registry := metrics.New()
-	cur := policytest.MeteredProfiledCurrent(t, store, registry, declaring(policytest.KindsFile(), "legion"))
+	cur := policytest.MeteredProfiledCurrent(t, store, registry, policytest.Declaring(policytest.KindsFile(), "legion"))
 	gained := logChecker(logged)
 
 	refused := strings.TrimSuffix(refusedLine(id, policy.ReasonNameKindMismatch, policy.OwnerShared, true, ""), "\n") +

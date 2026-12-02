@@ -17,10 +17,8 @@ package proxy
 
 import (
 	"context"
-	"crypto"
 	"crypto/ecdsa"
 	"crypto/rsa"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"maps"
@@ -521,7 +519,7 @@ const appKindsJSON = `[{"name": "` + profileKind + `", "hosts": ["` + boundHost 
 // appFile is a profiles file of the /app rows and the role row: the namespace legion, which
 // Legion's App is in, appKindsJSON, and profiles.
 func appFile(profiles ...string) string {
-	return `{"namespaces": ["legion"], ` + strings.TrimPrefix(policytest.KindsFileOf(appKindsJSON, profiles...), "{")
+	return policytest.Declaring(policytest.KindsFileOf(appKindsJSON, profiles...), "legion")
 }
 
 // appWorld is the world of the /app rows and the role row: stored, appPerson's session, and the
@@ -558,31 +556,11 @@ func appKey(t *testing.T) *rsa.PublicKey {
 func appClaims(t *testing.T, key *rsa.PublicKey, authorization string) (issuer string, signedFor time.Duration) {
 	t.Helper()
 	token, _ := strings.CutPrefix(authorization, "Bearer ")
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		t.Fatalf("the bearer the service read has %d parts; want an App's JSON Web Token", len(parts))
-	}
-	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	issuer, signedFor, err := proxyrulestest.AppJWTClaims(key, token)
 	if err != nil {
-		t.Fatalf("the bearer's signature: %v", err)
+		t.Fatalf("the bearer the service read is no App's JSON Web Token its key verifies: %v", err)
 	}
-	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], signature); err != nil {
-		t.Fatalf("the App's key does not verify the bearer the service read: %v", err)
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		t.Fatalf("the bearer's claims: %v", err)
-	}
-	var claims struct {
-		Issuer    string `json:"iss"`
-		IssuedAt  int64  `json:"iat"`
-		ExpiresAt int64  `json:"exp"`
-	}
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		t.Fatalf("the bearer's claims: %v", err)
-	}
-	return claims.Issuer, time.Duration(claims.ExpiresAt-claims.IssuedAt) * time.Second
+	return issuer, signedFor
 }
 
 // TestAWordGetsNoAppToken: a profile whose github.value is app, github.alice.app, has the App's own

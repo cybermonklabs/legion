@@ -64,13 +64,13 @@ func TestNameSlugRoundTrip(t *testing.T) {
 	}
 }
 
-// TestADottedNameRoundTripsThroughItsStoreID: each stored name of the spec's table "Names", and a
-// name of exactly the 200 characters a dotted name may have, maps to its store id, the name with
-// each dot an underscore, and back to the one name, through NameToSlug, SlugToName and DisplayName
-// under either store's prefix; no two names share an id, so github.legion-x and github-legion.x,
-// which differ only where a hyphen and a dot change places, are two secrets; and a store holding
-// each id serves it under its dotted name. The uppercase name keeps the id it has today. The
-// table's rows that are an access word or a profile are names and have no id: each parses into its
+// TestADottedNameRoundTripsThroughItsStoreID: each stored name below, among them a name of exactly
+// the 200 characters a dotted name may have, maps to its store id, the name with each dot an
+// underscore, and back to the one name, through NameToSlug, SlugToName and DisplayName under
+// either store's prefix; no two names share an id, so github.legion-x and github-legion.x, which
+// differ only where a hyphen and a dot change places, are two secrets; and a store holding each id
+// serves it under its dotted name. The uppercase name keeps the id it has today. The names after
+// the stored ones, an access word or a profile, are names and have no id: each parses into its
 // kind, its namespace and the labels after them, and none is loaded.
 //
 // Each fixture's owner is the person its namespace names, but in the namespaces legion and acme,
@@ -108,7 +108,7 @@ func TestADottedNameRoundTripsThroughItsStoreID(t *testing.T) {
 		store.Put(storedAt(policytest.Prefix+row.slug, row.owner))
 	}
 	loader := policytest.Loader(store)
-	loader.Profiles = policytest.Profiles(t, declaring(policytest.ProfilesFile(), "legion", "acme"))
+	loader.Profiles = policytest.Profiles(t, policytest.Declaring(policytest.ProfilesFile(), "legion", "acme"))
 	set, err := loader.Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)

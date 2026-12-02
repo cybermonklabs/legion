@@ -888,9 +888,9 @@ type Set struct {
 	// is its (Profiles.SourceOf, Profiles.Of), built once as the file was read.
 	profiles Profiles
 	// profileRefused is, for each name a request may ask for that the set refuses because of the
-	// profiles file or the access-word rule, its refusal: each failed profile's name, each dotted
-	// github-app secret's own name (naming its access words, not in Refused), and each uppercase
-	// github-app or github-installations secret no profile names (ReasonGitHubAppByName,
+	// profiles file or the access-word rule, its refusal: each failed profile's name, each
+	// github-app secret that gets access words by its own name (naming them, not in Refused), and
+	// each other github-app or github-installations secret no profile names (ReasonGitHubAppByName,
 	// ReasonGitHubInstallationsNoProfile). Evaluate answers it ErrProfileRefused. Refused itself
 	// is keyed by store id, which Evaluate, holding no prefix, cannot form.
 	profileRefused map[string]Refusal

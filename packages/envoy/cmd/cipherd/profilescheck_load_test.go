@@ -101,151 +101,154 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 		// profile is the refused profile's name, or "" for a stored secret refused by its own
 		// name, secret; reason is the load's reason for it, "" for the control.
 		profile, secret, reason string
+		// also is the reasons the check reports for the subject after reason, in its order: a
+		// second fault of the same subject, which the load, refusing for the first, does not name.
+		also []string
 	}{
 		{
 			"a proxy string naming another kind than its source's tag",
 			[]string{`{"name": "TOKEN_READ", "source": "TOKEN", "proxy": "github"}`},
 			[]memory.Secret{stored("TOKEN", map[string]string{policy.TagProxy: "slack"})},
-			"TOKEN_READ", "", policy.ReasonProxyKindConflict,
+			"TOKEN_READ", "", policy.ReasonProxyKindConflict, nil,
 		},
 		{
 			"a stored token's profile behind no kind",
 			[]string{`{"name": "TOKEN"}`},
 			[]memory.Secret{stored("TOKEN", nil)},
-			"TOKEN", "", policy.ReasonProfileSourceNotProxied,
+			"TOKEN", "", policy.ReasonProfileSourceNotProxied, nil,
 		},
 		{
 			"an allow behind no kind",
 			[]string{`{"name": "APP_READ", "source": "APP", ` + appBlock + `, "allow": [{"method": "GET", "pathPrefix": "/repos/"}]}`},
 			[]memory.Secret{app("APP", nil)},
-			"APP_READ", "", policy.ReasonProfileSourceNotProxied,
+			"APP_READ", "", policy.ReasonProfileSourceNotProxied, nil,
 		},
 		{
 			"a stored token behind a kind that only mints",
 			[]string{`{"name": "TOKEN", "proxy": "gcp"}`},
 			[]memory.Secret{stored("TOKEN", nil)},
-			"TOKEN", "", policy.ReasonProxyWay,
+			"TOKEN", "", policy.ReasonProxyWay, nil,
 		},
 		{
 			"a GitHub block behind a kind with no mint way",
 			[]string{`{"name": "SLACK_BOT", ` + appBlock + `}`},
 			[]memory.Secret{policytest.Proxied(policytest.Secret("SLACK_BOT", "alice@example.com", policy.TierAgent, "value"), "slack")},
-			"SLACK_BOT", "", policy.ReasonProfileBlockMismatch,
+			"SLACK_BOT", "", policy.ReasonProfileBlockMismatch, []string{policy.ReasonProfileBlockMismatch},
 		},
 		{
 			"a Google block on a Google login source",
 			[]string{`{"name": "GOOGLE_LOGIN", ` + googleBlock + `}`},
 			[]memory.Secret{policytest.Proxied(policytest.TypeSecret("GOOGLE_LOGIN", "alice@example.com", policy.TierAgent,
 				policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)), "gcp")},
-			"GOOGLE_LOGIN", "", policy.ReasonProfileBlockMismatch,
+			"GOOGLE_LOGIN", "", policy.ReasonProfileBlockMismatch, nil,
 		},
 		{
 			"no max-grant under a kind that caps a grant",
 			[]string{`{"name": "TOKEN", "proxy": "capped"}`},
 			[]memory.Secret{stored("TOKEN", nil)},
-			"TOKEN", "", policy.ReasonProxyMaxGrant,
+			"TOKEN", "", policy.ReasonProxyMaxGrant, nil,
 		},
 		{
 			"a profile's maxGrant above its kind's",
 			[]string{`{"name": "TOKEN", "proxy": "capped", "maxGrant": "2h"}`},
 			[]memory.Secret{stored("TOKEN", map[string]string{policy.TagMaxGrant: "12h"})},
-			"TOKEN", "", policy.ReasonProxyMaxGrant,
+			"TOKEN", "", policy.ReasonProxyMaxGrant, nil,
 		},
 		{
 			"an allow whose source carries no proxy-narrowed tag",
 			[]string{`{"name": "TOKEN", "proxy": "narrow", "allow": [{"method": "GET", "pathPrefix": "/v1/items"}]}`},
 			[]memory.Secret{stored("TOKEN", nil)},
-			"TOKEN", "", policy.ReasonProfileAllowNotNarrowed,
+			"TOKEN", "", policy.ReasonProfileAllowNotNarrowed, nil,
 		},
 		{
 			"a row on a host its kind does not bind",
 			[]string{`{"name": "TOKEN", "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/x", "host": "slack.com"}]}`},
 			[]memory.Secret{stored("TOKEN", narrowed)},
-			"TOKEN", "", policy.ReasonProfileAllowHost,
+			"TOKEN", "", policy.ReasonProfileAllowHost, nil,
 		},
 		{
 			"a row outside its kind's allow",
 			[]string{`{"name": "TOKEN", "proxy": "narrow", "allow": [{"method": "POST", "pathPrefix": "/v1/"}]}`},
 			[]memory.Secret{stored("TOKEN", narrowed)},
-			"TOKEN", "", policy.ReasonProfileAllowOutsideKind,
+			"TOKEN", "", policy.ReasonProfileAllowOutsideKind, nil,
 		},
 		{
 			"a proxy tag naming no kind of the file",
 			nil,
 			[]memory.Secret{stored("LONE", map[string]string{policy.TagProxy: "nokind"})},
-			"", "LONE", policy.ReasonProxyKindUnknown,
+			"", "LONE", policy.ReasonProxyKindUnknown, nil,
 		},
 		{
 			"a proxy tag of a kind whose ways do not take the secret's type",
 			nil,
 			[]memory.Secret{stored("LONE", map[string]string{policy.TagProxy: "gcp"})},
-			"", "LONE", policy.ReasonProxyWay,
+			"", "LONE", policy.ReasonProxyWay, nil,
 		},
 		{
 			"a proxy-narrowed tag that is not true",
 			nil,
 			[]memory.Secret{stored("LONE", map[string]string{policy.TagProxy: "slack", policy.TagProxyNarrowed: "yes"})},
-			"", "LONE", policy.ReasonProxyNarrowedMalformed,
+			"", "LONE", policy.ReasonProxyNarrowedMalformed, nil,
 		},
 		{
 			"a narrowed secret no profile names",
 			nil,
 			[]memory.Secret{stored("LONE", map[string]string{policy.TagProxy: "slack", policy.TagProxyNarrowed: policy.ProxyNarrowedTrue})},
-			"", "LONE", policy.ReasonProxyNarrowedProfiles,
+			"", "LONE", policy.ReasonProxyNarrowedProfiles, nil,
 		},
 		{
 			"a profile whose source the load refuses",
 			[]string{`{"name": "TOKEN_READ", "source": "TOKEN", "proxy": "github"}`},
 			[]memory.Secret{stored("TOKEN", map[string]string{policy.TagProxy: "nokind"})},
-			"TOKEN_READ", "", policy.ReasonProfileSourceMissing,
+			"TOKEN_READ", "", policy.ReasonProfileSourceMissing, nil,
 		},
 		{
 			"a profile whose source is another profile",
 			[]string{`{"name": "TOKEN_READ", "source": "TOKEN", "proxy": "github"}`, `{"name": "READ_OF_READ", "source": "TOKEN_READ", "proxy": "github"}`},
 			[]memory.Secret{stored("TOKEN", nil)},
-			"READ_OF_READ", "", policy.ReasonProfileSourceMissing,
+			"READ_OF_READ", "", policy.ReasonProfileSourceMissing, nil,
 		},
 		{
 			"a profile whose source is absent",
 			[]string{`{"name": "TOKEN_READ", "source": "GONE", "proxy": "github"}`},
 			[]memory.Secret{stored("OTHER", nil)},
-			"TOKEN_READ", "", policy.ReasonProfileSourceMissing,
+			"TOKEN_READ", "", policy.ReasonProfileSourceMissing, nil,
 		},
 		{
 			"a dotted secret's proxy tag naming no kind of the file",
 			nil,
 			[]memory.Secret{stored("slack.ada", map[string]string{policy.TagProxy: "nokind"})},
-			"", "slack.ada", policy.ReasonProxyKindUnknown,
+			"", "slack.ada", policy.ReasonProxyKindUnknown, nil,
 		},
 		{
 			"a dotted profile's proxy string naming another kind than its dotted source's tag",
 			[]string{`{"name": "slack.ada.read", "source": "slack.ada", "proxy": "github"}`},
 			[]memory.Secret{stored("slack.ada", map[string]string{policy.TagProxy: "slack"})},
-			"slack.ada.read", "", policy.ReasonProxyKindConflict,
+			"slack.ada.read", "", policy.ReasonProxyKindConflict, nil,
 		},
 		{
 			"a dotted secret whose first label is not the kind its proxy tag names",
 			nil,
 			[]memory.Secret{policytest.Proxied(policytest.Secret("slack.legion", policy.OwnerShared, policy.TierAgent, "value"), "github")},
-			"", "slack.legion", policy.ReasonNameKindMismatch,
+			"", "slack.legion", policy.ReasonNameKindMismatch, nil,
 		},
 		{
 			"a dotted profile whose first label is not the kind its source's proxy tag names",
 			[]string{`{"name": "slack.legion.x", "source": "github.legion"}`},
 			[]memory.Secret{policytest.Proxied(policytest.Secret("github.legion", policy.OwnerShared, policy.TierAgent, "value"), "github")},
-			"slack.legion.x", "", policy.ReasonNameKindMismatch,
+			"slack.legion.x", "", policy.ReasonNameKindMismatch, nil,
 		},
 		{
 			"the control: a narrowed profile within its kind",
 			[]string{`{"name": "TOKEN", "proxy": "narrow", "allow": [{"method": "GET", "pathPrefix": "/v1/items"}]}`},
 			[]memory.Secret{stored("TOKEN", narrowed)},
-			"TOKEN", "", "",
+			"TOKEN", "", "", nil,
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			// Each file declares legion, the deployment's own namespace, whose rows' secrets
 			// shared owns.
-			file := `{"namespaces": ["legion"], ` + strings.TrimPrefix(policytest.KindsFileOf(faultKinds, c.profiles...), "{")
+			file := policytest.Declaring(policytest.KindsFileOf(faultKinds, c.profiles...), "legion")
 			// The load first, so the row is the refusal it names.
 			set := policytest.ProfiledCurrent(t, memory.New(c.store...), file).Get()
 			key, subject := "profile:"+c.profile, `profile "`+c.profile+`"`
@@ -282,10 +285,7 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 					reasons = append(reasons, reason)
 				}
 			}
-			wantReasons := []string{c.reason}
-			if c.profile == "SLACK_BOT" {
-				wantReasons = append(wantReasons, policy.ReasonProfileBlockMismatch)
-			}
+			wantReasons := append([]string{c.reason}, c.also...)
 			if !slices.Equal(reasons, wantReasons) {
 				t.Fatalf("the check refuses %s for %q; want %q", subject, reasons, wantReasons)
 			}
