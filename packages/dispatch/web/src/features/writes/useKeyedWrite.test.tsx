@@ -226,7 +226,7 @@ test("a stopped press the store's Retry lands is the hook's stopped press no lon
 const overList: WriteRequest = {
   body: { expected: { title: ["Old", "Mine"] }, title: "Mine, more" },
   method: "PATCH",
-  path: "/api/v1/priorities/p1",
+  path: "/api/v2/priorities/p1",
 };
 const overOne: WriteRequest = {
   ...overList,
