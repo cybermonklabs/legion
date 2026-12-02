@@ -54,7 +54,11 @@ import {
   useKeymapScope,
 } from "../shell/keymap";
 import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
-import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import {
+  INBOX_PHONE_VIEWPORT_QUERY,
+  INBOX_TIGHT_HEAD_QUERY,
+  useMediaQuery,
+} from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { useThreadOrder } from "../threads/thread-order";
 import { AskCard } from "./AskCard";
@@ -567,6 +571,11 @@ export function Inbox({
   const phoneLayout = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
   const columns = pane && !phoneLayout;
   const phonePage = pane && phoneLayout;
+  // The page's middle widths, from the split width to 1279 px: the two columns stand, and the
+  // head above them is one row (`INBOX_TIGHT_HEAD_QUERY`, spec R2 v12). The drawer's list is
+  // not the page, so it keeps the head it has at every width.
+  const tightWidth = useMediaQuery(INBOX_TIGHT_HEAD_QUERY);
+  const tightPage = pane && !phoneLayout && tightWidth;
   // On a phone the search box stands in the bar while it is open, and only Close search shuts
   // it: emptying the box keeps it, with the focus and the phone's keyboard in it. Inbox search
   // and `f` open it, and so does a search the address brings (a link, a reload, Back), read as
@@ -1826,9 +1835,31 @@ export function Inbox({
       onFiltersChange={changeFilters}
     />
   );
+  // The link to the answers page as the head's one row draws it, at the middle widths where
+  // the page draws no heading of its own (`app.tsx`'s `InboxPage`): one control of that row,
+  // at the height every control on it keeps under a finger. On the phone the bar's options
+  // hold a link of their own, inside a panel that is no row of controls.
+  const answersLink = (
+    <Link
+      className={`inline-flex min-h-11 shrink-0 items-center text-sm ${linkText} ${linkHoverText}`}
+      to={ANSWERS_PATH}
+    >
+      Answered by you
+    </Link>
+  );
+  const blockedLine =
+    agent === undefined && !showDismissed ? (
+      <BlockedOnYou
+        asks={adoptedInbox ?? []}
+        credentialRequests={credentials.requests}
+        variant={tightPage ? "control" : "banner"}
+        viewer={viewer}
+      />
+    ) : null;
   const inboxBar = (
     <InboxBar
       filters={filters}
+      lead={tightPage ? searchBox : undefined}
       markAll={markAll}
       onAssigneesChange={changeAssignees}
       onFiltersChange={changeFilters}
@@ -1836,6 +1867,14 @@ export function Inbox({
       rows={candidates}
       selection={selection}
       tokens={phonePage ? null : filterTokens}
+      trail={
+        tightPage ? (
+          <>
+            {blockedLine}
+            {answersLink}
+          </>
+        ) : undefined
+      }
       view={{
         group: groupBy,
         onGroupChange: (next) => changeFilter({ ...filter, group: next }),
@@ -1855,6 +1894,11 @@ export function Inbox({
   // it is one bar of 44 px (`PhoneInboxBar`), whose options hold the link, the bar's fields and
   // its controls, so the first row starts under that one line. The filter tokens stand under it,
   // outside the options: a narrowed list says so whether or not the options are open.
+  //
+  // At the middle widths it is one row too (`tightPage`, spec R2 v12): the search box, the
+  // bar's own controls, the Blocked line as a control and the link, all on the bar's row, with
+  // no page title above it. That row and the 8 px under it are the whole head, so the card
+  // beside the list and the list's first row each start within 128 px of the window's top.
   const header = phonePage ? (
     <div>
       <PhoneInboxBar
@@ -1878,6 +1922,11 @@ export function Inbox({
       <div className="pb-2 empty:hidden">{filterTokens}</div>
       <CredentialRequestsSection credentials={credentials} />
     </div>
+  ) : tightPage ? (
+    <div className="space-y-2">
+      <CredentialRequestsSection credentials={credentials} />
+      {inboxBar}
+    </div>
   ) : (
     <div className="space-y-4">
       <CredentialRequestsSection credentials={credentials} />
@@ -1885,13 +1934,7 @@ export function Inbox({
           the chrome that opens them. */}
       <div className="flex flex-wrap items-center gap-2">{searchBox}</div>
       {inboxBar}
-      {agent === undefined && !showDismissed ? (
-        <BlockedOnYou
-          asks={adoptedInbox ?? []}
-          credentialRequests={credentials.requests}
-          viewer={viewer}
-        />
-      ) : null}
+      {blockedLine}
     </div>
   );
   // What the reader's own writes left to say, and the marks they hold: a dismiss the server
@@ -1964,7 +2007,7 @@ export function Inbox({
           <div
             className={
               mode === "columns" || readingView
-                ? "flex min-h-0 flex-1 flex-col gap-4"
+                ? `flex min-h-0 flex-1 flex-col ${tightPage ? "gap-2" : "gap-4"}`
                 : phonePage
                   ? undefined
                   : "space-y-4"
@@ -2176,8 +2219,12 @@ export function Inbox({
               folded: folded.has(band.key),
               // On a phone the first band draws no heading over the first row, which shows its
               // own band's marks; a folded first band keeps its heading, the way to open it.
+              // At the middle widths the same holds, and for the head's own reason: that
+              // heading is one 44 px control under a finger, and with it the list's first row
+              // started 161 px below the window's top, past the 128 px spec R2 v12 holds it to
+              // (c-fixes row 27). The bands below it keep their headings at every width.
               group:
-                phonePage && index === 0 && !folded.has(band.key)
+                (phonePage || tightPage) && index === 0 && !folded.has(band.key)
                   ? { ...band, label: undefined }
                   : band,
               held: folded.has(band.key) ? 0 : band.rows.length - visible.length,

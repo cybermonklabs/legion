@@ -87,6 +87,7 @@ import {
 import {
   COMPACT_VIEWPORT_QUERY,
   INBOX_PHONE_VIEWPORT_QUERY,
+  INBOX_TIGHT_HEAD_QUERY,
   MD_VIEWPORT_QUERY,
   useDialog,
   useMediaQuery,
@@ -299,7 +300,10 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
  * - **Heading**: the page's title, then **Answered by you**. Too narrow for both on one line,
  *   the link moves whole to a line of its own under the title; the title never shortens. Below
  *   the split width (`INBOX_PHONE_VIEWPORT_QUERY`), on the phone layout, the page draws no
- *   heading: the Inbox's own bar names the page and holds the link (`Inbox`).
+ *   heading: the Inbox's own bar names the page and holds the link (`Inbox`). From that split
+ *   width to 1279 px (`INBOX_TIGHT_HEAD_QUERY`) it draws none either: the shell's compact top
+ *   bar already says Inbox, and the page's head is the Inbox's one row, which holds the link
+ *   (spec R2 v12, c-fixes row 27).
  * - **Inbox**: the list and the row the reader is reading (`Inbox`), below the heading at every
  *   width. From the split width, and below it while the reader has a row open, it fills the
  *   height left under the heading (`useInboxFillsViewport`); otherwise the page scrolls as one
@@ -312,10 +316,11 @@ function InboxPage(): ReactNode {
   // otherwise the page scrolls as ever.
   const fillsViewport = useInboxFillsViewport();
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
+  const tightHead = useMediaQuery(INBOX_TIGHT_HEAD_QUERY);
   return (
     <section className={fillsViewport ? "flex min-h-0 flex-1 flex-col" : undefined}>
       {/* Only the page links to the answers page; the drawer's Inbox stays a peek. */}
-      {phone ? null : (
+      {phone || tightHead ? null : (
         <div className="mb-4 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <h1 className="text-[22px] font-semibold tracking-tight">Inbox</h1>
           <Link className={`text-sm ${linkText} ${linkHoverText}`} to={ANSWERS_PATH}>
@@ -678,6 +683,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     routeFillsViewport(location.pathname) ||
     (routeIsInbox(location.pathname) && inboxFillsViewport);
   const inboxOnPhone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
+  // The Inbox at its middle widths, where its head is one row (`INBOX_TIGHT_HEAD_QUERY`): the
+  // page's own inset above that row is 8 px, not 24, so the row stands under the shell's bar
+  // and the card and the first row start within the 128 px spec R2 v12 holds them to.
+  const inboxTightHead = useMediaQuery(INBOX_TIGHT_HEAD_QUERY) && routeIsInbox(location.pathname);
   // How many of a page's own navigation controls are drawn now (`ShellNavigationButton`). On its
   // phone layout the Inbox draws its one bar, and that control in it, only once its reads
   // answer, so the shell keeps its own bar, with Menu, while the Inbox loads, fails or is a
@@ -696,9 +705,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     ? fillsViewport
       ? "px-5 pb-3"
       : "px-5 pb-32"
-    : fillsViewport
-      ? "p-6"
-      : "p-6 pb-32 xl:pb-6";
+    : inboxTightHead
+      ? fillsViewport
+        ? "px-6 pt-2 pb-6"
+        : "px-6 pt-2 pb-32 xl:pb-6"
+      : fillsViewport
+        ? "p-6"
+        : "p-6 pb-32 xl:pb-6";
   // The session whose live view the address names, or `null` on every other page. The shell
   // mounts that view and the one the person left (`MountedLiveViews`, below `<Routes>`), so it
   // is the one thing about the live view the router still decides.

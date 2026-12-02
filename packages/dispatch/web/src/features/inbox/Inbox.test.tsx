@@ -68,7 +68,13 @@ import { SnoozeControl } from "./SnoozeControl";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
+//
+// Every row of this file reads the Inbox at a desktop width, where the page draws its whole head
+// and the list heads every band. happy-dom's own window is 1024 px wide, inside the middle
+// widths, where the head is one row and the first band draws no heading over its first row
+// (spec R2 v12, c-fixes row 27); a row that reads another width sets its own, as they do.
 beforeAll(async () => {
+  setWindowWidth(1440);
   await warmMarkdownRenderer();
 });
 

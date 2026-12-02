@@ -1,6 +1,8 @@
 /** The seeds of `header-ask-card.e2e.ts` (dispatch://INFRA-6758, c-fixes and c-quality): each
  *  is made-up data shaped as one of R1's copied issues, since this repository is public and names
  *  no real person or project. Every row seeds its own through these helpers. */
+import { deflateSync } from "node:zlib";
+
 import { expect } from "@playwright/test";
 
 import { SNOOZE_INDEFINITE } from "../web/src/features/inbox/snooze";
@@ -26,6 +28,7 @@ import {
   requestApproval,
   resolveAsk,
   snoozeAsk,
+  uploadIssueFile,
   withOpenedAsk,
 } from "./api";
 import { indexedBlockAsk } from "./editor";
@@ -2077,4 +2080,169 @@ export async function seedSwipeItems(): Promise<SwipeItemsSeed> {
   const [, , code] = asks;
   if (code === undefined) throw new Error("the five swiped items were not seeded");
   return { asks, code };
+}
+
+/** A PNG of `width` by `height`, grey and uncompressed-in-the-zlib-sense, built here because a
+ *  picture whose size is its own is the only one that can move a document when it lands: the
+ *  1 by 1 picture the rest of the suite sends grows a column by a pixel. Greyscale, 8 bits a
+ *  sample (colour type 0), one zero-filtered row a line, which deflates to a few hundred
+ *  bytes whatever the size. */
+function pngOf(width: number, height: number): Uint8Array<ArrayBuffer> {
+  const table = Array.from({ length: 256 }, (_, index) => {
+    let value = index;
+    for (let bit = 0; bit < 8; bit += 1)
+      value = value & 1 ? 0xed_b8_83_20 ^ (value >>> 1) : value >>> 1;
+    return value >>> 0;
+  });
+  const crc = (bytes: Uint8Array): number => {
+    let value = 0xff_ff_ff_ff;
+    for (const byte of bytes) value = (table[(value ^ byte) & 0xff] ?? 0) ^ (value >>> 8);
+    return (value ^ 0xff_ff_ff_ff) >>> 0;
+  };
+  const chunk = (name: string, body: Uint8Array): Buffer => {
+    const typed = Buffer.concat([Buffer.from(name, "ascii"), Buffer.from(body)]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(body.length);
+    const check = Buffer.alloc(4);
+    check.writeUInt32BE(crc(typed));
+    return Buffer.concat([length, typed, check]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 0;
+  const raw = Buffer.alloc(height * (width + 1));
+  return new Uint8Array(
+    Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk("IHDR", header),
+      chunk("IDAT", deflateSync(raw)),
+      chunk("IEND", Buffer.alloc(0)),
+    ])
+  );
+}
+
+/** The three pictures the long document holds, each at a size of its own, as a real spec's
+ *  screenshots are: wider than the column at 1440 px, and taller than it is wide. */
+const DOCUMENT_PICTURES = [
+  { height: 760, name: "drain-window.png", width: 1240 },
+  { height: 520, name: "replica-lag.png", width: 900 },
+  { height: 1180, name: "shard-map.png", width: 820 },
+] as const;
+
+/** One section of the long document: prose, then the part the section is about. A section is
+ *  about 2,000 px tall at 1440 px, so `LONG_DOCUMENT_SECTIONS` of them make a document of the
+ *  order the owner reads (INFRA-481's, 85,156 px at 1440).  */
+function documentSection(index: number, picture: string | undefined): string {
+  const parts = [
+    `## Step ${index}: the ${index % 2 === 0 ? "eastern" : "northern"} shard drains`,
+    `The drain of shard ${index} holds the ledger's cap through the night, and the replica waits ${index % 7} hours after it. The mirror is read twice: once as the drain begins and once as the freeze lands, and the two readings are compared against the cap the project set.`,
+    `The cost of step ${index} is bounded by the formula c(${index}) = (${index} x 4 + 7) / 12, which is the share of the window the shard takes, and by the one before it: c(${index}) <= c(${index - 1}) + 1.`,
+    ["```sh", `legion-ledger drain --shard=${index} --window=02:00-04:00 --cap=12000`, "```"].join(
+      "\n"
+    ),
+  ];
+  if (picture !== undefined) parts.push(`![${picture.split("/").pop()}](${picture})`);
+  return parts.join("\n\n");
+}
+
+/** How many sections the long document holds, and which of them draw a picture: the first
+ *  section, which stands on the reader's first screen at every width and whose picture the
+ *  browser therefore loads, and two further down, which it loads as the reader reaches them. */
+const LONG_DOCUMENT_SECTIONS = 120;
+const PICTURE_SECTIONS: readonly number[] = [1, 4, 8];
+
+export interface LongDocumentSeed extends OpenAskSeed {
+  /** The document the request covers. */
+  readonly specId: string;
+  /** Each picture the document draws, by the reference its markdown names. */
+  readonly pictures: readonly string[];
+}
+
+/**
+ * An approval request of a long document shaped as a real one, copied as INFRA-481's
+ * `1a3f2c2a` is (`preview-load.ts` writes a copy's documents as their markdown and uploads its
+ * pictures as artifacts of the issue, and its approval request over the version that markdown
+ * made): `LONG_DOCUMENT_SECTIONS` sections of prose, each with a formula in its words and a
+ * code block under it, three pictures of their own sizes among them, approved at version 1 and
+ * then written again, with the request over the new version and two replies under it.
+ *
+ * The parts that draw late are the pictures: each lands after the document is drawn, and the
+ * document grows by what it then takes unless the page gave it its height first (c-fixes row
+ * 26; the fault INFRA-1196's architect read at 1440, 1022 and 390 px,
+ * dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 3).
+ */
+export async function seedLongRealDocument(): Promise<LongDocumentSeed> {
+  const issue = await newIssue("The queue's drain, shard by shard, through the freeze", {
+    spec: "# The drain\n\nThe first version, before the pictures and the steps.\n",
+  });
+  await patchIssue(issue.key, { priority: 1 });
+  const spec = issue.primary_artifact_id;
+  const pictures: string[] = [];
+  for (const picture of DOCUMENT_PICTURES) {
+    const uploaded = await uploadIssueFile(issue.key, {
+      bytes: pngOf(picture.width, picture.height),
+      contentType: "image/png",
+      name: picture.name,
+    });
+    pictures.push(`dispatch://${issue.key}/artifact/${uploaded.artifact.slug}@v1`);
+  }
+  const sections = Array.from({ length: LONG_DOCUMENT_SECTIONS }, (_, index) =>
+    documentSection(index + 1, pictures[PICTURE_SECTIONS.indexOf(index + 1)])
+  );
+  await editArtifact(
+    spec,
+    { ops: [{ after: "end", markdown: sections.join("\n\n"), op: "insert" }], summary: "v2" },
+    asker
+  );
+  const first = withOpenedAsk(await requestApproval(spec, { summary: "The drain." }, asker));
+  await answerAsk(first.ask.id, { expected_edited_at: null, selected: ["Approve"] });
+  await editArtifact(
+    spec,
+    {
+      ops: [
+        { after: "end", markdown: "The freeze moves an hour later from tonight.", op: "insert" },
+      ],
+      summary: "v3",
+    },
+    asker
+  );
+  const opened = withOpenedAsk(
+    await requestApproval(spec, { summary: "The drain, written again." }, asker)
+  );
+  for (let index = 0; index < 2; index += 1) {
+    await createComment(
+      issue.key,
+      { ask_id: opened.ask.id, body: `Reply ${index + 1} on the drain's steps.` },
+      replyAuthor(index, 2)
+    );
+  }
+  expect(opened.ask.kind).toBe("approval");
+  expect(opened.ask.approval?.approved).toMatchObject({ by: { id: "alice", kind: "user" } });
+  await expectWaitsOnReader(opened.ask.id);
+  return { askId: opened.ask.id, issueKey: issue.key, pictures, specId: spec };
+}
+
+/** A parent title of 200 characters, the length INFRA-1196's architect read the fault at: a
+ *  copied issue's placeholder title is this long, and real parents carry long titles too
+ *  (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 4). */
+export const LONG_PARENT_TITLE =
+  "The ledger's move to the new region, shard by shard, with the mirror held at its cap through every freeze "
+    .repeat(3)
+    .slice(0, 199)
+    .concat("X");
+
+/** An issue whose parent's title is 200 characters long, which row 28 reads in the breadcrumb of
+ *  the new page. */
+export async function seedLongParentTitle(): Promise<{
+  issueKey: string;
+  parent: { key: string; title: string };
+}> {
+  const parent = await newIssue(LONG_PARENT_TITLE);
+  const issue = await newIssue("The ledger's cutover night", { parent: parent.key });
+  expect((await getIssue(issue.key)).parent, `${issue.key} sits under ${parent.key}`).toBe(
+    parent.key
+  );
+  return { issueKey: issue.key, parent: { key: parent.key, title: parent.title } };
 }

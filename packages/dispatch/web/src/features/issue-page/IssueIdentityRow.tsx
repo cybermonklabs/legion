@@ -70,9 +70,25 @@ export function IssueIdentityRow({
               {...authorText}
             >
               {ancestor.key}
-              {/* The parent shows its title; the ancestors above it are their keys. */}
+              {/* The parent shows its title; the ancestors above it are their keys. The title
+                  is cut with an ellipsis, and the whole of it is its tooltip: a 200-character
+                  parent title laid out whole made row one's crumb the widest thing on the row,
+                  and the row wrapped, which put "⋯" on a line of its own above the title
+                  (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 4).
+                  The cut holds the crumb to a width the row has room for at 1024 px, so Pin,
+                  Close issue and "⋯" keep the breadcrumb's line; nothing else on the row is
+                  ever drawn short, the key and the project included. */}
               {ancestor.title === undefined || index !== drawn.length - 1 ? null : (
-                <span className={pageInkText}> {ancestor.title}</span>
+                <>
+                  {" "}
+                  <span
+                    className={`inline-block max-w-72 truncate align-bottom ${pageInkText}`}
+                    data-breadcrumb-title=""
+                    title={ancestor.title}
+                  >
+                    {ancestor.title}
+                  </span>
+                </>
               )}
             </Link>
             <span aria-hidden="true" className="shrink-0" {...pageChrome}>

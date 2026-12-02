@@ -3,7 +3,7 @@ import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, NodeViewConstructor } from "@milkdown/kit/prose/view";
 
 import { artifactVersionPath } from "../../api/client";
-import { pictureClassName } from "../refs/DispatchPicture";
+import { documentPictureClassName } from "../refs/DispatchPicture";
 import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
 import {
   buildDispatchReference,
@@ -67,8 +67,9 @@ export type WatchPicture = (
  * or, for a source written without `@vN`, of the latest version `watchPicture` reports - which
  * follows a new version or a recovered read while the view lives - with the caption
  * `pictureReference` reads (`refs/routes.ts`, the rule it shares with `pictureSerializer`): the
- * `alt`, or the artifact's slug when that is empty. The picture is at its own size, scaled down to
- * the column (`pictureClassName`), and a plain click opens it at full size
+ * `alt`, or the artifact's slug when that is empty. The picture is at the height a document's
+ * pictures all take, scaled down to the column (`documentPictureClassName`), and a plain click
+ * opens it at full size
  * (`openPictureLightbox`), a layer the view closes when it is destroyed. A version the browser
  * cannot draw (a document, another file, a missing version) errors, and the picture becomes
  * `fallbackLink`; a version-less source shows that link while no latest version is known, and a
@@ -108,8 +109,11 @@ export function pictureView(
   const showPicture = (src: string) => {
     const img = document.createElement("img");
     img.setAttribute("alt", picture.caption);
+    // Loaded as the reader reaches it, in the box the class keeps for it from the frame it is
+    // drawn in (`documentPictureClassName`): the bytes decide the picture's width, never the
+    // height of the document above an approval's controls (c-fixes row 26).
     img.setAttribute("loading", "lazy");
-    img.className = pictureClassName;
+    img.className = documentPictureClassName;
     // The listener and the picture's place in the wrapper come before `src`, so an error the
     // browser raises at once is caught and replaces the picture rather than preceding it. A
     // picture a newer version already replaced falls back to nothing.

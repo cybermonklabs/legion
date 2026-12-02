@@ -55,7 +55,13 @@ import {
 // A thread row's checkbox is named after its subject's plain-text reading (`PlainText`), which
 // reads nothing until the lazy Markdown engine has loaded, and the rows find each checkbox by that
 // name. So the file loads the engine before its first row, in whatever order the rows run.
+//
+// Every row of this file reads the Inbox at a desktop width, where the page draws its whole head
+// and the list heads every band; happy-dom's own window is 1024 px wide, inside the middle
+// widths, where the head is one row and the first band draws no heading over its first row
+// (spec R2 v12, c-fixes row 27). A row that reads another width sets its own, as two here do.
 beforeAll(async () => {
+  setWindowWidth(1440);
   await warmMarkdownRenderer();
 });
 

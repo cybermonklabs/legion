@@ -184,6 +184,12 @@ export function InboxFilterTokens({
  * (`InboxFilterTokens`). It is a sibling of the scrolling list rather than an item in it, so it
  * stays put while the list moves.
  *
+ * `lead` and `trail` are what the page puts on that same row beside the bar's own controls: at
+ * the Inbox's middle widths the head is one row, so the search box comes in as `lead`, before
+ * **Filter**, and the Blocked control and the link to the answers page as `trail`, after it
+ * (spec R2 v12, c-fixes row 27). The row never wraps there: every control on it is 44 px tall,
+ * and a wrap would push the list past the 128 px the card and the first row stand within.
+ *
  * **Filter** opens the five fields the Inbox filters by - priority, urgency, type, project and
  * assignee - each a searchable multi-select whose rows carry how many rows that value holds.
  * Every field's counts are taken under the OTHER four fields' filters, so a value the narrowed
@@ -191,6 +197,7 @@ export function InboxFilterTokens({
  */
 export function InboxBar({
   filters,
+  lead,
   markAll,
   onAssigneesChange,
   onFiltersChange,
@@ -198,10 +205,14 @@ export function InboxBar({
   rows,
   selection,
   tokens,
+  trail,
   view,
   viewer,
 }: {
   filters: InboxFilters;
+  /** What stands on the bar's row before **Filter**, and nothing where the page draws it on a
+   *  row of its own: the search box at the Inbox's middle widths. */
+  lead?: ReactNode;
   /** The list's own **Mark all read** (`mark-all.ts`): the bar offers it while there is an
    *  unread Reply or Agent row to mark, and says so when a press was refused or stopped. */
   markAll: MarkAllRead;
@@ -219,6 +230,10 @@ export function InboxBar({
   /** What stands beneath the controls: the filter tokens, or nothing where the page draws them
    *  elsewhere. */
   tokens: ReactNode;
+  /** What stands on the bar's row after its own controls and before **View**, and nothing
+   *  where the page draws those elsewhere: at the Inbox's middle widths the Blocked control
+   *  and the link to the answers page. */
+  trail?: ReactNode;
   /** Everything the **View** menu shows and changes, which the bar only hands on. */
   view: Omit<ViewMenuProps, "onOpenChange" | "open">;
   viewer: string;
@@ -246,6 +261,7 @@ export function InboxBar({
   return (
     <div className="space-y-2" data-inbox-bar="">
       <div className="flex flex-wrap items-center gap-2">
+        {lead}
         <button
           aria-expanded={fieldsOpen}
           className={BAR_BUTTON_CLASS}
@@ -278,6 +294,7 @@ export function InboxBar({
             {MARK_ALL_STOPPED_TEXT}
           </p>
         ) : null}
+        {trail}
         {/* The right end of the row. */}
         <div className="ml-auto">
           <ViewMenu

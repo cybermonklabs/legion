@@ -17,12 +17,26 @@ export interface PictureAnchor {
   readonly route: DispatchReferenceRoute;
 }
 
-/** A picture at its own size, scaled down to the column it sits in and never capped in height,
- *  so a wide figure fills the column; a click opens it at full size (`openPictureLightbox`).
- *  `not-prose` keeps Markdown's figure margins off it, so it sits in its line as a pasted picture
- *  is written. The document editor's picture node view (`features/doc/picture-view.ts`) draws
- *  with the same string, so a picture in a spec and one in a comment are one shape. */
-export const pictureClassName = `not-prose inline-block h-auto w-auto max-w-full cursor-zoom-in rounded border object-contain align-bottom ${borderDefault}`;
+/** What every picture of Dispatch's is drawn as, apart from the height it takes: at its own
+ *  width, scaled down to the column it sits in, a click opening it at full size
+ *  (`openPictureLightbox`). `not-prose` keeps Markdown's figure margins off it, so it sits in
+ *  its line as a pasted picture is written. */
+const PICTURE_SHAPE =
+  "not-prose inline-block w-auto max-w-full cursor-zoom-in rounded border object-contain align-bottom";
+
+/** A picture at its own size, never capped in height, so a wide figure fills the column. */
+export const pictureClassName = `${PICTURE_SHAPE} h-auto ${borderDefault}`;
+
+/** A picture in a document (`features/doc/picture-view.ts`), at the height the page gives it
+ *  before its bytes land: 16rem, whatever the picture turns out to be. A document's picture is
+ *  read with its words around it rather than studied, and a click still opens it at full size,
+ *  so one height for all of them costs the reader nothing and buys the one thing a height of
+ *  the bytes' own cannot: the document is as tall at its first frame as it is once every
+ *  picture has loaded. An approval's state chip, Approve and Request changes stand under the
+ *  document, and a picture that took its height only on loading moved all three
+ *  (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 3; c-fixes row
+ *  26). The bytes decide the width alone, which moves nothing below. */
+export const documentPictureClassName = `${PICTURE_SHAPE} h-64 ${borderDefault}`;
 
 /** Every picture placeholder the engine's serializer wrote into root (`markdown-engine.ts`), with
  *  the caption and the reference its `DispatchPicture` renders. The placeholder's reference is the

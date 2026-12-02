@@ -67,6 +67,8 @@ import {
   seedIssueAndParent,
   seedListOfThree,
   seedLongApproval,
+  seedLongParentTitle,
+  seedLongRealDocument,
   seedNamedAgents,
   seedOpenAsk,
   seedR1Shapes,
@@ -5769,6 +5771,12 @@ async function panCodeBlock(page: Page, code: Locator): Promise<void> {
 // beside it - a swipe to the left the next, a swipe to the right the previous - as Previous and
 // Next do; a vertical scroll opens no other item; and a sideways scroll inside a code block
 // scrolls that block and opens no other item.
+//
+// Each window is a desktop Chromium context with touch on and no mobile mode, which is what a
+// tri-fold phone's browser is at 1022 px: there Chromium read a swipe to the right as its own
+// back gesture, and the page left the Inbox for `/` and then for `about:blank`
+// (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 2). So every
+// reading of the open item reads the address with it: the Inbox's, with that item open.
 // SLOW(>=2s): five items seeded, then two windows, each opened, swiped through four times,
 // stepped with Previous and Next, scrolled with a thumb and panned inside its code block.
 test("a swipe on an opened item opens the next or the previous item @phone", async ({
@@ -5793,11 +5801,38 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
       ).toHaveCount(5);
       const [, second, third, fourth] = await drawnIds(page);
       const view = readingView(page);
-      const opened = (what: string, id: string) =>
-        expect(view, `${named}: ${what}`).toHaveAttribute("data-inbox-reading-row", id);
+      const opened = async (what: string, id: string) => {
+        await expect(view, `${named}: ${what}`).toHaveAttribute("data-inbox-reading-row", id);
+        await expect
+          .poll(
+            () => {
+              const address = new URL(page.url());
+              return `${address.pathname}?item=${address.searchParams.get("item")}`;
+            },
+            { message: `${named}: ${what}, and the address is the Inbox's with it open` }
+          )
+          .toBe(`/?item=${id}`);
+      };
 
       await selectRow(page, third);
       await opened("the third item is open", third);
+
+      // No sideways overscroll leaves the item or the page: it is what keeps the browser's own
+      // back gesture off a swipe in a window with touch that it does not read as a phone's
+      // (fault 2). A browser that runs no such gesture draws the same addresses either way, so
+      // the guard is read as well as its answer.
+      expect(
+        await page.evaluate(() => ({
+          root: getComputedStyle(document.documentElement).overscrollBehaviorX,
+          scroller: (() => {
+            const scroller = document.querySelector('[data-testid="inbox-pane-scroller"]');
+            return scroller === null
+              ? "no scroller"
+              : getComputedStyle(scroller).overscrollBehaviorX;
+          })(),
+        })),
+        `${named}: neither the root nor the item's scroller passes a sideways swipe to the browser`
+      ).toEqual({ root: "none", scroller: "none" });
       await swipeItem(page, "left");
       await opened("a swipe to the left opens the next item", fourth);
       await swipeItem(page, "right");
@@ -6236,6 +6271,276 @@ test(`${ROW_26} @phone`, async ({ page }) => {
           await expectApprovalPlaces(page, surface, seed, replies, named);
         }
       }
+    }
+  }
+});
+
+/** Whether the picture of the document's first section has loaded: `complete` with a size of
+ *  its own, which is what the browser knows only once the bytes are in. That picture alone,
+ *  because a document's pictures load as the reader reaches them (`loading="lazy"`) and the
+ *  rest of this one stand thousands of pixels below the window; the first stands on the first
+ *  screen at every width, so its bytes are the ones that land while the reader watches. */
+async function firstPictureLoaded(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const picture = document.querySelector<HTMLImageElement>("[data-dispatch-doc-picture] img");
+    return picture?.complete === true && picture.naturalWidth > 0;
+  });
+}
+
+// Row 26's second reading (Verification v41): the same three controls over a long document
+// shaped as a real one, whose pictures draw late. On INFRA-481's "approval after an earlier
+// approval" the document above the controls grew by 218 px at 1440, 53 to 58 px at 1022 and
+// 552 px at 390, between 0.7 and 1.3 s after the first drawing, with the reader's scroll at
+// nothing (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 3). The
+// row holds the pictures' bytes back until the controls have been drawn and then releases
+// them, so the late drawing is the row's own and not the machine's: each picture takes the
+// height the page gives it before its bytes land (`documentPictureClassName`), so the document
+// is as tall at the first frame as it is once every picture is in, and none of the three
+// controls moves.
+// SLOW(>=2s): a document of 120 sections with three pictures, loaded twice at each width.
+test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ page }) => {
+  test.slow();
+  test.setTimeout(600_000);
+  const seed = await seedLongRealDocument();
+  await watchForMoves(page, APPROVAL_CONTROL_WATCH);
+  const slugs = seed.pictures.map((reference) => reference.split("/").pop() ?? "");
+  const bytes = await gate(
+    page,
+    "GET",
+    (path) => slugs.some((slug) => path.includes(`/${slug.replace(/@v\d+$/, "")}/versions/`)),
+    "hold"
+  );
+  for (const width of widths()) {
+    await at(page, width);
+    for (const load of ["loaded", "loaded again"]) {
+      const named = `the long document at ${width} px, ${load}`;
+      bytes.set("hold");
+      if (load === "loaded") await page.goto(`/?item=${seed.askId}&assignee=everyone`);
+      else await page.reload();
+      const pane = inboxPane(page);
+      for (const name of APPROVAL_CONTROLS) {
+        await expect(
+          pane.getByRole("button", { name: new RegExp(`^${name}\\b`) }).first(),
+          `${named}: ${name} is drawn with the pictures still out`
+        ).toBeVisible({ timeout: INBOX_READ_WAIT });
+      }
+      await nextFrames(page);
+      // The pictures land now, as they do on a reader's machine a moment after the document.
+      bytes.set("pass");
+      await expect
+        .poll(() => firstPictureLoaded(page), {
+          message: `${named}: the picture of the document's first section has loaded`,
+          timeout: INBOX_READ_WAIT,
+        })
+        .toBe(true);
+      await expect(
+        page.locator("[data-dispatch-doc-picture] img").first(),
+        `${named}: the document draws the picture of its first section`
+      ).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      await nextFrames(page);
+      const tracks = await tracksOf(page);
+      for (const control of Object.keys(APPROVAL_CONTROL_WATCH)) {
+        const track = tracks[control];
+        if (track === undefined) throw new Error(`${named}: ${control} was never drawn`);
+        const placeOf = (box: DrawnBox) => `(${Math.round(box.x)}, ${Math.round(box.y)})`;
+        expect(
+          track.moved,
+          `${named}: ${control} was first drawn at ${placeOf(track.first)} and stands at ${placeOf(track.last)}, with the document's pictures landing between the two readings`
+        ).toBeLessThanOrEqual(1);
+      }
+    }
+  }
+});
+
+/** The windows row 27 reads the Inbox's middle widths in, each with touch on, as a reader's
+ *  tablet and small laptop have it (spec R2 v12): the split width itself, in the window the
+ *  owner used, and 1180x820. */
+const MIDDLE_WINDOWS = [
+  { height: 768, width: SPLIT_WIDTH },
+  { height: 820, width: 1180 },
+] as const;
+
+/** How far below the window's top the opened item's card and the list's first row may start at
+ *  the middle widths (spec R2 v12). On `main` the head took 300 px of a 1024x768 window and the
+ *  card started at 309 px (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8,
+ *  fault 1). */
+const MIDDLE_HEAD_FLOOR = 128;
+
+/** Every control of the Inbox's head: the search box, the bar's own controls, the Blocked
+ *  control and the link, whichever of them the head draws. No popover of the bar is open, so
+ *  nothing of theirs is read. */
+const HEAD_CONTROLS = "[data-inbox-bar] :is(button, a, input)";
+
+/** Each control of the head as it is drawn: its box, and a name for the reading that says which
+ *  control it is. */
+async function headControlsOf(page: Page) {
+  return page.evaluate((selector) => {
+    return [...document.querySelectorAll<HTMLElement>(selector)]
+      .filter((element) => element.getClientRects().length > 0)
+      .map((element) => {
+        const box = element.getBoundingClientRect();
+        return {
+          bottom: Math.round(box.bottom),
+          height: Math.round(box.height),
+          name: `${element.tagName.toLowerCase()} "${(element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 24)}"`,
+          top: Math.round(box.top),
+          width: Math.round(box.width),
+        };
+      });
+  }, HEAD_CONTROLS);
+}
+
+// Row 27 of Verification v41, "from the split width to 1279 px the Inbox's head is one row"
+// (spec R2 v12), on the owner's words of 2026-12-01 17:37Z, "a third of the page being taken
+// off by a useless header" (dispatch://INFRA-1196/ask/d6cd01ca-590f-431a-8d63-6c0fec00af08):
+// at the middle widths the page draws no title of its own, the search box and the Inbox's
+// controls stand on one row with the Blocked line a control in it, and the opened item's card
+// and the list's first row each start within 128 px of the window's top.
+// SLOW(>=2s): two windows, each with an item open and every control of the head read.
+test("row 27: from the split width to 1279 px the Inbox's head is one row", async ({ browser }) => {
+  test.slow();
+  const open = await seedOpenAsk({
+    question: THREE_SENTENCES,
+    title: "Hold the ledger's cost under its monthly cap",
+  });
+  await seedOpenAsk({ title: "Move the mirror's window an hour later" });
+  for (const size of MIDDLE_WINDOWS) {
+    const named = `${size.width}x${size.height}`;
+    const context = await browser.newContext({ hasTouch: true, viewport: size });
+    await signIn(context, "alice");
+    const page = await context.newPage();
+    try {
+      await page.goto(`/?item=${open.askId}`);
+      await expect(
+        page.getByRole("status", { name: INBOX_LOADING }),
+        `${named}: the Inbox's own read answers`
+      ).toHaveCount(0, { timeout: INBOX_READ_WAIT });
+      const card = page.locator(`[data-ask-card="${open.askId}"]`).first();
+      await expect(card, `${named}: the opened item's card`).toBeVisible({
+        timeout: INBOX_READ_WAIT,
+      });
+      await page.waitForLoadState("networkidle");
+      await nextFrames(page);
+
+      // The card and the list's first row start within 128 px of the window's top, which is
+      // what the one-row head is for: on `main`'s head the card started at 309 px of a
+      // 1024x768 window.
+      const controls = await headControlsOf(page);
+      const headFoot = Math.max(...controls.map((control) => control.bottom));
+      const cardTop = Math.round((await boxOf(card, `${named}: the card`)).y);
+      const firstRow = Math.round(
+        (
+          await boxOf(
+            page.locator("[data-inbox-row]").filter({ visible: true }).first(),
+            `${named}: the list's first row`
+          )
+        ).y
+      );
+      expect(
+        cardTop,
+        `${named}: the opened item's card starts ${cardTop} px below the window's top, under a head whose row ends at ${headFoot} px`
+      ).toBeLessThanOrEqual(MIDDLE_HEAD_FLOOR);
+      expect(
+        firstRow,
+        `${named}: the list's first row starts ${firstRow} px below the window's top, under a head whose row ends at ${headFoot} px`
+      ).toBeLessThanOrEqual(MIDDLE_HEAD_FLOOR);
+
+      // No page title: the shell's top bar already says Inbox, and the head draws no heading.
+      await expect(
+        page.getByRole("heading", { name: "Inbox" }),
+        `${named}: the head draws no page title`
+      ).toHaveCount(0);
+
+      // The search box, the Inbox's controls and the Blocked control, all on one row.
+      const drawn = controls.map((control) => `${control.name} at ${control.top}`).join(", ");
+      expect(
+        controls.some((control) => control.name.includes("Search asks")),
+        `${named}: the search box stands in the head's one row, which holds ${drawn}`
+      ).toBe(true);
+      expect(
+        controls.some((control) => control.name.includes("Blocked on you")),
+        `${named}: the Blocked line is a control of that row, which holds ${drawn}`
+      ).toBe(true);
+      expect(
+        [...new Set(controls.map((control) => control.top))].length,
+        `${named}: the head's controls stand on one row: ${drawn}`
+      ).toBe(1);
+
+      // Every one of them keeps the 44 px floor under a finger.
+      expect(
+        controls
+          .filter((control) => control.height < 44 || control.width < 44)
+          .map((control) => `${control.name} ${control.width}x${control.height}`),
+        `${named}: every control of the head is at least 44 by 44 px`
+      ).toEqual([]);
+      expect(
+        await hitTargetsOf(page, HEAD_CONTROLS),
+        `${named}: a press 21 px each way from each control's centre lands on it`
+      ).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+// Row 28 of Verification v41, "on the new page the breadcrumb keeps ⋯, Pin and Close issue on
+// its line": with a parent whose title is 200 characters long, the row one of the header laid
+// that title out whole, the row wrapped, and "⋯" fell to a line of its own above the title
+// (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 4, read at
+// 1024 px on INFRA-481). The title is cut with an ellipsis now, and the whole of it is the
+// tooltip of the crumb.
+test("row 28: on the new page the breadcrumb keeps the header's controls on its line", async ({
+  page,
+}) => {
+  const seed = await seedLongParentTitle();
+  for (const width of [1024, 1440]) {
+    const named = `the new page at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${seed.issueKey}?issue_page=new`);
+    const header = page.locator('[data-testid="issue-header"]').first();
+    const title = page.getByRole("heading", { level: 1 }).first();
+    await expect(title, `${named}: the page's title`).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await nextFrames(page);
+
+    // The parent's title, cut with an ellipsis and whole in its tooltip.
+    const crumb = header.locator("[data-breadcrumb-title]").first();
+    await expect(crumb, `${named}: the parent's title in the breadcrumb`).toBeVisible();
+    await expect(
+      crumb,
+      `${named}: the whole of the parent's title is the crumb's tooltip`
+    ).toHaveAttribute("title", seed.parent.title);
+    const cut = await crumb.evaluate((node) => ({
+      ellipsis: getComputedStyle(node).textOverflow,
+      lines: Math.round(node.getBoundingClientRect().height / 18),
+      past: node.scrollWidth > node.clientWidth + 1,
+      whole: node.textContent ?? "",
+    }));
+    expect(cut.whole, `${named}: the crumb carries the whole title`).toBe(seed.parent.title);
+    expect(cut.past, `${named}: the title runs past the box that draws it`).toBe(true);
+    expect(cut.ellipsis, `${named}: what does not fit is cut with an ellipsis`).toBe("ellipsis");
+    expect(cut.lines, `${named}: the crumb stands on one line`).toBe(1);
+
+    // "⋯", Pin and Close issue on the breadcrumb's line, above the title.
+    const crumbBox = await boxOf(crumb, `${named}: the crumb`);
+    const titleBox = await boxOf(title, `${named}: the page's title`);
+    const middle = crumbBox.y + crumbBox.height / 2;
+    for (const [what, control] of [
+      ["Pin", header.locator('[data-issue-action="pin"]').first()],
+      ["Close issue", header.locator('[data-issue-action="close"]').first()],
+      ["⋯", header.getByRole("button", { name: /^(More|Issue actions)$/ }).first()],
+    ] as const) {
+      await expect(control, `${named}: ${what}`).toBeVisible();
+      const box = await boxOf(control, `${named}: ${what}`);
+      expect(
+        Math.abs(box.y + box.height / 2 - middle),
+        `${named}: ${what} stands on the breadcrumb's line, its centre at ${Math.round(box.y + box.height / 2)} px against the crumb's ${Math.round(middle)} px`
+      ).toBeLessThanOrEqual(2);
+      expect(
+        box.y + box.height,
+        `${named}: ${what} stands above the title, which starts at ${Math.round(titleBox.y)} px`
+      ).toBeLessThanOrEqual(titleBox.y + 1);
     }
   }
 });

@@ -64,6 +64,18 @@
   }
 }
 
+/* No sideways overscroll leaves the page, at any width: where a window has touch but the
+   browser does not read it as a phone's - a tri-fold phone's 1022 px browser, a desktop
+   Chromium with touch on - Chromium read a swipe across the Inbox's open item as its own back
+   gesture, so a swipe to the right left the Inbox for the list and the next left Dispatch
+   (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 2). The rule
+   stands on the root as well as on the scroller the finger lands in
+   (`inbox/PhoneReadingView.tsx`), since a scroller passes up its chain what it does not take. */
+html,
+body {
+  overscroll-behavior-x: none;
+}
+
 body {
   margin: 0;
 }

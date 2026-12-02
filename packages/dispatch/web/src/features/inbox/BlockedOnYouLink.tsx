@@ -30,13 +30,28 @@ export function BlockedOnYou({
   className?: string;
   /** The credential requests the Inbox lists above its asks; the project pill has none. */
   credentialRequests?: readonly CredentialPendingRow[];
-  variant?: "banner" | "pill";
+  variant?: "banner" | "control" | "pill";
   /** The signed-in person's lowercase login, whose questions this counts; nothing is counted
    *  until the caller's `/auth/whoami` read resolves. */
   viewer: string | undefined;
 }): ReactNode {
   const { count, oldest } = needsYou(asks, credentialRequests, viewer);
   if (count === 0) return null;
+
+  // The Inbox's head at its middle widths draws the line as a control of its own row (spec R2
+  // v12, c-fixes row 27): the banner's words and colours, at the 44 px height every control of
+  // that row keeps under a finger, and no `w-full`, since it stands beside the others.
+  if (variant === "control") {
+    return (
+      <Link
+        className={`${className ?? ""} inline-flex min-h-11 shrink-0 items-center rounded-lg border px-3 text-sm font-medium ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`}
+        data-inbox-blocked=""
+        to="/"
+      >
+        Blocked on you: {count} {count === 1 ? "item" : "items"}
+      </Link>
+    );
+  }
 
   if (variant === "pill") {
     return (
