@@ -49,7 +49,7 @@ const (
 	headSHA    = "abcdef1234567890abcdef1234567890abcdef12"
 
 	// App IDs as GitHub's JSON carries them.
-	fixtureVerdictApp = 15368
+	fixtureVerdictApp = verdictApp
 	otherApp          = 98765
 
 	webhookSecret = "cireconcile-secret"
