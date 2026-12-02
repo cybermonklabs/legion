@@ -99,12 +99,13 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 }
 
 // stampRead marks head taken up: its row's ci_read_sha becomes the head it was taken up at, and
-// only where the row still holds that head, so a head an event moved since the pass read the row
-// stays unread for the next pass. Beside a listener that marks records (marks) the pass forgets
-// any wait of the head; beside the older listener, whose round reads stamped heads too, it
-// remembers when it took the head up (headStamped), so the round reads it again only after every
-// head read before it. A stamp that fails is logged, and the head comes back to the next pass,
-// which finds its record and stamps it then.
+// only where the row still holds that head and not that stamp already, so a head an event moved
+// since the pass read the row stays unread for the next pass, and a stamped head the round beside
+// the older listener takes up again costs no write. Beside a listener that marks records (marks)
+// the pass forgets any wait of the head; beside the older listener, whose round reads stamped heads
+// too, it remembers when it took the head up (headStamped), so the round reads it again only after
+// every head read before it. A stamp that fails is logged, and the head comes back to the next
+// pass, which finds its record and stamps it then.
 func (r *Reconciler) stampRead(ctx context.Context, head unreadHead, marks bool) {
 	if marks {
 		delete(r.headWaits, head.key())
@@ -113,7 +114,7 @@ func (r *Reconciler) stampRead(ctx context.Context, head unreadHead, marks bool)
 	}
 	if _, err := r.Pool.Exec(ctx, `
 		update pull_request_heads set ci_read_sha = $3
-		where repo = $1 and number = $2 and head_sha = $3
+		where repo = $1 and number = $2 and head_sha = $3 and ci_read_sha is distinct from $3
 	`, head.repo, head.number, head.sha); err != nil {
 		r.Logger.Warn("ci reconcile did not stamp a head it took up", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}

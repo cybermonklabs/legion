@@ -2621,8 +2621,9 @@ notice comes once per handoff commit, from whichever read finds it first.
     clears the stamps of other heads. A pass whose read of those marks fails writes `ci reconcile
     did not read the webhook marks of the CI bucket`, its line reads `marks_read=false`, and it goes
     on with what the reads before it found; a process none of whose reads has succeeded, and one
-    back from a gap of more than an hour, reads every unread head in turn and no stamped head until
-    a read succeeds or it has served a whole hour. Approved or rerun CI reaches the record at its
+    whose last read that succeeded is more than an hour old and that has not served every period
+    of the last hour, as after a gap, reads every unread head in turn and no stamped head until a
+    read succeeds or it has served a whole hour. Approved or rerun CI reaches the record at its
     next read.
   - The listener writes `checks settlement published` for each settlement it publishes.
   - The daemon writes one line for each checks settlement it drops before it applies it:

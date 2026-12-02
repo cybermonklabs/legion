@@ -587,7 +587,7 @@ func TestAProcessWhoseReadOfTheMarksFailsReadsEachHeldHeadAtEachPassAndClearsNoS
 // listener (listener_marks false), reads the held head's check runs and the head settles green.
 // The control is a pass beside the older listener that reads no stamped head, under which no pass
 // reads the held head again.
-func TestAfterALeaseMoveThePassClearsTheStampsAnotherProcessMadeBesideAMarkingListener(t *testing.T) {
+func TestAfterALeaseMoveThePassReadsTheHeadsAnotherProcessStampedBesideAMarkingListener(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
 	start := time.Now()
@@ -643,7 +643,7 @@ func TestAfterALeaseMoveThePassClearsTheStampsAnotherProcessMadeBesideAMarkingLi
 // the held head once, as the round of a single open head does. The control is a mark dated by when
 // the pass read it, under which the second pass runs beside a listener that marks records and reads
 // the head no more.
-func TestAStaleMarkThatComesBackOnDispatchsOwnWriteOwesNoSecondClear(t *testing.T) {
+func TestAStaleMarkThatComesBackOnDispatchsOwnWriteKeepsTheOlderListenersRound(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
 	h.listHead()
@@ -750,19 +750,10 @@ func TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp(t *testi
 // the hour runs beside the older listener and reads the stamped head's check runs. The control is
 // a failed read that knows the last hour only through a read that succeeded in it, under which no
 // pass of P reads the stamped head again.
-func TestAProcessWhoseReadsOfTheMarksFailForAnHourLeavesTheMarkingModeAndClears(t *testing.T) {
+func TestAProcessWhoseReadsOfTheMarksFailForAnHourLeavesTheMarkingMode(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
-	h.listHead()
-	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), "hour-failed-1")
-	marked := time.Now()
-	p, advance := h.successorAt(marked)
-	p.Pass(h.ctx)
-	if read := h.ciReadSHA(gitHubRepository, 7); read != headSHA {
-		t.Fatalf("beside a listener that marks records P left the held head at %q, want it stamped at %q", read, headSHA)
-	}
-	failingMarks(p)
-	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
+	p, advance := h.stampedThenEveryReadOfTheMarksFails("hour-failed-1")
 
 	for elapsed := Interval; elapsed < time.Hour; elapsed += Interval {
 		advance(Interval)
@@ -800,15 +791,7 @@ func TestAProcessWhoseReadsOfTheMarksFailForAnHourLeavesTheMarkingModeAndClears(
 func TestAnHourOfFailedReadsWithAPassThatBoundNoWriterLeavesTheMarkingMode(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
-	h.listHead()
-	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), "unbound-1")
-	p, advance := h.successorAt(time.Now())
-	p.Pass(h.ctx)
-	if read := h.ciReadSHA(gitHubRepository, 7); read != headSHA {
-		t.Fatalf("beside a listener that marks records P left the held head at %q, want it stamped at %q", read, headSHA)
-	}
-	failingMarks(p)
-	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
+	p, advance := h.stampedThenEveryReadOfTheMarksFails("unbound-1")
 
 	for elapsed := Interval; elapsed < time.Hour; elapsed += Interval {
 		advance(Interval)
@@ -836,6 +819,24 @@ func TestAnHourOfFailedReadsWithAPassThatBoundNoWriterLeavesTheMarkingMode(t *te
 	if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 1 {
 		t.Fatalf("P's pass past the hour read the stamped head's check runs %d times, want once: the pass that bound no writer served its period", len(asked))
 	}
+}
+
+// stampedThenEveryReadOfTheMarksFails runs a pass of a new process P beside a listener that marks
+// records, which marks the record of a head held on a run GitHub has not finished, so that P
+// stamps the head with no GitHub read; from then on every read of the marks by P fails, and GitHub
+// finishes the run, whose completion webhook is lost. It answers P and P's clock, at that pass.
+func (h *harness) stampedThenEveryReadOfTheMarksFails(delivery string) (*Reconciler, func(time.Duration)) {
+	h.t.Helper()
+	h.listHead()
+	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), delivery)
+	p, advance := h.successorAt(time.Now())
+	p.Pass(h.ctx)
+	if read := h.ciReadSHA(gitHubRepository, 7); read != headSHA {
+		h.t.Fatalf("beside a listener that marks records P left the held head at %q, want it stamped at %q", read, headSHA)
+	}
+	failingMarks(p)
+	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
+	return p, advance
 }
 
 // stampedByAnotherProcessThenRolledBack runs a pass of the harness's process, A, beside a listener

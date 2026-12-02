@@ -263,7 +263,7 @@ func TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBes
 // head; the first pass past that hour runs beside the older listener, reads the held head's check
 // runs, and the head settles green. The control is a pass beside the older listener that reads no
 // stamped head, under which no pass reads the held head again.
-func TestAProcessThatClearedBesideTheOlderListenerClearsAgainAfterItsPassesBesideAMarkingListener(t *testing.T) {
+func TestAProcessThatServedBesideTheOlderListenerReadsAgainTheHeadsItsPassesStampedBesideAMarkingListener(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
 	advance := h.clockAt(time.Now())
