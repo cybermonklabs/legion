@@ -419,10 +419,9 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		// `workers` is written on every issue, empty rather than null, and is built from the
 		// phases and the claims rather than from the issue record. `assignments` and the three
 		// memory fields are built from the assignment record, which has a table of its own
-		// (api.AssignmentRecordFields, the subtest below). `stepRole` is a reading of the running
-		// steps, the role of the first at step, which the table withholds whole (Running).
+		// (api.AssignmentRecordFields, the subtest below).
 		servedKeys(t, "record.Issue", document, api.IssueRecordFields,
-			[]string{"workers", "assignments", "memoryGroup", "memoryDrawMode", "memoryDrawnAt", "stepRole"}, wire(t, state.Issues[waiting]))
+			[]string{"workers", "assignments", "memoryGroup", "memoryDrawMode", "memoryDrawnAt"}, wire(t, state.Issues[waiting]))
 
 		want := wire(t, map[string]any{
 			"key": issue.Key, "tree": issue.Tree, "phase": issue.Phase,
