@@ -12,7 +12,7 @@
 # Their installers read the row and hold no version of their own.
 #
 # The other rows read their pins from these files:
-# .github/actions/install-model-tools/quint_bundles.py for Quint, its evaluator and Apalache,
+# the Quint rows' evaluator_version and apalache_version fields for the Quint release pairing,
 # `packages/daemon/docker/worker.Dockerfile#ARG MISE_VERSION` for mise,
 # `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL` for jj,
 # `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` for uv, whose `primary_digest` is
@@ -414,6 +414,11 @@ tools:
   # Quint, the standalone Linux amd64 CLI that .github/actions/install-model-tools installs.
   - name: quint
     version: 0.35.0
+    # Read QUINT_EVALUATOR_VERSION in dist/src/rust/binaryManager.js and
+    # DEFAULT_APALACHE_VERSION_TAG in dist/src/apalache.js when raising Quint.
+    pairing_read_from: 0.35.0
+    evaluator_version: 0.8.0
+    apalache_version: 0.62.4
     digest: 97168714b661bda7383383f1104e1482d2fc5bda245ac8f49d292c17464c0b39
     digest_of: the release binary quint-linux-amd64, whole
     primary_source: github-release
@@ -429,6 +434,9 @@ tools:
   # Quint for arm64 runners, which .github/actions/install-model-tools installs there.
   - name: quint-aarch64
     version: 0.35.0
+    pairing_read_from: 0.35.0
+    evaluator_version: 0.8.0
+    apalache_version: 0.62.4
     digest: 2f0cb3f6715303114b2a36f8c1fbe99bf7163929fd4caea754f5518249bd8ee4
     digest_of: the release binary quint-linux-arm64, whole
     primary_source: github-release
@@ -631,7 +639,7 @@ no_second_source:
   # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
   # this digest in one commit.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: 406879d9d54bf821f19dc0808aed6e8b78b3264a289eef39d1597275459c6c4a
+    digest: d102b75fad31cd38622e4465cf8c9d06f09887ef40f1ec4ee6210eff03fb1fb6
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

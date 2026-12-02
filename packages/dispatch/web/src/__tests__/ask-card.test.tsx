@@ -3189,6 +3189,7 @@ test("an answered project-document ask keeps its copy-link control", async () =>
 test("the ask's @ picker says an answer waits for a Not running role and Ask back does not tell it", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const architecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
     issueCollaborators({
@@ -3218,19 +3219,18 @@ test("the ask's @ picker says an answer waits for a Not running role and Ask bac
     await user.click(field);
     await user.paste("@");
     const listbox = await screen.findByRole("listbox", { name: "References" });
-    const roles = await within(listbox).findByRole("group", { name: "Roles" });
+    const reviewer = await within(listbox).findByRole("option", {
+      name: /legion-p-core-1-reviewer/,
+    });
     expect(collaborators).toHaveBeenCalledWith("CORE-1");
-    const options = within(roles).getAllByRole("option");
-    expect(options).toHaveLength(1);
-    expect(options[0]?.textContent).toContain("legion-p-core-1-reviewer");
-    expect(options[0]?.textContent).toContain(
-      "reviewer · not running: an answer waits for it, Ask back does not tell it"
-    );
+    expect(within(reviewer).getByLabelText("Not running")).toBeDefined();
+    expect(reviewer.textContent).toMatch(/answer waits.*Ask back does not tell/);
   } finally {
     view.unmount();
     architecture.mockRestore();
     collaborators.mockRestore();
     listAgents.mockRestore();
+    listUsers.mockRestore();
   }
 });
 

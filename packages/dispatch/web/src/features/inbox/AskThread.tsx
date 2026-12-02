@@ -4,7 +4,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
-import type { Ask, AskRead, Comment, CommentWithTrees, CreateCommentInput } from "../../api/types";
+import type {
+  Ask,
+  AskRead,
+  Comment,
+  CommentWithTrees,
+  CreateCommentInput,
+  OpenAskOwner,
+} from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
@@ -40,6 +47,7 @@ import { emptyDraftRefusal } from "./draft-store";
 import type { AskPress } from "./outstanding-answers";
 import { useQuestionLabel } from "./question-label";
 import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
+import { ThreadOn } from "./ThreadOn";
 import { UnsentText } from "./UnsentText";
 
 export type CreateReply = (
@@ -56,6 +64,7 @@ function AskReply({
   current = false,
   markRef,
   owner,
+  threadOn,
 }: {
   comment: CommentWithTrees;
   current?: boolean;
@@ -63,6 +72,7 @@ function AskReply({
   /** The project document that owns a reply with no issue, so the reply can name its own
    *  `dispatch://` reference (`itemRoute`). */
   owner?: DocumentOwner;
+  threadOn?: OpenAskOwner | null;
 }): ReactNode {
   const reference = itemRoute("comment", comment, owner);
   return (
@@ -85,8 +95,10 @@ function AskReply({
         className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
       >
         {/* The spaces around the dot draw nothing between the row's items; they keep the
-            byline's text reading `alice · <time> · edited`, as every other byline's does. */}
-        <AgentName actor={comment.author} inline /> <span aria-hidden="true">·</span>{" "}
+            byline's text reading `alice on <KEY> · <time> · edited`, as every other byline's
+            does. */}
+        <AgentName actor={comment.author} inline />
+        <ThreadOn owner={threadOn} /> <span aria-hidden="true">·</span>{" "}
         <Timestamp at={comment.created_at} />
         <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
         {/* A reply is a node like any other, so it carries the one copy control for its own
@@ -396,6 +408,8 @@ export interface AskThreadProps {
    *  typed here while the ask is open is one the reader is still writing, which no other thread
    *  for the ask reads as unsent (`useUnsentReply`). */
   repliesWhileOpen?: boolean;
+  /** What the thread is on, which each reply's head names (`ThreadOn`): the Inbox's alone. */
+  threadOn?: OpenAskOwner | null;
 }
 
 /**
@@ -424,6 +438,7 @@ export function AskThread({
   order,
   unread,
   repliesWhileOpen = false,
+  threadOn,
 }: AskThreadProps): ReactNode {
   const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
@@ -449,6 +464,7 @@ export function AskThread({
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
+            threadOn={threadOn}
           />
         ))}
       </ul>
@@ -468,6 +484,7 @@ export function AskThread({
               current={comment.id === currentReplyId}
               key={comment.id}
               owner={owner}
+              threadOn={threadOn}
             />
           ))}
         </ul>

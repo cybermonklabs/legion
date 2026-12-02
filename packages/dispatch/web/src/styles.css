@@ -650,6 +650,21 @@ html:has([data-issue-page])
   }
 }
 
+/* A wide block in a Markdown body scrolls sideways inside itself, as a table does in a
+   document's reading (`.dispatch-doc .milkdown table` below), so neither its row nor the page is
+   ever wider than the screen. The table part covers every Markdown body - a comment, an ask, a
+   message, a node's words - and the code part a node's words. A table's own box takes no
+   overflow, so the table is drawn as a block; a code block is one already. A picture is never
+   wider than the words: Tailwind's preflight, and for a Dispatch picture the rules on a node's
+   words further down, hold it to their width. The rule stands before the document's table rule,
+   which sets the same three values at a higher specificity. */
+.dispatch-markdown table,
+[data-node-words] .dispatch-markdown pre {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 /* Tailwind preflight collapses table borders and zeroes cell padding, and the editor library
    ships no table rules of its own, so a Markdown table renders as run-together text without
    these. */
@@ -1185,20 +1200,6 @@ html:has([data-issue-page])
 [data-node-words] .dispatch-markdown :where(h1, h2, h3, h4, h5, h6) {
   margin: 6px 0 2px;
   line-height: inherit;
-}
-
-/* A wide block in a node's words - a table of many columns, a long line of code - scrolls
-   sideways inside itself, as a table does in a document's reading (`.dispatch-doc .milkdown
-   table` above), so neither its row nor the page is ever wider than the screen: at 390 px a
-   note holding a table of sixteen columns made the whole page 794 px wide. A table's own box
-   takes no overflow, so the table is drawn as a block; a code block is one already. A picture
-   is never wider than the words: Tailwind's preflight, and for a Dispatch picture the rules
-   below, hold it to their width. */
-[data-node-words] .dispatch-markdown table,
-[data-node-words] .dispatch-markdown pre {
-  display: block;
-  max-width: 100%;
-  overflow-x: auto;
 }
 
 /* A link in a node's words is the words' own ink, underlined in the bullets' grey 3 px under the
