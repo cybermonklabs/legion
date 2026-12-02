@@ -405,11 +405,11 @@ func TestTheChildInheritsNoValueOfAGrantedVariable(t *testing.T) {
 	})
 }
 
-// frozenRelease is POST /v1/grants/{id}/values's answer as the decoder of cmd/cipher/client.go at
-// the merge base decodes it: GrantValues, AirlockRelease and AirlockName of client.go at the merge
-// base, written out here so a later change to client.go does not change them. Its AirlockName has
-// no variables member, so a release that decodes into it is one an agent-secrets already installed
-// reads.
+// frozenRelease is POST /v1/grants/{id}/values's answer as the decoder of cmd/cipher/client.go
+// before AirlockName had a variables member decodes it: GrantValues, AirlockRelease and
+// AirlockName of that client.go, written out here so a later change to client.go does not change
+// them. Its AirlockName has no variables member, so a release that decodes into it is one an
+// agent-secrets already installed reads.
 type frozenRelease struct {
 	Values        map[string]string              `json:"values"`
 	ExpiresAt     *time.Time                     `json:"expires_at"`
@@ -429,9 +429,9 @@ type frozenAirlockName struct {
 	Hosts []string          `json:"hosts"`
 }
 
-// decodeBoth decodes the release capture file as this client does and as the decoder of
-// cmd/cipher/client.go at the merge base does (frozenRelease), failing t unless both read it and
-// agree on every member the frozen copy has.
+// decodeBoth decodes the release capture file as this client does and as the frozen
+// decoder (frozenRelease) does, failing t unless both read it and agree on every member the
+// frozen copy has.
 func decodeBoth(t *testing.T, file string) GrantValues {
 	t.Helper()
 	raw := readCapture(t, file)
@@ -441,16 +441,16 @@ func decodeBoth(t *testing.T, file string) GrantValues {
 	}
 	var base frozenRelease
 	if err := json.Unmarshal(raw, &base); err != nil {
-		t.Fatalf("the decoder of cmd/cipher/client.go at the merge base cannot decode %s: %v", file, err)
+		t.Fatalf("the frozen decoder (frozenRelease) cannot decode %s: %v", file, err)
 	}
 	if !maps.Equal(now.Values, base.Values) || !slices.Equal(now.Locations, base.Locations) ||
 		!expiresEqual(now.ExpiresAt, base.ExpiresAt) || len(now.GitHubLeftOut) != len(base.GitHubLeftOut) || (now.Airlock == nil) != (base.Airlock == nil) {
-		t.Fatalf("%s decodes otherwise with the decoder of cmd/cipher/client.go at the merge base", file)
+		t.Fatalf("%s decodes otherwise with the frozen decoder (frozenRelease)", file)
 	}
 	for name, accounts := range base.GitHubLeftOut {
 		for account, cut := range accounts {
 			if !slices.Equal(now.GitHubLeftOut[name][account], cut) {
-				t.Errorf("%s: what %s left out for %s decodes otherwise with the decoder of cmd/cipher/client.go at the merge base", file, name, account)
+				t.Errorf("%s: what %s left out for %s decodes otherwise with the frozen decoder (frozenRelease)", file, name, account)
 			}
 		}
 	}
@@ -458,21 +458,21 @@ func decodeBoth(t *testing.T, file string) GrantValues {
 		return now
 	}
 	if now.Airlock.ProxyURL != base.Airlock.ProxyURL {
-		t.Errorf("%s: proxy_url decodes otherwise with the decoder of cmd/cipher/client.go at the merge base", file)
+		t.Errorf("%s: proxy_url decodes otherwise with the frozen decoder (frozenRelease)", file)
 	}
 	if now.Airlock.CACertificate != base.Airlock.CACertificate {
-		t.Errorf("%s: ca_certificate decodes otherwise with the decoder of cmd/cipher/client.go at the merge base", file)
+		t.Errorf("%s: ca_certificate decodes otherwise with the frozen decoder (frozenRelease)", file)
 	}
 	if now.Airlock.ProxyPassword != base.Airlock.ProxyPassword {
-		t.Errorf("%s: proxy_password decodes otherwise with the decoder of cmd/cipher/client.go at the merge base", file)
+		t.Errorf("%s: proxy_password decodes otherwise with the frozen decoder (frozenRelease)", file)
 	}
 	if len(now.Airlock.Names) != len(base.Airlock.Names) {
-		t.Fatalf("%s holds %d airlock names for this client and %d for the decoder of cmd/cipher/client.go at the merge base", file, len(now.Airlock.Names), len(base.Airlock.Names))
+		t.Fatalf("%s holds %d airlock names for this client and %d for the frozen decoder (frozenRelease)", file, len(now.Airlock.Names), len(base.Airlock.Names))
 	}
 	for name, old := range base.Airlock.Names {
 		entry := now.Airlock.Names[name]
 		if entry.Value != old.Value || !maps.Equal(entry.Slots, old.Slots) || !slices.Equal(entry.Hosts, old.Hosts) {
-			t.Errorf("%s: the entry %s decodes otherwise with the decoder of cmd/cipher/client.go at the merge base", file, name)
+			t.Errorf("%s: the entry %s decodes otherwise with the frozen decoder (frozenRelease)", file, name)
 		}
 	}
 	return now
@@ -489,9 +489,9 @@ func expiresEqual(a, b *time.Time) bool {
 // TestAnAnswerWithNoVariablesSetsTheNameAlone: an entry with no variables member puts its
 // placeholder in the variable of its own name alone; an entry whose variables are [] does too for
 // a shell name and fills nothing for a dotted name; a list adds each variable it names. Each
-// answer decodes with this client and with the decoder of cmd/cipher/client.go at the merge base,
-// and so do a release of a grant that lasts until its session ends, whose expires file is empty,
-// and a release of a profile that left accounts out, which says so and runs.
+// answer decodes with this client and with the frozen decoder (frozenRelease), and so do a release
+// of a grant that lasts until its session ends, whose expires file is empty, and a release of a
+// profile that left accounts out, which says so and runs.
 func TestAnAnswerWithNoVariablesSetsTheNameAlone(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

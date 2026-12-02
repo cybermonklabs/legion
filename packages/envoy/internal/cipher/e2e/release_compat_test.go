@@ -14,9 +14,9 @@ import (
 
 // r1GrantValues is POST /v1/grants/{id}/values's answer as the client of release R1, the last
 // release before the kinds, decodes it: a copy of cmd/cipher's GrantValues, AirlockRelease and
-// AirlockName as the commit this change is built on holds them. It is a copy, rather than the
-// client's own types, so that a change to the client cannot make this check pass, and a field the
-// answer drops or renames is one this decoder reads as empty.
+// AirlockName as release R1 holds them. It is a copy, rather than the client's own types, so that
+// a change to the client cannot make this check pass, and a field the answer drops or renames is
+// one this decoder reads as empty.
 type r1GrantValues struct {
 	Values        map[string]string              `json:"values"`
 	ExpiresAt     *time.Time                     `json:"expires_at"`
@@ -56,9 +56,7 @@ func requireKeys(t *testing.T, raw json.RawMessage, where string, keys ...string
 // boxes run until they take a later one, reads a release of a name the proxy holds back as it read
 // one of a name a proxy block held back: the proxy, the certificate, the password, and the name's
 // value, slots and hosts, now the hosts of its kind. Every field that client reads is in the
-// answer under the key it reads, and no part of the answer holds the secret's value. The client
-// of this change is that client: cmd/cipher's decoder is unchanged from the commit this change is
-// built on, so a broker of R1, whose answer has the same shape, decodes with it too. It holds for
+// answer under the key it reads, and no part of the answer holds the secret's value. It holds for
 // a kind that declares no variables and for one that declares two (github), whose names' entries
 // carry what the R1 client does not read.
 func TestTheReleaseOfANameBehindAKindDecodesWithTheR1Client(t *testing.T) {
