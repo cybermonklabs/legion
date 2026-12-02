@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -107,6 +108,11 @@ func (r *refusedStatements) since(from int) string {
 // write's own session is held in its name (graphstore.InNameOfActor): no followed_by names the
 // session's node, since the ask has no node to state it from, and the follow still answers 204,
 // its node moved onto the follow's event.
+//
+// Every write carries actor.origin.session_title, as the dispatch client sends it (titledActor), so
+// events_session_title, the trigger that keeps session_titles in step with events at the commit,
+// runs too: each session's session_titles row is stored with that title, and each viewer reads it
+// exactly where SessionClause admits the session, as it reads the session's node.
 func TestASessionNamedInTheBodyWritesAPublicProjectWhileAProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -125,7 +131,7 @@ func TestASessionNamedInTheBodyWritesAPublicProjectWhileAProjectIsPrivate(t *tes
 		t.Helper()
 		before := refused.count()
 		response := sessionRequest(t, server.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-			"body": "A session's remark " + when + ".", "actor": map[string]any{"kind": "session", "id": session},
+			"body": "A session's remark " + when + ".", "actor": titledActor(session),
 		})
 		if response.Code != http.StatusCreated {
 			t.Errorf("%s comments on %s %s: status=%d body=%s, want 201; the request store refused:\n\t%s",
@@ -146,7 +152,7 @@ func TestASessionNamedInTheBodyWritesAPublicProjectWhileAProjectIsPrivate(t *tes
 		}
 		before := refused.count()
 		response := sessionRequest(t, server.handler, http.MethodPut, "/api/v1/asks/"+ask+"/followers/"+session, map[string]any{
-			"actor": map[string]any{"kind": "session", "id": session},
+			"actor": titledActor(session),
 		})
 		if response.Code != http.StatusNoContent {
 			t.Errorf("%s follows ask %s, which has no node, %s: status=%d body=%s, want 204; the request store refused:\n\t%s",
@@ -178,6 +184,7 @@ func TestASessionNamedInTheBodyWritesAPublicProjectWhileAProjectIsPrivate(t *tes
 	const sessionNode = `select count(*) from graph_nodes where kind = 'session' and id = $1`
 	const authoredBy = `select count(*) from graph_tuples
 		where from_kind = 'comment' and from_id = $1 and kind = 'authored_by' and to_kind = 'session' and to_id = $2 and asserted`
+	const sessionTitled = `select count(*) from session_titles where session_id = $1`
 	for _, written := range comments {
 		// A node the move onto its event missed would keep the node write's mark, a negative
 		// source_event.
@@ -194,6 +201,18 @@ func TestASessionNamedInTheBodyWritesAPublicProjectWhileAProjectIsPrivate(t *tes
 		}
 		if stored := count(t, ctx, database.Pool, `select count(*) from ask_followers where ask_id = $1 and session_id = $2`, follow.ask, follow.session); stored != 1 {
 			t.Errorf("ask %s holds %d follower rows of %s, want 1", follow.ask, stored, follow.session)
+		}
+	}
+	titled := map[string]bool{}
+	for _, written := range comments {
+		titled[written.session] = true
+	}
+	for _, follow := range follows {
+		titled[follow.session] = true
+	}
+	for _, session := range slices.Sorted(maps.Keys(titled)) {
+		if stored := count(t, ctx, database.Pool, sessionTitled+` and title = $2`, session, sessionTitle(session)); stored != 1 {
+			t.Errorf("session_titles holds %d rows of %s titled %q, want 1", stored, session, sessionTitle(session))
 		}
 	}
 
@@ -233,10 +252,16 @@ func TestASessionNamedInTheBodyWritesAPublicProjectWhileAProjectIsPrivate(t *tes
 			} else {
 				refusedSight++
 			}
-			got := []int{count(t, as, server.deps.Store.Pool, sessionNode, written.session), count(t, as, server.deps.Store.Pool, authoredBy, written.comment, written.session)}
-			if want := []int{wantNode, wantFact}; !slices.Equal(got, want) {
-				t.Errorf("%s (SessionClause admits %s: %t) reads [%s's node; comment %s's authored_by to it] %v, want %v",
-					read.who, written.session, admits, written.session, written.comment, got, want)
+			// session_titles' policy is the session rule alone, so a viewer reads the title
+			// exactly where it reads the node.
+			got := []int{
+				count(t, as, server.deps.Store.Pool, sessionNode, written.session),
+				count(t, as, server.deps.Store.Pool, authoredBy, written.comment, written.session),
+				count(t, as, server.deps.Store.Pool, sessionTitled, written.session),
+			}
+			if want := []int{wantNode, wantFact, wantNode}; !slices.Equal(got, want) {
+				t.Errorf("%s (SessionClause admits %s: %t) reads [%s's node; comment %s's authored_by to it; %s's session_titles row] %v, want %v",
+					read.who, written.session, admits, written.session, written.comment, written.session, got, want)
 			}
 		}
 	}
@@ -256,17 +281,53 @@ type sessionActorWrite struct {
 	// is no 2xx, and why its answer is that status; zero and empty for a route that writes.
 	refused int
 	why     string
+	// stored, where it is set, reads what the write stored once it answered the status it must,
+	// where that status does not show it - a membership row a removal takes out, an attempt that
+	// settled sent, the node of the session it reached - and fails t for what is not so.
+	stored func(t *testing.T, sweep *actorSweep, sent sweepSent)
+}
+
+// sweepSent is one sweep write as it was made: its request, the session it was made as, and its
+// answer.
+type sweepSent struct {
+	request  actorRequest
+	session  string
+	response *httptest.ResponseRecorder
+}
+
+// sessionActorCase is a write of TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic
+// besides the one sessionActorWrites gives its route: another shape of that route's write, named
+// by what it is, which the route's own write does not make.
+type sessionActorCase struct {
+	name, route string
+	write       sessionActorWrite
+}
+
+// sessionTitle is the title of session that titledActor stamps on its origin.
+func sessionTitle(session string) string { return "The work of " + session }
+
+// titledActor is the actor a test's write names session by, as the dispatch client sends it
+// (toolActor, packages/envoy-client/src/dispatch-commands/command-context.ts): the session's id,
+// and the origin it writes from, with the session's title (sessionTitle), which
+// events_session_title writes to session_titles at the commit of every write that appends an
+// event.
+func titledActor(session string) map[string]any {
+	return map[string]any{"kind": "session", "id": session, "origin": map[string]any{
+		"host": "sweep-host", "cwd": "/work/sweep", "session_title": sessionTitle(session),
+	}}
 }
 
 // actorRequest is the request one sweep write sends: its path values, its body, to which the
 // sweep adds the actor, and, where the write must be made by a session of its own, that session.
 // file, where it is set, sends the body as a multipart upload of a text file of that name, each
-// member a field and the actor its JSON, as an agent uploads a file.
+// member a field and the actor its JSON, as an agent uploads a file. made is what the setup made
+// that the request does not name, by what it is, for the write's stored check.
 type actorRequest struct {
 	path    map[string]string
 	body    map[string]any
 	session string
 	file    string
+	made    map[string]string
 }
 
 // sent is request's body as the sweep sends it, its actor named session.
@@ -276,7 +337,7 @@ func (request actorRequest) sent(t *testing.T, session string) any {
 	if body == nil {
 		body = map[string]any{}
 	}
-	body["actor"] = map[string]any{"kind": "session", "id": session}
+	body["actor"] = titledActor(session)
 	if request.file == "" {
 		return body
 	}
@@ -308,7 +369,7 @@ type actorSweep struct {
 func (s *actorSweep) as(t *testing.T, session, method, target string, body map[string]any, want int) *httptest.ResponseRecorder {
 	t.Helper()
 	before := s.refused.count()
-	body["actor"] = map[string]any{"kind": "session", "id": session}
+	body["actor"] = titledActor(session)
 	response := sessionRequest(t, s.handler, method, target, body)
 	if response.Code != want {
 		t.Fatalf("%s %s as %s: status=%d body=%s, want %d; refused:\n\t%s",
@@ -431,6 +492,96 @@ func (s *actorSweep) group(t *testing.T) string {
 	return idOf(t, "session group", created)
 }
 
+// ownGroup makes session's own session group, as session, holding session and each of members,
+// answering its id once the store holds session's membership of it, which every case that edits
+// the group stands on.
+func (s *actorSweep) ownGroup(t *testing.T, session string, members ...string) string {
+	t.Helper()
+	id := idOf(t, "the session's own group", s.as(t, session, http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{
+		"name": "sweep group " + uuid.NewString(), "sessions": append([]string{session}, members...),
+	}, http.StatusCreated))
+	if held := s.membership(t, id, session); held != 1 {
+		t.Fatalf("group %s, which %s made holding itself, holds %d memberships of it, want 1", id, session, held)
+	}
+	return id
+}
+
+// membership is how many membership rows of session the group id holds, read as the owner.
+func (s *actorSweep) membership(t *testing.T, id, session string) int {
+	t.Helper()
+	var held int
+	if err := s.database.Pool.QueryRow(t.Context(), `
+		select count(*) from delivery_session_group_members where group_id = $1::uuid and session_id = $2
+	`, id, session).Scan(&held); err != nil {
+		t.Fatalf("count group %s's memberships of %s: %v", id, session, err)
+	}
+	return held
+}
+
+// holds fails t unless the group id holds want membership rows of session (membership).
+func (s *actorSweep) holds(t *testing.T, id, session string, want int) {
+	t.Helper()
+	if held := s.membership(t, id, session); held != want {
+		t.Errorf("group %s holds %d memberships of %s, want %d", id, held, session, want)
+	}
+}
+
+// heldSession is a session of the test's own under prefix, which the tour's listener holds live
+// (tourHeldSession) and no write has named: the store holds no node of it, and nothing ties it to
+// a project.
+func (s *actorSweep) heldSession(t *testing.T, prefix string) string {
+	t.Helper()
+	session := fmt.Sprintf("%s%d", prefix, s.next())
+	requireNoSessionNode(t, s.database, session, "a session no write has named")
+	return session
+}
+
+// failedMention is alice's comment on issue mentioning session, answering its id once the mention's
+// first attempt has settled, and failing t unless that attempt failed pinned to session: the
+// listener held the session, and the send fell over.
+func (s *actorSweep) failedMention(t *testing.T, issue tourIssue, session string) string {
+	t.Helper()
+	created := dispatchRequest(t, s.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Can the sweep ship?", "mentions": []map[string]any{{"target": "session:" + session}}, "delivery": "btw",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("alice's comment mentioning %s: %d %s", session, created.Code, created.Body.String())
+	}
+	id := idOf(t, "alice's mentioning comment", created)
+	if attempts := settledCommentDeliveries(t, s.database, id); len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed ||
+		attempts[0].SessionID == nil || *attempts[0].SessionID != session {
+		t.Fatalf("the mention's settled attempts = %#v, want one failed attempt pinned to %s", attempts, session)
+	}
+	return id
+}
+
+// failedMessage is alice's message on issue to session, answering its id, and failing t unless its
+// first attempt, which the post answers once it has settled, failed pinned to session.
+func (s *actorSweep) failedMessage(t *testing.T, issue tourIssue, session string) string {
+	t.Helper()
+	created := dispatchRequest(t, s.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		"body": "Is the sweep green?", "target": "session:" + session, "delivery": "btw",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("alice's message to %s: %d %s", session, created.Code, created.Body.String())
+	}
+	id := idOf(t, "alice's message", created)
+	if attempts := messageAttempts(t, s.database, id); len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed ||
+		attempts[0].SessionID != session {
+		t.Fatalf("the message's attempts = %#v, want one failed attempt pinned to %s", attempts, session)
+	}
+	return id
+}
+
+// recorded fails t unless the store holds the node of session, which a delivery that reached it
+// owes it (graphstore.QueueSessionRecorded).
+func (s *actorSweep) recorded(t *testing.T, session string) {
+	t.Helper()
+	if _, held, err := graphstore.ReadNode(t.Context(), s.database.Pool, graphstore.KindSession, session); err != nil || !held {
+		t.Errorf("the store holds a node of %s: %t (err %v), want one", session, held, err)
+	}
+}
+
 // takesSessionActor reports whether request, the zero value of one Go type a route's body may be
 // decoded into (routeRequestTypes), carries the `actor` member a bearer names its session in: a
 // model.Actor, or a pointer to one, at the top of the body or promoted from a struct it embeds.
@@ -480,12 +631,21 @@ func carriesActor(request reflect.Type) bool {
 // public project of its own phase, with what it names made first: once while every project is
 // public, then once SHUT is private. Its first answer is a 2xx, but where the table names the
 // route's refusal and why, and its second answer is its first. Each route is logged with its two
-// answers. The tie the later slice's backfill leaves is filled (session_projects_filled), as the
-// rows of TestDispatchRLSReadsWritesAndSearch fill it, and a session a write names other than its
-// actor - tourRecipient, which the writes deliver to and which answers them, and a session group's
-// member - has worked in both public projects (session_projects), so every viewer that sees those
-// projects sees it (access.SessionClause): whom a viewer sees is no part of this test. Every other
-// session that writes as the actor has no tie at all.
+// answers. Every write the sweep makes as a session carries actor.origin.session_title, as the
+// dispatch client sends it (titledActor), so the triggers that write at the commit run too
+// (events_session_title). The tie the later slice's backfill leaves is filled
+// (session_projects_filled), as the rows of TestDispatchRLSReadsWritesAndSearch fill it, and a
+// session a write names other than its actor - tourRecipient, which the writes deliver to and which
+// answers them, and a session group's member - has worked in both public projects
+// (session_projects), so every viewer that sees those projects sees it (access.SessionClause): whom
+// a viewer sees is no part of this test. Every other session that writes as the actor has no tie at
+// all.
+//
+// The cases of sessionActorCases are made the same way, each at both versions of its route, and
+// logged with their two answers as a route is: a delivery to a session that has no graph node and
+// no project tie (heldSession), which settles sent or which that session answers after its send
+// failed, and a session's change of its own group membership. Where a write's status does not show
+// what it stored, the write reads it (sessionActorWrite.stored).
 func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic(t *testing.T) {
 	t.Parallel()
 	refused := &refusedStatements{}
@@ -511,6 +671,7 @@ func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic(t *testing.T
 		}
 	}
 	writes := sessionActorWrites()
+	cases := sessionActorCases()
 	var unwritten, unrouted, unexplained []string
 	for _, name := range slices.Sorted(maps.Keys(routes)) {
 		write, named := writes[name]
@@ -526,12 +687,17 @@ func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic(t *testing.T
 			unrouted = append(unrouted, name)
 		}
 	}
+	for _, written := range cases {
+		if _, routed := routes[written.route]; !routed {
+			unrouted = append(unrouted, written.route+" ("+written.name+")")
+		}
+	}
 	if len(unwritten) > 0 {
 		t.Errorf("%d of the server's %d write routes whose body takes a session actor have no write of the sweep:\n\t%s\n"+
 			"Give each its write in sessionActorWrites.", len(unwritten), len(routes), strings.Join(unwritten, "\n\t"))
 	}
 	if len(unrouted) > 0 {
-		t.Errorf("sessionActorWrites names %d routes the server registers no write taking a session actor for:\n\t%s",
+		t.Errorf("sessionActorWrites and sessionActorCases name %d routes the server registers no write taking a session actor for:\n\t%s",
 			len(unrouted), strings.Join(unrouted, "\n\t"))
 	}
 	if len(unexplained) > 0 {
@@ -542,50 +708,62 @@ func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic(t *testing.T
 		t.FailNow()
 	}
 
-	names := slices.Sorted(maps.Keys(routes))
-	answers := map[string]*[2]int{}
-	for _, name := range names {
-		answers[name] = &[2]int{}
+	// rows are every route's write, by route, then every case, by its route and name.
+	type sweepRow struct {
+		name  string
+		route apiRoute
+		write sessionActorWrite
 	}
+	var rows []sweepRow
+	for _, name := range slices.Sorted(maps.Keys(routes)) {
+		rows = append(rows, sweepRow{name: name, route: routes[name], write: writes[name]})
+	}
+	for _, written := range cases {
+		rows = append(rows, sweepRow{name: written.route + ", " + written.name, route: routes[written.route], write: written.write})
+	}
+	answers := make([][2]int, len(rows))
 	for phase := range phases {
 		if phase == 1 {
 			makeRLSPrivate(t, sweep.database, sweep.served.deps.Events, private)
 		}
 		sweep.project = phases[phase].project
-		for index, name := range names {
-			route, write := routes[name], writes[name]
-			t.Run(phases[phase].name+" "+name, func(t *testing.T) {
+		for index, row := range rows {
+			t.Run(phases[phase].name+" "+row.name, func(t *testing.T) {
 				session := fmt.Sprintf("ses_sweep%d_%03d", phase, index)
-				request := write.setup(t, sweep, session)
+				request := row.write.setup(t, sweep, session)
 				if request.session != "" {
 					session = request.session
 				}
 				before := refused.count()
-				response := sweep.send(t, route, tourRequest{Path: request.path, Body: request.sent(t, session), As: tourBearer("agent-token")}, "")
-				answers[name][phase] = response.Code
-				if want := sweepWant(write.refused, response.Code); response.Code != want {
+				response := sweep.send(t, row.route, tourRequest{Path: request.path, Body: request.sent(t, session), As: tourBearer("agent-token")}, "")
+				answers[index][phase] = response.Code
+				if want := sweepWant(row.write.refused, response.Code); response.Code != want {
 					t.Errorf("answered %d %s, want %d; refused:\n\t%s", response.Code, cutBody(response.Body.String()), want, refused.since(before))
+					return
+				}
+				if row.write.stored != nil {
+					row.write.stored(t, sweep, sweepSent{request: request, session: session, response: response})
 				}
 			})
 		}
 	}
 	var differing []string
-	for _, name := range names {
-		public, private := answers[name][0], answers[name][1]
-		t.Logf("%s: %d with every project public, %d with one project private", name, public, private)
-		switch write := writes[name]; {
+	for index, row := range rows {
+		public, private := answers[index][0], answers[index][1]
+		t.Logf("%s: %d with every project public, %d with one project private", row.name, public, private)
+		switch write := row.write; {
 		case write.refused != 0 && public != write.refused:
-			differing = append(differing, fmt.Sprintf("%s answered %d with every project public, want %d (%s)", name, public, write.refused, write.why))
+			differing = append(differing, fmt.Sprintf("%s answered %d with every project public, want %d (%s)", row.name, public, write.refused, write.why))
 		case write.refused == 0 && (public < 200 || public > 299):
-			differing = append(differing, fmt.Sprintf("%s answered %d with every project public, want a 2xx", name, public))
+			differing = append(differing, fmt.Sprintf("%s answered %d with every project public, want a 2xx", row.name, public))
 		}
 		if private != public {
-			differing = append(differing, fmt.Sprintf("%s answered %d with one project private, %d with every project public", name, private, public))
+			differing = append(differing, fmt.Sprintf("%s answered %d with one project private, %d with every project public", row.name, private, public))
 		}
 	}
 	if len(differing) > 0 {
-		t.Errorf("%d answers of the %d routes differ from what they must be (0 is a write whose setup failed):\n\t%s",
-			len(differing), len(names), strings.Join(differing, "\n\t"))
+		t.Errorf("%d answers of the %d writes differ from what they must be (0 is a write whose setup failed):\n\t%s",
+			len(differing), len(rows), strings.Join(differing, "\n\t"))
 	}
 }
 
@@ -661,8 +839,8 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	upload := func(sweep *actorSweep, name string) map[string]any {
 		return map[string]any{"name": fmt.Sprintf("%s-%d.md", name, sweep.next()), "content": "# Notes\n\nWhat the sweep's session found.\n"}
 	}
-	// A delivery's answer is the answer of the session it reached, tourRecipient, the one session
-	// the tour's listener holds.
+	// A delivery's answer is the answer of the session it reached, tourRecipient, which the tour's
+	// listener holds and every viewer of the phase's project sees.
 	replyTo := func(object func(t *testing.T, sweep *actorSweep, issue tourIssue) string) sessionActorWrite {
 		return sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
 			return actorRequest{
@@ -725,12 +903,27 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	// own record of its own write, written as the owner (delivery's insertMembers), and the other
 	// is a session the caller names, which the policy judges. A session group belongs to no project
 	// (delivery_session_groups holds none, and store.RowSecurityClasses classes it machinery), so
-	// no write of a group of the private project can be made: every viewer writes every group.
-	group := sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, session string) actorRequest {
-		return actorRequest{body: map[string]any{"name": "sweep group " + uuid.NewString(), "sessions": []string{session, sweep.seenSession(t)}}}
-	}}
+	// no write of a group of the private project can be made: every viewer writes every group. The
+	// group the write answers is read under the request role, which does not show the session's own
+	// membership while a project is private, so the store's rows are read.
+	group := sessionActorWrite{
+		setup: func(t *testing.T, sweep *actorSweep, session string) actorRequest {
+			return actorRequest{body: map[string]any{"name": "sweep group " + uuid.NewString(), "sessions": []string{session, sweep.seenSession(t)}}}
+		},
+		stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+			id := idOf(t, "session group", sent.response)
+			for _, member := range sent.request.body["sessions"].([]string) {
+				sweep.holds(t, id, member, 1)
+			}
+		},
+	}
 	selfAdded := func(session string) map[string]any {
 		return map[string]any{"name": "sweep group " + uuid.NewString(), "add": []string{session}}
+	}
+	// The session adds itself to alice's group of one, and renames it.
+	joined := onGroup(selfAdded)
+	joined.stored = func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+		sweep.holds(t, sent.request.path["id"], sent.session, 1)
 	}
 	noGroupBody := func(string) map[string]any { return map[string]any{} }
 
@@ -917,7 +1110,7 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	}))
 
 	// The records the issue's Legion daemon writes: its role holders, a run's plan, and a run's
-	// end, rating and experiment once its start is written.
+	// end, rating, experiment and commits once its start is written.
 	holders := daemon(func(*testing.T, *actorSweep, tourIssue, string) (string, map[string]any) {
 		return "", map[string]any{"holders": tourHolders}
 	})
@@ -929,9 +1122,11 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	both(http.MethodPut, "/issues/{key}/steps/{id}", run(tourStepStart, tourStepEnd))
 	both(http.MethodPut, "/issues/{key}/steps/{id}/rating", run(tourRetroStart, tourRating))
 	both(http.MethodPut, "/issues/{key}/steps/{id}/experiment", run(tourStepStart, tourExperiment))
+	both(http.MethodPut, "/issues/{key}/steps/{id}/commit-set", run(tourStepStart, tourCommits))
 
 	// The projects: a new project, its settings on a project of its own, its spec and
-	// architecture sources, and its Legion daemon.
+	// architecture sources, its Legion daemon, and the clear of its Legion controller, which any
+	// writer may make (publishing one is its daemon's broker credential's alone).
 	// A credential that acts for no person names the person a project's unowned work lands on.
 	both(http.MethodPost, "/projects", sessionActorWrite{setup: func(_ *testing.T, sweep *actorSweep, _ string) actorRequest {
 		return actorRequest{body: map[string]any{
@@ -951,6 +1146,9 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	both(http.MethodPut, "/projects/{key}/legion/daemon", onProject(func(*testing.T, *actorSweep) map[string]any {
 		return map[string]any{"state_url": "http://legion-sweep.example:13370"}
 	}))
+	both(http.MethodPut, "/projects/{key}/controller", onProject(func(*testing.T, *actorSweep) map[string]any {
+		return map[string]any{"session": nil}
+	}))
 	v1(http.MethodPut, "/projects/{key}/spec-sources/{owner}/{repo}", onSource(false))
 	both(http.MethodPut, "/projects/{key}/architecture-sources/{owner}/{repo}", onSource(false))
 	both(http.MethodDelete, "/projects/{key}/architecture-sources/{owner}/{repo}", onSource(true))
@@ -965,8 +1163,8 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	both(http.MethodDelete, "/priorities/{id}", onPriority(none))
 	v1(http.MethodPost, "/delivery/session-groups", group)
 	v2(http.MethodPost, "/session-groups", group)
-	v1(http.MethodPatch, "/delivery/session-groups/{id}", onGroup(selfAdded))
-	v2(http.MethodPatch, "/session-groups/{id}", onGroup(selfAdded))
+	v1(http.MethodPatch, "/delivery/session-groups/{id}", joined)
+	v2(http.MethodPatch, "/session-groups/{id}", joined)
 	v1(http.MethodDelete, "/delivery/session-groups/{id}", onGroup(noGroupBody))
 	v2(http.MethodDelete, "/session-groups/{id}", onGroup(noGroupBody))
 	both(http.MethodPut, "/settings/delivery", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
@@ -978,4 +1176,178 @@ func sessionActorWrites() map[string]sessionActorWrite {
 		}}
 	}})
 	return writes
+}
+
+// sessionActorCases is every case of TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic
+// beyond its routes' own writes, each at both versions of its route.
+//
+// The deliveries are to a session the tour's listener holds that has no graph node and no project
+// tie (heldSession), which no viewer but its own sees while a project is private: a message the
+// sweep's session sends it, which settles sent; a mention of it sent again after its first send
+// failed, which settles sent; and its own answer to a mention and to a message whose send failed,
+// which flips the attempt to sent. Each settle or answer writes the node of the session the stored
+// attempt names (graphstore.QueueSessionRecorded), and the answer of a mention the delivered_to
+// from its comment to that session (api's queueAnsweredDelivery), all of which each case reads.
+//
+// The group writes are a session's change of its own membership, in a group it made holding itself
+// (ownGroup): it adds itself again, which changes nothing; it takes itself out, which leaves the
+// other member; it renames a group that holds only itself; and it adds itself to alice's group
+// while its own group holds it, which is refused 409 SESSION_IN_GROUP. The group a write answers
+// is read under the request role, which does not show the session's own membership while a project
+// is private, so each case reads the store's rows (delivery's holdsActor and refuseHeldSessions).
+func sessionActorCases() []sessionActorCase {
+	var cases []sessionActorCase
+	add := func(name, method, v1, v2 string, write sessionActorWrite) {
+		cases = append(cases,
+			sessionActorCase{name: name, route: method + " /api/v1" + v1, write: write},
+			sessionActorCase{name: name, route: method + " /api/v2" + v2, write: write})
+	}
+	attempt := func(t *testing.T, attempts []model.CommentDelivery, number int) model.CommentDelivery {
+		t.Helper()
+		for _, attempt := range attempts {
+			if attempt.Attempt == number {
+				return attempt
+			}
+		}
+		t.Fatalf("the mention holds no attempt %d: %#v", number, attempts)
+		return model.CommentDelivery{}
+	}
+	mentionSettled := func(t *testing.T, sweep *actorSweep, comment, session string, number int) {
+		t.Helper()
+		settled := attempt(t, settledCommentDeliveries(t, sweep.database, comment), number)
+		if settled.State != model.DeliveryStateSent || settled.SessionID == nil || *settled.SessionID != session {
+			t.Errorf("the mention's attempt %d settled %#v, want sent, pinned to %s", number, settled, session)
+		}
+		sweep.recorded(t, session)
+	}
+	messageSettled := func(t *testing.T, sweep *actorSweep, message, session string) {
+		t.Helper()
+		if attempts := messageAttempts(t, sweep.database, message); len(attempts) != 1 ||
+			attempts[0].State != model.DeliveryStateSent || attempts[0].SessionID != session {
+			t.Errorf("the message's attempts = %#v, want one sent attempt pinned to %s", attempts, session)
+		}
+		sweep.recorded(t, session)
+	}
+
+	add("a message to a session with no node and no project tie, which settles sent", http.MethodPost,
+		"/issues/{key}/messages", "/issues/{key}/messages", sessionActorWrite{
+			setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+				issue, reached := sweep.issue(t), sweep.heldSession(t, tourTakenSessions)
+				return actorRequest{path: map[string]string{"key": issue.Key}, body: map[string]any{
+					"body": "A message the sweep's session sends.", "target": "session:" + reached, "delivery": "btw",
+				}}
+			},
+			stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+				reached := strings.TrimPrefix(sent.request.body["target"].(string), "session:")
+				messageSettled(t, sweep, idOf(t, "the sweep's message", sent.response), reached)
+			},
+		})
+	add("a mention sent again to such a session, which settles sent", http.MethodPost,
+		"/comments/{id}/deliveries", "/comments/{id}/deliveries", sessionActorWrite{
+			setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+				issue, reached := sweep.issue(t), sweep.heldSession(t, tourRetriedSessions)
+				comment := sweep.failedMention(t, issue, reached)
+				return actorRequest{path: map[string]string{"id": comment}, body: map[string]any{"delivery": "btw"}, made: map[string]string{"reached": reached}}
+			},
+			stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+				mentionSettled(t, sweep, sent.request.path["id"], sent.request.made["reached"], 2)
+			},
+		})
+	add("such a session answers a mention whose send failed", http.MethodPost,
+		"/comments/{id}/reply", "/comments/{id}/replies", sessionActorWrite{
+			setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+				issue, reached := sweep.issue(t), sweep.heldSession(t, tourFailedSessions)
+				return actorRequest{
+					path:    map[string]string{"id": sweep.failedMention(t, issue, reached)},
+					body:    map[string]any{"attempt": 1, "body": "Back, and the sweep can ship."},
+					session: reached,
+				}
+			},
+			stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+				comment := sent.request.path["id"]
+				mentionSettled(t, sweep, comment, sent.session, 1)
+				delivered, err := graphstore.CurrentOut(t.Context(), sweep.database.Pool, graphstore.KindComment, comment,
+					[]string{graphstore.TupleDeliveredTo})
+				if err != nil {
+					t.Fatalf("read what comment %s was delivered to: %v", comment, err)
+				}
+				if len(delivered) != 1 || delivered[0].ToKind != graphstore.KindSession || delivered[0].ToID != sent.session {
+					t.Errorf("comment %s states %+v as delivered, want one delivered_to %s", comment, delivered, sent.session)
+				}
+			},
+		})
+	add("such a session answers a message whose send failed", http.MethodPost,
+		"/messages/{id}/reply", "/messages/{id}/replies", sessionActorWrite{
+			setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+				issue, reached := sweep.issue(t), sweep.heldSession(t, tourFailedSessions)
+				return actorRequest{
+					path:    map[string]string{"id": sweep.failedMessage(t, issue, reached)},
+					body:    map[string]any{"attempt": 1, "body": "Back, and green."},
+					session: reached,
+				}
+			},
+			stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+				messageSettled(t, sweep, sent.request.path["id"], sent.session)
+			},
+		})
+
+	// own is a group the session made holding itself and, with other, one more session every
+	// viewer of the phase's project sees, made "other", whose id the request's path names, with the
+	// body edit gives.
+	own := func(other bool, edit func(session string) map[string]any) func(t *testing.T, sweep *actorSweep, session string) actorRequest {
+		return func(t *testing.T, sweep *actorSweep, session string) actorRequest {
+			made := map[string]string{}
+			var members []string
+			if other {
+				made["other"] = sweep.seenSession(t)
+				members = append(members, made["other"])
+			}
+			return actorRequest{path: map[string]string{"id": sweep.ownGroup(t, session, members...)}, body: edit(session), made: made}
+		}
+	}
+	const groups, groupsV2 = "/delivery/session-groups/{id}", "/session-groups/{id}"
+	add("the actor's session adds itself to a group that already holds it", http.MethodPatch, groups, groupsV2, sessionActorWrite{
+		setup: own(true, func(session string) map[string]any { return map[string]any{"add": []string{session}} }),
+		stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+			sweep.holds(t, sent.request.path["id"], sent.session, 1)
+			sweep.holds(t, sent.request.path["id"], sent.request.made["other"], 1)
+		},
+	})
+	add("the actor's session takes itself out of a group", http.MethodPatch, groups, groupsV2, sessionActorWrite{
+		setup: own(true, func(session string) map[string]any { return map[string]any{"remove": []string{session}} }),
+		stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+			sweep.holds(t, sent.request.path["id"], sent.session, 0)
+			sweep.holds(t, sent.request.path["id"], sent.request.made["other"], 1)
+		},
+	})
+	add("the actor's session renames a group that holds only itself", http.MethodPatch, groups, groupsV2, sessionActorWrite{
+		setup: own(false, func(string) map[string]any { return map[string]any{"name": "sweep group renamed " + uuid.NewString()} }),
+		stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+			id, want := sent.request.path["id"], sent.request.body["name"].(string)
+			var name string
+			if err := sweep.database.Pool.QueryRow(t.Context(), `select name from delivery_session_groups where id = $1::uuid`, id).Scan(&name); err != nil {
+				t.Fatalf("read group %s's name: %v", id, err)
+			}
+			if name != want {
+				t.Errorf("group %s is named %q, want %q", id, name, want)
+			}
+			sweep.holds(t, id, sent.session, 1)
+		},
+	})
+	add("the actor's session adds itself while another group holds it", http.MethodPatch, groups, groupsV2, sessionActorWrite{
+		setup: func(t *testing.T, sweep *actorSweep, session string) actorRequest {
+			held := sweep.ownGroup(t, session)
+			return actorRequest{path: map[string]string{"id": sweep.group(t)}, body: map[string]any{"add": []string{session}}, made: map[string]string{"held": held}}
+		},
+		refused: http.StatusConflict,
+		why:     "the session's own group holds it: delivery's refuseHeldSessions refuses its add 409 SESSION_IN_GROUP",
+		stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+			if code := refusalCode(sent.response.Body.Bytes()); code != "SESSION_IN_GROUP" {
+				t.Errorf("the add was refused %q, want SESSION_IN_GROUP", code)
+			}
+			sweep.holds(t, sent.request.path["id"], sent.session, 0)
+			sweep.holds(t, sent.request.made["held"], sent.session, 1)
+		},
+	})
+	return cases
 }

@@ -575,7 +575,7 @@ func (r *privateRig) slackThreadEvent(t *testing.T, channel, threadTS, text stri
 		t.Fatalf("encode a Slack event: %v", err)
 	}
 	recorder := httptest.NewRecorder()
-	r.handler.ServeHTTP(recorder, slackDelivery(string(body)))
+	r.handler.ServeHTTP(recorder, slackDelivery(time.Now(), string(body)))
 	return recorder, "slack." + eventID
 }
 

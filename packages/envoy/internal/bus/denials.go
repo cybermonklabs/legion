@@ -23,10 +23,11 @@ import (
 // publisher sent.
 var publishRefusal = regexp.MustCompile(`Publish to ("(?:[^"\\]|\\.)*")`)
 
-// readPublishRefusal reads err as the server's refusal of a publish (publishRefusal) and answers
-// the subject it names, unquoted, reporting false for an error that names none or whose subject
-// does not unquote.
-func readPublishRefusal(err error) (string, bool) {
+// RefusedPublishSubject is the subject err names the server's refusal of a publish to, unquoted
+// (publishRefusal), and whether err is such a refusal: the violation a connection reports, or an
+// error that carries its text, as ErrPublishDenied does (deniedPublishError). A refusal whose
+// subject does not unquote is none.
+func RefusedPublishSubject(err error) (string, bool) {
 	match := publishRefusal.FindStringSubmatch(err.Error())
 	if match == nil {
 		return "", false
@@ -80,7 +81,7 @@ type publishViolation struct {
 // oldest of the subject's own, so a connection refused publishes to ever new subjects, or ever
 // more of one subject, cannot grow the record without bound.
 func (c *Client) recordPublishDenial(nc *nats.Conn, violation error) bool {
-	subject, ok := readPublishRefusal(violation)
+	subject, ok := RefusedPublishSubject(violation)
 	if !ok {
 		return false
 	}

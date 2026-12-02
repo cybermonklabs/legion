@@ -402,6 +402,7 @@ var (
 	DefaultAssigneeNotFull   = Condition{"default assignee is not a full member"}
 	BlockedByInvalid         = Condition{"blocked_by invalid"}
 	ComponentsInvalid        = Condition{"components invalid"}
+	DueDateInvalid           = Condition{"due_date invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}
 	PriorityInvalid          = Condition{"priority invalid"}
 	LabelsInvalid            = Condition{"labels invalid"}

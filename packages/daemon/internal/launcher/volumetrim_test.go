@@ -624,7 +624,7 @@ func (f *trimFixture) assertPrefixed() {
 // anything at all without it, are volumedelete_test.go's cases, which give the trimmer the
 // deleter the pod runs (entryRemover, volumedelete.go).
 func (f *trimFixture) trimmer() *trimmer {
-	tr := newTrimmer(f.settings, f.trimming, f.send, f.log, f.cover, &pidGuard{})
+	tr := newTrimmer(f.settings, f.trimming, f.send, f.log, f.cover, startRemover(&pidGuard{}, false))
 	f.aim(tr)
 	tr.roots = rebasedOnto(f.root, tr.roots)
 	return tr

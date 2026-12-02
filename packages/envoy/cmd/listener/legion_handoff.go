@@ -210,7 +210,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		Envelope:      target.envelope,
 	}}
 	if target.stampSender {
-		handoff.Envelope.Sender = senderStamp(ctx, h.registry, h.sessions, handoff.Envelope.SourceSession)
+		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
 	}
 	data, err := json.Marshal(handoff.LegionHandoff)
 	if err != nil {
@@ -505,7 +505,7 @@ const legionHandedOffDeliveryStatus = "handed_off"
 // Dispatch's queued copy of one, private.<P>.notifications.agent.<session>); a core delivery and a
 // message stored in the public form name none.
 func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.handoffWindow())
+	ctx, cancel := clock.WithShownTimeout(cfg.handoffClock(), context.Background(), cfg.handoffWindow())
 	defer cancel()
 	var project string
 	if message.mode == durableDelivery {
@@ -548,6 +548,14 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 		return false
 	}
 	return true
+}
+
+// handoffClock is the clock for handoffWindow, or the real clock when none is configured.
+func (cfg listenerDeliveryHandlerConfig) handoffClock() clock.Timeouts {
+	if cfg.handoffGiveUpClock == nil {
+		return clock.Real()
+	}
+	return cfg.handoffGiveUpClock
 }
 
 // handoffWindow is the bound of one hand-off the agent-subject delivery's decision makes

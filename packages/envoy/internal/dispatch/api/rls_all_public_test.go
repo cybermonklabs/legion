@@ -171,8 +171,10 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		// holds: the read learns the head from GitHub, stores it nowhere, and lays it beside the
 		// stored rows (delivery's answeredHeadsRelation), whose stored arm reads only the keys
 		// group G's owner lookups find (plan D6). The server on the request store answers that
-		// head as the baseline does, on one database, with one GitHub.
-		rig, github := readOnlyResultsRig(t)
+		// head as the baseline does, on one database, with one GitHub, each read made at a moment of
+		// the fixture's results clock (standingResultsClock), which both servers read.
+		fixture := readOnlyResultsRig(t)
+		rig, github := fixture.rig, fixture.github
 		issue := issueInRepository(t, rig.handler, "RORP", "acme/widgets", "Opened after the record")
 		uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 		recorded := decodeBody[recordedResult](t, recordResult(t, rig.handler, issue.Key, resultBody("k1", "pass", headCommit, nil)))
@@ -182,19 +184,21 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		baseline := newRecordingMux()
 		served := register(baseline, t.Context(), deps)
 		served.readWorkers = &backgroundWork{}
+		served.resultsClock = fixture.stamps.Now
 		t.Cleanup(func() { waitBackgroundOf(t, served) })
 		caller := newBrokerCaller(t)
 		const token = "a-token-that-only-reads"
 		rig.broker.Says(token, readOnlyToken(caller.jkt))
 		path := "/api/v1/issues/" + issue.Key + "/results"
-		awaitSettledDocuments(t, rig.database)
+		settleAndQuiesce(t, rig, fixture.documents)
 		before := countStoredRows(t, rig.database)
 		var answers []string
 		for _, server := range []struct {
 			who     string
 			handler http.Handler
 		}{{"the baseline", baseline}, {"the request store's server", rig.handler}} {
-			read := readResultsTimed(t, server.who+"'s read-only read", func() *httptest.ResponseRecorder {
+			fixture.stamps.Advance(time.Second)
+			read := readResultsTimed(t, server.who+"'s read-only read", fixture.stamps.Now(), func() *httptest.ResponseRecorder {
 				response := httptest.NewRecorder()
 				server.handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, path, token, nil))
 				return response
@@ -216,7 +220,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		embedder := &fakeEmbedder{vectors: map[string][]float32{rlsMeaningQuery: defaultVector()}}
 		processAllPending(t, world.raw, embedder)
 		pair := newAllPublicPair(t, world, false, func(deps *Deps) { deps.Embedder = embedder })
-		volatile := []volatileMember{{"took_ms", searchTook}}
+		volatile := []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}
 		for _, search := range []struct{ what, target string }{
 			{"the keyword search", "/api/v1/search?q=drive"},
 			{"the meaning search", "/api/v1/search?q=" + strings.ReplaceAll(rlsMeaningQuery, " ", "+")},

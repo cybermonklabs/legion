@@ -191,6 +191,12 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": legionDaemonSessionPrefix + "OTHER"}), Code: apicode.StepWriter},
 		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
 	},
+	"PUT /api/v2/issues/{key}/steps/{id}/commit-set": {
+		{Name: "a start_commit that is no whole commit id", Change: refusalBody("start_commit", headX[:39]), Code: apicode.StepInput},
+		{Name: "a fix_check of a run named a retro", Change: refusalBody("kind", "retro"), Code: apicode.StepInput},
+		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": legionDaemonSessionPrefix + "OTHER"}), Code: apicode.StepWriter},
+		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
+	},
 	"POST /api/v2/artifacts/{id}/edits": {
 		{Name: "a precondition behind the document", Change: refusalBody("precondition", map[string]any{"document": tourStaleDocumentToken}), Code: apicode.PreconditionFailed},
 		{Name: "a precondition naming neither document nor blocks", Change: refusalBody("precondition", map[string]any{}), Code: apicode.InvalidPrecondition},
@@ -229,12 +235,14 @@ var tourRefusals = map[string][]tourRefusal{
 				return request
 			}, Code: apicode.ParentStatusConflict},
 		{Name: "a keyed status change with no credential", Change: refusalKeyedStatusChange, Code: apicode.NoIdentity},
+		{Name: "a due_date that is no calendar day", Change: refusalBody("due_date", "2026-13-01"), Code: apicode.DueDateInput},
 	},
 	"POST /api/v2/issues": {
 		{Name: "a spec that is no Proof document", Change: refusalBody("spec", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
 		{Name: "a spec whose ask breaks its content rule", Change: refusalBody("spec", tourAskBlockBroken), Code: apicode.InvalidAskBlock},
 		{Name: "a spec whose check breaks a rule of a check CI proves", Change: refusalBody("spec", tourCICheckBroken), Code: apicode.InvalidCICheck},
 		{Name: "a token that names another project, into a private project it does not name", Change: refusalCreateInAPrivateProject, Code: apicode.NotFound},
+		{Name: "a due_date that is no calendar day", Change: refusalBody("due_date", "2026-13-01"), Code: apicode.DueDateInput},
 	},
 	"POST /api/v2/issues/{key}/artifacts": {
 		{Name: "content that is no Proof document", Change: refusalBody("content", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
@@ -463,14 +471,14 @@ func refusalAnotherSession(t *testing.T, tour *routeTour, request tourRequest) t
 // other project of the tour's own (liveNamedToken, its project replaced). #4682's rule refuses it
 // as a project that does not exist, the 404 NOT_FOUND of pgx.ErrNoRows (issue_create.go,
 // projectVisibility), which /api/v1 answers too; force keeps the near-copy gate out of the way.
+// The project is public again once the row ends (madePrivateForTheRow), so the rows after it run
+// in a deployment that holds no private project.
 func refusalCreateInAPrivateProject(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	body := maps.Clone(request.Body.(map[string]any))
 	body["force"] = true
 	request.Body = body
-	seedExec(t, tour.database, "the step's project made private", `
-		update projects set owner = 'alice', visibility = 'private' where key = $1
-	`, body["project"])
+	madePrivateForTheRow(t, tour, "the step's project", body["project"].(string))
 	caller := newBrokerCaller(t)
 	token := "a-tour-token-naming-another-project-" + uuid.NewString()
 	answer := liveNamedToken(caller.jkt)
@@ -484,13 +492,12 @@ func refusalCreateInAPrivateProject(t *testing.T, tour *routeTour, request tourR
 // project of the tour's own made private, owned by alice, on a broker token that names one other
 // project (liveNamedToken, its project replaced): such a credential gets 404 PROJECT_NOT_FOUND and
 // records nothing, as the route's description says and /api/v1 answers since #4682
-// (going_routes.go, errProjectNotFound).
+// (going_routes.go, errProjectNotFound). The project is public again once the row ends
+// (madePrivateForTheRow).
 func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	private := tour.project(t)
-	seedExec(t, tour.database, "a project of the tour made private", `
-		update projects set owner = 'alice', visibility = 'private' where key = $1
-	`, private)
+	madePrivateForTheRow(t, tour, "a project of the tour", private)
 	body := maps.Clone(request.Body.(map[string]any))
 	body["project"] = private
 	request.Body = body
@@ -501,6 +508,22 @@ func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRe
 	tour.brokerTokens.Says(token, answer)
 	request.As = tourCaller{Token: token, Broker: caller}
 	return request
+}
+
+// madePrivateForTheRow makes the tour's project key private, owned by alice, and public again once
+// the row t runs ends. A deployment that holds a private project reads every row under its policy
+// (the R5 fast path is an open viewer's only while no project is private), so a later row run while
+// this one's project stayed private would meet row security the tour does not drive: the opened hit
+// another person sends for alice's search would answer as one for a record no search has, not
+// SEARCH_RECORD_NOT_YOURS (TestDispatchRLSReadsWritesAndSearch holds that answer).
+func madePrivateForTheRow(t *testing.T, tour *routeTour, what, key string) {
+	t.Helper()
+	seedExec(t, tour.database, what+" made private", `
+		update projects set owner = 'alice', visibility = 'private' where key = $1
+	`, key)
+	t.Cleanup(func() {
+		seedExec(t, tour.database, what+" made public again", `update projects set visibility = 'public' where key = $1`, key)
+	})
 }
 
 // tourNewerContentVersion is the markdown of a version holding an element no manifest of this

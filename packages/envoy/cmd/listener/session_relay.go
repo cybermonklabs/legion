@@ -993,6 +993,9 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 	listed, err := m.delivery.consumers.ListSessionConsumers(ctx)
 	switch {
 	case err == nil:
+		// The list is one of the session consumers' calls, which only a listener that gives
+		// consumer delivery may make, so its answer says this one does (the task relay waits on it).
+		m.delivery.markConsumerGrantHeld()
 		return listed
 	case consumerGrantRefused(err):
 		if !m.listRefusedLogged {
@@ -1454,7 +1457,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// this rule and the next (edgeWithholds).
 		admission, admitted := m.admission(sessionID)
 		limit := m.limitation(admission)
-		private := m.privateVerdict(admission, admitted, limit, msg.Subject)
+		private := m.privateVerdict(admission, admitted, limit, privateProjectOf(msg.Subject))
 		if private == privateFrameHold {
 			m.holdPrivateFrame(sessionID, msg)
 			continue
@@ -1783,8 +1786,9 @@ const (
 	privateFrameDrop
 )
 
-// privateVerdict is the relay's rule for a frame stored on subject of a session this replica
-// admitted as admission (admitted false for one it holds no admission of; sessionAdmissions),
+// privateVerdict is the relay's rule for a frame of a session this replica admitted as admission
+// (admitted false for one it holds no admission of; sessionAdmissions) stored in the private form
+// of project (privateProjectOf of the frame's subject, "" for a frame in no private form),
 // read against that admission, never the session's stored record, against the view's limitation
 // of the admission's person (limit, read once for the frame), and against the view of
 // envoy_private_projects's answers as they stand now. It is checked at every frame, whatever the
@@ -1816,7 +1820,7 @@ const (
 //
 // A held frame is weighed again when the consumer delivers it again, so it is relayed once the
 // view can answer, or the session registers here.
-func (m *sessionRelays) privateVerdict(admission sessionAdmission, admitted bool, limit limitation, subject string) privateFrameVerdict {
+func (m *sessionRelays) privateVerdict(admission sessionAdmission, admitted bool, limit limitation, project string) privateFrameVerdict {
 	if m.delivery == nil {
 		return privateFramePass
 	}
@@ -1828,7 +1832,6 @@ func (m *sessionRelays) privateVerdict(admission sessionAdmission, admitted bool
 	case !admitted && limit.namesAnyone:
 		return privateFrameHold
 	}
-	project := privateProjectOf(subject)
 	if project == "" {
 		return privateFramePass
 	}
@@ -1840,6 +1843,38 @@ func (m *sessionRelays) privateVerdict(admission sessionAdmission, admitted bool
 	case answer.unknown():
 		return privateFrameHold
 	case !answer.seenBy(admission.projects, admission.person):
+		return privateFrameDrop
+	}
+	return privateFramePass
+}
+
+// taskVerdict is the rule of closing and private projects for a task frame (taskRelay) to
+// sessionID, the holder of a claim whose task value names an issue of project (roleProject of the
+// claim's token, "" for a claim of no project): the frame is weighed as privateVerdict weighs a
+// frame of the session's consumer, on this replica's admission of the session and the view's
+// limitation of its person, each read once here. The value of a project the view answers public
+// is weighed as a frame in no private form, and that of a project it answers private or unknown
+// as a frame in that project's private form, which is the form the project's other messages take
+// (projectAnswer.form), so a session that does not see the project is relayed none of its values
+// and one the view cannot decide yet is relayed none until it can. A limited member's session is
+// then relayed only the values of the projects the member is held to (limitation), as the
+// limited-member rule passes only their frames (limitedFrameVerdict). Nothing is given back to a
+// server here: the caller relays a held value again at the claim's next change or once the view
+// can tell the project (taskRelay.relayKey), and a withheld one at the claim's next change.
+func (m *sessionRelays) taskVerdict(sessionID, project string) privateFrameVerdict {
+	if m.delivery == nil {
+		return privateFramePass
+	}
+	admission, admitted := m.admission(sessionID)
+	limit := m.limitation(admission)
+	inForm := ""
+	if !answerOf(m.delivery.privateProjects, project).public() {
+		inForm = project
+	}
+	if verdict := m.privateVerdict(admission, admitted, limit, inForm); verdict != privateFramePass {
+		return verdict
+	}
+	if admitted && limit.state == limitLimited && !slices.Contains(limit.projects, project) {
 		return privateFrameDrop
 	}
 	return privateFramePass
@@ -2073,6 +2108,22 @@ func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, stre
 	return true
 }
 
+// publishTaskFrame publishes a frame of the task relay (taskRelay.publish), header and data as
+// that relay built them, on sessionID's relay subject, on the session-consumer connection the
+// session's own frames go out on (publishFrame). The frame carries no reply subject, since the
+// task relay asks nothing of the session. A client that does not know task frames (an envoy-client
+// release older than them) answers done to a frame without the session relay's headers when the
+// frame has a reply: under the listener's reply inbox that answer would go where a session's grant
+// admits no publish (natsgrant.Session admits replies only under bus.SessionReplies), and the
+// server would refuse it as a permissions violation.
+func (m *sessionRelays) publishTaskFrame(ctx context.Context, sessionID string, header nats.Header, data []byte) error {
+	return m.delivery.consumers.Publish(ctx, &nats.Msg{
+		Subject: bus.DeliverSubject(sessionID),
+		Header:  header,
+		Data:    data,
+	})
+}
+
 // receiptDeadline is when the oldest frame of run the session has not answered reaches the
 // receipt wait (receiptWait), the mark that frame took before it was sent (relayFrame.sentMark),
 // and whether there is one.
@@ -2269,7 +2320,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 // run still sends it (owedRepositoryGap); a move to another listener before that run loses it,
 // since the entry carries no mark.
 func (m *sessionRelays) reMarkWithheldGap(sessionID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), sendRequestBudget)
+	ctx, cancel := context.WithTimeout(context.Background(), listenerSendRequestBudget)
 	defer cancel()
 	if _, err := m.noteRepositoryGap(ctx, sessionID); err != nil {
 		// noteRepositoryGap notes nothing when its write fails, so this notes the fresh id itself,

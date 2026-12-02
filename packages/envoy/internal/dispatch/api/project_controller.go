@@ -58,8 +58,7 @@ func readProjectController(ctx context.Context, q queryer, key string) (projectC
 }
 
 func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
+	if _, _, err := s.optionalActor(r); err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
@@ -69,7 +68,10 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	// Resolve visibility and read the binding from the same fresh snapshot.
+	// Read the visibility and the binding from the same fresh snapshot, under the request's viewer
+	// (store.ViewerFrom), which withViewer resolved from the caller's credential on the system
+	// store: the row security of projects hides from the request role the private projects the
+	// caller does not see, so a resolution in this transaction would read a deployment without them.
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -77,12 +79,7 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 	key := r.PathValue("key")
-	viewer, err := access.Resolve(ctx, tx, actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !slices.Contains(viewer.Sees, key) {
+	if viewer, _ := store.ViewerFrom(ctx); !slices.Contains(viewer.Sees, key) {
 		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
