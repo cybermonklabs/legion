@@ -172,7 +172,8 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		// stored rows (delivery's answeredHeadsRelation), whose stored arm reads only the keys
 		// group G's owner lookups find (plan D6). The server on the request store answers that
 		// head as the baseline does, on one database, with one GitHub.
-		rig, github := readOnlyResultsRig(t)
+		fixture := readOnlyResultsRig(t)
+		rig, github := fixture.rig, fixture.github
 		issue := issueInRepository(t, rig.handler, "RORP", "acme/widgets", "Opened after the record")
 		uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 		recorded := decodeBody[recordedResult](t, recordResult(t, rig.handler, issue.Key, resultBody("k1", "pass", headCommit, nil)))
@@ -182,19 +183,23 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		baseline := newRecordingMux()
 		served := register(baseline, t.Context(), deps)
 		served.readWorkers = &backgroundWork{}
+		// The baseline reads on the fixture's results clock too, so each read's moment is the
+		// one the test moved that clock to, whichever server makes it.
+		served.resultsClock = fixture.stamps.Now
 		t.Cleanup(func() { waitBackgroundOf(t, served) })
 		caller := newBrokerCaller(t)
 		const token = "a-token-that-only-reads"
 		rig.broker.Says(token, readOnlyToken(caller.jkt))
 		path := "/api/v1/issues/" + issue.Key + "/results"
-		awaitSettledDocuments(t, rig.database)
+		settleAndQuiesce(t, rig, fixture.documents)
 		before := countStoredRows(t, rig.database)
 		var answers []string
 		for _, server := range []struct {
 			who     string
 			handler http.Handler
 		}{{"the baseline", baseline}, {"the request store's server", rig.handler}} {
-			read := readResultsTimed(t, server.who+"'s read-only read", func() *httptest.ResponseRecorder {
+			fixture.stamps.Advance(time.Second)
+			read := readResultsTimed(t, server.who+"'s read-only read", fixture.stamps.Now(), func() *httptest.ResponseRecorder {
 				response := httptest.NewRecorder()
 				server.handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, path, token, nil))
 				return response

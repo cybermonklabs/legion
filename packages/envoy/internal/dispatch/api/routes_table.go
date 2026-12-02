@@ -46,8 +46,9 @@ const (
 	scopeProject writeScope = "project"
 	// scopeSession is a write that belongs to the calling session rather than to any project:
 	// an agent conversation's own artifact, messages and stream frames, the two routes a
-	// session answers its own delivery on, and the caller-private `me` rows. There is no
-	// project to compare, and each row is held to its caller another way, each one read:
+	// session answers its own delivery on, the caller-private `me` rows, and the hit a caller
+	// opened from its own search. There is no project to compare, and each row is held to its
+	// caller another way, each one read:
 	//
 	//   - The rows whose path names a session — the `agents/{session_id}` writes and
 	//     `PUT /api/v1/me/agents/{session_id}/state` — are held to it by withinSessionScope,
@@ -65,6 +66,10 @@ const (
 	//     and `403 REPLY_FORBIDDEN`.
 	//   - The `me` token rows name no session at all: they are the calling person's, read and
 	//     written by a credential holding the `person` scope and keyed on that person.
+	//   - `POST /api/v1/search-records/{id}/opened-hits` and its /api/v2 path name a search,
+	//     which may span every project and whose record names none, and refuse a search whose
+	//     record names another caller than the one reporting the hit, `403 SEARCH_RECORD_NOT_YOURS`
+	//     (search_opened_hits.go).
 	scopeSession writeScope = "session"
 	// scopeDeployment is a write that belongs to the deployment rather than to any project: a
 	// credential that names one project may not create another or change a deployment-wide

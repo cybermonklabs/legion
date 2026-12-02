@@ -757,6 +757,15 @@ const blockEmbeddingStatesStatement = `
 		where e.kind = $1 and e.id in (select found.id from public.dispatch_owner_windows($1, $2) found)
 		group by covered.block_id`
 
+// EmbeddedTextVersion is the version of the text Dispatch embeds for meaning search: an issue's
+// title and the head of its spec (issue_embedding_text), and the windows of blocks this file
+// writes (WriteDocumentWindows and the windows of comments, messages and asks). Today one text is
+// embedded, version 1. A search's record names it beside the embedder's identity as the vector set
+// that answered (api's search record), and it is an input of the search's pipeline version
+// (api's searchPipelineInputs), so a change of the embedded text changes the version a record
+// names.
+const EmbeddedTextVersion = 1
+
 // WriteDocumentWindows writes the windows of document artifactID's blocks in the caller's
 // transaction, which holds the document's owner, and stamps the state those blocks are in
 // beside them, so the window arm can tell these windows from ones an older build left behind:

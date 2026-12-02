@@ -23,12 +23,7 @@ import (
 // nothing at the cap, one name and 2 reads. The same holds when a call that creates nothing comes
 // between the refused creates, as a Resolve does: its Step 0 retires the candidate the refused
 // Ensure left open (abandon), and that retirement drops too, so 200 Ensures each followed by a
-// Resolve, 15 s apart, keep one name and read at most 2 infos a call. Before, each call at the cap
-// added two names, its refused candidate and the last call's, that nothing but a Cleanup removed,
-// and read them all: after 200 calls 30 s apart, 399 retired names, a 42,486-byte record and 399
-// info reads on the last call (the reviewer's measurement on this harness); and Step 0's abandon
-// dropped nothing, so the Ensure and Resolve pairs reached 200 names and 21,392 bytes (the
-// reviewer's probe).
+// Resolve, 15 s apart, keep one name and read at most 2 infos a call.
 func TestAKeyRefusedAtEveryCallKeepsABoundedRecord(t *testing.T) {
 	const key, calls, maxBytes = "ses-refused", 200, 1024
 	full := func(h *harness) error {

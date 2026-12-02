@@ -68,11 +68,8 @@ type Shape struct {
 	Refusal string
 }
 
-// Grow is the shape at full size (Grown): the bytes a write of it sends.
 func (s Shape) Grow() string { return s.Body(s.Grown) }
 
-// nestedItems is depth list items, each indented one level deeper than the item before it, so the
-// item on line i opens a list and an item inside the i-1 lists and items above it.
 func nestedItems(depth int) string {
 	var body strings.Builder
 	for level := range depth {
@@ -82,8 +79,6 @@ func nestedItems(depth int) string {
 	return body.String()
 }
 
-// nestedRefusal is how a write nesting its blocks past MaxNesting is refused, the block past the
-// bound standing on line.
 func nestedRefusal(line int) string {
 	return fmt.Sprintf("line %d opens a block inside %d blocks", line, MaxNesting)
 }
@@ -127,8 +122,6 @@ func Shapes() []Shape {
 	// with an `A` (equal up to case) and the label with a `q` (equal to none), so each of the
 	// parser's three ways of reading a reference is taken a third of the time.
 	const footnotePair = len("[^a0000] ") + len("[^a0000]: x\n")
-	// The bangs' line ends the body's first paragraph, and the definition its carets would name
-	// follows it.
 	const bangDefinition = "\n\n[^a]: d\n"
 	return []Shape{
 		{

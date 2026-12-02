@@ -272,11 +272,11 @@ the consumer with no stored state clamps a start past its own last stream sequen
 sequence plus one (2.10.29's server/consumer.go, `selectStartingSeqNo`), so a replica that had not
 yet stored the stream's last messages when it created the consumer redelivers from its own last
 sequence plus one once it leads the consumer. That is redelivery, never loss, and it comes to
-fixed and fresh names alike. nats-server 2.15.1, the hub's version, clamps only a consumer created
-with no start sequence, so it does not redeliver so; the forced-order rows on 2.10.29 wait for
-every copy to store the stream's last message before each such create. And a hub whose only
-fresh-mode listeners are edge listeners never leaves replay mode after a recovery: only a shared
-listener's sweep ends it (Recovery, below), so every key with no record keeps starting at
+fixed and fresh names alike. nats-server 2.15.1 and 2.15.3, the hubs' versions, clamp only a
+consumer created with no start sequence, so they do not redeliver so; the forced-order rows on
+2.10.29 wait for every copy to store the stream's last message before each such create. And a hub
+whose only fresh-mode listeners are edge listeners never leaves replay mode after a recovery: only
+a shared listener's sweep ends it (Recovery, below), so every key with no record keeps starting at
 `replay_from`, never at its first-create rule, until a shared listener's sweep runs there or the
 operator rewrites the sentinel.
 

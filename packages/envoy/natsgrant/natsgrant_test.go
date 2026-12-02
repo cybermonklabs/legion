@@ -76,6 +76,11 @@ func withStateBuckets(t *testing.T, want set, machineID string) set {
 	return want
 }
 
+// withPublish is s with entries after its publish list, in a list of its own.
+func withPublish(s set, entries []string) set {
+	return set{Publish: slices.Concat(s.Publish, entries), Subscribe: s.Subscribe}
+}
+
 // knownSessionPurge is the other entry every set built on listenerGrant has gained since the merge
 // base the fixture records, beside the state buckets' subjects (withStateBuckets): the
 // known-session store's purge of its replaced chunks' markers (internal/kvchunk,
@@ -101,10 +106,12 @@ func sinceMergeBase(t *testing.T, base set, name string) set {
 // the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
 // are the listener state and last-seen buckets' subjects (withStateBuckets) and the
 // known-session bucket's purge (sinceMergeBase), each added to every set built on listenerGrant,
-// the two durables Dispatch gained (withLegionStateDurables), added to the Dispatch set alone, and
-// the selection bucket's reads and writes that Listener and ListenerHost end with
-// (withSelectionBucket), which the fresh consumer naming mode needs, so every row compares the
-// full list.
+// the two durables Dispatch gained (withLegionStateDurables), added to the Dispatch set alone, the
+// Legion daemons' task bucket, and the selection bucket. The listener's two sets end their
+// publish list with the task bucket's reads (listenerTaskBucketReads) and then the selection
+// bucket's reads and writes (withSelectionBucket), which the fresh consumer naming mode needs,
+// while Host, Dispatch, the session's set and the daemon's gain nothing of either. So every row
+// compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -114,8 +121,8 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 			want set
 			got  natsgrant.Permissions
 		}{
-			"Listener":     {withSelectionBucket(withStateBuckets(t, base.Listener[id], id)), natsgrant.Listener(id)},
-			"ListenerHost": {withSelectionBucket(withStateBuckets(t, base.ListenerHost[id], id)), natsgrant.ListenerHost(id)},
+			"Listener":     {withSelectionBucket(withPublish(withStateBuckets(t, base.Listener[id], id), listenerTaskBucketReads)), natsgrant.Listener(id)},
+			"ListenerHost": {withSelectionBucket(withPublish(withStateBuckets(t, base.ListenerHost[id], id), listenerTaskBucketReads)), natsgrant.ListenerHost(id)},
 			"Dispatch":     {withLegionStateDurables(t, withStateBuckets(t, base.Dispatch[id], id)), natsgrant.Dispatch(id)},
 			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
 		} {
@@ -680,13 +687,14 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 // notification topic, the finite list of the edge's own subjects - the agent subjects, each
 // project's role subjects, the relay subjects, every edge machine's relay receipts, the resume
 // lane, and the exception lanes of the agent subjects and of each project's role subjects - and no
-// create or update of the stream or of any bucket's stream, no direct get of any bucket, and none
-// of the calls of the listener state bucket (ListenerState) or of the last-seen bucket
-// (LastSeen), which the edge's grant never holds; and in place of the write of every key of the
-// selection bucket, a session's record (a key of one token) and its own durable's record. In
-// subscribe: its own machine's inbox prefix in place of every reply inbox, every session's relay
-// subject and its own machine's relay receipts, and neither role-lane queue group. Its publish
-// deny is Listener's. So a change to Listener reaches Edge, and the golden above says that it did.
+// create or update of the stream or of any bucket's stream, no direct get of any bucket, none of
+// the calls of the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen),
+// and none of the task bucket's reads (listenerTaskBucketReads), all of which Listener holds and
+// the edge's grant never does; and in place of the write of every key of the selection bucket, a
+// session's record (a key of one token) and its own durable's record. In subscribe: its own
+// machine's inbox prefix in place of every reply inbox, every session's relay subject and its own
+// machine's relay receipts, and neither role-lane queue group. Its publish deny is Listener's. So
+// a change to Listener reaches Edge, and the golden above says that it did.
 func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 	for _, id := range []string{"m", "example-hub"} {
 		require.Equal(t, "_INBOX_envoy_edge_"+id, natsgrant.EdgeInboxPrefix(id), "EdgeInboxPrefix(%q)", id)
@@ -696,9 +704,9 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 			state := slices.Concat(natsgrant.ListenerState(id), natsgrant.LastSeen())
 			require.Equal(t, "notifications.>", listener.Publish[0])
 			kept := slices.DeleteFunc(slices.Clone(listener.Publish[1:]), func(entry string) bool {
-				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry)
+				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry) || slices.Contains(listenerTaskBucketReads, entry)
 			})
-			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state), "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, and the listener state and last-seen buckets' calls", id)
+			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state)-len(listenerTaskBucketReads), "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, the listener state and last-seen buckets' calls, and the task bucket's reads", id)
 			selection := slices.Index(kept, "$KV.envoy_session_consumers.>")
 			require.NotEqual(t, -1, selection, "Listener(%q) writes every key of the selection bucket", id)
 			kept = slices.Replace(kept, selection, selection+1, "$KV.envoy_session_consumers.*", "$KV.envoy_session_consumers.durable.listener-"+id)
