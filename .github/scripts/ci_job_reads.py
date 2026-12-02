@@ -870,22 +870,24 @@ AIRLOCK_AXIOMS_STEP = "Print the theorems' axioms"
 AIRLOCK_AXIOMS_SCRIPT = f"{ENVOY}/scripts/airlock-lean-axioms.sh"
 # The airlock-lean job's mutants step, behind a narrow filter of its own (airlock_mutants), so it
 # runs only when the airlock's own files change. The script applies one patch at a time inside a
-# copy of packages/envoy and requires that copy to fail, so each of its go test lines runs under
-# .github/scripts/go-test.sh with the package written out, and the four runs below are the four
-# packages whose tests a mutant is held to. Their test closures hold each package's testdata, the
-# mutant patches and the fuzz seed corpus among it.
+# copy of packages/envoy and requires that copy to fail, each go command of it with the package
+# written out, and the four runs below are the four packages whose tests a mutant is held to.
+# Their test closures hold each package's testdata, the mutant patches and the fuzz seed corpus
+# among it.
 AIRLOCK_MUTANTS_STEP = "Mutants of the airlock, its proxy, its policy and its request states"
 AIRLOCK_MUTANTS_SCRIPT_PATH = f"{ENVOY}/scripts/airlock-mutants.sh"
-# Each package of the script, with the go test line that runs it: the comparison fuzz test for the
-# model's own package, and named_go_test's one line per package for the rest. Each takes a
-# -timeout of its own, so a mutant that makes a test wait is caught in seconds rather than at go
-# test's default ten minutes, which once ran this step past the job's timeout
-# (dispatch://INFRA-5796); the script's header says where each bound comes from.
+# Each package of the script, with the go command that compiles its tests: the comparison fuzz
+# test for the model's own package, run under .github/scripts/go-test.sh with a -timeout of a
+# minute, and build_tests' `go test -c` of one test binary per package for the rest, whose each
+# named test the script runs alone, in each run of TestMain it is held to, under the deadline
+# AIRLOCK_MUTANT_RUN_TIMEOUT gives (90s by default) and a kill a minute past it, so a mutant that
+# makes a test wait ends at that deadline rather than at go test's default ten minutes, which once
+# ran this step past the job's timeout (dispatch://INFRA-5796); the script's header says more.
 AIRLOCK_MUTANTS_RUNS = {
     "./internal/cipher/proxyrules/": '"$GO_TEST" go test -count=1 -timeout "$COMPARE_TIMEOUT" -run FuzzAirlock ./internal/cipher/proxyrules/',
-    "./internal/cipher/proxy/": '"$GO_TEST" go test -count=1 -timeout "$timeout" -run "$2" ./internal/cipher/proxy/',
-    "./internal/cipher/policy/": '"$GO_TEST" go test -count=1 -timeout "$timeout" -run "$2" ./internal/cipher/policy/',
-    "./internal/cipher/requests/": '"$GO_TEST" go test -count=1 -timeout "$timeout" -run "$2" ./internal/cipher/requests/',
+    "./internal/cipher/proxy/": 'go test -c -o "$bin" ./internal/cipher/proxy/',
+    "./internal/cipher/policy/": 'go test -c -o "$bin" ./internal/cipher/policy/',
+    "./internal/cipher/requests/": 'go test -c -o "$bin" ./internal/cipher/requests/',
 }
 
 
@@ -3474,9 +3476,43 @@ def refgen_api_reads(why):
     return [Read(path, why) for directory in REFGEN_API for path in files_but_tests(directory)]
 
 
+def model_validation_reads(why):
+    """Read the generated model inputs, including parents of deleted or renamed paths."""
+    try:
+        globs = Path("tests/models/reads.txt").read_text(encoding="utf-8").splitlines()
+        if not globs or globs != sorted(set(globs)):
+            raise ValueError("expected a sorted, nonempty list of distinct model reads")
+        found = []
+        for glob in globs:
+            if glob == "**":
+                return [Read("**", why)]
+            spelling = glob.removesuffix("/**")
+            parts = spelling.split("/")
+            if any(part in ("", ".", "..") for part in parts):
+                raise ValueError("expected a repository-relative path or directory glob")
+            path = Path(spelling)
+            for i, part in enumerate(parts):
+                if not re.fullmatch(r"[\w. -]+", part):
+                    # A glob cannot spell this component. Keep its whole safe parent directory.
+                    path = Path(*parts[:i])
+                    if not path.is_dir():
+                        path = next(parent for parent in path.parents if parent.is_dir())
+                    break
+            if not path.exists():
+                path = next(parent for parent in path.parents if parent.is_dir())
+            if path == Path("."):
+                return [Read("**", why)]
+            found.append(Read(f"{path}/**" if path.is_dir() else path.as_posix(), why))
+    except (OSError, ValueError, StopIteration):
+        # A malformed list must not hide any input. The Go test reports the stale list.
+        return [Read("**", why)]
+    return found
+
+
 # The sets a //ci:reads-set line of a test file names: each computed from the tree, or shared
 # with gates that declare the same read, so it is written once.
 READ_SETS = {
+    "model_validation": model_validation_reads,
     "envoy_client_dep": envoy_client_dep,
     "refgen_api": refgen_api_reads,
 }

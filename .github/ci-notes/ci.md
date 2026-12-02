@@ -3557,9 +3557,10 @@ step runs in legs by area, beside a job of the other steps
 ## Why envoy-go leg 6 installs Quint
 
 Leg 6 runs `modelreplay`, which checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
+It also runs `modelreplay/fixturelock`, which checks that the fixture's Go lock agrees with traces from its Quint model.
 The install step runs only in leg 6 and does not install Java.
-Leg 6 holds it: legs 4 and 5 each run one group of `internal/dispatch/legion`'s tests, and go_legs.py gives such a group a leg of its own.
-If the package moves to another leg without the install step, the test fails when it cannot find Quint.
+Leg 6 holds them: legs 4 and 5 each run one group of `internal/dispatch/legion`'s tests, and go_legs.py gives such a group a leg of its own.
+If either package moves to another leg without the install step, its test fails when it cannot find Quint.
 
 ## Why envoy's Go tests run in legs
 
@@ -3781,10 +3782,13 @@ as the other jobs do.
 The parity fuzz of envoy-go-checks keeps the events of its own run of pmdoc's test binary the
 same way, in parity-fuzz-dump.jsonl of that directory
 (packages/proof-editor/scripts/parity-fuzz.ts). The mutants of airlock-lean keep theirs there
-too: those go tests do run under go-test.sh, and packages/envoy/scripts/airlock-mutants.sh names
-each run's file itself (airlock-mutants-<mutant>.jsonl, with .baseline.jsonl for the unmutated
-run of the same tests and .compare.jsonl for the comparison fuzz test), since the copy of the
-tree each mutant runs in is removed with the run.
+too, in files packages/envoy/scripts/airlock-mutants.sh names itself, since the copy of the tree
+each mutant runs in is removed with the run: its comparison fuzz test runs under go-test.sh,
+into airlock-mutants-<mutant>.compare.jsonl, and each named test's test binary run turns its
+output into events the same way, with `-test.v=test2json` and `go tool test2json -t -p`,
+appending them to airlock-mutants-<mutant>.jsonl for the mutated copy or
+airlock-mutants-<mutant>.baseline.jsonl for the unmutated one, with a proxy run's protocol
+(.http-1.1 or .h2) before the .jsonl.
 
 The base revision the script compares against is the merge group's base sha, and on any other run
 the checked-out commit's parent: on a pull request GitHub's merge commit's first parent, since the
@@ -4462,16 +4466,20 @@ a failed test of a run whose check passed runs once more; a check that fails wit
 rerun as any failed test is.
 go-test.sh also fails a package that failed with no test failing whatever a rerun did.
 GO_TEST_RETRY=off is the switch that takes the retry away from a run whose expected result is a
-failure (airlock-mutants.sh against a mutant) or whose -run a rerun of the root test would widen
-(kind's runtime legs), where a job runs such a run under go-test.sh. airlock-mutants.sh sets it
-itself, for every go test it runs: the mutants step of airlock-lean runs that script, and so does
-its own harness, over a fixture tree and a stand-in go; kind's runtime legs are no job of ci.yaml.
+failure (airlock-mutants.sh's comparison fuzz test against a mutant) or whose -run a rerun of the
+root test would widen (kind's runtime legs), where a job runs such a run under go-test.sh.
+airlock-mutants.sh sets it itself for that comparison, the one go test it runs under go-test.sh:
+the mutants step of airlock-lean runs that script, and so does its own harness, over a fixture
+tree and a stand-in go. Its named tests' test binary runs and the `go test -c` that builds each
+binary do not go through go-test.sh, so no retry reaches them; kind's runtime legs are no job of
+ci.yaml.
 packages/envoy/scripts/forced-order.test.sh sets it off for every run of forced-order.sh it makes,
 since its fixtures fail on purpose and each case reads one attempt. Beside that harness and
 go-test.sh's own, which sets the event and GO_TEST_RETRY each case needs, the runs CI makes under
-go-test.sh whose expected result is a failure are airlock-lean's mutants and those of
-packages/envoy/scripts/database-skips.test.sh (envoy-go-skips), through database-skips.sh: each
-mutant's test and each planted test fails on every attempt or panics on its -timeout, and
+go-test.sh whose expected result is a failure are airlock-lean's mutants' comparison fuzz tests
+and those of packages/envoy/scripts/database-skips.test.sh (envoy-go-skips), through
+database-skips.sh: each mutant's comparison and each planted test fails on every attempt or panics
+on its -timeout, and
 database-skips.test.sh's stand-in gotestsum writes no jsonfile on any event, so a merge group's
 rerun changes no verdict. The command keeps its own words, so
 check-ci-filters.sh, the test-reach search and go-test-step-expansion.py read it with the

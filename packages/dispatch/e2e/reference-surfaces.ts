@@ -140,8 +140,8 @@ export const SESSION_REFERENCE = `dispatch://agent/${SESSION_ID}`;
 export const ROLE_TOKEN = "reference-reviewer";
 export const ROLE_REFERENCE = `dispatch://role/${ROLE_TOKEN}`;
 
-/** The session the world's live list holds. */
-const referenceSession: FakeSession = {
+/** The session the world's live list holds, which a row that sets the list again keeps in it. */
+export const referenceSession: FakeSession = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/srv/reference",
   machine_id: "box-reference",

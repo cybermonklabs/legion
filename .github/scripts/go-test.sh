@@ -54,19 +54,21 @@
 #     more. A check that fails without the line is rerun as any failed test is.
 # The line stops the rerun as a panic does, and gotestsum exits 3.
 # GO_TEST_RETRY=off turns the retry off on any event. It is the switch for a run whose expected
-# result is a failure (each run of packages/envoy/scripts/airlock-mutants.sh against a mutant) or
-# whose -run a rerun of the root test would drop (kind's runtime legs), where a job runs such a run
-# under this script. airlock-mutants.sh sets it itself, for every go test it runs: the mutants
-# step of ci.yaml's airlock-lean job runs that script, and so does its own harness, over a
-# fixture tree and a stand-in go. kind's runtime legs are no job of ci.yaml.
+# result is a failure (packages/envoy/scripts/airlock-mutants.sh's comparison fuzz test against a
+# mutant) or whose -run a rerun of the root test would drop (kind's runtime legs), where a job runs
+# such a run under this script. airlock-mutants.sh sets it itself for that comparison, the one go
+# test it runs under this script: the mutants step of ci.yaml's airlock-lean job runs that script,
+# and so does its own harness, over a fixture tree and a stand-in go. The script's named tests run
+# as test binary runs of their own, built by a `go test -c` and none of them under this script, so
+# no retry reaches them. kind's runtime legs are no job of ci.yaml.
 # packages/envoy/scripts/forced-order.test.sh sets it off for every run of forced-order.sh it
 # makes, since its fixtures fail on purpose and each case reads one attempt. Beside that harness
 # and this script's own, which sets the event and GO_TEST_RETRY each case needs, the runs CI makes
-# under this script whose expected result is a failure are airlock-lean's mutants (above) and
-# those of packages/envoy/scripts/database-skips.test.sh (envoy-go-skips), through
-# database-skips.sh: each mutant's test and each planted test fails on every attempt or panics on
-# its -timeout, and database-skips.test.sh's stand-in gotestsum writes no jsonfile on any event,
-# so a merge group's rerun changes no verdict.
+# under this script whose expected result is a failure are airlock-lean's mutants' comparison fuzz
+# tests (above) and those of packages/envoy/scripts/database-skips.test.sh (envoy-go-skips),
+# through database-skips.sh: each mutant's comparison and each planted test fails on every attempt
+# or panics on its -timeout, and database-skips.test.sh's stand-in gotestsum writes no jsonfile on
+# any event, so a merge group's rerun changes no verdict.
 # GO_TEST_RETRY=on turns the retry on on any event, for a workflow_dispatch run that proves the
 # retry as a merge group would.
 #

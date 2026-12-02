@@ -141,10 +141,12 @@ jobs:
       # packages/envoy and required to fail there. BROKER_TEST_DATABASE_URL names the Postgres
       # above, so no request-state mutant reads SKIPPED or UNKNOWN: a mutant nobody ran is
       # neither caught nor missed, and the script exits 3 for one.
-      # It takes about 10 minutes: each mutant's go test runs under a -timeout read from the
-      # unmutated run of the same tests, so a mutant that makes a test wait is caught in seconds,
-      # where go test's default ten minutes once ran this step 27 minutes and past the job's
-      # timeout above (dispatch://INFRA-5796).
+      # Each named test of a proxy, policy or request-state mutant runs in a test binary run of its
+      # own, in each run of TestMain it is held to, under the script's deadline
+      # (AIRLOCK_MUTANT_RUN_TIMEOUT, 90s by default) and a kill a minute past it, and the comparison
+      # fuzz test of a go-* or lean-* mutant under a -timeout of a minute, so a mutant that makes a
+      # test wait ends at its deadline, where go test's default ten minutes once ran this step 27
+      # minutes and past the job's timeout above (dispatch://INFRA-5796).
       - name: Mutants of the airlock, its proxy, its policy and its request states
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"airlock_mutants"')
         env:

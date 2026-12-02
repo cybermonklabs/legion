@@ -698,44 +698,72 @@ defect as a unified diff; for each, the script copies `packages/envoy` to a fres
 comparison fuzz test over the committed seed corpus, a `lean-*.patch` under `lake build` or, when
 it still builds, that same comparison against the mutated model, and a `proxy-*.patch`,
 `policy-*.patch` or `requests-*.patch` under every test its own `# must fail: <Test>` lines name,
-in that package. A `requests-*.patch` needs the Postgres `BROKER_TEST_DATABASE_URL` names. Without
-one it is not run: it prints `UNKNOWN:`, the summary names it, and the run exits 3, so a check that
-reads the exit never takes a mutant nobody ran for a caught one. `--skip-database-mutants` leaves
-those mutants out on purpose: each prints `SKIPPED:`, the summary lists them, and they alone do not
-make the run exit 3. Each `proxy-*`, `policy-*` and `requests-*` mutant's named tests run first on
-an unpatched copy and must pass there: one that fails there (a database that refuses connections,
-a test broken on the head) is reported `UNKNOWN:` and not run, since its failure would read as a
-catch. A `go-*` or `lean-*` mutant whose comparison has no executable model to start (a `lean-*`
-build that passed and wrote none), or that `testprereq.Require` fails for want of its model, is
-reported `UNKNOWN:` too, since no case reached a model. So is a `go-*` mutant whose comparison
-fails in this checkout's own model — it does not start or answer a case, or the run times out —
+in that package. By default, a `proxy-*.patch` must fail each of those tests in both runs of the
+proxy package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-only one: a named
+test that passes, skips or ends with no verdict in either run is not a catch, and the `FAIL:` line
+names the test and the run, and for a run with no verdict what ended it: its deadline or a kill,
+or the test binary itself, with its exit status. A `requests-*.patch` needs the Postgres
+`BROKER_TEST_DATABASE_URL` names. Without one it is not run: it prints `UNKNOWN:`, the summary
+names it, and the run exits 3, so a check that reads the exit never takes a mutant nobody ran for a
+caught one.
+`--skip-database-mutants` leaves those mutants out on purpose: each prints `SKIPPED:`, the summary
+lists them, and they alone do not make the run exit 3. Each `proxy-*`, `policy-*` and `requests-*`
+mutant's named tests run first on an unpatched copy and must pass there, a proxy mutant's in both
+runs: one that fails there (a database that refuses connections, a test broken on the head) is
+reported `UNKNOWN:` and not run, since its failure would read as a catch. A `go-*` or `lean-*`
+mutant whose comparison has no executable model to start (a `lean-*` build that passed and wrote
+none), or that `testprereq.Require` fails for want of its model, is reported `UNKNOWN:` too, since
+no case reached a model. So is a `go-*` mutant whose comparison fails in this checkout's own model
+— it does not start or answer a case, or the comparison's `-timeout` of a minute ends the run —
 rather than on a case the two sides disagree on, since that model is no part of the mutant; a
 `lean-*` mutant's model is the mutated one, so its failing there is a catch. A run in which no
 mutant ran exits 3. A mutant nothing catches fails the run.
 
-Each `go test` it runs takes a `-timeout` of its own, so a mutant that makes a test wait reads as
-caught in seconds rather than at go test's default ten minutes, which once ran the CI step 27
-minutes and past its job's timeout (dispatch://INFRA-5796). A mutant's run is bounded by the
-unmutated run of the same tests: five times their time there, plus the half minute
-`internal/testwait`'s waits give up before the test binary's deadline, and never under a minute.
-The comparison fuzz test, which runs in no unmutated copy here, takes that minute. A test still
-running when its bound ends the binary counts as one the mutant made fail — go test's alarm
-panics and names it, and prints no `--- FAIL:` line for it — while a named test that had not
-started reads, as ever, as one that did not run; a `go-*` mutant's comparison is the exception,
-reported `UNKNOWN:` as above, since the hang may be the model's.
+If a proxy mutant's defect affects only one protocol, add one `# fails in: http/1.1` or
+`# fails in: h2` line to its header. Say in the header why only that run is affected.
+Each named test must fail in that run. The script does not run the other protocol on the patched
+copy. Each test must still pass in both runs on the unpatched copy. The script refuses any other
+value, more than one `# fails in:` line, or a `# fails in:` line in a policy or requests mutant.
+The `PASS:` line names the runs that caught the mutant.
+
+Each named test of a `proxy-*`, `policy-*` or `requests-*` mutant runs in a test binary run of its
+own (`go test -c` once per package of the unpatched copy and once per run of a mutant, then the
+binary with `-test.run '^<Test>$'`), in each run it is held to, under a deadline of its own:
+`-test.timeout` from `AIRLOCK_MUTANT_RUN_TIMEOUT`, whole seconds or minutes above `30s` (`90s` by
+default; a wait of `internal/testwait` gives up 30 s before the deadline, so a row caught by a
+give-up fails 60 s into its run), with a kill a minute past it.
+For the proxy runs it sets `AIRLOCK_PROXY_TEST_PROTOCOL` to `http/1.1` or `h2`, which
+makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMain` runs both. One
+`go test` of all the named tests would not do: a row whose wait gives up in the HTTP/1.1 run spends
+the deadline of every later named test, and `go test` kills the binary in the h2 run before that
+run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first named test alone.
+
+Each run keeps its test2json events in a file of its own: `airlock-mutants-<mutant>.jsonl` for a
+mutant's named tests on the patched copy, `airlock-mutants-<mutant>.baseline.jsonl` for them on
+the unpatched one, with the protocol before `.jsonl` for a proxy run (`.http-1.1` or `.h2`), and
+`airlock-mutants-<mutant>.compare.jsonl` for the comparison fuzz test. Each named test's binary
+runs with `-test.v=test2json`, and `go tool test2json -t -p` turns its output into the events it
+appends to its file and back into the text `-test.v` prints, which is what the script reads.
+On CI the files are in `$RUNNER_TEMP/go-test-events`, which the `airlock-lean` job's step "Upload
+the go test events" keeps for the job's artifact. Locally they are under the script's temporary
+directory, deleted on exit.
 
 ```bash
-AIRLOCK_MODEL=<the built airlock-model> BROKER_TEST_DATABASE_URL=<a Postgres server> \
+BROKER_TEST_DATABASE_URL=<a Postgres server> \
   packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [<name>...]
 ```
 
+The `go-*` mutants compare against the model this checkout built, at
+`internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model` (`lake build` in
+`internal/cipher/proxyrules/lean`); the script reads no `AIRLOCK_MODEL` of its caller's.
 With no name it runs every mutant; a name is a patch's file name with or without
-`.patch`. Every `go test` it runs goes through `.github/scripts/go-test.sh` with the retry off
-(a run against a mutant is expected to fail), so it needs `go`, `gotestsum` and `jq`, and GNU
-`patch` or `git` to apply the patches. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:`
-line per mutant. It exits 1 when any was not caught, else 3 when any was not run or none ran,
-else 0, and 2 when one of those tools is missing, or the model mutants need `lake` and it is not
-installed. `ci.yaml`'s `airlock-lean` job runs it in its
+`.patch`. The comparison fuzz test runs under `.github/scripts/go-test.sh` with the retry off
+(a run against a mutant is expected to fail). It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or
+`SKIPPED:` line per mutant. It exits 1 when any was not caught, else 3 when any was not run or
+none ran, else 0, and 2 when a tool it needs is missing (`go`, `jq`, GNU `patch` or `git`,
+`gotestsum` for the `go-*` and `lean-*` mutants, coreutils `timeout` for the `proxy-*`,
+`policy-*` and `requests-*` mutants, and `lake` for the model mutants) or
+`AIRLOCK_MUTANT_RUN_TIMEOUT` is not a deadline it takes. `ci.yaml`'s `airlock-lean` job runs it in its
 step "Mutants of the airlock, its proxy, its policy and its request states", behind the
 `airlock_mutants` filter, which names the patches, this script and the packages whose tests a
 mutant is held to, so the step runs only when one of them changes; that job's step before it
