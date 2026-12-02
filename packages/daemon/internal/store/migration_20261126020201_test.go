@@ -23,9 +23,9 @@ const queueEventsRelease = "the release that keeps each merge-queue timeline eve
 // succeeds. Its way back drops both tables, deletes queue_timeline_read rows (the kind
 // 20261126190955 admits), drops the added column, deletes the queue row of signal_inputs and
 // deletes this version row so a roll-forward runs the file again. The file writes no list of the
-// outbox's kind check, so the roll forward succeeds over a merge_holds_changed row the earlier
-// release queued while it ran: a list written again here, which could not name that kind, would
-// refuse the row and stop Migrate (SQLSTATE 23514).
+// outbox's kind check, so the roll forward succeeds over a retro_bound row the earlier release
+// queued while it ran, a kind 20261126164240, above this version, adds: a list written again here,
+// which could not name that kind, would refuse the row and stop Migrate (SQLSTATE 23514).
 func TestTheQueueEventsArriveWith20261126020201AndTheirWayBackLetsThemComeAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -111,8 +111,8 @@ func TestTheQueueEventsArriveWith20261126020201AndTheirWayBackLetsThemComeAgain(
 	if got := append(append(rowsAsText(t, store, tables), rowsAsText(t, store, version)...), rowsAsText(t, store, timelineReads)...); !reflect.DeepEqual(got, []string{"0", "0", "0"}) {
 		t.Fatalf("after the way back queue_events and queue_progress, version row and queue_timeline_read rows = %v, want none of them", got)
 	}
-	if err := exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('merge_holds_changed', 'LEGION-208', '{}', 0, now(), '')`); err != nil {
-		t.Fatalf("queue the earlier release's merge_holds_changed row after the way back: %v", err)
+	if err := exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1, 'LEGION-208', '{}', 0, now(), '')`, string(record.OutboxKindRetroBound)); err != nil {
+		t.Fatalf("queue the earlier release's retro_bound row after the way back: %v", err)
 	}
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
