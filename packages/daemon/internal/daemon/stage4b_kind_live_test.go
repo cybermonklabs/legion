@@ -615,8 +615,7 @@ func (r *stage4bLive) childRelease() {
 		t.Errorf("the root's pod %s changed from uid %s to %s across %s's release (%v)", r.rootPod, root.UID, now.UID, r.child1, err)
 	}
 	// The daemon logs the deletion once the API server has answered it, so the line can land a
-	// moment after the Sandbox, the pod and the disk read gone (CI run 44656539661: 02:17:01.77,
-	// after the read above returned).
+	// moment after the Sandbox, the pod and the disk read gone, after the read above returned.
 	r.await("the daemon to log its deletion of "+r.child1+"'s Sandbox", time.Minute, kindSlowPoll, func() bool {
 		return len(r.logged(stage4bDeleted, map[string]string{"issue": r.child1})) > 0
 	})

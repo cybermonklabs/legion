@@ -962,14 +962,14 @@ It brings the rig up on the machine it runs on, clones a private repository of t
 It runs on an amd64 Linux machine with Docker, with `kubectl`, `go`, `git`, `bash`, `curl`, `zstd`, `tar` and `sha512sum` on `PATH`, and it fetches kind's and gVisor's releases and the node image itself.
 A missing prerequisite skips it, naming what is missing, so `go test` exits 0; under `GITHUB_ACTIONS=true` a missing prerequisite fails it instead.
 It starts the worker image of the docker archive that `LEGION_TEST_KIND_IMAGE_ARCHIVE` names, whose manifest digest is in the file at the archive's path with `.digest` after it.
-The five artifacts `kind-image-worker-image-0` to `kind-image-worker-image-4` of a run whose `kind / image` passed hold the archive in five parts, `worker-image.tar.part-0` to `worker-image.tar.part-4`, and the first holds `worker-image.tar.digest` beside its part, for one day.
-`gh run download` puts each artifact in a directory of its own name, so join the parts in order into `worker-image.tar` beside the digest.
+The five artifacts `kind-image-worker-image-0` to `kind-image-worker-image-4` of a run whose `kind / image` passed hold the archive in five parts, `worker-image.tar.part-0` to `worker-image.tar.part-4`, and the first holds `worker-image.tar.digest` and the archive's sum, `worker-image.tar.sha256`, beside its part, for one day.
+`gh run download` puts each artifact in a directory of its own name, so move their files into one directory, where `.github/scripts/kind-image-join.sh` joins the parts in order into `worker-image.tar`, beside the digest, and checks the archive against the sum, as each kind leg does.
 Run it from `packages/daemon`, as the first line of its file gives it:
 
 ```sh
 gh run download <run id> -R cybermonklabs/legion -p 'kind-image-worker-image-*' -D <directory>
-cat <directory>/kind-image-worker-image-?/worker-image.tar.part-? > <directory>/worker-image.tar
-mv <directory>/kind-image-worker-image-0/worker-image.tar.digest <directory>/
+mv <directory>/kind-image-worker-image-?/* <directory>/
+join=$PWD/../../.github/scripts/kind-image-join.sh; (cd <directory> && "$join")
 LEGION_TEST_KIND_IMAGE_ARCHIVE=<directory>/worker-image.tar go test -count=1 -timeout 30m -run '^$' -bench '^BenchmarkABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub$' -benchtime 1x ./internal/kindtest/
 ```
 

@@ -36,10 +36,7 @@ description: >-
   makes happens before, in .github/actions/kind/build: kind's release, gVisor's release, the node
   image and the Go modules the tests build with. Docker fetches as root, outside that rule, so the
   step after the tests prints the rule, its match and counters, its refusals and Docker's image
-  events since the rule began, and fails on a missing match, a refusal or a pull. The fence step
-  writes the four paths every test step hands the rig into $GITHUB_ENV, once for them all: the
-  archive (LEGION_TEST_KIND_IMAGE_ARCHIVE), the set-up's directory (LEGION_TEST_KIND_PREPARED), its
-  fetches (LEGION_TEST_KIND_FETCHED) and the evidence directory (LEGION_TEST_KIND_LOG_DIR).
+  events since the rule began, and fails on a missing match, a refusal or a pull.
 inputs:
   leg:
     description: The leg of ci.yaml's kind job, the part of its check-run name after `kind / `.
@@ -78,7 +75,7 @@ runs:
 
     # The build .github/actions/kind/build started before the download: a build that failed fails
     # the leg here, with its output, rather than in its test step. The test step's own build took
-    # at most 125 s in CI run 45309357623; 10 minutes bound a build that hangs.
+    # at most 125 s; 10 minutes bound a build that hangs.
     - name: Wait for the build of the leg's test binary
       shell: bash
       env:
@@ -111,9 +108,8 @@ runs:
     # From here each test step runs in the cgroup legion-test, as the runner's user, so it reads
     # and writes the checkout, the runner's temporary directory and the caches the steps above
     # filled; its outbound connections reach loopback and the kind network's bridge alone. This
-    # step first prints the runner's free disk, `df -h /`: 83 GB of 145 in CI run 45309357623, of
-    # which the rig takes about 20, so no toolchain of the runner image is deleted. Last, it writes
-    # into $GITHUB_ENV the four paths every test step below hands the rig.
+    # step first prints the runner's free disk, `df -h /`: 83 GB of 145, of which the rig takes
+    # about 20, so no toolchain of the runner image is deleted.
     - id: fence
       name: Fence the test process to loopback and the kind network
       shell: bash
@@ -215,9 +211,9 @@ runs:
 
     # The prepared cluster's state, read whether or not the test process ended cleanly: a test
     # that ended ran its teardown, which kept the state where the test failed and deleted the
-    # cluster, and a test process Go's alarm ended (CI run 46242041031) ran none, so the cluster is
-    # still up and this keeps its pods, their descriptions and logs, every event, the Agent Sandbox
-    # controller's log, CoreDNS's ConfigMap and pods and the stand-ins' Services and EndpointSlices
+    # cluster, and a test process Go's alarm ended ran none, so the cluster is still up and this
+    # keeps its pods, their descriptions and logs, every event, the Agent Sandbox controller's log,
+    # CoreDNS's ConfigMap and pods and the stand-ins' Services and EndpointSlices
     # (scripts/e2e/lib/kind-sandbox.sh's kind_sandbox_prepared_state) for the upload below.
     - name: Keep the prepared cluster's state
       if: failure()

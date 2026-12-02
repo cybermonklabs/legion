@@ -4508,8 +4508,12 @@ layout tar whose index.json names the image's one manifest and which holds manif
 it, its layers zstd-compressed. The job writes the digest of that manifest to
 worker-image.tar.digest, splits the archive into five parts of equal size (`split --number=5`,
 worker-image.tar.part-0 to -4) and uploads each part as an artifact of its own,
-kind-image-worker-image-0 to kind-image-worker-image-4, the digest in the first. Each leg of the
-kind job downloads the five and joins the parts in order into worker-image.tar. Each rig leg's
+kind-image-worker-image-0 to kind-image-worker-image-4, the digest and the archive's sum
+(worker-image.tar.sha256, written before the split) in the first. Each leg of the kind job
+downloads the five, joins the parts in order into worker-image.tar and checks the archive against
+the sum (.github/scripts/kind-image-join.sh): a part that is missing fails the join before it
+starts, naming the part, and an archive that does not match fails it there, rather than in the
+node's import or `docker load` with no word of a part. Each rig leg's
 set-up imports the archive onto its kind node by that digest (.github/actions/kind/cluster.sh,
 through `ctr -n k8s.io images import --base-name kind.local/legion-worker --digests`), so no
 registry holds the image and no node pulls it, and the leak-guard leg loads it into the runner's
@@ -4627,10 +4631,7 @@ the background, the download of every module through go.work and the build of th
 binary with its test step's tags, which writes no binary. The image's download and join,
 gotestsum, Bun and the workspace install run beside those two. Before the fence one step waits
 up to 10 minutes for the build and one up to 15 for the cluster; each prints what its part
-printed and fails the leg where that part failed. The fence step then writes into $GITHUB_ENV the
-four paths every test step hands the rig, once for them all: LEGION_TEST_KIND_IMAGE_ARCHIVE, the
-joined archive; LEGION_TEST_KIND_PREPARED, the set-up's directory; LEGION_TEST_KIND_FETCHED, its
-fetches; and LEGION_TEST_KIND_LOG_DIR, the evidence directory. The test adopts that cluster
+printed and fails the leg where that part failed. The test adopts that cluster
 (packages/daemon/internal/kindtest's PreparedEnv, LEGION_TEST_KIND_PREPARED, which names the
 set-up's directory: the cluster's name, its API server's port, the image it imported and each
 piece's time). It checks the issuer and the image

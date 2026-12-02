@@ -8,9 +8,11 @@ description: >-
   docker archive (type=docker), an OCI layout tar whose index.json names the image's one manifest
   and which holds manifest.json beside it, its layers zstd-compressed at level 3; the digest of
   that manifest goes to worker-image.tar.digest. The archive goes up split into five parts, each
-  the artifact kind-image-worker-image-<n> (n from 0 to 4, the digest in the first), since
-  actions/download-artifact reads an artifact in one stream and five artifacts at once; each leg
-  of the kind job downloads all five and joins the parts in order into worker-image.tar. A kind
+  the artifact kind-image-worker-image-<n> (n from 0 to 4, the digest and the archive's sum,
+  worker-image.tar.sha256, in the first), since actions/download-artifact reads an artifact in
+  one stream and five artifacts at once; each leg of the kind job downloads all five, joins the
+  parts in order into worker-image.tar and checks it against the sum
+  (.github/scripts/kind-image-join.sh), which fails naming a missing part. A kind
   leg's set-up imports the archive onto its kind node by that digest
   (.github/actions/kind/cluster.sh), and its pods name the image by the digest file
   packages/daemon/internal/kindtest reads beside LEGION_TEST_KIND_IMAGE_ARCHIVE, so no registry
@@ -50,7 +52,7 @@ runs:
     # moby/buildkit:buildx-stable-1 (.github/ci-images.yaml), which the package already holds, so
     # this job needs no ci-images job. cleanup: false leaves the builder and its state on the
     # runner, which is discarded after the job: its removal took 103 s on average and up to 174 s
-    # of the image job's time in CI runs 44816526076 to 44868985209, all of it on the kind chain.
+    # of the image job's time, all of it on the kind chain.
     - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       with:
         cleanup: false
@@ -106,13 +108,15 @@ runs:
         ls -l "$ARCHIVE" "$ARCHIVE.digest"
 
     # Five parts of equal size, worker-image.tar.part-0 to -4, which the legs join in the order of
-    # their names; the note this file's runs cite says why five.
-    - name: Split the archive into five parts
+    # their names and check against the archive's sum (.github/scripts/kind-image-join.sh); the
+    # note this file's runs cite says why five.
+    - name: Record the archive's sum and split it into five parts
       shell: bash
       working-directory: ${{ runner.temp }}
       run: |
+        sha256sum worker-image.tar >worker-image.tar.sha256
         split --number=5 --numeric-suffixes --suffix-length=1 worker-image.tar worker-image.tar.part-
-        ls -l worker-image.tar.part-?
+        ls -l worker-image.tar.sha256 worker-image.tar.part-?
 
     # The layers are zstd's already, so each artifact stores its part as it is. A day is long
     # enough for a re-run of the leg that reads them. No name holds a run attempt and each upload
@@ -120,13 +124,14 @@ runs:
     # download by pattern reads the run's artifacts of every attempt, so the leg finds the parts
     # the first attempt built; a re-run of this job uploads the same commit's parts under the same
     # names.
-    - name: Upload the worker image's part 0 and its digest
+    - name: Upload the worker image's part 0, its digest and its sum
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: kind-image-worker-image-0
         path: |
           ${{ runner.temp }}/worker-image.tar.part-0
           ${{ runner.temp }}/worker-image.tar.digest
+          ${{ runner.temp }}/worker-image.tar.sha256
         compression-level: 0
         retention-days: 1
         if-no-files-found: error

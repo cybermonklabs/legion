@@ -574,8 +574,8 @@ type Postgres struct {
 // and returns its URLs once it accepts connections: a session store's database, which the pods of
 // the test reach, and the store of a daemon the test process runs. The pod's readiness says the
 // server answers inside the cluster; the node port answers only once kube-proxy has written its
-// rules, a moment later (run 45418898603's tree-stage4b leg was refused on it 0.1 s after the pod
-// was ready), so it also waits up to postgresNodePortWithin for a connection to the node port.
+// rules, a moment later (a tree-stage4b leg was refused on it 0.1 s after the pod was ready), so it
+// also waits up to postgresNodePortWithin for a connection to the node port.
 func (r *Rig) StartPostgres(t testing.TB) Postgres {
 	t.Helper()
 	r.shell(t, "kind_sandbox_start_postgres", postgresPassword)
@@ -1111,8 +1111,8 @@ const teardownBound = 5 * time.Minute
 // teardown, which keeps the cluster's state as the failure's evidence. A rig's waits end that long
 // before the deadline at the latest (Context, and testwait.Bounded with it as the spare), so a pod
 // that never comes up fails its check naming what the pod was doing, rather than Go's alarm ending
-// the process with no cleanup run. The teardown of a failed rig took 17 s in CI run 46242041031
-// (tree-stage4b: the cluster's state, the journals and the cluster's delete), and three minutes
+// the process with no cleanup run. The teardown of a failed rig took 17 s in a tree-stage4b leg
+// (the cluster's state, the journals and the cluster's delete), and three minutes
 // hold it many times over. A teardown that runs past them is cut by the alarm, and the kind job's
 // step after the test keeps the prepared cluster's state all the same
 // (kind_sandbox_prepared_state).
