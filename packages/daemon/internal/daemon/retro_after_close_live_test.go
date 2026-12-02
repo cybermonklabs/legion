@@ -3,7 +3,7 @@
 // The live proof's driver for INFRA-5602 (A1 and A2): when an issue Legion started closes and its
 // last run had no retro, Legion runs that retro after the close, in the way it runs a production
 // check after a merge. The retro task of an open issue whose pull request merged names
-// report_defect for an unmet requirement and omits the root architect's role topic.
+// report_defect for an unmet requirement and names no architect.
 // After the close, each retro's agent gets one task. The task says that the issue is closed,
 // that the retro moves it nowhere, that the retro skill's steps that move work back do not apply,
 // and where a finding goes. The retro completes with a plan
@@ -103,7 +103,10 @@ const (
 	retroLinger = 72 * time.Hour
 )
 
-// Clauses checked by the retro-after-close cases.
+// The retro task clauses as the daemon writes them. R2 sends unmet requirements to the tree's
+// root architect after the close. R11 of dispatch://INFRA-5581 sends them to report_defect while
+// the issue is open and its pull request has merged. Both leave requirements another open child
+// carries pending.
 const (
 	retroClosedClause  = "This issue is closed"
 	retroNowhereClause = "the retro moves it nowhere"
@@ -559,9 +562,9 @@ func (r *retroLive) closedInRetro() {
 }
 
 // merged-early: a seventh child's pull request merges before its merging phase. While the issue
-// is open, its retro task names report_defect and omits the root architect's role topic. The retro
-// completes, the child reaches merging with its merge made, closes on its checks, and no retro
-// task follows that close.
+// is open, its retro task names report_defect for unmet requirements and says those another open
+// child carries are pending. The retro completes, the child reaches merging with its merge made,
+// closes on its checks, and no retro task follows that close.
 func (r *retroLive) mergedEarly() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Accepting)
@@ -573,14 +576,13 @@ func (r *retroLive) mergedEarly() {
 	implementer := r.agents[r.token(c, claim.RoleImplementer)]
 	retro := implementer.next()
 	topic := notify.RoleTopicPrefix + string(r.token(r.tree, claim.RoleArchitect))
-	r.requireTaskHolds(c, retro.Message, "report_defect", "report_defect")
-	if strings.Contains(retro.Message, topic) {
-		r.fail("%s's open retro task names the root architect's role topic %s: %s", c, topic, firstLine(retro.Message))
+	r.requireTaskHolds(c, retro.Message, "report_defect", "report_defect", retroDefectClause, retroPendingClause)
+	for _, unwanted := range []string{retroFindingClause, topic, retroClosedClause} {
+		if strings.Contains(retro.Message, unwanted) {
+			r.fail("the retro task of the open issue %s says %q: %s", c, unwanted, firstLine(retro.Message))
+		}
 	}
-	if strings.Contains(retro.Message, retroClosedClause) {
-		r.fail("the retro task of the open issue %s says %q: %s", c, retroClosedClause, firstLine(retro.Message))
-	}
-	r.note("read back: %s's open retro task names report_defect and omits the root architect's role topic", c)
+	r.note("read back: %s's retro task, while it is open, names report_defect and says one another open child carries is pending", c)
 	implementer.completeRetroInPhase(4)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
 	r.waitPhase(c, phase.Done)

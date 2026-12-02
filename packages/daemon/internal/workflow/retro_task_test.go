@@ -91,10 +91,11 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 	}
 }
 
-// The retro task of an open issue whose pull request merged directs it to report unmet
-// requirements as defects and leaves requirements of other open children pending. It names neither
-// architect's topic. The ordinary retro of an open pull request has none of those clauses or topics.
-// Both tasks retain their opening, steps and pull request number.
+// The retro task of an open issue whose pull request already merged directs it to report an unmet
+// requirement as a defect and leaves requirements of other open children pending
+// (R11 of dispatch://INFRA-5581). It names neither architect's topic. The ordinary retro of an
+// open pull request has none of those clauses or topics. Both tasks retain their opening, steps
+// and pull request number.
 func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -135,9 +136,15 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *tes
 			if root := architectTopic(t, "LEGION-208"); strings.Contains(task, root) {
 				t.Fatalf("the open issue's retro task names %s, the root architect's topic:\n%s", root, task)
 			}
-			for _, clause := range []string{openMergedFindingsClause, pendingSiblingClause} {
+			if clause := "A requirement this retro finds unmet goes to the tree's root architect"; strings.Contains(task, clause) {
+				t.Fatalf("the open issue's retro task sends the finding to the root architect:\n%s", task)
+			}
+			for _, clause := range []string{
+				"Report an unmet requirement as a defect with the legion tool's report_defect to start this issue's next change.",
+				"A requirement that another open child of the same parent carries is pending and goes to no one.",
+			} {
 				if got := strings.Contains(task, clause); got != tc.merged {
-					t.Fatalf("the retro task contains the selected findings clause: %t, want %t:\n%s", got, tc.merged, task)
+					t.Fatalf("the retro task contains %q: %t, want %t:\n%s", clause, got, tc.merged, task)
 				}
 			}
 		})

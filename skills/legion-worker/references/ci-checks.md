@@ -59,7 +59,7 @@ When the head's checks have settled and no run of the name answers:
 1. Read the merge state first (`gh pr view <n> --json mergeStateStatus`): a `DIRTY` head gets no `pull_request` run, and the forward merge cures it.
 
 2. A held-back job's check is `absent`, not `skipped`, on a pull request without the job's label when the job calls a workflow, as each held-back job on cybermonklabs/legion does (`test / test`, `dispatch-browser / merge`): the calling job concludes `skipped` under its bare name, and no job of the called file starts.
-   The check's words are right: a `ci_check` that names a held-back job is one of the three needs of `CONTRIBUTING.md` (the others are above), so the implementer adds the label, names the need in the pull request's body and pushes, and each other role before the merge sends the issue back to the implementer for it, as for any check with no pass; the retro reports it with `report_defect`, and the merger tells the architect, as its step 6 says.
+   The check's words are right: a `ci_check` that names a held-back job is one of the three needs of `CONTRIBUTING.md` (the others are above), so the implementer adds the label, names the need in the pull request's body and pushes, and each other role sends the issue back to the implementer for it, as for any check with no pass.
 
 3. Otherwise the check's words are wrong, as a called workflow's job named without its caller is (`test` for `test / test`).
    Each tester and reviewer step sends it to the architect as a finding with `envoy_publish`; with neither step, the implementer sends it during retro.
