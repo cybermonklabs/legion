@@ -3,13 +3,14 @@
 #
 # The part of a capture from a Dispatch deployment's event log (GET /api/v1/events/log) that every
 # package's fixtures share: the request, the shape list and the redaction. It is sourced, never
-# run, by textversions/testdata/capture.sh and asof/testdata/capture.sh, which name the event
-# types each package reads and where its fixtures go. Sourced, it checks the two variables below,
-# makes a work directory that the script's exit deletes, and defines:
+# run, by textversions/testdata/capture.sh, asof/testdata/capture.sh and
+# api/testdata/event_types/capture.sh, which name the event types each package reads and where its
+# fixtures go. Sourced, it checks the two variables below, makes a work directory that the
+# script's exit deletes, and defines:
 #
-#   fetch AFTER LIMIT OUT
+#   fetch AFTER LIMIT OUT [QUERY]
 #     writes to OUT the page of the log after event id AFTER, at most LIMIT events, as the API
-#     answers it.
+#     answers it; QUERY, where given, is appended to the request's query (exclude_types=<types>).
 #
 #   shape_rows INVENTORY TYPES
 #     prints, of INVENTORY, the rows of the types that the space-separated list TYPES names, as
@@ -105,7 +106,7 @@ fetch() {
   for attempt in 1 2 3 4 5; do
     if printf 'Authorization: Bearer %s\n' "$(<"$token_file")" |
       curl -sS --fail --max-time 120 -H @- -o "$out" \
-        "$url/api/v1/events/log?after=$after&limit=$limit" &&
+        "$url/api/v1/events/log?after=$after&limit=$limit${4:+&$4}" &&
       jq -e 'type == "array"' "$out" >/dev/null 2>&1; then
       return 0
     fi

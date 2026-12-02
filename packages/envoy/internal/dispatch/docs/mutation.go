@@ -2876,7 +2876,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 // and queues the insert in tx's write phase (write). The ledger that queues tx's writes records
 // the version as it will stand, so the reads that follow in this transaction take it from there
 // rather than from a table that holds the row only once the write phase has run (latestVersion,
-// PendingVersionMarkdown).
+// pendingVersionMarkdown).
 func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp) (model.Version, error) {
 	number, createdAt, err := versionSlot(ctx, tx, artifactID)
 	if err != nil {

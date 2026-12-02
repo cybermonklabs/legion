@@ -86,7 +86,7 @@ func restoreThrough(t testing.TB, db *store.Store, tools []string) *store.Store 
 	connection := db.Pool.Config().ConnConfig
 	source := connection.Database
 	name := randomName(t, "dispatch_test_")
-	if err := adminExec(t, "create database "+name+" template template1 strategy file_copy"); err != nil {
+	if err := adminExec(t, cloneStatement(name, "template1")); err != nil {
 		t.Fatalf("storetest.Restore: create the database %s to restore %s into: %v", name, source, err)
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })

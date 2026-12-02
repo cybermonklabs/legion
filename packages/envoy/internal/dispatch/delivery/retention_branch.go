@@ -178,23 +178,12 @@ func (b *DefaultBranchBracket) Err() error {
 }
 
 // carries asks GitHub now whether T2 carries sha: the compare of T2 and sha answers identical or
-// behind.
+// behind. Close calls it once it has read T2, and Commit only once Close has found the branch
+// moving forward.
 func (b *DefaultBranchBracket) carries(ctx context.Context, sha string) (bool, error) {
-	owner, repo, token, err := repositoryRead(ctx, b.client, b.repo)
+	carries, err := askGitHubCommitOnBranch(ctx, b.client, b.repo, b.after.Tip, sha)
 	if err != nil {
-		return false, err
-	}
-	carries, err := b.client.CommitOnBranch(ctx, token, owner, repo, b.tip(), sha)
-	if err != nil {
-		return false, fmt.Errorf("compare %s at %s with %s: %w", b.repo, b.tip(), sha, err)
+		return false, fmt.Errorf("compare %s at %s with %s: %w", b.repo, b.after.Tip, sha, err)
 	}
 	return carries, nil
-}
-
-// tip is T2 once Close has read it, and T1 before.
-func (b *DefaultBranchBracket) tip() string {
-	if b.after.Tip != "" {
-		return b.after.Tip
-	}
-	return b.before.Tip
 }

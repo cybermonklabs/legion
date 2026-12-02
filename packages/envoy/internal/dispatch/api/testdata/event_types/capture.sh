@@ -55,16 +55,7 @@ fi
 missing=$(printf '%s\n' "${wanted[@]}")
 while [[ -n $missing ]]; do
   page=$work/page.json
-  for attempt in 1 2 3 4 5; do
-    if printf 'Authorization: Bearer %s\n' "$(<"$token_file")" |
-      curl -sS --fail --max-time 120 -H @- -o "$page" \
-        "$url/api/v1/events/log?after=$after&limit=200&exclude_types=$exclude" &&
-      jq -e 'type == "array"' "$page" >/dev/null 2>&1; then
-      break
-    fi
-    ((attempt < 5)) || { echo "capture.sh: the page after event $after failed five times" >&2; exit 1; }
-    sleep $((attempt * 2))
-  done
+  fetch "$after" 200 "$page" "exclude_types=$exclude" || exit 1
   jq -e 'length > 0' "$page" >/dev/null || break
   for type in $missing; do
     if jq -e --arg type "$type" 'any(.[]; .type == $type)' "$page" >/dev/null; then

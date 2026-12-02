@@ -1940,9 +1940,9 @@ one action of one kind:
 | anchored root comment | `anchored` | `GET /issues/{key}` -> `POST /issues/{key}/comments` with `anchor {artifact, quote}`: the logged quote when the client's current text holds it exactly once, else `substituteAnchor`'s (the seed's rules, The seed above, on the client's current text; counted in `substitutes.quote`) |
 | reply | `reply` | `POST /issues/{key}/comments` with `reply_to` |
 | plain root | `plain` | `POST /issues/{key}/comments` (with `ask_id` on an ask) |
-| named version with a diff, by a session | `upload` (share U) or `edit` | `POST /issues/{key}/artifacts {name, content, summary}` with the client's whole text after the edit; or `GET /issues/{key}` -> `POST /artifacts/{id}/edits {ops, summary}` |
+| named version, by a session | `upload` (share U) or `edit` | `POST /issues/{key}/artifacts {name, content, summary}` with the client's whole text after the edit; or `GET /issues/{key}` -> `POST /artifacts/{id}/edits {ops, summary}` |
 | unnamed version without a diff, by a session | `edit-unnamed` | `GET /issues/{key}` -> `POST /artifacts/{id}/edits {ops}` |
-| named version without a diff, or by a person | not sent | server settlement, or a browser |
+| version by a person | not sent | a browser |
 | status change by a session | `status` | `GET /issues/{key}` -> `PATCH /issues/{key}` |
 | issue update by `legion-daemon:*` (an `issue.closed` with no `issue.updated` in its transaction included) | `daemon` | `GET /issues/{key}` -> `PATCH /issues/{key}` |
 | other issue update | `fields` | `GET /issues/{key}` -> `PATCH` with the fields that changed from the previous snapshot (title, status, labels, priority, route, assignee, parent, blocked_by, repo, external_links); a write that changed none of them (a rank, claim or components change) sends the unchanged status and is counted `patch_unchanged` |
@@ -2154,8 +2154,8 @@ command and the inputs (`replay.inputs`), and how many runs were saturated and r
   2-core pod type. Only runs interleaved on one box in one session compare (Measuring a change,
   above).
 - **Reads.** None were logged: the read actions are an assumption, rho per write at the read mix.
-- **The edit and upload split.** U is an assumption: a named version with a diff is an upload with
-  share U, else an edit.
+- **The edit and upload split.** U is an assumption: a named version is an upload with share U,
+  else an edit.
 - **Historical version contents.** The seed's history is synthetic padding at production's sizes.
   The text of a version whose diff was cut at 4,094 characters, or that has no diff, is a
   substitute of the logged size change; a created spec whose version 1 was unreadable is synthetic,
@@ -3779,10 +3779,10 @@ The documents are the ones the step writes most:
 
 - A replay: the artifacts with the most agent writes in the bundle's `window.jsonl` over the
   replay's sub-window (`artifact.version` events that the replay sends: not a person's, which a
-  browser made, and not a named version with no diff), among the documents of the bundle's
-  `state.json`, mapped to the copy's ids through `public.loadtest_replay_ids` (kind `artifact`)
-  of the reset database. Ties go by the logged id. A document the window creates has no copy id
-  when the replay starts and is not typed into.
+  browser made), among the documents of the bundle's `state.json`, mapped to the copy's ids
+  through `public.loadtest_replay_ids` (kind `artifact`) of the reset database. Ties go by the
+  logged id. A document the window creates has no copy id when the replay starts and is not
+  typed into.
 - A load step: the K documents `loadgen plan-docs` names (The load, above: `plan-docs`), those
   that the step's own in-window edits and uploads plan the most versions for, most first, ties by
   artifact id. `cluster.sh` runs it with the step's own flags, the ones it then gives `loadgen

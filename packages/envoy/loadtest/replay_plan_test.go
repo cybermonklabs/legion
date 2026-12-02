@@ -334,7 +334,7 @@ func TestReplayUnnamedVersionEdit(t *testing.T) {
 // none on any new named version and the server's settlement writes an unnamed version: it is
 // planned from its size change as an unnamed edit is, with its summary, a same-size change as a
 // substitute of the same length, and as an upload where uploads are on. A person's version is
-// still a browser's, and no event is a settlement's.
+// still a browser's.
 func TestReplayNamedVersionWithoutDiffIsANamedEdit(t *testing.T) {
 	summary := "s"
 	grown := rpPlan(t, rpOptions(), []string{rpVersionEvent(1, rpSession, true, nil, &summary, len(rpDocText)+7)}, nil)
@@ -361,7 +361,7 @@ func TestReplayNamedVersionWithoutDiffIsANamedEdit(t *testing.T) {
 	uploaded := onlyWrite(t, rpPlan(t, o, []string{rpVersionEvent(1, rpSession, true, nil, &summary, len(rpDocText)+7)}, nil))
 	wantRoutes(t, uploaded, []string{"GET /api/v1/artifacts/{id}/text [upload]"}, []string{"POST /api/v1/issues/{key}/artifacts [upload]"})
 
-	if grown.Counts.NotSent["no_edit:artifact.version"] != 0 || grown.Counts.NotSent["settlement:artifact.version"] != 0 {
+	if grown.Counts.NotSent["no_edit:artifact.version"] != 0 {
 		t.Fatalf("a named version with no diff was not sent: %v", grown.Counts.NotSent)
 	}
 }
@@ -372,7 +372,7 @@ func TestReplayVersionsNotSent(t *testing.T) {
 		rpVersionEvent(1, rpSession, true, nil, &s, len(rpDocText)),
 		rpEvent(2, "artifact.version", "ACME-1", rpUser, 2*time.Second, map[string]any{"artifact_id": "D1", "name": "spec", "version": map[string]any{"number": 3, "size": 10}}),
 	}, nil)
-	if p.Counts.WriteActions != 1 || p.Counts.NotSent["settlement:artifact.version"] != 0 || p.Counts.NotSent["browser:artifact.version"] != 1 {
+	if p.Counts.WriteActions != 1 || p.Counts.NotSent["browser:artifact.version"] != 1 {
 		t.Fatalf("writes %d, not sent %v; want the named version with no diff sent as a write, and the person's version not sent", p.Counts.WriteActions, p.Counts.NotSent)
 	}
 }

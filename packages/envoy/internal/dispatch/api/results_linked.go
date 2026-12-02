@@ -468,18 +468,37 @@ func (c *comparisonReader) commitRepositoryOf(ctx context.Context, issueKey stri
 }
 
 // commitRepositoryName is commitRepositoryOf's linked alone, which reads no GitHub: the linked
-// repository commitRepo names, under its canonical name, and "" where it names none or names the
-// repository the check's issue resolves to now. resultBasisAt reads it to tell the heads of the
-// repository a result's commit is taken to be of from the others.
+// repository commitRepo names, under its canonical name (resultRepository), and "" where it names
+// none or names the repository the check's issue resolves to now, compared without case.
+// resultBasisAt reads it to tell the heads of the repository a result's commit is taken to be of
+// from the others.
 func (c *comparisonReader) commitRepositoryName(ctx context.Context, issueKey string, commitRepo *string) string {
 	if commitRepo == nil {
 		return ""
 	}
-	linked := c.server.deps.Renames.Canonical(*commitRepo)
+	linked := c.server.resultRepository(ctx, c.server.deps.Store.Pool, c.repos, issueKey, commitRepo)
 	if own, answered := c.repositoryOf(ctx, issueKey); answered && own != nil && strings.EqualFold(linked, *own) {
 		return ""
 	}
 	return linked
+}
+
+// resultRepository is the repository a result's commit is taken to be of, under the name it is
+// called today: the linked repository commitRepo, the result's row's, names, read under its
+// canonical name (refs.Renames.Canonical over Deps.Renames); else the repository the check's issue
+// resolves to, read through q and memo (memoizedIssueRepository), so an issue is resolved only
+// where its result names no linked repository; and "" where the issue resolves to none or its
+// resolve did not answer. The results read (commitRepositoryName) and the check-result retention
+// (retentionPairOf) both take a result's repository from it, so the retention reads GitHub in the
+// repository the results read takes the commit to be of.
+func (s *server) resultRepository(ctx context.Context, q refs.Queryer, memo map[string]repositoryAnswer, issueKey string, commitRepo *string) string {
+	if commitRepo != nil {
+		return s.deps.Renames.Canonical(*commitRepo)
+	}
+	if own, answered := s.memoizedIssueRepository(ctx, q, memo, issueKey); answered && own != nil {
+		return *own
+	}
+	return ""
 }
 
 // linkedBranchBases chooses the branches of one linked repository, each naming its repository

@@ -81,7 +81,8 @@ const retentionPeriod = "7 days"
 // retentionRunInterval is the least time between the starts of two runs.
 const retentionRunInterval = "24 hours"
 
-// The bounds of one pass, each overridden by a server field only a test sets.
+// The bounds of one pass, each overridden by its field of the server's retentionTestBounds, which
+// only a test sets.
 const (
 	// retentionBatch is the most results one pass deletes.
 	retentionBatch = 1000
@@ -198,11 +199,11 @@ type retentionBounds struct {
 
 func (s *server) retentionBoundsNow() retentionBounds {
 	return retentionBounds{
-		batch:        cmp.Or(s.retentionBatch, retentionBatch),
-		heldIssues:   cmp.Or(s.retentionHeldIssues, retentionHeldIssues),
-		freshIssues:  cmp.Or(s.retentionFreshIssues, retentionFreshIssues),
-		pairs:        cmp.Or(s.retentionPairs, retentionPairs),
-		repositories: cmp.Or(s.retentionRepositories, retentionRepositories),
+		batch:        cmp.Or(s.retentionTestBounds.batch, retentionBatch),
+		heldIssues:   cmp.Or(s.retentionTestBounds.heldIssues, retentionHeldIssues),
+		freshIssues:  cmp.Or(s.retentionTestBounds.freshIssues, retentionFreshIssues),
+		pairs:        cmp.Or(s.retentionTestBounds.pairs, retentionPairs),
+		repositories: cmp.Or(s.retentionTestBounds.repositories, retentionRepositories),
 	}
 }
 
@@ -243,10 +244,10 @@ func (s *server) retainCheckResults(ctx context.Context, logger *slog.Logger) er
 	}
 
 	// Part one, holding no transaction: the candidates, their pairs, and GitHub's answers.
-	answers := retentionAnswers{read: map[retentionPair]bool{}, off: map[retentionPair]bool{}, settled: map[retentionPair]bool{}}
+	var candidates []retentionCandidate
+	var answers retentionAnswers
 	if len(judged) > 0 {
-		candidates, err := readRetentionCandidates(ctx, pool, judged)
-		if err != nil {
+		if candidates, err = readRetentionCandidates(ctx, pool, judged); err != nil {
 			return err
 		}
 		repos := map[string]repositoryAnswer{}
@@ -281,7 +282,7 @@ func (s *server) retainCheckResults(ctx context.Context, logger *slog.Logger) er
 	}
 
 	// Part two: one transaction.
-	end, err := s.judgeRetention(ctx, run, judged, fresh, answers, bounds, &counts)
+	end, err := s.judgeRetention(ctx, run, judged, fresh, candidates, answers, bounds, &counts)
 	if err != nil {
 		return err
 	}
@@ -397,25 +398,11 @@ func readRetentionCandidates(ctx context.Context, q refs.Queryer, issues []strin
 }
 
 // retentionPairOf is the pair candidate's read is made in: the repository the results read takes
-// its commit to be of, under its canonical name, whether or not the App can read it. That is the
-// linked repository its row names, read under the name it has today, unless it is the repository
-// the check's issue resolves to (results_linked.go, commitRepositoryName); else the repository the
-// check's issue resolves to (checkIssueRepository, comparisonReader.repositoryOf); "" where it
-// resolves to none, or the resolve did not answer, which the next pass resolves again. repos is
-// the caller's memo of each check issue's resolve.
+// its commit to be of (resultRepository), whether or not the App can read it, in lower case; ""
+// where it resolves to none, or the resolve did not answer, which the next pass resolves again.
+// repos is the caller's memo of each check issue's resolve, which reads through q.
 func (s *server) retentionPairOf(ctx context.Context, q refs.Queryer, repos map[string]repositoryAnswer, candidate retentionCandidate) retentionPair {
-	own, held := repos[candidate.checkIssue]
-	if !held {
-		own.repo, own.answered = s.checkIssueRepository(ctx, q, candidate.checkIssue)
-		repos[candidate.checkIssue] = own
-	}
-	repo := ""
-	switch {
-	case candidate.commitRepo != nil:
-		repo = s.deps.Renames.Canonical(*candidate.commitRepo)
-	case own.answered && own.repo != nil:
-		repo = *own.repo
-	}
+	repo := s.resultRepository(ctx, q, repos, candidate.checkIssue, candidate.commitRepo)
 	return retentionPair{repo: strings.ToLower(repo), commit: candidate.commit}
 }
 
@@ -474,8 +461,6 @@ func (s *server) retentionReadOrder(
 			if len(chosenRepos) == bounds.repositories {
 				continue
 			}
-		}
-		if !slices.Contains(chosenRepos, pair.repo) {
 			chosenRepos = append(chosenRepos, pair.repo)
 		}
 		chosen = append(chosen, pair)
@@ -500,7 +485,6 @@ type retentionAnswers struct {
 // compare read. Each read that fails is logged to logger, the pass's own.
 func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs []retentionPair, logger *slog.Logger) retentionAnswers {
 	answers := retentionAnswers{read: map[retentionPair]bool{}, off: map[retentionPair]bool{}, settled: map[retentionPair]bool{}}
-	off, read := answers.off, answers.read
 	byRepo := map[string][]retentionPair{}
 	var repos []string
 	for _, pair := range pairs {
@@ -514,7 +498,7 @@ func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs
 		opened := bracket.Err() == nil
 		complete := map[retentionPair]bool{}
 		for _, pair := range byRepo[repo] {
-			read[pair] = true
+			answers.read[pair] = true
 			if !opened {
 				continue
 			}
@@ -532,11 +516,17 @@ func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs
 				answers.settled[pair] = true
 				continue
 			}
-			complete[pair] = pulls.Complete && pulls.Pages == 1
+			if pulls.Complete && pulls.Pages == 1 {
+				complete[pair] = true
+			}
 		}
 		if !opened {
 			logger.Info("dispatch: the check result retention could not read a repository's default branch",
 				"repo", repo, "error", bracket.Err())
+			continue
+		}
+		// Close's reads serve only the commits the loop below places against the default branch.
+		if len(complete) == 0 {
 			continue
 		}
 		bracket.Close(ctx)
@@ -549,7 +539,7 @@ func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs
 				logger.Info("dispatch: the check result retention could not place a commit against the default branch",
 					"repo", repo, "commit", pair.commit, "error", err)
 			}
-			off[pair] = answer == delivery.OffDefaultBranch
+			answers.off[pair] = answer == delivery.OffDefaultBranch
 			answers.settled[pair] = answer == delivery.OnDefaultBranch
 		}
 	}
@@ -557,12 +547,13 @@ func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs
 }
 
 // judgeRetention is the pass's transaction: under the owner locks of the judged issues and the
-// recording issues of their candidates, it judges each candidate again as the rows then stand,
-// deletes at most bounds.batch results, writes and removes the held pairs, moves the cursor past
-// each fresh issue it has finished, adds counts to the run's totals, and ends the run where its
-// invariant holds. It fills counts in, and answers the first run's end where this pass ended it.
+// recording issues of their candidates, read (part one's candidates) and read again under those
+// locks, it judges each candidate again as the rows then stand, deletes at most bounds.batch
+// results, writes and removes the held pairs, moves the cursor past each fresh issue it has
+// finished, adds counts to the run's totals, and ends the run where its invariant holds. It fills
+// counts in, and answers the first run's end where this pass ended it.
 func (s *server) judgeRetention(
-	ctx context.Context, run retentionRun, judged []string, fresh []retentionIssue,
+	ctx context.Context, run retentionRun, judged []string, fresh []retentionIssue, read []retentionCandidate,
 	answers retentionAnswers, bounds retentionBounds, counts *retentionCounts,
 ) (*retentionRunEnd, error) {
 	tx, err := s.begin(ctx)
@@ -574,16 +565,19 @@ func (s *server) judgeRetention(
 		return nil, fmt.Errorf("bound the check result retention's statements: %w", err)
 	}
 	if len(judged) > 0 {
-		if err := s.judgeRetentionIssues(ctx, tx, run, judged, fresh, answers, bounds, counts); err != nil {
+		if err := s.judgeRetentionIssues(ctx, tx, run, judged, fresh, read, answers, bounds, counts); err != nil {
 			return nil, err
 		}
 	}
-	if _, err := tx.Exec(ctx, `
-		update public.check_results_retention
-		   set issues_judged = issues_judged + $1, results_deleted = results_deleted + $2,
-		       pairs_held = pairs_held + $3, pairs_read = pairs_read + $4, pairs_incomplete = pairs_incomplete + $5`,
-		counts.issuesJudged, counts.resultsDeleted, counts.pairsHeld, counts.pairsRead, counts.pairsIncomplete); err != nil {
-		return nil, fmt.Errorf("add to the check result retention run's totals: %w", err)
+	// A pass that counted nothing adds nothing to the run's totals, so it writes no row for them.
+	if *counts != (retentionCounts{}) {
+		if _, err := tx.Exec(ctx, `
+			update public.check_results_retention
+			   set issues_judged = issues_judged + $1, results_deleted = results_deleted + $2,
+			       pairs_held = pairs_held + $3, pairs_read = pairs_read + $4, pairs_incomplete = pairs_incomplete + $5`,
+			counts.issuesJudged, counts.resultsDeleted, counts.pairsHeld, counts.pairsRead, counts.pairsIncomplete); err != nil {
+			return nil, fmt.Errorf("add to the check result retention run's totals: %w", err)
+		}
 	}
 	end, err := endRetentionRun(ctx, tx)
 	if err != nil {
@@ -600,34 +594,38 @@ func (s *server) judgeRetention(
 	return end, nil
 }
 
-// judgeRetentionIssues judges the issues in tx, as judgeRetention says.
+// judgeRetentionIssues judges the issues in tx, as judgeRetention says: it locks the judged issues
+// and the recording issues of read, part one's candidates, and judges only the candidates it reads
+// under those locks.
 func (s *server) judgeRetentionIssues(
-	ctx context.Context, tx pgx.Tx, run retentionRun, judged []string, fresh []retentionIssue,
+	ctx context.Context, tx pgx.Tx, run retentionRun, judged []string, fresh []retentionIssue, read []retentionCandidate,
 	answers retentionAnswers, bounds retentionBounds, counts *retentionCounts,
 ) error {
-	candidates, err := readRetentionCandidates(ctx, tx, judged)
-	if err != nil {
-		return err
-	}
-	owners := make([]store.Owner, 0, len(judged)+len(candidates))
+	owners := make([]store.Owner, 0, len(judged)+len(read))
 	for _, key := range judged {
 		owners = append(owners, store.IssueOwner(key))
 	}
-	for _, candidate := range candidates {
+	for _, candidate := range read {
 		owners = append(owners, store.IssueOwner(candidate.recordingIssue))
 	}
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return fmt.Errorf("lock the owners the check result retention judges: %w", err)
 	}
-	// Read again under the locks: a result recorded or retracted since the first read is judged as
+	// Read again under the locks: a result recorded or retracted since part one's read is judged as
 	// it now stands. A recording issue that first came in now is locked too.
-	if candidates, err = readRetentionCandidates(ctx, tx, judged); err != nil {
+	candidates, err := readRetentionCandidates(ctx, tx, judged)
+	if err != nil {
 		return err
+	}
+	locked := make(map[store.Owner]bool, len(owners))
+	for _, owner := range owners {
+		locked[owner] = true
 	}
 	var late []store.Owner
 	for _, candidate := range candidates {
-		if !slices.ContainsFunc(owners, func(owner store.Owner) bool { return owner == store.IssueOwner(candidate.recordingIssue) }) {
-			late = append(late, store.IssueOwner(candidate.recordingIssue))
+		if owner := store.IssueOwner(candidate.recordingIssue); !locked[owner] {
+			locked[owner] = true
+			late = append(late, owner)
 		}
 	}
 	if err := store.LockOwners(ctx, tx, late...); err != nil {
@@ -676,18 +674,23 @@ func (s *server) judgeRetentionIssues(
 			return fmt.Errorf("delete the results the check result retention names: %w", err)
 		}
 	}
-	var issues, heldRepos, heldCommits []string
+	var issues, heldRepos, heldCommits, reasons []string
+	var reads []bool
 	for key, hold := range holds {
+		issues, heldRepos, heldCommits = append(issues, key.issue), append(heldRepos, key.pair.repo), append(heldCommits, key.pair.commit)
+		reasons, reads = append(reasons, hold.reason), append(reads, hold.read)
+	}
+	if len(holds) > 0 {
 		if _, err := tx.Exec(ctx, `
 			insert into public.check_results_retention_held (issue_key, repository, commit_sha, held_at, reason, read_at)
-			values ($1, $2, $3, now(), $4, case when $5 then now() end)
+			select h.issue_key, h.repository, h.commit_sha, now(), h.reason, case when h.read then now() end
+			  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bool[]) as h(issue_key, repository, commit_sha, reason, read)
 			on conflict (issue_key, repository, commit_sha) do update
 			   set held_at = now(), reason = excluded.reason,
-			       read_at = case when $5 then now() else check_results_retention_held.read_at end`,
-			key.issue, key.pair.repo, key.pair.commit, hold.reason, hold.read); err != nil {
-			return fmt.Errorf("hold %s's pair %s@%s: %w", key.issue, key.pair.repo, key.pair.commit, err)
+			       read_at = case when excluded.read_at is not null then now() else check_results_retention_held.read_at end`,
+			issues, heldRepos, heldCommits, reasons, reads); err != nil {
+			return fmt.Errorf("hold the pairs of the judged issues: %w", err)
 		}
-		issues, heldRepos, heldCommits = append(issues, key.issue), append(heldRepos, key.pair.repo), append(heldCommits, key.pair.commit)
 	}
 	// Every other held pair of a judged issue holds no result left to judge again.
 	if _, err := tx.Exec(ctx, `

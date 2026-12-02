@@ -698,13 +698,12 @@ type server struct {
 	// check-result retention deletes the result under that lock, so the order of the two is the
 	// test's choice rather than a race (TestARetractionRacingTheRetentionAnswersEitherRetractedOrNotFound).
 	retractionBeforeLock func()
-	// retentionBatch, retentionHeldIssues, retentionFreshIssues, retentionPairs and
-	// retentionRepositories override the bounds of one pass of the check-result retention
-	// (retentionBatch and its siblings, results_retention.go); zero, which every server the
-	// deployment builds leaves them, means the constants. Only a test sets them, so a row that
-	// proves what a full batch, a full held budget or a full read budget leaves to the next pass
-	// seeds a few rows rather than a thousand.
-	retentionBatch, retentionHeldIssues, retentionFreshIssues, retentionPairs, retentionRepositories int
+	// retentionTestBounds overrides the bounds of one pass of the check-result retention
+	// (retentionBounds, results_retention.go). Only a test sets it, so a row that proves what a
+	// full batch, a full held budget or a full read budget leaves to the next pass seeds a few rows
+	// rather than a thousand; a zero field, as every server the deployment builds leaves each one,
+	// means the package's constant (retentionBatch and its siblings).
+	retentionTestBounds retentionBounds
 	// retentionDeletesMergedHeads makes the check-result retention take a result at a merged
 	// pull request's head as at no head, which its rule never does. Only a test sets it: it is
 	// the negative control of the test that an old merged head still answers its result

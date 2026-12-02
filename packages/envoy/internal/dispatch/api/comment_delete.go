@@ -296,7 +296,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	events = append(events, event)
 	// The settled version's artifact.version follows the delete's own event, as the settlement's
-	// would have, and carries no diff, as the settlement's carries none.
+	// would have.
 	if settled != nil {
 		versionEvent, err := s.commitArtifactVersionEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, *settled)
 		if err != nil {

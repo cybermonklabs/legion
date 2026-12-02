@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -122,8 +123,7 @@ import (
 const (
 	// keyedAnswerKept is the largest answer a key keeps. A larger one is still answered in full, but
 	// stored as its status alone, and its replay says so (IdempotencyAnswerNotKept). It is also the
-	// most of any keyed answer held before a byte of it reaches the client (keyedAnswer), whatever
-	// the route's cap.
+	// 1 MiB hold of every keyed answer before a byte of it reaches the client (keyedAnswer.kept).
 	keyedAnswerKept = 1 << 20
 	// keyedNoWriteAnswerKept is the largest answer the key of a route that writes nothing keeps
 	// (scopeNoWrite: the four markdown round trips): none, so the key keeps the status and the
@@ -131,8 +131,7 @@ const (
 	// client asks once more under a new key, the request having written nothing
 	// (packages/envoy-client's #writingNothing). The round trips' answers held 85% of the bytes
 	// kept answers held on 2026-12-01 (dispatch://INFRA-7337), and a repeat of one gains nothing a
-	// second run does not give. It bounds only what the key keeps: the answer is still held up to
-	// keyedAnswerKept before any byte of it reaches the client, as every keyed answer is.
+	// second run does not give. The answer is still held as every keyed answer is (keyedAnswer.kept).
 	keyedNoWriteAnswerKept = 0
 	// keyedBodyInMemory is how much of a keyed request's body is held in memory while its digest is
 	// judged; the rest of an upload's body waits in a temporary file, as the multipart parser's own
@@ -1084,7 +1083,7 @@ func (s *server) claimRequestKey(
 			return claim, true
 		}
 		if state == keyExpired {
-			if err := deleteExpiredRequestKeys(ctx, pool, s.requestKeyLog(), contracts.IdempotencyKeyTTL, &[2]string{login, key}); err != nil {
+			if err := deleteExpiredRequestKeys(ctx, pool, cmp.Or(s.requestKeyLogger, slog.Default()), contracts.IdempotencyKeyTTL, &[2]string{login, key}); err != nil {
 				s.refuseKeyed(w, r, route, fmt.Errorf("expire an idempotency key: %w", err), nil)
 				return claim, true
 			}
@@ -1784,8 +1783,7 @@ func replayRecovered[T recoveryPoint](
 // keyedAnswerKept is written through as it comes, and kept as its status alone. Its headers are
 // its own, the ones the handler set, and the key keeps them with the answer, so a replay carries
 // every header the first answer did (a Location as much as a Content-Type); they reach the client
-// with the answer. The hold is the same for every route: the route's cap (kept) bounds only the
-// body the key keeps (settleRequestKey), so a route that writes nothing holds its answer too.
+// with the answer. The hold is the same for every route (kept).
 //
 // It has no Flush, Hijack or Unwrap on purpose: a handler that streamed or took the connection
 // would hand its client an answer the key had not kept, so http.ResponseController refuses it
@@ -1862,15 +1860,6 @@ func (a *keyedAnswer) deliver() {
 // left in flight with it, logging what it deleted to logger (deleteExpiredRequestKeys).
 func sweepRequestKeys(ctx context.Context, pool *store.Pool, period time.Duration, logger *slog.Logger) error {
 	return deleteExpiredRequestKeys(ctx, pool, logger, period, nil)
-}
-
-// requestKeyLog is the logger a repeat's delete of its expired key logs to: the server's
-// requestKeyLogger where a test set one, and the default logger otherwise.
-func (s *server) requestKeyLog() *slog.Logger {
-	if s.requestKeyLogger != nil {
-		return s.requestKeyLogger
-	}
-	return slog.Default()
 }
 
 // requestKeySweepLine is the line each delete of expired keys logs for each UTC minute of

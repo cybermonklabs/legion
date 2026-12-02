@@ -6,14 +6,12 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -388,7 +386,7 @@ func TestTheTwentyFourHourRuleHoldsOnARestoredDatabase(t *testing.T) {
 	}
 	restoredHandler, _, _ := newTestServer(t, testServerOptions{store: restored})
 	again := keyedRequest(t, restoredHandler, http.MethodPost, target, body, "alice", key)
-	if again.Code != first.Code || !replayed(again) || !sameJSON(again.Body.Bytes(), first.Body.Bytes()) ||
+	if again.Code != first.Code || !replayed(again) || !jsonEqual(t, again.Body.Bytes(), first.Body.String()) ||
 		again.Header().Get("Content-Type") != first.Header().Get("Content-Type") ||
 		again.Header().Get(contracts.IdempotencyKeyHeader) != first.Header().Get(contracts.IdempotencyKeyHeader) || countComments(restored) != 1 {
 		t.Fatalf("a repeat on the restored database: status=%d replayed=%t headers=%v body=%s, %d comments; want the kept answer %d headers=%v %s and one comment",
@@ -412,10 +410,4 @@ func TestTheTwentyFourHourRuleHoldsOnARestoredDatabase(t *testing.T) {
 	if after := keyedRequest(t, handler, http.MethodPost, target, body, "alice", key); after.Code != http.StatusCreated || replayed(after) || countComments(database) != 2 {
 		t.Fatalf("a repeat after the sweep: status=%d replayed=%t, %d comments; want it run as a new write", after.Code, replayed(after), countComments(database))
 	}
-}
-
-// sameJSON reports whether a and b are the same JSON value, whatever the order of their members.
-func sameJSON(a, b []byte) bool {
-	var left, right any
-	return json.Unmarshal(a, &left) == nil && json.Unmarshal(b, &right) == nil && reflect.DeepEqual(left, right)
 }

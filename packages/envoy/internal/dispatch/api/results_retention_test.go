@@ -2,10 +2,10 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -175,11 +175,11 @@ func (g *retentionGitHub) routes() []gitHubRoute {
 // pullRequest is GitHub's pull request object, the captured #6358 (githubcaptures merged.http)
 // with its number, head, state and title set: merged into main where merged, at mergeCommit.
 func (g *retentionGitHub) pullRequest(repo string, number int, head, state, title, mergeCommit string) map[string]any {
-	object := maps.Clone(githubcaptures.Capture(g.t, "merged.http").Objects(g.t)[0])
-	headOf := maps.Clone(object["head"].(map[string]any))
+	object := githubcaptures.Capture(g.t, "merged.http").Objects(g.t)[0]
+	headOf := object["head"].(map[string]any)
 	headOf["sha"], headOf["ref"] = head, "legion/work"
 	headOf["repo"] = map[string]any{"full_name": repo}
-	baseOf := maps.Clone(object["base"].(map[string]any))
+	baseOf := object["base"].(map[string]any)
 	baseOf["ref"] = "main"
 	object["number"], object["head"], object["base"], object["title"], object["body"] = number, headOf, baseOf, title, ""
 	object["html_url"] = fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
@@ -230,9 +230,9 @@ type retentionRig struct {
 func newRetentionRig(t *testing.T, project string) *retentionRig {
 	t.Helper()
 	github := newRetentionGitHub(t)
-	handler, database, served := resultsGitHubServed(t, map[string]bool{retentionRepo: true, "acme/gadgets": true}, nil, "main",
+	handler, database, served := resultsGitHubServed(t, retentionRepos(), nil, "main",
 		github.compare, nil, github.routes()...)
-	served.retentionPairs, served.retentionRepositories = 1000, 100
+	served.retentionTestBounds.pairs, served.retentionTestBounds.repositories = 1000, 100
 	rig := &retentionRig{t: t, handler: handler, database: database, served: served, github: github, project: project}
 	issueInRepository(t, handler, project, retentionRepo, "The project's first issue")
 	rig.issues = 1
@@ -251,15 +251,11 @@ func (r *retentionRig) issue(title, parent string) string {
 	if response.Code != http.StatusCreated {
 		r.t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
 	}
-	key := decodeBody[issueKeyAnswer](r.t, response).Key
+	key := decodeBody[model.Issue](r.t, response).Key
 	if parent == "" {
 		uploadDocument(r.t, r.handler, "/api/v1/issues/"+key, "verification.md", retentionChecks)
 	}
 	return key
-}
-
-type issueKeyAnswer struct {
-	Key string `json:"key"`
 }
 
 // record records one result of check at commit on issue, as role ("" for a person, who holds no
@@ -318,14 +314,9 @@ func (r *retentionRig) stored() []string {
 	if err != nil {
 		r.t.Fatalf("read the stored results: %v", err)
 	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			r.t.Fatalf("read a stored result: %v", err)
-		}
-		ids = append(ids, id)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.t.Fatalf("read a stored result: %v", err)
 	}
 	return ids
 }
@@ -338,14 +329,9 @@ func (r *retentionRig) held() []string {
 	if err != nil {
 		r.t.Fatalf("read the held pairs: %v", err)
 	}
-	defer rows.Close()
-	var held []string
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			r.t.Fatalf("read a held pair: %v", err)
-		}
-		held = append(held, line)
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.t.Fatalf("read a held pair: %v", err)
 	}
 	return held
 }
@@ -557,9 +543,7 @@ func (r *retentionRig) serverOn(database *store.Store) (http.Handler, *server) {
 	options := resultsGitHubOptions(r.t, retentionRepos(), nil, "main", r.github.compare, nil, r.github.routes()...)
 	options.store = database
 	handler, _, _, served := newRegisteredTestServer(r.t, options)
-	served.retentionPairs, served.retentionRepositories = r.served.retentionPairs, r.served.retentionRepositories
-	served.retentionBatch, served.retentionHeldIssues = r.served.retentionBatch, r.served.retentionHeldIssues
-	served.retentionFreshIssues = r.served.retentionFreshIssues
+	served.retentionTestBounds = r.served.retentionTestBounds
 	return handler, served
 }
 
@@ -591,7 +575,7 @@ func (r *retentionRig) heldReason(issue, repo, commit string) string {
 	err := r.database.Pool.QueryRow(context.Background(), `
 		select reason from check_results_retention_held where issue_key = $1 and repository = $2 and commit_sha = $3`,
 		issue, repo, commit).Scan(&reason)
-	if err != nil && !strings.Contains(err.Error(), "no rows") {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		r.t.Fatalf("read the held pair of %s at %s: %v", issue, commit, err)
 	}
 	return reason
@@ -735,7 +719,7 @@ func TestTheResultRetentionKeepsAResultAtAMergedHeadOnlyGitHubNames(t *testing.T
 	t.Run("the bound of a pass and a read held off", func(t *testing.T) {
 		t.Parallel()
 		rig := newRetentionRig(t, "RETB")
-		rig.served.retentionPairs = 2
+		rig.served.retentionTestBounds.pairs = 2
 		c := func(n int) string { return retentionCommit(200 + n) }
 		var olds []string
 		for i := range 4 {
@@ -1146,7 +1130,7 @@ func TestTheResultRetentionPassDeletesOneBatchAndResumesFromItsCursor(t *testing
 	t.Run("batches and the cursor", func(t *testing.T) {
 		t.Parallel()
 		rig := newRetentionRig(t, "RETQ")
-		rig.served.retentionBatch, rig.served.retentionFreshIssues = 2, 1
+		rig.served.retentionTestBounds.batch, rig.served.retentionTestBounds.freshIssues = 2, 1
 		big := rig.issue("More deletable results than a batch", "")
 		var bigOld []string
 		for i := range 5 {
@@ -1227,7 +1211,7 @@ func TestTheResultRetentionPassDeletesOneBatchAndResumesFromItsCursor(t *testing
 	t.Run("held issues", func(t *testing.T) {
 		t.Parallel()
 		rig := newRetentionRig(t, "RETO")
-		rig.served.retentionBatch = 2
+		rig.served.retentionTestBounds.batch = 2
 		closes := rig.issue("An open pull request that closes unmerged", "")
 		closesOld, _ := rig.supersede(closes, c(20), c(21))
 		merges := rig.issue("An open pull request that merges", "")
@@ -1278,7 +1262,7 @@ func TestTheResultRetentionPassDeletesOneBatchAndResumesFromItsCursor(t *testing
 	t.Run("held issues past the held budget", func(t *testing.T) {
 		t.Parallel()
 		rig := newRetentionRig(t, "RETS")
-		rig.served.retentionHeldIssues = 2
+		rig.served.retentionTestBounds.heldIssues = 2
 		var held []string
 		for i := range 3 {
 			issue := rig.issue(fmt.Sprintf("Held behind an open pull request %d", i), "")
@@ -1451,7 +1435,7 @@ func TestTheMaintenancePassRunsItsOtherSweepsWhenTheRetentionFails(t *testing.T)
 func TestTheResultRetentionLogsTheEndOfItsFirstRunOnce(t *testing.T) {
 	t.Parallel()
 	rig := newRetentionRig(t, "RETE")
-	rig.served.retentionPairs, rig.served.retentionRepositories = retentionPairs, retentionRepositories
+	rig.served.retentionTestBounds.pairs, rig.served.retentionTestBounds.repositories = retentionPairs, retentionRepositories
 	g, c := rig.github, func(n int) string { return retentionCommit(800 + n) }
 	ctx := context.Background()
 

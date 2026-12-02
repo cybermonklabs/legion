@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // results_comparison.go says what each check compares its results with and where each result's
@@ -920,16 +921,23 @@ func (c *comparisonReader) headStoredAt(ctx context.Context, repo, sha string) b
 }
 
 // repositoryOf is checkIssueRepository read once per read of the results: the repository the
-// check's issue resolves to, and whether the resolve answered at all. The memo keeps the three
+// check's issue resolves to, and whether the resolve answered at all (memoizedIssueRepository over
+// the read's memo).
+func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*string, bool) {
+	return c.server.memoizedIssueRepository(ctx, c.server.deps.Store.Pool, c.repos, issueKey)
+}
+
+// memoizedIssueRepository is checkIssueRepository through q, read once per memo: the repository
+// the check's issue resolves to, and whether the resolve answered at all. The memo keeps the three
 // states apart as the resolve states them, so an issue that resolves to none, a resolve that
 // failed and a repository each cost one resolve rather than one per result — and the failed
 // one is never read again as an issue that resolves to no repository.
-func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*string, bool) {
-	if memoized, held := c.repos[issueKey]; held {
+func (s *server) memoizedIssueRepository(ctx context.Context, q refs.Queryer, memo map[string]repositoryAnswer, issueKey string) (*string, bool) {
+	if memoized, held := memo[issueKey]; held {
 		return memoized.repo, memoized.answered
 	}
-	repo, answered := c.server.checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
-	c.repos[issueKey] = repositoryAnswer{repo: repo, answered: answered}
+	repo, answered := s.checkIssueRepository(ctx, q, issueKey)
+	memo[issueKey] = repositoryAnswer{repo: repo, answered: answered}
 	return repo, answered
 }
 

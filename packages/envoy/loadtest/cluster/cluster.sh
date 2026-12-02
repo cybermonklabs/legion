@@ -2689,7 +2689,7 @@ TYPING_REPLAY_JQ='def secs: capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[
   | ([$ids | split("\n")[] | select(. != "") | split("|") | select(length == 2) | {key: .[0], value: .[1]}] | from_entries) as $local
   | [inputs | select(.type == "artifact.version" and .actor.kind != "user")
       | select((.created_at | secs) - $at | . >= $from and . < $to)
-      | .payload | .artifact_id
+      | .payload.artifact_id
       | select(type == "string" and $docs[.] == true and $local[.] != null)]
   | group_by(.) | map({id: .[0], n: length}) | sort_by(-.n, .id) | .[:$k][] | $local[.id]'
 
