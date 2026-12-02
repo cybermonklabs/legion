@@ -550,6 +550,7 @@ export const INVENTORY_RENAMES: Readonly<Record<string, string>> = {
   'option "Version 2"': 'option "Version 2 · <day>"',
   'option "Version 3"': 'option "Version 3 · <day>"',
   'combobox "Repository of LAY-2"': 'button "acme/issue-layout-<run>, Repository of LAY-2"',
+  'textbox "Due date of LAY-2"': 'button "None, Due date of LAY-2"',
   'link "#11 acme/issue-layout-<run>"': 'link "#11 Merged"',
   'link "#2 Keep every old address, inherited"': 'link "#2 Keep every old address"',
   'region "Open questions"': 'region "Decisions"',
@@ -576,6 +577,10 @@ const FILTER_REASON =
 /** Why a name of the Repository control is the row's text button on the new page. */
 const REPOSITORY_REASON =
   "Details draws the repository as text, whose button opens the box and its clear control in its place (`RepoControl`'s `inRow`); the row's one control is that button, named by the repository and 'Repository of <key>' (R13).";
+
+/** Why the due date's box is the row's text button on the new page. */
+const DUE_DATE_REASON =
+  "Details draws the due date as text, whose button opens the date box and its clear control in its place (`DueDateControl`'s `inRow`, `main`'s #6511); the row's one control is that button, named by the day, or None, and 'Due date of <key>'.";
 
 /** Why today's version select and its options are the version control's picker and its rows. */
 const VERSION_REASON =
@@ -636,6 +641,7 @@ export const INVENTORY_RENAME_REASONS: Readonly<Record<string, string>> = {
   'option "Version 2"': VERSION_REASON,
   'option "Version 3"': VERSION_REASON,
   'combobox "Repository of LAY-2"': REPOSITORY_REASON,
+  'textbox "Due date of LAY-2"': DUE_DATE_REASON,
   'link "#11 acme/issue-layout-<run>"':
     "The header's pull request link names its number and how it stands, Open, Merged or Closed (R22), where it named its number and repository.",
   'link "#2 Keep every old address, inherited"':
