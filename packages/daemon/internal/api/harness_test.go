@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -169,14 +171,15 @@ func (s *testSupervisor) refuseStep(err error) {
 }
 
 type harness struct {
-	t          *testing.T
-	ctx        context.Context
-	store      *store.Store
-	runtime    *fake.Runtime
-	conns      *fake.Conns
-	tokens     *BootTokens
-	supervisor *testSupervisor
-	handler    http.Handler
+	t            *testing.T
+	ctx          context.Context
+	store        *store.Store
+	runtime      *fake.Runtime
+	conns        *fake.Conns
+	tokens       *BootTokens
+	supervisor   *testSupervisor
+	handler      http.Handler
+	rankHandlers []intake.Handler
 	// readied is each claim ClaimReady was told of, in order.
 	readied *[]supervise.Claim
 	// reported is each capability report CapabilityReported was told of, in order, and
@@ -332,6 +335,7 @@ func (h *harness) request(method, target string, body any, header http.Header) *
 	}
 	recorder := httptest.NewRecorder()
 	h.handler.ServeHTTP(recorder, req)
+	testrank.Drain(h.t, h.store.Pool(), h.rankHandlers...)
 	return recorder
 }
 

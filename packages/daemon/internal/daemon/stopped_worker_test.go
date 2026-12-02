@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -541,6 +542,7 @@ func applyFact(t *testing.T, pool store.TxPool, source, eventID string, fact int
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s = %+v, %v; want it accepted", eventID, result.Refusal, err)
 	}
+	testrank.Drain(t, pool, handlers...)
 }
 
 // heldAndRetried is the held phase's retry, one of the workflow's ways back from a stop: the stop

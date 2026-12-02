@@ -139,10 +139,7 @@ func (r *childArchitectRig) member(key, parent string, at phase.Phase, status, r
 // transaction keyed by its id.
 func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	result, err := intake.ApplyFact(r.ctx, r.pool, "test", id, fact, r.handlers...)
-	if err != nil || result.Refusal != nil {
-		r.t.Fatalf("apply %s = %#v, %v", id, result, err)
-	}
+	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
 }
 
 // written is a route of the daemon's own write of the child's status in Dispatch — an architect's

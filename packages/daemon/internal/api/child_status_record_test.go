@@ -53,6 +53,7 @@ func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client)
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet)
 	handlers := []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 2, testDispatchProject, quiet)}
+	h.rankHandlers = handlers
 	statuses := &statusRecorder{}
 	var served dispatch.Client = statuses
 	if over != nil {

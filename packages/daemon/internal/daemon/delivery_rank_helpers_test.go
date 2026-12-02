@@ -1,68 +1,74 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"testing"
-	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 )
 
 // fixtureRank is the test board's default, with no rank inherited from blocked issues.
 func fixtureRank(project string, returned, starting []string, issue func(string) dispatch.IssueSummary) *record.RankDecision {
-	d := &record.RankDecision{Project: project, Setting: record.PriorityFirst, ReadAt: time.Now(), ReadSet: record.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{project: 1}}}
-	var bands [5]record.RankBand
-	for i, label := range [...]string{"P0", "P1", "P2", "P3", "none"} {
-		bands[i] = record.RankBand{Band: label, Returned: []string{}, Starting: []string{}}
+	if issue == nil {
+		return testrank.Decision(project, returned, starting, nil)
 	}
-	for part, keys := range [][]string{returned, starting} {
-		issues := make([]dispatch.IssueSummary, 0, len(keys))
-		for _, key := range keys {
-			i := dispatch.IssueSummary{}
-			if issue != nil {
-				i = issue(key)
-			}
-			i.Key = key
-			d.ReadSet.Issues[key] = i.LastSeq
-			issues = append(issues, i)
+	return testrank.Decision(project, returned, starting, func(key string) testrank.Issue {
+		i := issue(key)
+		level := i.Priority
+		if i.Resolved != nil {
+			level = i.Resolved.Priority
 		}
-		if part == 1 {
-			slices.SortFunc(issues, func(a, b dispatch.IssueSummary) int {
-				return cmp.Or(cmp.Compare(a.Rank, b.Rank), cmp.Compare(a.Key, b.Key))
-			})
-		}
-		for _, i := range issues {
-			priority := i.Priority
-			if i.Resolved != nil {
-				priority = i.Resolved.Priority
-			}
-			band := 4
-			if priority != nil && *priority >= 0 && *priority < 4 {
-				band = *priority
-			}
-			if part == 0 {
-				bands[band].Returned = append(bands[band].Returned, i.Key)
-			} else {
-				bands[band].Starting = append(bands[band].Starting, i.Key)
-			}
-		}
+		priority, _ := record.DispatchPriority(level)
+		return testrank.Issue{Rank: i.Rank, Priority: priority, Seq: i.LastSeq}
+	})
+}
+
+// seedFixtureRank gives a test of one specific pass the current decision for its input line.
+// It does not run the rank reader's separate admission pass.
+func seedFixtureRank(t *testing.T, pool *store.Pool, project string, returned, starting []string) {
+	t.Helper()
+	ctx := t.Context()
+	decision, err := testrank.Read(ctx, pool, intake.RankAsk{Project: project, Returned: returned, Starting: starting})
+	if err != nil {
+		t.Fatalf("read the initial fixture rank: %v", err)
 	}
-	d.Bands = []record.RankBand{}
-	for _, band := range bands {
-		if len(band.Returned)+len(band.Starting) != 0 {
-			d.Bands = append(d.Bands, band)
-		}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutRankState(ctx, tx, project, record.RankState{Decision: decision})
+	}); err != nil {
+		t.Fatalf("seed the initial fixture rank: %v", err)
 	}
-	return d
+}
+
+// startFixtureRankReader runs the daemon's reader in rigs that start only selected loops.
+func startFixtureRankReader(t *testing.T, w *workflowRuntime) {
+	t.Helper()
+	w.rankWake = make(chan struct{}, 1)
+	w.admission.UseRankReads(func() {
+		select {
+		case w.rankWake <- struct{}{}:
+		default:
+		}
+	})
+	ctx, cancel := context.WithCancel(store.ForConcurrentWorker(t.Context()))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.readDeliveryRank(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 }
 
 func serveFixtureRank(t *testing.T, w http.ResponseWriter, r *http.Request, project string, issue func(string) dispatch.IssueSummary) bool {

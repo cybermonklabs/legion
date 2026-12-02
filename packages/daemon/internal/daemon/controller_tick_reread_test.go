@@ -71,6 +71,7 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 
 	seedWaitingRoot(t, pool, "LEGION-FREE", "A")
 	seedTickMirror(t, pool, "LEGION-FREE", "todo", 1)
+	seedFixtureRank(t, pool, "CAPTURE", nil, []string{"LEGION-FREE"})
 
 	w.applyControllerTick(context.Background(), time.Now())
 
@@ -97,6 +98,9 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
 	seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "CAPTURE-B1")
 	seedTickMirror(t, pool, "CAPTURE-B1", "todo", 1)
+	// The open blocker is not a rank input of the root: the line already contains
+	// the root and keeps its decision when the blocker closes.
+	seedFixtureRank(t, pool, "CAPTURE", nil, []string{"LEGION-BLOCKED"})
 	if slotted := tickSlotted(t, pool); len(slotted) != 0 {
 		t.Fatalf("slots = %v before the turn, want the blocked root waiting", slotted)
 	}

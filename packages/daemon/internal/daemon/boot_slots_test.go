@@ -362,9 +362,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	// Two slots, which the seven the migration left are well above: the boot starts nothing new
 	// and stops nothing that runs.
 	handlers := bootHandlers(t, records, 2)
-	if _, err := intake.ApplyFact(ctx, pool, "daemon", "boot-1", intake.DaemonBooted{Boot: 1}, handlers...); err != nil {
-		t.Fatalf("apply the first boot on the release: %v", err)
-	}
+	applyFact(t, pool, "daemon", "boot-1", intake.DaemonBooted{Boot: 1}, handlers...)
 	working := slotHolders(t, pool)
 	if want := []string{spec, building, testing}; !reflect.DeepEqual(working, want) {
 		t.Fatalf("the slots after the first boot = %v, want %v: the spec's root and the two children at work, above the cap of 2, with the root in accepting and the two in merging holding none",

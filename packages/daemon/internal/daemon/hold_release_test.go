@@ -576,6 +576,7 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 		dispatchProject: "CAPTURE", consumers: consumers, bootID: "pilot-boot", log: log,
 		holdPollInterval: 10 * time.Millisecond,
 	}
+	startFixtureRankReader(t, w)
 
 	started := time.Now()
 	if err := w.reconcile(context.Background()); err != nil {
@@ -823,18 +824,23 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 		t.Fatal("Held() = true after the commit hook ran, want the hold cleared")
 	}
 
-	// The first closing pass fails (failing's one failure, never consumed by the held phase); the
-	// poll retries on its own schedule and the second succeeds, admitting LEGION-RACE with no
-	// later event.
-	testwait.Eventually(t, "the poll retries a failed closing pass and eventually promotes LEGION-RACE", func() bool {
-		var slotted bool
-		if err := pool.QueryRow(context.Background(), "select exists(select 1 from slots where issue = $1)", "LEGION-RACE").Scan(&slotted); err != nil {
-			return false
+	// Require the closing pass itself to commit after the injected failure before the fixture
+	// answers rank. A decision from an earlier pass cannot prove the poll retried.
+	testwait.Eventually(t, "the poll retries and commits the failed closing pass", func() bool {
+		var committed bool
+		err := pool.QueryRow(ctx, `select exists(select 1 from processed_events
+			where source = 'dispatch' and event_id like 'dispatch-position:CAPTURE:test-boot:closing:%')`).Scan(&committed)
+		if err != nil {
+			t.Fatalf("read the closing pass: %v", err)
 		}
-		return slotted
+		return committed
 	})
 	cancel()
 	<-done
+	drainFixtureRank(t, pool, admission, &outboxDispatch{}, engine)
+	if holders := slotHolders(t, pool); !slices.Equal(holders, []string{"LEGION-RACE"}) {
+		t.Fatalf("slot holders after the closing pass and rank read = %v, want LEGION-RACE alone", holders)
+	}
 }
 
 // reconcileAdmission runs admission's boot reconcile as the workflow runtime does (reconcile): in

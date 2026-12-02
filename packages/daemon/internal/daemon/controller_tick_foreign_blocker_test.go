@@ -73,6 +73,8 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		if row := foreignMirrored(t, pool)[foreignOther]; row.Status != "todo" || row.Seq != 3 {
 			t.Fatalf("the row of %s stands at %q seq %d, want the other project's own (todo, 3) untouched", foreignOther, row.Status, row.Seq)
 		}
+		// Read rank while the blocker is still open, so the closing tick can promote in its own pass.
+		drainFixtureRank(t, pool, w.admission, client, w.handlers[:len(w.handlers)-1]...)
 
 		// The foreign issue closes. Its close reaches this daemon on the next turn and nowhere
 		// else, and the issue that waited takes a slot in that same pass.
@@ -114,6 +116,7 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
 			t.Fatalf("slots = %v, want none while the foreign blocker is open", slotted)
 		}
+		drainFixtureRank(t, pool, w.admission, client, w.handlers[:len(w.handlers)-1]...)
 
 		client.serve(dispatch.Issue{Key: foreignBlocker, Project: foreignProject, Status: "done", LastSeq: 6})
 
