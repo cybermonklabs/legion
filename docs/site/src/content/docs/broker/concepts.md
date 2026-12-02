@@ -168,13 +168,23 @@ An enrollment has **ended** once its launcher revokes it (the helper does
 as soon as a registered session's process exits), whoever may revoke its machine login revokes that
 login
 ([end a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login)), or its
-lease lapses. A `pod` enrollment's launcher is the one machine login that made it: another login,
-even another login of the same service, such as the Legion daemon's after a restart or after its
-login reached its expiry and it logged in again, is refused
-`NOT_ENROLLING_CREDENTIAL`, and that pod's enrollment ends with its lease or with that machine
-login. From the moment the lease lapses, its next renewal is refused
-`ENROLLMENT_NOT_LIVE`; other session calls remain `PROOF_INVALID`. The broker's sweep, which runs
-every `BROKER_SWEEP_SECONDS`, then ends the enrollment on its first run after the lapse.
+lease lapses. The login that made a `pod` enrollment of another account's pod ends it while its
+credential authenticates, whatever `BROKER_SERVICES` and `BROKER_SERVICE_ENROLLERS` say. A
+credential authenticates only while `BROKER_SERVICE_LOGINS` names its account. On this release one
+ServiceAccount holds one live login credential, so each later login of a Legion daemon's account,
+after a restart, after its login reached its expiry, or from a replaced daemon pod, is that login.
+From the release that drops that one-credential index, each pod's login holds a credential of its
+own, and another token login of the same ServiceAccount and service ends the enrollment only while
+`BROKER_SERVICES` binds the pod's account to that service or to one `BROKER_SERVICE_ENROLLERS`
+lists for it ([Operate](/legion/broker/operate/#what-to-run)). Every other service login is refused
+`NOT_ENROLLING_CREDENTIAL` — a login of another account or service, a service's login that a person
+approved, which carries no subject, and, from that release, another login of the same account and
+service once its service no longer launches the pod's account — and a person's login is refused
+`OPERATOR_MISMATCH`. Unless such a login ends it, that pod's enrollment ends with its lease or with
+the machine login that made it. From the moment the lease lapses, its next renewal is refused
+`ENROLLMENT_NOT_LIVE`; other session calls remain `PROOF_INVALID`.
+The broker's sweep, which runs every `BROKER_SWEEP_SECONDS`, then ends the enrollment on its first
+run after the lapse.
 What an end does to what the enrollment still holds depends on who ended it.
 An end a person makes, revoking the machine login or their sign-in on a box, revokes every grant
 the enrollment held and cancels every request it still had pending, so those leave the approver's
@@ -796,7 +806,11 @@ example `legion-daemon=system:serviceaccount:legion:legion-worker`. A service's 
 pods that a launcher logged in as that service enrolled, and whose projected token proved one of
 that service's accounts: the Legion daemon's worker pods, for `legion-daemon`. A launcher logs in
 as a service with its own token, for an account `BROKER_SERVICE_LOGINS` names; the pod's own token
-proving the pods' account is what makes a pod the service's.
+proving the pods' account is what makes a pod the service's. A launcher of a service that
+`BROKER_SERVICE_ENROLLERS` lists with another service, as `legion-daemon=legion-worker` lists
+`legion-worker` for `legion-daemon`, enrols that other service's pods too, and those pods are that
+service's own sessions and not the launcher's service's
+([Operate](/legion/broker/operate/#what-to-run)).
 
 `BROKER_VM_SERVICES` binds a service to the Google service accounts its machines run as, one entry
 per account, each account bound to one service; for each account, `BROKER_VM_PROJECTS` and
@@ -1074,7 +1088,7 @@ A deployment can let a Kubernetes pod work for one person on the terms of that p
 of its own, which `BROKER_SERVICE_LOGINS` names and no `BROKER_SERVICES` or `BROKER_VM_SERVICES`
 entry names. The pod enrolls itself with `agent-secrets enroll --pod --service <its login service>`.
 The login it makes with its own projected token carries the person as its operator, and so does
-its enrollment (`machine.Service.TokenLogin`, `enroll.PersonPodLogin`). A token of the account
+its enrollment (`machine.Service.TokenLogin`, `enroll.Service.PersonPodLogin`). A token of the account
 that is bound to no pod, such as one `kubectl create token` mints, logs in for no person and
 enrolls nothing.
 
@@ -1727,10 +1741,13 @@ credential of it may go and how it goes in, for every secret of the kind:
 - `ways` (at least one): how a credential of the kind goes into a call: `swap` (a stored value
   swapped in), `mint` (a token the broker mints and swaps in), `sign` (an AWS key pair, signed
   with again), `exchange` (an Entra identity, exchanged at Microsoft's token endpoint) or `dpop`.
-- `variables`: the client variables each placeholder of the kind is to go into. The broker reads
-  and checks the list (each a shell name) and `envoy-broker profiles check` prints it, but no
-  release applies it yet: a command still reads a placeholder in the variable named as its secret,
-  for example `ANTHROPIC_ADMIN_HDO`, and a later change puts it in the kind's variables too.
+- `variables`: the client variables each placeholder of the kind goes into. The broker reads and
+  checks the list (each a shell name), `envoy-broker profiles check` prints it, `GET /v1/settings`
+  lists each declared kind with its variables, and each release of a secret behind the kind names
+  them. `agent-secrets` puts each placeholder in every variable its kind names and in the variable
+  of the secret's own name where that name is a shell name, drops inherited values of those
+  variables and of the secret's name, and fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and,
+  when present, `AWS_SESSION_TOKEN` from an AWS key pair's slots whatever `variables` names.
 - `max_grant`: a Go duration that caps the `max-grant` tag of each secret of the kind.
 - `placeholder_prefix`: the prefix each placeholder of the kind opens with, in place of
   `agent-secrets-placeholder-`, for a client that checks a key's shape before it sends it.
@@ -1857,9 +1874,9 @@ What a host in another spelling would do if it were served depends on the spelli
 A secret behind a kind is **behind the airlock**, and the broker never releases its value to
 anyone: a read of a grant of it leaves the name out of `values` and answers an `airlock` object
 instead, which carries the proxy's URL, the roots to trust that proxy by, a proxy password, and,
-for each name, a placeholder, the placeholder of each slot of the value, and the hosts its kind
-binds. A placeholder is the kind's `placeholder_prefix`, else `agent-secrets-placeholder-`, and
-32 letters and digits, minted for that one grant and name. The
+for each name, a placeholder, the placeholder of each slot of the value, the hosts its kind binds,
+and the variables its kind declares. A placeholder is the kind's `placeholder_prefix`, else
+`agent-secrets-placeholder-`, and 32 letters and digits, minted for that one grant and name. The
 file is the deployment's own, and the broker reads it once at start, so a change to it rolls the
 brokers; `envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>]
 [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]` says whether a broker
@@ -1939,15 +1956,41 @@ The block's `allow` list narrows what reaches Dispatch by method and path prefix
 /api/v1/artifacts/`, `POST /api/v1/asks/` and the like), so a request under one of those prefixes
 that is no approve route, a document's comment or an ask's decline among them, reaches Dispatch,
 and Dispatch refuses it; a request under no prefix, an issue's comment or any `GET`, is refused at
-the proxy before any token is minted for it. `dispatch review` sends a person's review this way.
+the proxy before any token is minted for it.
 
-What the command gets is the placeholder and the way to spend it. `agent-secrets NAME -- command`
-puts the placeholder in `NAME`, points `HTTPS_PROXY` at the broker's proxy port with that grant's
-proxy password, writes a trust bundle (every trust file the command's own environment named, and
-the system roots where it named none, plus every root the release carries) and a wgetrc naming it,
-and sets `NO_PROXY` so the grant's bound hosts reach the proxy while loopback, the private
-ranges and, in a Kubernetes pod, the cluster API server's address stay direct. The environment it
-reads is the one the command will have, released values included. A trust file or `WGETRC` named
+`dispatch review` sends the review straight to Dispatch when the box sign-in's token holds `approve`.
+Every other box sign-in uses Cipher's proxy when the broker serves the approve capability.
+If the broker does not serve the capability, it refuses the placeholder trade, and the client sends no review.
+The refusal names `agent-secrets login --approve` and confirmation in Dispatch.
+
+What the command gets is the placeholder and the way to spend it. `agent-secrets NAME[=VARIABLE] --
+command` puts each placeholder in every variable the release names for its kind and in the variable
+of its own name where that name is a shell name. It fills `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY` from an AWS key pair's slots, and `AWS_SESSION_TOKEN` only when the pair
+has a session slot. It moves a value, or the placeholder of a kind that declares at most one variable,
+into `VARIABLE` alone under `NAME=VARIABLE`. An AWS key pair takes no `=VARIABLE`. The client drops
+inherited values of those variables and of each granted name. For a run naming a dotted name, it
+reads the broker's declared kinds from `GET /v1/settings` before asking for anything and refuses
+forms it cannot carry out (exit 2).
+
+The client points `HTTPS_PROXY` at the broker's proxy port with that grant's proxy password.
+It appends `GIT_CONFIG_*` pairs after inherited pairs, giving git the run's proxy for bound hosts
+and, for a GitHub grant, a credential helper, without writing git config. The helper's own text
+holds no placeholder: it prints the one in `CIPHER_GIT_PLACEHOLDER`, a variable the run writes
+itself and no release or `NAME=VARIABLE` may name, so the placeholder is in none of git's helper
+settings, the helper's command line or git's traces. A nested run with no GitHub name keeps that
+variable, and one with a GitHub name of its own writes its own placeholder there. Three
+configuration entries still win over the run's proxy pair: `http.https://HOST/PATH/.proxy` for a
+URL under `PATH`, `http.https://USER@HOST/.proxy` for a URL that carries `USER`, and
+`remote.<name>.proxy` for that remote, whose empty value means no proxy. Under a GitHub grant, in
+each of the three git still sends only the run's placeholder, never a value. An inherited `git -c`
+(`GIT_CONFIG_PARAMETERS`) still wins over the run's helper pairs, as git reads it after them. The
+client writes a trust bundle (every trust file the command's own environment named, and the system
+roots where it named none, plus every root the release carries) and a wgetrc naming
+it. It sets `NO_PROXY` so the grant's bound hosts reach the proxy while
+loopback, the private ranges and, in a Kubernetes pod, the cluster API server's address stay
+direct. The environment it reads is the one the command will have, released values and drops
+included. A trust file or `WGETRC` named
 by a relative path is resolved from the directory the command starts in, and a line on stderr
 names that variable. Each trust a grant's commands name
 gets a directory of its own, named for the grant and a keyed hash of the bundle and wgetrc it

@@ -114,7 +114,7 @@ func taskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record
 }
 
 // holdTask writes task a of key's plan at its generation held for reason (record.Store.HoldTask), as
-// store migration 20261201175018_task_held leaves the running task of an issue held at the upgrade.
+// store migration 20261202200000_task_held leaves the running task of an issue held at the upgrade.
 func holdTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, reason record.HoldReason) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)

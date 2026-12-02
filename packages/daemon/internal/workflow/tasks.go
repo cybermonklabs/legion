@@ -147,7 +147,9 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 		written, stored = moved, s.plan
-		role := phase.RoleFor(steps[0])
+		// The role of the task's first step, read on the walk arrive moved (Walk.endingRole): at
+		// step, the role the step names, a role the deployment defines.
+		role := s.walk.endingRole(steps[0])
 		if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
 			return err
 		}
@@ -166,7 +168,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 		if opening {
-			if err := e.notice(ctx, tx, issue.Key, noticeFor(TriggerGateOpened, s.issue, from, steps[0], record.PhaseRow{}, "")); err != nil {
+			if err := e.notice(ctx, tx, issue.Key, noticeFor(TriggerGateOpened, s.issue, from, steps[0], record.PhaseRow{}, "", "")); err != nil {
 				return err
 			}
 			opening = false
@@ -190,7 +192,7 @@ func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, firs
 	if err := e.moveTask(ctx, tx, &moved, first, record.TaskRunning); err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, moved)
+	at, err := e.standingPart(ctx, tx, moved, nil)
 	if err != nil {
 		return err
 	}

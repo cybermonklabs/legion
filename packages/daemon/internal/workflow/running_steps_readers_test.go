@@ -368,6 +368,7 @@ func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStep
 		{name: "accepting", at: phase.Accepting, rows: step(6, "acceptance")},
 		{name: "retro", at: phase.Retro, rows: row("retro", 0, "implementer", 2), want: claim.RoleImplementer},
 		{name: "merging", at: phase.Merging, rows: row("merge", 0, "", 0), want: claim.RoleMerger},
+		{name: "verifying", at: phase.Verifying, rows: row("merge", 0, "", 0)},
 		{name: "done", at: phase.Done},
 		{name: "held by a failed claim", at: phase.Held, heldFrom: phase.Implementing, rows: step(2, "implementer")},
 		{name: "held for an escalation", at: phase.Held, heldFrom: phase.Step, rows: step(5, "checker")},

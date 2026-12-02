@@ -67,6 +67,8 @@ type workflowRuntime struct {
 	admission *admit.Admission
 	handlers  []intake.Handler
 	dispatch  dispatch.Client
+	// Nil for a workflow that authenticates with dispatch_token_file.
+	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
 	// the boot can turn its state events on once the boot event is queued (publishRecordStates).
 	recordStore *record.Postgres
@@ -836,8 +838,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	if !ok {
 		return nil, fmt.Errorf("the GitHub App token source cannot drop a token GitHub refused, which a review's reads mint again")
 	}
+	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
 	w := &workflowRuntime{
-		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: daemonDispatchClient(cfg, dispatchTransport, release), repositories: repos,
+		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, log: log,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
@@ -941,6 +944,13 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	if err := w.queueRoleHoldersPublish(ctx); err != nil {
 		return nil, err
 	}
+	if cfg.DispatchTokenBroker {
+		w.putProjectController = client.PutProjectController
+		st.PublishProjectController(projectID, w.enqueueProjectController)
+		if err := st.AdvanceControllerPublication(ctx, projectID); err != nil {
+			return nil, fmt.Errorf("queue the controller publication at boot: %w", err)
+		}
+	}
 	return w, nil
 }
 
@@ -1020,6 +1030,11 @@ func (w *workflowRuntime) queueGatedStepsPublish(ctx context.Context) error {
 		return fmt.Errorf("queue the gated-steps publish of %s: %w", w.dispatchProject, err)
 	}
 	return nil
+}
+
+// enqueueProjectController runs at boot and inside each controller mint or registration.
+func (w *workflowRuntime) enqueueProjectController(ctx context.Context, tx pgx.Tx) error {
+	return w.records.EnqueueProjectController(ctx, tx, w.dispatchProject, time.Now().UTC())
 }
 
 // queueRecordedGatesPublish queues one design-gates publication for each recorded issue that
@@ -2360,6 +2375,22 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	return refused, nil
 }
 
+// deploymentApps is each role the deployment defines with the App its github_app names: the
+// implement App for `implement`, the review App otherwise, review being the setting's default.
+// It is the map every reader of a role's App hands appauth.AppRoleFor, which stays the one
+// decision.
+func deploymentApps(roles []config.Role) appauth.DeploymentApps {
+	apps := make(appauth.DeploymentApps, len(roles))
+	for _, role := range roles {
+		app := appauth.Review
+		if role.GitHubApp == config.RoleAppImplement {
+			app = appauth.Implement
+		}
+		apps[role.Name] = app
+	}
+	return apps
+}
+
 // identity is the bot a role's commits are authored by: its App's (appauth.AppRoleFor, over the
 // deployment's roles), from the lease the token source mints for the owner whose installation
 // holds the repository the role works (the identity is fetched once per App and cached). A role
@@ -2542,6 +2573,13 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 	return first
 }
 
+func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, tools map[string]string, controllerLaunched bool) *outbox {
+	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
+		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, tools, controllerLaunched, w.log)
+	runner.putProjectController = w.putProjectController
+	return runner
+}
+
 // attach gives the workflow what only supervision has: the outbox, built on its supervisor and
 // its runtime, and the deployment's budget limits, which a failed claim's fact carries to the
 // workflow engine (applyTerminal). The pace a paced catch-up's wake line names is the
@@ -2562,10 +2600,9 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 // which also drops that repository (podEndsOn).
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
-	w.outbox = newOutbox(w.pool, w.records, w.dispatch, notify.New(supervision.cfg.EnvoyURL, supervision.plan.secrets["ENVOY_TOKEN"]), supervision.supervisor,
-		supervision.supervisor.store, w.tokens, w.handlers, supervision.cfg.Gates.Steps(),
-		w.projectID, w.dispatchProject, w.stateDir, w.githubAPI,
-		w.repositories, supervision.plan.tools, supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon, w.log)
+	w.outbox = w.newOutbox(notify.New(supervision.cfg.EnvoyURL, supervision.plan.secrets["ENVOY_TOKEN"]),
+		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
+		supervision.plan.tools, supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
@@ -2582,8 +2619,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	supervision.applySweepFacts = w.applySweepFacts
 	supervision.openRuns = w.openRuns
 	if w.pauses != nil {
-		// The flag is read again at each sweep (decision 18), so a pause made or ended through
-		// another daemon of a rolling restart reaches this daemon's machines within one sweep.
+		// The flag is read again at each sweep (decision 18), so a pause made or ended through a
+		// daemon of an earlier release during an upgrade, which takes no project hold, reaches this
+		// daemon's machines within one sweep.
 		w.outbox.refreshPause = w.pauses.service.Refresh
 	}
 	w.attachIdleRelease(supervision)

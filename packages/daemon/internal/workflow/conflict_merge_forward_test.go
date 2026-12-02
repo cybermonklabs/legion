@@ -216,7 +216,9 @@ func (s *phasesReads) PhaseEntries(ctx context.Context, tx pgx.Tx, issues []stri
 // again, which reads the asked role's worker; a reviewer with nothing pending is given its
 // phase's resume task, which names its round; and a reviewer behind the entry its row names, which
 // stores no task of it, is sent the phase's resume task at that entry (sendOwedEntry), which names
-// its round from that row.
+// its round from that row. On a stored plan the resume task writes the reports of the steps before
+// from that read too (standingPart): a reviewer on step 2 of `implementer reviewer`, whose step 1
+// reported, is told that report, level with its entry and behind it alike.
 func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 	t.Parallel()
 	ready := func(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
@@ -282,6 +284,37 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 			t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task at entry 2, naming the round from its row", starts)
 		}
 	})
+	for _, tc := range []struct {
+		name  string
+		entry int64
+	}{
+		{name: "level with its entry", entry: 0},
+		{name: "behind its entry with no stored task", entry: 2},
+	} {
+		t.Run("a reviewer on a stored plan's step after a report, "+tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			root := stepRoot(t, pool, phase.Reviewing)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().MoveTask(t.Context(), tx, root.Key, root.Generation, "a",
+					record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+			})
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1})
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Entry: tc.entry, ReviewedHead: "reviewed"})
+			seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
+			reads := ready(t, pool, claim.RoleReviewer)
+			want := "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing. Task: a. Step 2 of 2: reviewer." +
+				" Steps: 1 implementer, 2 reviewer then Legion's retro and merge. Step 1 (implementer) reported: implement version 1." +
+				" Resume the existing phase work." + ownersText("Build the widget.") + reviewedPartOf("reviewed") + noEntryPart
+			starts := superviseRowsOf(t, pool, root.Key, "start")
+			if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != tc.entry || !starts[0].RoundNamed || starts[0].Task != want {
+				t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task at entry %d:\n%q", starts, tc.entry, want)
+			}
+			if reads != 1 {
+				t.Fatalf("the reviewer's ready read the phases rows %d times, want once", reads)
+			}
+		})
+	}
 }
 
 // While a merge forward asked of the implementer has not landed, the worker on the planner's step
@@ -1097,11 +1130,20 @@ func legacyRoundAsk(t *testing.T, pool *pgxpool.Pool, after time.Duration, why r
 // readingEngine is the engine of these tests (mergingEngineAt, at the first conflicting read) with
 // a reader of GitHub's merge state, which appends the issue of each read the engine asks for to
 // asked once the fact's transaction commits: a read of one pull request (Config.ReadMergeState),
-// and each issue of a base push's batch (Config.ReadBaseMergeStates).
+// and each issue of a base push's batch (Config.ReadBaseMergeStates), followed by " once" when
+// the batch owes it one read rather than a ladder (classify.MergeStateReadOnce).
 func readingEngine(asked *[]string) *Engine {
 	engine := mergingEngineAt(firstConflictRead)
 	engine.cfg.ReadMergeState = func(issue string) { *asked = append(*asked, issue) }
-	engine.cfg.ReadBaseMergeStates = func(_, _ string, issues []string) { *asked = append(*asked, issues...) }
+	engine.cfg.ReadBaseMergeStates = func(_, _ string, reads []BaseRead) {
+		for _, read := range reads {
+			issue := read.Issue
+			if read.Once {
+				issue += " once"
+			}
+			*asked = append(*asked, issue)
+		}
+	}
 	return engine
 }
 
@@ -1359,6 +1401,7 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 // A push onto the base can make a head conflict with it, and GitHub sends no event of the pull
 // request while it computes that (dispatch://INFRA-4374 R0, R4). So a base push reads the merge
 // state of each open pull request on that base whose issue is still in the workflow.
+// In merging the read is one read rather than a ladder (classify.MergeStateReadOnce).
 // The control is an issue out of the workflow, parked at backlog in done: the push records the base
 // it moved to and reads nothing for it, so the gate, not the walk of the base, decides.
 func TestAConflictKeepsPhaseWhenABasePushReadsAnActiveIssue(t *testing.T) {
@@ -1371,6 +1414,7 @@ func TestAConflictKeepsPhaseWhenABasePushReadsAnActiveIssue(t *testing.T) {
 		{phase.Testing, "testing", []string{"LEGION-208"}},
 		{phase.Reviewing, "needs_review", []string{"LEGION-208"}},
 		{phase.Accepting, "needs_review", []string{"LEGION-208"}},
+		{phase.Merging, "retro", []string{"LEGION-208 once"}},
 		{phase.Implementing, "in_progress", []string{"LEGION-208"}},
 		{phase.Done, "backlog", []string{}},
 	} {

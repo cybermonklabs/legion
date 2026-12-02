@@ -55,6 +55,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAnIssueAtAdmittedRunsNoStep", "TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted",
 		"TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"}},
 	{file: "internal/record/record.go", fn: "Issue.StepOfAgent"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
+	{file: "internal/record/record.go", fn: "Issue.StepIsOf"}:    {calls: 1, tests: []string{"TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing"}},
 	{file: "internal/record/store.go", fn: "scanIssue"}: {calls: 1, tests: []string{
 		"TestAnIssueReadsEachOfItsRunningSteps", "TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase"}},
 	{file: "internal/record/store.go", fn: "WorkingRoles"}: {calls: 1, tests: []string{

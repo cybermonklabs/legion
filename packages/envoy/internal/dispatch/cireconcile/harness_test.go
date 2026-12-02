@@ -48,9 +48,9 @@ const (
 	pullNumber = "7"
 	headSHA    = "abcdef1234567890abcdef1234567890abcdef12"
 
-	// The review App's id, and another App's, as GitHub's own JSON carries them: a number.
-	reviewerApp = 15368
-	otherApp    = 98765
+	// App IDs as GitHub's JSON carries them.
+	fixtureVerdictApp = verdictApp
+	otherApp          = 98765
 
 	webhookSecret = "cireconcile-secret"
 )
@@ -66,9 +66,8 @@ const (
 	checkSuitesPath = "/repos/" + gitHubRepository + "/commits/" + headSHA + "/check-suites"
 )
 
-// reviewerAppID is the review App's id as a Reconciler and the listener's webhook take it: the
-// text of the number GitHub's own objects carry.
-var reviewerAppID = strconv.Itoa(reviewerApp)
+// verdictAppID is the fixture's configured verdict App ID as a decimal string.
+var verdictAppID = strconv.Itoa(fixtureVerdictApp)
 
 // harness is one test's whole stack: the GitHub stand-in, a Postgres of this test's own with no
 // delivery_settings row, the package's shared NATS under a JetStream account of this test's own
@@ -84,11 +83,7 @@ type harness struct {
 	webhook    http.HandlerFunc
 	logs       *syncBuffer
 	reconciler *Reconciler
-	// reviewer is the review App's id this test's listener and pass were built with, which
-	// startListener needs for the webhook handler it mounts.
-	reviewer string
-	// verdict is the verdict App's id this test's listener was built with, "" for none:
-	// startListener gives it to the webhook handler, as cmd/listener does.
+	// verdict is the App ID passed to both the reconciler and the listener.
 	verdict string
 	// issues counts the issues issueInRepository has recorded, so each one it records has a key
 	// and a number of its own without its caller passing them.
@@ -109,9 +104,9 @@ type harness struct {
 
 // newHarness is the whole stack with the listener already running, which every test wants but
 // the one about a pass that runs before the listener has made the CI bucket.
-func newHarness(t *testing.T, reviewer string) *harness {
+func newHarness(t *testing.T, verdict string) *harness {
 	t.Helper()
-	h := newHarnessBeforeTheListener(t, reviewer)
+	h := newHarnessBeforeTheListener(t, verdict)
 	h.startListener()
 	return h
 }
@@ -120,16 +115,16 @@ func newHarness(t *testing.T, reviewer string) *harness {
 // repository's installation and identity under any casing of its name, and a verify request names
 // the repository as GitHub spells it, where a pass reads it under its lower-cased row;
 // the stand-in answers only the names it was given, so it is given GitHub's spelling too.
-func newVerifyHarness(t *testing.T, reviewer string) *harness {
+func newVerifyHarness(t *testing.T, verdict string) *harness {
 	t.Helper()
-	return newVerifyHarnessOn(t, reviewer, testnats.URL(t))
+	return newVerifyHarnessOn(t, verdict, testnats.URL(t))
 }
 
 // newVerifyHarnessOn is newVerifyHarness on the NATS server at uri: a test that stops and starts
 // its server passes one of its own (testnats.Start).
-func newVerifyHarnessOn(t *testing.T, reviewer, uri string) *harness {
+func newVerifyHarnessOn(t *testing.T, verdict, uri string) *harness {
 	t.Helper()
-	h := newHarnessOn(t, reviewer, uri)
+	h := newHarnessOn(t, verdict, uri)
 	h.verify = true
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.startListener()
@@ -153,13 +148,13 @@ func (h *harness) clockAt(start time.Time) (advance func(time.Duration)) {
 // newHarnessBeforeTheListener is the stack with no CI bucket: NATS is up, so a pass runs, but
 // nothing has made envoy_ci_state yet, which is where a Dispatch process booted ahead of the
 // listener stands. startListener then makes the bucket, as the listener itself does.
-func newHarnessBeforeTheListener(t *testing.T, reviewer string) *harness {
+func newHarnessBeforeTheListener(t *testing.T, verdict string) *harness {
 	t.Helper()
-	return newHarnessOn(t, reviewer, testnats.URL(t))
+	return newHarnessOn(t, verdict, testnats.URL(t))
 }
 
 // newHarnessOn is newHarnessBeforeTheListener on the NATS server at uri.
-func newHarnessOn(t *testing.T, reviewer, uri string) *harness {
+func newHarnessOn(t *testing.T, verdict, uri string) *harness {
 	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -173,22 +168,22 @@ func newHarnessOn(t *testing.T, reviewer, uri string) *harness {
 	limits := ratelimit.New(database.Pool)
 	github := newFakeGitHub(t)
 	return &harness{
-		t:        t,
-		ctx:      ctx,
-		github:   github,
-		pool:     database.Pool,
-		bus:      client,
-		logs:     logs,
-		reviewer: reviewer,
+		t:       t,
+		ctx:     ctx,
+		github:  github,
+		pool:    database.Pool,
+		bus:     client,
+		logs:    logs,
+		verdict: verdict,
 		reconciler: &Reconciler{
 			Pool:   database.Pool,
 			GitHub: github.client(limits),
 			Limits: limits,
 			// The writer is bound by the first pass that finds NATS connected and the bucket
 			// made, as the running pass binds it, rather than here.
-			Open:          openWriter(t, client),
-			ReviewerAppID: reviewer,
-			Logger:        slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			Open:         openWriter(t, client),
+			VerdictAppID: verdict,
+			Logger:       slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 			// A test waits for no pace.
 			Pace: 0,
 		},
@@ -315,7 +310,7 @@ func (h *harness) startListener() {
 	cistore.StartSummaryLoop(loop, listener, h.bus, summaryDebounce, 20*time.Millisecond,
 		metrics.New().NewGauge("held", ""), logging.NewWithWriter("loop", h.loopLogs))
 	h.listener = listener
-	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.reviewer, h.verdict, h.bus, listener, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, listener, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 }
 
 // replica is a second Reconciler standing for the other Dispatch process of a deployment: a
@@ -325,13 +320,13 @@ func (h *harness) replica() *Reconciler {
 	h.t.Helper()
 	limits := ratelimit.New(h.pool)
 	return &Reconciler{
-		Pool:          h.pool,
-		GitHub:        h.github.client(limits),
-		Limits:        limits,
-		Open:          openWriter(h.t, h.bus),
-		ReviewerAppID: h.reviewer,
-		Logger:        slog.New(slog.NewJSONHandler(&syncBuffer{}, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		Pace:          0,
+		Pool:         h.pool,
+		GitHub:       h.github.client(limits),
+		Limits:       limits,
+		Open:         openWriter(h.t, h.bus),
+		VerdictAppID: h.verdict,
+		Logger:       slog.New(slog.NewJSONHandler(&syncBuffer{}, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Pace:         0,
 	}
 }
 

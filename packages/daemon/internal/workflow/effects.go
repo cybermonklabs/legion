@@ -54,8 +54,10 @@ func PhaseFinished(ctx context.Context, store record.Store, tx pgx.Tx, issue rec
 // It goes once no checkout a comparison run can name predates dispatch://INFRA-2800: then
 // daemon-pane.go calls phase.RoleFor against every checkout it is built inside, and this module
 // holds one exported name for the rule again rather than two a new caller could pick between.
-// Until then this name has callers of its own inside this module, each of which reads the same
-// table as a caller of phase.RoleFor, since that is the one definition and this forwards to it.
+// Until then this name has callers of its own inside this module and its tests, each of which
+// reads the same table as a caller of phase.RoleFor, since that is the one definition and this
+// forwards to it. A reader that holds the issue reads the role that works it at a phase with the
+// issue instead (record.Issue.WorkerAt).
 func RoleFor(p phase.Phase) claim.Role {
 	return phase.RoleFor(p)
 }
@@ -184,24 +186,17 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 // PhaseWorkerOwedTurn is whether role's worker of issue's phase is still owed a turn, the half of
 // a silence only the store can answer: false for a phase its terminating fact has met
 // (PhaseFinished) and for a role whose completion of this phase entry the workflow accepted (the
-// phase row's CompletedAt, which the next phase's start clears in clearHandoff). It answers the
-// role's phase row too, an empty row naming the issue and role where the record holds none, so
-// the silence repair reads it once.
+// phase row's CompletedAt, which the next phase's start clears in clearHandoff). The row is the
+// role's row now (phaseRowIn). It answers that row too, an empty row naming the issue and role
+// where the record holds none, so the silence repair reads it once.
 func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, bool, error) {
 	finished, err := PhaseFinished(ctx, store, tx, issue)
 	if err != nil || finished {
 		return record.PhaseRow{}, false, err
 	}
-	rows, err := store.Phases(ctx, tx, issue.Key)
+	row, err := phaseRowIn(ctx, store, tx, issue.Key, role)
 	if err != nil {
 		return record.PhaseRow{}, false, err
-	}
-	row := record.PhaseRow{Issue: issue.Key, Role: role}
-	for _, r := range rows {
-		if r.Role == role {
-			row = r
-			break
-		}
 	}
 	return row, row.CompletedAt.IsZero(), nil
 }
@@ -527,7 +522,7 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 		}
 		return e.tellOwnersAcceptance(ctx, tx, s, told)
 	}
-	at, err := e.standingPart(ctx, tx, s)
+	at, err := e.standingPart(ctx, tx, s, nil)
 	if err != nil {
 		return err
 	}
@@ -680,7 +675,7 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 		return nil
 	}
 	issue := s.issue
-	at, err := e.standingPart(ctx, tx, s)
+	at, err := e.standingPart(ctx, tx, s, nil)
 	if err != nil {
 		return err
 	}
@@ -723,7 +718,7 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // worker another role's open merge holds is held with the work (holdSentWorker), as a worker a
 // move starts is; the ready of a launch holds it itself and sends through sendOwedEntry.
 func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, row record.PhaseRow) error {
-	if err := e.sendOwedEntry(ctx, tx, s, role, row, startMarks{}); err != nil {
+	if err := e.sendOwedEntry(ctx, tx, s, role, row, nil, startMarks{}); err != nil {
 		return err
 	}
 	return e.holdSentWorker(ctx, tx, s.issue, s.plan, role, nil)
@@ -736,7 +731,9 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // of the door the start comes through (startMarks). A mark names that door and not the task's
 // text, so what a claim behind its entry is sent is composed in one place however the start is
 // made, and the boot's resume of a claim the daemon suspended goes on telling the outbox whose
-// launch budget is at risk.
+// launch budget is at risk. workers is the issue's phases rows where the caller read them in this
+// fact (the ready's), nil for none, which the resume task of a row that stores no task is composed
+// from (resumeTaskFrom), so the ready reads the rows once.
 //
 // Every start it writes is a re-assertion (startMarks.reasserts), whichever door it came
 // through: the admission pass's sweep of the claims behind their entry, on every pass and on the
@@ -751,13 +748,13 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // measure would never reach the bound on the stop it most needs to see. It is set here, once,
 // rather than by each door, so no door can send an owed entry as news.
 func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, row record.PhaseRow,
-	marks startMarks) error {
+	workers *stepWorkers, marks startMarks) error {
 	marks.roundNamed = row.EntryTask != ""
 	marks.reasserts = true
 	work := row.EntryTask
 	if work == "" {
 		var err error
-		if work, err = e.ResumeTask(ctx, tx, s); err != nil {
+		if work, err = e.resumeTaskFrom(ctx, tx, s, workers); err != nil {
 			return err
 		}
 		// The reviewer's resume task names its round from row, as the queue would name it from a
@@ -834,7 +831,7 @@ func entryWork(issue record.Issue, row record.PhaseRow, at Standing) string {
 // carriedSlot is k12's exemption whole (holdPromotedStart): a root that came to the promotion in
 // implementing, holding a slot and the hand-over mark record.QueuedRoot reads.
 func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, carriedSlot bool) (held bool, err error) {
-	task, err := e.resumeTaskOn(ctx, tx, s)
+	task, err := e.resumeTaskOn(ctx, tx, s, nil)
 	if err != nil {
 		return false, err
 	}
@@ -1342,10 +1339,13 @@ const (
 // later version names. A commit is named, as `Handoff commit:`, whenever the completion reported
 // one: the head the planner's, the implementer's, the tester's or the reviewer's record names, and
 // the commit retro and the merger stand on.
-// A handoff's verdict is always the tester's, since the daemon accepts one from no other role on
-// a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the implementer's check report is no
-// phase completion and starts nobody), so the line names the tester: the reviewer it starts on a
-// pass reads it as the tester's report, never as a field of its own completion.
+// A verdict of one of Legion's roles is always the tester's, since the daemon accepts one from no
+// other of them on a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the implementer's
+// check report is no phase completion and starts nobody), so the line names the tester: the
+// reviewer it starts on a pass reads it as the tester's report, never as a field of its own
+// completion. A role the deployment defines reports a verdict and writes no handoff record, so its
+// report is named by its own step and role, ` Step <i> (<role>) reported: <verdict>.`, with its
+// summary after it: <i> is the place of the step the row's entry was raised for (StepPlace).
 //
 // A merger started in merging at the head a merge forward left (mergedForwardHead) is told that
 // this head is the one it merges once the checks the repository requires pass, with no new review.
@@ -1376,7 +1376,14 @@ func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.P
 			text += " Where a later version names another head, the head this task names is still " + handoff.HandoffCommit + "."
 		}
 	}
-	if handoff.Verdict != "" {
+	switch {
+	case handoff.Verdict == "":
+	case claim.IsDeploymentRole(handoff.Role):
+		text += fmt.Sprintf(" Step %d (%s) %s: %s.", handoff.StepPlace, handoff.Role, reportedLabel, handoff.Verdict)
+		if summary := strings.TrimSpace(handoff.Summary); summary != "" {
+			text += " " + sentence(summary)
+		}
+	default:
 		text += " " + testerVerdictLabel + ": " + handoff.Verdict + "."
 	}
 	if pr != nil && pr.Number != 0 {
@@ -1508,9 +1515,18 @@ func resumeText(issue record.Issue, at Standing) string {
 // It is exported for the tests of other packages that hold a start's task to the resume task
 // (internal/admit's re-admission cases, internal/daemon's resume, silence and upgrade cases), as
 // StartOrOwe is for the rows they queue, so that what those cases expect is the text production
-// composes. Production code outside this package adds no caller.
+// composes. Production code outside this package adds no caller. It reads the issue's phases rows
+// itself where a step's reports need them (standingPart); a caller that has read them in this fact
+// hands them over instead (resumeTaskFrom).
 func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, s TaskScope) (string, error) {
-	work, err := e.resumeTaskOn(ctx, tx, s)
+	return e.resumeTaskFrom(ctx, tx, s, nil)
+}
+
+// resumeTaskFrom is ResumeTask over workers, the issue's phases rows where the caller read them in
+// this fact (a ready's, claimReady), nil for none, which the step's reports are written from
+// (standingPart), so a ready that composes the resume task reads the rows once.
+func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, workers *stepWorkers) (string, error) {
+	work, err := e.resumeTaskOn(ctx, tx, s, workers)
 	if err != nil {
 		return "", err
 	}
@@ -1518,9 +1534,10 @@ func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, s TaskScope) (string
 }
 
 // resumeTaskOn is the resume task of the step of s's task, as it is composed: ResumeTask with none
-// of a send's decorations.
-func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope) (string, error) {
-	at, err := e.standingPart(ctx, tx, s)
+// of a send's decorations. workers is the issue's phases rows where the caller read them, nil for
+// none (standingPart).
+func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, workers *stepWorkers) (string, error) {
+	at, err := e.standingPart(ctx, tx, s, workers)
 	if err != nil {
 		return "", err
 	}

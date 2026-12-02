@@ -146,7 +146,7 @@ STAMP = re.compile(rb"\d+(?:\.\d+)?")
 
 
 class Failure(Exception):
-    """A usage error, or a gh call that failed outright: its reason goes to stderr, and exit 2."""
+    pass
 
 
 def artifact_name(job_id: int) -> str:
@@ -166,7 +166,6 @@ def run_gh(args: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def listing(repo: str, run: int, path: str, key: str) -> list[object]:
-    """Every item of one of the run's listings, `jobs` or `artifacts`, a page at a time."""
     items: list[object] = []
     page = 1
     query = "filter=all&" if key == "jobs" else ""
@@ -208,7 +207,6 @@ def jobs_from_file(path: str) -> list[object]:
 
 
 def checked_jobs(jobs: list[object]) -> list[dict]:
-    """The run's jobs in the payload's order, each once, every one with a whole-number id."""
     seen: set[int] = set()
     out: list[dict] = []
     for job in jobs:
@@ -268,7 +266,6 @@ def whole(data: bytes | None) -> int | None:
 
 
 def number(data: bytes | None) -> float | None:
-    """A number of seconds, or None; a number too large for a float is none."""
     match = NUMBER.fullmatch(data) if data is not None else None
     value = float(match.group(1)) if match else None
     return value if value is not None and math.isfinite(value) else None
@@ -315,7 +312,6 @@ def records(data: bytes, entry: str, started: float) -> tuple[list[tuple[float, 
 
 
 def classify(line: str, head: str | None) -> tuple[str, str, bool] | None:
-    """(name, status, whether it is a head) for a case line, None for any other line."""
     text = line.strip()
     match = CASE_HEAD.match(text)
     if match:
@@ -353,7 +349,6 @@ def entry_rows(job: dict, base: str, entry: str) -> list[dict]:
         return [unknown(job, harness, f"its {entry}.exit is not a whole number")]
 
     def lost(why: str) -> list[dict]:
-        """The harness's one UNKNOWN row, with the exit status its record does hold."""
         return [unknown(job, harness, why, status)]
 
     raw = read_file(f"{base}.ended")
@@ -445,7 +440,6 @@ def job_rows(job: dict, directory: str) -> list[dict]:
 
 
 class RunArtifacts:
-    """The artifacts of a run on GitHub, each downloaded through gh into a directory of ours."""
 
     def __init__(self, repo: str, run: int, scratch: str):
         self.repo, self.run, self.scratch = repo, run, scratch
@@ -472,7 +466,6 @@ class RunArtifacts:
 
 
 class DirArtifacts:
-    """Artifacts already downloaded, one directory `harness-times-<job id>` each under a root."""
 
     def __init__(self, root: str):
         if not os.path.isdir(root):

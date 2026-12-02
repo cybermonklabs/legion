@@ -16,12 +16,12 @@ import (
 
 // Walk is the line of phases one task of an issue's run walks, and where that task stands on it. A
 // run with plan rows (record.Store.Plan at the issue's generation) walks the line of each of its
-// tasks' steps (record.Line): each step runs as the phase of its role, then Legion's own retro and
-// merge where the task is the one that merges (Merges). A run with none, which is every issue that
-// ran before plan rows existed, walks today's line, phase.Order, as the steps of the task default
-// (todaysSteps), with Stored false, and its table is Table, row for row. Every behaviour that
-// differs from today reads Stored and nothing else; the steps of both are read the same way
-// (placeOnWalk).
+// tasks' steps (record.Line): each step runs as the phase of its role, step for a role the
+// deployment defines, then Legion's own retro and merge where the task is the one that merges
+// (Merges). A run with none, which is every issue that ran before plan rows existed, walks today's
+// line, phase.Order, as the steps of the task default (todaysSteps), with Stored false, and its
+// table is Table, row for row. Every behaviour that differs from today reads Stored and nothing
+// else; the steps of both are read the same way (placeOnWalk).
 //
 // Line and Steps are read only: an unstored walk's Line is phase.Order itself, and its Steps are
 // todaysSteps itself.
@@ -122,6 +122,25 @@ func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, mer
 		HoldReason: task.HoldReason, HeldStart: task.HeldStart, Version: stored.Version}
 }
 
+// oneStepOfStep refuses a line that holds the phase step at two places: two steps of roles the
+// deployment defines, which both run as step. The table of a line moves by phases (TableOf), and a
+// role runs at most one step of a task, so each phase stands at one place of a line of Legion's
+// own roles; two steps of step would read as one place, and the pass of the first would start it
+// again rather than move the task on. This release walks one step of step in a task, and refuses
+// the walk of two rather than run it wrong.
+func oneStepOfStep(line []phase.Phase, steps []record.PlanStep) error {
+	first := slices.Index(line, phase.Step)
+	if first < 0 {
+		return nil
+	}
+	if again := slices.Index(line[first+1:], phase.Step); again >= 0 {
+		second := first + 1 + again
+		return fmt.Errorf("steps %d (%s) and %d (%s) of task %s both run as step, and this release walks one step of a role the deployment defines in a task",
+			first+1, steps[first].Role, second+1, steps[second].Role, steps[first].Task)
+	}
+	return nil
+}
+
 // PlaceOf is where the task stands while its issue stands in p, on the walk's line
 // (record.PlaceOn): the retro and the merge only where the line holds them, which the line of a
 // task that does not merge does not.
@@ -151,9 +170,10 @@ func (w Walk) steps() []phase.Phase {
 
 // MovesBack says whether a move of w's task from the phase from to the phase to goes back by the
 // task's own order: to stands before from on w's line, its steps in the task's order, then the
-// retro, then the merge. Each role runs at most one step of a task, so each phase stands at one
-// place of the line. A phase the line does not hold goes back nowhere, and nothing goes back into
-// it. A run with no plan rows walks today's line, phase.Order, so this is phase.MovesBack for it.
+// retro, then the merge. Each role runs at most one step of a task, and a task holds one step that
+// runs as step (oneStepOfStep), so each phase stands at one place of the line. A phase the line
+// does not hold goes back nowhere, and nothing goes back into it. A run with no plan rows walks
+// today's line, phase.Order, so this is phase.MovesBack for it.
 // A task in another order than today's so counts its move back from testing to reviewing (the
 // steps `implementer reviewer tester`), and not the review's approval from reviewing to testing,
 // which moves it on.
@@ -412,10 +432,10 @@ func (w Walk) row(from phase.Phase, trigger TriggerKind, target phase.Phase, sna
 }
 
 // returnsWork says whether trigger is a failed step returning its task's work to an earlier step:
-// the tester's fail and a review's request for changes. A backward move names its own
-// target, which a backward row of the line serves.
+// the tester's fail, a review's request for changes and the fail of a step that runs as step. A
+// backward move names its own target, which a backward row of the line serves.
 func returnsWork(trigger TriggerKind) bool {
-	return trigger == TriggerTesterFailed || trigger == TriggerReviewRejected
+	return trigger == TriggerTesterFailed || trigger == TriggerReviewRejected || trigger == TriggerStepFailed
 }
 
 // returnRow is the return of the failed step standing at from to the earlier step of w's task

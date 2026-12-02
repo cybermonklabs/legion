@@ -25,9 +25,9 @@ import (
 // has no rows, and goes on as it did then. The count of starts of a step is not the plan's: it lives
 // in step_starts alone, at the place TaskPlace.StepPlace names. Beside them, plan_branches holds
 // each branch name a generation of the issue gave to one of its tasks (store migration
-// 20261201163533_task_copies): AssignTaskBranch (plan_tasks.go) writes it at each name it gives and
+// 20261202072600_task_copies): AssignTaskBranch (plan_tasks.go) writes it at each name it gives and
 // decides by it, a carried CarryPlan copies it, and neither DeleteTasks nor DeletePlan deletes it.
-// A task's hold is a column of its row (store migration 20261201175018_task_held).
+// A task's hold is a column of its row (store migration 20261202200000_task_held).
 
 const (
 	// PlanSourceOwner is a version the issue's owner gave (register_plan), at the version of its
@@ -300,8 +300,9 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 // or more than one task no task needs, which plan.Supported refuses. It is the one rule by which
 // the record reads the task that merges: the read of an issue's merge pull request
 // (MergePullRequest), the task that takes the issue's branch before its start
-// (takesIssueBranch) and the line of each task (Line), whose retro and merge are that task's
-// alone (Running, and the workflow's walk of each task, Walk.Merges).
+// (takesIssueBranch), the merge a clear saves (clearedMerge) and the line of each task (Line),
+// whose retro and merge are that task's alone (Running, and the workflow's walk of each task,
+// Walk.Merges).
 func (p *StoredPlan) MergingTask() (string, bool) {
 	tasks := make([]plan.Task, len(p.Tasks))
 	for i, row := range p.Tasks {
@@ -386,9 +387,8 @@ func (t PlanTask) unstarted() bool {
 	return t.State == TaskWaiting || t.State == TaskStopped && !t.Place.Started()
 }
 
-// BuiltinDeployment is the roles a step of this release runs as (plan.BuiltinRoles), read once:
-// the one Deployment the type of a stored step (the workflow's planSteps) and the phase it runs as
-// (Line) are read from.
+// BuiltinDeployment is the deployment of Legion's own roles of a step alone (plan.BuiltinRoles),
+// read once: the one Deployment the type of a stored step is read from (the workflow's planSteps).
 var BuiltinDeployment = plan.Deployment{Roles: plan.BuiltinRoles()}
 
 // NamedSteps is steps as a plan names them (plan.Step), each its role and the key of the agent it
@@ -415,12 +415,11 @@ func (t *PlanTask) Block() plan.Task {
 	}
 }
 
-// Line is the line of phases a task on steps walks (plan.Line over BuiltinDeployment): the phase
-// of each step's role in the steps' order, then the retro and the merge where the task merges
-// (merges: it is its plan's task that merges, MergingTask). A step whose role runs as no phase
-// stands in it as "".
+// Line is the line of phases a task on steps walks (plan.Line): the phase each step's role runs
+// as (plan.RunsAs) in the steps' order, step for a role the deployment defines, then the retro and
+// the merge where the task merges (merges: it is its plan's task that merges, MergingTask).
 func Line(steps []PlanStep, merges bool) []phase.Phase {
-	return plan.Line(NamedSteps(steps), BuiltinDeployment, merges)
+	return plan.Line(NamedSteps(steps), merges)
 }
 
 // LineSteps is the part of line (Line) each step runs: all of it but the retro and the merge
@@ -476,19 +475,39 @@ func PlaceOn(line []phase.Phase, p phase.Phase) (TaskPlace, bool) {
 	return TaskPlace{}, false
 }
 
+// StepAt is the row of steps, a task's steps by place from 1, at place, and whether place is a
+// step steps hold: the retro, the merge and no act, which no plan names, hold none, and nor does a
+// step place past the task's steps. StepRoleAt reads the role the plan names there from it, and
+// the workflow's stepOfWalk the role and the type a step record names.
+func StepAt(steps []PlanStep, place TaskPlace) (PlanStep, bool) {
+	if place.Kind != PlaceStep || place.Position < 1 || place.Position > len(steps) {
+		return PlanStep{}, false
+	}
+	return steps[place.Position-1], true
+}
+
+// StepRoleAt is the role the plan names for the step at place (StepAt), and none where steps hold
+// no step there. It is the role roleAt reads beside PhaseAt's phase where Running reads a running
+// task's act.
+func StepRoleAt(steps []PlanStep, place TaskPlace) claim.Role {
+	if step, ok := StepAt(steps, place); ok {
+		return claim.Role(step.Role)
+	}
+	return ""
+}
+
 // Running is each running task of p (TaskRunning), each held task among them (TaskHeld), and where
 // it stands, in the order of p's tasks, which is the order of their ids; nil where no task runs. A
 // held task is read as a running one (TaskState.RunningOrHeld). Each RunningStep holds the task,
-// its place and the role that works the phase its act runs as (PhaseAt on the task's Line,
-// phase.RoleFor), as an issue's own read of its running steps reads it at each phase of Legion's
-// own line (RunningOf): register_plan's answer names those three, the agent an owner tells of a
-// decision for the act that runs now, since the task's text carries the decision to every later
-// start of the task, and the agent already at work reads no new start. A running task at no act,
-// which PhaseAt reads as admitted and so as the architect's, at a step its steps do not hold, or
-// at a step of a role the deployment defines, whose phase, step, phase.RoleFor names no role for,
-// is an error: no plan this release takes writes one, and no answer names a running task with no
-// role. At such a step the two readings part: an issue's own read keeps the step's own role
-// (stepOfRow).
+// its place and the role that works its act, by the rule an issue's own read of its running steps
+// reads (roleAt, as stepOfRow reads it for RunningOf): at the phase the act runs as (PhaseAt on
+// the task's Line, whose retro and merge are the task that merges' alone), with the role the plan
+// names for the step there (StepRoleAt). register_plan's answer names those three, the agent an
+// owner tells of a decision for the act that runs now, since the task's text carries the decision
+// to every later start of the task, and the agent already at work reads no new start. A running
+// task at no act, which PhaseAt reads as admitted and so as the architect's, or at a step its steps
+// do not hold, is an error: no plan this release takes writes one, and no answer names a running
+// task with no role.
 func (p *StoredPlan) Running() ([]RunningStep, error) {
 	var running []RunningStep
 	merging, merges := p.MergingTask()
@@ -498,7 +517,8 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 		}
 		var role claim.Role
 		if task.Place.Started() {
-			role = phase.RoleFor(PhaseAt(Line(p.Steps[task.Task], merges && task.Task == merging), task.Place, task.State))
+			steps := p.Steps[task.Task]
+			role = roleAt(PhaseAt(Line(steps, merges && task.Task == merging), task.Place, task.State), StepRoleAt(steps, task.Place))
 		}
 		if role == "" {
 			return nil, fmt.Errorf("task %s of %s runs at %q %d, which no role of this release works", task.Task, task.Issue, task.Place.Kind, task.Place.Position)

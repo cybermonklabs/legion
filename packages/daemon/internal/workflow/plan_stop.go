@@ -393,7 +393,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	moved := s.issue
 	told := func(at Standing) string { return task(moved, at, record.PhaseRow{}, pr, reason) }
 	if len(open) > 0 {
-		at, err := e.standingPart(ctx, tx, s)
+		at, err := e.standingPart(ctx, tx, s, nil)
 		if err != nil {
 			return err
 		}

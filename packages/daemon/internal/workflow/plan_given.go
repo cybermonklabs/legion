@@ -420,7 +420,7 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 
 // SentTask is held, a start's task that a claim holds, as its send gives it on stored, the plan in
 // force of its run: with the text of the block of its own task as stored gives it now, in place of
-// the text it was composed with (withTaskText), the one rewrite of a start's task for a later text
+// the text it was composed with (WithTaskText), the one rewrite of a start's task for a later text
 // (the daemon's send-time read of a held task, supervise's Deps.TaskText). Its own task is task,
 // the plan task its start named (record.SuperviseRequest.PlanTask, supervise.Delivery.PlanTask),
 // the task of the step it was made for, whatever the plan's count of tasks, so no word of held is
@@ -438,7 +438,7 @@ func SentTask(held, task string, stored *record.StoredPlan) string {
 	if !ok {
 		return held
 	}
-	return withTaskText(held, own.BlockText)
+	return WithTaskText(held, own.BlockText)
 }
 
 // endedStop is a stop a version ends: the task of the version it ends on, and the stopped tasks of
