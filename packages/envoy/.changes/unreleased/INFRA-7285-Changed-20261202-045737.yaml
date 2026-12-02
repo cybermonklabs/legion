@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch's priorities read no longer walks the issue tree to find membership. Its cost no
+  longer grows with the total issue count when membership and open work in flight stay fixed.
+  Migration `20261202012639_priority_members` backfills membership and installs triggers to keep
+  it current. Its pre-deploy census refuses parent chains longer than 32 links. Migration
+  `20261202012734_issues_open_in_flight` builds the index for open work in flight concurrently.
+  After a restore or copy with triggers off, run `select public.priority_members_rebuild();`
+  with no writers active. Re-enable the triggers before resuming writes.
+time: 2026-12-02T04:57:37Z
+custom:
+    Issue: INFRA-7285

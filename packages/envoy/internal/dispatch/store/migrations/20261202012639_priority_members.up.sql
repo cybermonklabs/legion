@@ -1,14 +1,65 @@
--- The priorities read counts one row per (issue, priority), including gone priorities so a
--- priority made live again needs no refresh. The base tables still own every fact.
+-- 20261202012639_priority_members.up.sql
 --
--- The triggers keep both builds' writes current during a roll. A legacy advances writer takes
--- the dependency lock inside the trigger, after its owner lock; it can deadlock with a writer
--- holding the dependency lock while waiting for that owner. This build takes the dependency
--- lock first, and a single-replica Recreate rollout does not run the two builds together.
+-- Why it exists. The priorities read walked the parent links on every request to find the
+-- issues that advance each live priority. In the 24-hour baseline from 2026-11-30T04:00Z,
+-- GET /api/v1/priorities served 56,729 requests at p50 335 ms, p95 687 ms and p99 1,295 ms.
+-- Its `with recursive members_seed` statement ran 22,203 times at 479 ms per call and took
+-- 1.4% of database statement time. The read finds membership in priority_members instead.
+-- A separate migration builds issues_open_in_flight concurrently for the first fault.
 --
--- Installing the triggers fences issue and tuple writes until the backfill commits. The shorter
--- lock wait allows the runner to retry instead of deadlocking with a writer whose table lock
--- order differs. The census holds both tables to the size limit because the backfill reads rows.
+-- The table holds one row per (issue, priority), including gone priorities so a priority
+-- made live again needs no refresh. The newest advances tuple of the pair supplies own
+-- membership only if it asserts the relation. An ancestor within 32 links that states the
+-- same priority supplies carried membership.
+-- Both flags can be true. The base tables still own every fact. Each row copies its issue's
+-- project, status, close time, claim presence and newest event time. The four indexes serve
+-- open work, recent closes, newest events by project, and parked work that originates a priority.
+--
+-- priority_members_event_at takes the time of last_seq, from the cached pair when it matches
+-- or from events otherwise. priority_members_expected computes the rows from the base tables
+-- alone for the migration's backfill and for priority_members_rebuild. The rebuild replaces
+-- all rows after a restore or copy that bypasses the triggers. Run it with no writers active.
+-- priority_members_refresh recomputes one subtree from its root's parent and its own tuples.
+-- It deletes pairs that no longer hold, adds missing pairs and updates only changed rows.
+--
+-- The AFTER ROW triggers keep the projection in the same transaction as each input write.
+-- They cover the preceding release and ordinary SQL and COPY, not just this server's routes:
+--
+--   - priority_members_issue_insert (priority_members_on_issue_insert) refreshes on insert
+--     if the issue has a parent, children or advances tuples. This also covers copies that
+--     load children or tuples before the issue.
+--   - priority_members_issue_parent (priority_members_on_issue_parent) refreshes the subtree
+--     when parent_key changes.
+--   - priority_members_tuple (priority_members_on_tuple) refreshes the affected subtree on
+--     insertion of an issue's advances assertion or retraction, if the issue exists.
+--   - priority_members_issue_facts (priority_members_on_issue_facts) updates copied facts
+--     when the issue writes their source columns. An append's AFTER trigger can see the event
+--     inserted by the same statement, even when the appending build leaves the pair stale.
+--   - priority_members_issue_delete (priority_members_on_issue_delete) removes the deleted
+--     issue's rows. The projection needs no foreign key to issues.
+--
+-- Lock order. The deployment dependency lock serializes closure changes. The refresh reads
+-- the subtree after taking that lock, and takes issue row locks before touching projection
+-- rows. It reads facts in a later statement, which sees writes that committed during the
+-- row-lock wait. A fact writer arriving later waits for the refresh, then updates the rows it
+-- left. The facts trigger takes no dependency lock. A status write updates its child row
+-- before appending child.status on the parent. Refresh takes its issue row locks deepest first
+-- to match that order. This build's reparent, create under a parent and advances writes take
+-- the deployment dependency lock before any owner lock, so they hold it when the trigger runs.
+--
+-- Remaining deadlock risk. An advances write on the preceding build takes its owner lock
+-- before the tuple trigger takes the deployment dependency lock. A reparent takes the
+-- dependency lock first. When it waits for that owner, the two writes can deadlock. During a
+-- rollout with overlapping builds the reparent can come from either build. A one-replica
+-- Recreate rollout avoids overlap, but rolling back to the preceding build leaves this
+-- expand-only migration and its triggers installed. Two writes from that build alone, an
+-- advances write and a reparent, can therefore deadlock. Postgres aborts one with 40P01
+-- (HTTP 500 for that request). The projection remains exact because the transaction rolls back.
+--
+-- Installing the triggers blocks writes to issues and priority_tuples until the backfill
+-- commits. The short lock timeout lets the runner retry a table-lock wait. The pre-deploy
+-- census holds both tables to its size limit because the migration also fills the projection.
+-- Its own census counts issues with a parent chain beyond the 32-link cap, including cycles.
 set local lock_timeout = '500ms';
 
 create table public.priority_members (

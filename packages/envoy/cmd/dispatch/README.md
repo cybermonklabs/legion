@@ -3090,16 +3090,35 @@ It is built `concurrently` too, after `20261125125703`, and a start applies it b
 Its census answers `0`.
 
 Migration `20261125143901_issues_last_event_at` adds two nullable columns to `issues`, `last_event_at` (`timestamptz`) and `last_event_at_seq` (`bigint`), with no default and no check: the time and the seq of the issue's newest event.
-An event append writes both in the `update issues` that advances `last_seq` (`QueueAppendWithLogins` in `internal/dispatch/events/broker.go`), and `GET /api/v1/priorities` takes each member issue's newest event from them where `last_event_at_seq` equals `last_seq` (`priorityReadQuery` in `internal/dispatch/api/priority_queries.go`), reading no event.
-Where the two differ or the pair is null, the read probes the event of `last_seq` through `events_issue_key_seq_key`, so its answer is the same before the fill, in a roll and after a rollback.
+An event append writes both in the `update issues` that advances `last_seq` (`QueueAppendWithLogins` in `internal/dispatch/events/broker.go`).
+`priority_members_event_at` uses that time when `last_event_at_seq` equals `last_seq`, and otherwise looks up the event of `last_seq` through `events_issue_key_seq_key`.
+The priorities read takes the result from `priority_members`, not from the issue's row or its event.
 Its `alter table` writes only the catalog: it reads no row and rewrites none, and holds `ACCESS EXCLUSIVE` on `issues` for the catalog write alone, under the runner's `lock_timeout`.
-The release before names its own columns of `issues`, so it serves on this schema; an event it appends leaves the pair behind `last_seq`, and the read probes that row.
+A build before this pair existed still serves on the expanded schema.
+If its append leaves the pair behind `last_seq`, the projection's trigger reads the event the append just wrote.
 Its census answers `0`.
 
 Migration `20261125144002_issues_last_event_at_backfill` fills that pair once, in one `update`, on each issue whose `last_seq` names an event and whose pair does not name it, from the issue's event of `last_seq`.
 It takes a row lock on each issue it writes, and skips each row another transaction holds (`for no key update skip locked`), so it waits on no request's write and is in no deadlock cycle with one.
-A row it skipped keeps its pair as it was, and the read probes that row until the row's next append fills the pair.
+A row it skipped keeps its pair as it was, so the projection takes its time from the event log until the row's next append fills the pair.
 Its census answers `0`: it writes only the two columns `20261125143901` adds in the same release, so it changes no value any reader had, and it cannot name them, since they do not exist when the census is taken.
+
+Migration `20261202012639_priority_members` creates and backfills `priority_members`, one row per issue and priority, from `priority_members_expected()`.
+Row triggers on `issues` and `priority_tuples` keep the projection in the input write's transaction, including writes by the release before this one.
+Installing the triggers blocks writes to both tables until the backfill commits, so the pre-deploy census holds both tables to its 1 GiB limit.
+The migration's own census counts issues that reach a 33rd parent, including cycles.
+A nonzero count refuses the deploy because the projection assumes the server's 32-link limit.
+If a restore or copy writes with triggers off, stop all writers and run `select public.priority_members_rebuild();` on that database.
+Re-enable the triggers before resuming writes.
+
+Migration `20261202012734_issues_open_in_flight` builds `issues_open_in_flight` concurrently to avoid blocking ordinary issue writes.
+The index covers open issues in `in_progress`, `testing`, `needs_review` or `retro` for the first priorities fault.
+Its census answers `0`: the build rejects no row and rewrites none.
+
+Rolling back the binary keeps the projection and its triggers installed.
+On the preceding release, an `advances` write can hold its owner lock before the trigger takes the deployment dependency lock, while a reparent takes the locks in the opposite order.
+Those requests can deadlock even when only the old build serves, and can also deadlock during an overlapping rollout.
+Postgres aborts one transaction with `40P01` (HTTP 500), leaving the projection exact.
 
 Migration `0147_message_deliveries_session_created` created `message_deliveries_session_created` on `message_deliveries (session_id, created_at desc) include (message_id)` where `state` is `sent`, for the same route's read of the session's sent message deliveries created since an hour before its window, and `20261114081436_drop_message_deliveries_session_created` drops it:
 the route reads queued deliveries too now and takes that window through `message_deliveries_session_taken` (`20261114081435`, below) instead.
@@ -6510,6 +6529,16 @@ Each item below names a path with its method and identity, then its purpose.
     A chain that reaches the cap with no priority resolves none, and the read refuses nothing.
     Every reader that shows, filters, orders or counts issues by priority reads `resolved_priority`: the `priority` filter above, the Inbox's rows and its Mark all read, the open asks' order, the Legion board, the architecture tree and the delivery views ([Database migrations](#database-migrations), `20261127112234_issues_done_p0`).
 
+- `/api/v1/priorities` and `/api/v2/priorities` (GET; cookie, trusted header, or bearer)
+
+  Both versions use two database round trips: one lists the live priorities and the other reads their work and the two faults (`readPriorities` in `internal/dispatch/api/priority_queries.go`).
+  The full read takes member counts and newest-event times from `priority_members` and starts the work-under-no-priority fault from `issues_open_in_flight`.
+  It finds parked origins through `priority_members` and reads their most recent moves through `events_backlog_moves`.
+  The read walks no parent link to decide membership, counts or fault inclusion.
+  Only the returned parked issues climb their parents to fill their own and inherited `advances` entries.
+  The summary (`?summary=true` in v1, `?limit=0` without `include=fault_issues` in v2) reads just the two fault counts, with no parent walk or fault details.
+  Adding issues outside the projection and the in-flight set does not add rows to count.
+
 - `/api/v1/search?q=&project=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 
   Full-text search over issue titles, latest document text, comments, asks, and messages;
@@ -6722,7 +6751,8 @@ Each item below names a path with its method and identity, then its purpose.
     For a close (`status: done`) from a credential without `p0` that names priority `0`, clears the issue's own priority or names a parent, the `PATCH` reads the issue's priorities before it settles the documents (`refuseP0BeforeSettlement`).
     Where the write would make work P0, it refuses the close there, with no document version and no ask.
     A close whose priorities move between that read and the owner's lock can settle the documents and is then refused, as a close the spec-writer check refuses can be.
-    Every `PATCH` that names a priority or a parent takes the deployment's dependency lock before any owner lock (`lockIssueDependencyWrite` in `internal/dispatch/api/issue_parent.go`), as a create under a parent and each step of a status change that unlinks a child do.
+    Every `PATCH` that names a priority, a parent or `advances` takes the deployment's dependency lock before any owner lock (`lockIssueDependencyWrite` in `internal/dispatch/api/issue_parent.go`).
+    A create with a parent or with `advances` entries takes the lock in the same order, as does each step of a status change that unlinks a child.
     So no other write of a priority or a parent changes what this check reads, or what the `issue.updated` events that the write appends on the issues under it (below) say, before the write commits.
 
   - With `DISPATCH_LEGION_STATUS_SCOPE` on, three writes of a Legion issue need a credential that holds the `person` scope or `legion-status`: a status write, the removal of its `legion` label, and a move after which it is no longer a Legion issue.
