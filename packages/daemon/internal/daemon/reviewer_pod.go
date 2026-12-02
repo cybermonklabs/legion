@@ -15,9 +15,8 @@ package daemon
 // by the Sandbox runtime until that round replaces it (sandbox's reviewerAwaitsFloor,
 // runtime.AwaitingPodRound), and its claim waits on the pod (supervise.Claim.AwaitsPod). A
 // reviewer whose process already runs in such a pod is handed no task and no held message there
-// (waits). Either way the round opens at once, outside the project's two limits on openings,
-// because a reviewer waits on it (reviewerWaitsOnFloor); a round already open is joined as it
-// stands. The reviewer starts in the pod the first launch after the replacement makes.
+// (waits). A reviewer waiting for replacement exempts the round from opening limits, not from
+// a project pause (reviewerWaitsOnFloor, openPodUpdateUnderLimits).
 //
 // Under a runtime that runs no issue pods (tmux) nothing here holds anything: a pane runs on the
 // daemon's own host, whose reviewer clone the daemon makes itself (specs.reviewerGit).
@@ -86,14 +85,23 @@ func (p *reviewerPods) behind(c supervise.Claim) bool {
 	return below
 }
 
+// awaitsFloorRound reports a launch with no process that waits on the same live pod
+// that cannot start its reviewer. A wait for a different pod cannot change a pause hold.
+func (p *reviewerPods) awaitsFloorRound(c supervise.Claim) bool {
+	uid := podOf(c.AwaitsPod)
+	if c.Locator != nil || uid == "" {
+		return false
+	}
+	live, _, below := p.belowFloor(c)
+	return below && live.Pod == uid
+}
+
 // waits is the rule at a task's send and a held message's (supervise.Deps.DeliveryWaits,
 // outbox.deliverHeld): a reviewer process already running in an issue pod below the floor is
 // handed nothing there, whichever backend runs it and whatever contract its plugin records. What
-// waits stays pending, the pod is recorded as the one the issue's reviewer waits for (note), so
-// the sweep opens its round at once, and the reviewer is handed it once it runs in the pod that
-// replaces this one. The wait is routine (routineWaiting): the daemon opens the round itself and
-// the round's bound ends it, so an outbox row that retries it stays at debug however long the
-// round runs. A reviewer the rule lets through drops what was recorded for its issue.
+// waits stays queued until the reviewer can run in the replacement. note records which pod
+// it waits on so an eligible round can open outside the opening limits. The outbox reports
+// that wait at debug level (routineWaiting). A reviewer that can start clears the record.
 func (p *reviewerPods) waits(c supervise.Claim) error {
 	if p == nil || c.Role != claim.RoleReviewer {
 		return nil
