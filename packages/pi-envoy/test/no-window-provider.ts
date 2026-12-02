@@ -7,11 +7,12 @@
 //
 // An extension is the one way the pinned Oh My Pi (`.omp-pin`) gives a session such a model.
 // models.yml cannot carry one: the pin refuses a `contextWindow` of zero or below there and fails
-// the whole file (`config/models-config.ts:116-119`), and a model that leaves the field out gets
-// 128,000 (`config/custom-models.ts:137`). A provider an extension registers is checked in
-// "runtime-register" mode, which skips that check, and its explicit window outlasts the model's
-// finalization (`custom-models.ts:158`), so the session's `getContextUsage()` answers a window of
-// zero (`session/session-stats.ts:495-496`).
+// the whole file (`validateProviderConfiguration` in `config/models-config.ts`), and a model that
+// leaves the field out gets 128,000 (`finalizeCustomModel` in `config/custom-models.ts`). A provider
+// an extension registers is checked in "runtime-register" mode, which skips that check, and its
+// explicit window outlasts the model's finalization (`finalizeCustomModel` in `custom-models.ts`),
+// so the session's `getContextUsage()` answers a window of zero
+// (`SessionStatsTracker.getContextBreakdown` in `session/session-stats.ts`).
 
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 

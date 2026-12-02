@@ -218,7 +218,7 @@ declare module "@oh-my-pi/pi-ai" {
     readonly stopReason: string;
     readonly errorMessage?: string;
     /** The HTTP status of the provider request an `error` stop failed on, where the provider gave
-     * one (`packages/ai/src/types.ts:1545-1546` at the pinned tag). */
+     * one (`AssistantMessage.errorStatus` in `packages/ai/src/types.ts` at the pinned tag). */
     readonly errorStatus?: number;
   }
   export function completeSimple<TApi extends Api>(
@@ -254,8 +254,8 @@ declare module "@oh-my-pi/pi-ai" {
  * subpath of its package). */
 declare module "@oh-my-pi/pi-ai/error" {
   /** Whether `error` (an error, its causes, an assistant message or a message string) is OpenAI's
-   * `cyber_policy` refusal, or a request the host held after one (`flags.ts:1044` at the pinned
-   * tag). The host sets a `prompt_result`'s `code: "cyber_policy"` from it. */
+   * `cyber_policy` refusal, or a request the host held after one (`isCyberPolicyRefusal` in
+   * `flags.ts` at the pinned tag). The host sets a `prompt_result`'s `code: "cyber_policy"` from it. */
   export function isCyberPolicyRefusal(error: unknown): boolean;
 }
 

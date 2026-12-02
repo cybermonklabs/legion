@@ -127,7 +127,7 @@ function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
   };
 
   /** One `thinking_level_change` as the host appends it (`setThinkingLevel`,
-   * `session/model-controls.ts:576-626` at the pinned tag): the level a turn runs at, and the one
+   * `session/model-controls.ts` at the pinned tag): the level a turn runs at, and the one
    * the session chose, which is `auto` while the host picks the level each turn. */
   const appendLevel = (level: string, configured = level): void => {
     entries += 1;
@@ -166,11 +166,12 @@ function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
       await live.setModelHeld;
       if (!live.setModelAnswers) return false;
       // `pi.setModel` clears the active retry fallback and appends an ordinary `model_change`
-      // (`session/model-controls.ts:327-331` at the pinned tag), never a fallback claim.
+      // (`ModelControls.setModel` in `session/model-controls.ts` at the pinned tag), never a
+      // fallback claim.
       append(`${next.provider}/${next.id}`, "default", false);
       // It sets the level the model names as its default, and otherwise keeps the level the
       // session runs at; it writes a `thinking_level_change` only for a level that changes
-      // (`session/model-controls.ts:347-349`).
+      // (`ModelControls.setModel` in `session/model-controls.ts`).
       const defaultLevel = defaultLevels.get(`${next.provider}/${next.id}`);
       if (defaultLevel !== undefined && defaultLevel !== live.thinkingLevel)
         appendLevel(defaultLevel);
@@ -178,7 +179,8 @@ function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
     },
     setThinkingLevel: (level) => {
       setThinkingLevelCalls.push(level);
-      // The host writes an entry only for a level that changes (`model-controls.ts:613-620`).
+      // The host writes an entry only for a level that changes (`ModelControls.setThinkingLevel`
+      // in `model-controls.ts`).
       if (level !== live.thinkingLevel) appendLevel(level);
     },
     // `pi.appendEntry` writes the record as a custom entry on the branch (`extensions/legion.ts`).
@@ -326,7 +328,8 @@ describe("a fallback the host applied", () => {
   });
 
   // The host republishes the original refusal if the retry it scheduled after a fallback drops
-  // (`session/agent-session.ts:6667-6684, 7291-7298, 7341-7352` at the pinned tag).
+  // (`#processAgentEvent`, `#settleContinuingAgentEnd`, and `#maybeFinishDeferredAgentEnd` in
+  // `session/agent-session.ts` at the pinned tag).
   test("does not step down again when the host walked for a refusal and dropped its retry", async () => {
     const pane = fixture();
     pane.chain.set(SONNET, GPT);
@@ -1204,7 +1207,7 @@ describe("the thinking level the return sets", () => {
     pane.modelChange(SOL);
     pane.thinkingLevel("xhigh");
     // The host's walk writes the fallback's `model_change`, then the level its selector names
-    // (`session/turn-recovery.ts:3153-3155` at the pinned tag).
+    // (`TurnRecovery.applyRetryFallbackCandidate` in `session/turn-recovery.ts` at the pinned tag).
     pane.hostFallback(KIMI);
     pane.thinkingLevel("max");
     pane.suppressed.add(SOL);
@@ -1220,7 +1223,8 @@ describe("the thinking level the return sets", () => {
   });
 
   // A session that starts on `auto` writes no level entry until a turn resolves it
-  // (`sdk.ts:5595-5599` at the pinned tag), and a session on any other level writes one at once.
+  // (`createAgentSession` in `sdk.ts` at the pinned tag), and a session on any other level writes
+  // one at once.
   test("is `auto` for a session that started on auto and wrote no level before the walk", async () => {
     const pane = fixture(SOL);
     pane.modelChange(SOL);

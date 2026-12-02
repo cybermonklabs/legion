@@ -364,8 +364,8 @@ function modelChangeBefore(branch: readonly unknown[], end: number): number {
  * own walk), so the newest entry before a walk's first step is the level the session ran at before
  * that walk. `configured` is read first: it keeps `auto`, which `thinkingLevel` names as the level
  * one turn resolved it to. A new session writes its level at once unless it starts on `auto`, which
- * writes nothing until a turn resolves it (`sdk.ts:5595-5599`), so a branch with no entry is one
- * still on `auto`.
+ * writes nothing until a turn resolves it (`createAgentSession` in `sdk.ts`), so a branch with no
+ * entry is one still on `auto`.
  */
 function levelBefore(branch: readonly unknown[], end: number): string | undefined {
   for (let index = Math.min(end, branch.length) - 1; index >= 0; index -= 1) {
@@ -422,7 +422,7 @@ function walkStart(branch: readonly unknown[], at: number): number {
 
 /** When the branch says an entry was written, or undefined when this build cannot read it: the
  * host stamps every entry with an ISO time (`SessionEntryBase`,
- * `session/session-entries.ts:99-117` at the pinned tag). */
+ * `session/session-entries.ts` at the pinned tag). */
 function changedAt(entry: ModelChangeEntry): number | undefined {
   const at = entry.timestamp === undefined ? Number.NaN : Date.parse(entry.timestamp);
   return Number.isFinite(at) ? at : undefined;
@@ -624,8 +624,9 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
    *
    * The arming names the `model_change` entry **this** call wrote, read back from `getBranch()`
    * after it. The host's own fallback claim would not do: `pi.setModel` clears the active retry
-   * fallback and appends an ordinary `model_change` (`session/model-controls.ts:327-331` at the
-   * pinned tag), so nothing on the branch would carry the host's claim at all.
+   * fallback and appends an ordinary `model_change` (`ModelControls.setModel` in
+   * `session/model-controls.ts` at the pinned tag), so nothing on the branch would carry the
+   * host's claim at all.
    */
   const walkChain = async (ctx: ModelFallbackContext, current: HostModel): Promise<void> => {
     const selector = modelSelector(current);
@@ -720,24 +721,26 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     republished: boolean
   ): Promise<void> => {
     // The host is about to go on with this turn itself (`turnGoesOn`), so it has not settled;
-    // acting on it would step the session down twice (`session/agent-session.ts:6487-6495` at the
-    // pinned tag). An end that waits only on a background job's result has settled, and the job's
-    // result starts the next turn on the model this end leaves the session on.
+    // acting on it would step the session down twice (`#processAgentEvent` in
+    // `session/agent-session.ts` at the pinned tag). An end that waits only on a background job's
+    // result has settled, and the job's result starts the next turn on the model this end leaves
+    // the session on.
     //
     // One window stays open there. The host does not wait for this handler (it fires the
-    // extensions' `agent_end` without awaiting them, `session/agent-session.ts:7239` at the pinned
-    // tag), and it picks each request's model before that request's `context` hook runs
-    // (`agent/src/agent-loop.ts:2092-2095`). What a request does wait for is a switch already under
-    // way: `pi.setModel` runs the switch inside `trackModelSwitch`
-    // (`session/model-controls.ts:329-351`), and each main request waits for it before the host
-    // reads its model (`settleModelSwitch`, `session/session-tools.ts:2406-2417`, a hook that
-    // `agent-session.ts:4007` registers and `agent-loop.ts:1471` runs before each model call). So a
-    // request of a run a job's result starts goes to the model that refused only when the host
-    // selects it before the switch has started: while the walk below still awaits the chain's next
-    // model, the model's key or its metadata (`refreshSelectedModelMetadata`,
-    // `model-controls.ts:325`, which for a local backend can wait on the network), every request
-    // selected meanwhile takes the old model, so there is no bound of one request; a request
-    // selected once the tracked switch has started waits for it and takes the new one. Measured on
+    // extensions' `agent_end` without awaiting them, `#settleAgentEnd` in `session/agent-session.ts`
+    // at the pinned tag), and it picks each request's model before that request's `context` hook
+    // runs (`prepareProviderCall` in `agent/src/agent-loop.ts`). What a request does wait for is a
+    // switch already under way: `pi.setModel` runs the switch inside `trackModelSwitch`
+    // (`ModelControls.setModel` in `session/model-controls.ts`), and each main request waits for
+    // it before the host reads its model (`settleModelSwitch`, `session/session-tools.ts`, a hook
+    // that the `AgentSession` constructor in `agent-session.ts` registers and `runLoopBody` in
+    // `agent-loop.ts` runs before each model call). So a request of a run a job's result starts
+    // goes to the model that refused only when the host selects it before the switch has started:
+    // while the walk below still awaits the chain's next model, the model's key or its metadata
+    // (`refreshSelectedModelMetadata` in `ModelControls.setModel`, `model-controls.ts`, which for
+    // a local backend can wait on the network), every request selected meanwhile takes the old
+    // model, so there is no bound of one request; a request selected once the tracked switch
+    // has started waits for it and takes the new one. Measured on
     // 2026-11-21 on Oh My Pi 18.18.6-sami.20261119-162325, a build whose requests did not wait for
     // a switch, with a job that had already ended when the refused turn ended, the result's first
     // request went to the next model in 5 of 5 runs. What would close the window is in the host:
@@ -772,8 +775,8 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         return;
       }
       // A dropped retry republishes the original end, not a reply from the fallback model
-      // (`session/agent-session.ts:7291-7298, 7341-7352` at the pinned tag). When the host
-      // already walked for this refusal, it needs no second step.
+      // (`#settleContinuingAgentEnd` and `#maybeFinishDeferredAgentEnd` in `session/agent-session.ts`
+      // at the pinned tag). When the host already walked for this refusal, it needs no second step.
       if (republished && applied !== undefined) return;
       // Every other filter that ended a settling turn is one no fallback was applied **for**,
       // and the plugin steps the session down itself. A refusal of the fallback model after the
@@ -865,7 +868,8 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     // fallback's level or sets the target's default, `ModelFallbackDeps.setThinkingLevel`) while
     // the branch's level, read before the switch, is still the one the fallback's switch left. A
     // level set since (a person's `/thinking`) is not the fallback's move, and the return leaves
-    // it, as the host's own restore does (`session/turn-recovery.ts:3713-3721` at the pinned tag).
+    // it, as the host's own restore does (`TurnRecovery.#maybeRestoreRetryFallbackPrimary` in
+    // `session/turn-recovery.ts` at the pinned tag).
     if (arming.thinkingLevel !== undefined && newest.currentLevel === arming.fallbackLevel)
       deps.setThinkingLevel(arming.thinkingLevel);
     // `restore` can replace the state while the switch is awaited: this arming's return is not
@@ -955,8 +959,9 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         // settled turn's last assistant message is clean and `settled` below never sees that
         // refusal. An `"other"` arming would then wait on a suppression the host never applies
         // — for a classifier refusal it pins the fallback instead
-        // (`session/turn-recovery.ts:4318` at the pinned tag) — and hand the session straight
-        // back to the model that had just refused it, with no cooldown at all.
+        // (`TurnRecovery.#applyRetryPolicy` in `session/turn-recovery.ts` at the pinned tag) —
+        // and hand the session straight back to the model that had just refused it, with no
+        // cooldown at all.
         //
         // A host build that sends no reason arms `"other"`, as every arming did before, and
         // `settled` keeps the path that re-arms such a fallback as a refusal once the turn ends

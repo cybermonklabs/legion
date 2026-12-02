@@ -20,7 +20,7 @@ import {
  * The ladder against fake deps: no Oh My Pi. The host's classifiers are the two predicates the
  * fixture writes, read from the refused message's own text as the host reads it: a refusal names
  * `cyber_policy`, and a call the host's hold held starts with the hold's own words
- * (`cyberPolicyHoldMessage`, `session/cyber-policy-closure.ts:13-19` at the pinned tag).
+ * (`cyberPolicyHoldMessage`, `session/cyber-policy-closure.ts` at the pinned tag).
  */
 
 const HOLD_PREFIX = "OpenAI refused content of this session (cyber_policy); no request goes to ";
