@@ -435,8 +435,9 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 // owner's held notice names the task and the step, `task a, step 1`. The owner's escalation holds
 // a for that reason and names a again, and a retry that names no claim releases it. With the
 // planner's claim and the implementer's both failed, a and b are both held and the issue stands
-// held; a retry that names no claim then releases each held task and starts each one's role again,
-// told the retry's reason.
+// held; a retry that names no task is refused TASK_REQUIRED, naming a and b, and changes nothing,
+// and retries naming a and then b release each held task and start each one's role again, told the
+// retry's reason.
 //
 // The fault it catches is a failed claim that holds every task of the issue (its control,
 // ctl-hold-one-task.patch, under which the issue stands held while b runs).
@@ -481,8 +482,20 @@ func TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T
 		t.Fatalf("%s with a and b held stands in %s (hold %+v), want held: no task runs", root.Key, issue.Phase, issue.Hold)
 	}
 
+	// With both a and b held, a retry that names no task is refused, changing nothing; then naming a
+	// and b releases each one and starts its own role.
 	const lastRetry = "try both again"
-	mustTake(t, "a retry that names no claim", apply("retry-each", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry}))
+	mustRefuse(t, "a retry that names no task", apply("retry-none", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry}),
+		"TASK_REQUIRED", "tasks a, b of LEGION-208 each stand at held: name the task with task.")
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertHeld(t, tasks, "a", stepPlace(1), "")
+	assertHeld(t, tasks, "b", stepPlace(1), "")
+
+	mustTake(t, "the retry of a", apply("retry-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry, Task: "a"}))
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertRuns(t, tasks, "a", stepPlace(1))
+	assertHeld(t, tasks, "b", stepPlace(1), "")
+	mustTake(t, "the retry of b", apply("retry-b", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry, Task: "b"}))
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertRuns(t, tasks, "a", stepPlace(1))
 	assertRuns(t, tasks, "b", stepPlace(1))
@@ -530,13 +543,14 @@ func TestAFailedClaimOfThePlansOneTaskNamesNoTask(t *testing.T) {
 
 // childrenTasks seeds LEGION-208 in implementing, its tasks a, `implementer reviewer`, and b,
 // `tester reviewer`, running at their first steps, and c, `implementer:c`, which needs both,
-// waiting, with a Dispatch child of LEGION-208 open.
+// waiting, with a Dispatch child of LEGION-208 open. Each task's reviewer is an agent of its own,
+// reviewer and reviewer-2: an agent does one step at a time.
 func childrenTasks(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 	return root

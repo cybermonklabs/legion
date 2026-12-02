@@ -15,24 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// agentStartsOf is every queued start of key's outbox that names the claim of agent on key,
-// oldest first.
-func agentStartsOf(t *testing.T, pool *pgxpool.Pool, key string, agent claim.Agent) []record.SuperviseRequest {
-	t.Helper()
-	want := agentClaim(t, key, agent)
-	var starts []record.SuperviseRequest
-	for _, start := range superviseRowsOf(t, pool, key, "start") {
-		if startClaim(t, key, start) == want {
-			starts = append(starts, start)
-		}
-	}
-	return starts
-}
-
 // Every place a step starts waits when another task's running step holds its agent (Engine.start,
 // waitForAgent): in each row two tasks share agent k, x's step runs for k and the row's place
-// starts y's step of k, leaving one start of k (x's) and y waiting for k (plan_tasks.step_wait =
-// 'agent' with its moment, no start counted and no step record of it).
+// starts y's step of k, leaving one start of the row's role, the role of k's steps (x's), and y
+// waiting for k (plan_tasks.step_wait = 'agent' with its moment, no start counted and no step
+// record of it). A start names the claim of its role (record.SuperviseClaimNamed), and no step of
+// a row but k's is of the row's role, so the starts of that role are k's.
 //
 // Engine.start has six callers:
 //   - Engine.startReady (tasks.go): a task's first start ("startReady");
@@ -67,11 +55,13 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 	retro := record.TaskPlace{Kind: record.PlaceRetro}
 	for _, tc := range []struct {
 		name           string
+		role           claim.Role
 		xPlace, yPlace record.TaskPlace
 		drive          func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue
 	}{
 		{
 			name:   "startReady",
+			role:   claim.RoleImplementer,
 			xPlace: stepPlace(1),
 			yPlace: stepPlace(1),
 			drive: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
@@ -87,6 +77,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 		},
 		{
 			name:   "transition",
+			role:   claim.RoleTester,
 			xPlace: stepPlace(1),
 			yPlace: stepPlace(2),
 			drive: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
@@ -103,6 +94,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 		},
 		{
 			name:   "move back",
+			role:   claim.RoleImplementer,
 			xPlace: stepPlace(1),
 			yPlace: stepPlace(1),
 			drive: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
@@ -119,6 +111,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 		},
 		{
 			name:   "restart",
+			role:   claim.RoleImplementer,
 			xPlace: stepPlace(1),
 			yPlace: stepPlace(1),
 			drive: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
@@ -139,6 +132,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 		},
 		{
 			name:   "retry",
+			role:   claim.RoleImplementer,
 			xPlace: stepPlace(1),
 			yPlace: stepPlace(1),
 			drive: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
@@ -161,6 +155,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 		},
 		{
 			name:   "settle's hand-on",
+			role:   claim.RoleImplementer,
 			xPlace: stepPlace(1),
 			yPlace: stepPlace(1),
 			drive: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
@@ -183,6 +178,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 		},
 		{
 			name:   "return from children",
+			role:   claim.RoleTester,
 			xPlace: stepPlace(2),
 			yPlace: stepPlace(2),
 			drive: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
@@ -202,6 +198,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 		},
 		{
 			name:   "release of a held retro",
+			role:   claim.RoleImplementer,
 			xPlace: stepPlace(1),
 			yPlace: retro,
 			drive: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
@@ -244,11 +241,11 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 			engine, _ := waitEngine()
 			root := tc.drive(t, pool, engine)
 
-			starts := agentStartsOf(t, pool, root.Key, "k")
+			starts := roleStartsOf(t, pool, root.Key, tc.role)
 			if len(starts) != 1 {
-				t.Fatalf("the starts of agent k on %s = %+v, want one: x's step runs for k, and y's waits", root.Key, starts)
+				t.Fatalf("the starts of the %s, agent k's role, on %s = %+v, want one: x's step runs for k, and y's waits", tc.role, root.Key, starts)
 			}
-			assertStartOf(t, starts[0], root.Key, "x", "k")
+			assertStartOf(t, starts[0], "x")
 
 			tasks := tasksOf(t, pool, engine, root.Key)
 			assertWaits(t, tasks, "x", tc.xPlace, record.StepWaitNone)
