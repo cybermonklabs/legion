@@ -486,9 +486,9 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // every migration but them. They stand above every other migration, so the upgrade applies them
 // last, in version order, as a fresh database does. Were one below a migration of main that writes
 // one of the same objects, the fresh database would end at main's text and the upgraded one at
-// that migration's, and the two lines are what this test prints. The database main migrates now,
-// which lacks the task copies and the pull requests by task alone, is compared in
-// migration_20261202072600_test.go.
+// that migration's, and the two lines are what this test prints. The database main migrates now
+// lacks the pull requests by task alone: migration_20261202072700_test.go builds that database,
+// through the version below it, and migrates it.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)

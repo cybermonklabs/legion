@@ -2402,9 +2402,7 @@ func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, 
 // ClearTreeGeneration empties them for every issue of the tree. A root set back to todo starts a
 // new generation of the whole tree, and its children carried the old one's pull request, gate and
 // handoffs into it — a child re-entered at the new generation read a handoff of the last.
-// generation is the generation the root, tree, leaves: a re-admission writes the root's next one
-// before this clear and passes the one before (admit's readmit). Every other issue of the tree
-// keeps its generation through a re-admission, so the clear leaves its current one.
+// generation is as Store.ClearTreeGeneration says.
 func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error) {
 	describe := fmt.Sprintf("clear the generation of tree %s", tree)
 	if err := s.forgetKept(ctx, tx, tree, "", forget, describe); err != nil {
@@ -2755,7 +2753,7 @@ type clearedRow struct {
 }
 
 // clearedMerge is the merge a clear saves of rows, the merged rows of one issue it deletes, by the
-// rule clearPullRequests states, whatever their order. It reads the plan only for several rows.
+// rule clearPullRequests states, whatever their order.
 func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRow) (Merge, error) {
 	if len(rows) == 1 {
 		return rows[0].merge, nil

@@ -283,8 +283,8 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 // (plan.Sinks), whatever the plan's count of tasks, and none (false) where the plan holds no task,
 // or more than one task no task needs, which plan.Supported refuses. It is the one rule by which
 // the record reads the task that merges: the read of an issue's merge pull request
-// (MergePullRequest) and the task that takes the issue's branch before its start
-// (takesIssueBranch).
+// (MergePullRequest), the task that takes the issue's branch before its start
+// (takesIssueBranch) and the merge a clear saves (clearedMerge).
 func (p *StoredPlan) MergingTask() (string, bool) {
 	tasks := make([]plan.Task, len(p.Tasks))
 	for i, row := range p.Tasks {
