@@ -1465,9 +1465,9 @@ func artifactVersionRead(t *testing.T, handler http.Handler, artifactID string, 
 // (MarkWait, a second where the service sets none) and a room query's wait for the other
 // processes' answers (roomQueryWait, 500 ms) stand within reach: no test that calls awaitSettledOn
 // verifies a mark, and a move past a room query's wait ends it as a machine too slow for those
-// answers would. Each test that moves a clock here while another process runs room sync says why
-// each room query its settlements ask is answered at once, before the clock moves
-// (TestARemovedDocumentsRoomClosesOnEveryProcess, TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored).
+// answers would. TestARemovedDocumentsRoomClosesOnEveryProcess is the one test that moves a clock
+// here while another process runs room sync, and it says why each room query its settlements ask
+// is answered at once, before the clock moves.
 const documentSettleReach = docs.DefaultSettle
 
 // settleReading is one reading of awaitSettledOn: what its read answered, and how far ahead of
