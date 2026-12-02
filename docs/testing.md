@@ -740,8 +740,9 @@ the limit, as on a dev box whose `TMPDIR` is on a data disk.
   `cmd/legion/main_test.go` and the home of `internal/workspace/workspace_test.go` in the daemon
   module; the sign-in secret directory of `internal/cipher/config`, the overlay directory of the
   exec rows' hooked `agent-secrets` build in `cmd/cipher` (`exec_wait_test.go`), the certificate
-  directory of `infra/seed/main_test.go` and the counted build directory of
-  `internal/dispatch/pmdoc/heavy_bodies_test.go` in the envoy module) bind no socket, so they need
+  directory of `infra/seed/main_test.go`, the counted build directory of
+  `internal/dispatch/pmdoc/heavy_bodies_test.go` and the untouched initdb data directory of
+  `internal/cipher/store/storetest/main_test.go` in the envoy module) bind no socket, so they need
   no byte budget, and no `*testing.T` outlives them, so they keep `os.MkdirTemp("", …)` and a
   removal in that `TestMain`.
 - A test changes a process variable, `TMPDIR` above all, only through `t.Setenv`, and a test
@@ -767,9 +768,9 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
 
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
   `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api` and
-  `cmd/cipherd`, the agent-secrets client's `internal/cipherclient`, and the 20 smaller packages
-  of "A test in Dispatch's smaller packages runs beside the others" below, with
-  `internal/dispatch/refs`;
+  `cmd/cipherd`, the agent-secrets client's `internal/cipherclient`, the agent-secrets helper's
+  `internal/cipher/helper`, and the 20 smaller packages of "A test in Dispatch's smaller packages
+  runs beside the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
