@@ -370,8 +370,11 @@ func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan ru
 }
 
 // golangciListFormat prints the package directory, whether any Go file builds under the default
-// tags, and the names of the Go files those tags leave out, separated by tabs.
-const golangciListFormat = "{{.Dir}}\t{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}true{{else}}false{{end}}" +
+// tags or has build constraints Go cannot parse, and the names of the Go files those tags leave
+// out, separated by tabs. A package with invalid constraints must reach golangci-lint so it can
+// report the error.
+const golangciListFormat = "{{.Dir}}\t" +
+	"{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles .InvalidGoFiles}}true{{else}}false{{end}}" +
 	"{{range .IgnoredGoFiles}}\t{{.}}{{end}}"
 
 // golangciReadGoList adds packages that the default tags leave out entirely to excluded and

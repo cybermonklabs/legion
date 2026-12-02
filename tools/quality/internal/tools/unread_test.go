@@ -161,6 +161,43 @@ func TestGolangciSkipsAPackageTheDefaultTagsLeaveOut(t *testing.T) {
 	}
 }
 
+// TestGolangciKeepsAPackageWithAnInvalidBuildConstraint checks that golangci-lint gets the
+// package and that only the file the default tags leave out is unread.
+func TestGolangciKeepsAPackageWithAnInvalidBuildConstraint(t *testing.T) {
+	const tagged = "app/smoke/a_test.go"
+	const invalid = "app/smoke/b_test.go"
+	repo := testgit.Init(t, map[string]string{
+		".gitattributes": golangciAttributes,
+		"app/go.mod":     golangciGoMod("example.com/app"),
+	})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	head := testgit.Commit(t, repo, map[string]string{
+		tagged:  "//go:build smoke\n\npackage smoke\n",
+		invalid: "//go:build smoke &&\n\npackage smoke\n",
+	}, nil, "add the smoke package")
+	env := golangciTestEnv(t, repo, base, head)
+	side := run.Side{Name: "head", Root: repo, Files: []string{tagged, invalid}}
+	ctx := context.Background()
+	plan, err := NewGolangci().Plan(ctx, env, nil, side.Files, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, err := golangciCalls(ctx, env, side, plan.Units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, unread, err := golangciFilterCalls(ctx, repo, side.Files, calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []golangciCall{{Module: "app", Patterns: []string{"./smoke"}, GoWork: "off"}}; !reflect.DeepEqual(calls, want) {
+		t.Errorf("golangci-lint calls = %+v, want %+v", calls, want)
+	}
+	if !reflect.DeepEqual(unread, []string{tagged}) {
+		t.Errorf("unread = %v, want [%s]", unread, tagged)
+	}
+}
+
 // TestGolangciNamesATagOnlyPackagesFileUnreadInAWholeModuleCall: a change to a module's go.mod
 // makes its call the whole module, ./..., and go's ./... leaves out a package whose Go files the
 // default build tags all leave out, so golangci-lint never reads a changed file there. The side
@@ -224,12 +261,16 @@ func TestIntegrationGolangciRunsPastAnUnreadFileAndNamesIt(t *testing.T) {
 // TestGolangciReadGoList distinguishes packages with some ignored files from packages with
 // only ignored files. A package without any listed files is not treated as excluded.
 func TestGolangciReadGoList(t *testing.T) {
-	out := "/r/app/p\ttrue\tp_e2e_test.go\tp_windows.go\n/r/app/q\tfalse\tq_smoke_test.go\n/r/app/r\tfalse\n"
+	out := "/r/app/p\ttrue\tp_e2e_test.go\tp_windows.go\n" +
+		"/r/app/q\tfalse\tq_smoke_test.go\n" +
+		"/r/app/r\tfalse\n" +
+		"/r/app/smoke\ttrue\ta_test.go\n"
 	ignored, excluded := map[string]bool{}, map[string]bool{}
 	golangciReadGoList([]byte(out), ignored, excluded)
 	wantIgnored := map[string]bool{
 		"/r/app/p/p_e2e_test.go": true,
 		"/r/app/p/p_windows.go":  true,
+		"/r/app/smoke/a_test.go": true,
 	}
 	if !reflect.DeepEqual(ignored, wantIgnored) {
 		t.Errorf("ignored = %v, want %v", ignored, wantIgnored)
