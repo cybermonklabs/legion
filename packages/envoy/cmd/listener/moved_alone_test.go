@@ -32,6 +32,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	cipherconfig "github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -321,11 +322,13 @@ func startMovedAloneHub(t *testing.T, admission movedAloneAdmission) *movedAlone
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
 	}, natscallout.Deps{
-		ServiceToken: func(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+		ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
 			if raw != token {
-				return "", false, time.Time{}, time.Time{}, errors.New("not the listener's token")
+				return identity.Caller{}, errors.New("not the listener's token")
 			}
-			return movedAloneAccount, false, issued, issued.Add(movedAloneTokenLife), nil
+			// The account as the listener's entry was listed, kind and all.
+			account := identity.Account{Kind: services[0].Account.Kind, Address: movedAloneAccount}
+			return identity.Caller{Account: account, IssuedAt: issued, Expiry: issued.Add(movedAloneTokenLife)}, nil
 		},
 		Log: slog.New(slog.DiscardHandler),
 	})

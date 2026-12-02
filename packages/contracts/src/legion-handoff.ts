@@ -8,10 +8,10 @@ import { LEGION_NOTICE_TOPIC_PREFIX } from "./subject";
  * tokens carry (not the Dispatch project key) and `session` the agent session the message is for.
  * A closing or private Dispatch project's hand-off is stored on its private form,
  * `private.<P>.notifications.legion.<project>.agents.<session>`. The notification stream retains
- * both forms, under `notifications.legion.>` and `private.*.notifications.legion.>`, and every
- * listener's durable acknowledges a hand-off unread; no consumer in packages/daemon reads the
- * subject today. Mirrored in Go as `listenerwire.LegionHandoffSubject`
- * (packages/envoy/listenerwire), which the listener publishes on.
+ * both forms, under `notifications.legion.>` and `private.*.notifications.legion.>`, for a
+ * prospective durable consumer on `notifications.legion.<project>.agents.>`; no daemon opens that
+ * reader yet, and every listener's durable acknowledges a hand-off unread. Mirrored in Go as
+ * `listenerwire.LegionHandoffSubject` (packages/envoy/listenerwire), which the listener publishes on.
  */
 export function legionAgentHandoffSubject(project: string, session: string): string {
   return `${LEGION_NOTICE_TOPIC_PREFIX}${project}.agents.${session}`;
@@ -34,7 +34,8 @@ export function legionAgentHandoffSubject(project: string, session: string): str
  *   send's `{event, delivery}` frame, or a bare event on a follower or author route), whose event
  *   carries its `type`, `actor`, the message, comment or ask id, the issue key and `reply_to`.
  *
- * No consumer in packages/daemon decodes it today.
+ * A daemon's hand-off reader is to decode it; none is built yet, and the daemon's own notices opt
+ * out of the hand-off (`MessageBody.Handoff` in packages/envoy/listenerwire/listenerwire.go).
  */
 export const LegionAgentHandoffSchema = z
   .object({

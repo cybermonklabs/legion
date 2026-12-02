@@ -3526,11 +3526,17 @@ func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return nil
 }
 
-// phaseRow is role's phases row of issue (record.PhaseRowOf), and the zero row stamped with the
-// issue and the role where the record holds none: every caller that writes the row back writes
-// the row of that role, and a caller that only reads it reads the zero value of each field.
+// phaseRow is phaseRowIn over the engine's store.
 func (e *Engine) phaseRow(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (record.PhaseRow, error) {
-	rows, err := e.store.Phases(ctx, tx, issue)
+	return phaseRowIn(ctx, e.store, tx, issue, role)
+}
+
+// phaseRowIn is role's phases row of issue as store reads it through tx (record.PhaseRowOf), and
+// the zero row stamped with the issue and the role where the record holds none: every caller that
+// writes the row back writes the row of that role, and a caller that only reads it reads the zero
+// value of each field.
+func phaseRowIn(ctx context.Context, store record.Store, tx pgx.Tx, issue string, role claim.Role) (record.PhaseRow, error) {
+	rows, err := store.Phases(ctx, tx, issue)
 	if err != nil {
 		return record.PhaseRow{}, err
 	}
