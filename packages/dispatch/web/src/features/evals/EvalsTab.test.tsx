@@ -4,6 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { deliverySettings } from "../../__tests__/delivery-settings";
 import {
   answerJobLists,
@@ -14,6 +15,7 @@ import {
   region,
   sectionHeight,
 } from "../../__tests__/evals-fixture";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { pickIn } from "../../__tests__/issue-picks";
 import {
@@ -202,11 +204,13 @@ function answerOf<T>(named: Answer<T>): Promise<T | null> {
 
 /** The tab at `search`, its project's daemon read answering `daemon` and its delivery settings
  *  read `settings` (delivery on, by default), and each eval's detail read answering no method and
- *  no declared chart. */
+ *  no declared chart, over `queryClient`: one that never retries, by default, or the page's own
+ *  (`appQueryClient`), whose retry policy asks a refused view again. */
 function renderTab(
   daemon: Answer<LegionSetting> = DAEMON,
   search = "?window=28d",
-  settings: Answer<ProjectDeliverySettings> = deliverySettings("ACME")
+  settings: Answer<ProjectDeliverySettings> = deliverySettings("ACME"),
+  queryClient: QueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   const getLegionDaemon = spyOn(api, "getLegionDaemon").mockImplementation(() => answerOf(daemon));
   const getProjectDeliverySettings = spyOn(api, "getProjectDeliverySettings").mockImplementation(
@@ -215,7 +219,6 @@ function renderTab(
   const listIssues = spyOn(api, "listIssues");
   const getEval = spyOn(api, "getEval").mockResolvedValue(detailOf(null));
   spies.push(getLegionDaemon, getProjectDeliverySettings, listIssues, getEval);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <MemoryRouter initialEntries={[`/projects/ACME/evals${search}`]}>
       <QueryClientProvider client={queryClient}>
@@ -1539,6 +1542,68 @@ test("a server that refuses the tab's view kinds: each section says it does not 
       "Merge timeline: the server does not serve the Evals tab's views yet."
     )
   );
+});
+
+/** What an older server refuses a view kind it does not know with (`INVALID_FRAME`). */
+const OLDER_SERVER_REFUSAL =
+  "view.kind must be timeline, measures, pipeline, legion or legion_issue";
+
+/** Every section but the merge timeline (which says so once opened), the target cards first, says
+ *  the server does not serve the tab's views, in place of its loading line or its error. The
+ *  tab tells its first screen painted two animation frames after it has drawn it
+ *  (`firstScreenDrawn`), which ends a hold of the boot work that a later row takes
+ *  (`holdBootWorkForTab`) if it lands in that row, so the frames pass here. */
+async function expectEverySectionUnserved(): Promise<void> {
+  const names = ["Target cards", "Legion measures", "CI health", "Deploys and lead time", "Logged"];
+  await waitFor(() => {
+    for (const name of names) {
+      expect(region(name).querySelector("[data-unserved]")?.textContent).toBe(
+        `${name}: the server does not serve the Evals tab's views yet.`
+      );
+    }
+  });
+  for (const name of names) {
+    expect(within(region(name)).queryByRole("alert")).toBeNull();
+    expect(within(region(name)).queryByText(`${name}: loading…`)).toBeNull();
+  }
+  await afterFrameAndTasks();
+}
+
+// The page's own queries ask a view the server refused twice more (`queryRetry`: INVALID_FRAME is
+// no definitive outcome), and the page closes its socket at a refusal of a view it cannot do
+// without, so a socket carries one view's refusal. A view's query holds that refusal as its error
+// only after its third, each on a socket of its own after a longer backoff: until then it is the
+// reason of the attempt that failed (`failureReason`). The tab says the server does not serve its
+// views from the first refusal, not the third.
+test("a server that refuses the first view the page sends, which the page asks again and whose socket it closes: each section says it does not serve the tab's views at once", async () => {
+  renderTab(DAEMON, "?window=28d", deliverySettings("ACME"), appQueryClient());
+  const socket = await openSocket();
+  await waitFor(() =>
+    expect(heldKinds(socket)).toEqual(["ci", "delivery", "experiment", "legion"])
+  );
+  const first = socket.subscribes()[0];
+  if (first === undefined) throw new Error("the page sent no subscription");
+  serve(socket, errorFrame(first.sub, "INVALID_FRAME", OLDER_SERVER_REFUSAL));
+  // The page let the socket go at that refusal, so no other subscription is answered.
+  expect(socket.closedWith).toBeDefined();
+  await expectEverySectionUnserved();
+});
+
+// The layout view is one the page can do without, so its refusal leaves the socket open
+// (`optionalView`): here the connection is lost after it, and no evals view answers or is
+// refused. A server that serves no evals view serves no layout view either, so the tab says it
+// does not serve its views while none of the others has answered.
+test("a server that refuses the layout view the page sends, and the socket is lost before any other view answers: each section says it does not serve the tab's views", async () => {
+  renderTab();
+  const socket = await openSocket();
+  await waitFor(() =>
+    expect(heldKinds(socket)).toEqual(["ci", "delivery", "experiment", "legion"])
+  );
+  const { sub } = await layoutSubscription(socket, "legion");
+  serve(socket, errorFrame(sub, "INVALID_FRAME", OLDER_SERVER_REFUSAL));
+  expect(socket.closedWith).toBeUndefined();
+  act(() => socket.drop());
+  await expectEverySectionUnserved();
 });
 
 test('a live section with no data reads "no data", not 0', async () => {
