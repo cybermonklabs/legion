@@ -63,37 +63,65 @@ func readUnsignedToken(_ context.Context, raw string) (identity.Caller, error) {
 }
 
 // tokenLives is a natscred.TokenReader that answers a fresh unsigned token of account at each
-// CONNECT, living the next of lives, and the last of lives at every read past them, so a test sets
-// the expiry of each decision a connection's reconnects ask for. reads indexes lives alone, and a
-// test may set it back to 0 to start them again. expiries is the expiry each read's token carries,
-// one for every read since the reader was made, in order, cut to whole seconds as the token's exp
-// is, so a test can pin a decision to the token it answered (expiry).
+// CONNECT. While a life is armed (arm), every read takes it, whatever its index; otherwise a read
+// takes the next of lives, and the last of lives at every read past them, so a test sets the expiry
+// of each decision a connection's reconnects ask for. reads counts the reads that took a life of
+// lives and indexes lives alone, and a test may set it back to 0 to start them again. armed is the
+// life every read takes while it is not 0. tokens is every token a read returned, in order, with
+// its expiry, cut to whole seconds as the token's exp is, and its life, so a test can pin a
+// decision to the very token it verified (issued).
 type tokenLives struct {
-	account  string
-	mu       sync.Mutex
-	lives    []time.Duration
-	reads    int
-	expiries []time.Time
+	account string
+	mu      sync.Mutex
+	lives   []time.Duration
+	reads   int
+	armed   time.Duration
+	tokens  []issuedToken
+}
+
+// issuedToken is one token a tokenLives read returned, the expiry its exp names and its life.
+type issuedToken struct {
+	token  string
+	expiry time.Time
+	life   time.Duration
 }
 
 func (r *tokenLives) Read() (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	life := r.lives[min(r.reads, len(r.lives)-1)]
-	r.reads++
+	life := r.armed
+	if life == 0 {
+		life = r.lives[min(r.reads, len(r.lives)-1)]
+		r.reads++
+	}
 	exp := time.Now().Add(life)
-	r.expiries = append(r.expiries, time.Unix(exp.Unix(), 0))
-	return unsignedServiceTokenUntil(r.account, exp), nil
+	token := unsignedServiceTokenUntil(r.account, exp)
+	r.tokens = append(r.tokens, issuedToken{token: token, expiry: time.Unix(exp.Unix(), 0), life: life})
+	return token, nil
 }
 
-// expiry is the expiry the token of read i carries, counting from 0 at the reader's first read. It
-// fails the test when the reader has not made read i.
-func (r *tokenLives) expiry(t *testing.T, i int) time.Time {
+// arm gives every read from now on life, whatever its index, until disarm: each CONNECT of one
+// reconnect takes life, however many the reconnect sends.
+func (r *tokenLives) arm(life time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.armed = life
+}
+
+// disarm ends arm: each read takes its life of lives again.
+func (r *tokenLives) disarm() { r.arm(0) }
+
+// issued is the expiry and the life of token, a token a read of the reader returned. It fails the
+// test, naming token, when the reader never returned it.
+func (r *tokenLives) issued(t *testing.T, token string) (time.Time, time.Duration) {
 	t.Helper()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	require.Less(t, i, len(r.expiries), "the token reader has made %d reads, so it has no read %d", len(r.expiries), i)
-	return r.expiries[i]
+	i := slices.IndexFunc(r.tokens, func(issued issuedToken) bool { return issued.token == token })
+	if i < 0 {
+		t.Fatalf("the token reader never returned the token %q; it returned %d tokens", token, len(r.tokens))
+	}
+	return r.tokens[i].expiry, r.tokens[i].life
 }
 
 // hourLong is a reader whose every token lives an hour.
@@ -101,10 +129,13 @@ func hourLong(account string) *tokenLives {
 	return &tokenLives{account: account, lives: []time.Duration{time.Hour}}
 }
 
-// decided is one decision the auth service admitted, and when its decision ended.
+// decided is one decision the auth service admitted, when its decision ended, and token, the
+// CONNECT's password (Request.Password): a service's platform token, which the decision verified,
+// and empty for a credential that sends none.
 type decided struct {
 	Decision
-	done time.Time
+	done  time.Time
+	token string
 }
 
 // decisionLog keeps every decision a replica admits, by user name.
@@ -121,7 +152,7 @@ func (l *decisionLog) wrap(decide decideFunc) decideFunc {
 		decision, err := decide(ctx, deps, services, req)
 		if err == nil {
 			l.mu.Lock()
-			l.byName[decision.Name] = append(l.byName[decision.Name], decided{decision, time.Now()})
+			l.byName[decision.Name] = append(l.byName[decision.Name], decided{Decision: decision, done: time.Now(), token: req.Password})
 			l.mu.Unlock()
 		}
 		return decision, err
